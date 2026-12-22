@@ -23,6 +23,13 @@ public static partial class GcnTargets
 
         public override bool Handles(GcnIsaVersion isa) => isa is { Major: 10, Minor: 1 or 3 } && TryMachine(isa, out _, out _, out _);
 
+        // The dot products by version (LLVM's FeatureISAVersion10_*): 10.1.1, 10.1.2 and every 10.3 have them (dot1, dot2,
+        // dot5, dot6 and dot7-insts: the accumulating ones too); 10.1.0 and 10.1.3 have none. Read from the version, never
+        // from a card.
+        public override GcnFeatures Features(GcnIsaVersion isa) => isa is { Major: 10, Minor: 1, Stepping: 1 or 2 } or { Major: 10, Minor: 3 }
+            ? GcnFeatures.Dot | GcnFeatures.DotAccumulate
+            : GcnFeatures.None;
+
         // RDNA 1 and 2: 1,024 vector registers a SIMD in wave32, 512 in wave64 (LLVM 18's getTotalNumVGPRs), allocated in
         // fours in wave64 on ISA 10.1 and in eights on 10.3 (LLVM's getVGPRAllocGranule: 16 and 8 from ISA 10.3 on).
         protected override int VectorFile(GcnIsaVersion isa) => 512;
@@ -154,8 +161,8 @@ public static partial class GcnTargets
             return Aliases.TryGetValue(mnemonic, out string? name) && ByMnemonic.TryGetValue(name, out instruction);
         }
 
-        // The table holds the instructions every version of the family has (the forms Idrak's kernels use).
-        public GcnFeatures Features(GcnIsaVersion isa) => GcnFeatures.None;
+        // The instruction groups past what every version of the family has (the table's other forms): none by default.
+        public virtual GcnFeatures Features(GcnIsaVersion isa) => GcnFeatures.None;
 
         // The scalar operand codes: s0-s105, VCC 106, the trap registers 108-123, M0 and null (the family's), EXEC 126; the
         // apertures and the wave's id 235-239, VCCZ, EXECZ, SCC and LDS direct 251-254. Off is null.
@@ -265,8 +272,8 @@ public static partial class GcnTargets
         private static int AlignUp(int value, int granule) => (value + granule - 1) / granule * granule;
     }
 
-    private static GcnInstruction Row(GcnOp op, string mnemonic, GcnFormat format, int code, string operands, GcnInstructionFlags flags = 0) =>
-        new(op, mnemonic, format, code, operands, flags, GcnFeatures.None);
+    private static GcnInstruction Row(GcnOp op, string mnemonic, GcnFormat format, int code, string operands, GcnInstructionFlags flags = 0,
+        GcnFeatures needs = GcnFeatures.None) => new(op, mnemonic, format, code, operands, flags, needs);
 
     private static GcnInstruction?[] IndexByOp(GcnInstruction[] instructions, string family)
     {

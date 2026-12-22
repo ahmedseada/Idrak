@@ -1100,9 +1100,10 @@ internal sealed partial class GcnAssembler : IDisposable
         }
     }
 
-    // VOP3P: 0xD3800000, the opcode at 22:16, CLAMP at 15, OP_SEL_HI[2] at 14, OP_SEL at 13:11, NEG_HI at 10:8, VDST at
-    // 7:0; SRC0, SRC1, SRC2, OP_SEL_HI[1:0] at 28:27, NEG_LO at 31:29. op_sel_hi is all ones unless written (none for the
-    // mixed-precision instructions, whose -x and |x| are NEG_LO and NEG_HI).
+    // VOP3P: 0xD3800000 on gfx9, 0xCC000000 on gfx10, gfx11 and gfx12 (AMD's RDNA 2, 3 and 4 ISA files: the same fields
+    // below it; llvm-mc's bytes for the dot products agree), the opcode at 22:16, CLAMP at 15, OP_SEL_HI[2] at 14, OP_SEL
+    // at 13:11, NEG_HI at 10:8, VDST at 7:0; SRC0, SRC1, SRC2, OP_SEL_HI[1:0] at 28:27, NEG_LO at 31:29. op_sel_hi is all
+    // ones unless written (none for the mixed-precision instructions, whose -x and |x| are NEG_LO and NEG_HI).
     private void EncodeVop3p(in Places p)
     {
         int vdst = p.Destination >= 0 ? Destination(p.Destination) : 0;
@@ -1135,12 +1136,7 @@ internal sealed partial class GcnAssembler : IDisposable
         }
 
         int opSelHi = (mix ? 0 : 7) & ~_m.OpSelHiGiven | _m.OpSelHi;
-        if (_encoding != GcnEncoding.Isa9)
-        {
-            throw Refuse(-1, $"has no VOP3P layout in Idrak's {_family} tables yet");
-        }
-
-        Word(0xD3800000 | (uint)_ins.Code << 16 | (_m.Clamp ? 1u << 15 : 0) | (uint)(opSelHi >> 2 & 1) << 14 | (uint)(_m.OpSel & 7) << 11 | (uint)negHi << 8 | (uint)vdst);
+        Word((_encoding == GcnEncoding.Isa9 ? 0xD3800000u : 0xCC000000u) | (uint)_ins.Code << 16 | (_m.Clamp ? 1u << 15 : 0) | (uint)(opSelHi >> 2 & 1) << 14 | (uint)(_m.OpSel & 7) << 11 | (uint)negHi << 8 | (uint)vdst);
         Word((uint)negLo << 29 | (uint)(opSelHi & 3) << 27 | (uint)src2 << 18 | (uint)src1 << 9 | (uint)src0);
     }
 

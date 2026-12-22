@@ -25,6 +25,9 @@ public static partial class GcnTargets
 
         public override bool Handles(GcnIsaVersion isa) => isa is { Major: 12, Minor: 0 } && TryMachine(isa, out _, out _, out _);
 
+        // Every version has the integer dot products (LLVM's FeatureISAVersion12: dot7 and dot8-insts).
+        public override GcnFeatures Features(GcnIsaVersion isa) => isa is { Major: 12 } ? GcnFeatures.Dot : GcnFeatures.None;
+
         // gfx1200 and gfx1201 hold 1,536 vector registers a SIMD in wave32, 768 in wave64, allocated in twelves in wave64
         // (LLVM's Feature1536VGPRs in FeatureISAVersion12 and getVGPRAllocGranule), as gfx1100 does.
         protected override int VectorFile(GcnIsaVersion isa) => 768;

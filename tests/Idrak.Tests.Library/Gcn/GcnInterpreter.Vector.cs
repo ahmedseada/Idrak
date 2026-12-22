@@ -510,6 +510,10 @@ internal static partial class GcnSemantics
         t["v_dot4_u32_u8"] = (m, w, i) => m.Dot(w, i, (a, b, c) => Dot((uint)a, (uint)b, (uint)c, 8, false));
         t["v_dot8_i32_i4"] = (m, w, i) => m.Dot(w, i, (a, b, c) => Dot((uint)a, (uint)b, (uint)c, 4, true));
         t["v_dot8_u32_u4"] = (m, w, i) => m.Dot(w, i, (a, b, c) => Dot((uint)a, (uint)b, (uint)c, 4, false));
+
+        // gfx11's and gfx12's four byte products, each source's bytes signed where its neg_lo bit is set (neg_lo[2] unset:
+        // c the int32 it is), added to c (AMD's RDNA 3 and 4 ISA files: V_DOT4_I32_IU8).
+        t["v_dot4_i32_iu8"] = (m, w, i) => m.Dot(w, i, (a, b, c) => DotIu8((uint)a, (uint)b, (uint)c, (i.Neg & 1) != 0, (i.Neg & 2) != 0), signBits: true);
     }
 
     private static ulong Dot(uint a, uint b, uint c, int bits, bool signed)
@@ -520,6 +524,19 @@ internal static partial class GcnSemantics
         {
             int x = signed ? (int)(a << (shift - k * bits)) >> shift : (int)(a >> (k * bits) & ((1u << bits) - 1));
             int y = signed ? (int)(b << (shift - k * bits)) >> shift : (int)(b >> (k * bits) & ((1u << bits) - 1));
+            sum += x * y;
+        }
+
+        return (uint)sum;
+    }
+
+    private static ulong DotIu8(uint a, uint b, uint c, bool signedA, bool signedB)
+    {
+        int sum = (int)c;
+        for (int k = 0; k < 4; k++)
+        {
+            int x = signedA ? (sbyte)(a >> 8 * k) : (byte)(a >> 8 * k);
+            int y = signedB ? (sbyte)(b >> 8 * k) : (byte)(b >> 8 * k);
             sum += x * y;
         }
 
@@ -1174,10 +1191,13 @@ internal sealed partial class GcnMachine
         WriteResult(w, i, GcnType.B32, exec);
     }
 
-    /// <summary>v_dot*: per lane over the packed parts (with op_sel and op_sel_hi at their defaults).</summary>
-    internal void Dot(GcnWave w, GcnInstruction i, Func<ulong, ulong, ulong, ulong> f)
+    /// <summary>
+    /// v_dot*: per lane over the packed parts (with op_sel and op_sel_hi at their defaults); <paramref name="signBits"/>:
+    /// neg_lo's first two bits are the sources' signs (v_dot4_i32_iu8), which <paramref name="f"/> reads.
+    /// </summary>
+    internal void Dot(GcnWave w, GcnInstruction i, Func<ulong, ulong, ulong, ulong> f, bool signBits = false)
     {
-        if (i.OpSel != 0 || i.OpSelHi != 7 || i.Neg != 0 || i.NegHi != 0 || i.Clamp)
+        if (i.OpSel != 0 || i.OpSelHi != 7 || (signBits ? i.Neg & 4 : i.Neg) != 0 || i.NegHi != 0 || i.Clamp)
         {
             throw Fail(GcnFailure.NotModelled, w, i, "a dot product with op_sel, neg or clamp");
         }

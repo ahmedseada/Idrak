@@ -429,6 +429,7 @@ internal enum GcnOp : ushort
     VDot4U32U8,
     VDot8I32I4,
     VDot8U32U4,
+    VDot4I32Iu8,
     VAccvgprReadB32,
     VAccvgprWriteB32,
 
@@ -627,7 +628,11 @@ internal enum GcnFeatures : ushort
     /// <summary>v_fmac_f32 and v_xnor_b32 (LLVM's dl-insts).</summary>
     DeepLearning = 1 << 2,
 
-    /// <summary>The packed dot products v_dot2_*, v_dot4_* and v_dot8_* (dot1 to dot7-insts).</summary>
+    /// <summary>
+    /// The packed integer dot products of four bytes: on gfx9 and gfx10 v_dot4_i32_i8 and v_dot4_u32_u8 (with gfx9's
+    /// v_dot2_* and v_dot8_*: LLVM's dot1, dot2 and dot7-insts), on gfx11 and gfx12 v_dot4_i32_iu8 (each source's bytes
+    /// signed or not by its neg_lo bit: dot8-insts) and v_dot4_u32_u8.
+    /// </summary>
     Dot = 1 << 3,
 
     /// <summary>The dot products that accumulate into their destination: v_dot2c_f32_f16, v_dot4c_i32_i8.</summary>

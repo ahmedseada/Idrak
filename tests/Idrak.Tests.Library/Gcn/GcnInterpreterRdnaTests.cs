@@ -235,6 +235,100 @@ internal abstract partial class Tests
           s_endpgm
         """;
 
+    private const string DotKernel = """
+        .kernel dots
+        .arg a, 8, global
+        .arg b, 8, global
+        .arg c, 8, global
+        .arg out, 8, global
+        .reqd_workgroup_size 64, 1, 1
+        .user_sgpr kernarg_segment_ptr
+          s_load_dwordx4 %s[0:3], s[0:1], 0x0
+          s_load_dwordx4 %s[4:7], s[0:1], 0x10
+          v_lshlrev_b32_e32 %v0, 2, v0
+          global_load_dword %v1, %v0, %s[0:1]
+          global_load_dword %v2, %v0, %s[2:3]
+          global_load_dword %v3, %v0, %s[4:5]
+          DOT %v4, %v1, %v2, %v3MODIFIERS
+          global_store_dword %v0, %v4, %s[6:7]
+          s_endpgm
+        """;
+
+    internal static void GcnIntegerDots(Device device)
+    {
+        _ = device;
+
+        // The bytes llvm-mc gives (llvm/test/MC/AMDGPU: dl-insts.s for gfx906, gfx1011_dlops.s for gfx10.1.1 to 10.3,
+        // gfx11_asm_vop3p.s and gfx12_asm_vop3p.s); neg_lo:[1,1,0]'s are its form with NEG_LO's bits 29 and 30 of the second
+        // word set, as AMD's RDNA 3 and 4 ISA files place them (llvm-mc's neg_lo:[1,0,0] and [0,1,0] set bit 29 and 30).
+        (string Cpu, string Text, string Bytes)[] encoded =
+        [
+            ("gfx906", "v_dot4_i32_i8 v0, v1, v2, v3", "0040a8d301050e1c"),
+            ("gfx906", "v_dot4_u32_u8 v0, v1, v2, v3", "0040a9d301050e1c"),
+            ("gfx1030", "v_dot4_i32_i8 v0, v1, v2, v3", "004016cc01050e1c"),
+            ("gfx1030", "v_dot4_u32_u8 v0, v1, v2, v3", "004017cc01050e1c"),
+            ("gfx1100", "v_dot4_i32_iu8 v5, v1, v2, s3", "054016cc01050e18"),
+            ("gfx1100", "v_dot4_i32_iu8 v5, v1, v2, s3 neg_lo:[1,1,0]", "054016cc01050e78"),
+            ("gfx1201", "v_dot4_i32_iu8 v5, v1, v2, s3", "054016cc01050e18"),
+            ("gfx1201", "v_dot4_i32_iu8 v5, v1, v2, s3 neg_lo:[1,1,0]", "054016cc01050e78"),
+        ];
+        foreach (var (cpu, text, bytes) in encoded)
+        {
+            var isa = GcnIsaVersion.Parse(cpu);
+            string got = Convert.ToHexStringLower(AssembleGcn(KernelTarget(isa), isa, text));
+            Check(got == bytes, $"{cpu}: {text} is {got}, llvm-mc's {bytes}");
+        }
+
+        foreach (var (cpu, version) in (ReadOnlySpan<(string, string)>)[("gfx90c:xnack-", "9.0.12"), ("gfx1010", "10.1.0")])
+        {
+            var isa = GcnIsaVersion.Parse(cpu);
+            ThrowsNaming<GcnSyntaxException>(() => AssembleGcn(KernelTarget(isa), isa, "v_dot4_i32_i8 v0, v1, v2, v3"), $"v_dot4_i32_i8 on {cpu}", "packed dot products", version);
+        }
+
+        var random = new Random(37);
+        uint[] Words() => [.. Enumerable.Range(0, 64).Select(_ => (uint)random.Next() << 1 ^ (uint)random.Next())];
+        uint[] a = Words(), b = Words(), c = Words();
+        static uint Expected(uint x, uint y, uint z, bool signedX, bool signedY)
+        {
+            int sum = (int)z;
+            for (int k = 0; k < 4; k++)
+            {
+                sum += (signedX ? (sbyte)(x >> 8 * k) : (byte)(x >> 8 * k)) * (signedY ? (sbyte)(y >> 8 * k) : (byte)(y >> 8 * k));
+            }
+
+            return (uint)sum;
+        }
+
+        (string Cpu, string Dot, string Modifiers, bool SignedA, bool SignedB)[] runs =
+        [
+            ("gfx906", "v_dot4_i32_i8", "", true, true), ("gfx906", "v_dot4_u32_u8", "", false, false),
+            ("gfx1030", "v_dot4_i32_i8", "", true, true), ("gfx1030", "v_dot4_u32_u8", "", false, false),
+            ("gfx1100", "v_dot4_i32_iu8", " neg_lo:[1,1,0]", true, true), ("gfx1100", "v_dot4_i32_iu8", " neg_lo:[0,1,0]", false, true),
+            ("gfx1100", "v_dot4_i32_iu8", "", false, false), ("gfx1100", "v_dot4_u32_u8", "", false, false),
+            ("gfx1201", "v_dot4_i32_iu8", " neg_lo:[1,1,0]", true, true), ("gfx1201", "v_dot4_i32_iu8", " neg_lo:[1,0,0]", true, false),
+            ("gfx1201", "v_dot4_u32_u8", "", false, false),
+        ];
+        foreach (var (cpu, dot, modifiers, signedA, signedB) in runs)
+        {
+            var isa = GcnIsaVersion.Parse(cpu);
+            var target = KernelTarget(isa);
+            using var asm = new GcnAssembler(target, isa);
+            var code = asm.AssembleKernel(Encoding.UTF8.GetBytes(DotKernel.Replace("DOT", dot, StringComparison.Ordinal).Replace("MODIFIERS", modifiers, StringComparison.Ordinal)), null);
+            var image = GcnCodeObjectReader.Read(GcnCodeObject.Write(target, isa, 5, [code]), "dots");
+            var memory = new GcnMemory();
+            ulong pa = memory.Map<uint>("a", a), pb = memory.Map<uint>("b", b), pc = memory.Map<uint>("c", c), output = memory.Map("out", 64 * 4);
+            var arguments = new byte[32];
+            BinaryPrimitives.WriteUInt64LittleEndian(arguments, pa);
+            BinaryPrimitives.WriteUInt64LittleEndian(arguments.AsSpan(8), pb);
+            BinaryPrimitives.WriteUInt64LittleEndian(arguments.AsSpan(16), pc);
+            BinaryPrimitives.WriteUInt64LittleEndian(arguments.AsSpan(24), output);
+            GcnInterpreter.Run(image, memory, new GcnDispatch { Workgroups = (1, 1, 1), WorkgroupSize = (64, 1, 1), Arguments = arguments });
+            var got = memory.Read<uint>(output, 64);
+            int bad = Enumerable.Range(0, 64).Count(lane => got[lane] != Expected(a[lane], b[lane], c[lane], signedA, signedB));
+            Check(bad == 0, $"{cpu}: {dot}{modifiers}: {bad} of 64 lanes differ (lane 0: {got[0]:x8}, {Expected(a[0], b[0], c[0], signedA, signedB):x8} expected)");
+        }
+    }
+
     internal static void GcnDeviceScope(Device device)
     {
         _ = device;

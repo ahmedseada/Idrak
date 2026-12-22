@@ -153,6 +153,9 @@ public static partial class GcnTargets
             // The unaligned patterns' word join (a described plan's patterns not on whole words): its number AMD's machine-readable
             // RDNA 1 and 2 ISA gives, as LLVM 18's disassembler does (the interpreter's opcode table); forms.s has no form of it.
             Row(GcnOp.VAlignbitB32, "v_alignbit_b32", Vop3, 0x14E, "v1 x1 x1 x1"),
+            // VOP3P: the integer dot products of four bytes (AMD's RDNA 2 ISA file; llvm-mc's bytes for gfx1011 and gfx1030).
+            Row(GcnOp.VDot4I32I8, "v_dot4_i32_i8", Vop3p, 0x16, "v1 x1 x1 x1", Clamp | OpSel | NegLoHi, GcnFeatures.Dot),
+            Row(GcnOp.VDot4U32U8, "v_dot4_u32_u8", Vop3p, 0x17, "v1 x1 x1 x1", Clamp | OpSel | NegLoHi, GcnFeatures.Dot),
             Row(GcnOp.VMed3F32, "v_med3_f32", Vop3, 0x157, "v1 x1 x1 x1", Clamp | Omod | Neg0 | Abs0 | Neg1 | Abs1 | Neg2 | Abs2),
             Row(GcnOp.VDivScaleF32, "v_div_scale_f32", Vop3, 0x16D, "v1 c2 x1 x1 x1", Clamp | Omod | Neg0 | Neg1 | Abs1 | Neg2),
             Row(GcnOp.VDivFmasF32, "v_div_fmas_f32", Vop3, 0x16F, "v1 x1 x1 x1", Clamp | Omod | Neg0 | Abs0 | Neg1 | Abs1 | Neg2 | Abs2 | ReadsVcc),

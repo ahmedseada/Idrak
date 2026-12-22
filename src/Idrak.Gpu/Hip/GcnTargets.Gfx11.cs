@@ -24,6 +24,9 @@ public static partial class GcnTargets
 
         public override bool Handles(GcnIsaVersion isa) => isa is { Major: 11, Minor: 0 or 5 } && TryMachine(isa, out _, out _, out _);
 
+        // Every version has the integer dot products (LLVM's FeatureISAVersion11_Common: dot7 and dot8-insts).
+        public override GcnFeatures Features(GcnIsaVersion isa) => isa is { Major: 11 } ? GcnFeatures.Dot : GcnFeatures.None;
+
         // 11.0.0, 11.0.1 and 11.5.1 hold half as many vector registers again as RDNA 2 (1,536 a SIMD in wave32, 768 in
         // wave64, allocated in twelves in wave64); the others RDNA 2's, allocated in eights in wave64 (LLVM's
         // Feature1536VGPRs and getVGPRAllocGranule; AMD's RDNA 3 and 3.5 guides: blocks of 8 in wave64, of 12 on devices
