@@ -12,8 +12,8 @@ namespace Idrak.Gpu.Hip;
 /// </summary>
 internal sealed class HipStorageSet(int which) : IEnumerable<HipStorage>
 {
-    /// <summary>The cold storages in device memory (candidates to move out), those away in system memory, and those with a background copy under way.</summary>
-    public const int Cold = 0, Away = 1, Prefetched = 2;
+    /// <summary>The cold storages in device memory (candidates to move out), those away in system memory, those with a background copy under way, and the lookup tables still in device memory.</summary>
+    public const int Cold = 0, Away = 1, Prefetched = 2, Tables = 3;
 
     private readonly List<HipStorage> _members = [];
 
@@ -31,7 +31,12 @@ internal sealed class HipStorageSet(int which) : IEnumerable<HipStorage>
             return ref storage.ColdPlace;
         }
 
-        return ref Which == Away ? ref storage.AwayPlace : ref storage.PrefetchPlace;
+        if (Which == Away)
+        {
+            return ref storage.AwayPlace;
+        }
+
+        return ref Which == Prefetched ? ref storage.PrefetchPlace : ref storage.TablePlace;
     }
 
     /// <summary>Whether <paramref name="storage"/> is a member (its own place read).</summary>

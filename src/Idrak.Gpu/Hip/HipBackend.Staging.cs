@@ -86,9 +86,9 @@ internal sealed unsafe partial class HipBackend
             IntPtr host;
             lock (_pool)
             {
-                if (!s.Alive || s.Evicted || s.Home is not null || _prefetched.Holds(s) || s.Host is not { } home)
+                if (!s.Alive || s.Evicted || s.Home is not null || _prefetched.Holds(s) || s.Host is not { } home || !_away.Holds(s))
                 {
-                    continue;
+                    continue;                                              // (a lookup table placed for good is not away: never staged)
                 }
 
                 host = home.Host;
@@ -169,9 +169,9 @@ internal sealed unsafe partial class HipBackend
 
             foreach (var storage in storages)
             {
-                if (Mine(storage) is not { } s || !s.Alive || s.Evicted || s.Pointer == 0 || s.Home is not null || s.Host is not { } home)
+                if (Mine(storage) is not { } s || !s.Alive || s.Evicted || s.Pointer == 0 || s.Home is not null || s.Host is not { } home || !_away.Holds(s))
                 {
-                    continue;
+                    continue;                                              // (a lookup table placed for good is not away: never staged)
                 }
 
                 if (TakePrefetchedLocked(s, out var copy))

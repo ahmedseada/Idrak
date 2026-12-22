@@ -34,7 +34,8 @@ internal abstract partial class Tests
         ("hip device: offload: with ComputeResources.OffloadToHostMemory on and the device at its limit (ComputeResources.GpuMemoryLimit), new storages go to pinned system memory the device reads and writes in place: uploads, downloads, copies, fills, element-wise, row and product kernels over them give the CPU's values; the completion counters and the grid barrier never go there (device memory, or a failure naming them); IDRAK_HIP_HIDE's offload keeps the hard cap (an allocation past the limit fails); on HIP devices", HipOffloadSpills),
         ("hip device: offload moves (IMemoryOffload, HipBackend.Moves.cs): a storage moved to pinned system memory and back keeps its values and kernels read it in place there; one moved with keep stays at a Rebalance; after an allocation spilled past the limit, a cold storage (optimizer state) moves out first at the next Rebalance, its values kept; device-only storages never move; on HIP devices", HipOffloadMoves),
         ("hip device: offload staging (HipBackend.Staging.cs): offloaded storages staged get device copies a kernel reads, still offloaded, and go back to their pinned blocks when the token is disposed, the copies given back; prefetched ones are staged from the background copies; a prefetch never staged is dropped at the next Rebalance; IDRAK_HIP_HIDE's stage stages nothing; a storage released while staged gives both blocks back; on HIP devices", HipOffloadStaging),
-        ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test, the moves and the staging run; on HIP devices", HipAddressReads),
+        ("hip device: offload lookup tables (HipBackend.LookupTables.cs): an allocation past the limit with a marked lookup table on the device places the table in pinned system memory for good, its values kept, and then fits in device memory; a placed table never comes back on its own and is never staged; PlaceOnHost places one at once; on HIP devices", HipLookupTables),
+        ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test, the moves, the staging and the lookup tables run; on HIP devices", HipAddressReads),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
         ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
         ("hip attention lanes: a prompt's lane (the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel, with and without the log-sum-exp) and the split over a table of ranges measured once a shape on the device (TuneOp.AttentionPath 200, TuneOp.DecodeSplits over tables), then read without measuring; every lane and count forced and the measured ones within float32 arithmetic of the float64 reference; on HIP devices", HipAttentionLanesMeasured),
@@ -759,6 +760,71 @@ internal abstract partial class Tests
         }
     }
 
+    // Lookup tables on HIP (HipBackend.LookupTables.cs): placed in system memory for good when an allocation finds the
+    // device at its limit, or at once (PlaceOnHost); never brought back or staged.
+    internal static void HipLookupTables(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        var offload = device.Backend.Offload!;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool offloading = ComputeResources.OffloadToHostMemory;
+        var owned = new List<Storage>();
+        var random = new Random(37);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        float[] Down(Storage s, int n)
+        {
+            var values = new float[n];
+            hip.Download(s, values);
+            return values;
+        }
+
+        Storage Up(float[] values)
+        {
+            var s = hip.Allocate(values.Length, zeroed: false);
+            owned.Add(s);
+            hip.Upload(values, s);
+            return s;
+        }
+
+        try
+        {
+            ComputeResources.OffloadToHostMemory = false;                    // the placement alone makes the room
+            const int N = 8195;
+            float[] e = Values(N);
+            var table = Up(e);
+            offload.MarkLookupTable(table);
+            long placed0 = hip.PlacedOnHost;
+            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (4L << 10);
+            var next = hip.Allocate(N, zeroed: false);
+            owned.Add(next);
+            Check(hip.PlacedOnHost > placed0 && HipBackend.OnHost(table) && !HipBackend.OnHost(next),
+                $"{device}: an allocation past the limit placed the marked lookup table in system memory for good, then fit in device memory");
+            ComputeResources.GpuMemoryLimit = limit;
+            AssertClose(e, Down(table, N), 0f, $"{device}: the placed table's values kept");
+            offload.Rebalance(makeRoom: false);
+            Check(HipBackend.OnHost(table), $"{device}: a placed table never comes back on its own");
+            Check(offload.Stage([table]) is null && HipBackend.OnHost(table), $"{device}: a placed table is never staged");
+            float[] o = Values(N);
+            var other = Up(o);
+            Check(offload.PlaceOnHost(other) && HipBackend.OnHost(other), $"{device}: PlaceOnHost places a table in system memory at once");
+            AssertClose(o, Down(other, N), 0f, $"{device}: its values kept");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.OffloadToHostMemory = offloading;
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+        }
+    }
+
     // The move guard's audit on HIP: every address the device test, the offload test and the moves read comes from inside
     // an operation or a move (HipBackend.CheckAddressReads throws otherwise, naming the path).
     internal static void HipAddressReads(Device device)
@@ -775,6 +841,8 @@ internal abstract partial class Tests
             HipDeviceMatchesCpu(device);
             HipOffloadSpills(device);
             HipOffloadMoves(device);
+            HipOffloadStaging(device);
+            HipLookupTables(device);
         }
         finally
         {

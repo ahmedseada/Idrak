@@ -69,6 +69,9 @@ internal sealed class HipStreamGate
     /// <summary>Whether this thread records now.</summary>
     internal bool RecordingHere => _gate.IsWriteLockHeld;
 
+    /// <summary>Whether this thread holds the gate, for reading or writing (a lookup table placement then does not wait: HipBackend.LookupTables.cs).</summary>
+    internal bool HeldHere => _gate.IsReadLockHeld || _gate.IsWriteLockHeld;
+
     /// <summary>A read hold of the gate (<see cref="Use"/>), released when disposed.</summary>
     internal readonly struct Reading(ReaderWriterLockSlim gate) : IDisposable
     {

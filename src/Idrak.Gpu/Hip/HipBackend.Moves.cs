@@ -70,7 +70,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     }
 
     // A move of live storages (Backend.BeginMove): Began false when it may not run now. Disposing it ends the move.
-    private Moving Move(bool wait) => new(this, BeginMove(wait));
+    private Moving Move(bool wait, bool lookupTablesOnly = false) => new(this, BeginMove(wait, lookupTablesOnly));
 
     private readonly struct Moving(HipBackend backend, bool began) : IDisposable
     {
@@ -483,6 +483,11 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     {
         ForgetStagingLocked(s);
         _cold.Remove(s);
+        if (_lookupTableCount > 0)
+        {
+            RemoveTableLocked(s);
+        }
+
         if (_awayCount > 0 && _away.Holds(s))
         {
             RemoveAwayLocked(s);

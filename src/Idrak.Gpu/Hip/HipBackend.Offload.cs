@@ -50,7 +50,7 @@ internal sealed unsafe partial class HipBackend
     {
         try
         {
-            var storage = (HipStorage)AllocateOn(length, zeroed, deviceOnly: true);
+            var storage = (HipStorage)AllocatePlacing(length, zeroed, deviceOnly: true);
             storage.DeviceOnly = true;                                     // never moved either (HipBackend.Moves.cs)
             return storage;
         }

@@ -19,12 +19,12 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
 
     // Offloading (HipBackend.Moves.cs; Storage's OffloadPriority and KeepOnHost), under the pool lock: whether it never
     // leaves device memory (AllocateDeviceOnly); while staged, the pinned block it lives in (Pointer then on a device copy:
-    // HipBackend.Staging.cs); its background copy under way; and its places in the backend's cold, away and prefetched
-    // sets (HipStorageSet; −1: none).
+    // HipBackend.Staging.cs); its background copy under way; and its places in the backend's cold, away, prefetched and
+    // lookup table sets (HipStorageSet; −1: none).
     public bool DeviceOnly;
     public HipHostBlock? Home;
     public (ulong Pointer, int Capacity, HipBackend.PrefetchBatch Batch)? PrefetchCopy;
-    public int ColdPlace = -1, AwayPlace = -1, PrefetchPlace = -1;
+    public int ColdPlace = -1, AwayPlace = -1, PrefetchPlace = -1, TablePlace = -1;
 }
 
 /// <summary>
@@ -249,11 +249,30 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     /// <summary>Memory kept free on this HIP device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB, as on CUDA).</summary>
     private long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _device.Limits.TotalMemory / 16);
 
-    public override Storage Allocate(int length, bool zeroed) => AllocateOn(length, zeroed, deviceOnly: false);
+    public override Storage Allocate(int length, bool zeroed) => AllocatePlacing(length, zeroed, deviceOnly: false);
+
+    // An allocation; when the device is at its limit or full with lookup tables on it, the tables to system memory for good
+    // first (HipBackend.LookupTables.cs), then the allocation again. Outside the stream gate, so the placement waits for
+    // other threads' operations (the move guard); while this thread holds the gate or measures, it runs only if no other
+    // thread is inside an operation.
+    private Storage AllocatePlacing(int length, bool zeroed, bool deviceOnly)
+    {
+        bool placed = false;
+        while (true)
+        {
+            if (AllocateOn(length, zeroed, deviceOnly, placed) is { } storage)
+            {
+                return storage;
+            }
+
+            placed = true;
+            PlaceLookupTables(wait: MayWaitForPlacement);
+        }
+    }
 
     // A block of device memory, or (offloading, `deviceOnly` not set) pinned system memory when the device is at its limit
-    // or full (HipBackend.Offload.cs).
-    private Storage AllocateOn(int length, bool zeroed, bool deviceOnly)
+    // or full (HipBackend.Offload.cs); null when it is and lookup tables could leave it first (not tried yet).
+    private Storage? AllocateOn(int length, bool zeroed, bool deviceOnly, bool tablesPlaced)
     {
         MakeCurrent();
         long bytes = BlockBytes(length);
@@ -261,6 +280,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         try
         {
             releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws when over the in-use limit
+        }
+        catch (ResourceLimitExceededException) when (!tablesPlaced && Volatile.Read(ref _lookupTableCount) > 0)
+        {
+            return null;                                                   // the lookup tables leave first; then the limit again
         }
         catch (ResourceLimitExceededException) when (!deviceOnly && HostOffload)
         {
@@ -290,7 +313,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 ReleaseCachedMemory();
             }
 
-            pointer = AllocateDevice(bytes, spill: !deviceOnly && HostOffload);
+            pointer = AllocateDevice(bytes, spill: !deviceOnly && HostOffload, tablesPlaced, out bool placeTables);
+            if (placeTables)
+            {
+                return null;                                               // the lookup tables leave first
+            }
+
             if (pointer == 0)
             {
                 return AllocateHost(length, zeroed);                        // the device is full: pinned system memory
@@ -371,10 +399,11 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     }
 
     // New device memory; a block fits when the HIP device keeps MemoryReserve free afterwards. Full: give back the cache and
-    // what unreachable tensors hold, and try once more; then 0 where the caller may `spill` to system memory, else the
-    // failure.
-    private ulong AllocateDevice(long bytes, bool spill = false)
+    // what unreachable tensors hold, and try once more; then 0 with `placeTables` where lookup tables on the device could
+    // leave it first (not tried yet), else 0 where the caller may `spill` to system memory, else the failure.
+    private ulong AllocateDevice(long bytes, bool spill, bool tablesPlaced, out bool placeTables)
     {
+        placeTables = false;
         bool Fits()
         {
             nuint free, total;
@@ -404,6 +433,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (result == ErrorOutOfMemory)
         {
+            if (!tablesPlaced && Volatile.Read(ref _lookupTableCount) > 0 && Volatile.Read(ref _recordingThread) == 0)
+            {
+                placeTables = true;                                        // lookup tables to system memory for good, then again
+                return 0;
+            }
+
             if (spill)
             {
                 return 0;
