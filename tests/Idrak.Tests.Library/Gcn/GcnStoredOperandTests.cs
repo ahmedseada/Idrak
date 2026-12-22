@@ -16,7 +16,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
     [
-        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine and layernorm fused, train and backward give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, and the product by a stored B (matmul_stored_f32, B and Bᵀ, batched) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
     ];
 
     internal static void GcnStoredOperands(Device device)
@@ -56,6 +56,16 @@ internal abstract partial class Tests
     // One kernel over a stored operand on `isa`: against the float32 kernel over its values, and against the CPU.
     private static void StoredOperandCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
     {
+        if (which == GcnKernels.StoredMatMul)
+        {
+            foreach (bool transposed in (bool[])[false, true])
+            {
+                StoredProductCase(isa, type, read, transposed, low, high, random);
+            }
+
+            return;
+        }
+
         string name = GcnKernels.StoredOperandNames[which];
         bool rows = which >= GcnKernels.StoredRmsNormAffine;
         int count = rows ? 3 : 40, cols = rows ? 1037 : 13, n = count * cols;
@@ -185,6 +195,42 @@ internal abstract partial class Tests
             double gap = Math.Abs((double)device[i] - expected[i]) / Math.Max(1.0, Math.Abs((double)expected[i]));
             Check(exact ? BitConverter.SingleToInt32Bits(device[i]) == BitConverter.SingleToInt32Bits(expected[i]) : gap <= RowsTolerance,
                 $"{what}: element {i} is {device[i]:R}, the CPU's {expected[i]:R}");
+        }
+    }
+
+    // The product by a stored B (B [k, n] or Bᵀ [n, k] a matrix, two of them) on `isa`: against the same kernel over float32
+    // words of B's values (its bits), and against the CPU's product over the stored B (within the row kernels' tolerance).
+    private static void StoredProductCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, bool transposed, float low, float high, Random random)
+    {
+        const int Batch = 2, M = 3, N = 37, K = 45;
+        int outputs = Batch * M * N, bValues = Batch * K * N;
+        string what = $"matmul_stored_f32 over {type.Name} ({isa}, {(transposed ? "Bᵀ" : "B")}, {Batch} of {M}x{N}x{K})";
+        float[] a = [.. Enumerable.Range(0, Batch * M * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+        float[] chosen = [.. Enumerable.Range(0, bValues).Select(_ => low + (float)random.NextDouble() * (high - low))];
+        var stored = new byte[(type.ByteCount(bValues) + 3) / 4 * 4];
+        type.Write(chosen, stored);
+        var values = new float[bValues];
+        type.Read(stored, values);
+        var plan = HipTypePlan.Of(type.Description!);
+        byte[] Bytes(float[] v) => MemoryMarshal.AsBytes(v.AsSpan()).ToArray();
+        ulong[] scalars = [M, N, K, transposed ? 1UL : 0UL, (ulong)outputs];
+        byte[][] typedBuffers = [Bytes(a), stored, new byte[4 * outputs], .. read.Table ? [Bytes(plan.Tables)] : Array.Empty<byte[]>()];
+        var typed = OperandDispatch(GcnKernels.StoredOperandKernel(read, GcnKernels.StoredMatMul), isa, typedBuffers, at => [.. at, .. scalars], (2, 1),
+            GcnKernels.StoredMatMulBlock, what);
+        var plain = OperandDispatch(GcnKernels.StoredOperandKernel(GcnKernels.Float32Words, GcnKernels.StoredMatMul), isa, [Bytes(a), Bytes(values), new byte[4 * outputs]],
+            at => [.. at, .. scalars], (2, 1), GcnKernels.StoredMatMulBlock, what + ", over float32 words");
+        Check(typed[2].AsSpan().SequenceEqual(plain[2]), $"{what}: not the float32 words' bits over the values the type reads");
+
+        var cpu = CpuBackend.Instance;
+        using var xs = Tensor.From(a, [Batch * M * K], Device.Cpu);
+        using var bs = Tensor.Stored(type, stored.AsSpan(0, (int)type.ByteCount(bValues)), [bValues], Device.Cpu);
+        using var cs = Tensor.Zeros([outputs], Device.Cpu);
+        cpu.BatchedMatMul(xs.Storage, bs.Storage, cs.Storage, Batch, M, N, K, false, transposed, 0f);
+        float[] expected = cs.ToArray(), device = MemoryMarshal.Cast<byte, float>(typed[2].AsSpan()).ToArray();
+        for (int i = 0; i < outputs; i++)
+        {
+            double gap = Math.Abs((double)device[i] - expected[i]) / Math.Max(1.0, Math.Abs((double)expected[i]));
+            Check(gap <= RowsTolerance, $"{what}: output {i} is {device[i]:R}, the CPU's {expected[i]:R}");
         }
     }
 

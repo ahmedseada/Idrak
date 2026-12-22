@@ -136,10 +136,17 @@ internal static partial class GcnKernels
 
     /// <summary>The kernels over stored operands a per-element type's module holds, in order (<see cref="StoredOperandKernel"/>'s <c>which</c>).</summary>
     internal static readonly string[] StoredOperandNames =
-        ["add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32"];
+        ["add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32", "matmul_stored_f32"];
 
     /// <summary>Places in <see cref="StoredOperandNames"/>.</summary>
-    internal const int StoredAddRow = 0, StoredBiasGelu = 1, StoredRmsNormAffine = 2, StoredLayerNorm = 3, StoredLayerNormTrain = 4, StoredLayerNormBackward = 5;
+    internal const int StoredAddRow = 0, StoredBiasGelu = 1, StoredRmsNormAffine = 2, StoredLayerNorm = 3, StoredLayerNormTrain = 4, StoredLayerNormBackward = 5,
+        StoredMatMul = 6;
+
+    /// <summary>Threads of a <c>matmul_stored_f32</c> block (a thread an output, grid-stride).</summary>
+    internal const int StoredMatMulBlock = 256;
+
+    /// <summary>The element read of float32's own words (tests: the stored product's kernel over float32 values, its bits the stored one's over its values).</summary>
+    internal static ElementRead Float32Words { get; } = new(4, 0, 32, HipRead.Float32, 0f, -1);
 
     /// <summary>
     /// The kernel <paramref name="which"/> of <see cref="StoredOperandNames"/> for operands read by <paramref name="read"/>:
@@ -157,8 +164,66 @@ internal static partial class GcnKernels
             StoredLayerNorm => LayerNorm(train: false, read),
             StoredLayerNormTrain => LayerNorm(train: true, read),
             StoredLayerNormBackward => LayerNormBackward(read),
+            StoredMatMul => MatMulStored(read),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, "not a stored operand's kernel"),
         };
+    }
+
+    // c[q, i, j] = Σ_p a[q, i, p] · B(q, p, j) over a B kept as stored, B [k, n] or (flags' bit 0) Bᵀ [n, k] a matrix (a
+    // recurrent layer's weights, CUDA's matmul_stored_f32): a thread an output, grid-stride, its sum over the depth's terms
+    // in order from 0, one fused multiply-add a term, each B value made float32 by its element read where the term uses it.
+    // Arguments: a, b, c (the table buffer, a table type's), m, n, k, flags, outputs (batch · m · n).
+    private static GcnKernelSource MatMulStored(ElementRead read)
+    {
+        var w = new ProductWriter("matmul_stored_f32");
+        int at = read.Table ? 32 : 24;
+        GcnArgument[] arguments =
+        [
+            GcnArgument.Buffer(0, "a"), GcnArgument.Buffer(8, "b"), GcnArgument.Buffer(16, "c"), .. read.Table ? [GcnArgument.Buffer(24, "tables")] : Array.Empty<GcnArgument>(),
+            GcnArgument.Value(at, 4, "m"), GcnArgument.Value(at + 4, 4, "n"), GcnArgument.Value(at + 8, 4, "k"), GcnArgument.Value(at + 12, 4, "flags"),
+            GcnArgument.Value(at + 16, 4, "outputs"),
+        ];
+        w.Head(arguments, StoredMatMulBlock, dispatch: true);
+        string a = w.Pointer("a"), b = w.Pointer("b"), c = w.Pointer("c"), m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k");
+        string flags = w.Scalar("flags"), outputs = w.Scalar("outputs"), tables = read.Table ? w.Pointer("tables") : "";
+        string index = w.GridIndex();
+        string rn = w.Reciprocal(n), rm = w.Reciprocal(m);
+
+        // B's step a term (n, or 1 for Bᵀ), its column's multiplier (1, or k for Bᵀ), a matrix's elements (k · n).
+        string step = w.S(), column = w.S(), matrix = w.S(), transposed = w.S();
+        w.L($"s_and_b32 {transposed}, {flags}, 1");
+        w.L($"s_cmp_lg_u32 {transposed}, 0");
+        w.L($"s_cselect_b32 {step}, 1, {n}");
+        w.L($"s_cselect_b32 {column}, {k}, 1");
+        w.L($"s_mul_i32 {matrix}, {k}, {n}");
+        w.GridLoop(outputs, index, () =>
+        {
+            var (row, col) = w.DivMod(index, n, rn);
+            var (q, _) = w.DivMod(row, m, rm);
+            string aAt = w.V(), bAt = w.V(), t = w.V(), sum = w.V(), av = w.V(), bv = w.V(), shift = w.V(), address = w.V(), p = w.S();
+            string loop = w.NewLabel(), end = w.NewLabel();
+            w.L($"v_mul_lo_u32 {aAt}, {row}, {k}");
+            w.L($"v_lshlrev_b32_e32 {aAt}, 2, {aAt}");
+            w.L($"v_mul_lo_u32 {bAt}, {q}, {matrix}");
+            w.L($"v_mul_lo_u32 {t}, {col}, {column}");
+            w.L($"v_add_u32_e32 {bAt}, {bAt}, {t}");
+            w.L($"v_mov_b32_e32 {sum}, 0");
+            w.L($"s_mov_b32 {p}, 0");
+            w.Label(loop);
+            w.L($"s_cmp_ge_u32 {p}, {k}");
+            w.L($"s_cbranch_scc1 {end}");
+            w.L($"global_load_dword {av}, {aAt}, {a}");
+            w.Block(read.Load(bv, shift, address, bAt, b) + read.Make(bv, shift, tables));
+            w.L($"v_fma_f32 {sum}, {av}, {bv}, {sum}");
+            w.L($"v_add_u32_e32 {aAt}, 4, {aAt}");
+            w.L($"v_add_u32_e32 {bAt}, {step}, {bAt}");
+            w.L($"s_add_u32 {p}, {p}, 1");
+            w.L($"s_branch {loop}");
+            w.Label(end);
+            w.L($"v_lshlrev_b32_e32 {t}, 2, {index}");
+            w.L($"global_store_dword {t}, {sum}, {c}");
+        });
+        return w.Source();
     }
 
     // Each line of `text` written by the element-wise writer.

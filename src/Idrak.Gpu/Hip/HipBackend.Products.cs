@@ -52,7 +52,13 @@ internal sealed unsafe partial class HipBackend
 
         if (StoredOperand(b))
         {
-            base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);   // a B kept as stored: the host's reads it in registers
+            // A B kept as stored: its type's own product (a thread an output, B read through its type in registers), else
+            // the host's, which reads it in registers too.
+            if (!StoredProduct(a, b, c, batch, m, n, k, transA, transB, beta))
+            {
+                base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);
+            }
+
             return;
         }
 
@@ -60,6 +66,27 @@ internal sealed unsafe partial class HipBackend
         {
             base.BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);
         }
+    }
+
+    // c = a · B (or a · Bᵀ) over a B kept as stored in a per-element type (HipBackend.StoredOperands.cs: matmul_stored_f32,
+    // CUDA's): a not transposed, beta 0, every byte offset within 32 bits; false otherwise (the host's).
+    private bool StoredProduct(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
+    {
+        long outputs = (long)batch * m * n;
+        if (transA || beta != 0f || k <= 0 || outputs > int.MaxValue || 4L * batch * k * Math.Max(m, n) > uint.MaxValue
+            || StoredOperandKernel(b, GcnKernels.StoredMatMul) is not ({ } function, var tables))
+        {
+            return false;
+        }
+
+        if (Profiling)
+        {
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}{(batch > 1 ? $" batch {batch}" : "")}"), 2.0 * outputs * k);
+        }
+
+        long blocks = Math.Clamp((outputs + GcnKernels.StoredMatMulBlock - 1) / GcnKernels.StoredMatMulBlock, 1, DeviceLimits.MaxGridDimX);
+        LaunchPacked(function, (uint)blocks, 1, 1, WithTables([P(a), P(b), P(c), U(m), U(n), U(k), transB ? 1UL : 0UL, U((int)outputs)], 3, tables));
+        return true;
     }
 
     public override bool MatMulBiasKernel(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k) =>

@@ -691,6 +691,20 @@ internal abstract partial class Tests
             cpu.RmsNormAffine(On(cpu, x2), cpuStoredGain, cy2, rows, cols, 1e-6f, 1f);
             AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with a bf16 gain");
 
+            // A product by a B stored as bf16 (a recurrent layer's weights): its type's own product (matmul_stored_f32) on the
+            // device, B read through its type in registers.
+            const int Depth = 24, Outputs = 19;
+            var cpuStoredB = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, Depth * Outputs, zeroed: true));
+            cpu.Copy(On(cpu, Values(Depth * Outputs)), cpuStoredB, Depth * Outputs);
+            var hipStoredB = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, Depth * Outputs, zeroed: true));
+            hip.Upload(Read(cpu, cpuStoredB, cpuStoredB.Length), hipStoredB);
+            float[] left = Values(rows * Depth);
+            var hipProduct = Keep(hip.Allocate(rows * Outputs, zeroed: true));
+            var cpuProduct = Keep(cpu.Allocate(rows * Outputs, zeroed: true));
+            Wired("a product by a bf16 B", () => hip.BatchedMatMul(On(hip, left), hipStoredB, hipProduct, 1, rows, Outputs, Depth, false, false, 0f));
+            cpu.BatchedMatMul(On(cpu, left), cpuStoredB, cpuProduct, 1, rows, Outputs, Depth, false, false, 0f);
+            AssertClose(Read(cpu, cpuProduct, rows * Outputs), Read(hip, hipProduct, rows * Outputs), 1e-4f, "a product by a bf16 B");
+
             // Every other kernel against the CPU: the same inputs on both, the outputs starting from the same values (for the
             // products' beta and the accumulating copies), every output compared.
             void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false)
