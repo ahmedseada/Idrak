@@ -29,14 +29,27 @@ internal sealed unsafe partial class CudaBackend
         base.StoredMatMulKernel(x, weight, y, m, n, k);
     }
 
-    // The kernel adding a product's k splits in split order (PtxKernels.SplitSum), loaded on first use.
-    private CudaFunction? _splitSum;
+    // The kernels adding a product's k splits in split order (PtxKernels.SplitSum: split_sum_parts writes their sum,
+    // split_add_parts adds it to what the output holds, times beta), loaded together on first use.
+    private CudaFunction? _splitSum, _splitAdd;
 
     private CudaFunction? SplitSum()
     {
+        LoadSplitSums();
+        return _splitSum;
+    }
+
+    private CudaFunction? SplitAdd()
+    {
+        LoadSplitSums();
+        return _splitAdd;
+    }
+
+    private void LoadSplitSums()
+    {
         if (_splitSum != IntPtr.Zero)
         {
-            return _splitSum;
+            return;
         }
 
         lock (_typedLock)
@@ -44,11 +57,11 @@ internal sealed unsafe partial class CudaBackend
             if (_splitSum == IntPtr.Zero)
             {
                 var ((name, _), text) = Ptx(PtxKernels.SplitSum, made => made.Source);
-                _splitSum = LoadDynamicModule(name, [name], text, [0], out string? reason) is { } kernels ? kernels[0]
-                    : throw new CudaException($"The described lane's split sum did not load: {reason}");
+                var kernels = LoadDynamicModule(name, [name, "split_add_parts"], text, [0, 0], out string? reason)
+                    ?? throw new CudaException($"The described lane's split sum did not load: {reason}");
+                _splitAdd = kernels[1];
+                _splitSum = kernels[0];
             }
-
-            return _splitSum;
         }
     }
 

@@ -17,7 +17,11 @@ internal static partial class PtxKernels
     // A numbered register's name ("%v3"), formatted alike on every machine.
     private static string R(string prefix, int number) => string.Create(CultureInfo.InvariantCulture, $"{prefix}{number}");
 
-    /// <summary>y[e] = part[0, e] + part[1, e] + ... in split order: a product's k splits ([splits, count]) added once.</summary>
+    /// <summary>
+    /// The split sums' module: split_sum_parts, y[e] = part[0, e] + part[1, e] + ... in split order (a product's k splits,
+    /// [splits, count], added once); and split_add_parts, y[e] = y[e] · beta + (part[0, e] + part[1, e] + ...), the splits
+    /// added in order and then to what y holds once, as an unsplit product with beta adds its sum (fma.rn).
+    /// </summary>
     internal static (string Name, string Source) SplitSum(PtxHeader header) => ("split_sum_parts", $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n" + $$"""
         .visible .entry split_sum_parts(
             .param .u64 p_part, .param .u64 p_y, .param .u32 p_count, .param .u32 p_splits
@@ -54,6 +58,49 @@ internal static partial class PtxKernels
             bra SPLIT;
         STORE:
             add.u64 %rd6, %rd3, %rd2;
+            st.global.f32 [%rd6], %f1;
+        DONE:
+            ret;
+        }
+
+        .visible .entry split_add_parts(
+            .param .u64 p_part, .param .u64 p_y, .param .u32 p_count, .param .u32 p_splits, .param .f32 p_beta
+        )
+        .maxntid 256, 1, 1
+        {{EntryOpen()}}
+            .reg .pred %p<4>;
+            .reg .b32 %r<8>;
+            .reg .f32 %f<6>;
+            .reg .b64 %rd<8>;
+            ld.param.u64 %rd1, [p_part];
+            ld.param.u64 %rd2, [p_y];
+            cvta.to.global.u64 %rd1, %rd1;
+            cvta.to.global.u64 %rd2, %rd2;
+            ld.param.u32 %r1, [p_count];
+            ld.param.u32 %r2, [p_splits];
+            ld.param.f32 %f4, [p_beta];
+            mov.u32 %r3, %ctaid.x;
+            mov.u32 %r4, %tid.x;
+            mad.lo.u32 %r3, %r3, 256, %r4;
+            setp.ge.u32 %p0, %r3, %r1;
+            @%p0 bra DONE;
+            mul.wide.u32 %rd3, %r3, 4;
+            add.u64 %rd4, %rd3, %rd1;
+            mul.wide.u32 %rd5, %r1, 4;
+            ld.global.f32 %f1, [%rd4];
+            mov.u32 %r5, 1;
+        SPLIT:
+            setp.ge.u32 %p1, %r5, %r2;
+            @%p1 bra STORE;
+            add.u64 %rd4, %rd4, %rd5;
+            ld.global.f32 %f2, [%rd4];
+            add.rn.f32 %f1, %f1, %f2;
+            add.u32 %r5, %r5, 1;
+            bra SPLIT;
+        STORE:
+            add.u64 %rd6, %rd3, %rd2;
+            ld.global.f32 %f3, [%rd6];
+            fma.rn.f32 %f1, %f3, %f4, %f1;
             st.global.f32 [%rd6], %f1;
         DONE:
             ret;

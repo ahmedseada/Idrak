@@ -172,7 +172,8 @@ internal sealed unsafe partial class CudaBackend
     // The register-blocked product over a stored B where it takes the shape (as the float32 product's tiles: rows and
     // columns of 64 and more, a depth of 8 and more, within the device's grid). Its candidates, as the float32 product's:
     // gemm64_f32 and gemm128_f32 (64, 128), and where neither operand is transposed, one batch entry, n and k whole fours on
-    // 16 bytes, the register-tiled shapes (1000 + 100 · shape + 1: k not split); the formula's tile from the
+    // 16 bytes, the register-tiled shapes by their k splits (TiledCandidates: 1000 + 100 · shape + split count, each
+    // split's sums in the partials, added in split order, then to c once where beta is not 0); the formula's tile from the
     // multiprocessors (128 where every one gets a block, else 64), then measured once per shape (TuneOp.FloatTile, a variant
     // of its own by the stored type's bytes), read without allocating once known. False where it does not take the shape.
     private bool StoredTiles(StoredOperandFunctions stored, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
@@ -187,16 +188,13 @@ internal sealed unsafe partial class CudaBackend
         int formula = tiles128 >= Math.Max(1, _multiprocessors) ? 128 : 64;
         var p = new StoredTileProduct(P(a), P(b), P(c), m, n, k, batch, transA, transB, beta);
         bool tiled = !transA && !transB && batch == 1 && n % 4 == 0 && k % 4 == 0 && ((p.A | p.B | p.C) & 15) == 0;
-        Span<int> candidates = stackalloc int[2 + PtxKernels.GemmTiles.Length];
+        Span<int> candidates = stackalloc int[2 + PtxKernels.GemmTiles.Length * SplitCountsLength];
         int count = 0;
         candidates[count++] = 64;
         candidates[count++] = 128;
-        for (int shape = 0; tiled && shape < PtxKernels.GemmTiles.Length; shape++)
+        if (tiled)
         {
-            if (stored.Tiled(shape) is not null)
-            {
-                candidates[count++] = 1000 + 100 * shape + 1;
-            }
+            count += TiledCandidates(stored, m, n, k, candidates[count..]);
         }
 
         var key = new TuneKey(TuneOp.FloatTile, 100 + 10 * (int)b.Type.ByteCount(1) + (transA ? 2 : 0) + (transB ? 1 : 0) + (tiled ? 4 : 0), TuneSizes.Class(m), n, k,
@@ -230,15 +228,63 @@ internal sealed unsafe partial class CudaBackend
         return tile;
     }
 
-    // One candidate: gemm64_f32 or gemm128_f32 (64, 128), or a register-tiled shape (1000 + 100 · shape + 1, k whole).
+    // The register-tiled shapes' candidates over a stored B for c [m, n] of depth k, into `into` (returns how many): each
+    // shape of the type's module within the device's grid, by its k splits (1000 + 100 · shape + split count) as the
+    // float32 product's (FloatTiled): whole steps of 8 a split, two at least, up to four waves of blocks on the device's
+    // multiprocessors and the grid's z, the partials ([splits, m, n]) within what one launch addresses.
+    private int TiledCandidates(StoredOperandFunctions stored, int m, int n, int k, Span<int> into)
+    {
+        int maxGridY = _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535, maxGridZ = _limits.MaxGridZ > 0 ? _limits.MaxGridZ : 65535;
+        Span<int> splits = stackalloc int[SplitCountsLength];
+        int count = 0, steps = (k + 7) / 8;
+        long outputs = Math.Max(1L, (long)m * n);
+        for (int shape = 0; shape < PtxKernels.GemmTiles.Length; shape++)
+        {
+            var (rows, columns) = PtxKernels.GemmTiles[shape];
+            if (stored.Tiled(shape) is null || (m + rows - 1) / rows > maxGridY)
+            {
+                continue;
+            }
+
+            long tiles = (long)((m + rows - 1) / rows) * ((n + columns - 1) / columns);
+            long most = Math.Min(Math.Min(4L * Math.Max(1, _multiprocessors) / Math.Max(1, tiles), Math.Min(64, steps / 2)), Math.Min(maxGridZ, int.MaxValue / outputs));
+            int splitCount = SplitCounts((int)Math.Max(1, most), splits);
+            for (int i = 0; i < splitCount; i++)
+            {
+                into[count++] = 1000 + 100 * shape + splits[i];
+            }
+        }
+
+        return count;
+    }
+
+    // One candidate: gemm64_f32 or gemm128_f32 (64, 128), or a register-tiled shape by its k splits (1000 + 100 · shape +
+    // split count): unsplit, into the target (y · beta + sum); split, each split's sums into the partials, then added in
+    // split order into the target (split_sum_parts where beta is 0, else split_add_parts: target · beta + their sum).
     private void LaunchStoredTile(StoredOperandFunctions stored, in StoredTileProduct p, int tile, ulong target)
     {
         if (tile >= 1000)
         {
-            int shape = (tile - 1000) / 100;
+            int shape = (tile - 1000) / 100, wanted = Math.Max(1, (tile - 1000) % 100);
             var (rows, columns) = PtxKernels.GemmTiles[shape];
-            Launch(stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), 1, 256, 1,
-                p.A, p.B, target, U(p.M), U(p.N), U(p.K), F(p.Beta), U((p.K + 7) / 8 * 8), 0UL);
+            int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
+            long mn = (long)p.M * p.N;
+            ulong parts = used == 1 ? target : P(_splitPartials.Get(this, checked((int)(used * mn))));
+            Launch(stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), (uint)used, 256, 1,
+                p.A, p.B, parts, U(p.M), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
+            if (used > 1)
+            {
+                uint blocks = (uint)((mn + 255) / 256);
+                if (p.Beta == 0f)
+                {
+                    Launch(SplitSum(), blocks, 1, 256, 1, parts, target, U((int)mn), U(used));
+                }
+                else
+                {
+                    Launch(SplitAdd(), blocks, 1, 256, 1, parts, target, U((int)mn), U(used), F(p.Beta));
+                }
+            }
+
             return;
         }
 
