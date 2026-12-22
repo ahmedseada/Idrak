@@ -358,6 +358,7 @@ internal sealed unsafe partial class VulkanBackend
 
     // A product of more than 8 rows by the prompt lanes (VulkanBackend.Described.Prompt.cs: the tiles, this rows lane in
     // passes of 8 among them), of at most 8 by the lanes here.
+    [ReadsStored(nameof(weight))]
     public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         if (!(m > 8 ? PromptProduct(x, weight, y, m, n, k) : StoredProduct(x, weight, y, m, n, k)))

@@ -25,6 +25,7 @@ internal sealed unsafe partial class VulkanBackend
         public VulkanKernel Any { get; } = any;
     }
 
+    [ReadsStored(nameof(weight))]
     public override void StoredGradientKernel(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
         if (!DescribedGradient(dy, weight, dx, m, n, k))

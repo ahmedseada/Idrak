@@ -31,7 +31,7 @@ internal abstract partial class Tests
         "CreateHostStaging", "PrefersComposedAttention", "Copy", "Copy2D",
         "ResetPeakMemoryUsage", "LiveStorages", "UploadRange", "Dispose", "StoredMatMulManyAvailable", "StoredEpilogueFused", "MergesAttention", "Reads", "RefuseType", "ReadRate",
         "StoredProductWays", "StoredProductWay", "StoredProductRounding", "XRoundingWriters", "XRoundingWriter", "StoredXLayout",
-        "PassBegins", "PassEnds", "StoredKeyValueRefusal", "ExportChoices", "ImportChoices", "FollowChoices", "LeaveChoices",
+        "PassBegins", "PassEnds", "StoredKeyValueRefusal", "ExportChoices", "ImportChoices", "FollowChoices", "LeaveChoices", "StoredGradientTakes",
     ];
 
     internal static void OperationsMatchBackend(Device device)

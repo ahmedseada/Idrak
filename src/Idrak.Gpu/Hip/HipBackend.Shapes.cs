@@ -65,6 +65,7 @@ internal sealed unsafe partial class HipBackend
         LaunchShape(f, (int)n, 0, P(position), P(mask), U(capacity), U((int)n));
     }
 
+    [ReadsStored(nameof(table), nameof(indices))]
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
         long n = (long)count * dim;
@@ -145,6 +146,7 @@ internal sealed unsafe partial class HipBackend
     // through its type, never its words as floats.
     // x kept as a per-element type into float32's y (a recurrent layer's weights into the float32 Uᵀ its gradient's step
     // kernels read): permute_f32's copy of its type (HipBackend.StoredOperands.cs), each element read through the type.
+    [ReadsStored(nameof(x), nameof(y))]
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
         const int R = GcnKernels.ShapePermuteRank;

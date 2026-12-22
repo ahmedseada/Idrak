@@ -298,6 +298,7 @@ internal sealed partial class VulkanBackend
     // sets it back), made zeroed the first time the pass runs outside a graph's recording.
     private Storage? _epilogueCount;
 
+    [ReadsStored(nameof(weight), nameof(gain))]
     public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset)
     {

@@ -126,6 +126,7 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertStoredGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden,
         int rows, int most, int k, int n, int activation)
     {
@@ -169,6 +170,7 @@ internal sealed unsafe partial class CudaBackend
         RunExperts(x, offsets, gates, ups, hidden, rows, most, k, n, activation);
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
     {
         if (rows <= 0 || n <= 0)

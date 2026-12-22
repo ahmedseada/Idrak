@@ -1290,6 +1290,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     public override void MulAddKernel(Storage a, Storage b, Storage c, int n) => Launch1D(_mulAdd, n, P(a), P(b), P(c), U(n));
 
+    [ReadsStored(nameof(v))]
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
         if (StoredRowVector(a, v, c, rows, cols, gelu: false))
@@ -1386,6 +1387,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // Row groups of GemvRows one few-row launch takes (grid y).
     private const int FewRowGroups = 2;
 
+    [ReadsStored(nameof(b))]
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         if (m == 0 || n == 0 || batch == 0)

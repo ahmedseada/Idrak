@@ -32,6 +32,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Fill(Storage y, int n, float value)
     {
+        if (_storedReads is { } storedReads && (((y.OtherWords ? 1UL : 0UL)) & ~storedReads[OperationIndex.Fill]) != 0)
+        {
+            FillStored(y, n, value);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             FillKernel(y, n, value);
@@ -67,6 +73,16 @@ public abstract partial class Backend
         }
     }
 
+    // Fill with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FillStored(Storage y, int n, float value)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Fill);
+        StoredRouted(OperationIndex.Fill);
+        FillOnHost(y, n, value);
+    }
+
     // Fill on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void FillGuarded(Storage y, int n, float value)
@@ -94,6 +110,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Unary(UnaryOp op, Storage x, Storage y, int n)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Unary]) != 0)
+        {
+            UnaryStored(op, x, y, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             UnaryKernel(op, x, y, n);
@@ -129,6 +151,16 @@ public abstract partial class Backend
         }
     }
 
+    // Unary with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void UnaryStored(UnaryOp op, Storage x, Storage y, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Unary);
+        StoredRouted(OperationIndex.Unary);
+        UnaryOnHost(op, x, y, n);
+    }
+
     // Unary on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void UnaryGuarded(UnaryOp op, Storage x, Storage y, int n)
@@ -156,6 +188,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void UnaryBackward(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (dy.OtherWords ? 4UL : 0UL) | (dx.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.UnaryBackward]) != 0)
+        {
+            UnaryBackwardStored(op, x, y, dy, dx, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             UnaryBackwardKernel(op, x, y, dy, dx, n);
@@ -191,6 +229,16 @@ public abstract partial class Backend
         }
     }
 
+    // UnaryBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void UnaryBackwardStored(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.UnaryBackward);
+        StoredRouted(OperationIndex.UnaryBackward);
+        UnaryBackwardOnHost(op, x, y, dy, dx, n);
+    }
+
     // UnaryBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void UnaryBackwardGuarded(UnaryOp op, Storage x, Storage y, Storage dy, Storage dx, int n)
@@ -218,6 +266,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Binary(BinaryOp op, Storage a, Storage b, Storage c, int n)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (c.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.Binary]) != 0)
+        {
+            BinaryStored(op, a, b, c, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BinaryKernel(op, a, b, c, n);
@@ -253,6 +307,16 @@ public abstract partial class Backend
         }
     }
 
+    // Binary with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BinaryStored(BinaryOp op, Storage a, Storage b, Storage c, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Binary);
+        StoredRouted(OperationIndex.Binary);
+        BinaryOnHost(op, a, b, c, n);
+    }
+
     // Binary on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BinaryGuarded(BinaryOp op, Storage a, Storage b, Storage c, int n)
@@ -283,6 +347,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ExtremumBackward(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (dy.OtherWords ? 4UL : 0UL) | (da is { OtherWords: true } ? 8UL : 0UL) | (db is { OtherWords: true } ? 16UL : 0UL)) & ~storedReads[OperationIndex.ExtremumBackward]) != 0)
+        {
+            ExtremumBackwardStored(op, a, b, dy, da, db, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ExtremumBackwardKernel(op, a, b, dy, da, db, n);
@@ -318,6 +388,16 @@ public abstract partial class Backend
         }
     }
 
+    // ExtremumBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExtremumBackwardStored(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExtremumBackward);
+        StoredRouted(OperationIndex.ExtremumBackward);
+        ExtremumBackwardOnHost(op, a, b, dy, da, db, n);
+    }
+
     // ExtremumBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ExtremumBackwardGuarded(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
@@ -345,6 +425,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Pow(Storage x, Storage y, int n, float exponent)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Pow]) != 0)
+        {
+            PowStored(x, y, n, exponent);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             PowKernel(x, y, n, exponent);
@@ -380,6 +466,16 @@ public abstract partial class Backend
         }
     }
 
+    // Pow with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void PowStored(Storage x, Storage y, int n, float exponent)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Pow);
+        StoredRouted(OperationIndex.Pow);
+        PowOnHost(x, y, n, exponent);
+    }
+
     // Pow on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void PowGuarded(Storage x, Storage y, int n, float exponent)
@@ -407,6 +503,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PowBackward(Storage x, Storage dy, Storage dx, int n, float exponent)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.PowBackward]) != 0)
+        {
+            PowBackwardStored(x, dy, dx, n, exponent);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             PowBackwardKernel(x, dy, dx, n, exponent);
@@ -442,6 +544,16 @@ public abstract partial class Backend
         }
     }
 
+    // PowBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void PowBackwardStored(Storage x, Storage dy, Storage dx, int n, float exponent)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.PowBackward);
+        StoredRouted(OperationIndex.PowBackward);
+        PowBackwardOnHost(x, dy, dx, n, exponent);
+    }
+
     // PowBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void PowBackwardGuarded(Storage x, Storage dy, Storage dx, int n, float exponent)
@@ -469,6 +581,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Clamp(Storage x, Storage y, int n, float min, float max)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Clamp]) != 0)
+        {
+            ClampStored(x, y, n, min, max);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ClampKernel(x, y, n, min, max);
@@ -504,6 +622,16 @@ public abstract partial class Backend
         }
     }
 
+    // Clamp with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ClampStored(Storage x, Storage y, int n, float min, float max)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Clamp);
+        StoredRouted(OperationIndex.Clamp);
+        ClampOnHost(x, y, n, min, max);
+    }
+
     // Clamp on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ClampGuarded(Storage x, Storage y, int n, float min, float max)
@@ -531,6 +659,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ClampBackward(Storage x, Storage dy, Storage dx, int n, float min, float max)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ClampBackward]) != 0)
+        {
+            ClampBackwardStored(x, dy, dx, n, min, max);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ClampBackwardKernel(x, dy, dx, n, min, max);
@@ -566,6 +700,16 @@ public abstract partial class Backend
         }
     }
 
+    // ClampBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ClampBackwardStored(Storage x, Storage dy, Storage dx, int n, float min, float max)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ClampBackward);
+        StoredRouted(OperationIndex.ClampBackward);
+        ClampBackwardOnHost(x, dy, dx, n, min, max);
+    }
+
     // ClampBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ClampBackwardGuarded(Storage x, Storage dy, Storage dx, int n, float min, float max)
@@ -593,6 +737,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LeakyRelu(Storage x, Storage y, int n, float slope)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.LeakyRelu]) != 0)
+        {
+            LeakyReluStored(x, y, n, slope);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LeakyReluKernel(x, y, n, slope);
@@ -628,6 +778,16 @@ public abstract partial class Backend
         }
     }
 
+    // LeakyRelu with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LeakyReluStored(Storage x, Storage y, int n, float slope)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LeakyRelu);
+        StoredRouted(OperationIndex.LeakyRelu);
+        LeakyReluOnHost(x, y, n, slope);
+    }
+
     // LeakyRelu on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LeakyReluGuarded(Storage x, Storage y, int n, float slope)
@@ -655,6 +815,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LeakyReluBackward(Storage x, Storage dy, Storage dx, int n, float slope)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.LeakyReluBackward]) != 0)
+        {
+            LeakyReluBackwardStored(x, dy, dx, n, slope);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LeakyReluBackwardKernel(x, dy, dx, n, slope);
@@ -690,6 +856,16 @@ public abstract partial class Backend
         }
     }
 
+    // LeakyReluBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LeakyReluBackwardStored(Storage x, Storage dy, Storage dx, int n, float slope)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LeakyReluBackward);
+        StoredRouted(OperationIndex.LeakyReluBackward);
+        LeakyReluBackwardOnHost(x, dy, dx, n, slope);
+    }
+
     // LeakyReluBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LeakyReluBackwardGuarded(Storage x, Storage dy, Storage dx, int n, float slope)
@@ -717,6 +893,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Where(Storage condition, Storage a, Storage b, Storage y, int n)
     {
+        if (_storedReads is { } storedReads && (((condition.OtherWords ? 1UL : 0UL) | (a.OtherWords ? 2UL : 0UL) | (b.OtherWords ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.Where]) != 0)
+        {
+            WhereStored(condition, a, b, y, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             WhereKernel(condition, a, b, y, n);
@@ -752,6 +934,16 @@ public abstract partial class Backend
         }
     }
 
+    // Where with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WhereStored(Storage condition, Storage a, Storage b, Storage y, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Where);
+        StoredRouted(OperationIndex.Where);
+        WhereOnHost(condition, a, b, y, n);
+    }
+
     // Where on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WhereGuarded(Storage condition, Storage a, Storage b, Storage y, int n)
@@ -779,6 +971,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WhereBackward(Storage condition, Storage dy, Storage? da, Storage? db, int n)
     {
+        if (_storedReads is { } storedReads && (((condition.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (da is { OtherWords: true } ? 4UL : 0UL) | (db is { OtherWords: true } ? 8UL : 0UL)) & ~storedReads[OperationIndex.WhereBackward]) != 0)
+        {
+            WhereBackwardStored(condition, dy, da, db, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             WhereBackwardKernel(condition, dy, da, db, n);
@@ -814,6 +1012,16 @@ public abstract partial class Backend
         }
     }
 
+    // WhereBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WhereBackwardStored(Storage condition, Storage dy, Storage? da, Storage? db, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.WhereBackward);
+        StoredRouted(OperationIndex.WhereBackward);
+        WhereBackwardOnHost(condition, dy, da, db, n);
+    }
+
     // WhereBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WhereBackwardGuarded(Storage condition, Storage dy, Storage? da, Storage? db, int n)
@@ -841,6 +1049,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Affine(Storage x, Storage y, int n, float alpha, float beta)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Affine]) != 0)
+        {
+            AffineStored(x, y, n, alpha, beta);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AffineKernel(x, y, n, alpha, beta);
@@ -876,6 +1090,16 @@ public abstract partial class Backend
         }
     }
 
+    // Affine with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AffineStored(Storage x, Storage y, int n, float alpha, float beta)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Affine);
+        StoredRouted(OperationIndex.Affine);
+        AffineOnHost(x, y, n, alpha, beta);
+    }
+
     // Affine on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AffineGuarded(Storage x, Storage y, int n, float alpha, float beta)
@@ -903,6 +1127,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Axpy(Storage x, Storage y, int n, float alpha)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Axpy]) != 0)
+        {
+            AxpyStored(x, y, n, alpha);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AxpyKernel(x, y, n, alpha);
@@ -938,6 +1168,16 @@ public abstract partial class Backend
         }
     }
 
+    // Axpy with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AxpyStored(Storage x, Storage y, int n, float alpha)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Axpy);
+        StoredRouted(OperationIndex.Axpy);
+        AxpyOnHost(x, y, n, alpha);
+    }
+
     // Axpy on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AxpyGuarded(Storage x, Storage y, int n, float alpha)
@@ -965,6 +1205,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void MulAdd(Storage a, Storage b, Storage c, int n)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (c.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.MulAdd]) != 0)
+        {
+            MulAddStored(a, b, c, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             MulAddKernel(a, b, c, n);
@@ -1000,6 +1246,16 @@ public abstract partial class Backend
         }
     }
 
+    // MulAdd with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MulAddStored(Storage a, Storage b, Storage c, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MulAdd);
+        StoredRouted(OperationIndex.MulAdd);
+        MulAddOnHost(a, b, c, n);
+    }
+
     // MulAdd on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void MulAddGuarded(Storage a, Storage b, Storage c, int n)
@@ -1027,6 +1283,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddRowVector(Storage a, Storage v, Storage c, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (v.OtherWords ? 2UL : 0UL) | (c.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.AddRowVector]) != 0)
+        {
+            AddRowVectorStored(a, v, c, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AddRowVectorKernel(a, v, c, rows, cols);
@@ -1062,6 +1324,16 @@ public abstract partial class Backend
         }
     }
 
+    // AddRowVector with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddRowVectorStored(Storage a, Storage v, Storage c, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddRowVector);
+        StoredRouted(OperationIndex.AddRowVector);
+        AddRowVectorOnHost(a, v, c, rows, cols);
+    }
+
     // AddRowVector on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddRowVectorGuarded(Storage a, Storage v, Storage c, int rows, int cols)
@@ -1089,6 +1361,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SumRows(Storage x, Storage y, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.SumRows]) != 0)
+        {
+            SumRowsStored(x, y, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SumRowsKernel(x, y, rows, cols);
@@ -1124,6 +1402,16 @@ public abstract partial class Backend
         }
     }
 
+    // SumRows with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SumRowsStored(Storage x, Storage y, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SumRows);
+        StoredRouted(OperationIndex.SumRows);
+        SumRowsOnHost(x, y, rows, cols);
+    }
+
     // SumRows on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SumRowsGuarded(Storage x, Storage y, int rows, int cols)
@@ -1151,6 +1439,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Sum(Storage x, Storage result, int n, float scale)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (result.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Sum]) != 0)
+        {
+            SumStored(x, result, n, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SumKernel(x, result, n, scale);
@@ -1186,6 +1480,16 @@ public abstract partial class Backend
         }
     }
 
+    // Sum with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SumStored(Storage x, Storage result, int n, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Sum);
+        StoredRouted(OperationIndex.Sum);
+        SumOnHost(x, result, n, scale);
+    }
+
     // Sum on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SumGuarded(Storage x, Storage result, int n, float scale)
@@ -1213,6 +1517,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AxpyAt(Storage x, Storage y, int offset, float alpha)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AxpyAt]) != 0)
+        {
+            AxpyAtStored(x, y, offset, alpha);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AxpyAtKernel(x, y, offset, alpha);
@@ -1248,6 +1558,16 @@ public abstract partial class Backend
         }
     }
 
+    // AxpyAt with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AxpyAtStored(Storage x, Storage y, int offset, float alpha)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AxpyAt);
+        StoredRouted(OperationIndex.AxpyAt);
+        AxpyAtOnHost(x, y, offset, alpha);
+    }
+
     // AxpyAt on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AxpyAtGuarded(Storage x, Storage y, int offset, float alpha)
@@ -1275,6 +1595,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddBroadcastScalar(Storage s, Storage y, int n, float scale)
     {
+        if (_storedReads is { } storedReads && (((s.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AddBroadcastScalar]) != 0)
+        {
+            AddBroadcastScalarStored(s, y, n, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AddBroadcastScalarKernel(s, y, n, scale);
@@ -1310,6 +1636,16 @@ public abstract partial class Backend
         }
     }
 
+    // AddBroadcastScalar with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddBroadcastScalarStored(Storage s, Storage y, int n, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddBroadcastScalar);
+        StoredRouted(OperationIndex.AddBroadcastScalar);
+        AddBroadcastScalarOnHost(s, y, n, scale);
+    }
+
     // AddBroadcastScalar on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddBroadcastScalarGuarded(Storage s, Storage y, int n, float scale)
@@ -1340,6 +1676,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void MatMulMany(Storage a, int m, int k, ReadOnlySpan<(Storage Weight, Storage? Bias, Storage Output, int Columns)> products)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL)) & ~storedReads[OperationIndex.MatMulMany]) != 0)
+        {
+            MatMulManyStored(a, m, k, products);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             MatMulManyKernel(a, m, k, products);
@@ -1373,6 +1715,16 @@ public abstract partial class Backend
         {
             MatMulManyKernel(a, m, k, products);
         }
+    }
+
+    // MatMulMany with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MatMulManyStored(Storage a, int m, int k, ReadOnlySpan<(Storage Weight, Storage? Bias, Storage Output, int Columns)> products)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MatMulMany);
+        StoredRouted(OperationIndex.MatMulMany);
+        MatMulManyComposed(a, m, k, products);
     }
 
     // MatMulMany on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -1411,6 +1763,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MatMulBias(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (bias.OtherWords ? 4UL : 0UL) | (c.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.MatMulBias]) != 0)
+        {
+            return MatMulBiasStored(a, b, bias, c, m, n, k);
+        }
+
         return _kernels is null && _moves is null ? MatMulBiasKernel(a, b, bias, c, m, n, k) : ReferenceEquals(_kernels, s_guardedKernels) ? MatMulBiasGuarded(a, b, bias, c, m, n, k) : MatMulBiasScoped(a, b, bias, c, m, n, k);
     }
 
@@ -1425,6 +1782,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? MatMulBiasGuarded(a, b, bias, c, m, n, k) : MatMulBiasKernel(a, b, bias, c, m, n, k);
+    }
+
+    // MatMulBias with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool MatMulBiasStored(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MatMulBias);
+        StoredRouted(OperationIndex.MatMulBias);
+        return default;
     }
 
     // MatMulBias on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -1447,6 +1814,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SumColumns(Storage x, long offset, int ld, Storage y, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.SumColumns]) != 0)
+        {
+            SumColumnsStored(x, offset, ld, y, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SumColumnsKernel(x, offset, ld, y, rows, cols);
@@ -1482,6 +1855,16 @@ public abstract partial class Backend
         }
     }
 
+    // SumColumns with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SumColumnsStored(Storage x, long offset, int ld, Storage y, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SumColumns);
+        StoredRouted(OperationIndex.SumColumns);
+        SumColumnsOnHost(x, offset, ld, y, rows, cols);
+    }
+
     // SumColumns on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SumColumnsGuarded(Storage x, long offset, int ld, Storage y, int rows, int cols)
@@ -1509,6 +1892,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddDropout(Storage residual, Storage x, Storage output, int n, float p, uint seed)
     {
+        if (_storedReads is { } storedReads && (((residual.OtherWords ? 1UL : 0UL) | (x.OtherWords ? 2UL : 0UL) | (output.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.AddDropout]) != 0)
+        {
+            AddDropoutStored(residual, x, output, n, p, seed);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AddDropoutKernel(residual, x, output, n, p, seed);
@@ -1544,6 +1933,16 @@ public abstract partial class Backend
         }
     }
 
+    // AddDropout with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddDropoutStored(Storage residual, Storage x, Storage output, int n, float p, uint seed)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddDropout);
+        StoredRouted(OperationIndex.AddDropout);
+        AddDropoutComposed(residual, x, output, n, p, seed);
+    }
+
     // AddDropout on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddDropoutGuarded(Storage residual, Storage x, Storage output, int n, float p, uint seed)
@@ -1571,6 +1970,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BatchedMatMul(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (c.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.BatchedMatMul]) != 0)
+        {
+            BatchedMatMulStored(a, b, c, batch, m, n, k, transA, transB, beta);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BatchedMatMulKernel(a, b, c, batch, m, n, k, transA, transB, beta);
@@ -1606,6 +2011,16 @@ public abstract partial class Backend
         }
     }
 
+    // BatchedMatMul with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BatchedMatMulStored(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BatchedMatMul);
+        StoredRouted(OperationIndex.BatchedMatMul);
+        BatchedMatMulOnHost(a, b, c, batch, m, n, k, transA, transB, beta);
+    }
+
     // BatchedMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BatchedMatMulGuarded(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
@@ -1633,6 +2048,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Softmax(Storage x, Storage y, int rows, int cols, bool log)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Softmax]) != 0)
+        {
+            SoftmaxStored(x, y, rows, cols, log);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SoftmaxKernel(x, y, rows, cols, log);
@@ -1668,6 +2089,16 @@ public abstract partial class Backend
         }
     }
 
+    // Softmax with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftmaxStored(Storage x, Storage y, int rows, int cols, bool log)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Softmax);
+        StoredRouted(OperationIndex.Softmax);
+        SoftmaxOnHost(x, y, rows, cols, log);
+    }
+
     // Softmax on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SoftmaxGuarded(Storage x, Storage y, int rows, int cols, bool log)
@@ -1697,6 +2128,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SoftmaxBackward(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
     {
+        if (_storedReads is { } storedReads && (((y.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.SoftmaxBackward]) != 0)
+        {
+            SoftmaxBackwardStored(y, dy, dx, rows, cols, log);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SoftmaxBackwardKernel(y, dy, dx, rows, cols, log);
@@ -1732,6 +2169,16 @@ public abstract partial class Backend
         }
     }
 
+    // SoftmaxBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftmaxBackwardStored(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SoftmaxBackward);
+        StoredRouted(OperationIndex.SoftmaxBackward);
+        SoftmaxBackwardOnHost(y, dy, dx, rows, cols, log);
+    }
+
     // SoftmaxBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SoftmaxBackwardGuarded(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
@@ -1759,6 +2206,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ArgMax(Storage x, Storage y, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.ArgMax]) != 0)
+        {
+            ArgMaxStored(x, y, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ArgMaxKernel(x, y, rows, cols);
@@ -1792,6 +2245,16 @@ public abstract partial class Backend
         {
             ArgMaxKernel(x, y, rows, cols);
         }
+    }
+
+    // ArgMax with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ArgMaxStored(Storage x, Storage y, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ArgMax);
+        StoredRouted(OperationIndex.ArgMax);
+        ArgMaxOnHost(x, y, rows, cols);
     }
 
     // ArgMax on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -1829,6 +2292,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LogSoftmaxTopK(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (values.OtherWords ? 2UL : 0UL) | (indices.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.LogSoftmaxTopK]) != 0)
+        {
+            LogSoftmaxTopKStored(x, values, indices, rows, cols, k);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LogSoftmaxTopKKernel(x, values, indices, rows, cols, k);
@@ -1864,6 +2333,16 @@ public abstract partial class Backend
         }
     }
 
+    // LogSoftmaxTopK with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LogSoftmaxTopKStored(Storage x, Storage values, Storage indices, int rows, int cols, int k)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LogSoftmaxTopK);
+        StoredRouted(OperationIndex.LogSoftmaxTopK);
+        LogSoftmaxTopKOnHost(x, values, indices, rows, cols, k);
+    }
+
     // LogSoftmaxTopK on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LogSoftmaxTopKGuarded(Storage x, Storage values, Storage indices, int rows, int cols, int k)
@@ -1894,6 +2373,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ClassMatch(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
     {
+        if (_storedReads is { } storedReads && (((predictions.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ClassMatch]) != 0)
+        {
+            ClassMatchStored(predictions, targets, y, rows, cols, threshold);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ClassMatchKernel(predictions, targets, y, rows, cols, threshold);
@@ -1929,6 +2414,16 @@ public abstract partial class Backend
         }
     }
 
+    // ClassMatch with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ClassMatchStored(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ClassMatch);
+        StoredRouted(OperationIndex.ClassMatch);
+        ClassMatchOnHost(predictions, targets, y, rows, cols, threshold);
+    }
+
     // ClassMatch on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ClassMatchGuarded(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
@@ -1956,6 +2451,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void NormStats(Storage x, Storage mean, Storage variance, Storage invStd, int outer, int groups, int inner, float eps)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (mean.OtherWords ? 2UL : 0UL) | (variance.OtherWords ? 4UL : 0UL) | (invStd.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.NormStats]) != 0)
+        {
+            NormStatsStored(x, mean, variance, invStd, outer, groups, inner, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             NormStatsKernel(x, mean, variance, invStd, outer, groups, inner, eps);
@@ -1991,6 +2492,16 @@ public abstract partial class Backend
         }
     }
 
+    // NormStats with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void NormStatsStored(Storage x, Storage mean, Storage variance, Storage invStd, int outer, int groups, int inner, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.NormStats);
+        StoredRouted(OperationIndex.NormStats);
+        NormStatsOnHost(x, mean, variance, invStd, outer, groups, inner, eps);
+    }
+
     // NormStats on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void NormStatsGuarded(Storage x, Storage mean, Storage variance, Storage invStd, int outer, int groups, int inner, float eps)
@@ -2018,6 +2529,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void NormApply(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (mean.OtherWords ? 2UL : 0UL) | (invStd.OtherWords ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.NormApply]) != 0)
+        {
+            NormApplyStored(x, mean, invStd, y, outer, groups, inner);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             NormApplyKernel(x, mean, invStd, y, outer, groups, inner);
@@ -2053,6 +2570,16 @@ public abstract partial class Backend
         }
     }
 
+    // NormApply with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void NormApplyStored(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.NormApply);
+        StoredRouted(OperationIndex.NormApply);
+        NormApplyOnHost(x, mean, invStd, y, outer, groups, inner);
+    }
+
     // NormApply on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void NormApplyGuarded(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
@@ -2080,6 +2607,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void NormBackward(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
     {
+        if (_storedReads is { } storedReads && (((dxhat.OtherWords ? 1UL : 0UL) | (xhat.OtherWords ? 2UL : 0UL) | (sum1.OtherWords ? 4UL : 0UL) | (sum2.OtherWords ? 8UL : 0UL) | (invStd.OtherWords ? 16UL : 0UL) | (dx.OtherWords ? 32UL : 0UL)) & ~storedReads[OperationIndex.NormBackward]) != 0)
+        {
+            NormBackwardStored(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             NormBackwardKernel(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
@@ -2115,6 +2648,16 @@ public abstract partial class Backend
         }
     }
 
+    // NormBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void NormBackwardStored(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.NormBackward);
+        StoredRouted(OperationIndex.NormBackward);
+        NormBackwardOnHost(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
+    }
+
     // NormBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void NormBackwardGuarded(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
@@ -2144,6 +2687,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void GroupScaleShift(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (scale is { OtherWords: true } ? 2UL : 0UL) | (shift is { OtherWords: true } ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.GroupScaleShift]) != 0)
+        {
+            GroupScaleShiftStored(x, scale, shift, y, n, groups, inner, accumulate);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
@@ -2179,6 +2728,16 @@ public abstract partial class Backend
         }
     }
 
+    // GroupScaleShift with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GroupScaleShiftStored(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GroupScaleShift);
+        StoredRouted(OperationIndex.GroupScaleShift);
+        GroupScaleShiftOnHost(x, scale, shift, y, n, groups, inner, accumulate);
+    }
+
     // GroupScaleShift on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GroupScaleShiftGuarded(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
@@ -2206,6 +2765,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void GroupReduce(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b is { OtherWords: true } ? 2UL : 0UL) | (sumA.OtherWords ? 4UL : 0UL) | (sumAB is { OtherWords: true } ? 8UL : 0UL)) & ~storedReads[OperationIndex.GroupReduce]) != 0)
+        {
+            GroupReduceStored(a, b, sumA, sumAB, outer, groups, inner);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             GroupReduceKernel(a, b, sumA, sumAB, outer, groups, inner);
@@ -2241,6 +2806,16 @@ public abstract partial class Backend
         }
     }
 
+    // GroupReduce with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GroupReduceStored(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GroupReduce);
+        StoredRouted(OperationIndex.GroupReduce);
+        GroupReduceOnHost(a, b, sumA, sumAB, outer, groups, inner);
+    }
+
     // GroupReduce on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GroupReduceGuarded(Storage a, Storage? b, Storage sumA, Storage? sumAB, int outer, int groups, int inner)
@@ -2271,6 +2846,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WeightNorm(Storage gain, Storage direction, Storage weight, int rows, int columns)
     {
+        if (_storedReads is { } storedReads && (((gain.OtherWords ? 1UL : 0UL) | (direction.OtherWords ? 2UL : 0UL) | (weight.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.WeightNorm]) != 0)
+        {
+            WeightNormStored(gain, direction, weight, rows, columns);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             WeightNormKernel(gain, direction, weight, rows, columns);
@@ -2306,6 +2887,16 @@ public abstract partial class Backend
         }
     }
 
+    // WeightNorm with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WeightNormStored(Storage gain, Storage direction, Storage weight, int rows, int columns)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.WeightNorm);
+        StoredRouted(OperationIndex.WeightNorm);
+        WeightNormOnHost(gain, direction, weight, rows, columns);
+    }
+
     // WeightNorm on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WeightNormGuarded(Storage gain, Storage direction, Storage weight, int rows, int columns)
@@ -2336,6 +2927,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WeightNormBackward(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
     {
+        if (_storedReads is { } storedReads && (((gain.OtherWords ? 1UL : 0UL) | (direction.OtherWords ? 2UL : 0UL) | (dweight.OtherWords ? 4UL : 0UL) | (dgain is { OtherWords: true } ? 8UL : 0UL) | (ddirection is { OtherWords: true } ? 16UL : 0UL)) & ~storedReads[OperationIndex.WeightNormBackward]) != 0)
+        {
+            WeightNormBackwardStored(gain, direction, dweight, dgain, ddirection, rows, columns);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             WeightNormBackwardKernel(gain, direction, dweight, dgain, ddirection, rows, columns);
@@ -2371,6 +2968,16 @@ public abstract partial class Backend
         }
     }
 
+    // WeightNormBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WeightNormBackwardStored(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.WeightNormBackward);
+        StoredRouted(OperationIndex.WeightNormBackward);
+        WeightNormBackwardOnHost(gain, direction, dweight, dgain, ddirection, rows, columns);
+    }
+
     // WeightNormBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void WeightNormBackwardGuarded(Storage gain, Storage direction, Storage dweight, Storage? dgain, Storage? ddirection, int rows, int columns)
@@ -2398,6 +3005,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void InvSqrt(Storage x, Storage y, int n, float eps)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.InvSqrt]) != 0)
+        {
+            InvSqrtStored(x, y, n, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             InvSqrtKernel(x, y, n, eps);
@@ -2433,6 +3046,16 @@ public abstract partial class Backend
         }
     }
 
+    // InvSqrt with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void InvSqrtStored(Storage x, Storage y, int n, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.InvSqrt);
+        StoredRouted(OperationIndex.InvSqrt);
+        InvSqrtOnHost(x, y, n, eps);
+    }
+
     // InvSqrt on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void InvSqrtGuarded(Storage x, Storage y, int n, float eps)
@@ -2460,6 +3083,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Gather(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
+        if (_storedReads is { } storedReads && (((table.OtherWords ? 1UL : 0UL) | (indices.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.Gather]) != 0)
+        {
+            GatherStored(table, indices, y, count, dim, vocabulary);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             GatherKernel(table, indices, y, count, dim, vocabulary);
@@ -2495,6 +3124,16 @@ public abstract partial class Backend
         }
     }
 
+    // Gather with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GatherStored(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Gather);
+        StoredRouted(OperationIndex.Gather);
+        GatherOnHost(table, indices, y, count, dim, vocabulary);
+    }
+
     // Gather on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GatherGuarded(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
@@ -2522,6 +3161,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void OneHot(Storage indices, Storage y, int count, int classes)
     {
+        if (_storedReads is { } storedReads && (((indices.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.OneHot]) != 0)
+        {
+            OneHotStored(indices, y, count, classes);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             OneHotKernel(indices, y, count, classes);
@@ -2557,6 +3202,16 @@ public abstract partial class Backend
         }
     }
 
+    // OneHot with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void OneHotStored(Storage indices, Storage y, int count, int classes)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.OneHot);
+        StoredRouted(OperationIndex.OneHot);
+        OneHotOnHost(indices, y, count, classes);
+    }
+
     // OneHot on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void OneHotGuarded(Storage indices, Storage y, int count, int classes)
@@ -2584,6 +3239,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ScatterAdd(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (indices.OtherWords ? 2UL : 0UL) | (dtable.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ScatterAdd]) != 0)
+        {
+            ScatterAddStored(dy, indices, dtable, count, dim, vocabulary);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
@@ -2619,6 +3280,16 @@ public abstract partial class Backend
         }
     }
 
+    // ScatterAdd with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ScatterAddStored(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ScatterAdd);
+        StoredRouted(OperationIndex.ScatterAdd);
+        ScatterAddOnHost(dy, indices, dtable, count, dim, vocabulary);
+    }
+
     // ScatterAdd on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ScatterAddGuarded(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
@@ -2646,6 +3317,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Im2Col(Storage x, Storage cols, in ConvGeometry g)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (cols.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Im2Col]) != 0)
+        {
+            Im2ColStored(x, cols, in g);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             Im2ColKernel(x, cols, in g);
@@ -2681,6 +3358,16 @@ public abstract partial class Backend
         }
     }
 
+    // Im2Col with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Im2ColStored(Storage x, Storage cols, in ConvGeometry g)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Im2Col);
+        StoredRouted(OperationIndex.Im2Col);
+        Im2ColOnHost(x, cols, in g);
+    }
+
     // Im2Col on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Im2ColGuarded(Storage x, Storage cols, in ConvGeometry g)
@@ -2708,6 +3395,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Col2Im(Storage dcols, Storage dx, in ConvGeometry g)
     {
+        if (_storedReads is { } storedReads && (((dcols.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Col2Im]) != 0)
+        {
+            Col2ImStored(dcols, dx, in g);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             Col2ImKernel(dcols, dx, in g);
@@ -2743,6 +3436,16 @@ public abstract partial class Backend
         }
     }
 
+    // Col2Im with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Col2ImStored(Storage dcols, Storage dx, in ConvGeometry g)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Col2Im);
+        StoredRouted(OperationIndex.Col2Im);
+        Col2ImOnHost(dcols, dx, in g);
+    }
+
     // Col2Im on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Col2ImGuarded(Storage dcols, Storage dx, in ConvGeometry g)
@@ -2770,6 +3473,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void MaxPool(Storage x, Storage y, Storage argmax, in ConvGeometry g)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (argmax.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.MaxPool]) != 0)
+        {
+            MaxPoolStored(x, y, argmax, in g);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             MaxPoolKernel(x, y, argmax, in g);
@@ -2805,6 +3514,16 @@ public abstract partial class Backend
         }
     }
 
+    // MaxPool with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MaxPoolStored(Storage x, Storage y, Storage argmax, in ConvGeometry g)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MaxPool);
+        StoredRouted(OperationIndex.MaxPool);
+        MaxPoolOnHost(x, y, argmax, in g);
+    }
+
     // MaxPool on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void MaxPoolGuarded(Storage x, Storage y, Storage argmax, in ConvGeometry g)
@@ -2832,6 +3551,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void MaxPoolBackward(Storage dy, Storage argmax, Storage dx, int count)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (argmax.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.MaxPoolBackward]) != 0)
+        {
+            MaxPoolBackwardStored(dy, argmax, dx, count);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             MaxPoolBackwardKernel(dy, argmax, dx, count);
@@ -2867,6 +3592,16 @@ public abstract partial class Backend
         }
     }
 
+    // MaxPoolBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MaxPoolBackwardStored(Storage dy, Storage argmax, Storage dx, int count)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MaxPoolBackward);
+        StoredRouted(OperationIndex.MaxPoolBackward);
+        MaxPoolBackwardOnHost(dy, argmax, dx, count);
+    }
+
     // MaxPoolBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void MaxPoolBackwardGuarded(Storage dy, Storage argmax, Storage dx, int count)
@@ -2897,6 +3632,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void MaxPoolBackward(Storage dy, Storage argmax, Storage dx, in ConvGeometry g)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (argmax.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.MaxPoolBackward2]) != 0)
+        {
+            MaxPoolBackward2Stored(dy, argmax, dx, in g);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             MaxPoolBackwardKernel(dy, argmax, dx, in g);
@@ -2932,6 +3673,16 @@ public abstract partial class Backend
         }
     }
 
+    // MaxPoolBackward2 with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void MaxPoolBackward2Stored(Storage dy, Storage argmax, Storage dx, in ConvGeometry g)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.MaxPoolBackward2);
+        StoredRouted(OperationIndex.MaxPoolBackward2);
+        MaxPoolBackward2Composed(dy, argmax, dx, in g);
+    }
+
     // MaxPoolBackward2 on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void MaxPoolBackward2Guarded(Storage dy, Storage argmax, Storage dx, in ConvGeometry g)
@@ -2963,6 +3714,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Convolution(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (bias is { OtherWords: true } ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.Convolution]) != 0)
+        {
+            ConvolutionStored(x, weight, bias, y, in g, filters, groups, activation);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ConvolutionKernel(x, weight, bias, y, in g, filters, groups, activation);
@@ -2998,6 +3755,16 @@ public abstract partial class Backend
         }
     }
 
+    // Convolution with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ConvolutionStored(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Convolution);
+        StoredRouted(OperationIndex.Convolution);
+        ConvolutionComposed(x, weight, bias, y, in g, filters, groups, activation);
+    }
+
     // Convolution on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ConvolutionGuarded(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
@@ -3027,6 +3794,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ConvolutionBackwardInput(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ConvolutionBackwardInput]) != 0)
+        {
+            ConvolutionBackwardInputStored(dy, weight, dx, in g, filters, groups);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ConvolutionBackwardInputKernel(dy, weight, dx, in g, filters, groups);
@@ -3062,6 +3835,16 @@ public abstract partial class Backend
         }
     }
 
+    // ConvolutionBackwardInput with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ConvolutionBackwardInputStored(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ConvolutionBackwardInput);
+        StoredRouted(OperationIndex.ConvolutionBackwardInput);
+        ConvolutionBackwardInputComposed(dy, weight, dx, in g, filters, groups);
+    }
+
     // ConvolutionBackwardInput on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ConvolutionBackwardInputGuarded(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
@@ -3090,6 +3873,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ConvolutionBackwardWeight(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (dy.OtherWords ? 2UL : 0UL) | (dweight.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ConvolutionBackwardWeight]) != 0)
+        {
+            ConvolutionBackwardWeightStored(x, dy, dweight, in g, filters, groups);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ConvolutionBackwardWeightKernel(x, dy, dweight, in g, filters, groups);
@@ -3125,6 +3914,16 @@ public abstract partial class Backend
         }
     }
 
+    // ConvolutionBackwardWeight with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ConvolutionBackwardWeightStored(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ConvolutionBackwardWeight);
+        StoredRouted(OperationIndex.ConvolutionBackwardWeight);
+        ConvolutionBackwardWeightComposed(x, dy, dweight, in g, filters, groups);
+    }
+
     // ConvolutionBackwardWeight on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ConvolutionBackwardWeightGuarded(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)
@@ -3156,6 +3955,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AvgPool(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AvgPool]) != 0)
+        {
+            AvgPoolStored(x, y, in g, countIncludePad, padBottom, padRight);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AvgPoolKernel(x, y, in g, countIncludePad, padBottom, padRight);
@@ -3191,6 +3996,16 @@ public abstract partial class Backend
         }
     }
 
+    // AvgPool with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AvgPoolStored(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AvgPool);
+        StoredRouted(OperationIndex.AvgPool);
+        AvgPoolOnHost(x, y, in g, countIncludePad, padBottom, padRight);
+    }
+
     // AvgPool on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AvgPoolGuarded(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
@@ -3221,6 +4036,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AvgPoolBackward(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AvgPoolBackward]) != 0)
+        {
+            AvgPoolBackwardStored(dy, dx, in g, countIncludePad, padBottom, padRight);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AvgPoolBackwardKernel(dy, dx, in g, countIncludePad, padBottom, padRight);
@@ -3254,6 +4075,16 @@ public abstract partial class Backend
         {
             AvgPoolBackwardKernel(dy, dx, in g, countIncludePad, padBottom, padRight);
         }
+    }
+
+    // AvgPoolBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AvgPoolBackwardStored(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AvgPoolBackward);
+        StoredRouted(OperationIndex.AvgPoolBackward);
+        AvgPoolBackwardOnHost(dy, dx, in g, countIncludePad, padBottom, padRight);
     }
 
     // AvgPoolBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -3294,6 +4125,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ResizeNormalize(Storage x, Storage coefficients, Storage values, Storage y, int planes, int channels, int height, int width, int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (coefficients.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.ResizeNormalize]) != 0)
+        {
+            ResizeNormalizeStored(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ResizeNormalizeKernel(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
@@ -3329,6 +4166,16 @@ public abstract partial class Backend
         }
     }
 
+    // ResizeNormalize with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResizeNormalizeStored(Storage x, Storage coefficients, Storage values, Storage y, int planes, int channels, int height, int width, int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ResizeNormalize);
+        StoredRouted(OperationIndex.ResizeNormalize);
+        ResizeNormalizeOnHost(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
+    }
+
     // ResizeNormalize on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ResizeNormalizeGuarded(Storage x, Storage coefficients, Storage values, Storage y, int planes, int channels, int height, int width, int outHeight, int outWidth, int xTaps, int yTaps, bool bytes)
@@ -3362,6 +4209,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Interpolate2d(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Interpolate2d]) != 0)
+        {
+            Interpolate2dStored(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             Interpolate2dKernel(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
@@ -3397,6 +4250,16 @@ public abstract partial class Backend
         }
     }
 
+    // Interpolate2d with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Interpolate2dStored(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Interpolate2d);
+        StoredRouted(OperationIndex.Interpolate2d);
+        Interpolate2dOnHost(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+    }
+
     // Interpolate2d on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Interpolate2dGuarded(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
@@ -3424,6 +4287,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Interpolate2dBackward(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Interpolate2dBackward]) != 0)
+        {
+            Interpolate2dBackwardStored(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             Interpolate2dBackwardKernel(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
@@ -3459,6 +4328,16 @@ public abstract partial class Backend
         }
     }
 
+    // Interpolate2dBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Interpolate2dBackwardStored(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Interpolate2dBackward);
+        StoredRouted(OperationIndex.Interpolate2dBackward);
+        Interpolate2dBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
+    }
+
     // Interpolate2dBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Interpolate2dBackwardGuarded(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth, InterpolationMode mode, bool alignCorners, float scaleHeight, float scaleWidth)
@@ -3490,6 +4369,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AdaptiveAvgPool(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AdaptiveAvgPool]) != 0)
+        {
+            AdaptiveAvgPoolStored(x, y, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AdaptiveAvgPoolKernel(x, y, planes, height, width, outHeight, outWidth);
@@ -3525,6 +4410,16 @@ public abstract partial class Backend
         }
     }
 
+    // AdaptiveAvgPool with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AdaptiveAvgPoolStored(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AdaptiveAvgPool);
+        StoredRouted(OperationIndex.AdaptiveAvgPool);
+        AdaptiveAvgPoolOnHost(x, y, planes, height, width, outHeight, outWidth);
+    }
+
     // AdaptiveAvgPool on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AdaptiveAvgPoolGuarded(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
@@ -3552,6 +4447,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AdaptiveAvgPoolBackward(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.AdaptiveAvgPoolBackward]) != 0)
+        {
+            AdaptiveAvgPoolBackwardStored(dy, dx, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AdaptiveAvgPoolBackwardKernel(dy, dx, planes, height, width, outHeight, outWidth);
@@ -3587,6 +4488,16 @@ public abstract partial class Backend
         }
     }
 
+    // AdaptiveAvgPoolBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AdaptiveAvgPoolBackwardStored(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AdaptiveAvgPoolBackward);
+        StoredRouted(OperationIndex.AdaptiveAvgPoolBackward);
+        AdaptiveAvgPoolBackwardOnHost(dy, dx, planes, height, width, outHeight, outWidth);
+    }
+
     // AdaptiveAvgPoolBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AdaptiveAvgPoolBackwardGuarded(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -3617,6 +4528,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AdaptiveMaxPool(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (argmax.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.AdaptiveMaxPool]) != 0)
+        {
+            AdaptiveMaxPoolStored(x, y, argmax, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AdaptiveMaxPoolKernel(x, y, argmax, planes, height, width, outHeight, outWidth);
@@ -3652,6 +4569,16 @@ public abstract partial class Backend
         }
     }
 
+    // AdaptiveMaxPool with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AdaptiveMaxPoolStored(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AdaptiveMaxPool);
+        StoredRouted(OperationIndex.AdaptiveMaxPool);
+        AdaptiveMaxPoolOnHost(x, y, argmax, planes, height, width, outHeight, outWidth);
+    }
+
     // AdaptiveMaxPool on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AdaptiveMaxPoolGuarded(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
@@ -3683,6 +4610,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AdaptiveMaxPoolBackward(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (argmax.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.AdaptiveMaxPoolBackward]) != 0)
+        {
+            AdaptiveMaxPoolBackwardStored(dy, argmax, dx, planes, height, width, outHeight, outWidth);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AdaptiveMaxPoolBackwardKernel(dy, argmax, dx, planes, height, width, outHeight, outWidth);
@@ -3718,6 +4651,16 @@ public abstract partial class Backend
         }
     }
 
+    // AdaptiveMaxPoolBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AdaptiveMaxPoolBackwardStored(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AdaptiveMaxPoolBackward);
+        StoredRouted(OperationIndex.AdaptiveMaxPoolBackward);
+        AdaptiveMaxPoolBackwardComposed(dy, argmax, dx, planes, height, width, outHeight, outWidth);
+    }
+
     // AdaptiveMaxPoolBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AdaptiveMaxPoolBackwardGuarded(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
@@ -3750,6 +4693,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void CtcLoss(Storage logProbs, Storage targets, Storage losses, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
+        if (_storedReads is { } storedReads && (((logProbs.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (losses.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.CtcLoss]) != 0)
+        {
+            CtcLossStored(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             CtcLossKernel(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
@@ -3785,6 +4734,16 @@ public abstract partial class Backend
         }
     }
 
+    // CtcLoss with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CtcLossStored(Storage logProbs, Storage targets, Storage losses, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.CtcLoss);
+        StoredRouted(OperationIndex.CtcLoss);
+        CtcLossOnHost(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
+    }
+
     // CtcLoss on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void CtcLossGuarded(Storage logProbs, Storage targets, Storage losses, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
@@ -3816,6 +4775,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void CtcLossBackward(Storage logProbs, Storage targets, Storage lossGrads, Storage dLogProbs, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
     {
+        if (_storedReads is { } storedReads && (((logProbs.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (lossGrads.OtherWords ? 4UL : 0UL) | (dLogProbs.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.CtcLossBackward]) != 0)
+        {
+            CtcLossBackwardStored(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             CtcLossBackwardKernel(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
@@ -3849,6 +4814,16 @@ public abstract partial class Backend
         {
             CtcLossBackwardKernel(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
         }
+    }
+
+    // CtcLossBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CtcLossBackwardStored(Storage logProbs, Storage targets, Storage lossGrads, Storage dLogProbs, ReadOnlySpan<int> inputLengths, ReadOnlySpan<int> targetLengths, ReadOnlySpan<int> targetOffsets, int steps, int batch, int classes, int blank, bool batchFirst, bool zeroInfinity)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.CtcLossBackward);
+        StoredRouted(OperationIndex.CtcLossBackward);
+        CtcLossBackwardOnHost(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
     }
 
     // CtcLossBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -4403,6 +5378,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BoxIouLoss(Storage predicted, Storage target, Storage losses, int count, BoxOverlap overlap, float eps)
     {
+        if (_storedReads is { } storedReads && (((predicted.OtherWords ? 1UL : 0UL) | (target.OtherWords ? 2UL : 0UL) | (losses.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.BoxIouLoss]) != 0)
+        {
+            BoxIouLossStored(predicted, target, losses, count, overlap, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BoxIouLossKernel(predicted, target, losses, count, overlap, eps);
@@ -4438,6 +5419,16 @@ public abstract partial class Backend
         }
     }
 
+    // BoxIouLoss with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BoxIouLossStored(Storage predicted, Storage target, Storage losses, int count, BoxOverlap overlap, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BoxIouLoss);
+        StoredRouted(OperationIndex.BoxIouLoss);
+        BoxIouLossOnHost(predicted, target, losses, count, overlap, eps);
+    }
+
     // BoxIouLoss on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BoxIouLossGuarded(Storage predicted, Storage target, Storage losses, int count, BoxOverlap overlap, float eps)
@@ -4469,6 +5460,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BoxIouLossBackward(Storage predicted, Storage target, Storage lossGrads, Storage dPredicted, int count, BoxOverlap overlap, float eps)
     {
+        if (_storedReads is { } storedReads && (((predicted.OtherWords ? 1UL : 0UL) | (target.OtherWords ? 2UL : 0UL) | (lossGrads.OtherWords ? 4UL : 0UL) | (dPredicted.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.BoxIouLossBackward]) != 0)
+        {
+            BoxIouLossBackwardStored(predicted, target, lossGrads, dPredicted, count, overlap, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BoxIouLossBackwardKernel(predicted, target, lossGrads, dPredicted, count, overlap, eps);
@@ -4504,6 +5501,16 @@ public abstract partial class Backend
         }
     }
 
+    // BoxIouLossBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BoxIouLossBackwardStored(Storage predicted, Storage target, Storage lossGrads, Storage dPredicted, int count, BoxOverlap overlap, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BoxIouLossBackward);
+        StoredRouted(OperationIndex.BoxIouLossBackward);
+        BoxIouLossBackwardOnHost(predicted, target, lossGrads, dPredicted, count, overlap, eps);
+    }
+
     // BoxIouLossBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BoxIouLossBackwardGuarded(Storage predicted, Storage target, Storage lossGrads, Storage dPredicted, int count, BoxOverlap overlap, float eps)
@@ -4535,6 +5542,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SigmoidFocalLoss(Storage logits, Storage targets, Storage losses, int count, float alpha, float gamma)
     {
+        if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (losses.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.SigmoidFocalLoss]) != 0)
+        {
+            SigmoidFocalLossStored(logits, targets, losses, count, alpha, gamma);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SigmoidFocalLossKernel(logits, targets, losses, count, alpha, gamma);
@@ -4570,6 +5583,16 @@ public abstract partial class Backend
         }
     }
 
+    // SigmoidFocalLoss with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SigmoidFocalLossStored(Storage logits, Storage targets, Storage losses, int count, float alpha, float gamma)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SigmoidFocalLoss);
+        StoredRouted(OperationIndex.SigmoidFocalLoss);
+        SigmoidFocalLossOnHost(logits, targets, losses, count, alpha, gamma);
+    }
+
     // SigmoidFocalLoss on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SigmoidFocalLossGuarded(Storage logits, Storage targets, Storage losses, int count, float alpha, float gamma)
@@ -4597,6 +5620,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SigmoidFocalLossBackward(Storage logits, Storage targets, Storage lossGrads, Storage dLogits, int count, float alpha, float gamma)
     {
+        if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (lossGrads.OtherWords ? 4UL : 0UL) | (dLogits.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.SigmoidFocalLossBackward]) != 0)
+        {
+            SigmoidFocalLossBackwardStored(logits, targets, lossGrads, dLogits, count, alpha, gamma);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SigmoidFocalLossBackwardKernel(logits, targets, lossGrads, dLogits, count, alpha, gamma);
@@ -4632,6 +5661,16 @@ public abstract partial class Backend
         }
     }
 
+    // SigmoidFocalLossBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SigmoidFocalLossBackwardStored(Storage logits, Storage targets, Storage lossGrads, Storage dLogits, int count, float alpha, float gamma)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SigmoidFocalLossBackward);
+        StoredRouted(OperationIndex.SigmoidFocalLossBackward);
+        SigmoidFocalLossBackwardOnHost(logits, targets, lossGrads, dLogits, count, alpha, gamma);
+    }
+
     // SigmoidFocalLossBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SigmoidFocalLossBackwardGuarded(Storage logits, Storage targets, Storage lossGrads, Storage dLogits, int count, float alpha, float gamma)
@@ -4662,6 +5701,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Permute(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Permute]) != 0)
+        {
+            PermuteStored(x, y, outShape, inStrides, accumulate);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             PermuteKernel(x, y, outShape, inStrides, accumulate);
@@ -4697,6 +5742,16 @@ public abstract partial class Backend
         }
     }
 
+    // Permute with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void PermuteStored(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Permute);
+        StoredRouted(OperationIndex.Permute);
+        PermuteOnHost(x, y, outShape, inStrides, accumulate);
+    }
+
     // Permute on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void PermuteGuarded(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
@@ -4724,6 +5779,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SumAxis(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.SumAxis]) != 0)
+        {
+            SumAxisStored(x, y, outer, dim, inner, scale, accumulate);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SumAxisKernel(x, y, outer, dim, inner, scale, accumulate);
@@ -4759,6 +5820,16 @@ public abstract partial class Backend
         }
     }
 
+    // SumAxis with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SumAxisStored(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SumAxis);
+        StoredRouted(OperationIndex.SumAxis);
+        SumAxisOnHost(x, y, outer, dim, inner, scale, accumulate);
+    }
+
     // SumAxis on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SumAxisGuarded(Storage x, Storage y, int outer, int dim, int inner, float scale, bool accumulate)
@@ -4786,6 +5857,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BroadcastAxis(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.BroadcastAxis]) != 0)
+        {
+            BroadcastAxisStored(dy, dx, outer, dim, inner, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BroadcastAxisKernel(dy, dx, outer, dim, inner, scale);
@@ -4821,6 +5898,16 @@ public abstract partial class Backend
         }
     }
 
+    // BroadcastAxis with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BroadcastAxisStored(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BroadcastAxis);
+        StoredRouted(OperationIndex.BroadcastAxis);
+        BroadcastAxisOnHost(dy, dx, outer, dim, inner, scale);
+    }
+
     // BroadcastAxis on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BroadcastAxisGuarded(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
@@ -4848,6 +5935,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SgdStep(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
     {
+        if (_storedReads is { } storedReads && (((p.OtherWords ? 1UL : 0UL) | (g.OtherWords ? 2UL : 0UL) | (v is { OtherWords: true } ? 4UL : 0UL)) & ~storedReads[OperationIndex.SgdStep]) != 0)
+        {
+            SgdStepStored(p, g, v, n, lr, momentum);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SgdStepKernel(p, g, v, n, lr, momentum);
@@ -4883,6 +5976,16 @@ public abstract partial class Backend
         }
     }
 
+    // SgdStep with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SgdStepStored(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SgdStep);
+        StoredRouted(OperationIndex.SgdStep);
+        SgdStepOnHost(p, g, v, n, lr, momentum);
+    }
+
     // SgdStep on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SgdStepGuarded(Storage p, Storage g, Storage? v, int n, float lr, float momentum)
@@ -4910,6 +6013,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AdamStep(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
     {
+        if (_storedReads is { } storedReads && (((p.OtherWords ? 1UL : 0UL) | (g.OtherWords ? 2UL : 0UL) | (m.OtherWords ? 4UL : 0UL) | (v.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.AdamStep]) != 0)
+        {
+            AdamStepStored(p, g, m, v, n, lr, beta1, beta2, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AdamStepKernel(p, g, m, v, n, lr, beta1, beta2, eps);
@@ -4945,6 +6054,16 @@ public abstract partial class Backend
         }
     }
 
+    // AdamStep with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AdamStepStored(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AdamStep);
+        StoredRouted(OperationIndex.AdamStep);
+        AdamStepOnHost(p, g, m, v, n, lr, beta1, beta2, eps);
+    }
+
     // AdamStep on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AdamStepGuarded(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
@@ -4972,6 +6091,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SumSquares(Storage x, Storage total, int n)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (total.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.SumSquares]) != 0)
+        {
+            SumSquaresStored(x, total, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SumSquaresKernel(x, total, n);
@@ -5005,6 +6130,16 @@ public abstract partial class Backend
         {
             SumSquaresKernel(x, total, n);
         }
+    }
+
+    // SumSquares with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SumSquaresStored(Storage x, Storage total, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SumSquares);
+        StoredRouted(OperationIndex.SumSquares);
+        SumSquaresOnHost(x, total, n);
     }
 
     // SumSquares on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -5079,6 +6214,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ClipFactor(Storage sumSquares, Storage factor, float maxNorm)
     {
+        if (_storedReads is { } storedReads && (((sumSquares.OtherWords ? 1UL : 0UL) | (factor.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.ClipFactor]) != 0)
+        {
+            ClipFactorStored(sumSquares, factor, maxNorm);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ClipFactorKernel(sumSquares, factor, maxNorm);
@@ -5114,6 +6255,16 @@ public abstract partial class Backend
         }
     }
 
+    // ClipFactor with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ClipFactorStored(Storage sumSquares, Storage factor, float maxNorm)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ClipFactor);
+        StoredRouted(OperationIndex.ClipFactor);
+        ClipFactorOnHost(sumSquares, factor, maxNorm);
+    }
+
     // ClipFactor on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ClipFactorGuarded(Storage sumSquares, Storage factor, float maxNorm)
@@ -5141,6 +6292,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dropout(Storage x, Storage y, int n, float p, uint seed)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.Dropout]) != 0)
+        {
+            DropoutStored(x, y, n, p, seed);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             DropoutKernel(x, y, n, p, seed);
@@ -5176,6 +6333,16 @@ public abstract partial class Backend
         }
     }
 
+    // Dropout with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DropoutStored(Storage x, Storage y, int n, float p, uint seed)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Dropout);
+        StoredRouted(OperationIndex.Dropout);
+        DropoutOnHost(x, y, n, p, seed);
+    }
+
     // Dropout on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DropoutGuarded(Storage x, Storage y, int n, float p, uint seed)
@@ -5203,6 +6370,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DropoutBackward(Storage dy, Storage dx, int n, float p, uint seed)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (dx.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.DropoutBackward]) != 0)
+        {
+            DropoutBackwardStored(dy, dx, n, p, seed);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             DropoutBackwardKernel(dy, dx, n, p, seed);
@@ -5238,6 +6411,16 @@ public abstract partial class Backend
         }
     }
 
+    // DropoutBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DropoutBackwardStored(Storage dy, Storage dx, int n, float p, uint seed)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.DropoutBackward);
+        StoredRouted(OperationIndex.DropoutBackward);
+        DropoutBackwardOnHost(dy, dx, n, p, seed);
+    }
+
     // DropoutBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DropoutBackwardGuarded(Storage dy, Storage dx, int n, float p, uint seed)
@@ -5265,6 +6448,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ScaleMaskSoftmax(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (mask is { OtherWords: true } ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ScaleMaskSoftmax]) != 0)
+        {
+            ScaleMaskSoftmaxStored(x, mask, y, rows, cols, maskRows, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ScaleMaskSoftmaxKernel(x, mask, y, rows, cols, maskRows, scale);
@@ -5300,6 +6489,16 @@ public abstract partial class Backend
         }
     }
 
+    // ScaleMaskSoftmax with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ScaleMaskSoftmaxStored(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ScaleMaskSoftmax);
+        StoredRouted(OperationIndex.ScaleMaskSoftmax);
+        ScaleMaskSoftmaxOnHost(x, mask, y, rows, cols, maskRows, scale);
+    }
+
     // ScaleMaskSoftmax on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ScaleMaskSoftmaxGuarded(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
@@ -5327,6 +6526,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LayerNormFused(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gamma.OtherWords ? 2UL : 0UL) | (beta.OtherWords ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.LayerNormFused]) != 0)
+        {
+            LayerNormFusedStored(x, gamma, beta, y, rows, cols, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
@@ -5362,6 +6567,16 @@ public abstract partial class Backend
         }
     }
 
+    // LayerNormFused with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LayerNormFusedStored(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LayerNormFused);
+        StoredRouted(OperationIndex.LayerNormFused);
+        LayerNormFusedOnHost(x, gamma, beta, y, rows, cols, eps);
+    }
+
     // LayerNormFused on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LayerNormFusedGuarded(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
@@ -5389,6 +6604,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LayerNormTrain(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gamma.OtherWords ? 2UL : 0UL) | (beta.OtherWords ? 4UL : 0UL) | (y.OtherWords ? 8UL : 0UL) | (stats.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.LayerNormTrain]) != 0)
+        {
+            LayerNormTrainStored(x, gamma, beta, y, stats, rows, cols, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);
@@ -5424,6 +6645,16 @@ public abstract partial class Backend
         }
     }
 
+    // LayerNormTrain with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LayerNormTrainStored(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LayerNormTrain);
+        StoredRouted(OperationIndex.LayerNormTrain);
+        LayerNormTrainOnHost(x, gamma, beta, y, stats, rows, cols, eps);
+    }
+
     // LayerNormTrain on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LayerNormTrainGuarded(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
@@ -5453,6 +6684,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void LayerNormBackward(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gamma.OtherWords ? 2UL : 0UL) | (dy.OtherWords ? 4UL : 0UL) | (stats.OtherWords ? 8UL : 0UL) | (dx is { OtherWords: true } ? 16UL : 0UL) | (dgamma is { OtherWords: true } ? 32UL : 0UL) | (dbeta is { OtherWords: true } ? 64UL : 0UL)) & ~storedReads[OperationIndex.LayerNormBackward]) != 0)
+        {
+            LayerNormBackwardStored(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             LayerNormBackwardKernel(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
@@ -5488,6 +6725,16 @@ public abstract partial class Backend
         }
     }
 
+    // LayerNormBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LayerNormBackwardStored(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LayerNormBackward);
+        StoredRouted(OperationIndex.LayerNormBackward);
+        LayerNormBackwardOnHost(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
+    }
+
     // LayerNormBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LayerNormBackwardGuarded(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
@@ -5515,6 +6762,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BiasGelu(Storage x, Storage bias, Storage y, int n, int cols)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (bias.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.BiasGelu]) != 0)
+        {
+            BiasGeluStored(x, bias, y, n, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BiasGeluKernel(x, bias, y, n, cols);
@@ -5550,6 +6803,16 @@ public abstract partial class Backend
         }
     }
 
+    // BiasGelu with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BiasGeluStored(Storage x, Storage bias, Storage y, int n, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BiasGelu);
+        StoredRouted(OperationIndex.BiasGelu);
+        BiasGeluOnHost(x, bias, y, n, cols);
+    }
+
     // BiasGelu on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BiasGeluGuarded(Storage x, Storage bias, Storage y, int n, int cols)
@@ -5577,6 +6840,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RmsNorm(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (inv.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.RmsNorm]) != 0)
+        {
+            RmsNormStored(x, y, inv, rows, cols, eps);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RmsNormKernel(x, y, inv, rows, cols, eps);
@@ -5612,6 +6881,16 @@ public abstract partial class Backend
         }
     }
 
+    // RmsNorm with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RmsNormStored(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RmsNorm);
+        StoredRouted(OperationIndex.RmsNorm);
+        RmsNormOnHost(x, y, inv, rows, cols, eps);
+    }
+
     // RmsNorm on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RmsNormGuarded(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
@@ -5639,6 +6918,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RmsNormBackward(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (inv.OtherWords ? 4UL : 0UL) | (dx.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.RmsNormBackward]) != 0)
+        {
+            RmsNormBackwardStored(dy, y, inv, dx, rows, cols);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RmsNormBackwardKernel(dy, y, inv, dx, rows, cols);
@@ -5674,6 +6959,16 @@ public abstract partial class Backend
         }
     }
 
+    // RmsNormBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RmsNormBackwardStored(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RmsNormBackward);
+        StoredRouted(OperationIndex.RmsNormBackward);
+        RmsNormBackwardOnHost(dy, y, inv, dx, rows, cols);
+    }
+
     // RmsNormBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RmsNormBackwardGuarded(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
@@ -5705,6 +7000,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Rope(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL) | (cos.OtherWords ? 4UL : 0UL) | (sin.OtherWords ? 8UL : 0UL) | (positions.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.Rope]) != 0)
+        {
+            RopeStored(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RopeKernel(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
@@ -5740,6 +7041,16 @@ public abstract partial class Backend
         }
     }
 
+    // Rope with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RopeStored(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.Rope);
+        StoredRouted(OperationIndex.Rope);
+        RopeOnHost(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
+    }
+
     // Rope on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RopeGuarded(Storage x, Storage y, Storage cos, Storage sin, Storage positions, int rows, int heads, int steps, int dim, int half, bool interleaved, float sign)
@@ -5767,6 +7078,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RmsNormAffine(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gain.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.RmsNormAffine]) != 0)
+        {
+            RmsNormAffineStored(x, gain, y, rows, cols, eps, offset);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
@@ -5802,6 +7119,16 @@ public abstract partial class Backend
         }
     }
 
+    // RmsNormAffine with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RmsNormAffineStored(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RmsNormAffine);
+        StoredRouted(OperationIndex.RmsNormAffine);
+        RmsNormAffineOnHost(x, gain, y, rows, cols, eps, offset);
+    }
+
     // RmsNormAffine on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RmsNormAffineGuarded(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
@@ -5829,6 +7156,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AddRmsNormAffine(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (sum.OtherWords ? 4UL : 0UL) | (gain.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.AddRmsNormAffine]) != 0)
+        {
+            AddRmsNormAffineStored(a, b, sum, gain, y, rows, cols, eps, offset);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
@@ -5864,6 +7197,16 @@ public abstract partial class Backend
         }
     }
 
+    // AddRmsNormAffine with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddRmsNormAffineStored(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddRmsNormAffine);
+        StoredRouted(OperationIndex.AddRmsNormAffine);
+        AddRmsNormAffineOnHost(a, b, sum, gain, y, rows, cols, eps, offset);
+    }
+
     // AddRmsNormAffine on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddRmsNormAffineGuarded(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
@@ -5894,6 +7237,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RmsNormRope(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gain.OtherWords ? 2UL : 0UL) | (cos.OtherWords ? 4UL : 0UL) | (sin.OtherWords ? 8UL : 0UL) | (positions.OtherWords ? 16UL : 0UL) | (y.OtherWords ? 32UL : 0UL)) & ~storedReads[OperationIndex.RmsNormRope]) != 0)
+        {
+            RmsNormRopeStored(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
@@ -5929,6 +7278,16 @@ public abstract partial class Backend
         }
     }
 
+    // RmsNormRope with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RmsNormRopeStored(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RmsNormRope);
+        StoredRouted(OperationIndex.RmsNormRope);
+        RmsNormRopeOnHost(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
+    }
+
     // RmsNormRope on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RmsNormRopeGuarded(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols, float eps, float offset, int heads, int steps, int half, bool interleaved)
@@ -5959,6 +7318,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RmsNormRopePair(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads, Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2, Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (gain.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL) | (x2.OtherWords ? 8UL : 0UL) | (gain2.OtherWords ? 16UL : 0UL) | (y2.OtherWords ? 32UL : 0UL) | (cos.OtherWords ? 64UL : 0UL) | (sin.OtherWords ? 128UL : 0UL) | (positions.OtherWords ? 256UL : 0UL)) & ~storedReads[OperationIndex.RmsNormRopePair]) != 0)
+        {
+            RmsNormRopePairStored(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
@@ -5992,6 +7357,16 @@ public abstract partial class Backend
         {
             RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
         }
+    }
+
+    // RmsNormRopePair with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RmsNormRopePairStored(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads, Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2, Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RmsNormRopePair);
+        StoredRouted(OperationIndex.RmsNormRopePair);
+        RmsNormRopePairComposed(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
     }
 
     // RmsNormRopePair on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -6030,6 +7405,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool NormRopeHeads(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols, Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions, int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (k.OtherWords ? 2UL : 0UL) | (v.OtherWords ? 4UL : 0UL) | (gainQ is { OtherWords: true } ? 8UL : 0UL) | (gainK is { OtherWords: true } ? 16UL : 0UL) | (cos is { OtherWords: true } ? 32UL : 0UL) | (sin is { OtherWords: true } ? 64UL : 0UL) | (positions is { OtherWords: true } ? 128UL : 0UL) | (yq.OtherWords ? 256UL : 0UL) | (yk.OtherWords ? 512UL : 0UL) | (yv.OtherWords ? 1024UL : 0UL) | (position is { OtherWords: true } ? 2048UL : 0UL)) & ~storedReads[OperationIndex.NormRopeHeads]) != 0)
+        {
+            return NormRopeHeadsStored(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride);
+        }
+
         return _kernels is null && _moves is null ? NormRopeHeadsKernel(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride) : ReferenceEquals(_kernels, s_guardedKernels) ? NormRopeHeadsGuarded(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride) : NormRopeHeadsScoped(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride);
     }
 
@@ -6044,6 +7424,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? NormRopeHeadsGuarded(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride) : NormRopeHeadsKernel(q, k, v, batch, steps, heads, kvHeads, cols, gainQ, epsQ, offsetQ, gainK, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, position, capacity, stride);
+    }
+
+    // NormRopeHeads with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool NormRopeHeadsStored(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols, Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions, int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.NormRopeHeads);
+        StoredRouted(OperationIndex.NormRopeHeads);
+        return default;
     }
 
     // NormRopeHeads on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -6070,6 +7460,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SoftmaxCrossEntropyRows(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
     {
+        if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (targets.OtherWords ? 2UL : 0UL) | (weights.OtherWords ? 4UL : 0UL) | (losses.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.SoftmaxCrossEntropyRows]) != 0)
+        {
+            SoftmaxCrossEntropyRowsStored(logits, targets, weights, losses, rows, vocabulary, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SoftmaxCrossEntropyRowsKernel(logits, targets, weights, losses, rows, vocabulary, scale);
@@ -6105,6 +7501,16 @@ public abstract partial class Backend
         }
     }
 
+    // SoftmaxCrossEntropyRows with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SoftmaxCrossEntropyRowsStored(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SoftmaxCrossEntropyRows);
+        StoredRouted(OperationIndex.SoftmaxCrossEntropyRows);
+        SoftmaxCrossEntropyRowsOnHost(logits, targets, weights, losses, rows, vocabulary, scale);
+    }
+
     // SoftmaxCrossEntropyRows on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SoftmaxCrossEntropyRowsGuarded(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale)
@@ -6132,6 +7538,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void GatedActivation(Storage gate, Storage up, Storage y, int n, int kind)
     {
+        if (_storedReads is { } storedReads && (((gate.OtherWords ? 1UL : 0UL) | (up.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.GatedActivation]) != 0)
+        {
+            GatedActivationStored(gate, up, y, n, kind);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             GatedActivationKernel(gate, up, y, n, kind);
@@ -6167,6 +7579,16 @@ public abstract partial class Backend
         }
     }
 
+    // GatedActivation with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GatedActivationStored(Storage gate, Storage up, Storage y, int n, int kind)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GatedActivation);
+        StoredRouted(OperationIndex.GatedActivation);
+        GatedActivationOnHost(gate, up, y, n, kind);
+    }
+
     // GatedActivation on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GatedActivationGuarded(Storage gate, Storage up, Storage y, int n, int kind)
@@ -6194,6 +7616,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void GatedActivationBackward(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
     {
+        if (_storedReads is { } storedReads && (((gate.OtherWords ? 1UL : 0UL) | (up.OtherWords ? 2UL : 0UL) | (dy.OtherWords ? 4UL : 0UL) | (dgate.OtherWords ? 8UL : 0UL) | (dup.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.GatedActivationBackward]) != 0)
+        {
+            GatedActivationBackwardStored(gate, up, dy, dgate, dup, n, kind, flags);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             GatedActivationBackwardKernel(gate, up, dy, dgate, dup, n, kind, flags);
@@ -6227,6 +7655,16 @@ public abstract partial class Backend
         {
             GatedActivationBackwardKernel(gate, up, dy, dgate, dup, n, kind, flags);
         }
+    }
+
+    // GatedActivationBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GatedActivationBackwardStored(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GatedActivationBackward);
+        StoredRouted(OperationIndex.GatedActivationBackward);
+        GatedActivationBackwardOnHost(gate, up, dy, dgate, dup, n, kind, flags);
     }
 
     // GatedActivationBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -6263,6 +7701,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionDecode(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (position.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.AttentionDecode]) != 0)
+        {
+            AttentionDecodeStored(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionDecodeKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -6298,6 +7742,16 @@ public abstract partial class Backend
         }
     }
 
+    // AttentionDecode with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionDecodeStored(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionDecode);
+        StoredRouted(OperationIndex.AttentionDecode);
+        AttentionDecodeOnHost(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+    }
+
     // AttentionDecode on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AttentionDecodeGuarded(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
@@ -6329,6 +7783,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionTiledBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (output.OtherWords ? 8UL : 0UL) | (logSumExp.OtherWords ? 16UL : 0UL) | (dOutput.OtherWords ? 32UL : 0UL) | (dq.OtherWords ? 64UL : 0UL) | (dkeys.OtherWords ? 128UL : 0UL) | (dvalues.OtherWords ? 256UL : 0UL)) & ~storedReads[OperationIndex.AttentionTiledBackward]) != 0)
+        {
+            AttentionTiledBackwardStored(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionTiledBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -6362,6 +7822,16 @@ public abstract partial class Backend
         {
             AttentionTiledBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
+    }
+
+    // AttentionTiledBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionTiledBackwardStored(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionTiledBackward);
+        StoredRouted(OperationIndex.AttentionTiledBackward);
+        AttentionTiledBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
     // AttentionTiledBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -6514,6 +7984,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionTiled(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (position.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL) | (logSumExp is { OtherWords: true } ? 32UL : 0UL)) & ~storedReads[OperationIndex.AttentionTiled]) != 0)
+        {
+            AttentionTiledStored(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -6547,6 +8023,16 @@ public abstract partial class Backend
         {
             AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
+    }
+
+    // AttentionTiled with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionTiledStored(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionTiled);
+        StoredRouted(OperationIndex.AttentionTiled);
+        AttentionTiledComposed(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
     // AttentionTiled on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -6593,6 +8079,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionSpans(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (starts.OtherWords ? 8UL : 0UL) | (ends.OtherWords ? 16UL : 0UL) | (y.OtherWords ? 32UL : 0UL) | (logSumExp is { OtherWords: true } ? 64UL : 0UL)) & ~storedReads[OperationIndex.AttentionSpans]) != 0)
+        {
+            AttentionSpansStored(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionSpansKernel(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
@@ -6626,6 +8118,16 @@ public abstract partial class Backend
         {
             AttentionSpansKernel(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
         }
+    }
+
+    // AttentionSpans with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionSpansStored(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionSpans);
+        StoredRouted(OperationIndex.AttentionSpans);
+        AttentionSpansOnHost(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
     }
 
     // AttentionSpans on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -6664,6 +8166,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionSpansStrided(Storage q, long qOffset, Storage k, long kOffset, Storage v, long vOffset, int qRow, int kRow, Storage starts, Storage ends, Storage y, int batch, int heads, int kvHeads, int headsPerTable, int rows, int dim, float scale)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (k.OtherWords ? 2UL : 0UL) | (v.OtherWords ? 4UL : 0UL) | (starts.OtherWords ? 8UL : 0UL) | (ends.OtherWords ? 16UL : 0UL) | (y.OtherWords ? 32UL : 0UL)) & ~storedReads[OperationIndex.AttentionSpansStrided]) != 0)
+        {
+            AttentionSpansStridedStored(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionSpansStridedKernel(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
@@ -6697,6 +8205,16 @@ public abstract partial class Backend
         {
             AttentionSpansStridedKernel(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
         }
+    }
+
+    // AttentionSpansStrided with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionSpansStridedStored(Storage q, long qOffset, Storage k, long kOffset, Storage v, long vOffset, int qRow, int kRow, Storage starts, Storage ends, Storage y, int batch, int heads, int kvHeads, int headsPerTable, int rows, int dim, float scale)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionSpansStrided);
+        StoredRouted(OperationIndex.AttentionSpansStrided);
+        AttentionSpansStridedComposed(q, qOffset, k, kOffset, v, vOffset, qRow, kRow, starts, ends, y, batch, heads, kvHeads, headsPerTable, rows, dim, scale);
     }
 
     // AttentionSpansStrided on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -6775,6 +8293,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionSpansBackward(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (starts.OtherWords ? 8UL : 0UL) | (ends.OtherWords ? 16UL : 0UL) | (output.OtherWords ? 32UL : 0UL) | (logSumExp.OtherWords ? 64UL : 0UL) | (dOutput.OtherWords ? 128UL : 0UL) | (dq.OtherWords ? 256UL : 0UL) | (dkeys.OtherWords ? 512UL : 0UL) | (dvalues.OtherWords ? 1024UL : 0UL)) & ~storedReads[OperationIndex.AttentionSpansBackward]) != 0)
+        {
+            AttentionSpansBackwardStored(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionSpansBackwardKernel(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
@@ -6810,6 +8334,16 @@ public abstract partial class Backend
         }
     }
 
+    // AttentionSpansBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionSpansBackwardStored(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionSpansBackward);
+        StoredRouted(OperationIndex.AttentionSpansBackward);
+        AttentionSpansBackwardOnHost(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
+    }
+
     // AttentionSpansBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AttentionSpansBackwardGuarded(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
@@ -6837,6 +8371,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DecoderMask(Storage position, Storage mask, int rows, int capacity)
     {
+        if (_storedReads is { } storedReads && (((position.OtherWords ? 1UL : 0UL) | (mask.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.DecoderMask]) != 0)
+        {
+            DecoderMaskStored(position, mask, rows, capacity);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             DecoderMaskKernel(position, mask, rows, capacity);
@@ -6872,6 +8412,16 @@ public abstract partial class Backend
         }
     }
 
+    // DecoderMask with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DecoderMaskStored(Storage position, Storage mask, int rows, int capacity)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.DecoderMask);
+        StoredRouted(OperationIndex.DecoderMask);
+        DecoderMaskOnHost(position, mask, rows, capacity);
+    }
+
     // DecoderMask on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DecoderMaskGuarded(Storage position, Storage mask, int rows, int capacity)
@@ -6899,6 +8449,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void KeyValueWrite(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
+        if (_storedReads is { } storedReads && (((source.OtherWords ? 1UL : 0UL) | (cache.OtherWords ? 2UL : 0UL) | (position.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.KeyValueWrite]) != 0)
+        {
+            KeyValueWriteStored(source, cache, position, heads, steps, capacity, dim);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             KeyValueWriteKernel(source, cache, position, heads, steps, capacity, dim);
@@ -6932,6 +8488,16 @@ public abstract partial class Backend
         {
             KeyValueWriteKernel(source, cache, position, heads, steps, capacity, dim);
         }
+    }
+
+    // KeyValueWrite with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStored(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.KeyValueWrite);
+        StoredRouted(OperationIndex.KeyValueWrite);
+        KeyValueWriteOnHost(source, cache, position, heads, steps, capacity, dim);
     }
 
     // KeyValueWrite on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -6975,6 +8541,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SampleRows(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
+        if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (ids.OtherWords ? 2UL : 0UL) | (stats.OtherWords ? 4UL : 0UL) | (step.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.SampleRows]) != 0)
+        {
+            SampleRowsStored(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             SampleRowsKernel(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
@@ -7010,6 +8582,16 @@ public abstract partial class Backend
         }
     }
 
+    // SampleRows with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SampleRowsStored(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.SampleRows);
+        StoredRouted(OperationIndex.SampleRows);
+        SampleRowsOnHost(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
+    }
+
     // SampleRows on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SampleRowsGuarded(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
@@ -7042,6 +8624,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PenalizeRows(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary, int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
+        if (_storedReads is { } storedReads && (((logits.OtherWords ? 1UL : 0UL) | (work.OtherWords ? 2UL : 0UL) | (history.OtherWords ? 4UL : 0UL) | (length.OtherWords ? 8UL : 0UL)) & ~storedReads[OperationIndex.PenalizeRows]) != 0)
+        {
+            PenalizeRowsStored(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             PenalizeRowsKernel(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
@@ -7077,6 +8665,16 @@ public abstract partial class Backend
         }
     }
 
+    // PenalizeRows with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void PenalizeRowsStored(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary, int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.PenalizeRows);
+        StoredRouted(OperationIndex.PenalizeRows);
+        PenalizeRowsOnHost(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+    }
+
     // PenalizeRows on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void PenalizeRowsGuarded(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary, int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
@@ -7104,6 +8702,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void HistoryPush(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
+        if (_storedReads is { } storedReads && (((ids.OtherWords ? 1UL : 0UL) | (history.OtherWords ? 2UL : 0UL) | (length.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.HistoryPush]) != 0)
+        {
+            HistoryPushStored(ids, history, length, rows, capacity);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             HistoryPushKernel(ids, history, length, rows, capacity);
@@ -7137,6 +8741,16 @@ public abstract partial class Backend
         {
             HistoryPushKernel(ids, history, length, rows, capacity);
         }
+    }
+
+    // HistoryPush with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void HistoryPushStored(Storage ids, Storage history, Storage length, int rows, int capacity)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.HistoryPush);
+        StoredRouted(OperationIndex.HistoryPush);
+        HistoryPushOnHost(ids, history, length, rows, capacity);
     }
 
     // HistoryPush on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7175,6 +8789,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RouteTopK(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k, bool normalize)
     {
+        if (_storedReads is { } storedReads && (((probabilities.OtherWords ? 1UL : 0UL) | (weights.OtherWords ? 2UL : 0UL) | (offsets.OtherWords ? 4UL : 0UL) | (tokenOfRow.OtherWords ? 8UL : 0UL) | (slotRow.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.RouteTopK]) != 0)
+        {
+            RouteTopKStored(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             RouteTopKKernel(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
@@ -7208,6 +8828,16 @@ public abstract partial class Backend
         {
             RouteTopKKernel(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
         }
+    }
+
+    // RouteTopK with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RouteTopKStored(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k, bool normalize)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.RouteTopK);
+        StoredRouted(OperationIndex.RouteTopK);
+        RouteTopKOnHost(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
     }
 
     // RouteTopK on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7244,6 +8874,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ExpertGatedPair(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden, int rows, int k, int n, int activation)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (offsets.OtherWords ? 2UL : 0UL) | (hidden.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ExpertGatedPair]) != 0)
+        {
+            ExpertGatedPairStored(x, offsets, experts, hidden, rows, k, n, activation);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);
@@ -7277,6 +8913,16 @@ public abstract partial class Backend
         {
             ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);
         }
+    }
+
+    // ExpertGatedPair with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertGatedPairStored(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden, int rows, int k, int n, int activation)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertGatedPair);
+        StoredRouted(OperationIndex.ExpertGatedPair);
+        ExpertGatedPairOnHost(x, offsets, experts, hidden, rows, k, n, activation);
     }
 
     // ExpertGatedPair on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7318,6 +8964,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ExpertMatMul(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (offsets.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ExpertMatMul]) != 0)
+        {
+            ExpertMatMulStored(x, offsets, experts, y, rows, k, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
@@ -7351,6 +9003,16 @@ public abstract partial class Backend
         {
             ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
         }
+    }
+
+    // ExpertMatMul with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertMatMulStored(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertMatMul);
+        StoredRouted(OperationIndex.ExpertMatMul);
+        ExpertMatMulOnHost(x, offsets, experts, y, rows, k, n);
     }
 
     // ExpertMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7390,6 +9052,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StridedCopy(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (y.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.StridedCopy]) != 0)
+        {
+            StridedCopyStored(x, offset, shape, strides, y);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             StridedCopyKernel(x, offset, shape, strides, y);
@@ -7423,6 +9091,16 @@ public abstract partial class Backend
         {
             StridedCopyKernel(x, offset, shape, strides, y);
         }
+    }
+
+    // StridedCopy with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StridedCopyStored(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StridedCopy);
+        StoredRouted(OperationIndex.StridedCopy);
+        StridedCopyOnHost(x, offset, shape, strides, y);
     }
 
     // StridedCopy on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7459,6 +9137,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BatchedMatMulStrided(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (c.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.BatchedMatMulStrided]) != 0)
+        {
+            BatchedMatMulStridedStored(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             BatchedMatMulStridedKernel(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
@@ -7494,6 +9178,16 @@ public abstract partial class Backend
         }
     }
 
+    // BatchedMatMulStrided with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BatchedMatMulStridedStored(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.BatchedMatMulStrided);
+        StoredRouted(OperationIndex.BatchedMatMulStrided);
+        BatchedMatMulStridedOnHost(a, aLayout, b, bLayout, c, batch, m, n, k, transA, transB, beta);
+    }
+
     // BatchedMatMulStrided on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BatchedMatMulStridedGuarded(Storage a, TensorLayout aLayout, Storage b, TensorLayout bLayout, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
@@ -7527,6 +9221,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionTiledStrided(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (position.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL) | (logSumExp is { OtherWords: true } ? 32UL : 0UL)) & ~storedReads[OperationIndex.AttentionTiledStrided]) != 0)
+        {
+            AttentionTiledStridedStored(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionTiledStridedKernel(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -7562,6 +9262,16 @@ public abstract partial class Backend
         }
     }
 
+    // AttentionTiledStrided with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionTiledStridedStored(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionTiledStrided);
+        StoredRouted(OperationIndex.AttentionTiledStrided);
+        AttentionTiledStridedOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+    }
+
     // AttentionTiledStrided on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AttentionTiledStridedGuarded(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
@@ -7593,6 +9303,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void AttentionTiledStridedBackward(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (keys.OtherWords ? 2UL : 0UL) | (values.OtherWords ? 4UL : 0UL) | (output.OtherWords ? 8UL : 0UL) | (logSumExp.OtherWords ? 16UL : 0UL) | (dOutput.OtherWords ? 32UL : 0UL) | (dq.OtherWords ? 64UL : 0UL) | (dkeys.OtherWords ? 128UL : 0UL) | (dvalues.OtherWords ? 256UL : 0UL)) & ~storedReads[OperationIndex.AttentionTiledStridedBackward]) != 0)
+        {
+            AttentionTiledStridedBackwardStored(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             AttentionTiledStridedBackwardKernel(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -7628,6 +9344,16 @@ public abstract partial class Backend
         }
     }
 
+    // AttentionTiledStridedBackward with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionTiledStridedBackwardStored(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AttentionTiledStridedBackward);
+        StoredRouted(OperationIndex.AttentionTiledStridedBackward);
+        AttentionTiledStridedBackwardOnHost(q, qLayout, keys, keysLayout, values, valuesLayout, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+    }
+
     // AttentionTiledStridedBackward on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AttentionTiledStridedBackwardGuarded(Storage q, TensorLayout qLayout, Storage keys, TensorLayout keysLayout, Storage values, TensorLayout valuesLayout, Storage output, Storage logSumExp, Storage dOutput, Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
@@ -7658,6 +9384,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StoredMatMul(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.StoredMatMul]) != 0)
+        {
+            StoredMatMulStored(x, weight, y, m, n, k);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             StoredMatMulKernel(x, weight, y, m, n, k);
@@ -7691,6 +9423,16 @@ public abstract partial class Backend
         {
             StoredMatMulKernel(x, weight, y, m, n, k);
         }
+    }
+
+    // StoredMatMul with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredMatMulStored(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMul);
+        StoredRouted(OperationIndex.StoredMatMul);
+        StoredMatMulOnHost(x, weight, y, m, n, k);
     }
 
     // StoredMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7727,6 +9469,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void KeyValueWriteStrided(Storage source, TensorLayout sourceLayout, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
+        if (_storedReads is { } storedReads && (((source.OtherWords ? 1UL : 0UL) | (cache.OtherWords ? 2UL : 0UL) | (position.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.KeyValueWriteStrided]) != 0)
+        {
+            KeyValueWriteStridedStored(source, sourceLayout, cache, position, heads, steps, capacity, dim);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             KeyValueWriteStridedKernel(source, sourceLayout, cache, position, heads, steps, capacity, dim);
@@ -7760,6 +9508,16 @@ public abstract partial class Backend
         {
             KeyValueWriteStridedKernel(source, sourceLayout, cache, position, heads, steps, capacity, dim);
         }
+    }
+
+    // KeyValueWriteStrided with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStridedStored(Storage source, TensorLayout sourceLayout, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.KeyValueWriteStrided);
+        StoredRouted(OperationIndex.KeyValueWriteStrided);
+        KeyValueWriteStridedOnHost(source, sourceLayout, cache, position, heads, steps, capacity, dim);
     }
 
     // KeyValueWriteStrided on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -7797,6 +9555,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool StoredMatMulMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL)) & ~storedReads[OperationIndex.StoredMatMulMany]) != 0)
+        {
+            return StoredMatMulManyStored(x, m, k, products);
+        }
+
         return _kernels is null && _moves is null ? StoredMatMulManyKernel(x, m, k, products) : ReferenceEquals(_kernels, s_guardedKernels) ? StoredMatMulManyGuarded(x, m, k, products) : StoredMatMulManyScoped(x, m, k, products);
     }
 
@@ -7811,6 +9574,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? StoredMatMulManyGuarded(x, m, k, products) : StoredMatMulManyKernel(x, m, k, products);
+    }
+
+    // StoredMatMulMany with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulManyStored(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMulMany);
+        StoredRouted(OperationIndex.StoredMatMulMany);
+        return default;
     }
 
     // StoredMatMulMany on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -7842,6 +9615,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool StoredMatMulGatedPair(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Storage hidden)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (hidden.OtherWords ? 2UL : 0UL)) & ~storedReads[OperationIndex.StoredMatMulGatedPair]) != 0)
+        {
+            return StoredMatMulGatedPairStored(activation, x, m, k, products, hidden);
+        }
+
         return _kernels is null && _moves is null ? StoredMatMulGatedPairKernel(activation, x, m, k, products, hidden) : ReferenceEquals(_kernels, s_guardedKernels) ? StoredMatMulGatedPairGuarded(activation, x, m, k, products, hidden) : StoredMatMulGatedPairScoped(activation, x, m, k, products, hidden);
     }
 
@@ -7856,6 +9634,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? StoredMatMulGatedPairGuarded(activation, x, m, k, products, hidden) : StoredMatMulGatedPairKernel(activation, x, m, k, products, hidden);
+    }
+
+    // StoredMatMulGatedPair with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulGatedPairStored(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Storage hidden)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMulGatedPair);
+        StoredRouted(OperationIndex.StoredMatMulGatedPair);
+        return default;
     }
 
     // StoredMatMulGatedPair on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -7894,6 +9682,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool StoredMatMulAddRmsNorm(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized, float eps, float offset)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL) | (residual.OtherWords ? 8UL : 0UL) | (sum.OtherWords ? 16UL : 0UL) | (gain.OtherWords ? 32UL : 0UL) | (normalized.OtherWords ? 64UL : 0UL)) & ~storedReads[OperationIndex.StoredMatMulAddRmsNorm]) != 0)
+        {
+            return StoredMatMulAddRmsNormStored(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
+        }
+
         return _kernels is null && _moves is null ? StoredMatMulAddRmsNormKernel(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset) : ReferenceEquals(_kernels, s_guardedKernels) ? StoredMatMulAddRmsNormGuarded(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset) : StoredMatMulAddRmsNormScoped(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
     }
 
@@ -7908,6 +9701,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? StoredMatMulAddRmsNormGuarded(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset) : StoredMatMulAddRmsNormKernel(x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset);
+    }
+
+    // StoredMatMulAddRmsNorm with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulAddRmsNormStored(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized, float eps, float offset)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMulAddRmsNorm);
+        StoredRouted(OperationIndex.StoredMatMulAddRmsNorm);
+        return default;
     }
 
     // StoredMatMulAddRmsNorm on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -7938,6 +9741,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ExpertStoredGatedPair(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (offsets.OtherWords ? 2UL : 0UL) | (hidden.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ExpertStoredGatedPair]) != 0)
+        {
+            ExpertStoredGatedPairStored(x, offsets, experts, hidden, rows, most, k, n, activation);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
@@ -7971,6 +9780,16 @@ public abstract partial class Backend
         {
             ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
         }
+    }
+
+    // ExpertStoredGatedPair with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredGatedPairStored(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden, int rows, int most, int k, int n, int activation)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertStoredGatedPair);
+        StoredRouted(OperationIndex.ExpertStoredGatedPair);
+        ExpertStoredGatedPairOnHost(x, offsets, experts, hidden, rows, most, k, n, activation);
     }
 
     // ExpertStoredGatedPair on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -8012,6 +9831,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ExpertStoredMatMul(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (offsets.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.ExpertStoredMatMul]) != 0)
+        {
+            ExpertStoredMatMulStored(x, offsets, experts, y, rows, most, k, n);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
@@ -8045,6 +9870,16 @@ public abstract partial class Backend
         {
             ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
         }
+    }
+
+    // ExpertStoredMatMul with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulStored(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.ExpertStoredMatMul);
+        StoredRouted(OperationIndex.ExpertStoredMatMul);
+        ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, most, k, n);
     }
 
     // ExpertStoredMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -8084,6 +9919,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public XDigits? AddRmsNormAffineDigits(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
     {
+        if (_storedReads is { } storedReads && (((a.OtherWords ? 1UL : 0UL) | (b.OtherWords ? 2UL : 0UL) | (sum.OtherWords ? 4UL : 0UL) | (gain.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.AddRmsNormAffineDigits]) != 0)
+        {
+            return AddRmsNormAffineDigitsStored(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+        }
+
         return _kernels is null && _moves is null ? AddRmsNormAffineDigitsKernel(a, b, sum, gain, y, rows, cols, eps, offset, layout) : ReferenceEquals(_kernels, s_guardedKernels) ? AddRmsNormAffineDigitsGuarded(a, b, sum, gain, y, rows, cols, eps, offset, layout) : AddRmsNormAffineDigitsScoped(a, b, sum, gain, y, rows, cols, eps, offset, layout);
     }
 
@@ -8098,6 +9938,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? AddRmsNormAffineDigitsGuarded(a, b, sum, gain, y, rows, cols, eps, offset, layout) : AddRmsNormAffineDigitsKernel(a, b, sum, gain, y, rows, cols, eps, offset, layout);
+    }
+
+    // AddRmsNormAffineDigits with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? AddRmsNormAffineDigitsStored(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset, XDigitLayout layout)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.AddRmsNormAffineDigits);
+        StoredRouted(OperationIndex.AddRmsNormAffineDigits);
+        return AddRmsNormAffineDigitsComposed(a, b, sum, gain, y, rows, cols, eps, offset, layout);
     }
 
     // AddRmsNormAffineDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -8128,6 +9978,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public XDigits? GatedActivationDigits(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
     {
+        if (_storedReads is { } storedReads && (((gate.OtherWords ? 1UL : 0UL) | (up.OtherWords ? 2UL : 0UL) | (y.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.GatedActivationDigits]) != 0)
+        {
+            return GatedActivationDigitsStored(gate, up, y, n, kind, layout);
+        }
+
         return _kernels is null && _moves is null ? GatedActivationDigitsKernel(gate, up, y, n, kind, layout) : ReferenceEquals(_kernels, s_guardedKernels) ? GatedActivationDigitsGuarded(gate, up, y, n, kind, layout) : GatedActivationDigitsScoped(gate, up, y, n, kind, layout);
     }
 
@@ -8142,6 +9997,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? GatedActivationDigitsGuarded(gate, up, y, n, kind, layout) : GatedActivationDigitsKernel(gate, up, y, n, kind, layout);
+    }
+
+    // GatedActivationDigits with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): its composed path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private XDigits? GatedActivationDigitsStored(Storage gate, Storage up, Storage y, int n, int kind, XDigitLayout layout)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.GatedActivationDigits);
+        StoredRouted(OperationIndex.GatedActivationDigits);
+        return GatedActivationDigitsComposed(gate, up, y, n, kind, layout);
     }
 
     // GatedActivationDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): its composed path when its kernel is refused.
@@ -8179,6 +10044,11 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool StoredMatMulOnDigits(Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL)) & ~storedReads[OperationIndex.StoredMatMulOnDigits]) != 0)
+        {
+            return StoredMatMulOnDigitsStored(x, digits, m, k, products);
+        }
+
         return _kernels is null && _moves is null ? StoredMatMulOnDigitsKernel(x, digits, m, k, products) : ReferenceEquals(_kernels, s_guardedKernels) ? StoredMatMulOnDigitsGuarded(x, digits, m, k, products) : StoredMatMulOnDigitsScoped(x, digits, m, k, products);
     }
 
@@ -8193,6 +10063,16 @@ public abstract partial class Backend
         }
 
         return RefusedKernelsFallBack ? StoredMatMulOnDigitsGuarded(x, digits, m, k, products) : StoredMatMulOnDigitsKernel(x, digits, m, k, products);
+    }
+
+    // StoredMatMulOnDigits with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the caller's path, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool StoredMatMulOnDigitsStored(Storage x, XDigits digits, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredMatMulOnDigits);
+        StoredRouted(OperationIndex.StoredMatMulOnDigits);
+        return default;
     }
 
     // StoredMatMulOnDigits on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the caller's path when its kernel is refused.
@@ -8219,6 +10099,12 @@ public abstract partial class Backend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StoredGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
+        if (_storedReads is { } storedReads && (((dy.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (dx.OtherWords ? 4UL : 0UL)) & ~storedReads[OperationIndex.StoredGradient]) != 0)
+        {
+            StoredGradientStored(dy, weight, dx, m, n, k);
+            return;
+        }
+
         if (_kernels is null && _moves is null)
         {
             StoredGradientKernel(dy, weight, dx, m, n, k);
@@ -8252,6 +10138,16 @@ public abstract partial class Backend
         {
             StoredGradientKernel(dy, weight, dx, m, n, k);
         }
+    }
+
+    // StoredGradient with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGradientStored(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.StoredGradient);
+        StoredRouted(OperationIndex.StoredGradient);
+        StoredGradientOnHost(dy, weight, dx, m, n, k);
     }
 
     // StoredGradient on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
@@ -8420,5 +10316,149 @@ public abstract partial class Backend
         own[OperationIndex.StoredMatMulOnDigits] = Overrides(b.StoredMatMulOnDigitsKernel);
         own[OperationIndex.StoredGradient] = Overrides(b.StoredGradientKernel);
         return own;
+    }
+
+    // Each operation's storage parameters `b`'s kernel declares it reads holding other words than float32's
+    // (ReadsStoredAttribute, bit k the k-th), by operation index; a capability's operation (its kernel an interface's)
+    // and one without storages every bit: its implementation decides.
+    internal static ulong[] StoredReadsOf(Backend b)
+    {
+        var reads = new ulong[OperationIndex.Count];
+        reads[OperationIndex.Fill] = StoredMask(b.FillKernel, "y");
+        reads[OperationIndex.Unary] = StoredMask(b.UnaryKernel, "x", "y");
+        reads[OperationIndex.UnaryBackward] = StoredMask(b.UnaryBackwardKernel, "x", "y", "dy", "dx");
+        reads[OperationIndex.Binary] = StoredMask(b.BinaryKernel, "a", "b", "c");
+        reads[OperationIndex.ExtremumBackward] = StoredMask(b.ExtremumBackwardKernel, "a", "b", "dy", "da", "db");
+        reads[OperationIndex.Pow] = StoredMask(b.PowKernel, "x", "y");
+        reads[OperationIndex.PowBackward] = StoredMask(b.PowBackwardKernel, "x", "dy", "dx");
+        reads[OperationIndex.Clamp] = StoredMask(b.ClampKernel, "x", "y");
+        reads[OperationIndex.ClampBackward] = StoredMask(b.ClampBackwardKernel, "x", "dy", "dx");
+        reads[OperationIndex.LeakyRelu] = StoredMask(b.LeakyReluKernel, "x", "y");
+        reads[OperationIndex.LeakyReluBackward] = StoredMask(b.LeakyReluBackwardKernel, "x", "dy", "dx");
+        reads[OperationIndex.Where] = StoredMask(b.WhereKernel, "condition", "a", "b", "y");
+        reads[OperationIndex.WhereBackward] = StoredMask(b.WhereBackwardKernel, "condition", "dy", "da", "db");
+        reads[OperationIndex.Affine] = StoredMask(b.AffineKernel, "x", "y");
+        reads[OperationIndex.Axpy] = StoredMask(b.AxpyKernel, "x", "y");
+        reads[OperationIndex.MulAdd] = StoredMask(b.MulAddKernel, "a", "b", "c");
+        reads[OperationIndex.AddRowVector] = StoredMask(b.AddRowVectorKernel, "a", "v", "c");
+        reads[OperationIndex.SumRows] = StoredMask(b.SumRowsKernel, "x", "y");
+        reads[OperationIndex.Sum] = StoredMask(b.SumKernel, "x", "result");
+        reads[OperationIndex.AxpyAt] = StoredMask(b.AxpyAtKernel, "x", "y");
+        reads[OperationIndex.AddBroadcastScalar] = StoredMask(b.AddBroadcastScalarKernel, "s", "y");
+        reads[OperationIndex.MatMulMany] = StoredMask(b.MatMulManyKernel, "a");
+        reads[OperationIndex.MatMulBias] = StoredMask(b.MatMulBiasKernel, "a", "b", "bias", "c");
+        reads[OperationIndex.SumColumns] = StoredMask(b.SumColumnsKernel, "x", "y");
+        reads[OperationIndex.AddDropout] = StoredMask(b.AddDropoutKernel, "residual", "x", "output");
+        reads[OperationIndex.BatchedMatMul] = StoredMask(b.BatchedMatMulKernel, "a", "b", "c");
+        reads[OperationIndex.Softmax] = StoredMask(b.SoftmaxKernel, "x", "y");
+        reads[OperationIndex.SoftmaxBackward] = StoredMask(b.SoftmaxBackwardKernel, "y", "dy", "dx");
+        reads[OperationIndex.ArgMax] = StoredMask(b.ArgMaxKernel, "x", "y");
+        reads[OperationIndex.LogSoftmaxTopK] = StoredMask(b.LogSoftmaxTopKKernel, "x", "values", "indices");
+        reads[OperationIndex.ClassMatch] = StoredMask(b.ClassMatchKernel, "predictions", "targets", "y");
+        reads[OperationIndex.NormStats] = StoredMask(b.NormStatsKernel, "x", "mean", "variance", "invStd");
+        reads[OperationIndex.NormApply] = StoredMask(b.NormApplyKernel, "x", "mean", "invStd", "y");
+        reads[OperationIndex.NormBackward] = StoredMask(b.NormBackwardKernel, "dxhat", "xhat", "sum1", "sum2", "invStd", "dx");
+        reads[OperationIndex.GroupScaleShift] = StoredMask(b.GroupScaleShiftKernel, "x", "scale", "shift", "y");
+        reads[OperationIndex.GroupReduce] = StoredMask(b.GroupReduceKernel, "a", "b", "sumA", "sumAB");
+        reads[OperationIndex.WeightNorm] = StoredMask(b.WeightNormKernel, "gain", "direction", "weight");
+        reads[OperationIndex.WeightNormBackward] = StoredMask(b.WeightNormBackwardKernel, "gain", "direction", "dweight", "dgain", "ddirection");
+        reads[OperationIndex.InvSqrt] = StoredMask(b.InvSqrtKernel, "x", "y");
+        reads[OperationIndex.Gather] = StoredMask(b.GatherKernel, "table", "indices", "y");
+        reads[OperationIndex.OneHot] = StoredMask(b.OneHotKernel, "indices", "y");
+        reads[OperationIndex.ScatterAdd] = StoredMask(b.ScatterAddKernel, "dy", "indices", "dtable");
+        reads[OperationIndex.Im2Col] = StoredMask(b.Im2ColKernel, "x", "cols");
+        reads[OperationIndex.Col2Im] = StoredMask(b.Col2ImKernel, "dcols", "dx");
+        reads[OperationIndex.MaxPool] = StoredMask(b.MaxPoolKernel, "x", "y", "argmax");
+        reads[OperationIndex.MaxPoolBackward] = StoredMask((MaxPoolBackwardOwn)b.MaxPoolBackwardKernel, "dy", "argmax", "dx");
+        reads[OperationIndex.MaxPoolBackward2] = StoredMask((MaxPoolBackward2Own)b.MaxPoolBackwardKernel, "dy", "argmax", "dx");
+        reads[OperationIndex.Convolution] = StoredMask(b.ConvolutionKernel, "x", "weight", "bias", "y");
+        reads[OperationIndex.ConvolutionBackwardInput] = StoredMask(b.ConvolutionBackwardInputKernel, "dy", "weight", "dx");
+        reads[OperationIndex.ConvolutionBackwardWeight] = StoredMask(b.ConvolutionBackwardWeightKernel, "x", "dy", "dweight");
+        reads[OperationIndex.AvgPool] = StoredMask(b.AvgPoolKernel, "x", "y");
+        reads[OperationIndex.AvgPoolBackward] = StoredMask(b.AvgPoolBackwardKernel, "dy", "dx");
+        reads[OperationIndex.ResizeNormalize] = StoredMask(b.ResizeNormalizeKernel, "x", "coefficients", "values", "y");
+        reads[OperationIndex.Interpolate2d] = StoredMask(b.Interpolate2dKernel, "x", "y");
+        reads[OperationIndex.Interpolate2dBackward] = StoredMask(b.Interpolate2dBackwardKernel, "dy", "dx");
+        reads[OperationIndex.AdaptiveAvgPool] = StoredMask(b.AdaptiveAvgPoolKernel, "x", "y");
+        reads[OperationIndex.AdaptiveAvgPoolBackward] = StoredMask(b.AdaptiveAvgPoolBackwardKernel, "dy", "dx");
+        reads[OperationIndex.AdaptiveMaxPool] = StoredMask(b.AdaptiveMaxPoolKernel, "x", "y", "argmax");
+        reads[OperationIndex.AdaptiveMaxPoolBackward] = StoredMask(b.AdaptiveMaxPoolBackwardKernel, "dy", "argmax", "dx");
+        reads[OperationIndex.CtcLoss] = StoredMask(b.CtcLossKernel, "logProbs", "targets", "losses");
+        reads[OperationIndex.CtcLossBackward] = StoredMask(b.CtcLossBackwardKernel, "logProbs", "targets", "lossGrads", "dLogProbs");
+        reads[OperationIndex.LstmCell] = ulong.MaxValue;
+        reads[OperationIndex.LstmCellBackward] = ulong.MaxValue;
+        reads[OperationIndex.GruCell] = ulong.MaxValue;
+        reads[OperationIndex.GruCellBackward] = ulong.MaxValue;
+        reads[OperationIndex.LstmStep] = ulong.MaxValue;
+        reads[OperationIndex.LstmStepBackward] = ulong.MaxValue;
+        reads[OperationIndex.GruStep] = ulong.MaxValue;
+        reads[OperationIndex.GruStepBackward] = ulong.MaxValue;
+        reads[OperationIndex.LstmSequence] = ulong.MaxValue;
+        reads[OperationIndex.LstmSequenceBackward] = ulong.MaxValue;
+        reads[OperationIndex.GruSequence] = ulong.MaxValue;
+        reads[OperationIndex.GruSequenceBackward] = ulong.MaxValue;
+        reads[OperationIndex.BoxIouLoss] = StoredMask(b.BoxIouLossKernel, "predicted", "target", "losses");
+        reads[OperationIndex.BoxIouLossBackward] = StoredMask(b.BoxIouLossBackwardKernel, "predicted", "target", "lossGrads", "dPredicted");
+        reads[OperationIndex.SigmoidFocalLoss] = StoredMask(b.SigmoidFocalLossKernel, "logits", "targets", "losses");
+        reads[OperationIndex.SigmoidFocalLossBackward] = StoredMask(b.SigmoidFocalLossBackwardKernel, "logits", "targets", "lossGrads", "dLogits");
+        reads[OperationIndex.Permute] = StoredMask(b.PermuteKernel, "x", "y");
+        reads[OperationIndex.SumAxis] = StoredMask(b.SumAxisKernel, "x", "y");
+        reads[OperationIndex.BroadcastAxis] = StoredMask(b.BroadcastAxisKernel, "dy", "dx");
+        reads[OperationIndex.SgdStep] = StoredMask(b.SgdStepKernel, "p", "g", "v");
+        reads[OperationIndex.AdamStep] = StoredMask(b.AdamStepKernel, "p", "g", "m", "v");
+        reads[OperationIndex.SumSquares] = StoredMask(b.SumSquaresKernel, "x", "total");
+        reads[OperationIndex.FusedAdamW] = ulong.MaxValue;
+        reads[OperationIndex.ClipFactor] = StoredMask(b.ClipFactorKernel, "sumSquares", "factor");
+        reads[OperationIndex.Dropout] = StoredMask(b.DropoutKernel, "x", "y");
+        reads[OperationIndex.DropoutBackward] = StoredMask(b.DropoutBackwardKernel, "dy", "dx");
+        reads[OperationIndex.ScaleMaskSoftmax] = StoredMask(b.ScaleMaskSoftmaxKernel, "x", "mask", "y");
+        reads[OperationIndex.LayerNormFused] = StoredMask(b.LayerNormFusedKernel, "x", "gamma", "beta", "y");
+        reads[OperationIndex.LayerNormTrain] = StoredMask(b.LayerNormTrainKernel, "x", "gamma", "beta", "y", "stats");
+        reads[OperationIndex.LayerNormBackward] = StoredMask(b.LayerNormBackwardKernel, "x", "gamma", "dy", "stats", "dx", "dgamma", "dbeta");
+        reads[OperationIndex.BiasGelu] = StoredMask(b.BiasGeluKernel, "x", "bias", "y");
+        reads[OperationIndex.RmsNorm] = StoredMask(b.RmsNormKernel, "x", "y", "inv");
+        reads[OperationIndex.RmsNormBackward] = StoredMask(b.RmsNormBackwardKernel, "dy", "y", "inv", "dx");
+        reads[OperationIndex.Rope] = StoredMask(b.RopeKernel, "x", "y", "cos", "sin", "positions");
+        reads[OperationIndex.RmsNormAffine] = StoredMask(b.RmsNormAffineKernel, "x", "gain", "y");
+        reads[OperationIndex.AddRmsNormAffine] = StoredMask(b.AddRmsNormAffineKernel, "a", "b", "sum", "gain", "y");
+        reads[OperationIndex.RmsNormRope] = StoredMask(b.RmsNormRopeKernel, "x", "gain", "cos", "sin", "positions", "y");
+        reads[OperationIndex.RmsNormRopePair] = StoredMask(b.RmsNormRopePairKernel, "x", "gain", "y", "x2", "gain2", "y2", "cos", "sin", "positions");
+        reads[OperationIndex.NormRopeHeads] = StoredMask(b.NormRopeHeadsKernel, "q", "k", "v", "gainQ", "gainK", "cos", "sin", "positions", "yq", "yk", "yv", "position");
+        reads[OperationIndex.SoftmaxCrossEntropyRows] = StoredMask(b.SoftmaxCrossEntropyRowsKernel, "logits", "targets", "weights", "losses");
+        reads[OperationIndex.GatedActivation] = StoredMask(b.GatedActivationKernel, "gate", "up", "y");
+        reads[OperationIndex.GatedActivationBackward] = StoredMask(b.GatedActivationBackwardKernel, "gate", "up", "dy", "dgate", "dup");
+        reads[OperationIndex.AttentionDecode] = StoredMask(b.AttentionDecodeKernel, "q", "keys", "values", "position", "y");
+        reads[OperationIndex.AttentionTiledBackward] = StoredMask(b.AttentionTiledBackwardKernel, "q", "keys", "values", "output", "logSumExp", "dOutput", "dq", "dkeys", "dvalues");
+        reads[OperationIndex.AttentionSegmented] = ulong.MaxValue;
+        reads[OperationIndex.AttentionRows] = ulong.MaxValue;
+        reads[OperationIndex.AttentionSegmentedBackward] = ulong.MaxValue;
+        reads[OperationIndex.AttentionTiled] = StoredMask(b.AttentionTiledKernel, "q", "keys", "values", "position", "y", "logSumExp");
+        reads[OperationIndex.AttentionSpans] = StoredMask(b.AttentionSpansKernel, "q", "keys", "values", "starts", "ends", "y", "logSumExp");
+        reads[OperationIndex.AttentionSpansStrided] = StoredMask(b.AttentionSpansStridedKernel, "q", "k", "v", "starts", "ends", "y");
+        reads[OperationIndex.AttentionSpansBackward] = StoredMask(b.AttentionSpansBackwardKernel, "q", "keys", "values", "starts", "ends", "output", "logSumExp", "dOutput", "dq", "dkeys", "dvalues");
+        reads[OperationIndex.DecoderMask] = StoredMask(b.DecoderMaskKernel, "position", "mask");
+        reads[OperationIndex.KeyValueWrite] = StoredMask(b.KeyValueWriteKernel, "source", "cache", "position");
+        reads[OperationIndex.SampleRows] = StoredMask(b.SampleRowsKernel, "logits", "ids", "stats", "step");
+        reads[OperationIndex.PenalizeRows] = StoredMask(b.PenalizeRowsKernel, "logits", "work", "history", "length");
+        reads[OperationIndex.HistoryPush] = StoredMask(b.HistoryPushKernel, "ids", "history", "length");
+        reads[OperationIndex.RouteTopK] = StoredMask(b.RouteTopKKernel, "probabilities", "weights", "offsets", "tokenOfRow", "slotRow");
+        reads[OperationIndex.ExpertGatedPair] = StoredMask(b.ExpertGatedPairKernel, "x", "offsets", "hidden");
+        reads[OperationIndex.ExpertMatMul] = StoredMask(b.ExpertMatMulKernel, "x", "offsets", "y");
+        reads[OperationIndex.StridedCopy] = StoredMask(b.StridedCopyKernel, "x", "y");
+        reads[OperationIndex.BatchedMatMulStrided] = StoredMask(b.BatchedMatMulStridedKernel, "a", "b", "c");
+        reads[OperationIndex.AttentionTiledStrided] = StoredMask(b.AttentionTiledStridedKernel, "q", "keys", "values", "position", "y", "logSumExp");
+        reads[OperationIndex.AttentionTiledStridedBackward] = StoredMask(b.AttentionTiledStridedBackwardKernel, "q", "keys", "values", "output", "logSumExp", "dOutput", "dq", "dkeys", "dvalues");
+        reads[OperationIndex.StoredMatMul] = StoredMask(b.StoredMatMulKernel, "x", "weight", "y");
+        reads[OperationIndex.KeyValueWriteStrided] = StoredMask(b.KeyValueWriteStridedKernel, "source", "cache", "position");
+        reads[OperationIndex.StoredMatMulMany] = StoredMask(b.StoredMatMulManyKernel, "x");
+        reads[OperationIndex.StoredMatMulGatedPair] = StoredMask(b.StoredMatMulGatedPairKernel, "x", "hidden");
+        reads[OperationIndex.StoredMatMulAddRmsNorm] = StoredMask(b.StoredMatMulAddRmsNormKernel, "x", "weight", "y", "residual", "sum", "gain", "normalized");
+        reads[OperationIndex.ExpertStoredGatedPair] = StoredMask(b.ExpertStoredGatedPairKernel, "x", "offsets", "hidden");
+        reads[OperationIndex.ExpertStoredMatMul] = StoredMask(b.ExpertStoredMatMulKernel, "x", "offsets", "y");
+        reads[OperationIndex.AddRmsNormAffineDigits] = StoredMask(b.AddRmsNormAffineDigitsKernel, "a", "b", "sum", "gain", "y");
+        reads[OperationIndex.GatedActivationDigits] = StoredMask(b.GatedActivationDigitsKernel, "gate", "up", "y");
+        reads[OperationIndex.StoredMatMulOnDigits] = StoredMask(b.StoredMatMulOnDigitsKernel, "x");
+        reads[OperationIndex.StoredGradient] = StoredMask(b.StoredGradientKernel, "dy", "weight", "dx");
+        return reads;
     }
 }

@@ -150,6 +150,7 @@ internal sealed unsafe partial class HipBackend
     // the operand read through its type in registers), else the host's (or the composed path's host products), never widened.
     private static bool StoredOperand(Storage? s) => s is { Typed: true } && s.Type.Native != NativeKind.Float32;
 
+    [ReadsStored(nameof(v))]
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
         long n = (long)rows * cols;
@@ -223,6 +224,7 @@ internal sealed unsafe partial class HipBackend
         LaunchPointwise(f, n, P(x), P(y), F(eps), U(n));
     }
 
+    [ReadsStored(nameof(bias))]
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
         if (cols > 0 && n < GcnKernels.PointwiseMostElements && StoredOperand(bias) && StoredOperandKernel(bias, GcnKernels.StoredBiasGelu) is ({ } typed, var tables))

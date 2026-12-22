@@ -104,6 +104,7 @@ internal sealed unsafe partial class HipBackend
         return true;
     }
 
+    [ReadsStored(nameof(weight))]
     public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         if (DescribedProduct(-1, x, weight, y, m, n, k) is null)
@@ -305,6 +306,7 @@ internal sealed unsafe partial class HipBackend
     /// CPU's); the host's where this device does not take it (a type the plan does not read, a row it does not hold, the
     /// kernels' offsets or the device's grid).
     /// </summary>
+    [ReadsStored(nameof(weight))]
     public override void StoredGradientKernel(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
         if (!DescribedGradient(dy, weight, dx, m, n, k))
@@ -377,6 +379,7 @@ internal sealed unsafe partial class HipBackend
 
     // ------------------------------------------------------------------ a mixture's experts kept as stored
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
     {
         var weights = new (Storage Gate, Storage Up)[experts.Length];
@@ -391,6 +394,7 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertStoredGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden,
         int rows, int most, int k, int n, int activation)
     {
@@ -571,6 +575,7 @@ internal sealed unsafe partial class HipBackend
     /// measured once a shape; false where this device does not take it (a gain kept as a type of blocks, sum where residual
     /// is: the caller composes). A gain kept as a per-element type is read through its element read in registers.
     /// </summary>
+    [ReadsStored(nameof(weight), nameof(gain))]
     public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset)
     {

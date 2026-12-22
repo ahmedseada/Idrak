@@ -23,6 +23,7 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ attention heads: norms, rotation, layout, cache
 
+    [ReadsStored(nameof(gainQ), nameof(gainK), nameof(yk), nameof(yv))]
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)

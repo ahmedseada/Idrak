@@ -18,6 +18,7 @@ internal sealed unsafe partial class CudaBackend
     internal string? TypedUnavailableReason { get; private set; }
 
     // Stored weights: the described lane's product.
+    [ReadsStored(nameof(weight))]
     public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
         if (StoredRouted(x, weight, y, m, n, k))

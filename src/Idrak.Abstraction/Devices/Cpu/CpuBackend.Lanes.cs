@@ -5024,7 +5024,9 @@ internal sealed partial class CpuBackend
                 var type = factor.Type;
                 factorBits[f] = factor.Pieces is { } given ? given[0].Sum(x => x.Bits) : type.Bits;
                 factorPieces[f] = factor.Pieces is { } listed ? listed.Max(x => x.Count) : 1;
-                factorBias[f] = (float)factor.Bias;
+                // A bias of 0 held as −0: every read adds it, and −0 is the addition's identity (a scale of −0 stays −0,
+                // as the type reads it), so no read branches on it.
+                factorBias[f] = factor.Bias == 0 ? -0f : (float)factor.Bias;
                 if (type.Kind == NumberKind.Integer && factorBits[f] <= 24)
                 {
                     reads[f] = type.Signed ? FactorRead.Signed : FactorRead.Unsigned;

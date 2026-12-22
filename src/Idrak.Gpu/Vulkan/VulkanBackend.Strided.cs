@@ -16,6 +16,7 @@ internal sealed partial class VulkanBackend
     private VulkanKernel? _strided;
     private readonly Lock _stridedGate = new();
 
+    [ReadsStored(nameof(x), nameof(y))]
     public override void StridedCopyKernel(Storage x, long offset, ReadOnlySpan<int> shape, ReadOnlySpan<long> strides, Storage y)
     {
         if (StridedBytes(x, y) is not int bytes || !StridedCopied(x, offset, shape, strides, y, bytes))

@@ -133,6 +133,7 @@ internal sealed partial class VulkanBackend
         Grid(VulkanKernels.NormBackwardKernel, n, [dxhat, xhat, sum1, sum2, invStd, dx], new Push(b).I((int)n).I(groups).I(inner).F(outer * inner).Bytes);
     }
 
+    [ReadsStored(nameof(scale), nameof(shift))]
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
         int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);

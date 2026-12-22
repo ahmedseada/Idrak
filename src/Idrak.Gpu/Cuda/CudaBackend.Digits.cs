@@ -194,6 +194,7 @@ internal sealed unsafe partial class CudaBackend
     // Holds `written` as the step's digits in its slot (disposed of by it).
     private CudaXDigits Hold(Written written) => _writtenHeld[written.Slot] = new CudaXDigits(this, written);
 
+    [ReadsStored(nameof(gain))]
     public override XDigits? AddRmsNormAffineDigitsKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset,
         XDigitLayout layout)
     {

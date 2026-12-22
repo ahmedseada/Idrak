@@ -13,6 +13,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         LaunchRows(_k.ScaleMaskSoftmaxF32, rows, P(x), mask is null ? P(x) : P(mask), P(y),
             U(cols), U(Math.Max(maskRows, 1)), F(scale), U(mask is null ? 0 : 1), U(rows));
 
+    [ReadsStored(nameof(gamma), nameof(beta))]
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
         // A gain or shift kept as stored: the stored operands' kernel of its type (each read through its type, or float32's
@@ -82,6 +83,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         }
     }
 
+    [ReadsStored(nameof(bias))]
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
         if (StoredRowVector(x, bias, y, n / Math.Max(1, cols), cols, gelu: true))
@@ -104,9 +106,17 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
         Launch1D(_k.KvWriteF32, n, P(source), P(cache), P(position), U(steps * dim), U(capacity * dim), U(dim), U(n));
     }
 
+    [ReadsStored(nameof(ids))]
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
+        if (ids.OtherWords && !IndexWords(ids))
+        {
+            // The kernel stores int32 words (the sampler's ids, Tensor.ZeroIndices); ids of another type the host's.
+            base.SampleRowsKernel(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
+            return;
+        }
+
         float invT = 1f / MathF.Max(temperature, 1e-3f);
         if (topK <= 0 || topK > PtxKernels.CandidateSlots || vocabulary <= 4 * PtxKernels.CandidateSlice)
         {
@@ -157,6 +167,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
     /// <summary>Tests and benchmarks: false samples greedy rows through the two candidate kernels alone, as before.</summary>
     internal static bool GreedyRows { get; set; } = true;
 
+    [ReadsStored(nameof(history), nameof(length))]
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
@@ -183,6 +194,7 @@ internal sealed unsafe partial class CudaBackend : IGraphCaptureBackend
             U(vocabulary), U(rowStride), U(rowOffset), U(capacity), U(Math.Min(lastN, capacity)), F(repeat), F(presence), F(frequency), U(rows), U(rows));
     }
 
+    [ReadsStored(nameof(ids), nameof(history), nameof(length))]
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
         if (rows > 0 && IndexWords(ids) != IndexWords(history) && (IndexWords(ids) || FloatIds(ids)) && (IndexWords(history) || FloatIds(history)))

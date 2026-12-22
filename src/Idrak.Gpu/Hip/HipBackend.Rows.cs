@@ -89,6 +89,7 @@ internal sealed unsafe partial class HipBackend
     // rms_norm_affine_f32 reads the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes its type's own
     // kernel (HipBackend.StoredOperands.cs, the gain read through its type in registers), else the host's path, which reads
     // it through its type, never its words as float bits.
+    [ReadsStored(nameof(gain))]
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         if (cols > 0 && StoredOperand(gain) && StoredOperandKernel(gain, GcnKernels.StoredRmsNormAffine) is ({ } typed, var tables))
@@ -110,6 +111,7 @@ internal sealed unsafe partial class HipBackend
     private (GcnFunction Function, Storage? Tables)? StoredPair(Storage gamma, Storage beta, int which) =>
         StoredOperand(gamma) && StoredOperand(beta) && Equals(gamma.Description, beta.Description) ? StoredOperandKernel(gamma, which) : null;
 
+    [ReadsStored(nameof(gamma), nameof(beta))]
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
         if (cols > 0 && StoredPair(gamma, beta, GcnKernels.StoredLayerNorm) is ({ } typed, var tables))
@@ -127,6 +129,7 @@ internal sealed unsafe partial class HipBackend
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows));
     }
 
+    [ReadsStored(nameof(gamma), nameof(beta))]
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
         if (cols > 0 && StoredPair(gamma, beta, GcnKernels.StoredLayerNormTrain) is ({ } typed, var tables))
@@ -144,6 +147,7 @@ internal sealed unsafe partial class HipBackend
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(x), P(gamma), P(beta), P(y), P(stats), U(cols), F(eps), U(rows));
     }
 
+    [ReadsStored(nameof(gamma))]
     public override void LayerNormBackwardKernel(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
         int chunks = (int)(((long)Math.Max(rows, 0) + ParameterChunk - 1) / ParameterChunk);
@@ -241,6 +245,7 @@ internal sealed unsafe partial class HipBackend
             U(cols), U(mask is null ? 1 : Math.Max(maskRows, 1)), F(scale), U(mask is null ? 0 : 1), U(rows));
     }
 
+    [ReadsStored(nameof(indices))]
     public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
         if (RowKernel("log_softmax_topk_f32", cols) is not { } f || k < 0 || !IndexWords(indices))

@@ -187,6 +187,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // The norm kernels read the gain as float32 words: a gain stored as a per-element type (bf16, f16, ...) takes its type's
     // own copy (HipBackend.StoredOperands.cs: the gain read through its type in registers; two gains of one type), else the
     // host's path, which reads it through its type, never its words as float bits.
+    [ReadsStored(nameof(gain))]
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         if (cols > 0 && StoredOperand(gain) && StoredOperandKernel(gain, GcnKernels.StoredAddRmsNormAffine) is ({ } typed, var tables))
@@ -204,6 +205,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows));
     }
 
+    [ReadsStored(nameof(gain))]
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
@@ -225,6 +227,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             U(interleaved ? 1 : 0), U(rows));
     }
 
+    [ReadsStored(nameof(gain), nameof(gain2))]
     public override void RmsNormRopePairKernel(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads,
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
@@ -264,6 +267,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // kernel's copy of their type (StoredGains), which reads them through it in registers; false where the kernel cannot
     // take it (the same refusals as Vulkan's, a tensor of 2^30 elements or more, one gain stored and the other not, gains
     // of two types or of a type of blocks), so callers run the steps one by one.
+    [ReadsStored(nameof(gainQ), nameof(gainK), nameof(yk), nameof(yv))]
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
@@ -310,6 +314,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // One-hot rows over int32 index words (an id outside the classes: a zero row, as the CPU's); float32 ids (a float
     // tensor's labels) made words on the device first, as the CPU reads an index (index_words_f32). Ids of a 64-bit type,
     // the host's.
+    [ReadsStored(nameof(indices))]
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
         long n = (long)count * classes;
@@ -341,6 +346,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // are made the history's first, as the CPU writes an id into a history of the other form (as CUDA's): float32 ids made
     // int32 words (index_words_f32: truncated toward zero, NaN as -1), int32 ids made float values (Copy: each its nearest
     // float). Ids or a history of a 64-bit type, the host's.
+    [ReadsStored(nameof(ids), nameof(history), nameof(length))]
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
         bool sameForm = IndexWords(ids) ? IndexWords(history) : FloatIds(ids) && FloatIds(history);
@@ -381,6 +387,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // penalize_rows_f32 reads the history's ids as int32 words: a float32 history's made words first, as the CPU reads them
     // (index_words_f32: truncated toward zero, NaN as -1, which the kernel skips as an id outside the vocabulary), as
     // CUDA's. A history of a 64-bit type, the host's.
+    [ReadsStored(nameof(history), nameof(length))]
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
@@ -420,6 +427,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // candidates (topk_candidates_f32, then sample_candidates_f32), and greedy rows (top-k 1, min-p at most 0.5, which can
     // never raise the cut-off past the best score) on topk_greedy_f32 then sample_candidates_greedy_f32, which finishes a
     // row of one best score from its blocks' parts. The host's sampler past the kernels' limits.
+    [ReadsStored(nameof(ids), nameof(step))]
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {

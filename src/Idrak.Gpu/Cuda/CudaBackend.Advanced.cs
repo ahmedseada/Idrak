@@ -21,6 +21,7 @@ internal sealed unsafe partial class CudaBackend
         LaunchRows(_k.ArgmaxF32, rows, P(x), P(y), U(cols), U(rows));
 
     // The kernel writes int32 columns: float32 or 64-bit ones are the host's (Backend.IndexWords), as HIP's.
+    [ReadsStored(nameof(indices))]
     public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
         if (!IndexWords(indices))
@@ -86,6 +87,7 @@ internal sealed unsafe partial class CudaBackend
         Launch1D(_k.NormBwdF32, n, P(dxhat), P(xhat), P(sum1), P(sum2), P(invStd), P(dx), U(groups), U(inner), F(outer * inner), U(n));
     }
 
+    [ReadsStored(nameof(scale), nameof(shift))]
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
         int flags = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0);
@@ -156,6 +158,7 @@ internal sealed unsafe partial class CudaBackend
     public override void InvSqrtKernel(Storage x, Storage y, int n, float eps) =>
         Launch1D(_k.InvSqrtF32, n, P(x), P(y), F(eps), U(n));
 
+    [ReadsStored(nameof(table), nameof(indices))]
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
         if (!IndexWords(indices) && FloatIds(indices) && count > 0)
@@ -223,6 +226,7 @@ internal sealed unsafe partial class CudaBackend
 
     // One-hot rows over int32 index words; float32 ids (a float tensor's labels) made words on the device first, as the CPU
     // reads an index (index_words_f32). An id outside the classes gives a zero row, as the CPU's. Another index type, the host's.
+    [ReadsStored(nameof(indices))]
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
         if (!IndexWords(indices) && FloatIds(indices) && count > 0)
@@ -253,6 +257,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head;
     // an id outside the table adds nothing, as the CPU's.
+    [ReadsStored(nameof(indices))]
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         if (count == 0 || dim == 0)
@@ -335,6 +340,7 @@ internal sealed unsafe partial class CudaBackend
 
     // A permutation on permute_f32; an operand kept as stored that its words would not give (CpuBackend.PermutesWords) the
     // host's, which reads it through its type, never its words as floats.
+    [ReadsStored(nameof(x), nameof(y))]
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
         if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.PermutesWords(x, y, accumulate))
@@ -367,7 +373,7 @@ internal sealed unsafe partial class CudaBackend
         Launch1D(_k.PermuteF32, n, args);
     }
 
-    public override void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    protected override void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         int n = rows * cols;

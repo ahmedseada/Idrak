@@ -296,6 +296,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // 1, then 8 and its doublings below any int capacity: at most 29.
     private const int DecodeChunksLength = 32;
 
+    [ReadsStored(nameof(gain))]
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         var stored = StoredGainNorms(gain);
@@ -625,6 +626,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     public override void SoftmaxCrossEntropyRowsKernel(Storage logits, Storage targets, Storage weights, Storage losses, int rows, int vocabulary, float scale) =>
         LaunchRows(_k.SoftmaxCeRowsF32, rows, PtxKernels.SoftmaxCrossEntropyThreads, P(logits), P(targets), P(weights), P(losses), U(vocabulary), F(scale), U(rows));
 
+    [ReadsStored(nameof(gain))]
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         var stored = StoredGainNorms(gain);
@@ -682,6 +684,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         return true;
     }
 
+    [ReadsStored(nameof(gain))]
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
@@ -699,6 +702,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             U(cols), F(eps), F(offset), U(heads), U(steps), U(half), U(interleaved ? 1 : 0), U(rows));
     }
 
+    [ReadsStored(nameof(gain), nameof(gain2))]
     public override void RmsNormRopePairKernel(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads,
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
@@ -717,6 +721,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             U(rows1 + rows2));
     }
 
+    [ReadsStored(nameof(gainQ), nameof(gainK), nameof(yk), nameof(yv))]
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)

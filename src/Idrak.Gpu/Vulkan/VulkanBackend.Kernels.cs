@@ -391,6 +391,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Grid(VulkanKernels.MulAddKernel, n, [a, b, c], new Push(p).I(n).Bytes);
     }
 
+    [ReadsStored(nameof(v))]
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
         if (StoredOperand(v) ? !StoredRowVector(a, v, c, rows, cols, gelu: false) : !Fit(a, v, c))
@@ -518,6 +519,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Grid(VulkanKernels.InvSqrtKernel, n, [x, y], new Push(b).I(n).F(eps).Bytes);
     }
 
+    [ReadsStored(nameof(bias))]
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
         if (StoredOperand(bias) ? !StoredRowVector(x, bias, y, n / Math.Max(1, cols), cols, gelu: true) : !Fit(x, bias, y))
@@ -687,6 +689,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Rows(VulkanKernels.Row(VulkanKernels.RowsRmsNormBackward), rows, cols, [dy, y, inv, dx], new Push(b).I(rows).I(cols).Bytes);
     }
 
+    [ReadsStored(nameof(gain))]
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         // A gain kept as stored: its type read in registers (VulkanBackend.Gains.cs), else the host's norm.
@@ -704,6 +707,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
     }
 
+    [ReadsStored(nameof(gain))]
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
         Span<byte> p = stackalloc byte[16];
@@ -720,6 +724,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
     }
 
+    [ReadsStored(nameof(gamma), nameof(beta))]
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
         // A gain or shift kept as stored (both of one type where both are): read through its type (VulkanBackend.Gains.cs),
@@ -786,11 +791,11 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // ------------------------------------------------------------------ shapes
 
-    public override void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    protected override void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         if (!Fit(src, dst))
         {
-            base.Copy2D(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
+            base.Copy2DOnDevice(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
             return;
         }
 
@@ -801,6 +806,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // A permutation on the float32 kernel; an operand kept as stored that its words would not give (CpuBackend.PermutesWords)
     // the host's, which reads it through its type, never its words as floats.
+    [ReadsStored(nameof(x), nameof(y))]
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
         const int Rank = VulkanKernels.PermuteRank;
@@ -866,6 +872,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // One-hot rows over int32 index words; float32 ids (a float tensor's labels) made words on the device first, as the CPU
     // reads an index (index_words: truncated toward zero, NaN as -1, saturating). An id outside the classes gives a zero row,
     // as the CPU's. Another index type, the host's.
+    [ReadsStored(nameof(indices))]
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
         if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(indices, y))
@@ -897,6 +904,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // dtable[indices[i], :] += dy[i, :] over int32 index words (an id outside the table adds nothing, as the CPU's); float32
     // ids (a float tensor's) made words on the device first, as the CPU reads an index (index_words: truncated toward zero,
     // NaN as -1). Ids of a 64-bit type, the host's.
+    [ReadsStored(nameof(indices))]
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(dy, indices, dtable))
@@ -976,6 +984,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
     }
 
+    [ReadsStored(nameof(b))]
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         // A B kept as stored (a recurrent layer's weights): read through its type (VulkanBackend.Operands.cs), else the
@@ -1195,6 +1204,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
     // Indices outside the table are clamped into it (the CPU throws; CUDA clamps too). A table stored as its type is read
     // through its description, each row decoded in registers (VulkanBackend.Described.cs).
+    [ReadsStored(nameof(table), nameof(indices))]
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
         if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(indices, y))

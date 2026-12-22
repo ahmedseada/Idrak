@@ -662,6 +662,7 @@ internal sealed unsafe partial class CudaBackend
 
     private ulong EpilogueCount() => P(_epilogueCount ??= Allocate(1, zeroed: true));
 
+    [ReadsStored(nameof(weight), nameof(gain))]
     public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset)
     {

@@ -612,6 +612,7 @@ internal sealed unsafe partial class HipBackend
     // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head;
     // an id outside the table adds nothing, as the CPU's. The kernels read int32 index words: float32 ids (a float tensor's) made words on the device first, as the CPU reads
     // an index (index_words_f32); ids of a 64-bit type, the host's.
+    [ReadsStored(nameof(indices))]
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         if (count == 0 || dim == 0)
@@ -788,6 +789,7 @@ internal sealed unsafe partial class HipBackend
         LaunchPointwise(f, n, P(x), P(mean), P(invStd), P(y), U(groups), U(inner), U(n));
     }
 
+    [ReadsStored(nameof(scale), nameof(shift))]
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
         // A scale or a shift kept as stored (a convolution's bias of a type of its own, a group norm's affine): the kernel of

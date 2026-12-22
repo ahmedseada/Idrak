@@ -10,6 +10,7 @@ namespace Idrak.Gpu.Vulkan;
 // device work: the host waits for the device when it reads the sampled tokens, not on every token.
 internal sealed partial class VulkanBackend
 {
+    [ReadsStored(nameof(ids), nameof(history), nameof(length))]
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
         if (!Fit(ids, history, length))
@@ -48,6 +49,7 @@ internal sealed partial class VulkanBackend
         Grid(VulkanKernels.HistoryPushKernel, rows, [ids, history, length], new Push(b).I(rows).I(capacity).Bytes);
     }
 
+    [ReadsStored(nameof(history), nameof(length))]
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
@@ -135,9 +137,17 @@ internal sealed partial class VulkanBackend
             : depth == 0);
     }
 
+    [ReadsStored(nameof(ids))]
     public override void SampleRowsKernel(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary,
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
+        if (ids.OtherWords && !IndexWords(ids))
+        {
+            // The kernel stores int32 words (the sampler's ids, Tensor.ZeroIndices); ids of another type the host's.
+            base.SampleRowsKernel(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
+            return;
+        }
+
         if (!Fit(logits, ids, stats, step) || vocabulary > VulkanKernels.MaxSampledVocabulary)
         {
             base.SampleRowsKernel(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
@@ -272,6 +282,7 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    [ReadsStored(nameof(gain))]
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
@@ -292,6 +303,7 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    [ReadsStored(nameof(gain), nameof(gain2))]
     public override void RmsNormRopePairKernel(Storage x, Storage gain, Storage y, int rows1, float eps, float offset, int heads,
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)

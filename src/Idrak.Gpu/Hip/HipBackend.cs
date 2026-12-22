@@ -529,7 +529,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
     }
 
-    public override void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    protected override void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         // A strided copy is one 2-D copy on the device; an adding one (narrow's and concatenation's gradients), one within a
         // storage and one with a pitch narrower than a row run on copy2d_f32 (HipBackend.Shapes.cs), as CUDA's do, or the
@@ -538,7 +538,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         {
             if (!Copy2DKernel(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate))
             {
-                base.Copy2D(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
+                base.Copy2DOnDevice(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
             }
 
             return;

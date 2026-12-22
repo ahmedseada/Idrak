@@ -20,6 +20,7 @@ internal sealed unsafe partial class CudaBackend
     // the routing's launches (kept in stream order, as the split sums' partials are).
     private readonly KeptScratch _routeChoices = new(), _routeCounts = new();
 
+    [ReadsStored(nameof(offsets), nameof(tokenOfRow), nameof(slotRow))]
     public override void RouteTopKKernel(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k,
         bool normalize)
     {
@@ -39,9 +40,16 @@ internal sealed unsafe partial class CudaBackend
         Launch1D(_k.RoutePlaceF32, experts, P(choices), P(offsets), P(tokenOfRow), P(slotRow), U((int)slots), U(k), U(experts));
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
         int rows, int k, int n, int activation)
     {
+        if (offsets.OtherWords && !IndexWords(offsets))
+        {
+            base.ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);   // the kernel reads int32 offsets (RouteTopK's)
+            return;
+        }
+
         long outputs = (long)rows * n;
         if (outputs <= 0)
         {
@@ -74,8 +82,15 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {
+        if (offsets.OtherWords && !IndexWords(offsets))
+        {
+            base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);         // the kernel reads int32 offsets (RouteTopK's)
+            return;
+        }
+
         long outputs = (long)rows * n;
         if (outputs <= 0)
         {

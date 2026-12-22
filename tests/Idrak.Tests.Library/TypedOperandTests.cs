@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Reflection;
 using Idrak;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Layers;
 
 // Typed operands on the CPU: an input of any type read through its type a chunk at a time (the same bits as its values as
 // float32), values float32 cannot hold computed in float64 (never narrowed), the 16-bit floats' native lane (the same bits
@@ -11,13 +14,15 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
-        ("typed operands: every value a type reads as -0 (float8_e4m3's and float8_e5m2's code 0x80, float16's and bfloat16's 0x8000, a block of E2M1 codes under a float8_e4m3 scale whose code is 0x80) reads -0 on the device: a gather of its rows gives the type's own read bit for bit (NaNs as NaNs), and an RMS norm over it as the gain the norm's bits over its float32 values; on the CPU the codes times 1 give the product over their float32 values, every -0 kept", StoredNegativeZero),
+        ("typed operands: every (operation, operand) a device's kernel declares it reads kept as stored (ReadsStoredAttribute) runs on the device with that operand stored (bfloat16 values, int32 index words, a bfloat16 cache) and no host call; an operation's declared operand without a probe here fails naming it", DeclaredStoredOperands),
+        ("typed operands: a model whose learned position table is kept as bfloat16 (a BERT- or GPT-2-style embedding and positions, saved and loaded through an IKW6 file, which keeps the table in its type) gives the CPU's outputs bit for bit on the device: the table read through its type or added on the host, never its words read as floats", StoredPositionTable),
+        ("typed operands: every value a type reads as -0 (float8_e4m3's and float8_e5m2's code 0x80, float16's and bfloat16's 0x8000, a block of E2M1 codes under a float8_e4m3 scale whose code is 0x80) reads -0 on the device: a gather of its rows gives the type's own read bit for bit (NaNs as NaNs), an RMS norm over it as the gain the norm's bits over its float32 values, and the codes times 1 the product over their float32 values (the device's, or the CPU's where the device sends the call to the host), every -0 kept", StoredNegativeZero),
         ("typed operands: Permute from bfloat16, float16, int8 and float8_e4m3 kept as stored into float32 (written and added: a recurrent layer's weights into the float32 Uᵀ its gradient reads) and between two storages of one such type gives the CPU's values bit for bit on the device: a float32 permutation never reads a stored type's words as floats", StoredPermute),
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
         ("typed operands: a bias (added, and under gelu) and a layer norm's gain and shift (both, either) kept as stored in every built-in type are read through their type where the operation reads it (Vulkan: a value at a time, or a row's pattern blocks): their float32 values' bits, on every device", StoredRowOperands),
         ("typed operands: the queries' and keys' norms with the rotation over gains kept as stored (one tensor, the pair, the heads' pass) read each gain through its type: the float32 gain's bits where the pass reads the type in registers", StoredGainsInNormRope),
         ("typed operands: the queries' and keys' norm and rotation (RmsNormRope, and NormRopeHeads into a cache) over gains kept as stored in every built-in type of one value a block read each gain value through its type where the norm uses it: the float32 gains' bits, on the CPU", StoredGainsInHeadNorms),
-        ("typed operands: the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
+        ("typed operands: on every device, the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
         ("typed operands: values float32 cannot hold (float64, int64, int32, uint32, uint64) are computed in float64 by unary, binary, affine, the sums and the product, never narrowed (the float64 result rounded once); an operation without a float64 lane refuses them, naming itself", WideInputsInFloat64),
         ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, and Gather gives the same rows by either read", NativeKindLaneReads),
         ("typed operands: proof 4: no operation makes a wider copy of an operand: once warm, the managed bytes Unary, Sum, Softmax, Gather, MatMul and StoredMatMul allocate on an input of each built-in type stay below a quarter of the input's values as float32", NoWiderCopies),
@@ -28,6 +33,249 @@ internal abstract partial class Tests
         ("typed operands: an operation computed in float64 (an input of float64 or int64: sums, scaling, absolute values, the sum, the product) gives a float64 result, never rounded to float32", WideResultsStayWide),
         ("typed operands: the described lane multiplies codes under a level shared over a group of one-value blocks (int8 in groups of 32, 64, 96, 128 and 2048, a float32 scale after them; int8 and int16 rows under a float32 scale first) as their values read: within the int8 activations' rounding", SharedLevelProducts),
     ];
+
+    // Every storage parameter a device's kernel declares it reads holding other words than float32's (ReadsStoredAttribute,
+    // Backend.StoredReads): its operation run on the device with that operand stored (a value operand as bfloat16, an index
+    // operand as int32 words, a cache as bfloat16 rows), every other operand float32's, and no host call. A declared operand
+    // this test has no probe for fails, naming it, so a declaration and its probe come together.
+    internal static void DeclaredStoredOperands(Device device)
+    {
+        var backend = device.Backend;
+        if (device.Type == DeviceType.Cpu)
+        {
+            return;                                                          // the CPU reads every type itself: no declarations
+        }
+
+        var bf16 = Idrak.Abstraction.Types.BF16.Type;
+        var i32 = Idrak.Abstraction.Types.I32.Type;
+        var random = new Random(53);
+        var held = new List<Tensor>();
+        Storage Floats(int n, float low = -1f, float high = 1f)
+        {
+            var t = Tensor.From(Enumerable.Range(0, n).Select(_ => low + random.NextSingle() * (high - low)).ToArray(), [n], device);
+            held.Add(t);
+            return t.Storage;
+        }
+
+        Storage Values(int n, float low, float high, string operand, params string[] names)
+        {
+            if (!names.Contains(operand))
+            {
+                return Floats(n, low, high);
+            }
+
+            var t = Tensor.Stored(bf16, Enumerable.Range(0, n).Select(_ => low + random.NextSingle() * (high - low)).ToArray(), [n], device);
+            held.Add(t);
+            return t.Storage;
+        }
+
+        Storage Words(int[] ids, bool typed)
+        {
+            var t = typed ? Tensor.Stored(i32, ids.Select(i => (float)i).ToArray(), [ids.Length], device) : Tensor.From(ids.Select(i => (float)i).ToArray(), [ids.Length], device);
+            held.Add(t);
+            return t.Storage;
+        }
+
+        Storage Zeros(int n) => Floats(n, 0f, 0f);
+        var conv = new ConvGeometry(1, 2, 5, 5, 3, 3, 1, 1, 1, 1);
+        var probes = new Dictionary<string, Action<string>>(StringComparer.Ordinal)
+        {
+            ["AddRowVector"] = o => backend.AddRowVector(Floats(64), Values(16, -1, 1, o, "v"), Zeros(64), 4, 16),
+            ["BiasGelu"] = o => backend.BiasGelu(Floats(64), Values(16, -1, 1, o, "bias"), Zeros(64), 64, 16),
+            ["RmsNormAffine"] = o => backend.RmsNormAffine(Floats(64), Values(16, 0.5f, 1.5f, o, "gain"), Zeros(64), 4, 16, 1e-5f, 0f),
+            ["AddRmsNormAffine"] = o => backend.AddRmsNormAffine(Floats(64), Floats(64), Zeros(64), Values(16, 0.5f, 1.5f, o, "gain"), Zeros(64), 4, 16, 1e-5f, 0f),
+            // Rows of 32 values rotated by halves of 16 (half = cols / 2, as a model's heads have): a stored gain's reader takes
+            // whole blocks of its values (16 for bfloat16 on Vulkan), and a typed cache's row is `cols` elements (stride = cols).
+            ["RmsNormRope"] = o => backend.RmsNormRope(Floats(128), Values(32, 0.5f, 1.5f, o, "gain"), Floats(32), Floats(32), Words([0, 1], false), Zeros(128), 4, 32, 1e-5f, 0f, 2, 2, 16, false),
+            ["RmsNormRopePair"] = o => backend.RmsNormRopePair(Floats(128), Values(32, 0.5f, 1.5f, o, "gain", "gain2"), Zeros(128), 4, 1e-5f, 0f, 2, Floats(64),
+                Values(32, 0.5f, 1.5f, o, "gain", "gain2"), Zeros(64), 2, 1e-5f, 0f, 1, Floats(32), Floats(32), Words([0, 1], false), 32, 2, 16, false),
+            ["NormRopeHeads"] = o =>
+            {
+                bool cache = o is "yk" or "yv";
+                Storage Cache() => cache ? Values(4 * 32, 0, 0, "c", "c") : Zeros(4 * 32);
+                Check(backend.NormRopeHeads(Floats(128), Floats(64), Floats(64), 1, 2, 2, 1, 32, Values(32, 0.5f, 1.5f, o, "gainQ", "gainK"), 1e-5f, 0f,
+                    Values(32, 0.5f, 1.5f, o, "gainQ", "gainK"), 1e-5f, 0f, Floats(32), Floats(32), Words([0, 1], false), 16, false, Zeros(128), Cache(), Cache(),
+                    Words([0], false), 4, 32), $"NormRopeHeads with {o} stored ran on the device (returned false)");
+            },
+            ["AddRmsNormAffineDigits"] = o =>
+            {
+                // The norm writing x's digits takes the layout a stored product reads (StoredXLayout over its settled lane): one
+                // q8_0 product of 512 columns settles it, the tuners off so nothing is measured; no layout, no digits to write.
+                if (Idrak.BuiltInTypes.All.Types.FirstOrDefault(t => string.Equals(t.Name, "q8_0", StringComparison.OrdinalIgnoreCase)) is not { } q8
+                    || !backend.Reads(q8.Description))
+                {
+                    return;
+                }
+
+                const int M = 3, K = 512, N = 128;
+                bool cudaTunes = Idrak.Gpu.Cuda.CudaBackend.Autotune, vulkanTunes = Idrak.Gpu.Vulkan.VulkanBackend.Autotune, hipTunes = Idrak.Gpu.Hip.HipBackend.Autotune;
+                Idrak.Gpu.Cuda.CudaBackend.Autotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune = Idrak.Gpu.Hip.HipBackend.Autotune = false;
+                try
+                {
+                    var weight = Tensor.Stored(q8, LaneBitsBytes(q8.Description, K, N, random), [N, K], device);
+                    held.Add(weight);
+                    backend.StoredMatMul(Floats(M * K), weight.Storage, Zeros(M * N), M, N, K);
+                    if (backend.StoredXLayout(M, K, [(weight.Storage, N)]) is not { } layout)
+                    {
+                        return;
+                    }
+
+                    using var digits = backend.AddRmsNormAffineDigits(Floats(M * K), Floats(M * K), Zeros(M * K), Values(K, 0.5f, 1.5f, o, "gain"), Zeros(M * K), M, K, 1e-6f, 0f, layout);
+                    Check(digits is not null, $"AddRmsNormAffineDigits with {o} stored wrote no digits (returned null)");
+                }
+                finally
+                {
+                    (Idrak.Gpu.Cuda.CudaBackend.Autotune, Idrak.Gpu.Vulkan.VulkanBackend.Autotune, Idrak.Gpu.Hip.HipBackend.Autotune) = (cudaTunes, vulkanTunes, hipTunes);
+                }
+            },
+            ["LayerNormFused"] = o => backend.LayerNormFused(Floats(64), Values(16, 0.5f, 1.5f, o, "gamma", "beta"), Values(16, -1, 1, o, "gamma", "beta"), Zeros(64), 4, 16, 1e-5f),
+            ["LayerNormTrain"] = o => backend.LayerNormTrain(Floats(64), Values(16, 0.5f, 1.5f, o, "gamma", "beta"), Values(16, -1, 1, o, "gamma", "beta"), Zeros(64), Zeros(8), 4, 16, 1e-5f),
+            ["LayerNormBackward"] = o => backend.LayerNormBackward(Floats(64), Values(16, 0.5f, 1.5f, o, "gamma"), Floats(64), Floats(8, 0.5f, 1.5f), Zeros(64), null, null, 4, 16),
+            ["GroupScaleShift"] = o => backend.GroupScaleShift(Floats(64), Values(4, 0.5f, 1.5f, o, "scale", "shift"), Values(4, -1, 1, o, "scale", "shift"), Zeros(64), 64, 4, 16, false),
+            ["Convolution"] = o => backend.Convolution(Floats(50), Values(72, -1, 1, o, "weight", "bias"), Values(4, -1, 1, o, "bias"), Zeros(100), conv, 4, 1, ConvActivation.None),
+            ["ConvolutionBackwardInput"] = o => backend.ConvolutionBackwardInput(Floats(100), Values(72, -1, 1, o, "weight"), Zeros(50), conv, 4, 1),
+            ["BatchedMatMul"] = o => backend.BatchedMatMul(Floats(24), Values(40, -1, 1, o, "b"), Zeros(15), 1, 3, 5, 8, false, false, 0f),
+            ["StoredMatMul"] = o => backend.StoredMatMul(Floats(32), Values(128, -1, 1, o, "weight"), Zeros(16), 2, 8, 16),
+            ["StoredGradient"] = o => backend.StoredGradient(Floats(16), Values(128, -1, 1, o, "weight"), Zeros(32), 2, 8, 16),
+            ["StoredMatMulAddRmsNorm"] = o => backend.StoredMatMulAddRmsNorm(Floats(16), Values(128, -1, 1, "weight", "weight"), Zeros(8), 1, 8, 16, Floats(8), Zeros(8),
+                Values(8, 0.5f, 1.5f, o, "gain"), Zeros(8), 1e-5f, 0f),
+            ["ExpertStoredMatMul"] = o => backend.ExpertStoredMatMul(Floats(48), Words([0, 2, 3], o == "offsets"), [Values(128, -1, 1, "w", "w"), Values(128, -1, 1, "w", "w")], Zeros(24), 3, 2, 16, 8),
+            ["ExpertStoredGatedPair"] = o => backend.ExpertStoredGatedPair(Floats(48), Words([0, 2, 3], o == "offsets"),
+                [(Values(128, -1, 1, "w", "w"), Values(128, -1, 1, "w", "w")), (Values(128, -1, 1, "w", "w"), Values(128, -1, 1, "w", "w"))], Zeros(24), 3, 2, 16, 8, 0),
+            ["ExpertMatMul"] = o => backend.ExpertMatMul(Floats(48), Words([0, 2, 3], true), [(Floats(128), null), (Floats(128), null)], Zeros(24), 3, 16, 8),
+            ["ExpertGatedPair"] = o => backend.ExpertGatedPair(Floats(48), Words([0, 2, 3], true),
+                [(Floats(128), null, Floats(128), null), (Floats(128), null, Floats(128), null)], Zeros(24), 3, 16, 8, 0),
+            ["Gather"] = o => backend.Gather(Values(160, -1, 1, o, "table"), Words([1, 4, 7], o == "indices"), Zeros(48), 3, 16, 10),
+            ["OneHot"] = o => backend.OneHot(Words([1, 4, 7], o == "indices"), Zeros(30), 3, 10),
+            ["ScatterAdd"] = o => backend.ScatterAdd(Floats(48), Words([1, 4, 7], o == "indices"), Zeros(160), 3, 16, 10),
+            ["HistoryPush"] = o => backend.HistoryPush(Words([3, 5], o == "ids"), Words(new int[8], o == "history"), Words([0, 0], o == "length"), 2, 4),
+            ["PenalizeRows"] = o => backend.PenalizeRows(Floats(20), Zeros(20), Words([1, 2, 3, 4, 5, 6, 7, 8], o == "history"), Words([4, 4], o == "length"), 2, 10, 10, 0, 4, 4, 1.1f, 0f, 0f),
+            ["SampleRows"] = o => backend.SampleRows(Floats(20), Words([0, 0], o == "ids"), Zeros(8), Words([0], o == "step"), 2, 10, 10, 0, 1f, 0, 1f, 0f, 7u),
+            ["RouteTopK"] = o => backend.RouteTopK(Floats(12, 0f, 1f), Zeros(6), Words(new int[4], true), Words(new int[6], true), Words(new int[6], true), 3, 3, 2, true),
+            ["LogSoftmaxTopK"] = o => backend.LogSoftmaxTopK(Floats(20), Zeros(4), Words(new int[4], o == "indices"), 2, 10, 2),
+            // A permutation and a strided copy move words: int32 words on both sides (CpuBackend.PermutesWords), a bfloat16
+            // view into bfloat16 (one type both sides), whichever operand is the one declared.
+            ["Permute"] = o => backend.Permute(Words([.. Enumerable.Range(0, 32)], true), Words(new int[32], true), [4, 8], [1, 4], false),
+            ["StridedCopy"] = o => backend.StridedCopy(Values(32, -1, 1, "s", "s"), 0, [4, 8], [1, 4], Values(32, 0, 0, "s", "s")),
+        };
+
+        var missing = new List<string>();
+        var failed = new List<string>();
+        int ran = 0;
+        foreach (var field in typeof(Idrak.Abstraction.Operations.OperationIndex).GetFields(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (field.Name == "Count" || field.GetValue(null) is not int index || backend.StoredReads(index) is var mask && (mask == 0 || mask == ulong.MaxValue))
+            {
+                continue;
+            }
+
+            var method = typeof(Backend).GetMethods(BindingFlags.Public | BindingFlags.Instance).FirstOrDefault(m => m.Name == field.Name && !m.Name.EndsWith("Kernel", StringComparison.Ordinal));
+            string[] storages = method is null ? [] : [.. method.GetParameters().Where(p => p.ParameterType == typeof(Storage)).Select(p => p.Name!)];
+            for (int bit = 0; bit < storages.Length; bit++)
+            {
+                if ((mask & (1UL << bit)) == 0)
+                {
+                    continue;
+                }
+
+                if (!probes.TryGetValue(field.Name, out var probe))
+                {
+                    missing.Add($"{field.Name}.{storages[bit]}");
+                    continue;
+                }
+
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend), routed = backend.StoredRoutes(index);
+                try
+                {
+                    probe(storages[bit]);
+                    backend.Synchronize();
+                }
+                catch (Exception e)
+                {
+                    failed.Add($"{field.Name}.{storages[bit]}: {e.Message}");
+                    continue;
+                }
+
+                long hosted = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before, sent = backend.StoredRoutes(index) - routed;
+                if (hosted != 0 || sent != 0)
+                {
+                    failed.Add($"{field.Name} with {storages[bit]} stored took {hosted} host calls ({sent} sent there for a stored operand)");
+                    continue;
+                }
+
+                ran++;
+            }
+        }
+
+        if (backend.Copy2DReads != 0)
+        {
+            // Copy2D (plumbing, not an operation) declared on its device's copy: a bfloat16 block narrowed into bfloat16.
+            long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+            backend.Copy2D(Values(32, -1, 1, "s", "s"), 2, 8, Values(16, 0, 0, "s", "s"), 0, 4, 4, 4, accumulate: false);
+            backend.Synchronize();
+            if (Idrak.Abstraction.Operations.Kernels.HostCalls(backend) != before)
+            {
+                failed.Add("Copy2D with bfloat16 operands took a host call");
+            }
+            else
+            {
+                ran++;
+            }
+        }
+
+        foreach (var t in held)
+        {
+            t.Dispose();
+        }
+
+        Check(failed.Count == 0, $"{device}: declared stored operands that did not run on the device with no host call: {string.Join("; ", failed)}");
+        Check(missing.Count == 0, $"{device}: declared stored operands with no probe in this test: {string.Join(", ", missing)}");
+        Console.WriteLine($"    {device}: {ran} declared stored operands ran on the device, no host call");
+    }
+
+    // A learned position table kept as bfloat16 (PositionEmbedding: input + its rows, an element-wise add of a stored operand)
+    // in a model saved and loaded through an IKW6 file (which keeps each tensor in its type): the device's outputs are the
+    // CPU's bit for bit (a gather and one add each).
+    internal static void StoredPositionTable(Device device)
+    {
+        const int Vocabulary = 11, Dim = 32, Positions = 8, Tokens = 6;
+        var random = new Random(41);
+        float[] words = [.. Enumerable.Range(0, Vocabulary * Dim).Select(_ => random.NextSingle() * 2 - 1)];
+        float[] positions = [.. Enumerable.Range(0, Positions * Dim).Select(_ => random.NextSingle() * 2 - 1)];
+        var bf16 = Idrak.Abstraction.Types.BF16.Type;
+        Sequential Made(Device on, bool zero) => new()
+        {
+            Embedding.FromWeights(Tensor.From(zero ? new float[words.Length] : words, [Vocabulary, Dim], on)),
+            new PositionEmbedding(Tensor.Stored(bf16, zero ? new float[positions.Length] : positions, [Positions, Dim], on)),
+        };
+
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-stored-positions-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var saved = Made(Device.Cpu, zero: false);
+            string path = Path.Combine(folder, "positions.ikw");
+            saved.Save(path);
+            using var loaded = Made(device, zero: true);
+            loaded.Load(path);
+            var table = loaded.Parameters().Concat(loaded.Buffers()).Single(t => t.Shape.SequenceEqual([Positions, Dim]));
+            Check(table.Storage.Typed && table.Type.Name == bf16.Name, $"{device}: the loaded position table kept as {table.Type.Name}");
+            float[] ids = [3, 1, 4, 1, 5, 9];
+            using var hostIds = Tensor.From(ids, [1, Tokens], Device.Cpu);
+            using var deviceIds = Tensor.From(ids, [1, Tokens], device);
+            using var expected = saved.Forward(hostIds);
+            using var got = loaded.Forward(deviceIds);
+            float[] e = expected.ToArray(), g = got.ToArray();
+            int wrong = Enumerable.Range(0, e.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(e[i]) != BitConverter.SingleToInt32Bits(g[i]), -1);
+            Check(e.Length == Tokens * Dim && wrong < 0,
+                $"{device}: the outputs with a bfloat16 position table are the CPU's bit for bit (element {wrong}: {(wrong < 0 ? 0 : g[wrong]):R} against {(wrong < 0 ? 0 : e[wrong]):R})");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     // Every value a type reads as -0 reads -0 on the device: each built-in type of one value a unit of one or two bytes with a
     // code it reads as -0 (every code of it in a table), and a block of 16 E2M1 codes under a float8_e4m3 scale with the
@@ -111,13 +359,8 @@ internal abstract partial class Tests
         int first = Enumerable.Range(0, count).FirstOrDefault(i => !Same(n[i], e[i]), -1);
         Check(onDevice || onHost, $"{type.Name} as an RMS norm's gain on {device}: element {first} is {(first < 0 ? 0 : n[first]):R}, over its float32 values {(first < 0 ? 0 : e[first]):R}");
 
-        // The element-wise read (a chunk at a time through the type): x · 1 against the same product over its float32 values,
-        // and every -0 kept -0; on the CPU, the device that reads typed inputs element-wise today.
-        if (device.Type != DeviceType.Cpu)
-        {
-            return;
-        }
-
+        // The element-wise read (a chunk at a time through the type, or the host's where the device's kernel does not
+        // declare it): x · 1 against the same product over its float32 values on the device or on the CPU, every -0 kept.
         using var flat = Tensor.Stored(type, bytes, [count], device);
         using var floats = Tensor.From(values, [count], device);
         using var unit = Tensor.From(Enumerable.Repeat(1f, count).ToArray(), [count], device);
@@ -126,7 +369,8 @@ internal abstract partial class Tests
         device.Backend.Binary(BinaryOp.Mul, flat.Storage, unit.Storage, product.Storage, count);
         device.Backend.Binary(BinaryOp.Mul, floats.Storage, unit.Storage, plainProduct.Storage, count);
         float[] times = product.ToArray(), plainTimes = plainProduct.ToArray();
-        int off = Enumerable.Range(0, count).FirstOrDefault(i => !Same(times[i], plainTimes[i]), -1);
+        float[] hostTimes = [.. values.Select(v => v * 1f)];
+        int off = Enumerable.Range(0, count).FirstOrDefault(i => !Same(times[i], plainTimes[i]) && !Same(times[i], hostTimes[i]), -1);
         Check(off < 0, $"{type.Name} times 1 on {device}: element {off} is {(off < 0 ? 0 : times[off]):R}, over its float32 values {(off < 0 ? 0 : plainTimes[off]):R}");
         int zero = Enumerable.Range(0, count).FirstOrDefault(i => BitConverter.SingleToInt32Bits(values[i]) == int.MinValue && BitConverter.SingleToInt32Bits(times[i]) != int.MinValue, -1);
         Check(zero < 0, $"{type.Name} times 1 on {device}: element {zero}, -0 as the type reads it, is {(zero < 0 ? 0 : times[zero]):R}");
@@ -593,41 +837,82 @@ internal abstract partial class Tests
 
     internal static void TypedInputsReadThroughTheirTypes(Device device)
     {
-        if (device.Type != DeviceType.Cpu)
-        {
-            return;
-        }
-
+        // On every device: an input of every built-in type gives the device's own bits over its values as float32 where
+        // the device reads the type in its kernel, or the CPU's over the typed input where the device sends the operation
+        // to the host (Backend's wrappers: a kernel that does not declare the operand, ReadsStoredAttribute); never its
+        // words read as floats.
         const int Cols = 300, Rows = 134, Count = Rows * Cols;                       // rows across units; past two chunks
-        var backend = Device.Cpu.Backend;
+        var backend = device.Backend;
+        var host = Device.Cpu.Backend;
         int checkedTypes = 0;
         foreach (var type in TypedWritable(wide: false))
         {
             using var scope = new TensorScope();
-            var (typed, plain) = TypedPair(type, Count, 7);
-            var other = Tensor.From(RandomArray(new Random(8), Count), [Count], Device.Cpu);
-            var gain = Tensor.From(RandomArray(new Random(9), Cols), [Cols], Device.Cpu);
-            string name = type.Name;
-            SameOnTyped($"{name}: unary exp", typed, plain, Count, (x, y) => backend.Unary(UnaryOp.Exp, x, y, Count));
-            SameOnTyped($"{name}: unary SiLU", typed, plain, Count, (x, y) => backend.Unary(UnaryOp.Silu, x, y, Count));
-            SameOnTyped($"{name}: binary add", typed, plain, Count, (x, y) => backend.Binary(BinaryOp.Add, x, other.Storage, y, Count));
-            SameOnTyped($"{name}: binary maximum (typed second)", typed, plain, Count, (x, y) => backend.Binary(BinaryOp.Maximum, other.Storage, x, y, Count));
-            SameOnTyped($"{name}: affine", typed, plain, Count, (x, y) => backend.Affine(x, y, Count, 1.5f, -0.25f));
-            SameOnTyped($"{name}: sum", typed, plain, 1, (x, y) => backend.Sum(x, y, Count, 0.5f));
-            SameOnTyped($"{name}: sum of squares", typed, plain, 1, (x, y) => backend.SumSquares(x, y, Count));
-            SameOnTyped($"{name}: softmax", typed, plain, Count, (x, y) => backend.Softmax(x, y, Rows, Cols, false));
-            SameOnTyped($"{name}: RMS norm with a gain", typed, plain, Count, (x, y) => backend.RmsNormAffine(x, gain.Storage, y, Rows, Cols, 1e-6f, 0f));
-            SameOnTyped($"{name}: layer norm", typed, plain, Count, (x, y) => backend.LayerNormFused(x, gain.Storage, gain.Storage, y, Rows, Cols, 1e-5f));
-            SameOnTyped($"{name}: row vector", typed, plain, Count, (x, y) => backend.AddRowVector(x, gain.Storage, y, Rows, Cols));
-            SameOnTyped($"{name}: arg max", typed, plain, Rows, (x, y) => backend.ArgMax(x, y, Rows, Cols));
-            SameOnTyped($"{name}: copy 2d (a narrowed block)", typed, plain, 40 * 17, (x, y) => backend.Copy2D(x, 3 * Cols + 5, Cols, y, 0, 17, 40, 17, false));
-            SameOnTyped($"{name}: the product, B typed", typed, plain, 3 * Cols, (x, y) => backend.MatMul(other.Storage, x, y, 3, Cols, Rows, false, false, 0f));
-            SameOnTyped($"{name}: the product, B typed and transposed", typed, plain, 3 * Rows, (x, y) => backend.MatMul(other.Storage, x, y, 3, Rows, Cols, false, true, 0f));
-            SameOnTyped($"{name}: the product, A typed", typed, plain, Rows * 5, (x, y) => backend.MatMul(x, other.Storage, y, Rows, 5, Cols, false, false, 0f));
+            var (hostTyped, hostPlain) = TypedPair(type, Count, 7);
+            using var typed = Tensor.Stored(type, hostTyped.ToBytes(), [Count], device);         // its bytes as the CPU's
+            using var plain = Tensor.From(hostPlain.ToArray(), [Count], device);
+            float[] others = RandomArray(new Random(8), Count), gains = RandomArray(new Random(9), Cols);
+            using var other = Tensor.From(others, [Count], device);
+            using var gain = Tensor.From(gains, [Cols], device);
+            var hostOther = Tensor.From(others, [Count], Device.Cpu);
+            var hostGain = Tensor.From(gains, [Cols], Device.Cpu);
+            string name = $"{type.Name} on {device}";
+            void Same(string what, int outputs, Action<Backend, Storage, Storage, Storage, Storage> op) =>
+                SameOnDevice(what, backend, host, typed.Storage, plain.Storage, hostTyped.Storage, outputs, (b, x, y) =>
+                    op(b, x, y, ReferenceEquals(b, host) ? hostOther.Storage : other.Storage, ReferenceEquals(b, host) ? hostGain.Storage : gain.Storage));
+            Same($"{name}: unary exp", Count, (b, x, y, _, _) => b.Unary(UnaryOp.Exp, x, y, Count));
+            Same($"{name}: unary SiLU", Count, (b, x, y, _, _) => b.Unary(UnaryOp.Silu, x, y, Count));
+            Same($"{name}: binary add", Count, (b, x, y, o, _) => b.Binary(BinaryOp.Add, x, o, y, Count));
+            Same($"{name}: binary maximum (typed second)", Count, (b, x, y, o, _) => b.Binary(BinaryOp.Maximum, o, x, y, Count));
+            Same($"{name}: affine", Count, (b, x, y, _, _) => b.Affine(x, y, Count, 1.5f, -0.25f));
+            Same($"{name}: sum", 1, (b, x, y, _, _) => b.Sum(x, y, Count, 0.5f));
+            Same($"{name}: sum of squares", 1, (b, x, y, _, _) => b.SumSquares(x, y, Count));
+            Same($"{name}: softmax", Count, (b, x, y, _, _) => b.Softmax(x, y, Rows, Cols, false));
+            Same($"{name}: RMS norm with a gain", Count, (b, x, y, _, g) => b.RmsNormAffine(x, g, y, Rows, Cols, 1e-6f, 0f));
+            Same($"{name}: layer norm", Count, (b, x, y, _, g) => b.LayerNormFused(x, g, g, y, Rows, Cols, 1e-5f));
+            Same($"{name}: row vector", Count, (b, x, y, _, g) => b.AddRowVector(x, g, y, Rows, Cols));
+            Same($"{name}: arg max", Rows, (b, x, y, _, _) => b.ArgMax(x, y, Rows, Cols));
+            Same($"{name}: copy 2d (a narrowed block)", 40 * 17, (b, x, y, _, _) => b.Copy2D(x, 3 * Cols + 5, Cols, y, 0, 17, 40, 17, false));
+            Same($"{name}: the product, B typed", 3 * Cols, (b, x, y, o, _) => b.MatMul(o, x, y, 3, Cols, Rows, false, false, 0f));
+            Same($"{name}: the product, B typed and transposed", 3 * Rows, (b, x, y, o, _) => b.MatMul(o, x, y, 3, Rows, Cols, false, true, 0f));
+            Same($"{name}: the product, A typed", Rows * 5, (b, x, y, o, _) => b.MatMul(x, o, y, Rows, 5, Cols, false, false, 0f));
             checkedTypes++;
         }
 
         Check(checkedTypes >= 10, $"{checkedTypes} built-in types checked");
+    }
+
+    // `op` on `backend` over the typed input and over its values as float32, into outputs of `outputs` floats: the same
+    // bits, or (the device sent the typed call to the host) the CPU's bits over the typed input (`hostTyped` on `host`).
+    private static void SameOnDevice(string what, Backend backend, Backend host, Storage typed, Storage plain, Storage hostTyped, int outputs,
+        Action<Backend, Storage, Storage> op)
+    {
+        float[] Run(Backend b, Storage x)
+        {
+            var y = b.Allocate(Math.Max(1, outputs), zeroed: true);
+            try
+            {
+                op(b, x, y);
+                var values = new float[outputs];
+                b.Download(y, values);
+                return values;
+            }
+            finally
+            {
+                y.Release();
+            }
+        }
+
+        static bool Equal(float[] p, float[] q) => p.Zip(q).All(z => BitConverter.SingleToInt32Bits(z.First) == BitConverter.SingleToInt32Bits(z.Second));
+        float[] got = Run(backend, typed), floats = Run(backend, plain);
+        if (Equal(got, floats))
+        {
+            return;
+        }
+
+        float[] cpu = Run(host, hostTyped);
+        int at = Enumerable.Range(0, outputs).FirstOrDefault(i => BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(cpu[i]), -1);
+        Check(at < 0, $"{what}: output {at} is {(at < 0 ? 0 : got[at])} from the typed input, {(at < 0 ? 0 : floats[at])} from its values as float32 on the device, {(at < 0 ? 0 : cpu[at])} on the CPU");
     }
 
     internal static void WideInputsInFloat64(Device device)

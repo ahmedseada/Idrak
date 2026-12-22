@@ -31,6 +31,7 @@ internal sealed unsafe partial class CudaBackend
     // The split counts past ConvolutionShapes.SplitChoices tried on CUDA, for sums over many positions with few tiles.
     private static ReadOnlySpan<int> WideSplits => [256, 1024];
 
+    [ReadsStored(nameof(weight), nameof(bias))]
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
         if (StoredOperands(weight) is not null || bias is not null && StoredOperands(bias) is not null)
@@ -52,6 +53,7 @@ internal sealed unsafe partial class CudaBackend
         RunConvolution(choice, x, weight, bias, y, g, filters, groups, flags, activation);
     }
 
+    [ReadsStored(nameof(weight))]
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
         if (StoredOperands(weight) is { } stored)

@@ -22,6 +22,7 @@ internal sealed partial class VulkanBackend
     // Each expert's dispatch (three words) between expert_sizes and the experts' indirect dispatches, kept in queue order.
     private readonly KeptScratch _expertDispatches = new();
 
+    [ReadsStored(nameof(offsets), nameof(tokenOfRow), nameof(slotRow))]
     public override void RouteTopKKernel(Storage probabilities, Storage weights, Storage offsets, Storage tokenOfRow, Storage slotRow, int tokens, int experts, int k,
         bool normalize)
     {
@@ -43,9 +44,16 @@ internal sealed partial class VulkanBackend
         Grid(VulkanKernels.RoutePlaceKernel, experts, [choices, offsets, tokenOfRow, slotRow], new Push(push).I(slots).I(experts).I(k).Bytes);
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage? GateBias, Storage Up, Storage? UpBias)> experts, Storage hidden,
         int rows, int k, int n, int activation)
     {
+        if (offsets.OtherWords && !IndexWords(offsets))
+        {
+            base.ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);   // the kernel reads int32 offsets (RouteTopK's)
+            return;
+        }
+
         bool fit = Fit(x, offsets, hidden);
         foreach (var (gate, gateBias, up, upBias) in experts)
         {
@@ -70,8 +78,15 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    [ReadsStored(nameof(offsets))]
     public override void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
     {
+        if (offsets.OtherWords && !IndexWords(offsets))
+        {
+            base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);         // the kernel reads int32 offsets (RouteTopK's)
+            return;
+        }
+
         bool fit = Fit(x, offsets, y);
         foreach (var (weight, bias) in experts)
         {

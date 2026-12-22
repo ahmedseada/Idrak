@@ -16,6 +16,7 @@ namespace Idrak.Gpu.Cuda;
 // goes to the host's.
 internal sealed partial class CudaBackend
 {
+    [ReadsStored(nameof(weight))]
     public override void StoredGradientKernel(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
         if (!GradientTiles(dy, weight, dx, m, n, k) && !DescribedGradient(dy, weight, dx, m, n, k))

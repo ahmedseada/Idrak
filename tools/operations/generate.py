@@ -95,6 +95,16 @@ def parts(parameter):
     return modifier, declared, words[-1]
 
 
+def stored_operands(parameters):
+    """(type, name) of each storage parameter (Storage or Storage?, by value), in order: the bits of ReadsStoredAttribute's masks."""
+    found = []
+    for p in split_top(parameters):
+        modifier, declared, name = parts(p)
+        if modifier is None and declared in ("Storage", "Storage?"):
+            found.append((declared, name))
+    return found
+
+
 def tuple_types(declared):
     """The element types of a span of tuples, `ReadOnlySpan<(Storage Packed, int Columns)>` -> [Storage, int]."""
     inner = declared[declared.index("(") + 1:declared.rindex(")")]
@@ -334,6 +344,23 @@ def generate():
         d.append("    [MethodImpl(MethodImplOptions.AggressiveInlining)]")
         d.append(f"    public {returns} {method}({parameters})")
         d.append("    {")
+        storages = stored_operands(parameters)
+        guard = bool(storages) and fields[op] is None and not (returns == "void" and default == "None")
+        if guard:
+            # An operand of other words than float32's that the kernel does not declare (ReadsStoredAttribute) goes to the
+            # operation's host or composed path: one read of the operation's mask, no lookup.
+            bits = " | ".join(
+                f"({n}.OtherWords ? {1 << k}UL : 0UL)" if t == "Storage" else f"({n} is {{ OtherWords: true }} ? {1 << k}UL : 0UL)"
+                for k, (t, n) in enumerate(storages))
+            d.append(f"        if (_storedReads is {{ }} storedReads && (({bits}) & ~storedReads[OperationIndex.{op}]) != 0)")
+            d.append("        {")
+            if returns == "void":
+                d.append(f"            {op}Stored({arguments});")
+                d.append("            return;")
+            else:
+                d.append(f"            return {op}Stored({arguments});")
+            d.append("        }")
+            d.append("")
         dispatch_body(d, returns, own, guarded, scoped)
         d.append("    }")
         d.append("")
@@ -363,6 +390,17 @@ def generate():
             d.append("")
         choose(d, returns, guarded, own, "        ", last=True)
         d.append("    }")
+        if guard:
+            d.append("")
+            d.append(f"    // {op} with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): {where}, never the kernel.")
+            d.append("    [MethodImpl(MethodImplOptions.NoInlining)]")
+            d.append(f"    private {returns} {op}Stored({plain})")
+            d.append("    {")
+            d.append("        using var operation = EnterOperation();")
+            d.append(f"        Traced(OperationIndex.{op});")
+            d.append(f"        StoredRouted(OperationIndex.{op});")
+            d.append(f"        {ret}{fallback_call};")
+            d.append("    }")
         # The call on a device whose refused kernels fall back: the device's kernel, and a refused one's fallback (only
         # for a kernel of the device's own: an operation it has none for runs its fallback already).
         d.append("")
@@ -419,6 +457,23 @@ def generate():
         else:
             d.append(f"        own[OperationIndex.{op}] = Overrides(b.{method}Kernel);")
     d.append("        return own;")
+    d.append("    }")
+    d.append("")
+    d.append("    // Each operation's storage parameters `b`'s kernel declares it reads holding other words than float32's")
+    d.append("    // (ReadsStoredAttribute, bit k the k-th), by operation index; a capability's operation (its kernel an interface's)")
+    d.append("    // and one without storages every bit: its implementation decides.")
+    d.append("    internal static ulong[] StoredReadsOf(Backend b)")
+    d.append("    {")
+    d.append("        var reads = new ulong[OperationIndex.Count];")
+    for method, op, returns, parameters, _docs, default in named:
+        storages = stored_operands(parameters)
+        if fields[op] is not None or not storages or (returns == "void" and default == "None"):
+            d.append(f"        reads[OperationIndex.{op}] = ulong.MaxValue;")
+            continue
+        names = ", ".join(f'"{n}"' for _, n in storages)
+        bound = f"({op}Own)b.{method}Kernel" if method in overloaded else f"b.{method}Kernel"
+        d.append(f"        reads[OperationIndex.{op}] = StoredMask({bound}, {names});")
+    d.append("        return reads;")
     d.append("    }")
     d.append("}")
 

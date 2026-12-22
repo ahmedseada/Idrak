@@ -285,7 +285,15 @@ public abstract class Storage
     {
         _type = type;
         _elements = count;
+        OtherWords = type.Native != NativeKind.Float32;
     }
+
+    /// <summary>
+    /// Whether its words are other than float32 values (a type of its own: <see cref="Typed"/> and not float32's), read
+    /// once when its type is set: an operation sends such an operand only to a kernel that declares it
+    /// (<see cref="ReadsStoredAttribute"/>).
+    /// </summary>
+    internal bool OtherWords { get; private set; }
 
     /// <summary>Adds a reference: the block stays until <see cref="Release"/> has been called once more than this.</summary>
     public void AddRef() => Interlocked.Increment(ref _refs);
@@ -456,6 +464,57 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // (IOffloadingBackend) never moves a live storage, and its operations pay nothing for the guard.
     private readonly MoveGate? _moves;
 
+    // Each operation's storage parameters its kernel declares it reads holding other words than float32's
+    // (ReadsStoredAttribute: bit k the k-th storage parameter), by operation index, made once when the device starts;
+    // null on the CPU, which reads every type itself. An operand of other words at a parameter not declared goes to the
+    // operation's host (or composed) path: no float32 kernel reads a stored operand's words as floats.
+    private readonly ulong[]? _storedReads;
+
+    // Copy2D's own declaration (plumbing, not an operation: bit 0 src, bit 1 dst, from ReadsStoredAttribute on the device's
+    // Copy2DOnDevice); every bit on the CPU.
+    private readonly ulong _copyReads;
+
+    /// <summary>The operands of the device's Copy2D declared to read other words (bit 0 src, bit 1 dst; tests).</summary>
+    internal ulong Copy2DReads => _copyReads;
+
+    // The calls sent so, by operation index (tests and diagnostics: which real paths meet them).
+    private readonly long[] _storedRouted = new long[OperationIndex.Count];
+
+    /// <summary>The calls of <paramref name="operation"/> whose stored operand its kernel does not declare, sent to its host or composed path.</summary>
+    internal long StoredRoutes(int operation) => Interlocked.Read(ref _storedRouted[operation]);
+
+    /// <summary>The storage parameters of <paramref name="operation"/>'s kernel declared to read other words (bit k the k-th; tests).</summary>
+    internal ulong StoredReads(int operation) => _storedReads is { } reads ? reads[operation] : ulong.MaxValue;
+
+    // Counts a call sent away from its kernel for a stored operand it does not declare.
+    private void StoredRouted(int operation) => Interlocked.Increment(ref _storedRouted[operation]);
+
+    // The mask a kernel's declaration gives (ReadsStoredAttribute on the method `kernel` is bound to), `storages` its
+    // storage parameters' names in order; an operand named that is none of them throws (a declaration's typo, loudly).
+    private static ulong StoredMask(Delegate kernel, params string[] storages)
+    {
+        if (kernel.Method.GetCustomAttributes(typeof(ReadsStoredAttribute), inherit: true) is not [ReadsStoredAttribute declared, ..])
+        {
+            return 0;
+        }
+
+        if (declared.Operands.Count == 0)
+        {
+            return storages.Length >= 64 ? ulong.MaxValue : (1UL << storages.Length) - 1;
+        }
+
+        ulong mask = 0;
+        foreach (string operand in declared.Operands)
+        {
+            int at = Array.IndexOf(storages, operand);
+            mask |= at >= 0
+                ? 1UL << at
+                : throw new InvalidOperationException($"{kernel.Method.DeclaringType?.Name}.{kernel.Method.Name} declares '{operand}' (ReadsStored), which is none of its storage parameters ({string.Join(", ", storages)}).");
+        }
+
+        return mask;
+    }
+
     /// <summary>
     /// Starts a device: reads which capability interfaces it implements, and guards its moves when it offloads (every
     /// operation then runs as one, <see cref="EnterOperation"/>).
@@ -477,6 +536,10 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
         {
             _moves = new MoveGate();
         }
+
+        _storedReads = this is Cpu.CpuBackend ? null : StoredReadsOf(this);
+        _copyReads = this is Cpu.CpuBackend ? ulong.MaxValue
+            : StoredMask(new Action<Storage, int, int, Storage, int, int, int, int, bool>(Copy2DOnDevice), "src", "dst");
     }
 
     /// <summary>The kind of device this drives ("cpu", "cuda", "vulkan", …).</summary>
@@ -1962,9 +2025,27 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// Strided block copy: dst[dstOffset + r*dstStride + c] (+)= src[srcOffset + r*srcStride + c] for r &lt; rows, c &lt; cols.
-    /// Implements narrow, concatenation and their gradients.
+    /// Implements narrow, concatenation and their gradients. An operand holding other words than float32's that the
+    /// device's copy does not declare it reads (<see cref="ReadsStoredAttribute"/> on its <see cref="Copy2DOnDevice"/>) is
+    /// copied by the host's, which reads and writes each element through its type.
     /// </summary>
-    public virtual void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    public void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    {
+        if ((((src.OtherWords ? 1UL : 0UL) | (dst.OtherWords ? 2UL : 0UL)) & ~_copyReads) != 0)
+        {
+            Copy2DOnHost(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
+            return;
+        }
+
+        Copy2DOnDevice(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
+    }
+
+    /// <summary>The device's strided block copy behind <see cref="Copy2D"/>: the host's unless the device overrides it.</summary>
+    protected virtual void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate) =>
+        Copy2DOnHost(src, srcOffset, srcStride, dst, dstOffset, dstStride, rows, cols, accumulate);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Copy2DOnHost(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         using var h = HostCall.OfCopy2D(this);
         Cpu.CpuBackend.Instance.Copy2D(h[src], srcOffset, srcStride, h[dst], dstOffset, dstStride, rows, cols, accumulate);

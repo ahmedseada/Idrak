@@ -535,6 +535,7 @@ internal sealed unsafe partial class HipBackend
         return values;
     }
 
+    [ReadsStored(nameof(weight), nameof(bias))]
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
         if (StoredOperand(weight) || StoredOperand(bias))
@@ -570,6 +571,7 @@ internal sealed unsafe partial class HipBackend
             ImplicitValues(g, filters, groups, flags, 1, [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)]));
     }
 
+    [ReadsStored(nameof(weight))]
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
         if (StoredOperand(weight))

@@ -43,6 +43,7 @@ internal sealed unsafe partial class HipBackend
     private void LaunchProduct(GcnFunction function, int blocks, int blocksY, int blocksZ, params ReadOnlySpan<ulong> values) =>
         LaunchPacked(function, (uint)blocks, (uint)blocksY, (uint)blocksZ, values);
 
+    [ReadsStored(nameof(b))]
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         if (m <= 0 || n <= 0 || batch <= 0)

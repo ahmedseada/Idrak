@@ -1298,7 +1298,7 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    public override void Copy2D(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
+    protected override void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
         if (Wide(src, dst))
         {

@@ -36,6 +36,7 @@ internal sealed partial class VulkanBackend
     // the measured or formula's.
     internal static int? ConvolutionSplits { get; set; }
 
+    [ReadsStored(nameof(weight), nameof(bias))]
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
         // Filters kept as stored (and a bias of their type, or float32's): read through their type (StoredConvolution), else
@@ -71,6 +72,7 @@ internal sealed partial class VulkanBackend
         RunConvolution(choice, storages, g, filters, groups, flags, activation);
     }
 
+    [ReadsStored(nameof(weight))]
     public override void ConvolutionBackwardInputKernel(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
     {
         if (StoredOperand(weight))
