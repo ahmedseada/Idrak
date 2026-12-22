@@ -197,6 +197,54 @@ internal static partial class GcnKernels
 
         string rowOffset = w.V();
         w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
+        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0);
+
+        // The row's first lane stores its sums (and the pair's act(gate) · up), the rows of W below n and of x below m.
+        string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair();
+        w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
+        w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
+        w.L($"s_and_b64 {stores}, {stores}, {inRange}");
+        w.L($"s_and_saveexec_b64 {saved}, {stores}");
+        w.L($"s_cbranch_execz .Ldone");
+        string columnBytes = w.V();
+        w.L($"v_lshlrev_b32_e32 {columnBytes}, 2, {column}");
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S(), skip = w.NewLabel();
+            w.L($"s_add_u32 {r}, {rg}, {i}");
+            w.L($"s_cmp_ge_u32 {r}, {m}");
+            w.L($"s_cbranch_scc1 {skip}");
+            for (int s = 0; s < sets; s++)
+            {
+                string yRow = w.Strided(outputs[s], r, n);
+                w.L($"global_store_dword {columnBytes}, {acc[s, i]}, {yRow}");
+            }
+
+            if (hidden is not null)
+            {
+                w.L($"v_mov_b32_e32 {g}, {acc[0, i]}");
+                w.L($"v_mov_b32_e32 {up}, {acc[1, i]}");
+                w.Lines(activationText);
+                string hiddenRow = w.Strided(hidden, r, n);
+                w.L($"global_store_dword {columnBytes}, {h}, {hiddenRow}");
+            }
+
+            w.Label(skip);
+        }
+
+        w.Label(".Ldone");
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // The few-row product's body (RowsKernel's, and the residual and norm pass's): each weight's sums of the lane's row of W
+    // over the lane's patterns (the rounds below), then each row's lane sums by the LDS tree from `lds` on (the row's first
+    // lane ends with the row's sums); the sums [weight, row of x].
+    private static string[,] RowsProduct(IGcnText w, HipTypePlan plan, int rows, int lanes, string[] weights, string tables, string[] xRows, string rowOffset,
+        string units, string part, string lane, string wave, int lds)
+    {
+        int sets = weights.Length, shift = BitOperations.Log2((uint)lanes);
+        string t = w.S();
         string[,] acc = new string[sets, rows];
         for (int s = 0; s < sets; s++)
         {
@@ -289,6 +337,11 @@ internal static partial class GcnKernels
         // ends with the row's sum).
         string slot = w.V();
         w.L($"s_mul_i32 {t}, {wave}, {Literal(sets * rows * 512)}");
+        if (lds != 0)
+        {
+            w.L($"s_add_u32 {t}, {t}, {Literal(lds)}");
+        }
+
         w.L($"v_lshlrev_b32_e32 {slot}, 2, {lane}");
         w.L($"v_add_u32_e32 {slot}, {t}, {slot}");
         for (int s = 0; s < sets; s++)
@@ -324,40 +377,131 @@ internal static partial class GcnKernels
             }
         }
 
-        // The row's first lane stores its sums (and the pair's act(gate) · up), the rows of W below n and of x below m.
-        string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair();
+        return acc;
+    }
+
+    // ---- described_addnorm -------------------------------------------------------------------------------------------
+
+    /// <summary>The residual and norm pass's pointer arguments, then its scalars.</summary>
+    internal static readonly string[] DescribedAddNormPointers = ["x", "w", "y", "tables", "residual", "sum", "gain", "normalized", "counters"];
+
+    /// <summary>The residual and norm pass's scalar arguments (eps and offset as their bits; counter: its counter's index; blocks: the launch's).</summary>
+    internal static readonly string[] DescribedAddNormScalars = ["m", "n", "k", "units", "rowbytes", "eps", "offset", "counter", "blocks"];
+
+    /// <summary>The name of <paramref name="plan"/>'s residual and norm pass.</summary>
+    internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+
+    /// <summary>
+    /// The residual and norm pass of <paramref name="plan"/> (Backend.StoredMatMulAddRmsNorm, few rows: m at most
+    /// <paramref name="rows"/>, one launch of ⌈n / its rows a block⌉ blocks): y = x · Wᵀ as the few-row kernel of the same
+    /// rows and lanes computes it, sum = residual + y, then the launch's last block (GcnKernels.Finish.cs: a completion
+    /// counter, the sums read past the compute units' caches) normalizes each row of sum as add_rms_norm_affine_f32 does,
+    /// bit for bit: its columns' squares in its order, CUDA's BlockReduce grouping, 1 / sqrt(mean + eps), then each value
+    /// times it times (gain + offset).
+    /// </summary>
+    internal static GcnKernelSource DescribedAddNormKernel(HipTypePlan plan, int rows, int lanes)
+    {
+        if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
+        {
+            throw new ArgumentException($"No described residual and norm pass of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
+        }
+
+        int productLds = 4 * rows * 128 * 4;
+        var w = new RowWriter(DescribedAddNormName(plan, rows, lanes), arrays: 1, extraLds: productLds + 16);
+        var a = w.Arguments(DescribedAddNormPointers, DescribedAddNormScalars);
+        var text = new RowText(w);
+        string m = a.Scalar("m"), n = a.Scalar("n"), k = a.Scalar("k"), units = a.Scalar("units"), rowBytes = a.Scalar("rowbytes");
+        string xBase = a.Pointer("x"), tables = a.Pointer("tables");
+        int perWave = 64 / lanes, shift = BitOperations.Log2((uint)lanes);
+        string lane = w.V(), wave = w.S(), t = w.S(), first = w.S(), column = w.V(), part = w.V(), last = w.S(), readRow = w.V();
+        w.L($"v_and_b32_e32 {lane}, 63, {w.Tid}");
+        w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
+        w.L($"s_lshr_b32 {wave}, {t}, 6");
+        w.L($"s_mul_i32 {first}, s4, {4 * perWave}");
+        w.L($"s_mul_i32 {t}, {wave}, {perWave}");
+        w.L($"s_add_u32 {first}, {first}, {t}                       ; the wave's first row of W");
+        w.L($"v_lshrrev_b32_e32 {column}, {shift}, {lane}");
+        w.L($"v_add_u32_e32 {column}, {first}, {column}               ; the lane's row of W (y's column)");
+        w.L($"v_and_b32_e32 {part}, {lanes - 1}, {lane}               ; the lane's place among its row's lanes");
+        w.L($"s_sub_u32 {last}, {n}, 1");
+        w.L($"v_min_u32_e32 {readRow}, {last}, {column}               ; a row past n reads the last (and is not stored)");
+        string lastX = w.S();
+        w.L($"s_sub_u32 {lastX}, {m}, 1");
+        string[] xRows = new string[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_min_u32 {r}, {i}, {lastX}");
+            xRows[i] = w.Base(xBase, w.Product64(r, k));
+        }
+
+        string rowOffset = w.V();
+        w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
+        var acc = RowsProduct(text, plan, rows, lanes, [a.Pointer("w")], tables, xRows, rowOffset, units, part, lane, wave, w.ExtraLdsBase);
+
+        // The row's first lane stores y and sum = residual + y, the rows of W below n and of x below m.
+        string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair(), columnBytes = w.V();
         w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
         w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
         w.L($"s_and_b64 {stores}, {stores}, {inRange}");
         w.L($"s_and_saveexec_b64 {saved}, {stores}");
-        w.L($"s_cbranch_execz .Ldone");
-        string columnBytes = w.V();
+        w.L($"s_cbranch_execz .Lstored");
         w.L($"v_lshlrev_b32_e32 {columnBytes}, 2, {column}");
         for (int i = 0; i < rows; i++)
         {
-            string r = w.S(), skip = w.NewLabel();
-            w.L($"s_add_u32 {r}, {rg}, {i}");
+            string r = w.S(), held = w.V(), added = w.V();
+            w.L($"s_mov_b32 {r}, {i}");
             w.L($"s_cmp_ge_u32 {r}, {m}");
-            w.L($"s_cbranch_scc1 {skip}");
-            for (int s = 0; s < sets; s++)
-            {
-                string yRow = w.Strided(outputs[s], r, n);
-                w.L($"global_store_dword {columnBytes}, {acc[s, i]}, {yRow}");
-            }
-
-            if (hidden is not null)
-            {
-                w.L($"v_mov_b32_e32 {g}, {acc[0, i]}");
-                w.L($"v_mov_b32_e32 {up}, {acc[1, i]}");
-                w.Lines(activationText);
-                string hiddenRow = w.Strided(hidden, r, n);
-                w.L($"global_store_dword {columnBytes}, {h}, {hiddenRow}");
-            }
-
-            w.Label(skip);
+            w.L($"s_cbranch_scc1 .Lstored");
+            int bytes = w.Product64(r, n);
+            string yRow = w.Base(a.Pointer("y"), bytes), residualRow = w.Base(a.Pointer("residual"), bytes), sumRow = w.Base(a.Pointer("sum"), bytes);
+            w.L($"global_store_dword {columnBytes}, {acc[0, i]}, {yRow}");
+            w.L($"global_load_dword {held}, {columnBytes}, {residualRow}");
+            w.L($"v_add_f32_e32 {added}, {held}, {acc[0, i]}              ; sum = residual + y, as add_rms_norm_affine_f32 adds them");
+            w.L($"global_store_dword {columnBytes}, {added}, {sumRow}");
         }
 
-        w.Label(".Ldone");
+        w.Label(".Lstored");
+        w.L($"s_or_b64 exec, exec, {saved}");
+
+        // The last block: each row of sum normalized as add_rms_norm_affine_f32 normalizes it.
+        BlockArrive(w, a.Pointer("counters"), a.Scalar("counter"), a.Scalar("blocks"), ".Lnormalized", w.ExtraLdsBase + productLds);
+        string rc = w.ReciprocalOf(n), gain = a.Pointer("gain");
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_mov_b32 {r}, {i}");
+            w.L($"s_cmp_ge_u32 {r}, {m}");
+            w.L($"s_cbranch_scc1 .Lnormalized");
+            w.L($"s_mov_b32 {w.Row}, {r}");
+            int offset = w.RowOffset(n);
+            string sb = w.Base(a.Pointer("sum"), offset), nb = w.Base(a.Pointer("normalized"), offset), sumOfSquares = w.V(), scale = w.V();
+            var ss = w.Vs();
+            var gs = w.Vs();
+            var ys = w.Vs();
+            w.L($"v_mov_b32_e32 {sumOfSquares}, 0");
+            w.Columns(n,
+                e => $"global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm} scope:SCOPE_DEV",
+                e => $"v_fma_f32 {sumOfSquares}, {ss[e.K]}, {ss[e.K]}, {sumOfSquares}");
+            w.ReduceAdd(sumOfSquares);                                       // CUDA's BlockReduce order, as add_rms_norm_affine_f32's
+            w.L($"v_mul_f32_e32 {scale}, {sumOfSquares}, {rc}");
+            w.L($"v_add_f32_e32 {scale}, {a.Scalar("eps")}, {scale}");
+            w.L($"v_rsq_f32_e32 {scale}, {scale}");
+            w.Columns(n,
+                e => $"""
+                    global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm} scope:SCOPE_DEV
+                    global_load_dword {gs[e.K]}, {e.Off}, {gain}{e.Imm}
+                    """,
+                e => $"""
+                    v_add_f32_e32 {gs[e.K]}, {a.Scalar("offset")}, {gs[e.K]}
+                    v_mul_f32_e32 {ys[e.K]}, {ss[e.K]}, {scale}
+                    v_mul_f32_e32 {ys[e.K]}, {ys[e.K]}, {gs[e.K]}
+                    global_store_dword {e.Off}, {ys[e.K]}, {nb}{e.Imm}
+                    """);
+        }
+
+        w.Label(".Lnormalized");
         w.L($"s_endpgm");
         return w.Source();
     }
@@ -421,7 +565,8 @@ internal static partial class GcnKernels
 
         // The first wave: the step's 32 values of the lane's row of W into LDS.
         string unitBytes = w.S(), offset = w.V();
-        var tileTemps = new Temps(w);
+        var tileText = new ProductText(w);
+        var tileTemps = new Temps(tileText);
         w.L($"s_mul_i32 {unitBytes}, {unit}, {Literal(plan.PatternBytes)}");
         w.L($"v_add_u32_e32 {offset}, {unitBytes}, {wOffset}            ; the step's first pattern's first byte");
         for (int c = 0; c < chunks; c++)
@@ -441,7 +586,7 @@ internal static partial class GcnKernels
                     w.L($"v_add_u32_e32 {at}, {Literal(i * plan.PatternBytes)}, {offset}");
                 }
 
-                var reader = new UnitReader(w, tileTemps, plan, weights, tables, at, wOffset);
+                var reader = new UnitReader(tileText, tileTemps, plan, weights, tables, at, wOffset);
                 int from = chunks > 1 ? c * Depth : 0, count = chunks > 1 ? Depth : plan.PatternValues;
                 for (int v = from; v < from + count; v++)
                 {
@@ -615,8 +760,9 @@ internal static partial class GcnKernels
         string yOffset = w.V();
         w.L($"s_mov_b32 {bytesOf}, {Literal(4 * plan.PatternValues)}");
         w.L($"v_mul_lo_u32 {yOffset}, {item}, {bytesOf}             ; y[row, pattern's first value]: item · its values · 4");
-        var temps = new Temps(w);
-        var reader = new UnitReader(w, temps, plan, table, tables, offset, rowStart);
+        var text = new ProductText(w);
+        var temps = new Temps(text);
+        var reader = new UnitReader(text, temps, plan, table, tables, offset, rowStart);
         for (int v = 0; v < plan.PatternValues; v++)
         {
             if (v % 8 == 0)
@@ -626,7 +772,7 @@ internal static partial class GcnKernels
 
             string value = reader.Value(v), stored = temps.Alu();
             w.L($"v_cndmask_b32_e64 {stored}, 0, {value}, {inside}");
-            w.L($"global_store_dword {Near(w, yOffset, 4 * v, out int imm)}, {stored}, {yBase}{ProductWriter.Offset(imm)}");
+            w.L($"global_store_dword {Near(text, yOffset, 4 * v, out int imm)}, {stored}, {yBase}{ProductWriter.Offset(imm)}");
         }
 
         w.Label(".Ldone");
@@ -645,7 +791,7 @@ internal static partial class GcnKernels
 
     // A register holding `offset` plus the part of `bytes` past what an instruction's immediate offset takes (below 2048
     // on every family), and that immediate.
-    private static string Near(ProductWriter w, string offset, int bytes, out int immediate)
+    private static string Near(IGcnText w, string offset, int bytes, out int immediate)
     {
         const int Most = 2048;
         immediate = bytes % Most;
@@ -659,13 +805,83 @@ internal static partial class GcnKernels
         return moved;
     }
 
+    /// <summary>What the described kernels' shared parts write through: either writer's registers, lines and labels.</summary>
+    private interface IGcnText
+    {
+        /// <summary>A fresh vector register.</summary>
+        string V();
+
+        /// <summary>A fresh scalar register.</summary>
+        string S();
+
+        /// <summary>A fresh aligned pair of scalar registers.</summary>
+        string SPair();
+
+        /// <summary>The first of <paramref name="count"/> fresh adjacent vector registers.</summary>
+        int Range(int count);
+
+        /// <summary>An instruction line (or several).</summary>
+        void L(FormattableString line);
+
+        /// <summary>A label.</summary>
+        void Label(string label);
+
+        /// <summary>A fresh label.</summary>
+        string NewLabel();
+    }
+
+    // The product writer's text.
+    private sealed class ProductText(ProductWriter w) : IGcnText
+    {
+        public string V() => w.V();
+
+        public string S() => w.S();
+
+        public string SPair() => w.SPair();
+
+        public int Range(int count) => w.Range(count);
+
+        public void L(FormattableString line) => w.L(line);
+
+        public void Label(string label) => w.Label(label);
+
+        public string NewLabel() => w.NewLabel();
+    }
+
+    // The row writer's text (its registers numbered in turn, so a range is its next ones).
+    private sealed class RowText(RowWriter w) : IGcnText
+    {
+        public string V() => w.V();
+
+        public string S() => w.S();
+
+        public string SPair() => w.SPair();
+
+        public int Range(int count)
+        {
+            int first = int.Parse(w.V().AsSpan(2), CultureInfo.InvariantCulture);
+            for (int i = 1; i < count; i++)
+            {
+                _ = w.V();
+            }
+
+            return first;
+        }
+
+        public void L(FormattableString line) => w.L(line);
+
+        public void Label(string label) => w.Label(label);
+
+        public string NewLabel() => w.NewLabel();
+    }
+
     /// <summary>
     /// The per-value registers of a described kernel, taken in turn from two fixed sets of virtual registers (the text holds
     /// at most 10,000): one for results of arithmetic, one for loads' destinations (a load's destination never one another
     /// load of its block wrote: each block of a few values takes fewer loads than the set holds). A register of a set is
     /// read before the set comes round to it again: a value's arithmetic takes a few, its products' loads take the other set.
     /// </summary>
-    private sealed class Temps(ProductWriter w)
+    private sealed class Temps(IGcnText w)
     {
         private const int Arithmetic = 32, Loads = 64, Values = 8;
         private readonly string[] _arithmetic = [.. Enumerable.Range(0, Arithmetic).Select(_ => w.V())];
@@ -689,7 +905,7 @@ internal static partial class GcnKernels
     /// </summary>
     private sealed class UnitReader
     {
-        private readonly ProductWriter _w;
+        private readonly IGcnText _w;
         private readonly Temps _t;
         private readonly HipTypePlan _plan;
         private readonly string _weights, _tables, _offset, _unitOffset;
@@ -705,7 +921,7 @@ internal static partial class GcnKernels
         /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
         /// factors count from it).
         /// </summary>
-        public UnitReader(ProductWriter w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset)
+        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset)
         {
             (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
             // The bytes the pattern's fields and factors reach (a periodic plan's fields may start past its stride's first).

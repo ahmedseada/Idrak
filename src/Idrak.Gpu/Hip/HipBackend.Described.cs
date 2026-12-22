@@ -22,10 +22,10 @@ namespace Idrak.Gpu.Hip;
 internal sealed unsafe partial class HipBackend
 {
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
-    // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each) and the gate/up pair's of each activation (16
-    // lanes each).
+    // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
+    // lanes each) and the residual and norm pass's (16 lanes).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
-        DescribedKernelSlots = DescribedGatedFirst + 64;
+        DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedKernelSlots = DescribedAddNormFirst + 16;
 
     // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
     private const int Split = 0;
@@ -258,12 +258,14 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16 : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
+                int place = lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
+                    : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
                 var source = lane switch
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+                    >= DescribedAddNormFirst => GcnKernels.DescribedAddNormKernel(plan, rows, lanes),
                     >= DescribedGatedFirst => GcnKernels.DescribedGatedKernel(plan, rows, lanes, (lane - DescribedGatedFirst) / 16),
                     >= DescribedManyFirst => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + (lane - DescribedManyFirst) / 16),
                     _ => GcnKernels.DescribedRowsKernel(plan, rows, lanes),
@@ -334,20 +336,86 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>
-    /// Whether the gate/up pair's kernel measured faster than its composition at the shape (kind 0, the activation
-    /// <paramref name="detail"/>; null before it is measured); false for the residual and norm (kind 1: no fused pass here)
-    /// and where this device does not take the shape.
+    /// Whether a stored weight's fused epilogue measured faster than its composition at the shape: kind 0 the gate/up pair
+    /// (the activation <paramref name="detail"/>), kind 1 the residual and norm; null before it is measured; false where
+    /// this device does not take the shape.
     /// </summary>
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
         var plan = HipTypePlan.Of(description);
-        if (kind != 0 || detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || !plan.Holds(k) || !Reads(description))
+        if (kind is not (0 or 1) || kind == 0 && detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || !plan.Holds(k) || !Reads(description))
         {
             return false;
         }
 
-        return Tuning.TryKnown(GatedKey(plan, detail, m, n, k), GroupCandidates(m, k / plan.PatternValues), out int lane) ? lane != Split : null;
+        var key = kind == 0 ? GatedKey(plan, detail, m, n, k) : AddNormKey(plan, m, n, k);
+        return Tuning.TryKnown(key, GroupCandidates(m, k / plan.PatternValues), out int lane) ? lane != Split : null;
+    }
+
+    // The residual and norm pass's measured choice's key.
+    private static TuneKey AddNormKey(HipTypePlan plan, int m, int n, int k) => new(TuneOp.ProductRoute, 7300, m, n, k, 0, 0, plan.KeyNumber);
+
+    /// <summary>
+    /// y = x · Wᵀ for a stored weight over few rows, sum = residual + y and normalized = sum's RMS normalization times
+    /// (gain + offset): the product by its own measured lane then add_rms_norm_affine_f32 (Split), or one launch of the
+    /// residual and norm pass at each number of lanes (its last block normalizing, the composition's bits), which of them
+    /// measured once a shape; false where this device does not take it (a gain kept as another type, sum where residual
+    /// is: the caller composes).
+    /// </summary>
+    public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
+        Storage normalized, float eps, float offset)
+    {
+        (Storage, Storage, int)[] group = [(weight, y, n)];
+        if (StoredOperand(gain) || P(sum) == P(residual) || P(normalized) == P(residual) || residual.Length < (long)m * n || sum.Length < (long)m * n
+            || normalized.Length < (long)m * n || gain.Length < n || !GroupShape(x, m, k, group, true, out var plan, out var state, out int units, out int rowBytes))
+        {
+            return false;
+        }
+
+        var key = AddNormKey(plan, m, n, k);
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        using var point = GroupPoint();                                    // the pass's choice and its product's at one point of the pass
+        int[] candidates = GroupCandidates(m, units);
+        int[] runnable = [.. candidates.Where(c => c == Split || DescribedKernel(state, plan, DescribedAddNormFirst + c - 1) is not null)];
+        if (runnable.Length > 1 && !Tuning.TryKnown(key, runnable, out _))
+        {
+            DescribedProduct(-1, x, weight, y, m, n, k);                  // the product's own lane measured first, as it runs alone
+        }
+
+        bool Run(int lane)
+        {
+            if (lane == Split)
+            {
+                if (DescribedProduct(-1, x, weight, y, m, n, k) is null)
+                {
+                    return false;
+                }
+
+                AddRmsNormAffineKernel(residual, y, sum, gain, normalized, m, n, eps, offset);
+                return true;
+            }
+
+            int place = lane - 1, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
+            long blocks = (n + perBlock - 1) / perBlock;
+            if (rows < m || blocks > DeviceLimits.MaxGridDimX || DescribedKernel(state, plan, DescribedAddNormFirst + place) is not { } function
+                || DescribedTables(state, plan) is not { } tables)
+            {
+                return false;
+            }
+
+            if (Profiling)
+            {
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
+            }
+
+            LaunchKernel(function, (uint)blocks, 1, P(x), P(weight), P(y), P(tables), P(residual), P(sum), P(gain), P(normalized), P(Counters(1)), U(m), U(n), U(k),
+                U(units), U(rowBytes), F(eps), F(offset), U(0), U((int)blocks));
+            return true;
+        }
+
+        int chosen = Tune(key, runnable, 0, lane => Run(lane), inPass: true);
+        return Run(chosen) || Run(Split);
     }
 
     // The gate/up pair's measured choice's key.
