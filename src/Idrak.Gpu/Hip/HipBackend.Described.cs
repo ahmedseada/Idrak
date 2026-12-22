@@ -24,19 +24,34 @@ internal sealed unsafe partial class HipBackend
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
     // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
-    // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), and the few-row forms whose
-    // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits).
+    // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), the few-row forms whose
+    // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits),
+    // and the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
-        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedKernelSlots = DescribedSplitFirst + FormSplitSlots * SplitForms;
+        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
+        DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedKernelSlots = DescribedXDigitsKernel + 1;
+
+    // Whether `lane` is the digits lane's (x as int8 digits, the dot products of four bytes).
+    private static bool IsDigitsLane(int lane) => lane >= DescribedDigitsFirst && lane < DescribedXDigitsKernel;
+
+    /// <summary>Whether IDRAK_HIP_HIDE's "digits" leaves the digits lane out of the stored products' candidates (tests set it).</summary>
+    internal static bool DigitsHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "digits");
+
+    // Whether this device's processor has the dot products of four bytes (its family's features by version, GcnFeatures.
+    // Dot), which the digits lane's kernel needs: read once.
+    private bool HasDots => _hasDots ??= TargetUnavailable(Name, DeviceLimits.Architecture, out var isa, out var target) is null
+                                         && target is IGcnInstructionSet set && set.Features(isa).HasFlag(GcnFeatures.Dot);
+
+    private bool? _hasDots;
 
     // The few-row forms whose patterns a row's lanes may share, in their slots' order from DescribedSplitFirst: the plain
     // kernel, the grouped of 2 and of 3 weights, the gate/up pair's of each activation, the residual and norm pass's, the
     // experts' product's and gate/up pair's of each activation; each form's slots its 16 places for each split in turn.
     private const int SplitPlain = 0, SplitMany = 1, SplitGated = 3, SplitAddNorm = 7, SplitExperts = 8, SplitExpertsGated = 9, SplitForms = 13, FormSplitSlots = 48;
 
-    // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's too.
-    private static int RowsPlace(int lane) => lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
+    // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's and a digits lane's too.
+    private static int RowsPlace(int lane) => lane >= DescribedDigitsFirst ? lane - DescribedDigitsFirst : lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
 
     // A few-row form's way: its place (below 16: a lane a pattern), or 16 + 16 · the split's index in GcnKernels.DescribedSplits
     // + the place (a pattern shared); of the plain kernel's lane `lane` (DescribedLanes', not the tile).
@@ -88,7 +103,7 @@ internal sealed unsafe partial class HipBackend
     private static int[] LanesOf(DescribedState state, HipTypePlan plan, int m, int units)
     {
         int laneClass = LaneClass(plan, m, units);
-        return Listed(state, ListLanes, laneClass) ?? Kept(state, ListLanes, laneClass, DescribedLanes(plan, m, units));
+        return Listed(state, ListLanes, laneClass) ?? Kept(state, ListLanes, laneClass, DescribedLanes(plan, m, units, state.Digits));
     }
 
     // The ways a few-row form takes at m rows over rows of `units` patterns: the plain kernel's few-row lanes' (the launch
@@ -98,7 +113,7 @@ internal sealed unsafe partial class HipBackend
     {
         int laneClass = LaneClass(plan, Math.Min(m, 8), units);
         return Listed(state, ListWays, laneClass)
-               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => lane != DescribedTileLane).Select(Way)]);
+               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => lane != DescribedTileLane && !IsDigitsLane(lane)).Select(Way)]);
     }
 
     // List `kind`'s lanes whose kernels load here at `laneClass` (`candidates`: the plain product's lanes, a group's or
@@ -121,9 +136,9 @@ internal sealed unsafe partial class HipBackend
                 ListAddNormRunnable => c == Split ? -1 : FormSlot(DescribedAddNormFirst, SplitAddNorm, c - 1),
                 _ => ExpertsSlot(c, kind - ListExpertsRunnable - 1),
             };
-            if (slot < 0 || DescribedKernel(state, plan, slot) is not null)
+            if (slot < 0 || DescribedKernel(state, plan, slot) is not null && (!IsDigitsLane(slot) || DescribedKernel(state, plan, DescribedXDigitsKernel) is not null))
             {
-                list.Add(c);
+                list.Add(c);                                               // (a digits lane: its x digits kernel loads too)
             }
         }
 
@@ -144,7 +159,7 @@ internal sealed unsafe partial class HipBackend
             foreach (int m in rows)
             {
                 int[] lanes = DescribedLanes(plan, m, u), few = DescribedLanes(plan, Math.Min(m, 8), u);
-                int[] ways = [.. few.Where(lane => lane != DescribedTileLane).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
+                int[] ways = [.. few.Where(lane => lane != DescribedTileLane && !IsDigitsLane(lane)).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
                 if (!LanesOf(state, plan, m, u).AsSpan().SequenceEqual(lanes) || !FormWays(state, plan, m, u).AsSpan().SequenceEqual(ways)
                     || m <= 8 && !GroupCandidates(state, plan, m, u).AsSpan().SequenceEqual(group))
                 {
@@ -198,6 +213,10 @@ internal sealed unsafe partial class HipBackend
     private sealed class DescribedState(DescribedState? main = null)
     {
         public readonly Lock Gate = new();
+
+        // Whether the digits lane is among the plan's candidates on this backend (its processor has the dot products, the
+        // plan reads so, IDRAK_HIP_HIDE leaves it): set when the state is made.
+        public bool Digits { get; init; }
         public readonly GcnFunction?[] Kernels = new GcnFunction?[DescribedKernelSlots];
         public readonly string?[] Refused = new string?[DescribedKernelSlots];
         public Storage? Tables;
@@ -247,7 +266,7 @@ internal sealed unsafe partial class HipBackend
                 return state;
             }
 
-            var fresh = new DescribedState(main);
+            var fresh = new DescribedState(main) { Digits = plan.DigitsReadable && !DigitsHidden && HasDots };
             Volatile.Write(ref _described[plan.Number], fresh);
             return fresh;
         }
@@ -307,11 +326,19 @@ internal sealed unsafe partial class HipBackend
         return way < 0 ? null : DescribedProduct(way, x, weight, y, m, n, k);
     }
 
-    /// <summary>Every lane takes x exact (float32).</summary>
+    /// <summary>A digits lane takes x as int8 digits a block of 32 (the type's plan's XDigits of them); every other lane x exact (float32).</summary>
     public override XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
-        return Reads(description) ? XRounding.Exact : null;
+        if (!Reads(description))
+        {
+            return null;
+        }
+
+        return m > 0 && HipTypePlan.Of(description).For(k) is { Readable: true } plan && LanesOf(Described(plan), plan, m, k / plan.PatternValues) is var lanes
+               && (uint)way < (uint)lanes.Length && IsDigitsLane(lanes[way])
+            ? new XRounding(XForm.Int8Blocks, plan.XDigits)
+            : XRounding.Exact;
     }
 
     // The lanes of a product of m rows over rows of `units` patterns, the formula's first: few rows, the launch of the
@@ -320,7 +347,9 @@ internal sealed unsafe partial class HipBackend
     // with each number of lanes; then, for a plan (not a group's lanes), those few-row launches whose row's lanes share
     // each pattern among 4, 8 or 16 of them where its patterns lie so (GcnKernels.DescribedSplitOffered), a lane a
     // pattern's kept beside them for the measurement to choose.
-    private static int[] DescribedLanes(HipTypePlan? plan, int m, int units)
+    // `digits`: the digits lane is a candidate (DescribedState.Digits): for few rows, its launch of the fewest rows that hold
+    // m with each number of lanes, after the others.
+    private static int[] DescribedLanes(HipTypePlan? plan, int m, int units, bool digits = false)
     {
         var lanes = GcnKernels.DescribedLanes;
         int formula = 0;
@@ -361,6 +390,11 @@ internal sealed unsafe partial class HipBackend
                     list.Add(FormSlot(0, SplitPlain, 16 + 16 * s + 4 * r + l));
                 }
             }
+        }
+
+        for (int l = 0; digits && plan is { DigitsReadable: true } && m <= rows[^1] && l < lanes.Length; l++)
+        {
+            list.Add(DescribedDigitsFirst + 4 * r + l);
         }
 
         return [.. list];
@@ -477,6 +511,11 @@ internal sealed unsafe partial class HipBackend
             return null;
         }
 
+        if (IsDigitsLane(lane))
+        {
+            return RunDigits(state, plan, lane, function, tables, x, weight, y, m, n, k, units, rowBytes);
+        }
+
         long blocksX, blocksY;
         if (lane == DescribedTileLane)
         {
@@ -502,6 +541,48 @@ internal sealed unsafe partial class HipBackend
         return function.Name;
     }
 
+    // The digits lane: x rounded to int8 digits by its x digits kernel into scratch blocks of this device (released once both
+    // launches are queued: the pool hands them out again in stream order), then the lane's kernel over them; its kernel's
+    // name, or null where it does not run here (the x digits kernel not loaded, a grid past the device's).
+    private string? RunDigits(DescribedState state, HipTypePlan plan, int lane, GcnFunction function, Storage tables, Storage x, Storage weight, Storage y,
+        int m, int n, int k, int units, int rowBytes)
+    {
+        int place = lane - DescribedDigitsFirst, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
+        long blocksX = (n + perBlock - 1) / perBlock, blocksY = (m + rows - 1) / rows, digitWords = (long)plan.XDigits * m * k / 4;
+        int chunk = plan.Mins.Length > 0 ? plan.DigitsChunk : 0;
+        if (DescribedKernel(state, plan, DescribedXDigitsKernel) is not { } rounding || blocksX > DeviceLimits.MaxGridDimX || blocksY > DeviceLimits.MaxGridDimY
+            || digitWords > int.MaxValue || k % 32 != 0)
+        {
+            return null;
+        }
+
+        var digits = Allocate((int)digitWords, zeroed: false);
+        var scales = Allocate(m * (k / 32), zeroed: false);
+        var sums = Allocate(chunk > 0 ? m * (k / chunk) : 1, zeroed: false);
+        try
+        {
+            if (Profiling)
+            {
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{rounding.Name} {m}x{k}"), 0);
+            }
+
+            LaunchKernel(rounding, (uint)Math.Min(m, DeviceLimits.MaxGridDimX), 1, P(x), P(digits), P(scales), P(sums), U(m), U(k));
+            if (Profiling)
+            {
+                LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
+            }
+
+            LaunchKernel(function, (uint)blocksX, (uint)blocksY, P(digits), P(scales), P(sums), P(weight), P(y), P(tables), U(m), U(n), U(k), U(units), U(rowBytes));
+            return function.Name;
+        }
+        finally
+        {
+            digits.Release();
+            scales.Release();
+            sums.Release();
+        }
+    }
+
     // Lane `lane`'s kernel of the type, written, assembled and loaded the first time; null where it is not (why kept).
     private GcnFunction? DescribedKernel(DescribedState state, HipTypePlan plan, int lane)
     {
@@ -519,7 +600,7 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                int place = lane == DescribedXDigitsKernel ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
                     : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
@@ -527,6 +608,8 @@ internal sealed unsafe partial class HipBackend
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+                    DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
+                    >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
                     >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
                     >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
                     >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
