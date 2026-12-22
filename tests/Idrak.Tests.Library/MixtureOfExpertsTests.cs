@@ -239,6 +239,13 @@ internal abstract partial class Tests
                                 }
 
                                 lanes++;
+
+                                // Each lane checked a step done for the runner's watchdog: cold (an empty CUDA JIT cache, a
+                                // fresh tuning folder) each lane's first run loads its module through the driver's JIT and
+                                // its products' references measure their lanes, so the whole test runs past the time a test
+                                // is allowed (the stacks of a cold run: LoadDescribed in the driver's module load, and
+                                // MeasureRouted); a lane that never ends is still hung.
+                                Idrak.Tests.Runner.TestRunner.Progressed();
                             }
                         }
                     }
@@ -276,6 +283,8 @@ internal abstract partial class Tests
                         float pairApart = expectedPair.Zip(apartPairValues.AsSpan(offsets[e] * Hidden, counts[e] * Hidden).ToArray(), (p, r) => MathF.Abs(p - r)).Max();
                         Check(pairApart <= 1e-3f * Math.Max(1f, expectedPair.Max(MathF.Abs)), $"{type.Name}, {tokens} tokens: expert {e}'s gate/up rows apart, {pairApart} from the products' and the gated activation's");
                     }
+
+                    Idrak.Tests.Runner.TestRunner.Progressed();                 // the experts apart at this shape: a step done (cold: measured)
                 }
                 finally
                 {
