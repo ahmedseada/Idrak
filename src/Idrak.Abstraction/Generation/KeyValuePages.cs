@@ -41,8 +41,13 @@ public sealed class KeyValuePages : IDisposable
     public const int StandardPageTokens = 64;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<(int Parent, ulong Hash), List<Page>> _index = [];
-    private readonly HashSet<Page> _live = new(ReferenceEqualityComparer.Instance);
+
+    // The published pages that start a prompt (no page before them); each published page lists the published pages after
+    // it (Page.Children): a prompt's pages are found from here, page by page, by their tokens.
+    private readonly List<Page> _roots = [];
+
+    // Every page alive, each at its own place in the list (Page.LiveAt), so one is taken out at once.
+    private readonly List<Page> _live = [];
     private long _clock;
     private int _nextId;
     private int _largest;
@@ -204,13 +209,16 @@ public sealed class KeyValuePages : IDisposable
                     }
 
                     page.Tokens = Slice(ids, p * PageTokens, PageTokens);
+                    page.TokensHash = Hash(page.Tokens, 0, PageTokens);
                     page.Parent = parent;
                     if (parent is not null)
                     {
                         (parent.Children ??= []).Add(page);
                     }
-
-                    Bucket(parent, page.Tokens).Add(page);
+                    else
+                    {
+                        _roots.Add(page);
+                    }
                 }
 
                 page.Used = ++_clock;
@@ -226,9 +234,12 @@ public sealed class KeyValuePages : IDisposable
     {
         lock (_gate)
         {
-            foreach (var page in _live.Where(p => p.Refs == 0).ToList())
+            for (int i = _live.Count - 1; i >= 0; i--)
             {
-                Forget(page);
+                if (i < _live.Count && _live[i].Refs == 0)
+                {
+                    Forget(_live[i]);
+                }
             }
         }
     }
@@ -249,7 +260,7 @@ public sealed class KeyValuePages : IDisposable
     {
         lock (_gate)
         {
-            var page = new Page(_nextId++) { Refs = 1, Used = ++_clock };
+            var page = new Page(_nextId++) { Refs = 1, Used = ++_clock, LiveAt = _live.Count };
             _live.Add(page);
             return page;
         }
@@ -262,10 +273,12 @@ public sealed class KeyValuePages : IDisposable
         var copy = NewPage();
         try
         {
-            foreach (var (owner, block) in page.Blocks)
+            var blocks = page.Blocks;                                       // read only: others read the page too
+            for (int i = 0; i < blocks.Count; i++)
             {
+                var block = blocks.ValueAt(i);
                 var own = new KeyValueCache(block.Keys.Shape[0], PageTokens, block.HeadDim, Device, Layout);
-                copy.Blocks[owner] = own;
+                copy.Blocks.Add(blocks.OwnerAt(i), own);                    // the same slots, in the same order
                 CopyRows(block, 0, own, 0, PageTokens);
             }
         }
@@ -362,17 +375,20 @@ public sealed class KeyValuePages : IDisposable
         return new KeyValuePageStats(PageTokens, _live.Count, inUse, shared, idle, bytes, saved);
     }
 
-    // The published page after `parent` holding ids[start, start + PageTokens), or null.
+    // The published page after `parent` holding ids[start, start + PageTokens), or null: the pages after it walked in
+    // order, each one's tokens' hash and then its tokens compared.
     private Page? FindLocked(Page? parent, IReadOnlyList<int> ids, int start)
     {
-        if (start + PageTokens > ids.Count || !_index.TryGetValue((parent?.Id ?? -1, Hash(ids, start, PageTokens)), out var candidates))
+        var candidates = parent is null ? _roots : parent.Children;
+        if (start + PageTokens > ids.Count || candidates is not { Count: > 0 })
         {
             return null;
         }
 
+        ulong hash = Hash(ids, start, PageTokens);
         foreach (var page in candidates)
         {
-            if (ReferenceEquals(page.Parent, parent) && Same(page.Tokens!, ids, start))
+            if (page.TokensHash == hash && Same(page.Tokens!, ids, start))
             {
                 return page;
             }
@@ -381,22 +397,19 @@ public sealed class KeyValuePages : IDisposable
         return null;
     }
 
-    private List<Page> Bucket(Page? parent, int[] tokens)
-    {
-        var key = (parent?.Id ?? -1, Hash(tokens, 0, tokens.Length));
-        if (!_index.TryGetValue(key, out var list))
-        {
-            _index[key] = list = [];
-        }
-
-        return list;
-    }
-
     // Frees idle pages past the limit, least recently used first, leaves only (a page's later pages are found through it).
     private void Evict()
     {
         int limit = IdlePageLimit ?? _largest;
-        int idle = _live.Count(p => p.Refs == 0);
+        int idle = 0;
+        foreach (var page in _live)
+        {
+            if (page.Refs == 0)
+            {
+                idle++;
+            }
+        }
+
         while (idle > limit)
         {
             Page? oldest = null;
@@ -418,30 +431,33 @@ public sealed class KeyValuePages : IDisposable
         }
     }
 
-    // Frees a page no context reads: out of the index and its parent's children, its blocks disposed.
+    // Frees a page no context reads: out of the live pages and out of its parent's children (or the roots), its blocks
+    // disposed.
     private void Forget(Page page)
     {
-        if (!_live.Remove(page))
+        int at = page.LiveAt;
+        if (at < 0 || at >= _live.Count || !ReferenceEquals(_live[at], page))
         {
             return;
         }
 
-        if (page.Tokens is { } tokens && _index.TryGetValue((page.Parent?.Id ?? -1, Hash(tokens, 0, tokens.Length)), out var list))
+        var last = _live[^1];                                               // the last page takes its place
+        _live[at] = last;
+        last.LiveAt = at;
+        _live.RemoveAt(_live.Count - 1);
+        page.LiveAt = -1;
+        if (page.Published)
         {
-            list.Remove(page);
-            if (list.Count == 0)
-            {
-                _index.Remove((page.Parent?.Id ?? -1, Hash(tokens, 0, tokens.Length)));
-            }
+            (page.Parent is null ? _roots : page.Parent.Children)?.Remove(page);
         }
 
-        page.Parent?.Children?.Remove(page);
-        foreach (var block in page.Blocks.Values)
+        var blocks = page.Blocks;
+        for (int i = 0; i < blocks.Count; i++)
         {
-            block.Dispose();
+            blocks.ValueAt(i).Dispose();
         }
 
-        page.Blocks.Clear();
+        blocks.Clear();
     }
 
     // ids[start, start + count).
@@ -469,7 +485,7 @@ public sealed class KeyValuePages : IDisposable
         return true;
     }
 
-    // FNV-1a over the tokens (a key for the index only: candidates are compared token by token).
+    // FNV-1a over the tokens (a page's quick check only: a page whose hash matches is compared token by token).
     private static ulong Hash(IReadOnlyList<int> ids, int start, int count)
     {
         ulong hash = 14695981039346656037UL;
@@ -481,12 +497,18 @@ public sealed class KeyValuePages : IDisposable
         return hash;
     }
 
-    // One page: every layer's block of PageTokens positions, by the layer that owns the cache.
+    // One page: every layer's block of PageTokens positions, at the slot its layer took when its rows were first written.
     internal sealed class Page(int id)
     {
         public int Id { get; } = id;
 
-        public Dictionary<object, KeyValueCache> Blocks { get; } = new(ReferenceEqualityComparer.Instance);
+        public OwnerTable<KeyValueCache> Blocks { get; } = new();
+
+        // Its place among the pool's live pages (-1 once freed).
+        public int LiveAt { get; set; } = -1;
+
+        // Its tokens' hash once published (a quick check before its tokens are compared).
+        public ulong TokensHash { get; set; }
 
         public int Refs { get; set; }
 
@@ -501,6 +523,18 @@ public sealed class KeyValuePages : IDisposable
 
         public bool Published => Tokens is not null;
 
-        public long Bytes => Blocks.Values.Sum(b => b.Bytes);
+        public long Bytes
+        {
+            get
+            {
+                long bytes = 0;
+                for (int i = 0; i < Blocks.Count; i++)
+                {
+                    bytes += Blocks.ValueAt(i).Bytes;
+                }
+
+                return bytes;
+            }
+        }
     }
 }

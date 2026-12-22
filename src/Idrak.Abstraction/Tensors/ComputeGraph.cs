@@ -32,6 +32,11 @@ public sealed class ComputeGraph : IDisposable
     // The device's recording epoch the step was recorded at (IGraphCaptureBackend.RecordingEpoch).
     private long _epoch;
 
+    // A decoding step's recording (DecodingContext.CaptureStep): the context it was recorded on (its number, 0 for none)
+    // and the growths of that context's caches at the time (a step recorded before a growth reads freed caches).
+    internal long RecordedContext;
+    internal int RecordedGrowths;
+
     private ComputeGraph(Device device, Action? fallback, IntPtr executable, IntPtr graph, List<Tensor> tensors, List<Storage> owned, string? failure)
     {
         _device = device;

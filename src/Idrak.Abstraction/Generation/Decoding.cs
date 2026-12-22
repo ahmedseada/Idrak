@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using Idrak.Abstraction.Diagnostics;
 
 namespace Idrak.Abstraction.Generation;
@@ -318,12 +317,15 @@ public sealed class KeyValueCache : IDisposable
 /// </example>
 public sealed partial class DecodingContext : IDisposable
 {
-    private readonly Dictionary<object, KeyValueCache> _caches = new(ReferenceEqualityComparer.Instance);
+    // Each attention layer's cache, at the slot the layer took on its first step (a pass asks in the same order each step).
+    private readonly OwnerTable<KeyValueCache> _caches = new();
 
-    // The slots the caches of the context's capacity hold now (0 before the first step), and the growths each recorded
-    // step was recorded at (a step recorded before a growth reads freed caches: ReplayStep refuses it).
+    // The slots the caches of the context's capacity hold now (0 before the first step). A step recorded on this context
+    // keeps this context's number and the growths it was recorded at (ComputeGraph.RecordedContext, RecordedGrowths): a
+    // step recorded before a growth reads freed caches, and ReplayStep refuses it.
     private int _slots;
-    private readonly ConditionalWeakTable<ComputeGraph, StrongBox<int>> _recordedAt = new();
+    private static long s_contexts;
+    private readonly long _number = Interlocked.Increment(ref s_contexts);
     private bool _grow = DefaultGrowCaches;
     private int _growthStart = DefaultGrowthStart;
 
@@ -332,12 +334,12 @@ public sealed partial class DecodingContext : IDisposable
     private Tensor? _iota;
 
     // The memory of the cross-attention layers (an encoder's output projected to each layer's keys and values, once per
-    // sequence), by layer: read by every decoding step, owned by this context.
-    private readonly Dictionary<object, (Tensor Keys, Tensor Values)> _memories = new(ReferenceEqualityComparer.Instance);
+    // sequence), at the slot each layer took when its memory was set: read by every decoding step, owned by this context.
+    // With its lengths (a padded batch of memories: row b sees its first lengths[b] positions), or none when every row sees
+    // the whole memory.
+    private readonly OwnerTable<CrossMemory> _memories = new();
 
-    // Each memory's lengths (a padded batch of memories: row b sees its first lengths[b] positions), by layer; none when
-    // every row sees the whole memory.
-    private readonly Dictionary<object, int[]> _memoryLengths = new(ReferenceEqualityComparer.Instance);
+    private readonly record struct CrossMemory(Tensor Keys, Tensor Values, int[]? Lengths);
 
     // The sliding windows' caches (SlidingWindowSteps), one group per window length.
     private readonly List<SlidingWindow> _windows = [];
@@ -583,7 +585,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         int slots = _slots == 0 ? SlotsFor(positions) : (int)Math.Min(Capacity, Math.Max(SlotsFor(positions), 2L * _slots));
-        if (_slots == 0 || !_caches.Values.Any(c => c.Sliding is null))
+        if (_slots == 0 || !HoldsCapacityCaches())
         {
             _slots = slots;                                              // no cache made yet: the first ones are made at this size
             return false;
@@ -596,8 +598,9 @@ public sealed partial class DecodingContext : IDisposable
 
         using (Device.Backend.LongLivedAllocations())                      // a read's caches live as long as it
         {
-            foreach (var cache in _caches.Values)
+            for (int i = 0; i < _caches.Count; i++)
             {
+                var cache = _caches.ValueAt(i);
                 if (cache.Sliding is null && cache.Capacity < slots)
                 {
                     long start = Telemetry.StartStage();
@@ -614,6 +617,20 @@ public sealed partial class DecodingContext : IDisposable
         return true;
     }
 
+    // Whether a cache of the context's capacity was made (one that grows: not a sliding window's).
+    private bool HoldsCapacityCaches()
+    {
+        for (int i = 0; i < _caches.Count; i++)
+        {
+            if (_caches.ValueAt(i).Sliding is null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Whether <paramref name="graph"/>, a step recorded on this context (<see cref="CaptureStep"/>), still reads its caches:
     /// false once they grew since (<see cref="Reserve"/>), when it is recorded again; always true for a step that is re-run
@@ -622,14 +639,39 @@ public sealed partial class DecodingContext : IDisposable
     public bool IsCurrent(ComputeGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        return !graph.IsRecorded || _recordedAt.TryGetValue(graph, out var at) && at.Value == CacheGrowths;   // a step re-run (no device graph) reads them anew
+        return !graph.IsRecorded || graph.RecordedContext == _number && graph.RecordedGrowths == CacheGrowths;   // a step re-run (no device graph) reads them anew
     }
 
     /// <summary>Device memory used by the key/value caches created so far, in bytes.</summary>
-    public long CacheBytes => _caches.Values.Sum(c => c.Bytes);
+    public long CacheBytes
+    {
+        get
+        {
+            long bytes = 0;
+            for (int i = 0; i < _caches.Count; i++)
+            {
+                bytes += _caches.ValueAt(i).Bytes;
+            }
+
+            return bytes;
+        }
+    }
 
     /// <summary>Device memory used by the cross-attention memories (<see cref="SetMemory(object, Tensor, Tensor)"/>), in bytes.</summary>
-    public long MemoryBytes => _memories.Values.Sum(m => 4L * (m.Keys.Size + m.Values.Size));
+    public long MemoryBytes
+    {
+        get
+        {
+            long bytes = 0;
+            for (int i = 0; i < _memories.Count; i++)
+            {
+                var memory = _memories.ValueAt(i);
+                bytes += 4L * (memory.Keys.Size + memory.Values.Size);
+            }
+
+            return bytes;
+        }
+    }
 
     /// <summary>
     /// Holds the memory of <paramref name="owner"/> (a cross-attention layer): an encoder's output projected to that layer's
@@ -678,42 +720,34 @@ public sealed partial class DecodingContext : IDisposable
             earlier.Values.Dispose();
         }
 
-        _memories[owner] = (keys, values);
-        if (lengths is null || lengths.All(l => l == keys.Shape[1]))
-        {
-            _memoryLengths.Remove(owner);
-        }
-        else
-        {
-            _memoryLengths[owner] = [.. lengths];
-        }
+        _memories.Set(owner, new CrossMemory(keys, values, lengths is null || lengths.All(l => l == keys.Shape[1]) ? null : [.. lengths]));
     }
 
     /// <summary>The lengths the memory of <paramref name="owner"/> was set with (one per row), or null when every row sees the whole memory.</summary>
     public IReadOnlyList<int>? MemoryLengthsOf(object owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        return _memoryLengths.GetValueOrDefault(owner);
+        return _memories.TryGetValue(owner, out var memory) ? memory.Lengths : null;
     }
 
     /// <summary>The memory held for <paramref name="owner"/> (<see cref="SetMemory(object, Tensor, Tensor)"/>), or null when none is.</summary>
     public (Tensor Keys, Tensor Values)? MemoryOf(object owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        return _memories.TryGetValue(owner, out var memory) ? memory : null;
+        return _memories.TryGetValue(owner, out var memory) ? (memory.Keys, memory.Values) : null;
     }
 
     /// <summary>Frees every memory set with <see cref="SetMemory(object, Tensor, Tensor)"/> (a new sound's encoder output replaces them).</summary>
     public void ClearMemory()
     {
-        foreach (var (keys, values) in _memories.Values)
+        for (int i = 0; i < _memories.Count; i++)
         {
-            keys.Dispose();
-            values.Dispose();
+            var memory = _memories.ValueAt(i);
+            memory.Keys.Dispose();
+            memory.Values.Dispose();
         }
 
         _memories.Clear();
-        _memoryLengths.Clear();
     }
 
     /// <summary>
@@ -755,8 +789,9 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         ForMirrors(m => m.ReorderRows(sources));
-        foreach (var cache in _caches.Values)
+        for (int c = 0; c < _caches.Count; c++)
         {
+            var cache = _caches.ValueAt(c);
             int rows = cache.Keys.Shape[0];
             if (rows % Batch != 0)
             {
@@ -1279,7 +1314,8 @@ public sealed partial class DecodingContext : IDisposable
         var graph = ComputeGraph.Capture(Device, step, "a decoding step");
         Length = length;   // recording does not execute the step
         ClearStep();
-        _recordedAt.AddOrUpdate(graph, new StrongBox<int>(CacheGrowths));
+        graph.RecordedContext = _number;
+        graph.RecordedGrowths = CacheGrowths;
         return graph;
     }
 
@@ -1466,6 +1502,26 @@ public sealed partial class DecodingContext : IDisposable
     /// </summary>
     public event Action<DecodingContext>? StepEnded;
 
+    // What watches this context's steps (a split model's layers, which follow the memory at step boundaries): each once.
+    private List<object>? _watchers;
+
+    // Whether `watcher` was not watching this context yet; it is from now on (it subscribes to StepEnded once).
+    internal bool AddWatcher(object watcher)
+    {
+        ArgumentNullException.ThrowIfNull(watcher);
+        var watchers = _watchers ??= [];
+        foreach (var watching in watchers)
+        {
+            if (ReferenceEquals(watching, watcher))
+            {
+                return false;
+            }
+        }
+
+        watchers.Add(watcher);
+        return true;
+    }
+
     /// <summary>The key/value cache of <paramref name="layer"/> in this context or in one of its counterparts on other devices (<see cref="On(Device)"/>), or null.</summary>
     public KeyValueCache? FindCache(Module layer)
     {
@@ -1501,12 +1557,12 @@ public sealed partial class DecodingContext : IDisposable
     {
         ArgumentNullException.ThrowIfNull(layer);
         ArgumentNullException.ThrowIfNull(device);
-        DecodingContext? holder = _caches.ContainsKey(layer) ? this : null;
+        DecodingContext? holder = _caches.Contains(layer) ? this : null;
         if (holder is null && _mirrors is { } mirrors)
         {
             foreach (var (_, mirror) in mirrors)
             {
-                if (mirror._caches.ContainsKey(layer))
+                if (mirror._caches.Contains(layer))
                 {
                     holder = mirror;
                     break;
@@ -1538,14 +1594,14 @@ public sealed partial class DecodingContext : IDisposable
 
         if (cache.Sliding is not null)
         {
-            _caches[owner] = cache;
+            _caches.Add(owner, cache);
             throw new NotSupportedException("A sliding window's cache is not moved between devices.");
         }
 
         var moved = cache.CopyTo(to.Device);
         long bytes = cache.Bytes;
         cache.Dispose();
-        to._caches[owner] = moved;
+        to._caches.Set(owner, moved);
         if (to._slots == 0)
         {
             to._slots = moved.Capacity;
@@ -1584,7 +1640,8 @@ public sealed partial class DecodingContext : IDisposable
 
             using (Device.Backend.LongLivedAllocations())                  // a read's caches live as long as it
             {
-                _caches[owner] = cache = new KeyValueCache(rows, _slots, headDim, Device, Layout);
+                cache = new KeyValueCache(rows, _slots, headDim, Device, Layout);
+                _caches.Add(owner, cache);
             }
 
             Telemetry.InferenceStage(InferenceStageKind.CacheAllocation, Device, start, _slots, cache.Bytes);
@@ -1624,7 +1681,8 @@ public sealed partial class DecodingContext : IDisposable
             _windows.Add(group = new SlidingWindow(window, slots, Device));
         }
 
-        _caches[owner] = cache = new KeyValueCache(rows, slots, headDim, Device, Layout) { Sliding = group };
+        cache = new KeyValueCache(rows, slots, headDim, Device, Layout) { Sliding = group };
+        _caches.Add(owner, cache);
         group.Caches.Add(cache);
         return cache;
     }
@@ -1637,9 +1695,9 @@ public sealed partial class DecodingContext : IDisposable
             ClearStep();                                                  // a step left open: the tensors it owns
         }
 
-        foreach (var cache in _caches.Values)
+        for (int i = 0; i < _caches.Count; i++)
         {
-            cache.Dispose();
+            _caches.ValueAt(i).Dispose();
         }
 
         _caches.Clear();

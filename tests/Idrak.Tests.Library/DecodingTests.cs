@@ -13,6 +13,8 @@ internal abstract partial class Tests
         ("decoding: SampleRows refuses ids or statistics smaller than its rows need (13 statistics a row), on every device, before any kernel could write past them, naming the sizes", SampleRowsRefusesShortBuffers),
         ("fused kernels match their unfused equivalents", FusedKernels),
         ("KV-cache decoding matches the full forward pass at every position", CachedDecodingMatchesFull),
+        ("KV-cache decoding: paged: 4 requests sharing a 48-position prompt hold its pages once and one page each (measured in use against 4 unpaged caches), each with its own cache's logits bit for bit; closed, the pages stay idle up to one context's worth and ReleaseIdle frees them", PagedCacheSharedMemory),
+        ("KV-cache decoding: paged generations (TextGenerator.SharePrefix): two interleaved generations share the system prompt's pages and give the kept cache's replies; the telemetry reports pages in use, shared and bytes saved; ReleaseCache frees the idle pages", PagedCacheGenerator),
         ("batched cached decoding matches sequences decoded one by one", BatchedDecoding),
         ("graph replay gives the same tokens as direct execution", GraphReplay),
         ("graph replay of several steps at once (the token loop on CUDA, a launch a step, the steps re-run) gives the tokens of direct execution", GraphReplaySteps),

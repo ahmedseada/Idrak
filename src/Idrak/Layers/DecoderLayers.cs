@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using Idrak.Layers.Abstractions;
 using Idrak.Models.Abstractions;
 
@@ -21,7 +20,6 @@ internal sealed class DecoderLayers
     private readonly Module?[] _norms;
     private readonly Module _finalNorm;
     private readonly Func<int, Device, DecoderBlock>? _build;
-    private readonly ConditionalWeakTable<DecodingContext, object> _watched = new();
     private DecodingContext? _lastWatched;
 
     /// <summary>The layers' manager over <paramref name="slots"/> (a block, or a lazy layer standing for one, per layer).</summary>
@@ -140,9 +138,8 @@ internal sealed class DecoderLayers
         }
 
         _lastWatched = context;
-        if (!_watched.TryGetValue(context, out _))
+        if (context.AddWatcher(this))                                      // the context keeps its watchers: subscribed once
         {
-            _watched.Add(context, this);
             context.StepEnded += StepEnded;
         }
     }

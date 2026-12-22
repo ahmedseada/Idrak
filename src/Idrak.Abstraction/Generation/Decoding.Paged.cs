@@ -14,6 +14,11 @@ public sealed partial class DecodingContext
     private KeyValuePages? _pagePool;
     private List<KeyValuePages.Page>? _pageTable;
 
+    // The slot after the one the last layer's blocks were at in the pages: where the next layer's are (every page holds
+    // its layers' blocks in the order they were first written: the layers' order). Read through, never written: pages
+    // others read are read at once.
+    private int _pageSlot;
+
     /// <summary>The pool this context's caches are paged in (<see cref="KeyValuePages.Open"/>), or null for an unpaged context.</summary>
     public KeyValuePages? Pages => _pagePool;
 
@@ -58,11 +63,22 @@ public sealed partial class DecodingContext
         var work = new KeyValueCache(rows, _slots, headDim, Device, Layout);
         try
         {
+            int slot = _pageSlot;
             for (int p = 0; p * size < Length; p++)
             {
-                var block = _pageTable![p].Blocks.GetValueOrDefault(owner)
-                    ?? throw new InvalidOperationException($"Page {p} of the context holds no rows for this layer: its pages come from another model's contexts.");
-                KeyValuePages.CopyRows(block, 0, work, p * size, Math.Min(size, Length - p * size));
+                var blocks = _pageTable![p].Blocks;
+                slot = blocks.Find(owner, slot);
+                if (slot < 0)
+                {
+                    throw new InvalidOperationException($"Page {p} of the context holds no rows for this layer: its pages come from another model's contexts.");
+                }
+
+                KeyValuePages.CopyRows(blocks.ValueAt(slot), 0, work, p * size, Math.Min(size, Length - p * size));
+            }
+
+            if (Length > 0)
+            {
+                _pageSlot = slot + 1;
             }
         }
         catch
@@ -71,7 +87,7 @@ public sealed partial class DecodingContext
             throw;
         }
 
-        _caches[owner] = work;
+        _caches.Add(owner, work);
         return work;
     }
 
@@ -86,8 +102,10 @@ public sealed partial class DecodingContext
 
         try
         {
-            foreach (var (owner, work) in _caches)
+            for (int w = 0; w < _caches.Count; w++)
             {
+                object owner = _caches.OwnerAt(w);
+                var work = _caches.ValueAt(w);
                 int size = pool.PageTokens, end = Math.Min(Length + steps, Capacity);
                 for (int position = Length; position < end;)
                 {
@@ -103,11 +121,12 @@ public sealed partial class DecodingContext
                         _pageTable[p] = page = pool.CopyForWrite(page);
                     }
 
-                    if (!page.Blocks.TryGetValue(owner, out var block))
+                    if (!page.Blocks.TryGetValue(owner, out var block))          // the context's own page (copied first where shared)
                     {
                         using (Device.Backend.LongLivedAllocations())
                         {
-                            page.Blocks[owner] = block = new KeyValueCache(work.Keys.Shape[0], size, work.HeadDim, Device, Layout);
+                            block = new KeyValueCache(work.Keys.Shape[0], size, work.HeadDim, Device, Layout);
+                            page.Blocks.Add(owner, block);
                         }
                     }
 
@@ -130,9 +149,9 @@ public sealed partial class DecodingContext
             return;
         }
 
-        foreach (var work in _caches.Values)
+        for (int i = 0; i < _caches.Count; i++)
         {
-            work.Dispose();
+            _caches.ValueAt(i).Dispose();
         }
 
         _caches.Clear();
