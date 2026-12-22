@@ -893,7 +893,18 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         }
 
         int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
-        Check(cuMemHostAlloc(out IntPtr host, (nuint)BlockBytes(capacity), HostAllocPortable | HostAllocDeviceMap), nameof(cuMemHostAlloc));
+        long bytes = BlockBytes(capacity);
+        nuint before = 0, after;
+        bool probe = Volatile.Read(ref _pinnedInFree) == 0 && bytes >= PinProbeBytes && cuMemGetInfo(out before, out _) == 0;
+        Check(cuMemHostAlloc(out IntPtr host, (nuint)bytes, HostAllocPortable | HostAllocDeviceMap), nameof(cuMemHostAlloc));
+        if (probe && cuMemGetInfo(out after, out _) == 0)
+        {
+            // The driver's free figure dropped by about the block (within a factor of two either way, so another thread's
+            // allocation meanwhile does not count): pinned memory comes out of what the device reports free.
+            long drop = (long)before - (long)after;
+            Interlocked.CompareExchange(ref _pinnedInFree, drop >= bytes / 2 && drop <= 2 * bytes ? 1 : 2, 0);
+        }
+
         Check(cuMemHostGetDevicePointer(out ulong pointer, host, 0), nameof(cuMemHostGetDevicePointer));
         var block = CudaBlock.Pinned(pointer, capacity, host);
         lock (_pool)
@@ -903,6 +914,14 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
         return block;
     }
+
+    // Whether pinning system memory lowers the free memory the CUDA device reports (one that shares its memory with the
+    // host): measured once, at the first pinned block of PinProbeBytes or more, by the driver's free figure before and after
+    // it; 0 not yet, 1 it does, 2 it does not. Never assumed from the device's kind.
+    private int _pinnedInFree;
+    private const long PinProbeBytes = 16L << 20;
+
+    bool? IMemoryReport.ReportPinnedMemoryInFree() => Volatile.Read(ref _pinnedInFree) switch { 1 => true, 2 => false, _ => null };
 
     // A pinned block back to its class's pool, counted as pinned memory kept for reuse (MemoryUsage.HostCached). Under the
     // pool lock.

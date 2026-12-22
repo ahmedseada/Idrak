@@ -692,9 +692,10 @@ public sealed class ProfileSession : IDisposable
 /// device's tensors kept in pinned system memory ("device offloaded", MB), the pinned blocks it keeps for reuse ("host
 /// cached", MB: an offloaded tensor's, released or moved back) and the page-locked slots its host staging holds ("host
 /// staging", MB), on devices that report it what their driver has free ("device free", MB) and what neither the library
-/// nor that holds ("device other", MB: the driver's context and kernels, other programs; on a device that shares its
-/// memory with the host (an integrated one), the pinned system memory of "device offloaded", "host cached" and "host
-/// staging" comes out of the free memory its driver reports, so it shows here too), and the process's working set
+/// nor that holds ("device other", MB: the driver's context and kernels, other programs; on a device whose driver's free
+/// figure drops by the system memory it pins, as the device measured once at its first large pinned block (Backend.
+/// PinnedMemoryInFree, "pinned in device free" 1 or 0 once measured), the pinned bytes of "device offloaded", "host cached"
+/// and "host staging" are taken out of it, so they are counted once), and the process's working set
 /// ("process", MB) and peak since it started ("process peak", MB). Where the run read answers, the same device figures
 /// read at the end of its last stage, its model still held ("device in use at the last stage", "device cached at the last
 /// stage", "device offloaded at the last stage", "host cached at the last stage", "host staging at the last stage",
@@ -1389,11 +1390,24 @@ internal sealed class MemoryProbe : IProfileProbe
             run.Record("host staging" + suffix, usage.HostStaging / 1048576.0, "MB");
             if (free is { } available && backend.Hardware.MemoryBytes is { } total)
             {
+                bool? pinned = backend.PinnedMemoryInFree;
                 run.Record("device free" + suffix, available / 1048576.0, "MB");
-                run.Record("device other" + suffix, Math.Max(0, total - available - usage.InUse - usage.Cached) / 1048576.0, "MB");
+                run.Record("device other" + suffix, Other(total, available, usage, pinned == true) / 1048576.0, "MB");
+                if (suffix.Length == 0 && pinned is { } measured)
+                {
+                    run.Record("pinned in device free", measured ? 1 : 0);
+                }
             }
         }
     }
+
+    /// <summary>
+    /// What neither the library nor the driver's free figure holds of a device's memory: its total less its free, the bytes
+    /// in use and cached, and (where <paramref name="pinnedInFree"/>: pinning system memory lowers the driver's free) the
+    /// pinned bytes the device holds (offloaded, kept for reuse, host staging), which are figures of their own.
+    /// </summary>
+    internal static long Other(long total, long free, MemoryUsage usage, bool pinnedInFree) =>
+        Math.Max(0, total - free - usage.InUse - usage.Cached - (pinnedInFree ? usage.Offloaded + usage.HostCached + usage.HostStaging : 0));
 
     // The device's figures at the end of each stage of reading an answer (InferenceStage, at TelemetryLevel.Stages, which
     // waits for nothing), the last kept: what a command's model holds before the command releases it.

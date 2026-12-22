@@ -96,8 +96,19 @@ internal sealed unsafe partial class HipBackend
         }
 
         int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
+        long bytes = BlockBytes(capacity);
+        nuint before = 0, after = 0, total = 0;
+        bool probe = Volatile.Read(ref _pinnedInFree) == 0 && bytes >= PinProbeBytes && hipMemGetInfo(&before, &total) == Success;
         void* host;
-        Check(hipHostMalloc(&host, (nuint)BlockBytes(capacity), HostMallocPortable | HostMallocMapped), nameof(hipHostMalloc));
+        Check(hipHostMalloc(&host, (nuint)bytes, HostMallocPortable | HostMallocMapped), nameof(hipHostMalloc));
+        if (probe && hipMemGetInfo(&after, &total) == Success)
+        {
+            // The runtime's free figure dropped by about the block (within a factor of two either way, so another thread's
+            // allocation meanwhile does not count): pinned memory comes out of what the device reports free.
+            long drop = (long)before - (long)after;
+            Interlocked.CompareExchange(ref _pinnedInFree, drop >= bytes / 2 && drop <= 2 * bytes ? 1 : 2, 0);
+        }
+
         void* device;
         int result = hipHostGetDevicePointer(&device, host, 0);
         if (result != Success)
@@ -114,6 +125,14 @@ internal sealed unsafe partial class HipBackend
 
         return block;
     }
+
+    // Whether pinning system memory lowers the free memory the HIP device reports (one that shares its memory with the host):
+    // measured once, at the first pinned block of PinProbeBytes or more, by the runtime's free figure before and after it;
+    // 0 not yet, 1 it does, 2 it does not. Never assumed from the device's kind.
+    private int _pinnedInFree;
+    private const long PinProbeBytes = 16L << 20;
+
+    bool? IMemoryReport.ReportPinnedMemoryInFree() => Volatile.Read(ref _pinnedInFree) switch { 1 => true, 2 => false, _ => null };
 
     // A pinned block back to its class's pool, counted as pinned memory kept for reuse (MemoryUsage.HostCached). Under the
     // pool lock.

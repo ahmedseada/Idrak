@@ -12,11 +12,23 @@ internal abstract partial class Tests
     [
         ("profiler: a workload's stages and values, the cold run apart, the statistic over the warm runs; cpu, heap, jit and memory around each timed run; the intrusive probes in runs of their own (operations counted, kernels only where the device times them); an unknown probe refused naming the probes", ProfilerRuns),
         ("profiler: the table, markdown, csv and json writers; the probes and writers by name; the criteria from IDRAK_PROFILE_*", ProfilerWritersAndCriteria),
+        ("profiler: the memory probe's device other: the device's total less its free, in use and cached, and where pinning system memory lowers its free (as the device measured it once, Backend.PinnedMemoryInFree) the pinned bytes it holds too (offloaded, host cached, host staging); never below 0; the CPU has measured nothing", ProfilerDeviceOther),
         ("profiler: a watched run (Profiler.Watch) is one run with the probes that do not change it, the intrusive ones only when named (with a note), ended once from any thread, written with its notes; the jit probe records the compiling; the tuning, fallbacks, graphs and inference probes record from telemetry; the memory probe the device's figures at the end of the last stage of reading an answer, a model's tensor still held, beside those when the run ends, and the pinned blocks kept for reuse", ProfilerWatch),
     ];
 
     // One run of work watched as it runs: the watched probes around it, the kernel choices, host fallbacks and inference
     // stages the telemetry reported in it, the report written with its notes; ended once, from another thread too.
+    internal static void ProfilerDeviceOther(Device device)
+    {
+        const long M = 1L << 20, G = 1L << 30;
+        var usage = new MemoryUsage(100 * M, 50 * M, null, Offloaded: 300 * M, HostStaging: 16 * M, HostCached: 200 * M);
+        Check(MemoryProbe.Other(8 * G, 4 * G, usage, pinnedInFree: false) == 4 * G - 150 * M, "a device whose free pinning leaves alone: its total less free, in use and cached");
+        Check(MemoryProbe.Other(8 * G, 4 * G, usage, pinnedInFree: true) == 4 * G - 150 * M - 516 * M,
+            "a device whose free drops by what it pins: the offloaded, cached and staging pinned bytes taken out too");
+        Check(MemoryProbe.Other(G, G, usage, pinnedInFree: true) == 0, "never below 0");
+        Check(device.Type != DeviceType.Cpu || device.Backend.PinnedMemoryInFree is null, "the CPU pins nothing of its own: not measured");
+    }
+
     internal static void ProfilerWatch(Device device)
     {
         var watch = Profiler.Watch("a command", device);

@@ -2567,6 +2567,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public long? FreeMemory() => _memoryReport?.ReportFreeMemory();
 
+    /// <summary>
+    /// Whether the system memory this device pins (its offloaded tensors' blocks, the blocks it keeps for reuse, its host
+    /// staging) lowers the free memory its driver reports, as measured once on this device (<see cref="IMemoryReport.ReportPinnedMemoryInFree"/>);
+    /// null while it has not measured it or it reports no memory.
+    /// </summary>
+    public bool? PinnedMemoryInFree => _memoryReport?.ReportPinnedMemoryInFree();
+
     /// <summary>Starts counting the peak of the bytes in use (<see cref="MemoryUsage.Peak"/>) again from what is in use now.</summary>
     public virtual void ResetPeakMemoryUsage()
     {

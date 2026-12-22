@@ -338,6 +338,13 @@ public interface IMemoryReport
     /// the driver reports none.
     /// </summary>
     long? ReportFreeMemory();
+
+    /// <summary>
+    /// Whether pinning system memory lowers the free memory the device's driver reports (a device that shares its memory
+    /// with the host), as the device measured it (the driver's free figure before and after a pinned block of its own),
+    /// or null while it has not measured it. Default: null.
+    /// </summary>
+    bool? ReportPinnedMemoryInFree() => null;
 }
 
 /// <summary>
