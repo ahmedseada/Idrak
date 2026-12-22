@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using Idrak.Imaging.Shaping;
 
 namespace Idrak.Imaging;
@@ -213,7 +214,8 @@ public static class TextLayout
 
     // The shaped runs of [start, end) of a paragraph with its levels, in text order, each with the font that shapes it and
     // the paragraph's seed.
-    private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, byte[] levels, int start, int end, TextStyle style, int seed)
+    // The runs of [start, end) shaped: `levels` holds the range's levels, position i's at i - start.
+    private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, ReadOnlySpan<byte> levels, int start, int end, TextStyle style, int seed)
     {
         var shaped = new List<(TextRun, byte, IFontFace, ShapedGlyph[])>();
         foreach (var (run, level) in Itemizer.Runs(p, levels, start, end, style.Language))
@@ -341,9 +343,19 @@ public static class TextLayout
             inkEnd--;
         }
 
-        var levels = (byte[])paragraphLevels.Clone();
-        Bidi.Reorder(paragraphLevels, classes, start, inkEnd, rtl, Span<int>.Empty, levels.AsSpan(start, inkEnd - start));   // the line's levels after L1, in place
-        var runs = Shape(p, levels, start, inkEnd, style, seed);
+        // The line's levels after L1, in a pooled buffer the line's length (position i's at i - start), not a copy of the paragraph's.
+        int inked = inkEnd - start;
+        byte[] lineLevels = ArrayPool<byte>.Shared.Rent(Math.Max(1, inked));
+        List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> runs;
+        try
+        {
+            Bidi.Reorder(paragraphLevels, classes, start, inkEnd, rtl, Span<int>.Empty, lineLevels.AsSpan(0, inked));
+            runs = Shape(p, lineLevels.AsSpan(0, inked), start, inkEnd, style, seed);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(lineLevels);
+        }
 
         // L2 over runs: from the highest level down to the lowest odd one, each sequence at or above it reversed.
         var order = Enumerable.Range(0, runs.Count).ToArray();

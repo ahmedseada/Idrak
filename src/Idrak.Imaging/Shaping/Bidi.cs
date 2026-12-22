@@ -1028,77 +1028,91 @@ public static class Bidi
 /// </summary>
 internal static class Itemizer
 {
-    /// <summary>The runs of [start, end) of a resolved paragraph in text order, each with its level.</summary>
-    public static List<(TextRun Run, byte Level)> Runs(string text, byte[] levels, int start, int end, string? language)
+    /// <summary>
+    /// The runs of [start, end) of a resolved paragraph in text order, each with its level: <paramref name="levels"/> holds
+    /// the levels of [start, end), the level of position i at i - start.
+    /// </summary>
+    public static List<(TextRun Run, byte Level)> Runs(string text, ReadOnlySpan<byte> levels, int start, int end, string? language)
     {
         // Characters of no script of their own (spaces, punctuation, digits, marks) take the script before them at the
-        // same level, else the one after them at the same level, else the one before, else "Zyyy".
-        var scripts = new string[text.Length];
-        for (int i = start; i < end;)
+        // same level, else the one after them at the same level, else the one before, else "Zyyy". Each position's script
+        // at i - start of two pooled arrays the range's length: a line's runs take no array the paragraph's length.
+        int n = end - start;
+        var pool = ArrayPool<string>.Shared;
+        string[] scripts = pool.Rent(Math.Max(1, n)), resolved = pool.Rent(Math.Max(1, n));
+        try
         {
-            int cp = UnicodeText.CodePointAt(text, i, out int w);
-            string s = UnicodeText.Script(cp);
-            for (int k = 0; k < w; k++)
+            for (int i = start; i < end;)
             {
-                scripts[i + k] = s is "Zyyy" or "Zinh" or "Zzzz" ? "" : s;
-            }
-
-            i += w;
-        }
-
-        var resolved = (string[])scripts.Clone();
-        for (int i = start; i < end; i++)
-        {
-            if (scripts[i].Length > 0)
-            {
-                continue;
-            }
-
-            string? found = null;
-            for (int k = i - 1; k >= start && levels[k] == levels[i] && found is null; k--)
-            {
-                if (resolved[k].Length > 0)
+                int cp = UnicodeText.CodePointAt(text, i, out int w);
+                string s = UnicodeText.Script(cp);
+                for (int k = 0; k < w && i + k < end; k++)                // a pair cut by the range's end: only its part inside
                 {
-                    found = resolved[k];
+                    scripts[i - start + k] = s is "Zyyy" or "Zinh" or "Zzzz" ? "" : s;
                 }
+
+                i += w;
             }
 
-            for (int k = i + 1; k < end && levels[k] == levels[i] && found is null; k++)
+            scripts.AsSpan(0, n).CopyTo(resolved);
+            for (int i = start; i < end; i++)
             {
-                if (scripts[k].Length > 0)
-                {
-                    found = scripts[k];
-                }
-            }
-
-            for (int k = i - 1; k >= start && found is null; k--)
-            {
-                if (resolved[k].Length > 0)
-                {
-                    found = resolved[k];
-                }
-            }
-
-            resolved[i] = found ?? "Zyyy";
-        }
-
-        scripts = resolved;
-        var runs = new List<(TextRun, byte)>();
-        int runStart = start;
-        for (int i = start + 1; i <= end; i++)
-        {
-            if (i == end || levels[i] != levels[runStart] || scripts[i] != scripts[runStart])
-            {
-                if (i < end && char.IsLowSurrogate(text[i]))
+                if (scripts[i - start].Length > 0)
                 {
                     continue;
                 }
 
-                runs.Add((new TextRun(runStart, i - runStart, scripts[runStart], levels[runStart] % 2 == 1, language), levels[runStart]));
-                runStart = i;
-            }
-        }
+                string? found = null;
+                for (int k = i - 1; k >= start && levels[k - start] == levels[i - start] && found is null; k--)
+                {
+                    if (resolved[k - start].Length > 0)
+                    {
+                        found = resolved[k - start];
+                    }
+                }
 
-        return runs;
+                for (int k = i + 1; k < end && levels[k - start] == levels[i - start] && found is null; k++)
+                {
+                    if (scripts[k - start].Length > 0)
+                    {
+                        found = scripts[k - start];
+                    }
+                }
+
+                for (int k = i - 1; k >= start && found is null; k--)
+                {
+                    if (resolved[k - start].Length > 0)
+                    {
+                        found = resolved[k - start];
+                    }
+                }
+
+                resolved[i - start] = found ?? "Zyyy";
+            }
+
+            var runs = new List<(TextRun, byte)>();
+            int runStart = start;
+            for (int i = start + 1; i <= end; i++)
+            {
+                if (i == end || levels[i - start] != levels[runStart - start] || resolved[i - start] != resolved[runStart - start])
+                {
+                    if (i < end && char.IsLowSurrogate(text[i]))
+                    {
+                        continue;
+                    }
+
+                    byte level = levels[runStart - start];
+                    runs.Add((new TextRun(runStart, i - runStart, resolved[runStart - start], level % 2 == 1, language), level));
+                    runStart = i;
+                }
+            }
+
+            return runs;
+        }
+        finally
+        {
+            pool.Return(scripts);
+            pool.Return(resolved);
+        }
     }
 }
