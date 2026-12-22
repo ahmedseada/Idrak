@@ -12,7 +12,11 @@ namespace Idrak.Abstraction;
 /// <param name="Offloaded">Bytes of this device's tensors kept in system memory (see <see cref="ComputeResources.OffloadToHostMemory"/>).</param>
 /// <param name="Peak">The most bytes held by live tensors at once since the device started or <see cref="ComputeResources.ResetPeakMemoryUsage"/>.</param>
 /// <param name="Largest">The largest single block taken since then (what made a peak, when one block did).</param>
-public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0)
+/// <param name="HostStaging">
+/// Bytes of page-locked system memory this device's host staging holds (IHostStaging's slots for background copies): its
+/// own figure, neither the device's memory nor an offloaded tensor's.
+/// </param>
+public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0, long HostStaging = 0)
 {
     /// <summary>InUse + Cached: what the library currently holds from the system.</summary>
     public long Reserved => InUse + Cached;
@@ -20,7 +24,8 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
     /// <inheritdoc />
     public override string ToString() =>
         $"in use {Format(InUse)}, cached {Format(Cached)}" + (Limit is { } l ? $", limit {Format(l)}" : "")
-        + (Offloaded > 0 ? $", offloaded to system memory {Format(Offloaded)}" : "");
+        + (Offloaded > 0 ? $", offloaded to system memory {Format(Offloaded)}" : "")
+        + (HostStaging > 0 ? $", host staging {Format(HostStaging)}" : "");
 
     private static string Format(long bytes) => bytes switch
     {

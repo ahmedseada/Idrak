@@ -69,6 +69,7 @@ internal sealed unsafe partial class HipBackend
                     void* buffer;
                     Check(hipHostMalloc(&buffer, (nuint)SlotFloats * sizeof(float), HostMallocPortable), nameof(hipHostMalloc));
                     _buffers[i] = (IntPtr)buffer;
+                    _backend._memory.HostStaged((long)SlotFloats * sizeof(float));   // its own figure (MemoryUsage.HostStaging)
                     IntPtr created;
                     Check(hipEventCreate(&created), nameof(hipEventCreate));
                     _events[i] = created;
@@ -151,6 +152,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     _ = hipHostFree((void*)_buffers[i]);
                     _buffers[i] = IntPtr.Zero;
+                    _backend._memory.HostStaged(-(long)SlotFloats * sizeof(float));
                 }
             }
         }

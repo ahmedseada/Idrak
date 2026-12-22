@@ -116,7 +116,7 @@ internal abstract partial class Tests
         Check(staged.Runs.Count == 3 && staged["CacheAllocation size"] is { Value: 2, Unit: "MB", Count: 1 } && staged["CacheAllocation count"]?.Value == 128
               && staged["Encoder count"]?.Value == 1 && staged["encoder peak above start"] is { Value: >= 0 } peakAbove && (device.Type != DeviceType.Cpu || peakAbove.Value >= 1),
             $"the stages in a run of their own: {string.Join("; ", staged.Summary.Select(s => $"{s.Name} {s.Value}"))}");
-        foreach (string name in new[] { "cpu", "cores busy", "allocated", "gc0", "gc pause", "jit time", "jit methods", "jit IL", "device in use", "device peak", "process peak" })
+        foreach (string name in new[] { "cpu", "cores busy", "allocated", "gc0", "gc pause", "jit time", "jit methods", "jit IL", "device in use", "device peak", "device offloaded", "host staging", "process peak" })
         {
             Check(report[name] is { Count: 3, Source: not null }, $"{name} measured around each warm run: {report[name]}");
         }

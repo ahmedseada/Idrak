@@ -688,10 +688,13 @@ public sealed class ProfileSession : IDisposable
 /// the time spent compiling ("jit time", ms), the methods compiled ("jit methods": first compilations, tier-ups and
 /// on-stack replacements) and their IL ("jit IL", KB). What a first call pays beyond its kernels.</item>
 /// <item>"memory": the device's memory after the run ("device in use", "device cached", MB), its peak during the run
-/// ("device peak", MB) and the largest single block taken ("device largest block", MB), on devices that report it what
-/// their driver has free ("device free", MB) and what neither the library nor that holds ("device other", MB: the
-/// driver's context and kernels, other programs), and the process's working set ("process", MB) and peak since it
-/// started ("process peak", MB).</item>
+/// ("device peak", MB), the largest single block taken ("device largest block", MB), the device's tensors kept in pinned
+/// system memory ("device offloaded", MB) and the page-locked slots its host staging holds ("host staging", MB), on devices
+/// that report it what their driver has free ("device free", MB) and what neither the library nor that holds ("device
+/// other", MB: the driver's context and kernels, other programs; on a device that shares its memory with the host (an
+/// integrated one), the pinned system memory of "device offloaded" and "host staging" comes out of the free memory its
+/// driver reports, so it shows here too), and the process's working set ("process", MB) and peak since it started
+/// ("process peak", MB).</item>
 /// <item>"tuning": the kernel choices the devices measured during the run (a shape class met for the first time, from the
 /// telemetry's <see cref="TuningCompleted"/>): "tunings" (count), "tuning time" (ms, nested measurements counted within
 /// their outer one), "tuned operations", and the table "tuning" by device and operation, slowest first.</item>
@@ -1352,6 +1355,8 @@ internal sealed class MemoryProbe : IProfileProbe
             run.Record("device cached", usage.Cached / 1048576.0, "MB");
             run.Record("device peak", usage.Peak / 1048576.0, "MB");
             run.Record("device largest block", usage.Largest / 1048576.0, "MB");
+            run.Record("device offloaded", usage.Offloaded / 1048576.0, "MB");
+            run.Record("host staging", usage.HostStaging / 1048576.0, "MB");
             if (run.Device.Backend.FreeMemory() is { } free && run.Device.Backend.Hardware.MemoryBytes is { } total)
             {
                 // What the library does not hold: the driver's context, its loaded kernels, other programs.

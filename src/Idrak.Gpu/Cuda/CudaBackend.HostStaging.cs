@@ -32,6 +32,7 @@ internal sealed unsafe partial class CudaBackend
                 for (int i = 0; i < slots; i++)
                 {
                     Check(cuMemHostAlloc(out _buffers[i], (nuint)SlotFloats * sizeof(float), HostAllocPortable), nameof(cuMemHostAlloc));
+                    _backend._memory.HostStaged((long)SlotFloats * sizeof(float));   // its own figure (MemoryUsage.HostStaging)
                     _events[i] = CreateEvent();
                 }
             }
@@ -106,6 +107,7 @@ internal sealed unsafe partial class CudaBackend
                 {
                     cuMemFreeHost(_buffers[i]);
                     _buffers[i] = IntPtr.Zero;
+                    _backend._memory.HostStaged(-(long)SlotFloats * sizeof(float));
                 }
             }
         }
