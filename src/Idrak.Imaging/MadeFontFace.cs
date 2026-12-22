@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers.Binary;
-using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
@@ -25,11 +24,11 @@ public sealed class MadeFontFace : IFontFace
 
     private readonly GlyphOutline[] _outlines;
     private readonly int[] _advances;
-    private readonly FrozenDictionary<int, int> _glyphs;
+    private readonly CodeGlyphTable _glyphs;                                // code point → glyph
     private readonly byte[] _nameTable;
     private readonly byte[] _os2;
 
-    internal MadeFontFace(FontMetrics metrics, IReadOnlyDictionary<FontNameKind, string> names, GlyphOutline[] outlines, int[] advances, Dictionary<int, int> glyphs, byte[] nameTable,
+    internal MadeFontFace(FontMetrics metrics, IReadOnlyDictionary<FontNameKind, string> names, GlyphOutline[] outlines, int[] advances, CodeGlyphTable glyphs, byte[] nameTable,
         byte[] os2)
     {
         _os2 = os2;
@@ -37,10 +36,8 @@ public sealed class MadeFontFace : IFontFace
         Names = names;
         _outlines = outlines;
         _advances = advances;
-        _glyphs = glyphs.ToFrozenDictionary();
-        int[] codes = [.. glyphs.Keys];
-        Array.Sort(codes);
-        Characters = Array.AsReadOnly(codes);
+        _glyphs = glyphs;
+        Characters = Array.AsReadOnly(glyphs.Codes());                       // ascending
         _nameTable = nameTable;
         Family = names[FontNameKind.Family];
         Style = names.TryGetValue(FontNameKind.Style, out string? style) ? style : "Regular";
@@ -68,7 +65,7 @@ public sealed class MadeFontFace : IFontFace
     public IReadOnlyList<int> Characters { get; }
 
     /// <summary>The glyph of <paramref name="codePoint"/>, or 0 when the face has none.</summary>
-    public int Glyph(int codePoint) => _glyphs.TryGetValue(codePoint, out int glyph) ? glyph : 0;
+    public int Glyph(int codePoint) => _glyphs[codePoint];
 
     /// <summary>The advance width of <paramref name="glyph"/>, in font units (0 for a glyph the face does not have).</summary>
     public int Advance(int glyph) => (uint)glyph < (uint)_advances.Length ? _advances[glyph] : 0;
@@ -113,7 +110,7 @@ public sealed class MadeFontFaceBuilder
 
     private readonly List<GlyphOutline> _outlines = [GlyphOutline.Empty];
     private readonly List<int> _advances;
-    private readonly Dictionary<int, int> _glyphs = [];
+    private readonly CodeGlyphTable _glyphs = new();                        // code point → glyph (1 or more)
     private readonly SortedDictionary<FontNameKind, string> _names = [];
     private (int XHeight, int CapHeight)? _heights;
 
@@ -240,7 +237,7 @@ public sealed class MadeFontFaceBuilder
     {
         CheckCharacter(codePoint);
         int glyph = Add(outline, advance);
-        _glyphs[codePoint] = glyph;
+        _glyphs.Set(codePoint, glyph);
         return glyph;
     }
 
@@ -256,7 +253,7 @@ public sealed class MadeFontFaceBuilder
                 : $"Glyph {glyph} is not added yet (the glyphs are 1 to {_advances.Count - 1}).", nameof(glyph));
         }
 
-        _glyphs[codePoint] = glyph;
+        _glyphs.Set(codePoint, glyph);
         return this;
     }
 
@@ -264,7 +261,7 @@ public sealed class MadeFontFaceBuilder
     /// <exception cref="ArgumentException">The names take more than a name table holds (65,535 bytes).</exception>
     public MadeFontFace Build() =>
         new(Metrics, new ReadOnlyDictionary<FontNameKind, string>(new SortedDictionary<FontNameKind, string>(_names)), [.. _outlines], [.. _advances],
-            new Dictionary<int, int>(_glyphs), NameTable(_names), _heights is { } heights ? Os2(Metrics, heights.XHeight, heights.CapHeight, _outlines) : []);
+            _glyphs.Copy(), NameTable(_names), _heights is { } heights ? Os2(Metrics, heights.XHeight, heights.CapHeight, _outlines) : []);
 
     // An OS/2 table of version 4 (96 bytes) of the metrics and heights given: a regular weight and width, installable, the
     // typographic metrics the face's (and used: USE_TYPO_METRICS), the Windows ones reaching every glyph's extent, the
@@ -351,7 +348,7 @@ public sealed class MadeFontFaceBuilder
             throw new ArgumentException($"{Code(codePoint)} is not a character (a surrogate, negative, or past U+10FFFF).", nameof(codePoint));
         }
 
-        if (_glyphs.TryGetValue(codePoint, out int had))
+        if (_glyphs[codePoint] is int had and not 0)
         {
             throw new ArgumentException($"{Code(codePoint)} is given twice: glyph {had} has it already.", nameof(codePoint));
         }

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers.Binary;
-using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Idrak.Imaging;
@@ -58,7 +58,7 @@ public sealed class OpenTypeFontMapper : IFontMapper
         }
 
         var resolver = new GlyphResolver(face, map);
-        var forms = new Dictionary<int, int[]>(map.Letters.Count);
+        var forms = new LetterForms();
         int found = 0;
         foreach (var (code, letter) in map.Letters)
         {
@@ -70,7 +70,7 @@ public sealed class OpenTypeFontMapper : IFontMapper
 
             if (glyphs[0] != 0)
             {
-                forms[code] = glyphs;
+                forms.Set(code, glyphs);
                 found++;
             }
         }
@@ -81,6 +81,73 @@ public sealed class OpenTypeFontMapper : IFontMapper
         }
 
         return new MappedFontFace(face, map, resolver, forms, drawing);
+    }
+}
+
+/// <summary>
+/// Each of a map's letters' glyph in every form (FontMap.Forms), by code point: kept in the order the letters were given
+/// (the order the face's substitutions are made in), and found by code through the codes kept ascending beside them.
+/// </summary>
+internal sealed class LetterForms
+{
+    private readonly List<(int Code, int[] Glyphs)> _letters = [];
+    private readonly List<int> _codes = [];                                  // ascending
+    private readonly List<int> _at = [];                                     // each code's place in _letters
+
+    /// <summary>The letters in the order they were given.</summary>
+    public IReadOnlyList<(int Code, int[] Glyphs)> InOrder => _letters;
+
+    /// <summary>The glyphs of <paramref name="code"/> in every form, when it is a letter here.</summary>
+    public bool TryGet(int code, out int[] glyphs)
+    {
+        int i = Sorted.Find(CollectionsMarshal.AsSpan(_codes), code);
+        glyphs = i >= 0 ? _letters[_at[i]].Glyphs : null!;
+        return i >= 0;
+    }
+
+    /// <summary>Gives <paramref name="code"/> its <paramref name="glyphs"/>, in its place when it has some (else last).</summary>
+    public void Set(int code, int[] glyphs)
+    {
+        int i = Sorted.Find(CollectionsMarshal.AsSpan(_codes), code);
+        if (i >= 0)
+        {
+            _letters[_at[i]] = (code, glyphs);
+            return;
+        }
+
+        _codes.Insert(~i, code);
+        _at.Insert(~i, _letters.Count);
+        _letters.Add((code, glyphs));
+    }
+}
+
+/// <summary>A search of ascending ints (no comparer: the values compared as they are).</summary>
+internal static class Sorted
+{
+    /// <summary>The index of <paramref name="value"/> in <paramref name="ascending"/>, else the complement of where it would go.</summary>
+    public static int Find(ReadOnlySpan<int> ascending, int value)
+    {
+        int lo = 0, hi = ascending.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            int at = ascending[mid];
+            if (at == value)
+            {
+                return mid;
+            }
+
+            if (at < value)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return ~lo;
     }
 }
 
@@ -305,9 +372,10 @@ internal sealed class MappedFontFace : IMappedFontFace
     private readonly IFontFace _inner;
     private readonly FontMap _map;
     private readonly FontMapDrawing _drawing;
-    private readonly FrozenDictionary<int, int> _cmap;
+    private readonly CodeGlyphTable _cmap;                                   // the map's code points' glyphs (the others are the inner face's)
     private readonly byte[] _classes;                                         // GDEF class of each glyph: 1 base, 2 ligature, 3 mark
-    private readonly Dictionary<int, FontMarkPlace> _places;                // placed marks by glyph
+    private FontMarkPlace[] _places;                                         // each glyph's mark placement by glyph id (None: not placed)
+    private int _placed;                                                     // the glyphs placed
     private readonly List<(string Feature, int From, int To)> _singles;
     private readonly List<(string Feature, int[] Components, int Glyph, bool Mark)> _ligatures;
     private readonly List<int> _bases;
@@ -315,7 +383,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     private readonly List<(DrawnSet Set, int Index, int Glyph)> _drawn;     // drawn glyphs: their set, their index in it, their glyph id
     private readonly int[] _letters;                                         // the letters' plain glyphs (they size drawn glyphs of "letters")
     private readonly List<(ComposedForm Recipe, int Body, int Glyph)> _composed;   // composed glyphs: their recipe, the font's glyph they start from, their id
-    private readonly Dictionary<int, int[]> _letterForms;                    // each letter's glyph in each form (a composed recipe measures its source letter)
+    private readonly LetterForms _letterForms;                               // each letter's glyph in each form (a composed recipe measures its source letter)
     private readonly Lazy<(GlyphOutline Outline, int Advance)[]> _drawnGlyphs;     // the drawn and composed glyphs, after the font's own
     private readonly List<(int From, int To)> _short;                       // marks placed above and their alternates over short bases
     private readonly List<(int From, List<int> To)> _alternates;            // glyphs' other fills (the map's alternates), by glyph
@@ -323,24 +391,23 @@ internal sealed class MappedFontFace : IMappedFontFace
     private readonly Lazy<ShortBases?> _shortBases;
     private readonly Lazy<InkStats?[]> _inks;                                 // the ink of each glyph the layout tables read, by glyph id (MeasureInks)
 
-    public MappedFontFace(IFontFace inner, FontMap map, GlyphResolver resolver, Dictionary<int, int[]> forms, FontMapDrawing drawing)
+    public MappedFontFace(IFontFace inner, FontMap map, GlyphResolver resolver, LetterForms forms, FontMapDrawing drawing)
     {
         _inner = inner;
         _map = map;
         _drawing = drawing;
-        var cmap = new Dictionary<int, int>();
-        _places = new();
+        var cmap = new CodeGlyphTable();
+        _places = new FontMarkPlace[inner.GlyphCount];
         _singles = [];
         _ligatures = [];
         _ownMarks = [];
         _drawn = [];
         _composed = [];
         _letterForms = forms;
-        var ligatureGlyphs = new HashSet<int>();
 
-        foreach (var (code, glyphs) in forms)
+        foreach (var (code, glyphs) in forms.InOrder)
         {
-            cmap[code] = glyphs[0];
+            cmap.Set(code, glyphs[0]);
             for (int f = 0; f < glyphs.Length; f++)
             {
                 if (glyphs[f] != 0 && glyphs[f] != glyphs[0])
@@ -350,7 +417,7 @@ internal sealed class MappedFontFace : IMappedFontFace
             }
         }
 
-        _letters = [.. forms.Values.Select(g => g[0]).Distinct().Order()];
+        _letters = [.. forms.InOrder.Select(l => l.Glyphs[0]).Distinct().Order()];
 
         foreach (var (code, mark) in map.Marks)
         {
@@ -359,7 +426,7 @@ internal sealed class MappedFontFace : IMappedFontFace
             {
                 if (mark.Place != FontMarkPlace.None)
                 {
-                    _places.TryAdd(glyph, mark.Place);
+                    Place(glyph, mark.Place, replace: false);
                 }
 
                 if (!inner.Outline(glyph).IsEmpty && !_ownMarks.Contains(glyph))
@@ -378,8 +445,8 @@ internal sealed class MappedFontFace : IMappedFontFace
             }
         }
 
-        int FormGlyph(FontMapComponent c) => c.Form is null ? cmap.GetValueOrDefault(c.CodePoint)
-            : forms.TryGetValue(c.CodePoint, out var g) ? g[Index(c.Form)] : 0;
+        int FormGlyph(FontMapComponent c) => c.Form is null ? cmap[c.CodePoint]
+            : forms.TryGet(c.CodePoint, out var g) ? g[Index(c.Form)] : 0;
 
         foreach (var (code, target) in map.Aliases)
         {
@@ -393,7 +460,7 @@ internal sealed class MappedFontFace : IMappedFontFace
         // Drawn glyphs: what the font lacks of each set (a base set only when the font answers none of it, so a font's
         // own digits are never mixed with drawn ones), as new glyphs after its own.
         int next = inner.GlyphCount;
-        var drawnCodes = new HashSet<int>();
+        var drawnCodes = new List<int>();                                    // ascending (Sorted.Find)
         foreach (var set in DrawnGlyphData.Library.Sets)
         {
             if (set.Mark ? !drawing.Marks : !drawing.Digits)
@@ -401,7 +468,7 @@ internal sealed class MappedFontFace : IMappedFontFace
                 continue;
             }
 
-            if (!set.Mark && set.Glyphs.Any(g => cmap.ContainsKey(g.CodePoint) || inner.Glyph(g.CodePoint) != 0))
+            if (!set.Mark && set.Glyphs.Any(g => cmap.Contains(g.CodePoint) || inner.Glyph(g.CodePoint) != 0))
             {
                 continue;
             }
@@ -409,18 +476,20 @@ internal sealed class MappedFontFace : IMappedFontFace
             for (int i = 0; i < set.Glyphs.Length; i++)
             {
                 var g = set.Glyphs[i];
-                int own = cmap.TryGetValue(g.CodePoint, out int mapped) ? mapped : inner.Glyph(g.CodePoint);
+                int own = cmap[g.CodePoint] is int mapped and not 0 ? mapped : inner.Glyph(g.CodePoint);
                 bool missing = own == 0 || (set.Mark && drawing.ReplaceBlankMarks && inner.Outline(own).IsEmpty);
-                if (!missing || !drawnCodes.Add(g.CodePoint))
+                int at = missing ? Sorted.Find(CollectionsMarshal.AsSpan(drawnCodes), g.CodePoint) : 0;
+                if (!missing || at >= 0)
                 {
-                    continue;
+                    continue;                                                // the font's own, or drawn already
                 }
 
+                drawnCodes.Insert(~at, g.CodePoint);
                 _drawn.Add((set, i, next));
-                cmap[g.CodePoint] = next;
+                cmap.Set(g.CodePoint, next);
                 if (set.Mark && g.Place != FontMarkPlace.None)
                 {
-                    _places[next] = g.Place;
+                    Place(next, g.Place, replace: true);
                 }
 
                 next++;
@@ -433,12 +502,12 @@ internal sealed class MappedFontFace : IMappedFontFace
         {
             foreach (var letter in DrawnGlyphData.Library.Composed)
             {
-                if (cmap.ContainsKey(letter.CodePoint) || inner.Glyph(letter.CodePoint) != 0)
+                if (cmap.Contains(letter.CodePoint) || inner.Glyph(letter.CodePoint) != 0)
                 {
                     continue;
                 }
 
-                int Body(int f) => letter.Of(FontMap.Forms[f]) is { } r && forms.TryGetValue(r.From, out var g) ? g[Index(r.FromForm ?? FontMap.Forms[f])] : 0;
+                int Body(int f) => letter.Of(FontMap.Forms[f]) is { } r && forms.TryGet(r.From, out var g) ? g[Index(r.FromForm ?? FontMap.Forms[f])] : 0;
                 if (Body(0) == 0)
                 {
                     continue;
@@ -454,8 +523,8 @@ internal sealed class MappedFontFace : IMappedFontFace
                     }
                 }
 
-                forms[letter.CodePoint] = glyphs;
-                cmap[letter.CodePoint] = glyphs[0];
+                forms.Set(letter.CodePoint, glyphs);
+                cmap.Set(letter.CodePoint, glyphs[0]);
                 for (int f = 1; f < glyphs.Length; f++)
                 {
                     if (glyphs[f] != 0)
@@ -466,6 +535,7 @@ internal sealed class MappedFontFace : IMappedFontFace
             }
         }
 
+        var ligatureGlyphs = new bool[next];                                 // the ligatures' glyphs, by glyph id (the glyphs are all made by now)
         foreach (var lig in map.Ligatures)
         {
             // A ligature made for some font families only: where fonts sharing a layout draw the code differently.
@@ -477,7 +547,7 @@ internal sealed class MappedFontFace : IMappedFontFace
             var components = lig.Components.Select(FormGlyph).ToArray();
             int glyph = resolver.Resolve(lig.Glyph);
             // A ligature of glyphs one of which is drawn is left out: the drawn glyphs are placed by anchors instead.
-            if (glyph == 0 || components.Any(c => c == 0 || c >= inner.GlyphCount) || lig.Components.Any(c => drawnCodes.Contains(c.CodePoint)))
+            if (glyph == 0 || components.Any(c => c == 0 || c >= inner.GlyphCount) || lig.Components.Any(c => Sorted.Find(CollectionsMarshal.AsSpan(drawnCodes), c.CodePoint) >= 0))
             {
                 continue;
             }
@@ -486,12 +556,12 @@ internal sealed class MappedFontFace : IMappedFontFace
             _ligatures.Add((lig.Feature, components, glyph, mark));
             if (mark && lig.Place != FontMarkPlace.None)
             {
-                _places.TryAdd(glyph, lig.Place!.Value);
+                Place(glyph, lig.Place!.Value, replace: false);
             }
 
             if (!mark)
             {
-                ligatureGlyphs.Add(glyph);
+                Mark(ligatureGlyphs, glyph);
             }
         }
 
@@ -537,70 +607,98 @@ internal sealed class MappedFontFace : IMappedFontFace
                 }
 
                 int from = resolver.Resolve(alternate.Glyph), to = resolver.Resolve(alternate.Short);
-                if (from == 0 || to == 0 || from == to || from >= inner.GlyphCount || to >= inner.GlyphCount || _places.GetValueOrDefault(from) != FontMarkPlace.Above
-                    || inner.Outline(from).IsEmpty || inner.Outline(to).IsEmpty || _short.Exists(x => x.From == from) || cmap.ContainsValue(to))
+                if (from == 0 || to == 0 || from == to || from >= inner.GlyphCount || to >= inner.GlyphCount || PlaceOf(from) != FontMarkPlace.Above
+                    || inner.Outline(from).IsEmpty || inner.Outline(to).IsEmpty || _short.Exists(x => x.From == from) || cmap.HasGlyph(to))
                 {
                     continue;
                 }
 
-                _places.TryAdd(to, FontMarkPlace.Above);
+                Place(to, FontMarkPlace.Above, replace: false);
                 _short.Add((from, to));
             }
 
             _short.Sort();
         }
 
-        _cmap = cmap.ToFrozenDictionary();
+        _cmap = cmap;
         GlyphCount = next;
+        if (_places.Length != next)
+        {
+            Array.Resize(ref _places, next);                                 // one placement a glyph (no glyph past the last made)
+        }
+
         _classes = new byte[next];
-        var marks = new HashSet<int>(_places.Keys);
+        var marks = new bool[next];                                          // the marks' glyphs, by glyph id
+        for (int g = 0; g < _places.Length; g++)
+        {
+            if (_places[g] != FontMarkPlace.None)
+            {
+                Mark(marks, g);
+            }
+        }
+
         foreach (var (code, _) in map.Marks)
         {
-            if (cmap.TryGetValue(code, out int g))
+            if (cmap[code] is int g and not 0)
             {
-                marks.Add(g);
+                Mark(marks, g);
             }
         }
 
         foreach (var lig in _ligatures.Where(l => l.Mark))
         {
-            marks.Add(lig.Glyph);
+            Mark(marks, lig.Glyph);
         }
 
         foreach (var (_, _, glyph) in _drawn.Where(d => d.Set.Mark))
         {
-            marks.Add(glyph);
+            Mark(marks, glyph);
         }
 
         // A mark's alternates are marks placed as it is; a ligature's are ligatures.
         foreach (var (from, to) in _alternates)
         {
-            if (marks.Contains(from))
+            if (Marked(marks, from))
             {
-                marks.UnionWith(to);
-                if (_places.TryGetValue(from, out var place))
+                to.ForEach(g => Mark(marks, g));
+                if (PlaceOf(from) is var place and not FontMarkPlace.None)
                 {
-                    to.ForEach(g => _places.TryAdd(g, place));
+                    to.ForEach(g => Place(g, place, replace: false));
                 }
             }
-            else if (ligatureGlyphs.Contains(from))
+            else if (Marked(ligatureGlyphs, from))
             {
-                ligatureGlyphs.UnionWith(to);
+                to.ForEach(g => Mark(ligatureGlyphs, g));
             }
         }
 
         for (int g = 1; g < next; g++)
         {
-            _classes[g] = marks.Contains(g) ? (byte)3 : ligatureGlyphs.Contains(g) ? (byte)2 : (byte)1;
+            _classes[g] = Marked(marks, g) ? (byte)3 : Marked(ligatureGlyphs, g) ? (byte)2 : (byte)1;
         }
 
-        // The glyphs marks are placed on: the letters in every form, the ligatures and the other characters' glyphs.
-        var bases = new SortedSet<int>(forms.Values.SelectMany(g => g).Where(g => g != 0));
-        bases.UnionWith(ligatureGlyphs);
-        bases.UnionWith(cmap.Values.Where(g => _classes[g] != 3));
-        bases.UnionWith(_alternates.Where(a => _classes[a.From] != 3).SelectMany(a => a.To));
-        bases.Remove(0);
-        _bases = [.. bases];
+        // The glyphs marks are placed on: the letters in every form, the ligatures and the other characters' glyphs, each
+        // once, ascending.
+        var bases = new List<int>(forms.InOrder.SelectMany(l => l.Glyphs));
+        for (int g = 0; g < ligatureGlyphs.Length; g++)
+        {
+            if (ligatureGlyphs[g])
+            {
+                bases.Add(g);
+            }
+        }
+
+        bases.AddRange(cmap.Glyphs().Where(g => _classes[g] != 3));
+        bases.AddRange(_alternates.Where(a => _classes[a.From] != 3).SelectMany(a => a.To));
+        bases.Sort();
+        _bases = new List<int>(bases.Count);
+        foreach (int g in bases)
+        {
+            if (g != 0 && (_bases.Count == 0 || _bases[^1] != g))
+            {
+                _bases.Add(g);
+            }
+        }
 
         _drawnGlyphs = new(DrawGlyphs);
         _inks = new(MeasureInks);
@@ -611,6 +709,40 @@ internal sealed class MappedFontFace : IMappedFontFace
         _gpos = new(Positions);
     }
 
+    // Places `glyph` as `place` (not None): in place of a placement it has only when `replace`; counted once a glyph.
+    private void Place(int glyph, FontMarkPlace place, bool replace)
+    {
+        if (glyph >= _places.Length)
+        {
+            Array.Resize(ref _places, Math.Max(glyph + 1, 2 * _places.Length));
+        }
+
+        ref var at = ref _places[glyph];
+        if (at == FontMarkPlace.None)
+        {
+            at = place;
+            _placed++;
+        }
+        else if (replace)
+        {
+            at = place;
+        }
+    }
+
+    // The placement of `glyph`, None when it has none.
+    private FontMarkPlace PlaceOf(int glyph) => (uint)glyph < (uint)_places.Length ? _places[glyph] : FontMarkPlace.None;
+
+    // A glyph set by glyph id (a glyph past the set's end is never in it).
+    private static void Mark(bool[] set, int glyph)
+    {
+        if ((uint)glyph < (uint)set.Length)
+        {
+            set[glyph] = true;
+        }
+    }
+
+    private static bool Marked(bool[] set, int glyph) => (uint)glyph < (uint)set.Length && set[glyph];
+
     public string Family => _inner.Family;
 
     public string Style => _inner.Style;
@@ -619,7 +751,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     internal IFontFace Inner => _inner;
 
     /// <summary>The code points the map answers (the others are the inner face's).</summary>
-    internal IEnumerable<int> MappedCodes => _cmap.Keys;
+    internal IEnumerable<int> MappedCodes => _cmap.Codes();
 
     public string Format => _inner.Format;
 
@@ -630,7 +762,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     /// <summary>The glyphs drawn in, by character.</summary>
     public IEnumerable<int> DrawnCharacters => _drawn.Select(d => d.Set.Glyphs[d.Index].CodePoint);
 
-    public int Glyph(int codePoint) => _cmap.TryGetValue(codePoint, out int glyph) ? glyph : _inner.Glyph(codePoint);
+    public int Glyph(int codePoint) => _cmap[codePoint] is int glyph and not 0 ? glyph : _inner.Glyph(codePoint);
 
     public int Advance(int glyph)
     {
@@ -650,7 +782,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     {
         "GSUB" => _gsub.Value,
         "GDEF" => _gdef.Value,
-        "GPOS" => _places.Count > 0 ? _gpos.Value : _inner.Table(tag),
+        "GPOS" => _placed > 0 ? _gpos.Value : _inner.Table(tag),
         _ => _inner.Table(tag),
     };
 
@@ -678,7 +810,7 @@ internal sealed class MappedFontFace : IMappedFontFace
         }
 
         int upem = _inner.Metrics.UnitsPerEm;
-        var digits = Size(_map.Measure.Select(c => _cmap.TryGetValue(c, out int g) ? g : _inner.Glyph(c)).Where(g => g != 0 && g < _inner.GlyphCount))
+        var digits = Size(_map.Measure.Select(Glyph).Where(g => g != 0 && g < _inner.GlyphCount))
             ?? Size(_letters) ?? new DrawnSize(upem * 0.33, upem * 0.6, upem * 0.07, upem * 0.03);
         var letters = Size(_letters) ?? digits;
         var ownMarks = InnerInks([.. _ownMarks]).OfType<InkStats>().ToList();
@@ -723,13 +855,22 @@ internal sealed class MappedFontFace : IMappedFontFace
 
         // Composed letters: the font's glyph, its dots as the recipe says, its strokes drawn at the marks' size; a stem left
         // bare gets its letter's own slanted top stroke, measured once per letter.
-        var slants = new Dictionary<int, SlantedTop?>();
+        var slants = new List<(int Letter, SlantedTop? Slanted)>();         // each letter's measured once, walked in order (a few letters)
         foreach (var (recipe, body, glyph) in _composed)
         {
             SlantedTop? slanted = null;
-            if (recipe.Upright.Length > 0 && !slants.TryGetValue(recipe.From, out slanted))
+            if (recipe.Upright.Length > 0)
             {
-                slants[recipe.From] = slanted = Slant(recipe.From);
+                int at = slants.FindIndex(s => s.Letter == recipe.From);
+                if (at >= 0)
+                {
+                    slanted = slants[at].Slanted;
+                }
+                else
+                {
+                    slanted = Slant(recipe.From);
+                    slants.Add((recipe.From, slanted));
+                }
             }
 
             GlyphOutline? strokes = null;
@@ -762,7 +903,7 @@ internal sealed class MappedFontFace : IMappedFontFace
     // and the median pen (of all its forms), and the tallest top of its forms; null when none is slanted.
     private SlantedTop? Slant(int letter)
     {
-        if (!_letterForms.TryGetValue(letter, out var glyphs))
+        if (!_letterForms.TryGet(letter, out var glyphs))
         {
             return null;
         }
@@ -824,9 +965,9 @@ internal sealed class MappedFontFace : IMappedFontFace
             wanted[glyph] = true;
         }
 
-        foreach (int glyph in _places.Keys)
+        for (int glyph = 0; glyph < _places.Length; glyph++)
         {
-            wanted[glyph] = true;
+            wanted[glyph] |= _places[glyph] != FontMarkPlace.None;
         }
 
         foreach (var (_, to) in _short)
@@ -937,20 +1078,26 @@ internal sealed class MappedFontFace : IMappedFontFace
         InkStats? Ink(int glyph) => inks[glyph];
         int gap = _map.AnchorGap;
         var classes = new List<FontMarkPlace>();
-        if (_places.ContainsValue(FontMarkPlace.Above))
+        if (Array.IndexOf(_places, FontMarkPlace.Above) >= 0)
         {
             classes.Add(FontMarkPlace.Above);
         }
 
-        if (_places.ContainsValue(FontMarkPlace.Below))
+        if (Array.IndexOf(_places, FontMarkPlace.Below) >= 0)
         {
             classes.Add(FontMarkPlace.Below);
         }
 
         var marks = new List<(int Glyph, int Class, (int X, int Y) Anchor)>();
         var stacks = new List<(int Glyph, (int X, int Y)?[] Anchors)>();
-        foreach (var (glyph, place) in _places.OrderBy(p => p.Key))
+        for (int glyph = 0; glyph < _places.Length; glyph++)
         {
+            var place = _places[glyph];
+            if (place == FontMarkPlace.None)
+            {
+                continue;
+            }
+
             var ink = Ink(glyph);
             int cls = classes.IndexOf(place);
             if (ink is not { } i)

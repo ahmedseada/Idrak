@@ -278,11 +278,25 @@ internal readonly record struct SlantedTop(double Ux, double Uy, double Length, 
     public double Top { get; init; } = double.PositiveInfinity;
 }
 
-/// <summary>A letter composed from the font's own glyphs: the same recipe in every form, or one per form.</summary>
-internal sealed record ComposedLetter(int CodePoint, ComposedForm? Every, IReadOnlyDictionary<string, ComposedForm> Forms)
+/// <summary>
+/// A letter composed from the font's own glyphs: the same recipe in every form, or one per form (<see cref="Forms"/>, by
+/// the form's place in FontMap.Forms; null where the letter has no recipe of its own for it).
+/// </summary>
+internal sealed record ComposedLetter(int CodePoint, ComposedForm? Every, ComposedForm?[] Forms)
 {
     /// <summary>The recipe of <paramref name="form"/>, or null when the letter is not composed in it.</summary>
-    public ComposedForm? Of(string form) => Forms.TryGetValue(form, out var f) ? f : Every;
+    public ComposedForm? Of(string form)
+    {
+        for (int i = 0; i < FontMap.Forms.Count; i++)
+        {
+            if (FontMap.Forms[i] == form)
+            {
+                return Forms[i] ?? Every;
+            }
+        }
+
+        return Every;
+    }
 }
 
 /// <summary>
@@ -381,18 +395,26 @@ internal sealed class DrawnGlyphData
                     throw Bad(key, "is not a character as U+XXXX");
                 }
 
-                var forms = new Dictionary<string, ComposedForm>(StringComparer.Ordinal);
+                var forms = new ComposedForm?[FontMap.Forms.Count];              // by the form's place in FontMap.Forms
+                bool any = false;
                 if (letter.Value.TryGetProperty("forms", out var perForm))
                 {
                     foreach (var f in perForm.EnumerateObject())
                     {
-                        forms[FontMap.Forms.Contains(f.Name) ? f.Name : throw Bad($"{key}.forms.{f.Name}", $"is not a form ({string.Join(", ", FontMap.Forms)})")] =
+                        int at = -1;
+                        for (int i = 0; i < FontMap.Forms.Count && at < 0; i++)
+                        {
+                            at = FontMap.Forms[i] == f.Name ? i : -1;
+                        }
+
+                        forms[at >= 0 ? at : throw Bad($"{key}.forms.{f.Name}", $"is not a form ({string.Join(", ", FontMap.Forms)})")] =
                             Recipe(f.Value, $"{key}.forms.{f.Name}", Bad);
+                        any = true;
                     }
                 }
 
                 var every = letter.Value.TryGetProperty("from", out _) ? Recipe(letter.Value, key, Bad) : null;
-                composed.Add(every is null && forms.Count == 0 ? throw Bad(key, "needs \"from\" or \"forms\"") : new ComposedLetter(code, every, forms));
+                composed.Add(every is null && !any ? throw Bad(key, "needs \"from\" or \"forms\"") : new ComposedLetter(code, every, forms));
             }
         }
 
