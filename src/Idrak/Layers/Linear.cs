@@ -135,12 +135,16 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
         return _softcap is { } cap ? (y * (1f / cap)).Tanh() * cap : y;
     }
 
-    // x·W + b (and the adapter's update).
+    // x·W + b (and the adapter's update). A LoRA adapter's update only adds to the product, so the base keeps the route it
+    // takes without the adapter (the fused x·W + b) and x·A·B·scale is added after it: attaching an adapter never changes
+    // how the base is computed, so B = 0 gives the base's values on every device whatever product kernel each call takes.
+    // Another adapter (DoRA's scaling, one of your own) changes the product itself and takes the bias after it.
     private Tensor Project(Tensor input)
     {
-        if (Bias is not null && _weight is not null && _tiedTo is null && Adapter is null && input.Rank >= 2 && FloatBias(this))
+        if (Bias is not null && _weight is not null && _tiedTo is null && (Adapter is null or LoraAdapter) && input.Rank >= 2 && FloatBias(this))
         {
-            return Tensor.MatMulBias(input, _weight, Bias);                 // one pass where the device has one
+            var fused = Tensor.MatMulBias(input, _weight, Bias);             // one pass where the device has one
+            return Adapter is LoraAdapter lora ? lora.Forward(this, input, fused) : fused;
         }
 
         var product = ProjectWithoutBias(input);
