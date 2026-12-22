@@ -77,7 +77,7 @@ internal static class TokenizerEncodings
 
         public List<(int Start, bool Added)> Starts { get; } = [];
 
-        // Kept for the thread's next encode unless a very long text grew it.
+        // Kept for a next encode unless a very long text grew it.
         internal bool Keep => Ids.Capacity <= 1 << 16 && Offsets.Capacity <= 1 << 16 && Ranges.Capacity <= 1 << 16 && Starts.Capacity <= 1 << 16;
 
         internal void Clear()
@@ -89,14 +89,13 @@ internal static class TokenizerEncodings
         }
     }
 
-    [ThreadStatic]
-    private static RawScratch? t_scratch;
+    // The encodes' raw scratch (every tokenizer's: it holds nothing of one), each taken for an encode and given back after it.
+    private static readonly ScratchSlots<RawScratch> Scratches = new();
 
-    // This thread's scratch, cleared (taken: a nested encode makes its own).
+    // A scratch, cleared (taken: a nested encode takes another).
     private static RawScratch TakeScratch()
     {
-        var scratch = t_scratch ?? new RawScratch();
-        t_scratch = null;
+        var scratch = Scratches.Take() ?? new RawScratch();
         scratch.Clear();
         return scratch;
     }
@@ -105,7 +104,7 @@ internal static class TokenizerEncodings
     {
         if (scratch.Keep)
         {
-            t_scratch = scratch;
+            Scratches.Give(scratch);
         }
     }
 

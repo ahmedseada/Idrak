@@ -21,7 +21,8 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
 {
     internal static readonly string Gpt2Pattern = @"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
     internal static readonly char[] ByteToChar = BuildByteMap();
-    private static readonly Dictionary<char, byte> CharToByte = ByteToChar.Select((c, b) => (c, b)).ToDictionary(p => p.c, p => (byte)p.b);
+    // GPT-2's printable character → its byte, by the character (every one below U+0144); -1 for a character no byte maps to.
+    private static readonly short[] CharToByte = BuildCharToByte();
 
     private readonly Dictionary<string, int> _vocabulary;
     private readonly Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> _vocabularySpans;
@@ -36,10 +37,11 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     private ITokenizerPostProcessor? _postProcessor;
     private bool _postProcessorRead;
 
-    [ThreadStatic] private static PreTokenizedText? t_pieces;
-    [ThreadStatic] private static List<(int Start, int Length)>? t_ranges, t_nextRanges;    // the split stages' ranges (EncodeRanges)
-    [ThreadStatic] private static MergeScratch? t_merge;                                    // MergeLong's linked list and heap
-    [ThreadStatic] private static List<(int Start, int Length)>? t_align;                   // a cached piece's token ranges (EncodePiece)
+    // The encodes' scratch, each taken where it is used and given back after it (ScratchSlots: a slot a core, no thread's own).
+    private readonly ScratchSlots<PreTokenizedText> _pieceTexts = new();                    // the detailed encode's pre-tokens (Raw)
+    private readonly ScratchSlots<List<(int Start, int Length)>> _rangeLists = new();      // the split stages' ranges (EncodeRanges)
+    private readonly ScratchSlots<MergeScratch> _mergeScratches = new();                    // MergeLong's linked list and heap
+    private readonly ScratchSlots<List<(int Start, int Length)>> _alignLists = new();      // a cached piece's token ranges (EncodePiece)
     private const int StackChars = 256;                                        // pieces up to this long stay on the stack
 
     private string[] _tokens;
@@ -50,8 +52,8 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     // are not tokens (then merges run on strings).
     private readonly Dictionary<long, (int Rank, int Merged)>? _pairs;
     private readonly List<(string Content, int Id)> _added;
-    private readonly HashSet<int> _special;
-    private readonly HashSet<int> _addedIds;
+    private readonly bool[] _special;                                         // by id: a special added token
+    private readonly bool[] _addedIds;                                        // by id: an added token
     private readonly TokenizerRegex? _addedPattern;
     private readonly List<Func<List<string>, bool, List<string>>> _preTokenizers = [];   // (pieces, text starts the input)
     private readonly List<Func<string, string>> _normalizers = [];
@@ -122,8 +124,8 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         _unknown = model["unk_token"] is JsonValue unk && _vocabulary.TryGetValue((string)unk!, out int u) ? u : null;
         var addedTokens = json["added_tokens"]?.AsArray() ?? [];
         _added = [.. addedTokens.Select(t => ((string)t!["content"]!, (int)t["id"]!))];
-        _special = [.. addedTokens.Where(t => (bool?)t!["special"] ?? false).Select(t => (int)t!["id"]!)];
-        _addedIds = [.. _added.Select(a => a.Id)];
+        _special = IdFlags(addedTokens.Where(t => (bool?)t!["special"] ?? false).Select(t => (int)t!["id"]!));
+        _addedIds = IdFlags(_added.Select(a => a.Id));
         _source = json;
         _outsideModel = [.. _added.Where(a => !_vocabulary.ContainsKey(a.Content)).Select(a => a.Content)];
         foreach (var (content, id) in _added)
@@ -389,7 +391,29 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     public string TokenOf(int id) => (uint)id < (uint)_tokens.Length ? _tokens[id] ?? "" : "";
 
     /// <summary>Whether <paramref name="id"/> is a special token.</summary>
-    public bool IsSpecial(int id) => _special.Contains(id);
+    public bool IsSpecial(int id) => (uint)id < (uint)_special.Length && _special[id];
+
+    // A flag by id for each of `ids`, as long as the largest one needs (a negative id, no token's, flags nothing).
+    internal static bool[] IdFlags(IEnumerable<int> ids)
+    {
+        int[] all = [.. ids];
+        int most = -1;
+        foreach (int id in all)
+        {
+            most = Math.Max(most, id);
+        }
+
+        var flags = new bool[most + 1];
+        foreach (int id in all)
+        {
+            if (id >= 0)
+            {
+                flags[id] = true;
+            }
+        }
+
+        return flags;
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<int> Encode(string text)
@@ -497,8 +521,7 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         var (ids, offsets, ranges) = (scratch.Ids, scratch.Offsets, scratch.Ranges);
         var starts = left && limit < int.MaxValue ? scratch.Starts : null;  // each pre-token's first token
         bool full = false;                                                    // a right limit reached: the rest is not encoded
-        var pieces = t_pieces ?? new PreTokenizedText();
-        t_pieces = null;
+        var pieces = _pieceTexts.Take() ?? new PreTokenizedText();
         try
         {
             void Text(int start, int length, bool atStart)
@@ -574,7 +597,7 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         }
         finally
         {
-            t_pieces = pieces;
+            _pieceTexts.Give(pieces);
         }
 
         return starts is null ? 0 : TokenizerEncodings.Limited(starts, ids.Count, limit);
@@ -846,7 +869,7 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         {
             starts[id] = bytes.Count;
             string token = _tokens[id] ?? "";
-            if (_addedIds.Contains(id))
+            if ((uint)id < (uint)_addedIds.Length && _addedIds[id])
             {
                 bytes.AddRange(Encoding.UTF8.GetBytes(token));
                 continue;
@@ -854,9 +877,9 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
 
             foreach (char c in token)
             {
-                if (CharToByte.TryGetValue(c, out byte b))
+                if (c < CharToByte.Length && CharToByte[c] >= 0)
                 {
-                    bytes.Add(b);
+                    bytes.Add((byte)CharToByte[c]);
                 }
                 else
                 {
@@ -1076,9 +1099,8 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
             return;
         }
 
-        var current = t_ranges ?? [];
-        var next = t_nextRanges ?? [];
-        (t_ranges, t_nextRanges) = (null, null);                               // taken (a nested call makes its own)
+        var current = _rangeLists.Take() ?? [];
+        var next = _rangeLists.Take() ?? [];                                   // taken (a nested call takes others)
         try
         {
             current.Clear();
@@ -1102,7 +1124,13 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         }
         finally
         {
-            (t_ranges, t_nextRanges) = (current.Capacity <= 1 << 16 ? current : null, next.Capacity <= 1 << 16 ? next : null);
+            foreach (var list in (ReadOnlySpan<List<(int Start, int Length)>>)[current, next])
+            {
+                if (list.Capacity <= 1 << 16)
+                {
+                    _rangeLists.Give(list);                                    // a very long text's lists are dropped
+                }
+            }
         }
     }
 
@@ -1159,10 +1187,17 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
             return;
         }
 
-        var ranges = t_align ??= [];
-        ranges.Clear();
-        TokenizerEncodings.Align(piece, made, _tokenOf ??= TokenOf, _byteFallback, ranges);
-        _cache.Add(piece, made, ranges);
+        var ranges = _alignLists.Take() ?? [];
+        try
+        {
+            ranges.Clear();
+            TokenizerEncodings.Align(piece, made, _tokenOf ??= TokenOf, _byteFallback, ranges);
+            _cache.Add(piece, made, ranges);
+        }
+        finally
+        {
+            _alignLists.Give(ranges);
+        }
     }
 
     // Byte-level merges straight from the bytes: each byte starts as its character's token. Appends the ids to output.
@@ -1318,7 +1353,7 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         public readonly PriorityQueue<(int Left, int LeftId, int RightId, int Merged), (int Rank, int Position)> Queue = new(capacity);
     }
 
-    // The largest piece whose MergeScratch a thread keeps (longer ones are rare: their scratch is dropped after use).
+    // The largest piece whose MergeScratch is kept for the next (longer ones are rare: their scratch is dropped after use).
     private const int KeptMergeScratch = 1 << 14;
 
     // Long pieces (SentencePiece-style tokenizers do not split text first): the symbols in a linked list and candidate
@@ -1327,8 +1362,10 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     private int MergeLong(Span<int> ids)
     {
         int n = ids.Length;
-        var scratch = t_merge is { } kept && kept.Symbol.Length >= n ? kept : new MergeScratch(Math.Max(n, 256));
-        t_merge = null;                                                       // taken (a nested call makes its own)
+        // A kept scratch too short for this piece is dropped, its longer one kept in its stead, so the slots come to hold
+        // the longest pieces' (up to KeptMergeScratch), as a thread kept its longest before.
+        var taken = _mergeScratches.Take();                                   // taken (a nested call takes another)
+        var scratch = taken is not null && taken.Symbol.Length >= n ? taken : new MergeScratch(Math.Max(n, 256));
         try
         {
             var (symbol, next, previous, alive, queue) = (scratch.Symbol, scratch.Next, scratch.Previous, scratch.Alive, scratch.Queue);
@@ -1386,9 +1423,9 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         }
         finally
         {
-            if (scratch.Symbol.Length <= KeptMergeScratch && (t_merge is null || t_merge.Symbol.Length < scratch.Symbol.Length))
+            if (scratch.Symbol.Length <= KeptMergeScratch)
             {
-                t_merge = scratch;
+                _mergeScratches.Give(scratch);
             }
         }
     }
@@ -1952,9 +1989,9 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         {
             foreach (char c in token)
             {
-                if (CharToByte.TryGetValue(c, out byte b))
+                if (c < CharToByte.Length && CharToByte[c] >= 0)
                 {
-                    bytes.Add(b);
+                    bytes.Add((byte)CharToByte[c]);
                 }
                 else
                 {
@@ -2043,13 +2080,37 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     private static char[] BuildByteMap()
     {
         var map = new char[256];
-        var printable = Enumerable.Range('!', '~' - '!' + 1).Concat(Enumerable.Range('¡', '¬' - '¡' + 1)).Concat(Enumerable.Range('®', 'ÿ' - '®' + 1)).ToHashSet();
+        var printable = new bool[256];
+        foreach (var (first, last) in (ReadOnlySpan<(char, char)>)[('!', '~'), ('¡', '¬'), ('®', 'ÿ')])
+        {
+            printable.AsSpan(first, last - first + 1).Fill(true);
+        }
+
         int n = 0;
         for (int b = 0; b < 256; b++)
         {
-            map[b] = printable.Contains(b) ? (char)b : (char)(256 + n++);
+            map[b] = printable[b] ? (char)b : (char)(256 + n++);
         }
 
         return map;
+    }
+
+    // The byte map turned round: each character's byte (ByteToChar's), -1 for the characters between.
+    private static short[] BuildCharToByte()
+    {
+        int most = 0;
+        foreach (char c in ByteToChar)
+        {
+            most = Math.Max(most, c);
+        }
+
+        var bytes = new short[most + 1];
+        bytes.AsSpan().Fill(-1);
+        for (int b = 0; b < ByteToChar.Length; b++)
+        {
+            bytes[ByteToChar[b]] = (short)b;
+        }
+
+        return bytes;
     }
 }

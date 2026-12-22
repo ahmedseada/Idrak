@@ -33,7 +33,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
     private readonly int _unknown;
     private readonly int _maxChars;
     private readonly List<(string Content, int Id)> _added;
-    private readonly HashSet<int> _special;
+    private readonly bool[] _special;                                         // by id: a special added token
     private readonly TokenizerRegex? _addedPattern;
     private readonly TokenizerPipeline _pipeline;
     private readonly Func<List<string>, List<string>>? _decoder;
@@ -44,8 +44,9 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
     // detailed encode of a cached word splits nothing either; at most TokenizerOptions.PieceCacheLimit words.
     private readonly PieceCache _cache;
 
-    [ThreadStatic] private static PreTokenizedText? t_pieces;                 // one per thread, its buffers kept between calls
-    [ThreadStatic] private static List<(int Start, int Length)>? t_ranges;    // a word's token ranges, for the cache (EncodeWord)
+    // The encodes' scratch, each taken where it is used and given back after it (ScratchSlots: a slot a core, no thread's own).
+    private readonly ScratchSlots<PreTokenizedText> _pieceTexts = new();                 // pre-tokens, their buffers kept between calls
+    private readonly ScratchSlots<List<(int Start, int Length)>> _rangeLists = new();   // a word's token ranges, for the cache (EncodeWord)
 
     private WordPieceTokenizer(TokenizerDefinition definition, TokenizerOptions options)
     {
@@ -87,7 +88,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
         _vocabulary = vocabulary;
         var addedTokens = definition.Json["added_tokens"]?.AsArray() ?? [];
         _added = [.. addedTokens.Select(t => ((string)t!["content"]!, (int)t["id"]!))];
-        _special = [.. addedTokens.Where(t => (bool?)t!["special"] ?? false).Select(t => (int)t!["id"]!)];
+        _special = BpeTokenizer.IdFlags(addedTokens.Where(t => (bool?)t!["special"] ?? false).Select(t => (int)t!["id"]!));
         _outsideModel = [.. _added.Where(a => !_vocabulary.ContainsKey(a.Content)).Select(a => a.Content)];
         foreach (var (content, id) in _added)
         {
@@ -141,7 +142,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
 
     public string TokenOf(int id) => (uint)id < (uint)_tokens.Length ? _tokens[id] ?? "" : "";
 
-    public bool IsSpecial(int id) => _special.Contains(id);
+    public bool IsSpecial(int id) => (uint)id < (uint)_special.Length && _special[id];
 
     public void PadVocabulary(int size)
     {
@@ -176,8 +177,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
     // Added tokens, and the text between them, of text[start..start + length].
     private void EncodeSegments(string text, int start, int length, List<int> ids)
     {
-        var pieces = t_pieces ?? new PreTokenizedText();
-        t_pieces = null;                                                      // taken (a nested call makes its own)
+        var pieces = _pieceTexts.Take() ?? new PreTokenizedText();          // taken (a nested call takes another)
         try
         {
             int last = start;
@@ -196,7 +196,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
         }
         finally
         {
-            t_pieces = pieces;
+            _pieceTexts.Give(pieces);
         }
     }
 
@@ -236,10 +236,17 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
             return;
         }
 
-        var ranges = t_ranges ??= [];
-        ranges.Clear();
-        Split(word, ids, ranges);
-        _cache.Add(word, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ids)[before..], ranges);
+        var ranges = _rangeLists.Take() ?? [];
+        try
+        {
+            ranges.Clear();
+            Split(word, ids, ranges);
+            _cache.Add(word, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ids)[before..], ranges);
+        }
+        finally
+        {
+            _rangeLists.Give(ranges);
+        }
     }
 
     // The greedy split of a word; ranges (when given) gets each token's characters in the word.
@@ -344,8 +351,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
         var (ids, offsets, ranges) = (scratch.Ids, scratch.Offsets, scratch.Ranges);
         var starts = left && limit < int.MaxValue ? scratch.Starts : null;  // each pre-token's first token
         bool full = false;                                                    // a right limit reached: the rest is not encoded
-        var pieces = t_pieces ?? new PreTokenizedText();
-        t_pieces = null;
+        var pieces = _pieceTexts.Take() ?? new PreTokenizedText();
         try
         {
             void Text(int start, int length, bool atStart)
@@ -419,7 +425,7 @@ internal sealed class WordPieceTokenizer : IPretrainedTokenizer
         }
         finally
         {
-            t_pieces = pieces;
+            _pieceTexts.Give(pieces);
         }
 
         return starts is null ? 0 : TokenizerEncodings.Limited(starts, ids.Count, limit);

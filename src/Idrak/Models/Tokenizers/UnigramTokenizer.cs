@@ -53,13 +53,12 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
     private const double UnknownPenalty = 10.0;              // both references' kUnkPenalty
     private const int CachedChars = 256;                     // longer pieces (unsplit text) rarely repeat
 
-    private const int KeptBytes = 1 << 16;                   // a thread keeps lattice arrays for pieces up to this many bytes
+    private const int KeptBytes = 1 << 16;                   // lattice arrays are kept for pieces up to this many bytes
 
-    [ThreadStatic]
-    private static PreTokenizedText? t_text;
-
-    [ThreadStatic]
-    private static Scratch? t_scratch;
+    // The encodes' scratch, each taken where it is used and given back after it (ScratchSlots: a slot a core, no thread's own):
+    // the pre-tokenized text and the lattice's arrays.
+    private readonly ScratchSlots<PreTokenizedText> _texts = new();
+    private readonly ScratchSlots<Scratch> _lattices = new();
 
     private readonly JsonObject _source;                     // the tokenizer.json without the model's vocab, for Save
     private byte[]? _modelProto;                             // the tokenizer.model it was made from, when a trainer made it
@@ -67,7 +66,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
     private string[] _tokens;                                // id → token (pieces, added tokens over them), padded by PadVocabulary
     private readonly Dictionary<string, int> _ids;
     private readonly Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> _idSpans;
-    private readonly HashSet<int> _special;
+    private readonly bool[] _special;                        // by id: a special added token
     private readonly TokenizerRegex? _addedPattern;
     private readonly TokenizerPipeline _pipeline;
     private readonly Func<List<string>, List<string>>? _decoder;
@@ -173,9 +172,11 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             _tokens[id] = pieces[id].Piece;
         }
 
-        _special = [];
-        var control = new HashSet<int>();
-        var userDefined = new HashSet<int>();
+        // By id: special added tokens, control pieces (special ones: reserved under SentencePiece) and user-defined ones.
+        _special = new bool[size];
+        var control = new bool[size];
+        var userDefined = new bool[size];
+        bool anyUserDefined = false;
         foreach (var (content, id, special) in added)
         {
             if (id < 0)
@@ -187,12 +188,13 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             _ids[content] = id;
             if (special)
             {
-                _special.Add(id);
-                control.Add(id);
+                _special[id] = true;
+                control[id] = true;
             }
             else if (id < pieces.Count)
             {
-                userDefined.Add(id);
+                userDefined[id] = true;
+                anyUserDefined = true;
             }
         }
 
@@ -210,7 +212,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
         var keys = new Dictionary<string, int>(pieces.Count, StringComparer.Ordinal);
         double min = double.PositiveInfinity, max = double.NegativeInfinity;
         float minSingle = float.MaxValue, maxSingle = float.MinValue;
-        if (_sentencePiece && userDefined.Count > 0)
+        if (_sentencePiece && anyUserDefined)
         {
             _userDefined = new bool[pieces.Count];
         }
@@ -220,7 +222,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             var (piece, score) = pieces[id];
             _scores[id] = score;
             _singleScores[id] = (float)score;
-            bool reserved = _sentencePiece && (control.Contains(id) || (_byteFallback && IsBytePiece(piece)));
+            bool reserved = _sentencePiece && (control[id] || (_byteFallback && IsBytePiece(piece)));
             if (!reserved && piece.Length > 0 && !piece.Contains('\0', StringComparison.Ordinal))
             {
                 keys[piece] = id;
@@ -230,13 +232,13 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             {
                 min = Math.Min(min, score);
             }
-            else if (!reserved && !userDefined.Contains(id))
+            else if (!reserved && !userDefined[id])
             {
                 minSingle = Math.Min(minSingle, (float)score);    // SentencePiece: normal pieces only
                 maxSingle = Math.Max(maxSingle, (float)score);
             }
 
-            if (_userDefined is not null && userDefined.Contains(id))
+            if (_userDefined is not null && userDefined[id])
             {
                 _userDefined[id] = true;
             }
@@ -291,7 +293,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
     public string TokenOf(int id) => (uint)id < (uint)_tokens.Length ? _tokens[id] ?? "" : "";
 
     /// <inheritdoc />
-    public bool IsSpecial(int id) => _special.Contains(id);
+    public bool IsSpecial(int id) => (uint)id < (uint)_special.Length && _special[id];
 
     /// <inheritdoc />
     public IReadOnlyList<int> Encode(string text)
@@ -363,8 +365,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
         var starts = left && limit < int.MaxValue ? scratch.Starts : null;  // each pre-token's first token
         var tokenOf = _tokenOf ??= TokenOf;
         bool full = false;                                                    // a right limit reached: the rest is not encoded
-        var pieces = t_text ?? new PreTokenizedText();
-        t_text = null;
+        var pieces = _texts.Take() ?? new PreTokenizedText();
         try
         {
             void Text(int start, int length, bool atStart)
@@ -429,7 +430,7 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
         }
         finally
         {
-            t_text = pieces;
+            _texts.Give(pieces);
         }
 
         return starts is null ? 0 : TokenizerEncodings.Limited(starts, ids.Count, limit);
@@ -443,11 +444,18 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             return;
         }
 
-        var pre = t_text ??= new PreTokenizedText();
-        _pipeline.Run(text, start, length, atStart, pre);
-        for (int i = 0; i < pre.Pieces.Count; i++)
+        var pre = _texts.Take() ?? new PreTokenizedText();
+        try
         {
-            EncodePiece(pre.Piece(i), ids);
+            _pipeline.Run(text, start, length, atStart, pre);
+            for (int i = 0; i < pre.Pieces.Count; i++)
+            {
+                EncodePiece(pre.Piece(i), ids);
+            }
+        }
+        finally
+        {
+            _texts.Give(pre);
         }
     }
 
@@ -483,10 +491,10 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
             return;
         }
 
-        // The lattice's arrays: the thread's own for pieces up to KeptBytes (no pool round trips per piece), pooled ones
-        // returned at once for longer pieces (unsplit text), so a thread keeps no more than that.
+        // The lattice's arrays: kept ones (ScratchSlots) for pieces up to KeptBytes, the shared pool's returned at once for
+        // longer pieces (unsplit text), so no more than that is kept.
         bool kept = most <= KeptBytes;
-        var scratch = kept ? (t_scratch ??= new Scratch()) : Scratch.Rent(most, _longestPiece + 1);
+        var scratch = kept ? _lattices.Take() ?? new Scratch() : Scratch.Rent(most, _longestPiece + 1);
         try
         {
             scratch.Ensure(most, _longestPiece + 1);
@@ -502,7 +510,11 @@ internal sealed class UnigramTokenizer : IPretrainedTokenizer, ITokenizerCompani
         }
         finally
         {
-            if (!kept)
+            if (kept)
+            {
+                _lattices.Give(scratch);
+            }
+            else
             {
                 scratch.Return();
             }
