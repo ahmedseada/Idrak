@@ -157,13 +157,24 @@ public static class TextLayout
 
             var (levels, classes, rtl) = Bidi.Resolve(p, rightToLeft);
             int seed = PageDrawing.Mix(style.Seed, paragraphStart);
-            var breaks = BreakLines(p, levels, style, maxWidth, seed);
-            for (int b = 0; b < breaks.Count; b++)
+
+            // The paragraph shaped once, with where each run may be cut: its widths break the lines, and each line takes its
+            // runs' glyphs from it where it may (SetLine), shaping only the others again.
+            var shaped = Shape(p, levels, 0, p.Length, style, seed, withCuts: true);
+            try
             {
-                var (start, end) = breaks[b];
-                bool last = b == breaks.Count - 1;
-                lines.Add(SetLine(p, paragraphStart, start, end, levels, classes, rtl, style, maxWidth, alignment, last, baseline, seed));
-                baseline += lineHeight;
+                var breaks = BreakLines(p, shaped, style, maxWidth);
+                for (int b = 0; b < breaks.Count; b++)
+                {
+                    var (start, end) = breaks[b];
+                    bool last = b == breaks.Count - 1;
+                    lines.Add(SetLine(p, paragraphStart, start, end, levels, classes, rtl, style, maxWidth, alignment, last, baseline, seed, shaped));
+                    baseline += lineHeight;
+                }
+            }
+            finally
+            {
+                Release(shaped);
             }
 
             paragraphStart += paragraph.Length + 1;
@@ -199,13 +210,14 @@ public static class TextLayout
         throw new NotSupportedException($"No shaper of the library shapes a run in the script {script}.");   // "general" shapes any: not reached
     }
 
-    private static ShapedGlyph[] ShapeRun(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features)
+    // The run shaped by its script's shaper; with `cuts`, where it may be cut (OpenTypeShaper.Shape).
+    private static ShapedGlyph[] ShapeRun(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features, int[]? cuts = null)
     {
         foreach (var shaper in Shapers)
         {
             if (shaper.Handles(run.Script))
             {
-                return shaper.Shape(font, text, run, features);
+                return shaper.Shape(font, text, run, features, cuts);
             }
         }
 
@@ -214,17 +226,139 @@ public static class TextLayout
 
     // The shaped runs of [start, end) of a paragraph with its levels, in text order, each with the font that shapes it and
     // the paragraph's seed.
-    // The runs of [start, end) shaped: `levels` holds the range's levels, position i's at i - start.
-    private static List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> Shape(string p, ReadOnlySpan<byte> levels, int start, int end, TextStyle style, int seed)
+    // A run shaped: the run (with the paragraph's seed), its level, the font that shaped it, its glyphs in drawing order, and
+    // where it may be cut (OpenTypeShaper.Shape: pooled, given back by Release; null when not asked).
+    private readonly record struct ShapedRun(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs, int[]? Cuts);
+
+    /// <summary>
+    /// Whether a line takes its runs' glyphs from its paragraph's shaped runs where they may be cut at the line's ends
+    /// (true unless set): the same glyphs as each line's runs shaped alone, with less shaping. Off, every line's runs are
+    /// shaped alone, as a check of the reuse.
+    /// </summary>
+    internal static bool ReuseShaping { get; set; } = true;
+
+    private static long s_reusedRuns, s_shapedRuns;
+
+    /// <summary>The line runs taken from their paragraph's shaped runs, and those shaped alone, since the process started.</summary>
+    internal static (long Reused, long Shaped) LineRuns => (Interlocked.Read(ref s_reusedRuns), Interlocked.Read(ref s_shapedRuns));
+
+    // The runs of [start, end) shaped: `levels` holds the range's levels, position i's at i - start; with `withCuts`, each
+    // with where it may be cut.
+    private static List<ShapedRun> Shape(string p, ReadOnlySpan<byte> levels, int start, int end, TextStyle style, int seed, bool withCuts)
     {
-        var shaped = new List<(TextRun, byte, IFontFace, ShapedGlyph[])>();
-        foreach (var (run, level) in Itemizer.Runs(p, levels, start, end, style.Language))
+        var shaped = new List<ShapedRun>();
+        try
         {
-            var font = FontFor(p, run, style);
-            shaped.Add((run, level, font, ShapeRun(font, p, run with { Seed = seed }, style.Features)));
+            foreach (var (run, level) in Itemizer.Runs(p, levels, start, end, style.Language))
+            {
+                var font = FontFor(p, run, style);
+                var seeded = run with { Seed = seed };
+                int[]? cuts = withCuts ? ArrayPool<int>.Shared.Rent(run.Length + 1) : null;
+                try
+                {
+                    shaped.Add(new ShapedRun(seeded, level, font, ShapeRun(font, p, seeded, style.Features, cuts), cuts));
+                }
+                catch
+                {
+                    if (cuts is not null)
+                    {
+                        ArrayPool<int>.Shared.Return(cuts);
+                    }
+
+                    throw;
+                }
+            }
+        }
+        catch
+        {
+            Release(shaped);
+            throw;
         }
 
         return shaped;
+    }
+
+    // The pooled cuts of shaped runs given back.
+    private static void Release(List<ShapedRun> shaped)
+    {
+        foreach (var run in shaped)
+        {
+            if (run.Cuts is not null)
+            {
+                ArrayPool<int>.Shared.Return(run.Cuts);
+            }
+        }
+
+        shaped.Clear();
+    }
+
+    // A line's runs of [start, end): each taken from the paragraph's shaped run that holds it when it may be (Reused),
+    // else shaped alone.
+    private static List<ShapedRun> ShapeLine(string p, ReadOnlySpan<byte> levels, int start, int end, TextStyle style, int seed, List<ShapedRun> paragraph)
+    {
+        var shaped = new List<ShapedRun>();
+        foreach (var (run, level) in Itemizer.Runs(p, levels, start, end, style.Language))
+        {
+            var font = FontFor(p, run, style);
+            var seeded = run with { Seed = seed };
+            var glyphs = ReuseShaping ? Reused(paragraph, seeded, font) : null;
+            if (glyphs is null)
+            {
+                glyphs = ShapeRun(font, p, seeded, style.Features);
+                Interlocked.Increment(ref s_shapedRuns);
+            }
+            else
+            {
+                Interlocked.Increment(ref s_reusedRuns);
+            }
+
+            shaped.Add(new ShapedRun(seeded, level, font, glyphs, null));
+        }
+
+        return shaped;
+    }
+
+    // The glyphs of `run` from the paragraph's shaped run that holds it: when that one has its script, direction, language,
+    // cluster level, seed and font, and may be cut at both of the run's ends, its glyphs between the two cuts (in drawing
+    // order: from the end for a right-to-left run); else null.
+    private static ShapedGlyph[]? Reused(List<ShapedRun> paragraph, TextRun run, IFontFace font)
+    {
+        int lo = 0, hi = paragraph.Count - 1, at = -1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            if (paragraph[mid].Run.Start <= run.Start)
+            {
+                at = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        if (at < 0)
+        {
+            return null;
+        }
+
+        var whole = paragraph[at];
+        var r = whole.Run;
+        if (whole.Cuts is not { } cuts || run.Start + run.Length > r.Start + r.Length || !ReferenceEquals(font, whole.Font) || run.Script != r.Script
+            || run.RightToLeft != r.RightToLeft || run.Language != r.Language || run.Clusters != r.Clusters || run.Seed != r.Seed)
+        {
+            return null;
+        }
+
+        int from = cuts[run.Start - r.Start], to = cuts[run.Start + run.Length - r.Start];
+        if (from < 0 || to < 0)
+        {
+            return null;
+        }
+
+        int n = whole.Glyphs.Length;
+        return from == 0 && to == n ? whole.Glyphs : whole.Glyphs.AsSpan(r.RightToLeft ? n - to : from, to - from).ToArray();
     }
 
     // The style's font when it has every visible character of the run, else the first fallback that has them all.
@@ -268,10 +402,10 @@ public static class TextLayout
 
     // Greedy breaks: the widths of each character's clusters from one shaping of the whole paragraph, a line ending after
     // the last space (or between CJK characters) that keeps it within the width, inside a word when no such place fits.
-    private static List<(int Start, int End)> BreakLines(string p, byte[] levels, TextStyle style, float maxWidth, int seed)
+    private static List<(int Start, int End)> BreakLines(string p, List<ShapedRun> shaped, TextStyle style, float maxWidth)
     {
         var widths = new float[p.Length];
-        foreach (var (_, _, font, glyphs) in Shape(p, levels, 0, p.Length, style, seed))
+        foreach (var (_, _, font, glyphs, _) in shaped)
         {
             float s = style.Scale(font);
             foreach (var g in glyphs)
@@ -334,7 +468,7 @@ public static class TextLayout
     }
 
     private static TextLine SetLine(string p, int paragraphStart, int start, int end, byte[] paragraphLevels, BidiClass[] classes, bool rtl, TextStyle style,
-        float maxWidth, TextAlignment alignment, bool lastOfParagraph, float baseline, int seed)
+        float maxWidth, TextAlignment alignment, bool lastOfParagraph, float baseline, int seed, List<ShapedRun> paragraph)
     {
         // Trailing spaces stay in the line but are not drawn or counted.
         int inkEnd = end;
@@ -346,11 +480,11 @@ public static class TextLayout
         // The line's levels after L1, in a pooled buffer the line's length (position i's at i - start), not a copy of the paragraph's.
         int inked = inkEnd - start;
         byte[] lineLevels = ArrayPool<byte>.Shared.Rent(Math.Max(1, inked));
-        List<(TextRun Run, byte Level, IFontFace Font, ShapedGlyph[] Glyphs)> runs;
+        List<ShapedRun> runs;
         try
         {
             Bidi.Reorder(paragraphLevels, classes, start, inkEnd, rtl, Span<int>.Empty, lineLevels.AsSpan(0, inked));
-            runs = Shape(p, lineLevels.AsSpan(0, inked), start, inkEnd, style, seed);
+            runs = ShapeLine(p, lineLevels.AsSpan(0, inked), start, inkEnd, style, seed, paragraph);
         }
         finally
         {
@@ -390,7 +524,7 @@ public static class TextLayout
         float x = 0;
         foreach (int r in order)
         {
-            var (_, _, font, glyphs) = runs[r];
+            var (_, _, font, glyphs, _) = runs[r];
             float s = style.Scale(font);
             foreach (var g in glyphs)
             {

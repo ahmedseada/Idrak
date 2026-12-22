@@ -15,6 +15,7 @@ internal abstract partial class Tests
         ("shaping: every fixed string (Arabic joining, lam-alef, diacritics and shadda, tatweel, mirrored brackets, Persian with ZWNJ, Arabic digits, Hebrew points, Latin kerning, Greek, Cyrillic, a font without GSUB) gives HarfBuzz's glyphs, clusters, advances and offsets", ShapingMatchesHarfBuzz),
         ("shaping: real Arabic fonts with large layout tables (Amiri, Cairo and Reem Kufi, variable ones included) give HarfBuzz's glyphs, clusters, advances and offsets on 100 lines with and without harakat: marks on ligature components and on the first glyph of a multiple substitution, marks in their letter's cluster, substitution features' GPOS lookups", d => ShapingAgainst("arabic/shaping.json", TextClusters.Graphemes, new ArabicShaper())),
         ("shaping: fonts whose GPOS is extension lookups of more than one subtable (Source Sans 3's kerning, 17 pair subtables in one; Harmattan's positioning, extension lookups only) give HarfBuzz's glyphs, clusters, advances and offsets on Latin and Arabic lines: each subtable of an extension read as the one it holds, of its own type", d => ShapingAgainst("extension/shaping.json", TextClusters.Graphemes, null)),
+        ("shaping: a line takes its runs' glyphs from its paragraph's shaped runs where no cluster, run or applied lookup crosses its ends, and they are the glyphs and positions of the line shaped alone: every test font, generic Latin, Arabic and mixed paragraphs (kerning pairs, harakat, hyphens and slashes, a word too long for a line), six widths", ShapingReusedLines),
         ("shaping: the bidirectional algorithm gives python-bidi's visual order for mixed paragraphs (Arabic with Latin, European and Arabic digits, separators, brackets, a URL, Hebrew, trailing spaces, RLM), each direction given and found", BidiMatchesReference),
         ("shaping: a paragraph is cut into runs of one script and one direction, spaces and punctuation taking their neighbours' script", ItemizerRuns),
         ("shaping: the shapers by script: arabic for the joining scripts, general for the others and for scripts with none of their own", ShapingByScript),
@@ -49,6 +50,67 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"    {references.Count} strings, {glyphs} glyphs as HarfBuzz shapes them");
+    }
+
+    // Every layout set twice, its lines' runs taken from the paragraph's shaped runs (TextLayout.ReuseShaping, the default)
+    // and every line's runs shaped alone: the same lines, glyphs, clusters and positions; most line runs taken.
+    internal static void ShapingReusedLines(Device device)
+    {
+        _ = device;
+        string[] texts =
+        [
+            "مرحبا بكم في النشرة الأسبوعية لفريق التصميم، وفيها أخبار الأسبوع ومواعيد الاجتماعات القادمة. This week the team ships version 2.4 of the design guide (see page 12) and the new colour palette. نشكر جميع الزملاء على ملاحظاتهم حول التقرير الفني، وسنعرض النتائج في اجتماع يوم الخميس الساعة 10:30.",
+            "Kerning pairs: AV AW AY Ta Te To Tr Tu Tw Ty Va Ve Vo Wa We Wo Ya Ye Yo LT LV LW LY P. F, r. y. The well-known input/output guide, an e-mail list and a state-of-the-art workshop; Typography, Wavy, AWAY, TAVERN, LATTE, FAVOUR. Pneumonoultramicroscopicsilicovolcanoconiosis is a word too long for a line.",
+            "كَتَبَ الفَرِيقُ تَقْرِيرًا جَدِيدًا عَنِ المَشْرُوعِ، وسَيُرْسَلُ الدَّلِيلُ الجَدِيدُ إِلَى جَمِيعِ الأَعْضَاءِ قبل نهاية الشهر 12/2026. لا إلى الأمام، لله، اللغة، لأن، للتقنية. والاستراتيجياتالتسويقيةالجديدةللفريق كلمة أطول من سطر.",
+            "Report v2.4: pages 12-14 (see example.com/news), the budget 1,250 units; الميزانية ١٢٥٠ وحدة، والاجتماع القادم في 3/4.",
+        ];
+        float[] widths = [60, 120, 200, 333, 517, 800];
+        var files = Directory.GetFiles(FontData(""), "*.*", SearchOption.AllDirectories)
+            .Where(f => f.EndsWith(".ttf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".otf", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.Ordinal).ToArray();
+        long reused = 0, alone = 0;
+        int faces = 0, lines = 0, glyphs = 0;
+        try
+        {
+            foreach (string file in files)
+            {
+                foreach (var face in FontFiles.Read(file))
+                {
+                    faces++;
+                    var style = new TextStyle(face, 24);
+                    foreach (string text in texts)
+                    {
+                        foreach (float width in widths)
+                        {
+                            TextLayout.ReuseShaping = false;
+                            var expected = TextLayout.Layout(text, style, width);
+                            TextLayout.ReuseShaping = true;
+                            var before = TextLayout.LineRuns;
+                            var actual = TextLayout.Layout(text, style, width);
+                            var after = TextLayout.LineRuns;
+                            reused += after.Reused - before.Reused;
+                            alone += after.Shaped - before.Shaped;
+                            Check(actual.Lines.Count == expected.Lines.Count, $"{Path.GetFileName(file)} at {width} px: {actual.Lines.Count} lines reused, {expected.Lines.Count} shaped alone");
+                            for (int l = 0; l < expected.Lines.Count; l++)
+                            {
+                                TextLine a = actual.Lines[l], e = expected.Lines[l];
+                                Check(a.Text == e.Text && a.Start == e.Start && a.Width == e.Width && a.Glyphs.SequenceEqual(e.Glyphs),
+                                    $"{Path.GetFileName(file)} at {width} px, line {l} \"{e.Text}\": {a.Glyphs.Count} glyphs (width {a.Width}) from the paragraph's runs, {e.Glyphs.Count} (width {e.Width}) shaped alone; first difference at {a.Glyphs.Zip(e.Glyphs).TakeWhile(z => z.First == z.Second).Count()}");
+                                lines++;
+                                glyphs += e.Glyphs.Count;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            TextLayout.ReuseShaping = true;
+        }
+
+        Check(reused > alone, $"{reused} line runs taken from their paragraph's, {alone} shaped alone: most taken");
+        Console.WriteLine($"    {faces} faces, {texts.Length} paragraphs, {widths.Length} widths: {lines} lines, {glyphs} glyphs the same; {reused} line runs taken from their paragraph's runs, {alone} shaped alone");
     }
 
     internal static void BidiMatchesReference(Device device)

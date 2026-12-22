@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using Idrak.Abstraction.Text;
@@ -195,7 +196,15 @@ internal class OpenTypeShaper : ITextShaper
     /// <summary>A shaper's own substitution when the font has no GSUB for the script (Arabic's presentation forms).</summary>
     protected virtual void FallbackSubstitution(IFontFace font, ShapingPlan plan, List<ShapingGlyph> glyphs, string text, TextRun run) { }
 
-    public ShapedGlyph[] Shape(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features = null)
+    public ShapedGlyph[] Shape(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features = null) => Shape(font, text, run, features, null);
+
+    /// <summary>
+    /// <see cref="Shape(IFontFace, string, TextRun, IReadOnlyCollection{string}?)"/>, and where the run may be cut: for each
+    /// position c from the run's start to its end, <paramref name="cuts"/>[c - start] is the number of glyphs, in text
+    /// order, of the characters before c (the run cut at c and each side shaped alone gives the same glyphs), or -1 where
+    /// a cut changes them: inside a cluster, inside the glyphs a lookup applied over, or where the glyphs do not part.
+    /// </summary>
+    internal ShapedGlyph[] Shape(IFontFace font, string text, TextRun run, IReadOnlyCollection<string>? features, int[]? cuts)
     {
         ArgumentNullException.ThrowIfNull(font);
         ArgumentNullException.ThrowIfNull(text);
@@ -206,6 +215,11 @@ internal class OpenTypeShaper : ITextShaper
 
         if (run.Length == 0)
         {
+            if (cuts is not null)
+            {
+                cuts[0] = 0;
+            }
+
             return [];
         }
 
@@ -214,10 +228,15 @@ internal class OpenTypeShaper : ITextShaper
         if (NativeDirection(run.Script, text, run) is bool native && native != run.RightToLeft)
         {
             string reversed = ReverseGraphemes(text.Substring(run.Start, run.Length), out int[] origins);
-            var inner = Shape(font, reversed, run with { Start = 0, Length = reversed.Length, RightToLeft = native }, features);
+            var inner = Shape(font, reversed, run with { Start = 0, Length = reversed.Length, RightToLeft = native }, features, null);
             for (int i = 0; i < inner.Length; i++)
             {
                 inner[i] = inner[i] with { Cluster = run.Start + origins[inner[i].Cluster] };
+            }
+
+            if (cuts is not null)
+            {
+                Uncut(cuts, run.Length, inner.Length);                              // shaped reversed: only whole
             }
 
             return inner;                                                            // already in drawing order
@@ -235,8 +254,32 @@ internal class OpenTypeShaper : ITextShaper
 
         SetupMasks(plan, glyphs, text, run);
 
-        var context = new LayoutContext(font, layout.Definitions, glyphs, run.RightToLeft) { Seed = run.Seed };
-        if (!plan.HasSubstitutionFeatures)
+        // Where the lookups make cuts unsafe, when the caller asks where the run may be cut (pooled, returned below).
+        bool[]? unsafeCuts = cuts is null ? null : ArrayPool<bool>.Shared.Rent(run.Length + 1);
+        try
+        {
+            if (unsafeCuts is not null)
+            {
+                Array.Clear(unsafeCuts, 0, run.Length + 1);
+            }
+
+            return SubstituteAndPosition(font, run, layout, plan, glyphs, text, unsafeCuts, cuts);
+        }
+        finally
+        {
+            if (unsafeCuts is not null)
+            {
+                ArrayPool<bool>.Shared.Return(unsafeCuts);
+            }
+        }
+    }
+
+    // The run's glyphs substituted and positioned, then in drawing order; with `cuts`, where the run may be cut.
+    private ShapedGlyph[] SubstituteAndPosition(IFontFace font, TextRun run, FontLayout layout, ShapingPlan plan, List<ShapingGlyph> glyphs, string text, bool[]? unsafeCuts, int[]? cuts)
+    {
+        var context = new LayoutContext(font, layout.Definitions, glyphs, run.RightToLeft) { Seed = run.Seed, UnsafeCuts = unsafeCuts, CutBase = run.Start };
+        bool fallback = !plan.HasSubstitutionFeatures;
+        if (fallback)
         {
             FallbackSubstitution(font, plan, glyphs, text, run);
         }
@@ -285,6 +328,18 @@ internal class OpenTypeShaper : ITextShaper
             Propagate(span, i, run.RightToLeft, 64);
         }
 
+        if (cuts is not null)
+        {
+            if (fallback)
+            {
+                Uncut(cuts, run.Length, span.Length);                               // the shaper's own substitution: not tracked
+            }
+            else
+            {
+                Cuts(span, run, unsafeCuts!, cuts);
+            }
+        }
+
         var result = new ShapedGlyph[span.Length];
         for (int i = 0; i < span.Length; i++)
         {
@@ -299,6 +354,52 @@ internal class OpenTypeShaper : ITextShaper
         }
 
         return result;
+    }
+
+    // A run that may be cut only at its ends: before its first glyph and after its last.
+    private static void Uncut(int[] cuts, int length, int glyphs)
+    {
+        cuts.AsSpan(0, length + 1).Fill(-1);
+        cuts[0] = 0;
+        cuts[length] = glyphs;
+    }
+
+    // Where a shaped run (its glyphs in text order) may be cut: at c, the glyphs before the split index k all of clusters
+    // before c and those from it all of c or after, c the cluster of a glyph (a cluster's start: never inside one), and no
+    // lookup applied over glyphs on both sides of c (`unsafeCuts`). Every other position -1.
+    private static void Cuts(ReadOnlySpan<ShapingGlyph> glyphs, TextRun run, bool[] unsafeCuts, int[] cuts)
+    {
+        int n = glyphs.Length, length = run.Length;
+        Uncut(cuts, length, n);
+        if (n < 2)
+        {
+            return;
+        }
+
+        int[] least = ArrayPool<int>.Shared.Rent(n + 1);
+        try
+        {
+            least[n] = int.MaxValue;
+            for (int k = n - 1; k >= 0; k--)
+            {
+                least[k] = Math.Min(least[k + 1], glyphs[k].Cluster);               // the least cluster from k on
+            }
+
+            int most = int.MinValue;
+            for (int k = 1; k < n; k++)
+            {
+                most = Math.Max(most, glyphs[k - 1].Cluster);                        // the greatest cluster before k
+                int c = least[k];
+                if (most < c && c > run.Start && c < run.Start + length && !unsafeCuts[c - run.Start])
+                {
+                    cuts[c - run.Start] = k;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(least);
+        }
     }
 
     // Whether a script reads right to left by nature (null: no direction of its own, as digits and punctuation).
