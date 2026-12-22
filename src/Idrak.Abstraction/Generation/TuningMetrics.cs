@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Idrak.Abstraction.Generation;
 
@@ -227,17 +228,144 @@ public static class TuningMetrics
     // masks would outgrow the one-row table of Rows: 16 times its bytes at 512).
     private static int? BitVectors<T>(ReadOnlySpan<T> text, ReadOnlySpan<T> pattern) where T : IEquatable<T>
     {
-        const int MostSymbols = 512;
-        int m = pattern.Length, words = (m + 63) >> 6;
-        var symbols = new Dictionary<Symbol<T>, int>();
-        for (int i = 0; i < m; i++)
+        if (typeof(T) == typeof(int))
         {
-            if (symbols.TryAdd(new Symbol<T>(pattern[i]), symbols.Count) && symbols.Count > MostSymbols && words > 1)
+            return IntBitVectors(Ints(text), Ints(pattern));
+        }
+
+        // Any other element: the pattern's distinct elements in a list, an element found by a walk of them (equal as the
+        // sequence's elements are).
+        int words = (pattern.Length + 63) >> 6;
+        T[] distinct = ArrayPool<T>.Shared.Rent(pattern.Length);
+        try
+        {
+            var symbols = new ListSymbols<T>(distinct, 0);
+            foreach (var element in pattern)
             {
-                return null;
+                if (symbols.Of(element) < 0)
+                {
+                    distinct[symbols.Count] = element;
+                    symbols = new ListSymbols<T>(distinct, symbols.Count + 1);
+                    if (symbols.Count > MostSymbols && words > 1)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            return BitDistance(text, pattern, ref symbols);
+        }
+        finally
+        {
+            ArrayPool<T>.Shared.Return(distinct, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+        }
+    }
+
+    // The most distinct elements of a pattern over more than one block.
+    private const int MostSymbols = 512;
+
+    // The values of a page of the symbol table, and the most pages its page table spans (Unicode's 0x110000 values).
+    private const int PageValues = 256, MostPages = 0x110000 / PageValues;
+
+    private static ReadOnlySpan<int> Ints<T>(ReadOnlySpan<T> values) =>
+        MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<T, int>(ref MemoryMarshal.GetReference(values)), values.Length);
+
+    // Numbers (characters as scalar values, words as ids): the pattern's elements by value in a table of pages of 256
+    // values, made only for the pages the pattern touches, the pages found by value in a table over the pattern's range
+    // (any Unicode text: at most 4,352 pages); for numbers over a wider range, its distinct elements sorted and searched
+    // by halves.
+    private static int? IntBitVectors(ReadOnlySpan<int> text, ReadOnlySpan<int> pattern)
+    {
+        int m = pattern.Length, words = (m + 63) >> 6;
+        int min = int.MaxValue, max = int.MinValue;
+        foreach (int value in pattern)
+        {
+            min = Math.Min(min, value);
+            max = Math.Max(max, value);
+        }
+
+        int firstPage = min >> 8, pageCount = (max >> 8) - firstPage + 1;
+        if (pageCount <= MostPages)
+        {
+            int[] top = ArrayPool<int>.Shared.Rent(pageCount);
+            int[]? pages = null;
+            try
+            {
+                var offsets = top.AsSpan(0, pageCount);
+                offsets.Fill(-1);
+                int touched = 0;
+                foreach (int value in pattern)
+                {
+                    ref int offset = ref offsets[(value >> 8) - firstPage];
+                    if (offset < 0)
+                    {
+                        offset = touched++ * PageValues;
+                    }
+                }
+
+                pages = ArrayPool<int>.Shared.Rent(touched * PageValues);
+                pages.AsSpan(0, touched * PageValues).Fill(-1);
+                int count = 0;
+                foreach (int value in pattern)
+                {
+                    ref int symbol = ref pages[offsets[(value >> 8) - firstPage] + (value & (PageValues - 1))];
+                    if (symbol < 0)
+                    {
+                        symbol = count++;
+                        if (count > MostSymbols && words > 1)
+                        {
+                            return null;
+                        }
+                    }
+                }
+
+                var symbols = new PagedSymbols(top, pageCount, firstPage, pages, count);
+                return BitDistance(text, pattern, ref symbols);
+            }
+            finally
+            {
+                if (pages is not null)
+                {
+                    ArrayPool<int>.Shared.Return(pages);
+                }
+
+                ArrayPool<int>.Shared.Return(top);
             }
         }
 
+        int[] sorted = ArrayPool<int>.Shared.Rent(m);
+        try
+        {
+            var values = sorted.AsSpan(0, m);
+            pattern.CopyTo(values);
+            values.Sort();
+            int count = 0;
+            for (int i = 0; i < m; i++)
+            {
+                if (count == 0 || values[i] != values[count - 1])
+                {
+                    values[count++] = values[i];
+                }
+            }
+
+            if (count > MostSymbols && words > 1)
+            {
+                return null;
+            }
+
+            var symbols = new SortedSymbols(sorted, count);
+            return BitDistance(text, pattern, ref symbols);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(sorted);
+        }
+    }
+
+    // The bit-vector pass itself, over the pattern's symbols numbered 0 to Count - 1 (-1: an element the pattern lacks).
+    private static int BitDistance<T, TSymbols>(ReadOnlySpan<T> text, ReadOnlySpan<T> pattern, ref TSymbols symbols) where TSymbols : struct, ISymbols<T>
+    {
+        int m = pattern.Length, words = (m + 63) >> 6;
         int masksLength = symbols.Count * words;
         ulong[] rented = ArrayPool<ulong>.Shared.Rent(masksLength + 2 * words);
         try
@@ -248,7 +376,7 @@ public static class TuningMetrics
             masks.Clear();
             for (int i = 0; i < m; i++)
             {
-                masks[symbols[new Symbol<T>(pattern[i])] * words + (i >> 6)] |= 1UL << (i & 63);
+                masks[symbols.Of(pattern[i]) * words + (i >> 6)] |= 1UL << (i & 63);
             }
 
             vp.Fill(ulong.MaxValue);                                                 // the first column: 0, 1, 2, ..., m
@@ -257,7 +385,8 @@ public static class TuningMetrics
             int score = m;
             foreach (var element in text)
             {
-                int at = symbols.TryGetValue(new Symbol<T>(element), out int symbol) ? symbol * words : -1;
+                int symbol = symbols.Of(element);
+                int at = symbol < 0 ? -1 : symbol * words;
                 ulong hpCarry = 1, hnCarry = 0;                                       // the first row: one more each step
                 for (int w = 0; w < words; w++)
                 {
@@ -297,18 +426,62 @@ public static class TuningMetrics
         }
     }
 
-    // An element of a sequence as a dictionary key (a null one too), equal as the sequence's elements are.
-    private readonly struct Symbol<T>(T value) : IEquatable<Symbol<T>> where T : IEquatable<T>
+    // A pattern's symbols: how many, and each element's (-1 for one the pattern lacks).
+    private interface ISymbols<T>
     {
-        private readonly T _value = value;
+        int Count { get; }
 
-        public bool Equals(Symbol<T> other) => EqualityComparer<T>.Default.Equals(_value, other._value);
+        int Of(T element);
+    }
 
-        public override bool Equals(object? obj) => obj is Symbol<T> other && Equals(other);
+    // Numbers by page: the page's place in the pages from the page table, then the value's symbol in its page.
+    private readonly struct PagedSymbols(int[] top, int pageCount, int firstPage, int[] pages, int count) : ISymbols<int>
+    {
+        public int Count => count;
 
-        // A value type is hashed as it is: a null test on T boxes it in a method's code before it is optimized
-        // (optimization rule 89), and this runs on every lookup.
-        public override int GetHashCode() => typeof(T).IsValueType ? _value.GetHashCode() : _value?.GetHashCode() ?? 0;
+        public int Of(int element)
+        {
+            int page = (element >> 8) - firstPage;
+            if ((uint)page >= (uint)pageCount)
+            {
+                return -1;
+            }
+
+            int offset = top[page];
+            return offset < 0 ? -1 : pages[offset + (element & (PageValues - 1))];
+        }
+    }
+
+    // Numbers over a wide range: the symbol is the element's place among the distinct ones, sorted.
+    private readonly struct SortedSymbols(int[] distinct, int count) : ISymbols<int>
+    {
+        public int Count => count;
+
+        public int Of(int element)
+        {
+            int at = distinct.AsSpan(0, count).BinarySearch(element);
+            return at < 0 ? -1 : at;
+        }
+    }
+
+    // Any other element: its place among the distinct ones, in the order first met, found by a walk of them.
+    private readonly struct ListSymbols<T>(T[] distinct, int count) : ISymbols<T> where T : IEquatable<T>
+    {
+        public int Count => count;
+
+        public int Of(T element)
+        {
+            var equal = EqualityComparer<T>.Default;
+            for (int i = 0; i < count; i++)
+            {
+                if (equal.Equals(distinct[i], element))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
     }
 
     // The table a row at a time over the shorter sequence `b`.

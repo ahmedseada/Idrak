@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Testing;
@@ -377,9 +378,15 @@ internal abstract partial class Tests
             }
 
             int expected = TableDistance(p, q), got = TuningMetrics.EditDistance<int>(p, q), back = TuningMetrics.EditDistance<int>(q, p);
-            if (expected != got || expected != back)
+
+            // The same sequences as numbers far apart (past Unicode's range: the sorted symbols, not the pages) and as
+            // strings (an element other than a number: the symbols walked in a list).
+            int[] wideP = [.. p.Select(v => (v * 1_000_003) - 1_000_000_000)], wideQ = [.. q.Select(v => (v * 1_000_003) - 1_000_000_000)];
+            string[] textP = [.. p.Select(v => "w" + v.ToString(CultureInfo.InvariantCulture))], textQ = [.. q.Select(v => "w" + v.ToString(CultureInfo.InvariantCulture))];
+            int wide = TuningMetrics.EditDistance<int>(wideP, wideQ), text = TuningMetrics.EditDistance<string>(textP, textQ);
+            if (expected != got || expected != back || expected != wide || expected != text)
             {
-                Check(false, $"trial {trial}: {p.Length} x {q.Length} over {symbols} symbols: {got} and {back}, the table {expected}");
+                Check(false, $"trial {trial}: {p.Length} x {q.Length} over {symbols} symbols: {got} and {back}, as wide numbers {wide}, as strings {text}; the table {expected}");
                 break;
             }
         }
@@ -401,6 +408,43 @@ internal abstract partial class Tests
         string misread = emoji.Remove(4, 2).Insert(30, "x") + "😀";
         Is(cer.Score(misread, emoji), TableDistance([.. misread.EnumerateRunes().Select(r => r.Value)], [.. emoji.EnumerateRunes().Select(r => r.Value)]),
             emoji.EnumerateRunes().Count(), "cer over characters outside the basic plane, as the table counts them");
+
+        // Many words (past the 2,048 from which their keys are sorted by radix), some told apart only after their first six
+        // units ("item1000" and "item1001"), some of one script past five letters: wer and f1 as the words' table
+        // distance and the shared words counted by a table give them.
+        string[] vocabulary = [.. Enumerable.Range(0, 1200).Select(i => (i % 3) switch
+        {
+            0 => $"item{1000 + i}",
+            1 => "المدرس" + new string('ة', 1 + (i % 4)) + (i % 7 == 0 ? "ون" : ""),
+            _ => $"Report{i % 50}",
+        })];
+        var draw = new Random(11);
+        string[] referenceWords = [.. Enumerable.Range(0, 3000).Select(_ => vocabulary[draw.Next(vocabulary.Length)])];
+        string[] answerWords = [.. referenceWords.Where((_, i) => i % 9 != 4).Select((w, i) => i % 7 == 3 ? vocabulary[draw.Next(vocabulary.Length)] : w)];
+        string longReference = string.Join(' ', referenceWords), longAnswer = string.Join(' ', answerWords);
+        var idOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        int[] Ids(string[] words) => [.. words.Select(w => idOf.TryGetValue(w, out int id) ? id : idOf[w] = idOf.Count)];
+        Is(wer.Score(longAnswer, longReference), TableDistance(Ids(answerWords), Ids(referenceWords)), referenceWords.Length, "wer over 5,700 words");
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string w in referenceWords)
+        {
+            string lowered = w.ToLowerInvariant();
+            counts[lowered] = counts.GetValueOrDefault(lowered) + 1;
+        }
+
+        int shared = 0;
+        foreach (string w in answerWords)
+        {
+            string lowered = w.ToLowerInvariant();
+            if (counts.GetValueOrDefault(lowered) > 0)
+            {
+                counts[lowered]--;
+                shared++;
+            }
+        }
+
+        double precision = (double)shared / answerWords.Length, recall = (double)shared / referenceWords.Length;
+        Is(TuningMetrics.Of(TuningMetrics.WordF1).Score(longAnswer, longReference), 2 * precision * recall / (precision + recall), 1, "f1 over 5,700 words");
 
         var notRegistered = Failure<ArgumentException>(() => TuningMetrics.Of("bleu"));
         Check(notRegistered.Message.Contains("'bleu' is not registered", StringComparison.Ordinal) && notRegistered.Message.Contains("cer, wer", StringComparison.Ordinal), notRegistered.Message);
