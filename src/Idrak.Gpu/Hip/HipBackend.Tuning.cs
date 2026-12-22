@@ -79,9 +79,10 @@ internal sealed unsafe partial class HipBackend
     /// <summary>The backend whose choices this one runs (a cluster rank following rank 0), or null.</summary>
     internal HipBackend? Leader => _leader;
 
-    /// <summary>Whether candidates can be timed now: autotuning on, not inside a measurement, no profile, the runtime's events there.</summary>
+    /// <summary>Whether candidates can be timed now: autotuning on, not inside a measurement, no profile, the runtime's events there, no hold on measuring.</summary>
     private bool CanMeasure => Autotune && !t_timing && _profile is null && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null
-                               && hipEventElapsedTime != null && Volatile.Read(ref _recordingThread) == 0;   // none while a graph records (HipBackend.Graphs.cs)
+                               && hipEventElapsedTime != null && Volatile.Read(ref _recordingThread) == 0   // none while a graph records (HipBackend.Graphs.cs)
+                               && !MeasurementsHeld;                                                          // nor while the device's proof runs (Backend.HoldMeasurements)
 
     // The fastest of `candidates` for `key`, measured once (or kept, or lent by the nearest measured class of its shape);
     // the default (at `formula` among the candidates as their maker placed it; −1: the first) while it cannot be measured.

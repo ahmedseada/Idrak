@@ -399,6 +399,10 @@ public static class DeviceProof
         long start = Stopwatch.GetTimestamp();
         var types = handed ?? (depth == ProofDepth.Open ? s_openTypes : s_ownTypes);
         ProofCases.t_types = types;                                        // a mixed group's partners (StoredGroup)
+
+        // The cases run each lane themselves (StoredProductWay); the products they run besides take the standing or the
+        // formula's choice: nothing measured for shapes no model runs (Backend.HoldMeasurements).
+        using var held = backend.HoldMeasurements();
         var cases = new List<ProvedCase>();
         var typesRefused = new List<string>();
         string? deviceRefused = null;

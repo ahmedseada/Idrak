@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
+        ("tuning: a hold on measuring (Backend.HoldMeasurements, over a device's proof) measures nothing: a stored product at a shape no choice holds runs under it with no measurement and keeps no choice (a second run under it measures nothing either), and asked once the hold has ended it is measured; the held run gives the CPU's result", HeldMeasurements),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
         ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
     ];
@@ -223,6 +224,71 @@ internal abstract partial class Tests
             Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
             ComputeResources.TuningNeighbourOctaves = reach;
             Forget();
+            File.Delete(cache);
+        }
+    }
+
+    // A product measured nothing under a hold (DeviceProof's), and measured once the hold ends.
+    internal static void HeldMeasurements(Device device)
+    {
+        if (device.Backend is not (CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend))
+        {
+            return;                                                              // the CPU's choices are held by no proof
+        }
+
+        var cuda = device.Backend as CudaBackend;
+        var vulkan = device.Backend as Idrak.Gpu.Vulkan.VulkanBackend;
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, vulkanAutotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+        string? vulkanCache = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-held-tuning-{Environment.ProcessId}.tsv");
+        var tunings = new TuningCounter();
+        try
+        {
+            CudaBackend.PersistTuning = false;                                   // measure here, whatever an earlier run kept
+            CudaBackend.Autotune = true;
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = true;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
+            cuda?.ForgetTuning();
+            vulkan?.ForgetTuning();
+            var type = Idrak.Types.Q8_0.Type;
+            const int M = 3, N = 512, K = 1024;
+            var random = new Random(29);
+            var bytes = new byte[type.ByteCount((long)N * K)];
+            type.Write([.. Enumerable.Range(0, N * K).Select(_ => random.NextSingle() * 2 - 1)], bytes);
+            float[] xs = [.. Enumerable.Range(0, M * K).Select(_ => random.NextSingle() * 2 - 1)];
+            float[] Product(Device on)
+            {
+                using var weight = Tensor.Stored(type, bytes, [N, K], on);
+                using var x = Tensor.From(xs, [M, K], on);
+                using var y = Tensor.Empty([M, N], on);
+                on.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, M, N, K);
+                return y.ToArray();
+            }
+
+            using (Telemetry.Subscribe(tunings))
+            {
+                float[] held;
+                using (device.Backend.HoldMeasurements())
+                {
+                    held = Product(device);
+                    Product(device);
+                }
+
+                Check(tunings.Total == 0, $"under the hold nothing is measured: {tunings.Total} tunings");
+                var cpu = Product(Device.Cpu);
+                AssertClose(held, cpu, 4e-2f * Math.Max(1f, cpu.Max(Math.Abs)), "the held product against the CPU");
+                Product(device);
+                Check(tunings.Total > 0 || !device.Backend.Reads(type.Description), $"once the hold ends the shape is measured: {tunings.Total} tunings");
+            }
+        }
+        finally
+        {
+            CudaBackend.Autotune = autotune;
+            CudaBackend.PersistTuning = persist;
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = vulkanAutotune;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
+            cuda?.ForgetTuning();
+            vulkan?.ForgetTuning();
             File.Delete(cache);
         }
     }

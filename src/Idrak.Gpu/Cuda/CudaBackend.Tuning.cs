@@ -1322,8 +1322,8 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Whether candidates can be timed now: not inside another measurement, not while the profiler runs or a graph is
-    // being recorded.
-    private bool CanMeasure => Autotune && !t_timing && _profile is null && _captureFree is null && Volatile.Read(ref _captureThread) == 0;
+    // being recorded, nor while a hold is on measuring (the device's proof: Backend.HoldMeasurements).
+    private bool CanMeasure => Autotune && !t_timing && _profile is null && _captureFree is null && Volatile.Read(ref _captureThread) == 0 && !MeasurementsHeld;
 
     // Milliseconds of `count` runs of one candidate, measured with events on the work stream: back to back, or with
     // `flush` (cold), each run alone after a read of `flushFloats` floats there (the read not timed).

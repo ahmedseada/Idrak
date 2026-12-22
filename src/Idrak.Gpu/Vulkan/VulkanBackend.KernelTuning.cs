@@ -126,9 +126,10 @@ internal sealed unsafe partial class VulkanBackend
 
     private long _measurements;
 
-    // Whether candidates can be timed now: measuring is on, not inside another measurement, and no graph is being recorded
-    // (nothing recorded runs; the step before the recording measures its shapes).
-    private bool CanTune => Autotune && !t_timing && _capture is null;
+    // Whether candidates can be timed now: measuring is on, not inside another measurement, no graph is being recorded
+    // (nothing recorded runs; the step before the recording measures its shapes), and no hold is on measuring (the
+    // device's proof: Backend.HoldMeasurements).
+    private bool CanTune => Autotune && !t_timing && _capture is null && !MeasurementsHeld;
 
     /// <summary>
     /// The operations measured (IDRAK_VULKAN_TUNE_OPS: VulkanTuneOp names, comma-separated, to isolate one operation's
