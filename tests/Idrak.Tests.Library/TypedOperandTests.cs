@@ -11,6 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
+        ("typed operands: every value a type reads as -0 (float8_e4m3's and float8_e5m2's code 0x80, float16's and bfloat16's 0x8000, a block of E2M1 codes under a float8_e4m3 scale whose code is 0x80) reads -0 on the device: a gather of its rows gives the type's own read bit for bit (NaNs as NaNs), and an RMS norm over it as the gain the norm's bits over its float32 values; on the CPU the codes times 1 give the product over their float32 values, every -0 kept", StoredNegativeZero),
         ("typed operands: Permute from bfloat16, float16, int8 and float8_e4m3 kept as stored into float32 (written and added: a recurrent layer's weights into the float32 Uᵀ its gradient reads) and between two storages of one such type gives the CPU's values bit for bit on the device: a float32 permutation never reads a stored type's words as floats", StoredPermute),
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
         ("typed operands: a bias (added, and under gelu) and a layer norm's gain and shift (both, either) kept as stored in every built-in type are read through their type where the operation reads it (Vulkan: a value at a time, or a row's pattern blocks): their float32 values' bits, on every device", StoredRowOperands),
@@ -27,6 +28,109 @@ internal abstract partial class Tests
         ("typed operands: an operation computed in float64 (an input of float64 or int64: sums, scaling, absolute values, the sum, the product) gives a float64 result, never rounded to float32", WideResultsStayWide),
         ("typed operands: the described lane multiplies codes under a level shared over a group of one-value blocks (int8 in groups of 32, 64, 96, 128 and 2048, a float32 scale after them; int8 and int16 rows under a float32 scale first) as their values read: within the int8 activations' rounding", SharedLevelProducts),
     ];
+
+    // Every value a type reads as -0 reads -0 on the device: each built-in type of one value a unit of one or two bytes with a
+    // code it reads as -0 (every code of it in a table), and a block of 16 E2M1 codes under a float8_e4m3 scale with the
+    // scale's codes 0x80 (-0), 0x00 and 0x38 (1). A gather of the rows against the type's own read, bit for bit; an RMS norm
+    // over the codes as its gain against the norm over their float32 values (on the device, or on the host where the device
+    // reads the type there).
+    internal static void StoredNegativeZero(Device device)
+    {
+        using var noGrad = Autograd.NoGrad();
+        int checkedTypes = 0;
+        foreach (var type in BuiltInTypes.All.Types.Where(t => t.Unwritable is null && !CpuBackend.WideValues(t)
+            && t.Description is { Values: 1, Group: 1, UnitBytes: 1 or 2 } d && d.Scales is null or { Count: 0 } && d.Mins is null or { Count: 0 }))
+        {
+            int unit = type.Description.UnitBytes, codes = 1 << (8 * unit);
+            var bytes = new byte[codes * unit];
+            for (int c = 0; c < codes; c++)
+            {
+                bytes[c * unit] = (byte)c;
+                if (unit == 2)
+                {
+                    bytes[c * unit + 1] = (byte)(c >> 8);
+                }
+            }
+
+            var values = new float[codes];
+            type.Read(bytes, values);
+            if (!values.Any(v => BitConverter.SingleToInt32Bits(v) == int.MinValue))
+            {
+                continue;
+            }
+
+            NegativeZeroCase(device, type, bytes, values, unit == 1 ? 16 : 256);
+            checkedTypes++;
+        }
+
+        Check(checkedTypes >= 4, $"{checkedTypes} built-in types with a code read as -0 checked");
+        var e4m3 = NumberType.Floating(4, 3, specials: FloatSpecials.AllOnesNaN);
+        IElementType block = new DescribedOnly(new TypeDescription(16, 9, NumberType.Floating(2, 1, bias: 1, specials: FloatSpecials.None), [new CodePlane(0, 4, 2)],
+            Scales: [new BlockScale(e4m3, 16, 8)]), "16 E2M1 codes under a float8_e4m3 scale");
+        var blocks = new byte[6 * 9];
+        for (int b = 0; b < 6; b++)
+        {
+            for (int k = 0; k < 8; k++)
+            {
+                blocks[9 * b + k] = (byte)(2 * k | (2 * k + 1) << 4);
+            }
+
+            blocks[9 * b + 8] = (b / 2) switch { 0 => 0x80, 1 => 0x00, _ => 0x38 };
+        }
+
+        var blockValues = new float[6 * 16];
+        block.Read(blocks, blockValues);
+        Check(blockValues.Any(v => BitConverter.SingleToInt32Bits(v) == int.MinValue), "the block type reads -0 under its scale's -0");
+        NegativeZeroCase(device, block, blocks, blockValues, 32);
+    }
+
+    // `bytes` stored as `type` ([rows, dim], its values `values` as the type reads them): gathered on the device, and an RMS
+    // norm over them as the gain of a row of ones.
+    private static void NegativeZeroCase(Device device, IElementType type, byte[] bytes, float[] values, int dim)
+    {
+        static bool Same(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b) || float.IsNaN(a) && float.IsNaN(b);
+        int count = values.Length, rows = count / dim;
+        using var table = Tensor.Stored(type, bytes, [rows, dim], device);
+        using var ids = Tensor.From(Enumerable.Range(0, rows).Select(r => (float)r).ToArray(), [rows], device);
+        using var gathered = Tensor.Zeros([rows, dim], device);
+        device.Backend.Gather(table.Storage, ids.Storage, gathered.Storage, rows, dim, rows);
+        var got = gathered.ToArray();
+        int wrong = Enumerable.Range(0, count).FirstOrDefault(i => !Same(got[i], values[i]), -1);
+        Check(wrong < 0, $"{type.Name} gathered on {device}: element {wrong} is {(wrong < 0 ? 0 : got[wrong]):R}, the type reads {(wrong < 0 ? 0 : values[wrong]):R}");
+
+        using var gain = Tensor.Stored(type, bytes, [count], device);
+        using var plain = Tensor.From(values, [count], device);
+        using var hostPlain = Tensor.From(values, [count], Device.Cpu);
+        using var ones = Tensor.From(Enumerable.Repeat(1f, count).ToArray(), [1, count], device);
+        using var hostOnes = Tensor.From(Enumerable.Repeat(1f, count).ToArray(), [1, count], Device.Cpu);
+        using var normed = ones.RmsNormAffine(gain, 1e-6f, 0f);
+        using var expected = ones.RmsNormAffine(plain, 1e-6f, 0f);
+        using var host = hostOnes.RmsNormAffine(hostPlain, 1e-6f, 0f);
+        float[] n = normed.ToArray(), e = expected.ToArray(), h = host.ToArray();
+        bool onDevice = Enumerable.Range(0, count).All(i => Same(n[i], e[i])), onHost = Enumerable.Range(0, count).All(i => Same(n[i], h[i]));
+        int first = Enumerable.Range(0, count).FirstOrDefault(i => !Same(n[i], e[i]), -1);
+        Check(onDevice || onHost, $"{type.Name} as an RMS norm's gain on {device}: element {first} is {(first < 0 ? 0 : n[first]):R}, over its float32 values {(first < 0 ? 0 : e[first]):R}");
+
+        // The element-wise read (a chunk at a time through the type): x · 1 against the same product over its float32 values,
+        // and every -0 kept -0; on the CPU, the device that reads typed inputs element-wise today.
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        using var flat = Tensor.Stored(type, bytes, [count], device);
+        using var floats = Tensor.From(values, [count], device);
+        using var unit = Tensor.From(Enumerable.Repeat(1f, count).ToArray(), [count], device);
+        using var product = Tensor.Zeros([count], device);
+        using var plainProduct = Tensor.Zeros([count], device);
+        device.Backend.Binary(BinaryOp.Mul, flat.Storage, unit.Storage, product.Storage, count);
+        device.Backend.Binary(BinaryOp.Mul, floats.Storage, unit.Storage, plainProduct.Storage, count);
+        float[] times = product.ToArray(), plainTimes = plainProduct.ToArray();
+        int off = Enumerable.Range(0, count).FirstOrDefault(i => !Same(times[i], plainTimes[i]), -1);
+        Check(off < 0, $"{type.Name} times 1 on {device}: element {off} is {(off < 0 ? 0 : times[off]):R}, over its float32 values {(off < 0 ? 0 : plainTimes[off]):R}");
+        int zero = Enumerable.Range(0, count).FirstOrDefault(i => BitConverter.SingleToInt32Bits(values[i]) == int.MinValue && BitConverter.SingleToInt32Bits(times[i]) != int.MinValue, -1);
+        Check(zero < 0, $"{type.Name} times 1 on {device}: element {zero}, -0 as the type reads it, is {(zero < 0 ? 0 : times[zero]):R}");
+    }
 
     // Permute from a stored type into float32, written and added (a recurrent layer's weights [H, 4H] into the float32 Uᵀ
     // its gradient reads), and into a storage of the same type: the CPU's values bit for bit on the device (a device whose

@@ -332,7 +332,7 @@ internal sealed class DescribedReader
             for (int j = 0; j < Chunks; j++)
             {
                 ulong bits = s.Bits(unit[chunkBase[j]..], chunkIndex[j]);
-                into[j] = s.Type.Width == 1 ? s.Type.Value(bits, 0) + s.Bias : BitConverter.UInt64BitsToDouble(bits);
+                into[j] = s.Type.Width == 1 ? BlockScale.Biased(s.Type.Value(bits, 0), s.Bias) : BitConverter.UInt64BitsToDouble(bits);
             }
         }
 
@@ -340,7 +340,7 @@ internal sealed class DescribedReader
         public double Number(ReadOnlySpan<byte> unit, ReadOnlySpan<double> chunk, int first, int v)
         {
             int j = v / s.Values;
-            return s.Type.Width == 1 ? chunk[first + j] : s.Type.Value(BitConverter.DoubleToUInt64Bits(chunk[first + j]), v % s.Values % s.Type.Width) + s.Bias;
+            return s.Type.Width == 1 ? chunk[first + j] : BlockScale.Biased(s.Type.Value(BitConverter.DoubleToUInt64Bits(chunk[first + j]), v % s.Values % s.Type.Width), s.Bias);
         }
     }
 }

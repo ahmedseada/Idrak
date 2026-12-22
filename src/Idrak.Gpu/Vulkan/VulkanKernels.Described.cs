@@ -365,7 +365,8 @@ internal sealed class VulkanReader
             return (null, "the codes are not of 8 bits or fewer read as integers, a table or small floats");
         }
 
-        var numbers = Enumerable.Range(0, count).Select(c => d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
+        // −0 kept, as the type reads it (−0 + 0 is +0); an int8 holds no −0, so the reading's bytes are the same either way.
+        var numbers = Enumerable.Range(0, count).Select(c => d.CodeOffset == 0 ? d.Code.Value((ulong)c) : d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
         for (int shift = 0; shift <= 7; shift++)
         {
             if (!numbers.All(v => double.IsFinite(v) && Math.ScaleB(v, shift) == Math.Round(Math.ScaleB(v, shift)) && Math.ScaleB(v, shift) is >= -128 and <= 127))

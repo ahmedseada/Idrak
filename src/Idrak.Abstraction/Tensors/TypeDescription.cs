@@ -371,13 +371,16 @@ public sealed record BlockScale(NumberType Type, int Values, int Offset, IReadOn
     }
 
     /// <summary>The number of scale <paramref name="index"/> of <paramref name="block"/>, its bias added.</summary>
-    public double Value(ReadOnlySpan<byte> block, int index) => Type.Value(Bits(block, index)) + Bias;
+    public double Value(ReadOnlySpan<byte> block, int index) => Biased(Type.Value(Bits(block, index)), Bias);
 
     /// <summary>
     /// The number scale <paramref name="index"/> of <paramref name="block"/> gives the value <paramref name="within"/> of the
     /// values it covers (a codebook's: its entry's value of that place; a number's: the same for each), its bias added.
     /// </summary>
-    public double Value(ReadOnlySpan<byte> block, int index, int within) => Type.Value(Bits(block, index), within % Type.Width) + Bias;
+    public double Value(ReadOnlySpan<byte> block, int index, int within) => Biased(Type.Value(Bits(block, index), within % Type.Width), Bias);
+
+    /// <summary><paramref name="number"/> plus <paramref name="bias"/>, the number as it is where the bias is 0 (its −0 kept: −0 + 0 is +0).</summary>
+    internal static double Biased(double number, double bias) => bias == 0 ? number : number + bias;
 
     /// <summary>Whether <paramref name="other"/> is the same scale: its number type, place, bias and pieces equal.</summary>
     public bool Equals(BlockScale? other) => ReferenceEquals(this, other) || other is not null && Values == other.Values && Offset == other.Offset

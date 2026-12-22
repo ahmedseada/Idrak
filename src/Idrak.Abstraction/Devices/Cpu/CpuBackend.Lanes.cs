@@ -4013,10 +4013,10 @@ internal sealed partial class CpuBackend
             var numbers = new double[count];
             for (int c = 0; c < count; c++)
             {
-                numbers[c] = d.Code.Value((ulong)c) + d.CodeOffset;
+                numbers[c] = d.CodeOffset == 0 ? d.Code.Value((ulong)c) : d.Code.Value((ulong)c) + d.CodeOffset;     // −0 kept, as the type reads it
             }
 
-            var entries = book && d.Code.Width > 1 ? d.Code.Table!.Select(v => v + d.CodeOffset).ToArray() : numbers;
+            var entries = book && d.Code.Width > 1 ? d.Code.Table!.Select(v => d.CodeOffset == 0 ? v : v + d.CodeOffset).ToArray() : numbers;
             double[] reached = vectors.Count > 0 ? [.. entries, .. entries.Select(v => -v)] : entries;
             int unitShift = -1, least = 0, span = 255;
             for (int s = 0; s <= 7 && unitShift < 0 && chunk >= 16 && reached.All(double.IsFinite); s++)
@@ -5035,7 +5035,8 @@ internal sealed partial class CpuBackend
                     var table = Pin<float>(256);
                     for (int c = 0; c < 256; c++)
                     {
-                        table[c] = (float)(type.Value((ulong)c) + factor.Bias);
+                        double number = type.Value((ulong)c);
+                        table[c] = (float)(factor.Bias == 0 ? number : number + factor.Bias);      // −0 kept (−0 + 0 is +0), as the type reads it
                     }
 
                     factorTables[f] = table;
@@ -5278,7 +5279,8 @@ internal sealed partial class CpuBackend
                     table = Pin<float>(1 << type.Bits);
                     for (int c = 0; c < 1 << type.Bits; c++)
                     {
-                        table[c] = (float)(type.Value((ulong)c) + factor.Bias);
+                        double number = type.Value((ulong)c);
+                        table[c] = (float)(factor.Bias == 0 ? number : number + factor.Bias);      // −0 kept (−0 + 0 is +0), as the type reads it
                     }
                 }
 

@@ -551,7 +551,8 @@ internal sealed partial class DescribedPlan
         }
 
         int count = book ? 1 : 1 << d.Code.Bits;
-        var numbers = book ? new[] { 0.0 } : Enumerable.Range(0, count).Select(c => d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
+        // −0 kept, as the type reads it (−0 + 0 is +0); an int8 holds no −0, so the lane's bytes are the same either way.
+        var numbers = book ? new[] { 0.0 } : Enumerable.Range(0, count).Select(c => d.CodeOffset == 0 ? d.Code.Value((ulong)c) : d.Code.Value((ulong)c) + d.CodeOffset).ToArray();
         int shift = book ? NarrowShift : -1;
         for (int s = 0; s <= 7 && shift < 0 && !book && numbers.All(double.IsFinite); s++)
         {
