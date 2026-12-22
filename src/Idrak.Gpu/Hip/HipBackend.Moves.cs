@@ -436,7 +436,8 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     // reserve plus keepFree free and the memory limit allows it; null when there is no room. Never system memory.
     private (ulong Pointer, int Capacity)? TryDeviceBlock(int length, long keepFree, bool useCache)
     {
-        long bytes = BlockBytes(length);
+        int made = ClassCapacity(length);                                  // a new block's floats: its length's class's (SizeClasses)
+        long bytes = BlockBytes(made);
         var usage = _memory.Usage;
         if (usage.Limit is { } max && usage.InUse + bytes + keepFree > max)
         {
@@ -474,7 +475,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
             _deviceBlocks.Add(pointer);                                    // freed by the dispose if still held then
         }
 
-        return (pointer, length);
+        return (pointer, made);
     }
 
     // Offload bookkeeping when a storage is released for good (from Return, under the pool lock; possibly on the finalizer

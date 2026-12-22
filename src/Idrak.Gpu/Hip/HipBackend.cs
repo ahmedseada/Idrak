@@ -10,7 +10,8 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
 {
     public ulong Pointer = pointer;                                     // 0 while evicted (Backend.Evict)
 
-    // The floats its block holds: the length, or more when a longer cached block served it (HipBackend.TakeCached).
+    // The floats its block holds: its length's size class's (SizeClasses), or more where a longer block served it (one
+    // freed earlier in a graph's recording, HipBackend.TakeRecorded).
     public int Capacity = capacity;
 
     // The pinned system block it lives in, mapped into the device's address space (Pointer its device address); null:
@@ -50,14 +51,14 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private readonly IntPtr _stream;
     private readonly MemoryAccountant _memory;
 
-    // Freed blocks by length, reused before new memory is asked for (as on CUDA and Vulkan: a training loop stops
-    // calling hipMalloc after its first step).
-    private readonly Dictionary<int, Stack<ulong>> _pool = [];
+    // Freed blocks (with their capacities) by size class, reused before new memory is asked for (as on CUDA and Vulkan: a
+    // training loop stops calling hipMalloc after its first step). SizeClasses: a block is made at its length's class's
+    // size and kept at the largest class its capacity holds (SizeClasses.Below), so a request takes any block of its
+    // length's class; nothing is searched. CUDA's pool.
+    private readonly Stack<(ulong Pointer, int Capacity)>?[] _pool = new Stack<(ulong Pointer, int Capacity)>?[SizeClasses.Count];
 
-    // Lengths with cached blocks, for best-fit reuse when no block of the exact length is cached (as the CUDA pool).
-    private readonly PoolSizes _poolSizes = new();
-
-    // A cached block up to this fraction longer than a request (of at least BestFitMinimum floats) may serve it.
+    // A block freed earlier in a graph's recording up to this fraction longer than a request (of at least BestFitMinimum
+    // floats) may serve it (TakeRecorded).
     private const int BestFitSlack = 4;                                          // 1 / 4: at most 25% longer
     private const int BestFitMinimum = 1024;
 
@@ -275,7 +276,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private Storage? AllocateOn(int length, bool zeroed, bool deviceOnly, bool tablesPlaced)
     {
         MakeCurrent();
-        long bytes = BlockBytes(length);
+        int made = ClassCapacity(length);                                  // a new block's floats: its length's class's (SizeClasses)
+        long bytes = BlockBytes(made);
         bool releaseCache;
         try
         {
@@ -325,6 +327,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             }
 
             _memory.Allocated(bytes);
+            capacity = made;
         }
 
         if (zeroed && length > 0)
@@ -367,36 +370,22 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         return pointer;
     }
 
-    // A cached block for `length` floats: the exact length, else the smallest cached length at most 25% longer (varying
-    // shapes then reuse blocks instead of caching one of every length); 0 when none. Under the pool lock.
+    // A cached block for `length` floats: one of its length's size class (SizeClasses: varying shapes then reuse blocks
+    // instead of caching one of every length), its capacity at least that class's size; 0 when none. Under the pool lock.
     private ulong TakeCached(int length, out int capacity)
     {
         capacity = length;
-        if (!_pool.TryGetValue(length, out var bucket) || bucket.Count == 0)
+        if (_pool[SizeClasses.Of(length)] is not { Count: > 0 } cached)
         {
-            if (length < BestFitMinimum || length == int.MaxValue || _poolSizes.Count == 0)
-            {
-                return 0;
-            }
-
-            int fitting = _poolSizes.Smallest(length + 1, (int)Math.Min(int.MaxValue, (long)length + length / BestFitSlack));
-            if (fitting == 0)
-            {
-                return 0;
-            }
-
-            capacity = fitting;
-            bucket = _pool[capacity];
+            return 0;
         }
 
-        ulong pointer = bucket.Pop();
-        if (bucket.Count == 0)
-        {
-            _poolSizes.Remove(capacity);
-        }
-
+        (ulong pointer, capacity) = cached.Pop();
         return pointer;
     }
+
+    // A new block's floats for `length`: its size class's size (SizeClasses: at most an eighth more), within an int.
+    private static int ClassCapacity(int length) => (int)Math.Min(SizeClasses.Size(SizeClasses.Of(length)), int.MaxValue);
 
     // New device memory; a block fits when the HIP device keeps MemoryReserve free afterwards. Full: give back the cache and
     // what unreachable tensors hold, and try once more; then 0 with `placeTables` where lookup tables on the device could
@@ -509,13 +498,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return;
         }
 
-        if (!_pool.TryGetValue(capacity, out var bucket))
-        {
-            _pool[capacity] = bucket = new Stack<ulong>();
-        }
-
-        bucket.Push(pointer);
-        _poolSizes.Add(capacity);
+        (_pool[SizeClasses.Below(capacity)] ??= new Stack<(ulong Pointer, int Capacity)>()).Push((pointer, capacity));
     }
 
     protected override void Detach(Storage storage) =>
@@ -560,18 +543,17 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         WaitStream();
         lock (_pool)
         {
-            foreach (var (length, bucket) in _pool)
+            foreach (var bucket in _pool)
             {
-                while (bucket.Count > 0)
+                while (bucket is { Count: > 0 })
                 {
-                    ulong pointer = bucket.Pop();
+                    var (pointer, capacity) = bucket.Pop();
                     Check(hipFree(pointer), nameof(hipFree));
                     _deviceBlocks.Remove(pointer);
-                    _memory.Freed(BlockBytes(length));
+                    _memory.Freed(BlockBytes(capacity));
                 }
             }
 
-            _poolSizes.Clear();
             FreeHostPoolLocked();                                          // the pooled pinned blocks too (HipBackend.Offload.cs)
         }
     }
