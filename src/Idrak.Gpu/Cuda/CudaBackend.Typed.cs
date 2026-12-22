@@ -1045,8 +1045,8 @@ internal sealed unsafe partial class CudaBackend
     // weight's first rows, whole SliceGrain rows at a time, at least that many bytes, and the first m · rows floats of y as
     // the slice's output (each run writes the y the caller writes again). Every run still reads its weight from memory as
     // the real call does (more than the cache holds, as the whole weight is), and the slice's choices are kept for the
-    // whole product's shape (its keys hold the product's n). The 151,936-row head of a vocabulary, measured whole, took
-    // about a minute a row class.
+    // whole product's shape (its keys hold the product's n). The head of a large vocabulary measured whole cost a fine-tune's
+    // first steps far more than its own runs in them.
     private const int SliceCaches = 4, SliceGrain = 256;
 
     /// <summary>Tests: the last cache's bytes the slice and the lending reckon with, in place of the device's L2 (null: the device's).</summary>
@@ -2373,11 +2373,15 @@ internal sealed unsafe partial class CudaBackend
     // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
     // at the module's sizes the lanes' order is not theirs (Q5_0's 1x6144->2048: the direct lane of one warp a group of 8
     // rows far slower than the staged lane at the module's sizes, at 32 lanes a row and 32 warps a block the faster of
-    // the two in the step). The route's size cascade (each rows lane's sizes measured in turn) runs for the lanes within
-    // the tie band of the route's winner alone, not for every rows lane: where more than one rows lane is a candidate, the
-    // route is screened first at the module's sizes (its own key, ScreenVariant), and its winner and tie (every lane
-    // within 3 % of the fastest, re-timed head to head) are measured again at their measured sizes, the tie rule kept;
-    // a screen that leaves one lane keeps it (its sizes measured in its first sized run).
+    // the two in the step). A prompt's route (more than a few rows) runs its size cascade (each rows lane's sizes measured
+    // in turn) for the lanes within the tie band of its winner alone, not for every rows lane: where more than one rows lane
+    // is a candidate, the route is screened first at the module's sizes (its own key, ScreenVariant), and its winner and
+    // tie (every lane within 3 % of the fastest, re-timed head to head) are measured again at their measured sizes, the tie
+    // rule kept; a screen that leaves one lane keeps it (its sizes measured in its first sized run). There the rows lanes
+    // trail a prompt's tile and term lanes many times over at their own sizes too. A few rows' route measures every lane
+    // at its measured sizes: there the rows lanes are the route and the module's sizes misorder them past any band
+    // (Q5_0's 1x6144->2048: the direct lanes of one and two warps a group of 8 rows among the slowest at the module's
+    // sizes and the fastest of all at their own), and its replayed measurement is short.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
@@ -2389,7 +2393,7 @@ internal sealed unsafe partial class CudaBackend
         try
         {
             int[] measured = candidates;
-            if (key.Variant == RouteVariant && candidates.Count(SizedLane) > 1)
+            if (key.Variant == RouteVariant && m > PtxKernels.TypedGemvRows[^1] && candidates.Count(SizedLane) > 1)
             {
                 var tie = new List<int>();
                 var screen = ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k), spacer, m);
