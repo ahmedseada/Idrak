@@ -18,7 +18,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli models: pull (transformers and GGUF, resume, dry run, offline), list, rm with --yes and --dry-run, against a local hub", CliModelsPullListRm),
         ("cli models: search keeps loadable models (the families and GGUF architectures it finds)", CliModelsSearch),
-        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: its logits those of the model loaded directly", DeferredLoad),
+        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: its logits those of the model loaded directly, within float32's rounding (its float32 weights multiplied as float32 masters, the direct load's as stored by the lane measured for their shape)", DeferredLoad),
         ("model sources: a folder resolves as itself; another name goes to the first of the sources handed over that takes it (a .gguf file to ModelSource.Gguf's prepared folder, read through the families given); one none takes is refused naming them, a Hugging Face id naming Idrak.Data's source", ModelSources),
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
@@ -146,7 +146,15 @@ internal abstract partial class DesktopTests : Tests
         Check(on.Type == DeviceType.Other && on.Ordinal == 0, $"the deferred device: {on.Type} {on.Ordinal}");
         deferred.Network.To(Device.Cpu);
         Check(deferred.Network.Parameters().All(t => !Idrak.Abstraction.Devices.DeferredTensors.IsDeferred(t) && t.Device == Device.Cpu), "moved to the CPU, every tensor read");
-        Check(Logits(deferred).SequenceEqual(Logits(direct)), "the deferred model's logits are the direct one's");
+        // The deferred load binds each float32 weight as a float32 master [in, out] (MatMul's sums), the direct load keeps it
+        // as its checkpoint stores it, rows [out, in], multiplied by the lane measured for its shape (the float32 product's
+        // sums, or the described lane's in an order of their own): each within float32's rounding of the float64 sum, so the
+        // logits agree within 1e-5 of their largest magnitude, not bit for bit.
+        float[] got = Logits(deferred), expected = Logits(direct);
+        double scale = expected.Max(v => Math.Abs((double)v)), worst = got.Zip(expected).Max(p => Math.Abs((double)p.First - p.Second));
+        Check(got.Length == expected.Length && worst <= 1e-5 * scale,
+            $"the deferred model's logits are the direct one's within float32's rounding (largest difference {worst:G3}, logits up to {scale:G3})");
+        Console.WriteLine($"    the deferred model's logits within {worst:G3} of the direct load's (logits up to {scale:G3})");
     }
 
     private static void ModelSources(Device device)
