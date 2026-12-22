@@ -58,7 +58,8 @@ public static class TopologyInspection
     public static IReadOnlyList<TopologyLink> Links(IClusterTopology topology, IDeviceKinds? kinds = null)
     {
         ArgumentNullException.ThrowIfNull(topology);
-        var seen = new HashSet<(int, int, int)>();
+        int nodes = topology.Nodes.Count;
+        var seen = new bool[nodes * nodes * 3];                    // by (node a, node b, kind): each kind of pair once
         var links = new List<TopologyLink>();
         for (int a = 0; a < topology.WorldSize; a++)
         {
@@ -68,10 +69,13 @@ public static class TopologyInspection
                 var (nb, lb) = topology.Place(b);
                 string deviceA = topology.Nodes[na].Devices[la].Device, deviceB = topology.Nodes[nb].Devices[lb].Device;
                 int kind = na != nb ? 0 : string.Equals(deviceA, deviceB, StringComparison.OrdinalIgnoreCase) ? 1 : 2;
-                if (!seen.Add((na, nb, kind)))
+                ref bool once = ref seen[(((na * nodes) + nb) * 3) + kind];
+                if (once)
                 {
                     continue;
                 }
+
+                once = true;
 
                 var declared = topology.Link(a, b);
                 var link = Resolve(declared, deviceA, kinds);
@@ -208,9 +212,11 @@ public static class TopologyInspection
 
         // HostCollectives' chunk: ChunkBytes, or what one array holds.
         private readonly long _chunk = Math.Clamp(chunkBytes ?? Array.MaxLength / 2, sizeof(float), Array.MaxLength / 2);
-        private readonly Dictionary<(int, int, int), long> _sequence = [];
+        // Each pair's next sequence number by its tag's slot ((from · world + to) · 8 + slot): the eight tags above.
+        private readonly long[] _sequence = new long[clock.WorldSize * clock.WorldSize * 8];
 
-        private readonly Dictionary<string, double> _crossed = new(StringComparer.Ordinal);
+        // The links a phase's messages crossed: each name once, in the order first crossed, with its last bandwidth.
+        private readonly List<(string Name, double Bandwidth)> _crossed = [];
         private double _mark;
 
         public VirtualClock Clock => clock;
@@ -237,7 +243,7 @@ public static class TopologyInspection
             }
 
             double now = Enumerable.Range(0, clock.WorldSize).Max(clock.Now);
-            Phases.Add(new AllReducePhase(name, where, [.. _crossed.OrderBy(c => c.Value).Select(c => c.Key)], TimeSpan.FromSeconds(Math.Max(0, now - _mark))));
+            Phases.Add(new AllReducePhase(name, where, [.. _crossed.OrderBy(c => c.Bandwidth).Select(c => c.Name)], TimeSpan.FromSeconds(Math.Max(0, now - _mark))));
             _mark = now;
             _crossed.Clear();
         }
@@ -316,7 +322,7 @@ public static class TopologyInspection
         // HierarchicalCollectives' columns for an all-reduce: split at every node's slice boundary, one owner per node.
         private static IEnumerable<(int Start, int End, int[] Members)> Columns(int[][] ranks, int values)
         {
-            var bounds = new SortedSet<int> { 0, values };
+            var bounds = new List<int> { 0, values };
             foreach (var mine in ranks)
             {
                 for (int s = 0; s <= mine.Length; s++)
@@ -324,6 +330,18 @@ public static class TopologyInspection
                     bounds.Add(Offset(values, mine.Length, s));
                 }
             }
+
+            bounds.Sort();                                         // ascending, each bound once
+            int distinct = 0;
+            for (int i = 0; i < bounds.Count; i++)
+            {
+                if (distinct == 0 || bounds[i] != bounds[distinct - 1])
+                {
+                    bounds[distinct++] = bounds[i];
+                }
+            }
+
+            bounds.RemoveRange(distinct, bounds.Count - distinct);
 
             int previous = -1;
             foreach (int bound in bounds)
@@ -394,15 +412,37 @@ public static class TopologyInspection
 
         private Charged Send(int from, int to, long bytes, int tag)
         {
-            ref long sequence = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_sequence, (from, to, tag), out _);
+            ref long sequence = ref _sequence[(((from * clock.WorldSize) + to) * 8) + Slot(tag)];
             if (Phases is not null && LinkOf is { } linkOf)
             {
                 var link = linkOf(from, to);
-                _crossed[link.Name] = link.BandwidthBytesPerSecond;
+                int crossed = _crossed.FindIndex(c => string.Equals(c.Name, link.Name, StringComparison.Ordinal));
+                if (crossed >= 0)
+                {
+                    _crossed[crossed] = (link.Name, link.BandwidthBytesPerSecond);
+                }
+                else
+                {
+                    _crossed.Add((link.Name, link.BandwidthBytesPerSecond));
+                }
             }
 
             return clock.Charge(from, to, bytes, tag, sequence++);
         }
+
+        // A played tag's slot among the eight.
+        private static int Slot(int tag) => tag switch
+        {
+            NaiveToRoot => 0,
+            NaiveFromRoot => 1,
+            RingScatter => 2,
+            RingGather => 3,
+            IntraScatter => 4,
+            IntraGather => 5,
+            CrossScatter => 6,
+            CrossGather => 7,
+            _ => throw new ArgumentOutOfRangeException(nameof(tag), tag, "the played all-reduce sends under its eight tags only"),
+        };
 
         private long PerChunk() => Math.Max(1, _chunk / sizeof(float));
 

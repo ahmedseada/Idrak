@@ -37,8 +37,13 @@ internal sealed class ClusterProbe : IProfileProbe
     private sealed class Hook : ITelemetryHook
     {
         private readonly Lock _gate = new();
-        private readonly SortedDictionary<(int From, int To), (long Count, long Bytes, double Seconds)> _links = [];
-        private readonly SortedDictionary<int, (long Count, double Seconds, double Wall)> _ranks = [];
+        // The simulated links' totals: a square by pair (from · width + to), widened as higher ranks appear, read in pair order.
+        private (long Count, long Bytes, double Seconds)[] _links = [];
+        private bool[] _linked = [];
+        private int _width;
+
+        // Each rank's collectives, by rank (null for a rank that reported none).
+        private readonly List<(long Count, double Seconds, double Wall)?> _ranks = [];
         private long _steps;
         private bool _simulated;
 
@@ -54,9 +59,32 @@ internal sealed class ClusterProbe : IProfileProbe
             lock (_gate)
             {
                 _simulated = true;
-                var (count, bytes, seconds) = _links.GetValueOrDefault((e.From, e.To));
-                _links[(e.From, e.To)] = (count + 1, bytes + e.Bytes, seconds + e.Simulated.TotalSeconds);
+                Widen(Math.Max(e.From, e.To) + 1);
+                int at = (e.From * _width) + e.To;
+                var (count, bytes, seconds) = _links[at];
+                _links[at] = (count + 1, bytes + e.Bytes, seconds + e.Simulated.TotalSeconds);
+                _linked[at] = true;
             }
+        }
+
+        // The links' square at least `width` ranks wide. Under the gate.
+        private void Widen(int width)
+        {
+            if (width <= _width)
+            {
+                return;
+            }
+
+            width = Math.Max(width, 2 * _width);
+            var links = new (long, long, double)[width * width];
+            var linked = new bool[width * width];
+            for (int a = 0; a < _width; a++)
+            {
+                Array.Copy(_links, a * _width, links, a * width, _width);
+                Array.Copy(_linked, a * _width, linked, a * width, _width);
+            }
+
+            (_links, _linked, _width) = (links, linked, width);
         }
 
         public void OnCollective(in CollectiveCompleted e)
@@ -70,7 +98,12 @@ internal sealed class ClusterProbe : IProfileProbe
                     return;
                 }
 
-                var (count, seconds, wall) = _ranks.GetValueOrDefault(e.Rank);
+                while (_ranks.Count <= e.Rank)
+                {
+                    _ranks.Add(null);
+                }
+
+                var (count, seconds, wall) = _ranks[e.Rank] ?? default;
                 _ranks[e.Rank] = (count + 1, seconds + e.Simulated.TotalSeconds, wall + e.Wall.TotalSeconds);
             }
         }
@@ -95,29 +128,32 @@ internal sealed class ClusterProbe : IProfileProbe
         {
             lock (_gate)
             {
-                if (_links.Count == 0 && _ranks.Count == 0)
+                // In the keys' order, as the sorted maps kept them: the links by pair, the ranks by rank.
+                var links = Enumerable.Range(0, _links.Length).Where(at => _linked[at]).Select(at => (Key: (From: at / _width, To: at % _width), Value: _links[at])).ToList();
+                var ranks = _ranks.Select((r, rank) => (Key: rank, Value: r)).Where(r => r.Value is not null).Select(r => (r.Key, Value: r.Value!.Value)).ToList();
+                if (links.Count == 0 && ranks.Count == 0)
                 {
                     return;
                 }
 
-                if (_ranks.Count > 0)
+                if (ranks.Count > 0)
                 {
-                    var slowest = _ranks.MaxBy(r => r.Value.Seconds);
+                    var slowest = ranks.MaxBy(r => r.Value.Seconds);
                     run.Record("simulated network", slowest.Value.Seconds * 1e3, "ms");
                     run.Record("simulated slowest rank", slowest.Key, "rank");
                     if (_steps > 0 && run.Value("wall") is { } wall)
                     {
-                        double here = _ranks.TryGetValue(0, out var first) ? first.Wall * 1e3 : 0;
+                        double here = _ranks.Count > 0 && _ranks[0] is { } first ? first.Wall * 1e3 : 0;
                         run.Record("steps", _steps, "steps");
                         run.Record("measured step", wall / _steps, "ms");
                         run.Record("predicted step", Math.Max(0, wall - here + (slowest.Value.Seconds * 1e3)) / _steps, "ms");
                     }
                 }
 
-                run.Record("simulated transfers", _links.Values.Sum(l => l.Count), "transfers");
+                run.Record("simulated transfers", links.Sum(l => l.Value.Count), "transfers");
                 var inv = CultureInfo.InvariantCulture;
                 run.Add(new ProfileTable("simulated links", ["from", "to", "transfers", "bytes", "simulated ms"],
-                    [.. _links.OrderByDescending(l => l.Value.Seconds).Select(l => (IReadOnlyList<string>)
+                    [.. links.OrderByDescending(l => l.Value.Seconds).Select(l => (IReadOnlyList<string>)
                         [l.Key.From.ToString(inv), l.Key.To.ToString(inv), l.Value.Count.ToString(inv), l.Value.Bytes.ToString(inv), (l.Value.Seconds * 1e3).ToString("F3", inv)])]));
             }
         }
