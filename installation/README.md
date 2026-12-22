@@ -52,6 +52,7 @@ runs `idrak doctor --android`, which also checks the GPU device node.
 | `IDRAK_VULKAN_DEFAULT=1` | Prefer a Vulkan device as `Device.Default` when no CUDA device is present. |
 | `IDRAK_HIP_DEFAULT=1` | Prefer a HIP device as `Device.Default` (after CUDA, before Vulkan); see [hip.md](hip.md) for the other HIP settings. |
 | `IDRAK_VULKAN_WIDTH` | Force the Vulkan kernels' workgroup width instead of the measured one (diagnostics only). |
+| `IDRAK_VULKAN_HANDOFF_CHECK=0` | Offer the Vulkan kernels whose workgroups hand each other their writes (the fused residual and norm pass, decoding attention's block lane) without the check each device runs once per driver when it opens; a device that fails the check composes them instead and says so in its verbose output and `idrak devices` (`workgroup hand-off`). `IDRAK_VULKAN_HIDE=memorymodel` takes them away (diagnostics only). |
 | `IDRAK_AUTOTUNE=0` | Use the formulas only, no on-device measuring (diagnostics only). |
 | `IDRAK_CPU_VECTORS` | The CPU's vector paths: `auto` (default: the platform's intrinsics, else portable 128-bit vectors where the runtime reports none), `native`, `portable` or `scalar`; the same results, for comparing speed. |
 | `IDRAK_MEMORY_REFRESH_MS` | How long a reading of the system's memory (/proc/meminfo, the cgroup limit) is kept before it is read again (default 250). |

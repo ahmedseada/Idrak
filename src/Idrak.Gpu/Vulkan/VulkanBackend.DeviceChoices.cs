@@ -6,8 +6,9 @@ using System.Globalization;
 namespace Idrak.Gpu.Vulkan;
 
 // The device's own measured choices kept in the tuning cache file (the descriptor mode and the batches, the storage
-// memory, the kernel width), each at a slot of its own: read into an array by slot (CachedChoices), written back by slot
-// (CacheChoices). A line's name is parsed into its slot; nothing is looked up by name.
+// memory, the kernel width, the workgroups' hand-off check), each at a slot of its own: read into an array by slot
+// (CachedChoices), written back by slot (CacheChoices). A line's name is parsed into its slot; nothing is looked up by
+// name.
 internal sealed partial class VulkanBackend
 {
     private const int PushSlot = 0, StorageSlot = 7, StorageTimingsSlot = 8, WidthSlots = 9;
@@ -22,7 +23,10 @@ internal sealed partial class VulkanBackend
     // The width probe's choice for a formula width (a power of two) at log2 of it.
     private static int WidthSlot(int formula) => WidthSlots + System.Numerics.BitOperations.Log2((uint)formula);
 
-    private const int ChoiceSlots = WidthSlots + 32;
+    // The workgroups' hand-off check's verdict (VulkanBackend.HandOff.cs), after the widths' slots.
+    private const int HandOffSlot = WidthSlots + 32;
+
+    private const int ChoiceSlots = HandOffSlot + 1;
 
     // A slot's name in the file (after the device's TuningKey).
     private static string SlotName(int slot) => slot switch
@@ -36,6 +40,7 @@ internal sealed partial class VulkanBackend
         6 => "batch-us/sets",
         StorageSlot => StorageKey,
         StorageTimingsSlot => StorageTimingsKey,
+        HandOffSlot => HandOffKey,
         _ => string.Create(CultureInfo.InvariantCulture, $"width4/{1 << (slot - WidthSlots)}"),
     };
 
@@ -55,6 +60,11 @@ internal sealed partial class VulkanBackend
         if (name.SequenceEqual(StorageTimingsKey))
         {
             return StorageTimingsSlot;
+        }
+
+        if (name.SequenceEqual(HandOffKey))
+        {
+            return HandOffSlot;
         }
 
         int slash = name.LastIndexOf('/');

@@ -190,8 +190,12 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>The optional features this backend's kernels may use (the device's, as IDRAK_VULKAN_HIDE lowers them).</summary>
     internal VulkanFeatureSet Features => _features;
 
-    /// <summary>Whether this backend's kernels may use every feature of <paramref name="features"/>.</summary>
-    internal bool Has(VulkanFeatures features) => _features.Has(features);
+    /// <summary>
+    /// Whether this backend's kernels may use every feature of <paramref name="features"/>: the Vulkan memory model not
+    /// where the workgroups' hand-off failed its check (VulkanBackend.HandOff.cs), as IDRAK_VULKAN_HIDE=memorymodel would.
+    /// </summary>
+    internal bool Has(VulkanFeatures features) =>
+        _features.Has(features) && ((features & VulkanFeatures.MemoryModel) == 0 || !_handOffRefused);
 
     // The process's instance (the cooperative-matrix lists are read through it).
     internal static IntPtr Instance => s_instance;

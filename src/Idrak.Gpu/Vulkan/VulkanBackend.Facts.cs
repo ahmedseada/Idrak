@@ -123,6 +123,7 @@ internal sealed unsafe partial class VulkanBackend
         return
         [
             new("kernel width", string.Create(culture, $"{Width} ({WidthChoice})")),
+            new("workgroup hand-off", HandOffChoice),
             new("subgroup sizes", string.Create(culture, $"{Facts.MinSubgroupSize}-{Facts.MaxSubgroupSize}, default {Facts.SubgroupSize}")),
             new("subgroup size control", SubgroupSizeControl
                 ? string.Create(culture, $"on{(FullSubgroups ? ", full subgroups" : "")}; at width {Width}: {(candidates.Length == 0 ? "none" : string.Join(", ", candidates))}")
