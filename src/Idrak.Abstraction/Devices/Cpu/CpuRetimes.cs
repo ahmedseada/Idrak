@@ -36,6 +36,20 @@ internal static class CpuRetimes
     internal static bool QuietAlways = Names(Environment.GetEnvironmentVariable(HideVariable), "tune.quiet");
 
     /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "tune.cold" times a stored weight's product candidates on the weight itself, warm in the
+    /// cache after the first run (as before), where otherwise, while the CPU holds more than its caches do, each run reads one
+    /// of the weight's copies rotated past them, cold, as a step reading every weight once does (CpuBackend's ColdLanes).
+    /// </summary>
+    internal static bool ColdHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "tune.cold");
+
+    /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "retime.group" gives each choice of a grouped or gate/up pass a point of its own in the pass
+    /// (as before), where otherwise the pass's choices share one point (GroupPoint), so its segment holds the whole pass's
+    /// work whichever lanes run.
+    /// </summary>
+    internal static bool GroupHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "retime.group");
+
+    /// <summary>
     /// Whether IDRAK_CPU_HIDE's "rows.stream" takes the few-row product over float32 rows away (CpuBackend.FewRowsOverRows,
     /// B's rows transposed in registers as they are read): a few rows of x by a B transposed (MatMul's transposeB) by the
     /// tiles then, the same bits.
@@ -47,7 +61,7 @@ internal static class CpuRetimes
     private static readonly Action<int, string>?[] s_keep = new Action<int, string>?[PassRetimes.Capacity];
     private static readonly string?[] s_how = new string?[PassRetimes.Capacity];     // a decided set's way, kept with it
     private static readonly HostClock s_clock = new();
-    private static long s_uses;
+    private static long s_uses;                                             // the launches so far: every use's, a group's, a pass end's
     private static int s_thread;                                            // the thread whose pass is timed (0: none yet)
 
     // The host's clock as a pass's points: each point's time, and whether a measurement ran in the segment it starts.
@@ -85,9 +99,10 @@ internal static class CpuRetimes
         foreach (var name in (setting ?? "").Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
             if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.cold", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
@@ -135,9 +150,10 @@ internal static class CpuRetimes
     /// <summary>
     /// A use of the open tie <paramref name="code"/> in the pass: the lane its turn runs (the set's standing lane where
     /// another thread holds the sets), or −1 where its set is gone (the caller measures again); the sets ready decided,
-    /// their choices kept.
+    /// their choices kept. <paramref name="point"/>: the launch of the grouped product the use is a choice of
+    /// (GroupPoint), its uses one point of the pass; 0: a launch of its own.
     /// </summary>
-    internal static int Use(int code)
+    internal static int Use(int code, long point = 0)
     {
         PassRetimes.IsCode(code, out int index);
         int thread = Environment.CurrentManagedThreadId, owner = Volatile.Read(ref s_thread);
@@ -156,7 +172,8 @@ internal static class CpuRetimes
             }
 
             s_thread = thread;
-            int lane = s_sets.Use(index, ++s_uses, s_clock);
+            // A group's uses share its launch (one point of the pass); any other use is a launch of its own.
+            int lane = s_sets.Use(index, point != 0 ? point : Interlocked.Increment(ref s_uses), s_clock);
             s_sets.Drain(s_clock);
             for (int ready; (ready = s_sets.Ready()) >= 0;)
             {
@@ -212,7 +229,7 @@ internal static class CpuRetimes
 
         try
         {
-            s_sets.End(++s_uses, s_clock);
+            s_sets.End(Interlocked.Increment(ref s_uses), s_clock);
             s_sets.Drain(s_clock);
         }
         finally
@@ -220,6 +237,15 @@ internal static class CpuRetimes
             s_gate.Exit();
         }
     }
+
+    /// <summary>
+    /// A launch for the choices of one grouped product (the queries', keys' and values' weights; the gate and up), which the
+    /// grouped call hands to each of its choices' uses (Use's <c>point</c>): they share one point of the pass, so the
+    /// point's segment holds the group's whole work (each lane's own product and the described lane's fused pass alike),
+    /// and of the open ties used there one takes its sample while the others run the lane they stand for
+    /// (PassRetimes.Alone). 0 with IDRAK_CPU_HIDE's retime.group (a point a choice, as before) or retime.pass.
+    /// </summary>
+    internal static long GroupPoint() => Hidden || GroupHidden ? 0 : Interlocked.Increment(ref s_uses);
 
     /// <summary>A measurement ran inside the pass: the segment it ran in is taken again.</summary>
     internal static void Measured()

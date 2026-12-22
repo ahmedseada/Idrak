@@ -23,6 +23,14 @@ internal static class CpuTuning
     internal static CpuInfo Machine => CpuInfo.Current;
 
     /// <summary>
+    /// The bytes the caches hold together, as the machine reports them: its last level (L3) and every core's L2 (a last level
+    /// that does not hold the lines of the levels below it adds to them; a machine without an L3, its L2s alone), a hybrid
+    /// processor's cores each counted at the largest core's share. A measurement reads twice as much between two reads of a
+    /// weight to time it from memory.
+    /// </summary>
+    internal static long CacheBytes => Math.Max(0, Machine.L3) + (long)Machine.L2 * Math.Max(1, Machine.PhysicalCores);
+
+    /// <summary>
     /// Element-wise work (≈ element operations) from which host loops split across threads: where the operands of a binary
     /// loop (two inputs, an output, about 16 bytes per element) fill one core's L2, since below that one core streams them
     /// from its own cache faster than a parallel loop starts. 1 MiB L2 → 65,536.

@@ -298,6 +298,9 @@ public static class MappedWeights
         Interlocked.Add(ref s_mappedBytes, bytes);
     }
 
+    /// <summary>The bytes of the weights read in place now (mapped, not yet released).</summary>
+    internal static long HeldBytes => Interlocked.Read(ref s_mappedBytes) - Interlocked.Read(ref s_releasedBytes);
+
     /// <summary>A weight of <paramref name="bytes"/> read in place was released (its mapping closed).</summary>
     public static void CountReleased(long bytes)
     {

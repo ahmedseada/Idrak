@@ -157,18 +157,21 @@ internal sealed partial class CpuBackend
     // integers by their byte planes, run on its own as the float product is (its own bits).
     private const int FloatLaneId = 15;
 
-    // Whether a lane runs a product on its own, not as a part of a pass of the described lane's tiles (the float product,
-    // the float32 twin).
-    private static bool OwnLane(int lane) => KindOf(lane) is ProductLaneId or FloatLaneId;
+    // Whether a lane runs a product on its own, not as a part of a pass of the described lane's tiles (the float product's
+    // two, the float32 twin).
+    private static bool OwnLane(int lane) => KindOf(lane) is ProductLaneId or RowsLaneId or FloatLaneId;
 
     // The float product's kind of lane, a candidate for float32 rows (DescribedPlan.FloatRows): x by W as the float32 product
     // takes a B transposed by its tiles at any rows (W's rows packed a block at a time as it reads them; ProductOverRows),
     // measured against the described lane's at each shape, the faster kept. Its sums are MatMul's, the described lane's
     // float32 sums run in an order of their own: the lane kept decides a float32 weight's last bits, each within float32's
-    // rounding of the float64 sum (every candidate held to its type's bound). (The few-row kernel, FewRowsOverRows, is no
-    // candidate here: timed on a weight warm in the cache, as the measured choice times its candidates, it beat the
-    // described lane where a decoding step reading the weight from memory ran slower by it.)
+    // rounding of the float64 sum (every candidate held to its type's bound).
     private const int ProductLaneId = 12;
+
+    // The float product's few-row kind of lane, a candidate for float32 rows at up to CpuTuning.FewRows rows of x where its
+    // kernel runs here (RowsKernelRuns): FewRowsOverRows, W's rows transposed in registers as they are read (RowsOverRows),
+    // MatMul's sums as the tiles' (the same bits).
+    private const int RowsLaneId = 10;
 
     // The product of x by float32 rows (W [n, k] where they lie, its rows `lane.RowBytes` apart) by the float32 product's tiles.
     private static unsafe void ProductOverRows(StoredLane lane, float[] x, float[] y, int m, int n, int k)
@@ -176,6 +179,19 @@ internal sealed partial class CpuBackend
         fixed (float* a = x, w = lane.Words, c = y)
         {
             Product(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, ldb: lane.RowBytes / 4, tiles: true);
+        }
+    }
+
+    // The same product by the few-row kernel (RowsLaneId); by the tiles where it does not take the shape (more rows than
+    // CpuTuning.FewRows: a lane recorded for a few rows read for more), the same bits either way.
+    private static unsafe void RowsOverRows(StoredLane lane, float[] x, float[] y, int m, int n, int k)
+    {
+        fixed (float* a = x, w = lane.Words, c = y)
+        {
+            if (!FewRowsOverRows(new ProductShape(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, k, null, 0, (long)m * k, (long)k * n, lane.RowBytes / 4)))
+            {
+                ProductOverRows(lane, x, y, m, n, k);
+            }
         }
     }
 
@@ -232,7 +248,8 @@ internal sealed partial class CpuBackend
     private static bool NarrowOf(int lane) => (lane & NarrowLane) != 0;
 
     // A lane's name: its kind's, the instruction set where it is not the portable one, and a 128-bit twin's vectors.
-    private static string LaneName(int lane) => KindOf(lane) == ProductLaneId ? "the float32 product (W's rows packed as it reads them)" : (InstructionsOf(lane) switch
+    private static string LaneName(int lane) => KindOf(lane) == ProductLaneId ? "the float32 product (W's rows packed as it reads them)"
+        : KindOf(lane) == RowsLaneId ? "the float32 product's few rows (W's rows transposed in registers as it reads them)" : (InstructionsOf(lane) switch
     {
         Instructions.Avx2 => DescribedLaneName + " by AVX2 and FMA",
         Instructions.Vnni => DescribedLaneName + " by AVX-VNNI",
@@ -245,7 +262,7 @@ internal sealed partial class CpuBackend
         + (KindOf(lane) == FloatLaneId ? ", 16-bit integers by the float32 lane" : "");
 
     // A lane's short name in a measurement's times (its kind's first word, its instruction set's, and /128 for a 128-bit twin).
-    private static string LaneShortName(int lane) => KindOf(lane) == ProductLaneId ? "product" : DescribedLaneName.Split(' ')[0] + InstructionsOf(lane) switch
+    private static string LaneShortName(int lane) => KindOf(lane) == ProductLaneId ? "product" : KindOf(lane) == RowsLaneId ? "product/rows" : DescribedLaneName.Split(' ')[0] + InstructionsOf(lane) switch
     {
         Instructions.Avx2 => "/avx2",
         Instructions.Vnni => "/avx-vnni",
@@ -337,14 +354,15 @@ internal sealed partial class CpuBackend
         /// <summary>
         /// The lanes a product of <paramref name="m"/> rows of x takes as candidates: all of them, the 128-bit twins at any
         /// rows (their kernels for a row alone on 128-bit vectors too), but a lane whose one-row kernels alone differ
-        /// (DepositLaneId's) for a row of x alone.
+        /// (DepositLaneId's) for a row of x alone, and the float product's few-row lane (RowsLaneId) for at most
+        /// CpuTuning.FewRows rows.
         /// </summary>
         public LaneList ForRows(int m)
         {
             var kept = default(LaneList);
             for (int i = 0; i < Count; i++)
             {
-                if (!(KindOf(this[i]) == DepositLaneId && m != 1))
+                if (!(KindOf(this[i]) == DepositLaneId && m != 1) && !(KindOf(this[i]) == RowsLaneId && m > CpuTuning.FewRows))
                 {
                     kept = kept.With(this[i]);
                 }
@@ -1938,6 +1956,12 @@ internal sealed partial class CpuBackend
 
         /// <summary>The product by <paramref name="lane"/>: all of y written.</summary>
         void Run(int lane);
+
+        /// <summary>The weight's rows as the product reads them (a cold measurement's copies are made of them: ColdLanes).</summary>
+        StoredLane Weight { get; }
+
+        /// <summary>The product by <paramref name="lane"/> over <paramref name="weight"/> (a copy of the weight's rows): all of y written.</summary>
+        void RunOver(int lane, in StoredLane weight);
     }
 
     /// <summary>
@@ -2083,7 +2107,8 @@ internal sealed partial class CpuBackend
 
     // The shape's lane of `product`: settled on its weight (`lanes`, at the rows' class) in this generation, else the
     // machine's record or a measurement now (Measure).
-    private static int Chosen<TC>(in TC product, ProductLanes lanes, int m, int n, int k) where TC : struct, ILaneChoice
+    // `point`: the grouped product's launch its choices share (CpuRetimes.GroupPoint), 0 for a product alone.
+    private static int Chosen<TC>(in TC product, ProductLanes lanes, int m, int n, int k, long point = 0) where TC : struct, ILaneChoice
     {
         if (lanes.TryGet(RowsClass(m), Volatile.Read(ref s_lanesForgotten), Volatile.Read(ref s_productTiesDecided), out int known))
         {
@@ -2092,13 +2117,13 @@ internal sealed partial class CpuBackend
                 return known;
             }
 
-            if (CpuRetimes.Use(known) is int lane and >= 0)
+            if (CpuRetimes.Use(known, point) is int lane and >= 0)
             {
                 return lane;                                                // a tie re-timed in the pass: its turn's lane
             }
         }
 
-        return Measure(product, lanes, m, n, k);
+        return Measure(product, lanes, m, n, k, point);
     }
 
     // How many times this process's choices were forgotten (ForgetChoices, tests): a lane a plan kept from an earlier
@@ -2135,7 +2160,7 @@ internal sealed partial class CpuBackend
     // candidate unmeasured (recorded as the only one); without measuring (CpuTuning.Autotune off), the product's
     // unmeasured lane.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Measure<TC>(TC product, ProductLanes settled, int m, int n, int k) where TC : struct, ILaneChoice
+    private static int Measure<TC>(TC product, ProductLanes settled, int m, int n, int k, long point = 0) where TC : struct, ILaneChoice
     {
         // The unmeasured lane where it is among the candidates (the vector paths allowed may leave it out), else the first.
         int count = Math.Clamp(product.Count, 1, MostCandidates);
@@ -2147,13 +2172,14 @@ internal sealed partial class CpuBackend
 
         int best = count > 1 && listed ? product.Unmeasured : product.Candidate(0);
         int rows = RowsClass(m), generation = Volatile.Read(ref s_lanesForgotten);
-        string file = count > 1 ? LaneFileKey(product, m, n, k) : "", variant = count > 1 ? LaneVariant(product, count) : "";
+        bool cold = count > 1 && WeightsCold;                               // timed as a step reading the weight from memory
+        string file = count > 1 ? LaneFileKey(product, m, n, k) : "", variant = count > 1 ? LaneVariant(product, count) + (cold ? "/cold" : "") : "";
         Span<int> candidates = stackalloc int[MostCandidates];
         if (count == 1)
         {
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k), $"{LaneName(best)} (the only candidate)");
         }
-        else if (RecordedTurn(settled, rows, generation, file, variant, CandidatesOf(product, count, candidates), out bool open) is { } read)
+        else if (RecordedTurn(settled, rows, generation, file, variant, CandidatesOf(product, count, candidates), out bool open, point) is { } read)
         {
             if (open)
             {
@@ -2168,8 +2194,10 @@ internal sealed partial class CpuBackend
         {
             // Every candidate timed alike (CpuChoices.RoundTimes: settled in turns, then rounds forwards and backwards,
             // each one's median), none timed against a holder and none given a head start; the fastest kept for the
-            // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick).
-            var each = new ChoiceRuns<TC>(product);
+            // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick). Cold (WeightsCold): each run over the next
+            // of the weight's copies rotated past the caches (ColdLanes).
+            var copies = cold ? ColdLanes(product.Weight, n) : null;
+            var each = new ChoiceRuns<TC>(product, copies);
             var tie = new List<int>();
             double[] times;
             long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
@@ -2185,7 +2213,7 @@ internal sealed partial class CpuBackend
 
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{LaneName(best)} ({string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
+                    $"{LaneName(best)} ({(copies is null ? "" : $"cold, over {copies.Length} copies: ")}{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
             CpuChoices.Keep(file, variant, best.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (tie.Count > 1)
             {
@@ -2255,11 +2283,62 @@ internal sealed partial class CpuBackend
     }
 
     // A product's candidates as RoundTimes runs them.
-    private struct ChoiceRuns<TC>(TC product) : CpuChoices.ICandidates where TC : struct, ILaneChoice
+    // `cold`: the weight's copies (ColdLanes), each run over the next of them, so each reads its rows from memory as a step
+    // does; null: the weight itself.
+    private struct ChoiceRuns<TC>(TC product, StoredLane[]? cold) : CpuChoices.ICandidates where TC : struct, ILaneChoice
     {
         private TC _product = product;
+        private int _next;
 
-        public void Run(int index) => _product.Run(_product.Candidate(index));
+        public void Run(int index)
+        {
+            if (cold is null)
+            {
+                _product.Run(_product.Candidate(index));
+                return;
+            }
+
+            _product.RunOver(_product.Candidate(index), cold[_next]);
+            _next = _next + 1 == cold.Length ? 0 : _next + 1;
+        }
+    }
+
+    // Whether a weight's product candidates are timed cold: where the CPU holds more than its caches do (its own memory in
+    // use, and the weights read in place from files' mappings: CpuTuning.CacheBytes), a step reads every weight once between
+    // two uses of one, so each use reads it from memory, and the candidates are timed so (ColdLanes); else on the weight
+    // itself, which the step finds in the cache. IDRAK_CPU_HIDE=tune.cold: on the weight itself always, as before.
+    private static bool WeightsCold => !CpuRetimes.ColdHidden && Instance._memory.Usage.InUse + MappedWeights.HeldBytes > CpuTuning.CacheBytes;
+
+    // The most copies a cold measurement makes of a weight (ColdLanes): a weight smaller than twice the caches over them is
+    // read as much between its reads as they hold.
+    private const int MostColdCopies = 4096;
+
+    // Copies of a weight's rows for a cold measurement (WeightsCold), each an array of its own: as many as take twice what
+    // the caches hold (CpuTuning.CacheBytes, at most MostColdCopies), so between two runs over one copy the runs over the
+    // others read it out of every level (rotated past the last level alone, the copies of a weight read in a few
+    // microseconds came back faster than memory reads: a last level that does not hold the levels below it); the weight
+    // alone where it takes that much itself. Each copy holds the rows the product reads (from the weight's first byte: a
+    // row's codes and its scale where they lie in it) and a cache line past them.
+    private static StoredLane[] ColdLanes(in StoredLane weight, int n)
+    {
+        long reach = 2 * CpuTuning.CacheBytes;
+        long bytes = Math.Min((long)weight.Words.Length * sizeof(float), weight.Offset + (long)n * weight.RowBytes + CpuTuning.Machine.CacheLine);
+        if (bytes >= reach || bytes <= 0)
+        {
+            return [weight];
+        }
+
+        var source = System.Runtime.InteropServices.MemoryMarshal.AsBytes(weight.Words.AsSpan())[..(int)bytes];
+        int words = (int)((bytes + sizeof(float) - 1) / sizeof(float));
+        var copies = new StoredLane[(int)Math.Min(MostColdCopies, (reach + bytes - 1) / bytes)];
+        for (int c = 0; c < copies.Length; c++)
+        {
+            var copy = GC.AllocateUninitializedArray<float>(words);
+            source.CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(copy.AsSpan()));
+            copies[c] = weight with { Words = copy, Length = words };
+        }
+
+        return copies;
     }
 
     // The product's candidates, into `into`.
@@ -2278,7 +2357,8 @@ internal sealed partial class CpuBackend
     // (`open` true), the code then settled on the weight so its later uses take their turns too: every weight of the shape
     // takes them, and each sample covers every place the pass runs it. Null where the record holds neither (or the code's
     // set is gone: measured again).
-    internal static int? RecordedTurn(ProductLanes settled, int rows, int generation, string file, string variant, ReadOnlySpan<int> candidates, out bool open)
+    internal static int? RecordedTurn(ProductLanes settled, int rows, int generation, string file, string variant, ReadOnlySpan<int> candidates, out bool open,
+        long point = 0)
     {
         open = false;
         if (RecordedChoice(file, variant, candidates) is not { } recorded)
@@ -2291,7 +2371,7 @@ internal sealed partial class CpuBackend
             return recorded;
         }
 
-        if (CpuRetimes.Use(recorded) is not (int turn and >= 0))
+        if (CpuRetimes.Use(recorded, point) is not (int turn and >= 0))
         {
             return null;
         }
@@ -2429,21 +2509,31 @@ internal sealed partial class CpuBackend
 
         public int Unmeasured => described.Unmeasured;
 
-        public void Run(int laneId)
+        public StoredLane Weight => lane;
+
+        public void Run(int laneId) => RunOver(laneId, lane);
+
+        public void RunOver(int laneId, in StoredLane weight)
         {
             if (KindOf(laneId) == ProductLaneId)
             {
-                ProductOverRows(lane, x, y, m, n, k);
+                ProductOverRows(weight, x, y, m, n, k);
+                return;
+            }
+
+            if (KindOf(laneId) == RowsLaneId)
+            {
+                RowsOverRows(weight, x, y, m, n, k);
                 return;
             }
 
             if (KindOf(laneId) == FloatLaneId)
             {
-                FormatProduct<DescribedFormat, DescribedKernels>(described.Twin, TwinLane(laneId), lane, x, y, m, n, k);
+                FormatProduct<DescribedFormat, DescribedKernels>(described.Twin, TwinLane(laneId), weight, x, y, m, n, k);
                 return;
             }
 
-            FormatProduct<DescribedFormat, DescribedKernels>(described, laneId, lane, x, y, m, n, k);
+            FormatProduct<DescribedFormat, DescribedKernels>(described, laneId, weight, x, y, m, n, k);
         }
     }
 
@@ -2488,6 +2578,12 @@ internal sealed partial class CpuBackend
         if (KindOf(described.Lanes[index]) == ProductLaneId)
         {
             ProductOverRows(stored, x, y, m, n, k);
+            return true;
+        }
+
+        if (KindOf(described.Lanes[index]) == RowsLaneId)
+        {
+            RowsOverRows(stored, x, y, m, n, k);
             return true;
         }
 
@@ -2551,7 +2647,8 @@ internal sealed partial class CpuBackend
 
     // 2 or 3 weights of one description sharing x: each by its own lane for the shape among the described lane's candidates
     // (measured here first where it has not been), then one pass (FormatMany), so each output is its own product's, bit for
-    // bit; false where the described lane does not read the description at k.
+    // bit; false where the described lane does not read the description at k. The lanes are asked at one point of the pass
+    // (CpuRetimes.GroupPoint), so a tie re-timed there is timed over the group's whole work, whichever lanes run it.
     private static bool DescribedGrouped(TypeDescription description, float[] x, int m, int k, ThreeProducts products, int count)
     {
         FusedInHardware.Ensure();
@@ -2567,42 +2664,40 @@ internal sealed partial class CpuBackend
         }
 
         ThreeParts parts = new();
+        long point = CpuRetimes.GroupPoint();
         for (int j = 0; j < count; j++)
         {
             var (values, output, n) = products[j];
             var lane = codes is null ? new StoredLane(D(values), values.Length, k, RowBytesOf(description, k)) : RowCodesLane(description, D(values), values.Length, k);
             float[] y = D(output);
-            var candidates = new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k);
-            int chosen = Chosen(candidates, LanesOf(values), m, n, k);
-            if (OwnLane(chosen))
-            {
-                candidates.Run(chosen);                                  // (the float product's or the twin's: its own, not a pass's part)
-                parts[j] = new RowPart(lane, y, 0, chosen);
-                continue;
-            }
-
-            parts[j] = new RowPart(lane, y, n, chosen);
+            parts[j] = new RowPart(lane, y, n, Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), LanesOf(values), m, n, k, point));
         }
 
-        // The parts the float product ran (none columns left) out of the pass.
+        RunParts(described, codes ?? description, x, m, k, ref parts, count);
+        return true;
+    }
+
+    // A group's parts by the lanes chosen for them: each lane that runs its product on its own (OwnLane: the float product's,
+    // the float32 twin) by itself, then the rest in one pass (FormatMany).
+    private static void RunParts(DescribedFormat described, TypeDescription description, float[] x, int m, int k, ref ThreeParts parts, int count)
+    {
         int kept = 0;
         for (int j = 0; j < count; j++)
         {
-            if (parts[j].N > 0)
+            var part = parts[j];
+            if (OwnLane(part.LaneId))
             {
-                parts[kept++] = parts[j];
+                new LaneCandidates(described, description, part.Lane, x, part.Y, m, part.N, k).Run(part.LaneId);
+                continue;
             }
+
+            parts[kept++] = part;
         }
 
-        if (kept == 0)
+        if (kept > 0)
         {
-            return true;
+            FormatMany<DescribedFormat, DescribedKernels>(described, ((ReadOnlySpan<RowPart>)parts)[..kept], x, m, k);
         }
-
-        count = kept;
-
-        FormatMany<DescribedFormat, DescribedKernels>(described, ((ReadOnlySpan<RowPart>)parts)[..count], x, m, k);
-        return true;
     }
 
     // Products of 2 or 3 weights of one description sharing x (the queries, keys and values; the gate and up) by the
@@ -2693,8 +2788,10 @@ internal sealed partial class CpuBackend
     // The gate and up products (products[0], [1], one description, n columns each) and act(gate) · up into `hidden`: each
     // by its own lane for the shape among the described lane's candidates (measured here first where it has not been), then
     // one pass whose tiles make both products' outputs of their columns and rows of x and their activation
-    // (GatedMany). Where either's lane is the float32 product (a float32 weight's measured choice), the grouped products,
-    // then the activation over them. False where the described lane does not read the description at k.
+    // (GatedMany). Where either's lane runs its product on its own (OwnLane: the float product's, a float32 weight's
+    // measured choice), the two products by the lanes asked (RunParts), then the activation over them. The two lanes are
+    // asked once, at one point of the pass (CpuRetimes.GroupPoint), so a tie re-timed there is timed over the pair's whole
+    // work, whichever lanes run it. False where the described lane does not read the description at k.
     private static unsafe bool DescribedGatedPair(TypeDescription description, float[] x, int m, int k, ThreeProducts products, float[] hidden, int activation)
     {
         FusedInHardware.Ensure();
@@ -2710,19 +2807,20 @@ internal sealed partial class CpuBackend
 
         ThreeParts parts = new();
         bool tiled = true;
+        long point = CpuRetimes.GroupPoint();
         for (int j = 0; j < 2; j++)
         {
             var (values, output, n) = products[j];
             var lane = codes is null ? new StoredLane(D(values), values.Length, k, RowBytesOf(description, k)) : RowCodesLane(description, D(values), values.Length, k);
             float[] y = D(output);
-            int chosen = Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), LanesOf(values), m, n, k);
+            int chosen = Chosen(new LaneCandidates(described, codes ?? description, lane, x, y, m, n, k), LanesOf(values), m, n, k, point);
             tiled &= !OwnLane(chosen);
             parts[j] = new RowPart(lane, y, n, chosen);
         }
 
         if (!tiled)
         {
-            DescribedGrouped(description, x, m, k, products, 2);
+            RunParts(described, codes ?? description, x, m, k, ref parts, 2);
             fixed (float* g = D(products[0].Output), u = D(products[1].Output), h = hidden)
             {
                 Gated(g, u, h, (long)m * products[0].Columns, activation);
@@ -7535,13 +7633,21 @@ internal sealed partial class CpuBackend
         }
 
         // The integer arithmetic's int8 dot products take AVX2's multiply-adds where its unsigned codes are at most 127 and
-        // a byte plane each (DescribedPlan.PairsFit). Float32 rows take the float32 product's tiles (ProductLaneId) as a
-        // candidate beside the described lane's: the faster at each shape is kept (a decoding step's row reads every weight
-        // once, its rows a stream each by the described lane's dot products; a prompt's rows reuse each weight, the tiles).
+        // a byte plane each (DescribedPlan.PairsFit). Float32 rows take the float32 product's tiles (ProductLaneId) and, where
+        // its kernel runs, its few-row kernel (RowsLaneId) as candidates beside the described lane's: the faster at each shape
+        // is kept (a decoding step's row reads every weight once, its rows a stream each by the described lane's dot
+        // products; a prompt's rows reuse each weight, the tiles).
         public LaneList Lanes => plan.Mode == DescribedMode.Integer
             ? default(LaneList).WithKind(DescribedLaneId, dots: true, pairs: plan.P == 1 && plan.PairsFit).WithDeposits(plan.Natural is { DepositSteps: true }, plan.P == 1 && plan.PairsFit)
                 .WithExact(plan.Exact is not null, plan.P == 1 && plan.PairsFit).WithFloatTwin(plan.FloatTwin is not null)
-            : plan.FloatRows ? default(LaneList).WithKind(DescribedLaneId).With(LaneOf(ProductLaneId, Instructions.Portable)) : default(LaneList).WithKind(DescribedLaneId);
+            : plan.FloatRows ? FloatRowsLanes(k) : default(LaneList).WithKind(DescribedLaneId);
+
+        // Float32 rows' candidates: the described lane's, the float product's tiles, and its few-row kernel where it runs.
+        private static LaneList FloatRowsLanes(int k)
+        {
+            var lanes = default(LaneList).WithKind(DescribedLaneId).With(LaneOf(ProductLaneId, Instructions.Portable));
+            return RowsKernelRuns(k) ? lanes.With(LaneOf(RowsLaneId, Instructions.Portable)) : lanes;
+        }
 
         public int First => DescribedLaneId;
 

@@ -15,7 +15,7 @@ internal abstract partial class Tests
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
-        ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass)", CpuTiesInPass),
+        ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
@@ -501,9 +501,11 @@ internal abstract partial class Tests
         }
 
         var hidden = CpuRetimes.Hidden;
+        var groupHidden = CpuRetimes.GroupHidden;
         try
         {
             CpuRetimes.Hidden = false;
+            CpuRetimes.GroupHidden = false;                                // the grouped play's points (IDRAK_CPU_HIDE=retime.group may be set)
             CpuRetimes.Forget();
             static void Spin(double us)
             {
@@ -658,6 +660,34 @@ internal abstract partial class Tests
                     $"a tie alone at one place a pass is timed to the pass's end, not over the work after it ({decided} after {passes} passes: {how})");
             }
 
+            // Two ties asked at one point (CpuRetimes.GroupPoint, as a grouped pass asks its parts' lanes), the group's work after
+            // both: each sample is the whole group's work (not the moment between two choices), one set sampling while the
+            // other runs the lane it stands for, and each decides by its own lane's cost.
+            CpuRetimes.Forget();
+            {
+                int decidedA = -1, decidedB = -1, groups = 0;
+                string howA = "", howB = "";
+                int a = CpuRetimes.Open([7, 9], (lane, way) => (decidedA, howA) = (lane, way));
+                int b = CpuRetimes.Open([2, 1], (lane, way) => (decidedB, howB) = (lane, way));
+                for (; groups < 4000 && (decidedA < 0 || decidedB < 0); groups++)
+                {
+                    long point = CpuRetimes.GroupPoint();
+                    int la = decidedA >= 0 ? decidedA : CpuRetimes.Use(a, point);
+                    int lb = decidedB >= 0 ? decidedB : CpuRetimes.Use(b, point);
+
+                    Spin(60 + (la == 9 ? 40 : 0) + (lb == 1 ? 40 : 0));
+                }
+
+                static List<double> Samples(string how) =>
+                    [.. how.Split('=').Skip(1).Select(part => double.Parse(part.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture))];
+                Check(decidedA == 7 && decidedB == 2 && Samples(howA) is { Count: 2 } sa && sa.All(us => us >= 50) && Samples(howB) is { Count: 2 } sb && sb.All(us => us >= 50)
+                      && !CpuRetimes.Pending,
+                    $"two ties at one point each decide by the group's work ({decidedA}, {decidedB} after {groups} groups: {howA}; {howB})");
+                CpuRetimes.GroupHidden = true;
+                Check(CpuRetimes.GroupPoint() == 0 && CpuRetimes.GroupPoint() == 0, "IDRAK_CPU_HIDE=retime.group: no group's point (a point a choice, as before)");
+                CpuRetimes.GroupHidden = false;
+            }
+
             // On another thread (a parallel loop's worker) while the sets are timed: the standing lane, untimed.
             CpuRetimes.Forget();
             int z = CpuRetimes.Open([4, 5], (_, _) => { });
@@ -675,6 +705,7 @@ internal abstract partial class Tests
         finally
         {
             CpuRetimes.Hidden = hidden;
+            CpuRetimes.GroupHidden = groupHidden;
             CpuRetimes.Forget();
         }
     }

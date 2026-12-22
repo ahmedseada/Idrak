@@ -14,7 +14,8 @@ internal abstract partial class Tests
     [
         ("cpu tuning: the formulas (the element-wise cut-over, the transpose tile) give the former constants on a 32 KiB L1 / 1 MiB L2 / 8-wide machine and scale with the reported caches", CpuTuningFormulas),
         ("cpu tuning: cut-overs, every vector path setting and one thread give the results of the fallback formulas, bit for bit", CpuTunedChoicesMatch),
-        ("cpu tuning: a few rows of x by float32 rows as stored: the float32 product's lane over [n, k] rows (its tiles) and MatMul with B transposed (the few-row kernel where it runs) give MatMul's bits over the weight transposed, and every other lane offered (the described lane's, and StoredMatMul's measured choice) the float64 sum within float32's rounding, for 1 to 9 rows, k and n off the kernels' steps, under every vector path setting and every width that runs, on one thread and with IDRAK_CPU_HIDE=rows.stream", CpuFloatRowsAsMatMul),
+        ("cpu tuning: a few rows of x by float32 rows as stored: the float32 product's lanes over [n, k] rows (its tiles, and its few-row kernel where it runs) and MatMul with B transposed give MatMul's bits over the weight transposed, and every other lane offered (the described lane's, and StoredMatMul's measured choice) the float64 sum within float32's rounding, for 1 to 9 rows, k and n off the kernels' steps, under every vector path setting and every width that runs, on one thread and with IDRAK_CPU_HIDE=rows.stream", CpuFloatRowsAsMatMul),
+        ("cpu tuning: while the CPU holds more than its caches do (CpuTuning.CacheBytes, from the machine), a stored weight's product candidates are timed over the weight's copies rotated past twice that (cold, as a step reading every weight once reads it); with IDRAK_CPU_HIDE=tune.cold on the weight itself", CpuColdMeasurement),
         ("cpu tuning: the machine's report parses", CpuTuningCache),
         ("cpu tuning: the CPU's memory is the system's (/proc/meminfo, the lowest cgroup v1 or v2 limit above the process with its usage less inactive file cache) where the runtime's figure is its heap budget (Mono), held to the runtime's heap limit where it has one (CoreCLR: unchanged), the runtime's where the system reports none; both listed, labelled", CpuSystemMemory),
         ("cpu tuning: the cores are named by their groups from /proc/cpuinfo and cpufreq (part numbers and highest frequencies, raw; the system's name where given; x86's model name as before)", CpuCoreGroups),
@@ -434,6 +435,57 @@ internal abstract partial class Tests
     // float32 product alone) and of B given transposed (MatMul's transposeB) against MatMul over the weight as a float32
     // master ([k, n]): one order, each output's terms fused in k's order, so the same bits whatever path, width or row count
     // runs (a few rows by the rows' own kernel, more by the tiles).
+    // A float32 weight's product measured fresh (a shape of its own, a tuning folder of the test's own) while the CPU holds
+    // more than its caches: its route names the cold copies; with tune.cold hidden, none.
+    internal static void CpuColdMeasurement(Device device)
+    {
+        if (device.Backend is not CpuBackend backend)
+        {
+            return;
+        }
+
+        long caches = CpuTuning.CacheBytes;
+        Check(caches > 0, $"the caches hold {caches} bytes");
+        using var held = Tensor.Zeros([(int)Math.Min(int.MaxValue / 2, caches / sizeof(float) + (1 << 20))], device);
+        var r = new Random(17);
+        string Measured(int k, int n)
+        {
+            float[] w = [.. Enumerable.Range(0, n * k).Select(_ => r.NextSingle() * 2 - 1)];
+            float[] x = [.. Enumerable.Range(0, k).Select(_ => r.NextSingle() * 2 - 1)];
+            using var xs = Tensor.From(x, [1, k], device);
+            using var stored = Tensor.Stored(Idrak.Abstraction.Types.F32.Type, System.Runtime.InteropServices.MemoryMarshal.AsBytes(w.AsSpan()), [n, k], device);
+            using var y = Tensor.Zeros([1, n], device);
+            backend.StoredMatMul(xs.Storage, stored.Storage, y.Storage, 1, n, k);
+            return ProductRoutes.Choices.TryGetValue($"cpu: described (1 values in 4 bytes) 1x{k}->{n}", out var chosen) ? chosen : "";
+        }
+
+        string? cache = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+        _ = CpuChoices.TryGet("test", "load", out _);                     // the machine's file read as it is set
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-cpu-cold-" + Guid.NewGuid().ToString("N"));
+        Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", folder);
+        bool hidden = CpuRetimes.ColdHidden;
+        try
+        {
+            CpuRetimes.ColdHidden = false;
+            string cold = Measured(1031, 257);
+            Check(cold.Contains("cold, over ", StringComparison.Ordinal), $"held past the caches: the candidates timed cold ({cold})");
+            CpuRetimes.ColdHidden = true;
+            string warm = Measured(1033, 259);
+            Check(warm.Length > 0 && !warm.Contains("cold", StringComparison.Ordinal), $"IDRAK_CPU_HIDE=tune.cold: on the weight itself ({warm})");
+        }
+        finally
+        {
+            CpuRetimes.ColdHidden = hidden;
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", cache);
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+
+        Console.WriteLine($"    the caches hold {caches >> 20} MiB: a weight's candidates timed cold past twice that");
+    }
+
     internal static void CpuFloatRowsAsMatMul(Device device)
     {
         if (device.Backend is not CpuBackend backend)
@@ -474,8 +526,11 @@ internal abstract partial class Tests
             foreach (var (m, k, n, x, w, expected) in shapes)
             {
                 var lanes = CpuBackend.DescribedLanesOf(d, k);
-                Check(lanes.Count > 1 && lanes.Contains("the float32 product (W's rows packed as it reads them)"),
-                    $"{what}: float32 rows of {k} values offer the float32 product beside the described lane: {string.Join(", ", lanes)}");
+                bool rowsRun = k >= 4 && (System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+                    && ComputeResources.CpuVectors is not (CpuVectorPaths.Portable or CpuVectorPaths.Scalar) && !CpuRetimes.RowsStreamHidden;
+                Check(lanes.Count > 1 && lanes.Contains("the float32 product (W's rows packed as it reads them)")
+                      && lanes.Any(name => name.StartsWith("the float32 product's few rows", StringComparison.Ordinal)) == rowsRun,
+                    $"{what}: float32 rows of {k} values offer the float32 product's tiles beside the described lane, and its few rows where the kernel runs ({rowsRun}): {string.Join(", ", lanes)}");
                 using var xs = Tensor.From(x, [m, k], device);
                 using var stored = Tensor.Stored(Idrak.Abstraction.Types.F32.Type, System.Runtime.InteropServices.MemoryMarshal.AsBytes(w.AsSpan()), [n, k], device);
                 using var y = Tensor.Zeros([m, n], device);
@@ -557,7 +612,7 @@ internal abstract partial class Tests
             CpuRetimes.RowsStreamHidden = rowsHidden;
         }
 
-        Console.WriteLine($"    {shapes.Count} shapes: the float32 product's lane and B transposed give MatMul's bits, every lane the float64 sum within float32's rounding, on every path, width, one thread and with rows.stream hidden");
+        Console.WriteLine($"    {shapes.Count} shapes: the float32 product's lanes and B transposed give MatMul's bits, every lane the float64 sum within float32's rounding, on every path, width, one thread and with rows.stream hidden");
     }
 
     internal static void CpuTunedChoicesMatch(Device device)
