@@ -20,8 +20,17 @@ internal sealed unsafe partial class CudaBackend
     public override void ArgMaxKernel(Storage x, Storage y, int rows, int cols) =>
         LaunchRows(_k.ArgmaxF32, rows, P(x), P(y), U(cols), U(rows));
 
-    public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k) =>
+    // The kernel writes int32 columns: float32 or 64-bit ones are the host's (Backend.IndexWords), as HIP's.
+    public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
+    {
+        if (!IndexWords(indices))
+        {
+            base.LogSoftmaxTopKKernel(x, values, indices, rows, cols, k);
+            return;
+        }
+
         LaunchRows(_k.LogSoftmaxTopkF32, rows, P(x), P(values), P(indices), U(cols), U(k), U(rows));
+    }
 
     public override void ClassMatchKernel(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold) =>
         LaunchRows(_k.ClassMatchF32, rows, P(predictions), P(targets), P(y), U(cols), F(threshold), U(rows));
@@ -242,7 +251,8 @@ internal sealed unsafe partial class CudaBackend
         Launch1D(_k.OneHotF32, n, P(indices), P(y), U(classes), U(classes - 1), U(n));
     }
 
-    // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head.
+    // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head;
+    // an id outside the table adds nothing, as the CPU's.
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         if (count == 0 || dim == 0)

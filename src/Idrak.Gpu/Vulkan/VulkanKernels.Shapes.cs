@@ -116,7 +116,9 @@ internal static partial class VulkanKernels
         });
 
     // dtable[indices[i], :] += dy[i, :]: one invocation per column, walking the indices in order (repeated indices
-    // add up without atomics). TODO(tuning): parallel over the indices for narrow tables.
+    // add up without atomics); an index outside the table (negative, or the vocabulary or past it) adds nothing, as the
+    // CPU's scatter-add skips it (a clamp would add its row into a row of the table). TODO(tuning): parallel over the
+    // indices for narrow tables.
     internal static readonly VulkanKernelSpec ScatterAddKernel = new("scatter_add", () =>
         {
             var k = new KernelBuilder("scatter_add", Block);
@@ -126,8 +128,12 @@ internal static partial class VulkanKernels
             var (count, dim, vocabulary) = (k.PushInt("count"), k.PushInt("dim"), k.PushInt("vocabulary"));
             Grid(k, dim, d => k.For(k.Int(0), count, 1, i =>
             {
-                var at = k.Clamp(indices.Int(i), k.Int(0), vocabulary - 1) * dim + d;
-                dtable[at] = dtable[at] + dy[i * dim + d];
+                var id = indices.Int(i);
+                k.If((id >= 0) & (id < vocabulary), () =>
+                {
+                    var at = id * dim + d;
+                    dtable[at] = dtable[at] + dy[i * dim + d];
+                });
             }));
             return k.Build();
         });

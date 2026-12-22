@@ -122,37 +122,62 @@ internal sealed class HipKernelCache(string? folder)
     public byte[]? Load(string key, string architecture)
     {
         LastRefusal = null;
+        string? refusal;
+        byte[]? code;
+        string path;
         try
         {
-            if (PathOf(key, architecture) is not { } path || !File.Exists(path))
+            if (PathOf(key, architecture) is not { } kept || !File.Exists(kept))
             {
                 return null;
             }
 
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            long length = file.Length;
-            Span<byte> header = stackalloc byte[Magic.Length + HashBytes];
-            if (length < HeaderBytes || length - HeaderBytes > Array.MaxLength)
+            path = kept;
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                return Refuse(path, $"{length} bytes, not a code object with its hash");
+                code = Read(file, out refusal);
             }
-
-            file.ReadExactly(header);
-            if (!header[..Magic.Length].SequenceEqual(Magic))
-            {
-                return Refuse(path, "no content hash (another format)");
-            }
-
-            byte[] code = GC.AllocateUninitializedArray<byte>((int)(length - HeaderBytes));
-            file.ReadExactly(code);
-            Span<byte> hash = stackalloc byte[HashBytes];
-            SHA256.HashData(code, hash);
-            return hash.SequenceEqual(header[Magic.Length..]) ? code : Refuse(path, "its contents do not match the hash stored with them");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
+
+        // Refused only once the file is closed: Windows deletes no file a handle (this read's) still holds open, and the
+        // refused file would stay to be refused again on every load.
+        return refusal is null ? code : Refuse(path, refusal);
+    }
+
+    // A kept file's code object, or null with why it is refused (its length, no hash, contents that do not match it).
+    private static byte[]? Read(FileStream file, out string? refusal)
+    {
+        refusal = null;
+        long length = file.Length;
+        Span<byte> header = stackalloc byte[Magic.Length + HashBytes];
+        if (length < HeaderBytes || length - HeaderBytes > Array.MaxLength)
+        {
+            refusal = $"{length} bytes, not a code object with its hash";
+            return null;
+        }
+
+        file.ReadExactly(header);
+        if (!header[..Magic.Length].SequenceEqual(Magic))
+        {
+            refusal = "no content hash (another format)";
+            return null;
+        }
+
+        byte[] code = GC.AllocateUninitializedArray<byte>((int)(length - HeaderBytes));
+        file.ReadExactly(code);
+        Span<byte> hash = stackalloc byte[HashBytes];
+        SHA256.HashData(code, hash);
+        if (!hash.SequenceEqual(header[Magic.Length..]))
+        {
+            refusal = "its contents do not match the hash stored with them";
+            return null;
+        }
+
+        return code;
     }
 
     // A kept file that must not be loaded: deleted (assembled again by the caller), the reason kept for diagnostics.

@@ -1649,7 +1649,8 @@ internal static partial class GcnKernels
 
     // Resampling and per-channel normalization (Backend.ResizeNormalize, CUDA's resize_normalize_f32): a work-item an output
     // takes the vertical taps in order, each the horizontal pass of its row (the taps in order) computed in place: the
-    // two-pass result without the intermediate image; floats, or Pillow's 8-bit passes in integers (2^21 + Σ byte · weight,
+    // two-pass result without the intermediate image; floats (each pass one fused multiply-add a tap from zero, then
+    // value · scale + shift fused: the CPU's, so the same bits), or Pillow's 8-bit passes in integers (2^21 + Σ byte · weight,
     // >> 22, clipped). The coefficients hold, per output column then per output row, the first input position and the tap
     // count (int bits) and the taps' weights (floats, or int bits for bytes).
     private static GcnKernelSource ResizeNormalize() =>
@@ -1730,8 +1731,7 @@ internal static partial class GcnKernels
                     v_add_u32_e32 {k}, {start}, {tap}
                     v_lshlrev_b32_e32 {k}, 2, {k}
                     global_load_dword {value}, {k}, {p[0]}
-                    v_mul_f32_e32 {product}, {value}, {weight}
-                    v_add_f32_e32 {target}, {target}, {product}
+                    v_fma_f32 {target}, {value}, {weight}, {target}
                     """));
                 CvLines(w, $"""
                     s_branch {label}_done
@@ -1771,7 +1771,7 @@ internal static partial class GcnKernels
                     """);
             }
 
-            string result = w.V(), yAt = w.V(), yFirst = w.V(), yCount = w.V(), yTap = w.V(), rowIndex = w.V(), rowValue = w.V(), yWeight = w.V(), yProduct = w.V(),
+            string result = w.V(), yAt = w.V(), yFirst = w.V(), yCount = w.V(), yTap = w.V(), rowIndex = w.V(), rowValue = w.V(), yWeight = w.V(),
                 yInt = w.V(), whole = w.V(), yk = w.V();
             string down = e.Label + "_down";
             var (_, channel) = CvDivMod(w, plane, v[1], r);
@@ -1794,8 +1794,7 @@ internal static partial class GcnKernels
                     v_add_u32_e32 {yk}, {yAt}, {yTap}
                     v_lshlrev_b32_e32 {yk}, 2, {yk}
                     global_load_dword {yWeight}, {yk}, {p[1]} offset:8
-                    v_mul_f32_e32 {yProduct}, {rowValue}, {yWeight}
-                    v_add_f32_e32 {result}, {result}, {yProduct}
+                    v_fma_f32 {result}, {rowValue}, {yWeight}, {result}
                     v_cvt_i32_f32_e32 {whole}, {rowValue}
                     v_mul_lo_u32 {whole}, {whole}, {yWeight}
                     v_add_u32_e32 {yInt}, {yInt}, {whole}
@@ -1816,8 +1815,7 @@ internal static partial class GcnKernels
                 v_lshlrev_b32_e32 {mapAt}, 3, {channel}
                 global_load_dword {scale}, {mapAt}, {p[2]}
                 global_load_dword {shift}, {mapAt}, {p[2]} offset:4
-                v_mul_f32_e32 {normalized}, {result}, {scale}
-                v_add_f32_e32 {normalized}, {normalized}, {shift}
+                v_fma_f32 {normalized}, {result}, {scale}, {shift}
                 s_cmp_lg_u32 {v[8]}, 0
                 s_cbranch_scc0 {down}_float
                 v_cvt_u32_f32_e32 {code}, {result}

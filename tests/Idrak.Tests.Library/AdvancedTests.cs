@@ -96,6 +96,8 @@ internal abstract partial class Tests
         ("index words from float32 values: Gather's ids (whole, between whole numbers, -0.5, -1, NaN, infinities, the vocabulary and past it) over a float32 table and a stored one, bit for bit, and the penalties' history (repeats, ids outside the vocabulary, NaN, a fraction), read on every device as the CPU reads them (truncated toward zero, NaN as -1; a zero row outside the table), with no host fallback on a device", GatherFloatIds),
         ("index words: an embedding's float ids between whole numbers (2.7, 0.5, -0.5, 4.99) read the rows the CPU reads, truncated toward zero, forward and in the gradient on every device", EmbeddingFractionalIds),
         ("index words: a history push across index types (int32 ids into a float32 history, float32 ids with a fraction and NaN into an int32 one) writes the CPU's values on every device, with no host fallback on a device", HistoryPushAcrossTypes),
+        ("index words: the best k log-probabilities into float32 columns (the host's path, a kernel writing int32 words) and into int32 ones give the CPU's columns on every device (a tie: the smaller column first; -1 past a row's candidates) and its values within the tolerance", TopKColumnsAcrossTypes),
+        ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback over int32 ids on a device", ScatterAddOutsideTable),
         ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
@@ -436,6 +438,96 @@ internal abstract partial class Tests
         (y * 2f).Sum().Backward();
         AssertClose([4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2], embedding.Weight.Grad!.ToArray(), 0,
             $"{device}: the gradient adds into the rows the CPU reads (row 0 twice: 0.5 and -0.5)");
+    }
+
+    internal static void TopKColumnsAcrossTypes(Device device)
+    {
+        const int Rows = 4, Cols = 300, K = 6;
+        var logits = RandomArray(new Random(48), Rows * Cols, 4f);
+        logits[Cols + 7] = logits[Cols + 9] = 50f;                              // a tie: column 7 first
+        for (int c = 0; c < Cols; c++)
+        {
+            logits[2 * Cols + c] = float.NegativeInfinity;                     // two candidates, then -1 columns
+        }
+
+        (logits[2 * Cols + 3], logits[2 * Cols + 200]) = (1f, 2f);
+        static float[] Finite(float[] v) => [.. v.Select(x => float.IsNegativeInfinity(x) ? -1e30f : x)];
+        foreach (bool words in (bool[])[true, false])
+        {
+            string what = words ? "int32 columns" : "float32 columns";
+            (float[] Values, float[] Columns) Picked(Device on)
+            {
+                using var x = Tensor.From(logits, [Rows, Cols], on);
+                using var values = Tensor.Empty([Rows, K], on);
+                using var columns = words ? Tensor.Empty([Rows, K], Idrak.Abstraction.Types.I32.Type, on) : Tensor.Empty([Rows, K], on);
+                on.Backend.LogSoftmaxTopK(x.Storage, values.Storage, columns.Storage, Rows, Cols, K);
+                return (values.ToArray(), columns.ToArray());
+            }
+
+            var cpu = Picked(Device.Cpu);
+            Check(cpu.Columns[K] == 7f && cpu.Columns[K + 1] == 9f && cpu.Columns[2 * K] == 200f && cpu.Columns[2 * K + 1] == 3f && cpu.Columns[2 * K + 2] == -1f,
+                $"{what}: the CPU's columns (the tie's smaller column first, -1 past the candidates): [{string.Join(", ", cpu.Columns)}]");
+            if (device.Type == DeviceType.Cpu)
+            {
+                continue;
+            }
+
+            var got = Picked(device);
+            BitsEqual(cpu.Columns, got.Columns, $"{what}: {device}'s columns against the CPU's");
+            AssertClose(Finite(cpu.Values), Finite(got.Values), 1e-4f, $"{what}: {device}'s log-probabilities against the CPU's");
+        }
+    }
+
+    internal static void ScatterAddOutsideTable(Device device)
+    {
+        const int Vocabulary = 37, Dim = 13;
+        int[] intIds = [0, 5, 36, -1, 5, Vocabulary, 300, int.MinValue, int.MaxValue, 0, 36, -1, Vocabulary, 5];
+        float[] floatIds = [0f, 5.9f, 36f, -1f, float.NaN, 37f, float.PositiveInfinity, float.NegativeInfinity, -0.5f, 36.99f, 1e10f, -1f, 5f];
+        var random = new Random(47);
+        foreach (bool words in (bool[])[true, false])
+        {
+            string what = words ? "int32 ids" : "float32 ids";
+            int count = words ? intIds.Length : floatIds.Length;
+            var dy = RandomArray(random, count * Dim);
+            var start = RandomArray(random, Vocabulary * Dim);
+            float[] Scattered(Device on, out long hostCalls)
+            {
+                using var ids = words ? Tensor.Indices(intIds, on) : Tensor.From(floatIds, [count], on);
+                using var rows = Tensor.From(dy, [count, Dim], on);
+                using var table = Tensor.From(start, [Vocabulary, Dim], on);
+                var backend = on.Backend;
+                long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
+                backend.ScatterAdd(rows.Storage, ids.Storage, table.Storage, count, Dim, Vocabulary);
+                hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+                return table.ToArray();
+            }
+
+            // The rule: the table plus the rows of each id inside it, in position order (an id read as the CPU reads one:
+            // truncated toward zero, NaN as -1); an id outside the table adds nothing.
+            var rule = (float[])start.Clone();
+            for (int i = 0; i < count; i++)
+            {
+                long id = words ? intIds[i] : float.IsNaN(floatIds[i]) ? -1 : (long)floatIds[i];
+                if (id is >= 0 and < Vocabulary)
+                {
+                    for (int d = 0; d < Dim; d++)
+                    {
+                        rule[id * Dim + d] += dy[i * Dim + d];
+                    }
+                }
+            }
+
+            var expected = Scattered(Device.Cpu, out _);
+            BitsEqual(rule, expected, $"{what}: the CPU's scatter-add (each id's rows in position order, none for an id outside the table)");
+            if (device.Type == DeviceType.Cpu)
+            {
+                continue;
+            }
+
+            var got = Scattered(device, out long calls);
+            BitsEqual(expected, got, $"{what}: {device}'s scatter-add against the CPU's");
+            Check(!words || calls == 0, $"{what}: {device}'s scatter-add took the host fallback ({calls} host calls)");
+        }
     }
 
     internal static void HistoryPushAcrossTypes(Device device)

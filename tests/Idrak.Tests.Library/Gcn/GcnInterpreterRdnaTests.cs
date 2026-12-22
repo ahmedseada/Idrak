@@ -345,14 +345,32 @@ internal abstract partial class Tests
             }
         }
 
-        // Every kernel of GcnKernels.All for gfx90c: its text gives the bytes its text with gfx9's spellings gives (the
-        // bytes before the scope was written), so gfx9's code is unchanged.
+        // The property over GcnKernels.All, whatever kernels it holds (at least one writes the device's scope): every kernel
+        // that writes it writes it so each family takes it. For gfx90c its text gives the bytes its text with gfx9's
+        // spellings gives (the bytes before the scope was written), so gfx9's code is unchanged; for gfx1030 (ISA 10, the
+        // strictest) every glc load is also dlc, a vscnt wait is an s_waitcnt_vscnt and a cache invalidate at the device's
+        // scope adds buffer_gl1_inv. And no kernel writes gfx9's spellings alone where the scope is meant: no load with glc
+        // (an atomic's glc returns its old value) and no s_dcache_inv without its scope.
         var gfx90c = GcnIsaVersion.Parse("gfx90c");
+        var gfx1030 = GcnIsaVersion.Parse("gfx1030");
         var gfx9 = KernelTarget(gfx90c);
-        int compared = 0;
+        var gfx10 = KernelTarget(gfx1030);
+        var scoped = new List<string>();
+        var bare = new List<string>();
+        static List<string> Lines(string text) => [.. text.Split('\n').Select(l => l.Split(';')[0].Trim()).Where(l => l.Length > 0)];
         foreach (var kernel in GcnKernels.All)
         {
             string text = Encoding.UTF8.GetString(kernel.Text);
+            foreach (string line in Lines(text))
+            {
+                bool load = line.StartsWith("global_load", StringComparison.Ordinal) || line.StartsWith("buffer_load", StringComparison.Ordinal)
+                    || line.StartsWith("s_load", StringComparison.Ordinal) || line.StartsWith("flat_load", StringComparison.Ordinal);
+                if (load && $" {line} ".Contains(" glc ", StringComparison.Ordinal) || line == "s_dcache_inv")
+                {
+                    bare.Add($"{kernel.Name}: {line}");
+                }
+            }
+
             string spelled = text.Replace("s_dcache_inv scope:SCOPE_DEV", "s_dcache_inv", StringComparison.Ordinal).Replace(" scope:SCOPE_DEV", " glc", StringComparison.Ordinal)
                 .Replace(" vscnt(0)", "", StringComparison.Ordinal);
             if (spelled == text)
@@ -365,11 +383,24 @@ internal abstract partial class Tests
             var now = a.AssembleKernel(kernel.Text, null);
             var before = b.AssembleKernel(Encoding.UTF8.GetBytes(spelled), null);
             Check(now.Code.Span.SequenceEqual(before.Code.Span), $"{kernel.Name} (gfx90c): the scope's spellings change its bytes");
-            compared++;
+
+            using var c = new GcnAssembler(gfx10, gfx1030);
+            c.AssembleKernel(kernel.Text, null);
+            var printed = Lines(c.PrintedText);
+            var glcLoads = printed.Where(l => l.StartsWith("global_load", StringComparison.Ordinal) && $" {l} ".Contains(" glc ", StringComparison.Ordinal)).ToList();
+            bool scopedLoads = Lines(text).Any(l => l.StartsWith("global_load", StringComparison.Ordinal) && l.Contains(" scope:SCOPE_DEV", StringComparison.Ordinal));
+            Check(!scopedLoads || glcLoads.Count > 0, $"{kernel.Name} (gfx1030): its loads at the device's scope print no glc");
+            Check(glcLoads.All(l => $" {l} ".Contains(" dlc ", StringComparison.Ordinal)), $"{kernel.Name} (gfx1030): a glc load without dlc: {glcLoads.FirstOrDefault(l => !l.Contains(" dlc", StringComparison.Ordinal))}");
+            Check(!text.Contains("vscnt(", StringComparison.Ordinal) || printed.Any(l => l.StartsWith("s_waitcnt_vscnt", StringComparison.Ordinal)),
+                $"{kernel.Name} (gfx1030): a vscnt wait without s_waitcnt_vscnt");
+            Check(!text.Contains("s_dcache_inv scope:SCOPE_DEV", StringComparison.Ordinal) || printed.Contains("buffer_gl1_inv"),
+                $"{kernel.Name} (gfx1030): s_dcache_inv at the device's scope without buffer_gl1_inv");
+            scoped.Add(kernel.Name);
         }
 
-        Check(compared >= 10, $"{compared} kernels write a scope (the completion counters, the last blocks' reads, the grid barrier)");
-        Console.WriteLine($"    gfx90c: {compared} kernels with a scope written, each gfx9's bytes");
+        Check(bare.Count == 0, $"gfx9's spellings alone where the device's scope is meant: {string.Join("; ", bare.Take(8))}");
+        Check(scoped.Count >= 1, "no kernel writes the device's scope: the check reaches nothing");
+        Console.WriteLine($"    {scoped.Count} kernels write the device's scope, each gfx9's bytes on gfx90c and dlc, vscnt and gl1_inv on gfx1030: {string.Join(", ", scoped)}");
     }
 
     internal static void GcnInterpreterRdnaRun(Device device)

@@ -1097,7 +1097,8 @@ internal static partial class PtxKernels
         // the top bit set when no earlier position has it (the chain's head). The block reads the ids a block's width at a
         // time into shared memory (coalesced) and every thread compares its own against them there; a thread stops
         // comparing once it has found the next copy (it has then seen every earlier position). Every thread meets each
-        // barrier, the ones past the positions too.
+        // barrier, the ones past the positions too. The ids are compared as they lie: an id outside the table (negative,
+        // or past maxindex, which is not read here) chains only with its own repeats, and the walk skips its chain.
         sb.Append(CultureInfo.InvariantCulture, $$"""
             .visible .entry scatter_chain_u32(
                 .param .u64 p_indices,
@@ -1117,7 +1118,6 @@ internal static partial class PtxKernels
                 ld.param.u64 %rd2, [p_chain];
                 cvta.to.global.u64 %rd2, %rd2;
                 ld.param.u32 %r1, [p_count];
-                ld.param.u32 %r2, [p_maxindex];
                 mov.u32 %r3, %tid.x;
                 mov.u32 %r4, %ntid.x;
                 mov.u32 %r5, %ctaid.x;
@@ -1128,8 +1128,6 @@ internal static partial class PtxKernels
                 mul.wide.u32 %rd3, %r6, 4;
                 add.u64 %rd4, %rd1, %rd3;
                 ld.global.s32 %r7, [%rd4];
-                max.s32 %r7, %r7, 0;
-                min.u32 %r7, %r7, %r2;
             OWN_DONE:
                 mov.u32 %r8, 0x80000000;
                 mov.u32 %r9, %r1;
@@ -1145,8 +1143,6 @@ internal static partial class PtxKernels
                 mul.wide.u32 %rd5, %r11, 4;
                 add.u64 %rd6, %rd1, %rd5;
                 ld.global.s32 %r12, [%rd6];
-                max.s32 %r12, %r12, 0;
-                min.u32 %r12, %r12, %r2;
             STORE:
                 shl.b32 %r13, %r3, 2;
                 add.u32 %r14, %r17, %r13;
@@ -1195,7 +1191,8 @@ internal static partial class PtxKernels
             """);
 
         // Second pass, one thread per (position, column) of a chain's head: the table's value plus each of the id's rows in
-        // position order, stored once (no other thread writes that element).
+        // position order, stored once (no other thread writes that element). A head whose id is outside the table (negative,
+        // or past maxindex as an unsigned number) adds nothing, as the CPU's scatter-add skips it.
         Elementwise(sb, "scatter_walk_f32", ["dy", "chain", "indices", "dtable"], [("u32", "dim"), ("u32", "maxindex"), ("u32", "count")], """
             div.u32 %r5, %i, %s_dim;
             rem.u32 %r6, %i, %s_dim;
@@ -1207,8 +1204,8 @@ internal static partial class PtxKernels
             @%p1 bra WALKED;
             add.u64 %rd3, %b_indices, %rd1;
             ld.global.s32 %r9, [%rd3];
-            max.s32 %r9, %r9, 0;
-            min.u32 %r9, %r9, %s_maxindex;
+            setp.gt.u32 %p3, %r9, %s_maxindex;
+            @%p3 bra WALKED;
             mad.lo.u32 %r10, %r9, %s_dim, %r6;
             mul.wide.u32 %rd4, %r10, 4;
             add.u64 %rd4, %b_dtable, %rd4;

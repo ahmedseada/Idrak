@@ -32,7 +32,7 @@ internal abstract partial class Tests
         ("gcn kernels: training: multi_sumsq_f32, sum_blocks_f32, clip_factor_f32 and multi_adamw_f32 equal the CPU's fused AdamW over three tensors (5,000, 300 and 1 elements; with and without clipping; the gradients zeroed), the same bits on two grids and wave orders", GcnTrainingFusedAdamW),
         ("gcn kernels: training: softmax_bwd_f32 (and log-softmax), rms_norm_backward_f32, weight_norm_f32, weight_norm_bwd_f32 (each gradient alone and both) and attn_bwd_d_f32 equal the CPU's over rows of 1 to 2,333 columns, the same bits on two grids and wave orders", GcnTrainingRows),
         ("gcn kernels: training: sum_rows_f32, sum_cols_strided_f32 with one chunk and three (folded by fold_chunks_f32), sum_f32 and sumsq_f32 over one block and several (added by sum_blocks_f32), and sum_axis_rows_f32 equal the CPU's sums, the same bits on two grids and wave orders", GcnTrainingSums),
-        ("gcn kernels: training: scatter_chain_u32 and scatter_walk_f32 add 300 rows into 37 ids (repeats past one tile of 256) bit for bit as the CPU's scatter-add, without atomics, the same bits on two grids and wave orders", GcnTrainingScatter),
+        ("gcn kernels: training: scatter_chain_u32 and scatter_walk_f32 add 300 rows into 37 ids (repeats past one tile of 256; ids outside the table, negative or past it, repeated across tiles: added nowhere) bit for bit as the CPU's scatter-add, without atomics, the same bits on two grids and wave orders", GcnTrainingScatter),
         ("gcn kernels: training: norm_stats_f32 and group_reduce_f32 (one block a group), and norm_stats_part_f32 + norm_stats_final_f32 and group_reduce_part_f32 + group_reduce_final_f32 (groups of three chunks merged in chunk order) equal the CPU's statistics, the same bits on two grids and wave orders", GcnTrainingGroupStats),
         ("gcn kernels: training: attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 equal the CPU's gradients of tiled attention over a cache (heads of 37, 64 and 300; plain, a window, a soft-cap, both), dk and dv summed without atomics, the same bits on two grids and wave orders", GcnTrainingAttentionTiled),
         ("gcn kernels: training: attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32 equal the CPU's gradients of attention over key ranges (grouped heads, two tables, an empty range, a soft-cap), the same bits on two grids and wave orders", GcnTrainingAttentionSpans),
@@ -584,6 +584,9 @@ internal abstract partial class Tests
         const int Count = 300, Dim = 13, Vocabulary = 37;
         int[] values = [.. Enumerable.Range(0, Count).Select(_ => random.Next(Vocabulary))];
         values[5] = Vocabulary - 1;
+        // Ids outside the table (negative, the vocabulary and past it, int32's ends; -1 and the vocabulary repeated in both
+        // tiles): the CPU skips them, so their rows go nowhere (a clamp would add them into rows 0 and 36).
+        (values[7], values[60], values[120], values[180], values[250], values[270], values[290]) = (-1, Vocabulary, int.MinValue, int.MaxValue, -1, Vocabulary, 1000);
         float[] ids = Int32Words(values);                                        // int32, the device's index type (plan 37, T1b)
         foreach (var isa in TrainingIsas)
         {

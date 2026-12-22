@@ -32,6 +32,7 @@ internal abstract partial class Tests
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
+        ("hip capabilities: HIP's own, not the CPU's: no strided inputs (no view made on HIP), the few-row products' rows its gemv kernels take, the attention head sizes its kernels take on the LDS the device reports (none where a block has too little); on HIP devices a permutation, a slice and a broadcast copied on the device, equal to the CPU's", HipCapabilities),
     ];
 
     // HIP's choice files without a device: the cache folder they are kept in.
@@ -503,6 +504,58 @@ internal abstract partial class Tests
         }
 
         Check(found.Count == 0, $"vendor ids, names or targets in code: {string.Join("; ", found.Take(10))}");
+    }
+
+    internal static void HipCapabilities(Device device)
+    {
+        // Limits a device could report, the block's LDS set around the attention kernels' own needs (no card's figures).
+        HipDeviceLimits Limits(int lds) => new()
+        {
+            Name = "a device", Architecture = "", TotalMemory = 1L << 32, ComputeUnits = 4, WarpSize = 64, MaxThreadsPerBlock = 1024, MaxBlockDimX = 1024,
+            MaxGridDimX = int.MaxValue, MaxGridDimY = 65535, SharedMemoryPerBlock = lds, L2CacheBytes = 1 << 20, MemoryBusWidth = 64, Major = 9, Minor = 0,
+            Integrated = false, PciAddress = "",
+        };
+
+        int both = Math.Max(GcnKernels.AttentionLdsBytes, GcnKernels.AttentionBackwardLdsBytes);
+        var roomy = HipBackend.CapabilitiesFor(Limits(both));
+        Check(roomy.StridedInputs.Count == 0 && !roomy.StridedInputs.Contains(Idrak.Abstraction.Operations.Ops.StridedCopy),
+            $"no strided inputs (so no views), not the CPU's {Device.Cpu.Backend.Capabilities.StridedInputs.Count}: {roomy.StridedInputs.Count}");
+        Check(roomy.FewRows == GcnKernels.GemvRows, $"the few-row products' rows are the gemv kernels' {GcnKernels.GemvRows}: {roomy.FewRows}");
+        Check(roomy is { DecodeAttentionHeadDim: GcnKernels.AttentionMaxDim, TiledAttentionHeadDim: GcnKernels.AttentionMaxDim, SpanAttentionHeadDim: GcnKernels.AttentionMaxDim },
+            $"with the LDS the kernels need, heads up to {GcnKernels.AttentionMaxDim}: {roomy}");
+        var cramped = HipBackend.CapabilitiesFor(Limits(GcnKernels.AttentionLdsBytes - 4));
+        Check(cramped is { DecodeAttentionHeadDim: 0, TiledAttentionHeadDim: 0, SpanAttentionHeadDim: 0 }, $"with too little LDS, no head on the kernels (the composed path): {cramped}");
+        if (GcnKernels.AttentionBackwardLdsBytes > GcnKernels.AttentionLdsBytes)
+        {
+            var forward = HipBackend.CapabilitiesFor(Limits(GcnKernels.AttentionLdsBytes));
+            Check(forward is { DecodeAttentionHeadDim: GcnKernels.AttentionMaxDim, SpanAttentionHeadDim: 0 }, $"room for the forward kernels alone: no spans (their gradient's LDS): {forward}");
+        }
+
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        Check(hip.Capabilities == HipBackend.CapabilitiesFor(hip.DeviceLimits),
+            $"{device}: its capabilities are its limits': {hip.Capabilities}");
+        var values = Enumerable.Range(0, 2 * 3 * 4).Select(i => i * 0.5f - 3f).ToArray();
+        float[] Shapes(Device on, out long hostCalls)
+        {
+            using var x = Tensor.From(values, [2, 3, 4], on);
+            using var column = Tensor.From(values[..3], [3, 1], on);
+            long before = Idrak.Abstraction.Operations.Kernels.HostCalls(on.Backend);
+            using var permuted = x.Permute([2, 0, 1]);
+            using var narrowed = x.Narrow(2, 1, 2);
+            using var expanded = column.Expand([2, 3, 4]);
+            float[] all = [.. permuted.ToArray(), .. narrowed.ToArray(), .. expanded.ToArray()];
+            hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(on.Backend) - before;
+            return all;
+        }
+
+        float[] got = Shapes(device, out long calls);
+        AssertClose(Shapes(Device.Cpu, out _), got, 0f, $"{device}: the permutation, the slice and the broadcast");
+        Check(calls == 0, $"{device}: the permutation, the slice and the broadcast took the host fallback ({calls} host calls)");
     }
 
     internal static void HipDeviceMatchesCpu(Device device)

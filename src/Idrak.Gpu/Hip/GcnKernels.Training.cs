@@ -38,6 +38,8 @@ namespace Idrak.Gpu.Hip;
 // position to the next with the same id (the LDS holds a tile of ids at a time, each lane compares its own against them
 // and stops once it found the next), marking the first of each id; scatter_walk_f32 has one work-item per (head, column)
 // add the id's rows in position order into the table, so every element of the table is written once, in the CPU's order.
+// The ids are compared as they lie: an id outside the table (negative, or past maxindex) chains with its own repeats, and
+// its head's walk adds nothing, as the CPU skips it (a clamp would add its rows into a row of the table).
 //
 // For --profile's labels and --bench-hip's rates (HipBackend.TrainingCost): each kernel, its arguments (pointers, then
 // 32-bit values, the float ones as their bits; PackArguments packs them), its launch, and its floating-point operations
@@ -159,8 +161,8 @@ internal static partial class GcnKernels
         BroadcastAxis(),
         ScatterChain(),
         ScatterWalk(),
-        ScatterChain("maxpool_bwd_chain_u32", rawIds: true),
-        ScatterWalk("maxpool_bwd_walk_f32", rawIds: true),
+        ScatterChain("maxpool_bwd_chain_u32"),
+        ScatterWalk("maxpool_bwd_walk_f32"),
         NormStats(),
         NormStatsPart(),
         NormStatsFinal(),
@@ -1136,10 +1138,10 @@ internal static partial class GcnKernels
         });
 
     // The second pass of scatter-add (n = count · dim): the work-item of each chain's head adds the id's rows of dy, in
-    // position order, to the table's row (clamped to maxindex, as CUDA's), and stores it once. With `rawIds` the ids are
-    // integers as they lie (a maximum pool's argmax, plan 35 G6c's maxpool_bwd_walk_f32), else an embedding's int32 ids
-    // (the device's index type, plan 37 T1b), a negative one clamped to 0 as CUDA's.
-    private static GcnKernelSource ScatterWalk(string name = "scatter_walk_f32", bool rawIds = false) =>
+    // position order, to the table's row, and stores it once; a head whose id is outside the table (negative, an int32
+    // word past maxindex as an unsigned number) adds nothing, as the CPU's. The ids are int32 words as they lie: an
+    // embedding's (the device's index type, plan 37 T1b) or a maximum pool's argmax (plan 35 G6c's maxpool_bwd_walk_f32).
+    private static GcnKernelSource ScatterWalk(string name = "scatter_walk_f32") =>
         TrainingElementwise(name, new(["dy", "chain", "indices", "dtable"], ["dim", "maxindex", "count"], [], [])
         {
             Index = true,
@@ -1157,11 +1159,12 @@ internal static partial class GcnKernels
                 v_and_b32_e32 {head}, 0x80000000, {link}
                 v_cmp_ne_u32_e32 vcc, 0, {head}
                 s_and_saveexec_b64 {saved}, vcc
-                s_mov_b64 {heads}, exec
                 s_cbranch_execz {walked}
                 global_load_dword {id}, {at}, {e.Pointers[2]}
-                {(rawIds ? "" : TrainingText($"v_max_i32_e32 {id}, 0, {id}"))}
-                v_min_u32_e32 {id}, {e.Values[1]}, {id}
+                v_cmp_ge_u32_e32 vcc, {e.Values[1]}, {id}
+                s_and_b64 exec, exec, vcc
+                s_mov_b64 {heads}, exec
+                s_cbranch_execz {walked}
                 v_mul_lo_u32 {tableAt}, {id}, {e.Values[0]}
                 v_add_u32_e32 {tableAt}, {tableAt}, {column}
                 v_lshlrev_b32_e32 {tableAt}, 2, {tableAt}
@@ -1953,13 +1956,14 @@ internal static partial class GcnKernels
     // The first pass of scatter-add (see the file's remarks): chain[pos] = the next position with the same id (count when
     // none), its top bit set when no earlier position has the id (the chain's head). A block takes 256 positions (n = the
     // blocks, grid-stride); the ids come a tile of 256 at a time through LDS, every thread of the block at every barrier.
-    // With `rawIds` the ids are integers as they lie (a maximum pool's argmax: maxpool_bwd_chain_u32), else an embedding's
-    // int32 ids (the device's index type, plan 37 T1b), a negative one clamped to 0 as CUDA's.
-    private static GcnKernelSource ScatterChain(string name = "scatter_chain_u32", bool rawIds = false)
+    // The ids are int32 words compared as they lie (an embedding's, the device's index type, plan 37 T1b, or a maximum
+    // pool's argmax: maxpool_bwd_chain_u32), so an id outside the table chains only with its own repeats (maxindex is not
+    // read; the walk skips such a chain).
+    private static GcnKernelSource ScatterChain(string name = "scatter_chain_u32")
     {
         var w = new RowWriter(name, arrays: 0, extraLds: 4 * RowThreads);
         var a = w.Arguments(["indices", "chain"], ["count", "maxindex", "n"]);
-        string indices = a.Pointer("indices"), chain = a.Pointer("chain"), count = a.Scalar("count"), maxIndex = a.Scalar("maxindex");
+        string indices = a.Pointer("indices"), chain = a.Pointer("chain"), count = a.Scalar("count");
         int idsLds = w.ExtraLdsBase;
         string tid4 = w.V(), writeAt = w.V();
         w.L($"""
@@ -1977,8 +1981,6 @@ internal static partial class GcnKernels
             v_cmp_gt_u32_e64 {mine}, {count}, {pos}
             s_and_saveexec_b64 {saved}, {mine}
             global_load_dword {own}, {off}, {indices}
-            {(rawIds ? "" : TrainingText($"v_max_i32_e32 {own}, 0, {own}"))}
-            v_min_u32_e32 {own}, {maxIndex}, {own}
             s_or_b64 exec, exec, {saved}
             v_mov_b32_e32 {next}, {count}
             v_mov_b32_e32 {head}, 0x80000000
@@ -1997,8 +1999,6 @@ internal static partial class GcnKernels
             v_cmp_gt_u32_e32 vcc, {count}, {j}
             s_and_saveexec_b64 {saved}, vcc
             global_load_dword {id}, {jOff}, {indices}
-            {(rawIds ? "" : TrainingText($"v_max_i32_e32 {id}, 0, {id}"))}
-            v_min_u32_e32 {id}, {maxIndex}, {id}
             s_or_b64 exec, exec, {saved}
             ds_write_b32 {writeAt}, {id}
             s_barrier

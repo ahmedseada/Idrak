@@ -76,6 +76,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         Check(hipStreamCreate(&stream), nameof(hipStreamCreate));
         _stream = stream;
         var limits = device.Limits;
+        Capabilities = CapabilitiesFor(limits);
         string architecture = limits.Architecture.Length > 0 ? $", {limits.Architecture.Split(':')[0]}" : "";
         Name = $"{limits.Name} ({limits.TotalMemory / (1024 * 1024)} MiB, {limits.ComputeUnits} compute units{architecture}, "
                + $"{limits.WarpSize}-lane wavefronts, HIP {FormatVersion(device.RuntimeVersion)})";
@@ -120,8 +121,32 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     // The device's index among HIP devices (hip:N).
     private int Ordinal => Array.IndexOf(Probe.Value.Devices, _device);
 
-    // The layers follow the CPU's limits.
-    public override BackendCapabilities Capabilities { get; } = Device.Cpu.Backend.Capabilities;
+    // HIP's own limits on this device (CapabilitiesFor), set when the backend starts.
+    public override BackendCapabilities Capabilities { get; }
+
+    /// <summary>
+    /// HIP's own capabilities on a device with <paramref name="limits"/>, as Vulkan's are its own on purpose: the rows the
+    /// few-row products take through their kernels (<see cref="GcnKernels.GemvRows"/>: MatMulMany's bound); the head sizes
+    /// the attention kernels take where a block may have their LDS (<see cref="GcnKernels.AttentionMaxDim"/> for decoding
+    /// and the tiled form, which falls back to the decoding kernel; the spans where their gradient's LDS fits too), none
+    /// where it may not, so such a head takes the composed path on the device; and no strided inputs: no GCN kernel reads a
+    /// view where it is, so no view is made here, and a permutation, a slice or a broadcast is copied on the device when it
+    /// is made (permute_f32, copy2d_f32). The CPU's list, taken before, made views whose every reader (the products, the
+    /// strided attention and cache writes, a view made contiguous) went through the host.
+    /// </summary>
+    internal static BackendCapabilities CapabilitiesFor(HipDeviceLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        int attention = GcnKernels.AttentionLdsBytes <= limits.SharedMemoryPerBlock ? GcnKernels.AttentionMaxDim : 0;
+        bool gradient = GcnKernels.AttentionBackwardLdsBytes <= limits.SharedMemoryPerBlock;
+        return new BackendCapabilities
+        {
+            FewRows = GcnKernels.GemvRows,
+            DecodeAttentionHeadDim = attention,
+            TiledAttentionHeadDim = attention,
+            SpanAttentionHeadDim = gradient ? attention : 0,
+        };
+    }
 
     /// <summary>"6.2.41134" for a runtime version 60241134 (major · 10⁷ + minor · 10⁵ + patch).</summary>
     internal static string FormatVersion(int version) => $"{version / 10_000_000}.{version / 100_000 % 100}.{version % 100_000}";
