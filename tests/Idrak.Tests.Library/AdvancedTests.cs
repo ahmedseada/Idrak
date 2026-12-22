@@ -97,7 +97,7 @@ internal abstract partial class Tests
         ("index words: an embedding's float ids between whole numbers (2.7, 0.5, -0.5, 4.99) read the rows the CPU reads, truncated toward zero, forward and in the gradient on every device", EmbeddingFractionalIds),
         ("index words: a history push across index types (int32 ids into a float32 history, float32 ids with a fraction and NaN into an int32 one) writes the CPU's values on every device, with no host fallback on a device", HistoryPushAcrossTypes),
         ("index words: the best k log-probabilities into float32 columns (the host's path, a kernel writing int32 words) and into int32 ones give the CPU's columns on every device (a tie: the smaller column first; -1 past a row's candidates) and its values within the tolerance", TopKColumnsAcrossTypes),
-        ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback over int32 ids on a device", ScatterAddOutsideTable),
+        ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback over int32 ids on a device, nor over float32 ids on CUDA and HIP (made words on the device)", ScatterAddOutsideTable),
         ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
@@ -526,7 +526,9 @@ internal abstract partial class Tests
 
             var got = Scattered(device, out long calls);
             BitsEqual(expected, got, $"{what}: {device}'s scatter-add against the CPU's");
-            Check(!words || calls == 0, $"{what}: {device}'s scatter-add took the host fallback ({calls} host calls)");
+            // float32 ids: made int32 words on the device on CUDA and HIP (Vulkan's scatter-add reads int32 words alone).
+            bool converts = words || device.Type is DeviceType.Cuda or DeviceType.Hip;
+            Check(!converts || calls == 0, $"{what}: {device}'s scatter-add took the host fallback ({calls} host calls)");
         }
     }
 

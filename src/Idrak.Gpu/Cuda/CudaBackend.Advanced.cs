@@ -260,9 +260,27 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0)
+        {
+            // float32 ids (a float tensor's): made int32 words on the device first, as the CPU reads an index
+            // (index_words_f32: truncated toward zero, NaN as -1, an id outside the table then adding nothing).
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+            try
+            {
+                MakeIndexWords(indices, words, count);
+                ScatterAddKernel(dy, words, dtable, count, dim, vocabulary);
+            }
+            finally
+            {
+                words.Release();                                              // reused in stream order
+            }
+
+            return;
+        }
+
         if (!IndexWords(indices))
         {
-            base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
+            base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);    // a 64-bit index, the host's
             return;
         }
 
