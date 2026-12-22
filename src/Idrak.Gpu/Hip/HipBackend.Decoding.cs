@@ -219,7 +219,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     }
 
     // The attention layer's queries, keys and values into the layouts attention reads in one launch (norm_rope_heads_f32,
-    // CUDA's flags: 1 the norms, 4 a cache position); false where the kernel cannot take it (the same
+    // CUDA's flags: 1 the norms, 4 a cache position; into a float16 cache or one of stored rows, norm_rope_heads_h, _sb or
+    // _s8 with the row's words as its stride, NormRopeCache); false where the kernel cannot take it (the same
     // refusals as Vulkan's, a tensor of 2^30 elements or more, a gain stored as its type: the kernel reads float32 words),
     // so callers run the steps one by one.
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
@@ -228,21 +229,16 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     {
         int rot = cos is null ? 0 : half;
         long rows1 = (long)batch * steps * heads, rows2 = (long)batch * steps * kvHeads;
-        if (yk.Typed || yv.Typed)
+        if (NormRopeCache(yk, yv, position, cols, stride) is not var (kernel, words))
         {
-            return false;                           // a cache of stored rows: the layout's write rounds the rows (no GCN kernel writes them)
-        }
-
-        if (position is not null && cols % 2 == 0 && 2L * stride == cols)
-        {
-            return false;                           // a float16 cache (rows of cols / 2 words): written by kv_write_h after the steps (HipBackend.Half.cs)
+            return false;                           // a cache no kernel here writes: the layout's write rounds the rows (HipBackend.Stored.cs)
         }
 
         if (StoredOperand(gainQ) || StoredOperand(gainK) || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
             || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
-            || rows1 + 2 * rows2 > int.MaxValue || !ShapeFits(rows1 * cols, rows2 * cols, (long)batch * kvHeads * capacity * stride)
-            || RowKernel("norm_rope_heads_f32", cols) is not { } f)
+            || rows1 + 2 * rows2 > int.MaxValue || !ShapeFits(rows1 * cols, rows2 * cols, (long)batch * kvHeads * capacity * words)
+            || RowKernel(kernel, cols) is not { } f)
         {
             return false;
         }
@@ -251,7 +247,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         int flags = (gainQ is not null ? 1 : 0) | (position is not null ? 4 : 0);
         LaunchRows(f, (int)(rows1 + 2 * rows2), cols, Cost(f.Name).Flops, P(q), Optional(gainQ), P(k), Optional(gainK), P(v), Optional(cos), Optional(sin),
             Optional(positions), Optional(position), P(yq), P(yk), P(yv), U(cols), F(epsQ), F(offsetQ), U(heads), F(epsK), F(offsetK), U(kvHeads), U(steps), U(rot),
-            U(interleaved ? 1 : 0), U((int)rows1), U((int)rows2), U(flags), U(capacity), U(stride), U((int)(rows1 + 2 * rows2)));
+            U(interleaved ? 1 : 0), U((int)rows1), U((int)rows2), U(flags), U(capacity), U(words), U((int)(rows1 + 2 * rows2)));
         return true;
     }
 

@@ -12,8 +12,8 @@ namespace Idrak.Gpu.Hip;
 // Each way has its write, rounding each row once bit for bit as KeyValueLayouts.RoundRows does, and its span kernel
 // (attention_spans_sb, attention_spans_s8), which every attention over such a cache runs, reading the rows as stored and
 // widening each value in a register: decoding (no lane of its own: the spans' causal ranges, their keys split over blocks
-// as decoding's), a prompt, the composed paths and image spans. The fused heads' pass leaves such a cache to the write
-// (NormRopeHeads false for a typed cache).
+// as decoding's), a prompt, the composed paths and image spans. The fused heads' pass writes such a cache, and the float16
+// cache, itself (norm_rope_heads_sb, _s8, _h: NormRopeCache), each row rounded as the write rounds it.
 internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
 {
     // The kernels of rows read as `read` and their row's words for head size `dim`, or null for rows no kernel here reads.
@@ -23,6 +23,33 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
         PtxKernels.StoredRead.Codes8 => ("kv_write_s8", "attention_spans_s8", 1 + dim / 4),
         _ => null,
     };
+
+    // norm_rope_heads' kernel for the keys and values it writes and the row's words it takes as its stride
+    // (NormRopeHeadsKernel): float32 words (no cache, or one of `stride` floats a row); the float16 cache (an untyped cache
+    // of rows of cols / 2 words, norm_rope_heads_h); typed keys and values of rows of cols values of bfloat16
+    // (norm_rope_heads_sb, cols / 2 words) or of int8 codes after their scale (norm_rope_heads_s8, 1 + cols / 4), the row
+    // types this backend's caches hold. Null where no kernel here writes the cache (another stored type, mixed types, a head
+    // past AttentionMaxDim, a block without the staged kernels' LDS: the device's reported limit), so the caller rounds the
+    // rows with the layout's write after the float32 pass.
+    private (string Kernel, int Words)? NormRopeCache(Storage yk, Storage yv, Storage? position, int cols, int stride)
+    {
+        bool typed = yk.Typed || yv.Typed;
+        if (!typed && (position is null || cols % 2 != 0 || 2L * stride != cols))
+        {
+            return ("norm_rope_heads_f32", stride);
+        }
+
+        (string Kernel, int Words)? form = !typed ? ("norm_rope_heads_h", stride)
+            : position is null || !yk.Typed || !yv.Typed || !Equals(yk.Type.Description, yv.Type.Description) || stride != cols ? null
+            : PtxKernels.StoredReadOf(yk.Type.Description) switch
+            {
+                PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => ("norm_rope_heads_sb", cols / 2),
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => ("norm_rope_heads_s8", 1 + cols / 4),
+                _ => null,
+            };
+        return form is { } f && cols <= GcnKernels.AttentionMaxDim
+                             && GcnKernels.NormRopeStagedLdsBytes(f.Kernel == "norm_rope_heads_s8") <= DeviceLimits.SharedMemoryPerBlock ? f : null;
+    }
 
     // Why rows of `row` (read as `read`) of head size `dim` would not be held here, or null where they would.
     private string? StoredRefusal(IElementType row, PtxKernels.StoredRead read, int dim)

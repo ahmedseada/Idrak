@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.InteropServices;
+using Idrak.Gpu.Abstractions;
+using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's key/value caches of stored rows in GCN (GcnKernels.Stored.cs, plan B2b), run by the GCN interpreter: rows of
@@ -191,5 +193,103 @@ internal abstract partial class Tests
         }
 
         RowsReport(worst);
+    }
+
+    // The fused heads' pass into a cache of stored rows (norm_rope_heads_h, _sb and _s8, GcnKernels.Decoding.cs): its
+    // queries norm_rope_heads_f32's floats bit for bit, each key and value row it writes the words the cache's write gives
+    // norm_rope_heads_f32's floats (the float16 cache's (Half) pairs; KeyValueLayouts.RoundRows' bfloat16 and int8 rows),
+    // every other row kept; the same bits on two grids and wave orders. The values are copied as they are, so their
+    // rounding's edges (ties, a zero row, a row with NaNs, an infinity, the largest values) reach each cache as given.
+    internal static void GcnStoredNormRope(Device device)
+    {
+        _ = device;
+        const int Batch = 2, Steps = 3, Heads = 4, KvHeads = 2, Start = 5, Capacity = 12;
+        const float EpsQ = 1e-5f, OffsetQ = 0.5f, EpsK = 1e-6f, OffsetK = 0f;
+        const int Rows1 = Batch * Steps * Heads, Rows2 = Batch * Steps * KvHeads;
+        var random = new Random(65);
+        foreach (int cols in (int[])[40, 520])
+        {
+            float[] q = RowsRandom(random, Rows1 * cols, 2f), k = RowsRandom(random, Rows2 * cols, 3f), v = RowsRandom(random, Rows2 * cols, 1f);
+            float[] gainQ = RowsRandom(random, cols, 0.5f), gainK = RowsRandom(random, cols, 0.5f), positions = [4f, 6f, 9f];
+            float[] edges =
+            [
+                127f, 2.5f, 3.5f, -2.5f, -3.5f, 0.5f, 1.5f, -0.5f, 126.5f, -126.5f, 65504f, 65520f, 3.3961775e38f, -0f, 6.1035156e-05f, 2.9802322e-08f,
+                BitConverter.Int32BitsToSingle(0x3f808000), BitConverter.Int32BitsToSingle(0x3f818000), 1.00048828125f, 1e-20f,
+            ];
+            edges.CopyTo(v, 0);
+            Array.Clear(v, cols, cols);                                                  // a row of zeros: an int8 scale of 0
+            (v[2 * cols + 5], v[2 * cols + 9]) = (BitConverter.Int32BitsToSingle(0x7fa12345), float.NaN);   // a row with two NaNs
+            v[3 * cols + 7] = float.NegativeInfinity;
+            foreach (var (norm, half, interleaved) in ((bool, int, bool)[])[(true, 16, false), (false, 0, false), (true, 20, true)])
+            {
+                float[] cos = RowsRandom(random, 10 * Math.Max(1, half), 1f), sin = RowsRandom(random, 10 * Math.Max(1, half), 1f);
+
+                // Inputs: q, gain q, k, gain k, v, cos, sin, positions, position, yq, yk, yv.
+                void Run(string kernel, GcnIsaVersion isa, GcnMemory memory, ulong[] at, bool second, ulong seed, int stride) =>
+                    DecodingPacked(kernel, isa, memory, (second ? Rows1 + 2 * Rows2 : 2, 1, 1), seed, bytes => GcnKernels.PackNormRopeHeads(bytes, at[0],
+                        norm ? at[1] : 0UL, at[2], norm ? at[3] : 0UL, at[4], half > 0 ? at[5] : 0UL, half > 0 ? at[6] : 0UL, half > 0 ? at[7] : 0UL, at[8],
+                        at[9], at[10], at[11], (uint)cols, EpsQ, OffsetQ, Heads, EpsK, OffsetK, KvHeads, Steps, (uint)half, interleaved, Rows1, Rows2,
+                        (norm ? 1u : 0u) | 4u, Capacity, (uint)stride));
+
+                foreach (var isa in AttentionIsas)
+                {
+                    // norm_rope_heads_f32's floats, into a float32 cache of rows of cols.
+                    float[] yq = RowsRandom(random, Rows1 * cols, 1f), floatCache = new float[Batch * KvHeads * Capacity * cols];
+                    float[][] floats = RowsOnGcn([q, gainQ, k, gainK, v, cos, sin, positions, [Start], yq, floatCache, (float[])floatCache.Clone()],
+                        (m, a) => Run("norm_rope_heads_f32", isa, m, a, false, 1, cols));
+                    foreach (string form in (string[])["h", "sb", "s8"])
+                    {
+                        IElementType? row = form switch
+                        {
+                            "sb" => StoredRowOf("bfloat16", cols),
+                            "s8" => StoredRowOf("int8", cols),
+                            _ => null,
+                        };
+                        int words = form == "s8" ? 1 + cols / 4 : cols / 2;
+                        float[] cacheKeys = RowsRandom(random, Batch * KvHeads * Capacity * words, 1f), cacheValues = RowsRandom(random, cacheKeys.Length, 1f);
+                        float[] wantKeys = (float[])cacheKeys.Clone(), wantValues = (float[])cacheValues.Clone();
+                        for (int head = 0; head < Batch * KvHeads; head++)
+                        {
+                            for (int s = 0; s < Steps; s++)
+                            {
+                                int slot = head * Capacity + Start + s;
+                                float[] keyRow = floats[10].AsSpan(slot * cols, cols).ToArray(), valueRow = floats[11].AsSpan(slot * cols, cols).ToArray();
+                                (row is null ? HalfWords(keyRow) : StoredWords(row, keyRow, cols)).CopyTo(wantKeys, slot * words);
+                                (row is null ? HalfWords(valueRow) : StoredWords(row, valueRow, cols)).CopyTo(wantValues, slot * words);
+                            }
+                        }
+
+                        string kernel = $"norm_rope_heads_{form}";
+                        string what = $"{kernel} ({isa}), {cols} columns, {(norm ? "norms" : "no norm")}, {half} pairs{(interleaved ? " interleaved" : "")}";
+                        float[][] inputs = [q, gainQ, k, gainK, v, cos, sin, positions, [Start], yq, cacheKeys, cacheValues];
+                        float[][] first = RowsOnGcn(inputs, (m, a) => Run(kernel, isa, m, a, false, 1, words));
+                        float[][] again = RowsOnGcn(inputs, (m, a) => Run(kernel, isa, m, a, true, 7, words));
+                        RowsSameBits(first, again, what);
+                        Check(MemoryMarshal.AsBytes(floats[9].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(first[9].AsSpan())),
+                            $"{what}: the queries are norm_rope_heads_f32's floats bit for bit");
+                        int key = StoredFirstDifference(wantKeys, first[10]), value = StoredFirstDifference(wantValues, first[11]);
+                        Check(key < 0, $"{what}: the keys' word {key} is 0x{(key < 0 ? 0 : BitConverter.SingleToUInt32Bits(first[10][key])):x8}, the write's of norm_rope_heads_f32's floats "
+                                       + $"0x{(key < 0 ? 0 : BitConverter.SingleToUInt32Bits(wantKeys[key])):x8} (row {(key < 0 ? 0 : key / words)})");
+                        Check(value < 0, $"{what}: the values' word {value} is 0x{(value < 0 ? 0 : BitConverter.SingleToUInt32Bits(first[11][value])):x8}, the write's of norm_rope_heads_f32's floats "
+                                         + $"0x{(value < 0 ? 0 : BitConverter.SingleToUInt32Bits(wantValues[value])):x8} (row {(value < 0 ? 0 : value / words)})");
+                    }
+                }
+            }
+        }
+    }
+
+    // The first word whose bits differ, or -1.
+    private static int StoredFirstDifference(float[] expected, float[] actual)
+    {
+        Check(expected.Length == actual.Length, $"{actual.Length} words, {expected.Length} expected");
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (BitConverter.SingleToUInt32Bits(expected[i]) != BitConverter.SingleToUInt32Bits(actual[i]))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 }

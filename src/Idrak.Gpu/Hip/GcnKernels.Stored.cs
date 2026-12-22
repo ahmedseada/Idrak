@@ -61,7 +61,7 @@ internal static partial class GcnKernels
                 global_load_dword {low}, {from}, {w.Pointer(source)}
                 global_load_dword {high}, {from}, {w.Pointer(source)} offset:4
                 """);
-            string lowBits = BrainBits(w, low), highBits = BrainBits(w, high);
+            string lowBits = BrainBits(w.V, w.L, low), highBits = BrainBits(w.V, w.L, high);
             w.L($"""
                 v_lshl_or_b32 {packed}, {highBits}, 16, {lowBits}
                 global_store_dword {at}, {packed}, {w.Pointer(cache)}
@@ -78,10 +78,10 @@ internal static partial class GcnKernels
     // The bfloat16 bits (the low 16 of a fresh register) of the float in `x`: its 32 bits plus 0x7fff and its 16th bit,
     // shifted down 16 (round to nearest, ties to even; a carry is the next binade's first number or infinity, the sign in
     // place); a NaN, the quiet NaN of its sign (0x7fc0 or 0xffc0).
-    private static string BrainBits(ElementWriter w, string x)
+    private static string BrainBits(Func<string> v, Action<FormattableString> l, string x)
     {
-        string a = w.V(), odd = w.V(), rounded = w.V(), nan = w.V();
-        w.L($"""
+        string a = v(), odd = v(), rounded = v(), nan = v();
+        l($"""
             v_and_b32_e32 {a}, 0x7fffffff, {x}
             v_bfe_u32 {odd}, {x}, 16, 1
             v_add_u32_e32 {rounded}, 0x7fff, {x}
@@ -138,6 +138,24 @@ internal static partial class GcnKernels
             """);
         string sourceBase = w.Base(source, w.Product64(j, dim)), targetBase = w.Base(target, w.Product64(index, rowWords));
 
+        CodesRow(w, words, xs =>
+        {
+            for (int e = 0; e < 4; e++)
+            {
+                w.L($"global_load_dword {xs[e]}, {quad}, {sourceBase}{AttentionOffset(4 * e)}");
+            }
+        }, targetBase, largest, wordAt);
+        w.Label(".Lcodes_row_end");
+        w.EndRows();
+        return w.Source();
+    }
+
+    // An int8 row of the cache written at `targetBase` (its scale's word, then its codes four to a word; KeyValueLayouts.
+    // RoundRows' rounding): thread i's values 4i to 4i + 3 read by `load` into its registers (under the threads below
+    // `words`, dim / 4), the row's largest magnitude and first NaN over the block's tree (CodesCombine: the writer's three
+    // arrays), the scale and the codes. `largest` holds 127.0, `wordAt` 4 + 4i (the thread's codes' byte in the row).
+    private static void CodesRow(RowWriter w, string words, Action<string[]> load, string targetBase, string largest, string wordAt)
+    {
         // This thread's four values, its largest magnitude and its first NaN (index -1 for none), over the block's tree.
         var xs = new string[4];
         string most = w.V(), nanAt = w.V(), nanBits = w.V(), other = w.V(), mine = w.SPair();
@@ -151,8 +169,9 @@ internal static partial class GcnKernels
         for (int e = 0; e < 4; e++)
         {
             xs[e] = w.V();
-            w.L($"global_load_dword {xs[e]}, {quad}, {sourceBase}{AttentionOffset(4 * e)}");
         }
+
+        load(xs);
 
         w.L($"""
             v_max_f32_e64 {most}, |{xs[0]}|, |{xs[1]}|
@@ -215,9 +234,6 @@ internal static partial class GcnKernels
             global_store_dword {wordAt}, {packed}, {targetBase}
             s_or_b64 exec, exec, {mineAgain}
             """);
-        w.Label(".Lcodes_row_end");
-        w.EndRows();
-        return w.Source();
     }
 
     // kv_write_s8's tree step: the larger magnitude; the first NaN (the smaller index, -1 for none, as unsigned) with its bits.

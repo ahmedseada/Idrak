@@ -21,7 +21,7 @@ internal abstract partial class Tests
         ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt, a window and a cap, a position bias (the composed path) and image spans read the cache as stored through the layout, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
         ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
         ("kv stored: the built-in names (float32, float16, int8, bfloat16, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
-        ("kv stored: the fused heads' pass (Backend.NormRopeHeads: norms, rotation, the heads' layout) writes the keys and values into a cache of stored rows, each row bit for bit as KeyValueLayouts.RoundRows rounds the same pass's float32 keys and values, its queries the same bits, the slots it does not write left zero; the CPU, CUDA and Vulkan fuse it", KeyValueStoredFused),
+        ("kv stored: the fused heads' pass (Backend.NormRopeHeads: norms, rotation, the heads' layout) writes the keys and values into a cache of stored rows, each row bit for bit as KeyValueLayouts.RoundRows rounds the same pass's float32 keys and values, its queries the same bits, the slots it does not write left zero; the CPU, CUDA, Vulkan and HIP fuse it", KeyValueStoredFused),
     ];
 
     // The small decoder with a head size of 8: an int8 row (its scale and 8 codes) and a bfloat16 row are whole words.
@@ -164,7 +164,7 @@ internal abstract partial class Tests
         const int heads = 4, kvHeads = 2, steps = 3, first = 4, capacity = 9;
         var lines = new List<string>();
         var random = new Random(31);
-        bool fuses = device.Backend is Idrak.Abstraction.Devices.Cpu.CpuBackend or CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend;
+        bool fuses = device.Backend is Idrak.Abstraction.Devices.Cpu.CpuBackend or CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend or Idrak.Gpu.Hip.HipBackend;
         int tried = 0;
         foreach (int dim in new[] { 64, 128, 80 })
         {

@@ -53,7 +53,7 @@ internal static partial class GcnKernels
                 global_load_dword {low}, {from}, {w.Pointer(source)}
                 global_load_dword {high}, {from}, {w.Pointer(source)} offset:4
                 """);
-            string lowBits = HalfBits(w, low), highBits = HalfBits(w, high);
+            string lowBits = HalfBits(w.V, w.SPair, w.L, low), highBits = HalfBits(w.V, w.SPair, w.L, high);
             w.L($"""
                 v_lshl_or_b32 {packed}, {highBits}, 16, {lowBits}
                 global_store_dword {at}, {packed}, {w.Pointer(cache)}
@@ -72,12 +72,14 @@ internal static partial class GcnKernels
     // bits to the even last one (a carry is the next binade's first number); a subnormal (or zero) shifts the significand
     // with its leading bit to units of 2^-24 and rounds it the same way (a shift held to [1, 31]: 31 leaves 0, everything
     // below 2^-25); 65520 and past, infinity; a NaN, the quiet NaN of its payload's leading bits; the sign put back.
-    private static string HalfBits(ElementWriter w, string x)
+    // The writer's registers and lines come as its methods (`v` a fresh vector register, `pair` a fresh scalar pair, `l`
+    // lines), so an element or a row kernel writes it.
+    private static string HalfBits(Func<string> v, Func<string> pair, Action<FormattableString> l, string x)
     {
-        string a = w.V(), sign = w.V(), odd = w.V(), normal = w.V(), shift = w.V(), significand = w.V(), kept = w.V(), mask = w.V(), dropped = w.V();
-        string halfway = w.V(), last = w.V(), up = w.V(), subnormal = w.V(), nan = w.V(), infinity = w.V(), bits = w.V();
-        string above = w.SPair(), tie = w.SPair(), lastOdd = w.SPair();
-        w.L($"""
+        string a = v(), sign = v(), odd = v(), normal = v(), shift = v(), significand = v(), kept = v(), mask = v(), dropped = v();
+        string halfway = v(), last = v(), up = v(), subnormal = v(), nan = v(), infinity = v(), bits = v();
+        string above = pair(), tie = pair(), lastOdd = pair();
+        l($"""
             v_and_b32_e32 {a}, 0x7fffffff, {x}
             v_lshrrev_b32_e32 {sign}, 16, {x}
             v_and_b32_e32 {sign}, 0x8000, {sign}

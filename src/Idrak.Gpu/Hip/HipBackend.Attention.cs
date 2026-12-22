@@ -113,6 +113,8 @@ internal sealed unsafe partial class HipBackend
         "attention_spans_s8" => (4, 2),                                           // int8 rows: a byte each (the rows' scales left out)
         "kv_write_h" or "kv_write_sb" => (0, 24),                                 // per word of keys and of values
         "kv_write_s8" => (3, 5),                                                  // per value of a row: its division, rounding and hold; 4 bytes in, 1 out
+        "norm_rope_heads_h" or "norm_rope_heads_sb" => (7, 18),                   // per element: norm_rope_heads_f32's, keys and values stored in two bytes
+        "norm_rope_heads_s8" => (9, 17),                                          // per element: with an int8 row's division and rounding, a byte stored
         "attention_merge_f32" => (3, 4),                                          // per row × split × dimension
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),

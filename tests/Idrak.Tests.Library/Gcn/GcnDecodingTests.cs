@@ -91,7 +91,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = GcnKernels.Decoding.Select(k => k.Name).ToArray();
-        Check(names.Length == 17 && names.Distinct().Count() == names.Length, $"17 decoding kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 20 && names.Distinct().Count() == names.Length, $"20 decoding kernels, each once: {string.Join(", ", names)}");
         Check(GcnKernels.PowFlags(3f) == 1 && GcnKernels.PowFlags(1.5f) == 2 && GcnKernels.PowFlags(float.NaN) == 4 && GcnKernels.PowFlags(0f) == 8 && GcnKernels.PowFlags(1f) == 17
               && GcnKernels.PowFlags(2f) == 32 && GcnKernels.PowFlags(-1f) == 1 && GcnKernels.PowFlags(float.PositiveInfinity) == 0, "pow_f32's exponent flags are CUDA's");
         foreach (string name in names.Concat(DecodingPointwiseNames))
@@ -104,7 +104,10 @@ internal abstract partial class Tests
                 int block = code.RequiredWorkgroupSize?.X ?? 0;
                 Check(block == 256 && code.MaxFlatWorkgroupSize == block && code.WaveSize == 64,
                     $"{name} ({isa}): block {code.RequiredWorkgroupSize} (max flat {code.MaxFlatWorkgroupSize}), wave {code.WaveSize}");
-                Check(code.LdsBytes <= 8192, $"{name} ({isa}): {code.LdsBytes} bytes of LDS");
+                // The heads' pass into a cache of stored rows stages a row of the largest head in LDS (NormRopeStagedLdsBytes).
+                bool staged = name is "norm_rope_heads_h" or "norm_rope_heads_sb" or "norm_rope_heads_s8";
+                int lds = staged ? GcnKernels.NormRopeStagedLdsBytes(name == "norm_rope_heads_s8") : 8192;
+                Check(staged ? code.LdsBytes == lds : code.LdsBytes <= lds, $"{name} ({isa}): {code.LdsBytes} bytes of LDS ({(staged ? "the staged row's" : "at most")} {lds})");
                 Console.WriteLine($"    {name} ({isa}): {code.Code.Length} bytes of code, {code.Vgprs} VGPRs, {code.Sgprs} SGPRs, {code.LdsBytes} bytes of LDS");
             }
         }
@@ -115,6 +118,8 @@ internal abstract partial class Tests
                      ("one_hot_f32", GcnKernels.OneHotArguments), ("history_push_f32", GcnKernels.HistoryPushArguments),
                      ("rms_norm_rope_f32", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Single)), ("rms_norm_rope2_f32", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Pair)),
                      ("norm_rope_heads_f32", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Heads)), ("topk_candidates_f32", GcnKernels.CandidateArguments(greedy: false)),
+                     ("norm_rope_heads_h", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Heads)), ("norm_rope_heads_sb", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Heads)),
+                     ("norm_rope_heads_s8", GcnKernels.NormRopeArguments(GcnKernels.NormRopeForm.Heads)),
                      ("topk_greedy_f32", GcnKernels.CandidateArguments(greedy: true)), ("sample_rows_f32", GcnKernels.SamplerArguments(GcnKernels.SamplerForm.Rows)),
                      ("sample_candidates_f32", GcnKernels.SamplerArguments(GcnKernels.SamplerForm.Candidates)),
                      ("sample_candidates_greedy_f32", GcnKernels.SamplerArguments(GcnKernels.SamplerForm.Greedy)), ("gemv_multi_f32", GcnKernels.GemvMultiArguments),

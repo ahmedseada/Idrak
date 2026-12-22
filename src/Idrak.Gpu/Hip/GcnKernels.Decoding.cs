@@ -18,7 +18,9 @@ namespace Idrak.Gpu.Hip;
 //   grid-stride), penalize_rows_f32 (a block a row: the row copied, then each distinct id of the window penalized once).
 // - The norm and rotation of the attention layer's heads in one launch (rule 82): rms_norm_rope2_f32 (queries and keys,
 //   Backend.RmsNormRopePair) and norm_rope_heads_f32 (queries, keys and values into the layouts attention reads, the
-//   keys and values into a float32 cache, Backend.NormRopeHeads), written by rms_norm_rope_f32's generator.
+//   keys and values into a float32 cache, Backend.NormRopeHeads), written by rms_norm_rope_f32's generator; and
+//   norm_rope_heads_h, _sb and _s8, the same pass into a cache of stored rows (the float16 cache, bfloat16 rows, int8
+//   rows after their scale), each key and value row staged in LDS and rounded once as the cache's write rounds it.
 // - The sampler (Backend.SampleRows): sample_rows_f32 over the whole row, or for top-k ≤ 64 over a large vocabulary
 //   topk_candidates_f32 then sample_candidates_f32 (CUDA's two stages), and for greedy rows topk_greedy_f32 alone: the
 //   last of a row's blocks (a completion counter) samples the row from its blocks' candidates and parts as
@@ -45,6 +47,8 @@ namespace Idrak.Gpu.Hip;
 // | penalize_rows_f32         | logits, work, history, length; vocabulary, stride, offset, capacity, lastn, repeat, presence, frequency, rows, n | rows (256) | element | 0 | 8 |
 // | rms_norm_rope2_f32        | x, gain, cos, sin, positions, y, x2, gain2, y2; cols, eps, offset, heads, steps, half, interleaved, rows1, eps2, offset2, heads2, n | rows1 + rows2 (256) | element | 7 | 20 |
 // | norm_rope_heads_f32       | x, gain, x2, gain2, x3, cos, sin, positions, pos, y, y2, y3; cols, eps, offset, heads, eps2, offset2, heads2, steps, half, interleaved, rows1, rows2, flags, cap, stride, n | rows1 + 2 · rows2 (256) | element | 7 | 20 |
+// | norm_rope_heads_h, _sb    | norm_rope_heads_f32's (stride: the row's words, cols / 2)                                | rows1 + 2 · rows2 (256)          | element         | 7     | 18    |
+// | norm_rope_heads_s8        | norm_rope_heads_f32's (stride: the row's words, 1 + cols / 4)                            | rows1 + 2 · rows2 (256)          | element         | 9     | 17    |
 // | topk_candidates_f32       | logits, candv, candi, flags; vocab, rowstride, rowoffset, invt, topk, bpr, n             | rows · bpr (256)                 | score           | 3k + 3 | 4.25 |
 // | topk_greedy_f32           | logits, candv, candi, flags, parts, ids, stats, step, counters; vocab, rowstride, rowoffset, invt, topk, bpr, topp, logminp, seed, rows, slots, n | rows · bpr (256) | score | 3k + 7 | 4.25 |
 // | sample_rows_f32           | logits, ids, stats, step; vocab, rowstride, rowoffset, invt, topk, topp, logminp, seed, rows, n | rows (256)               | score           | 150   | 36    |
@@ -108,6 +112,9 @@ internal static partial class GcnKernels
         kernels.Add(PenalizeRows());
         kernels.Add(NormRope(NormRopeForm.Pair));
         kernels.Add(NormRope(NormRopeForm.Heads));
+        kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Half16));
+        kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Brain16));
+        kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Codes8));
         kernels.Add(TopKCandidates(greedy: false));
         kernels.Add(TopKCandidates(greedy: true));
         kernels.Add(Sampler(SamplerForm.Rows));
@@ -302,6 +309,24 @@ internal static partial class GcnKernels
         _ => "norm_rope_heads_f32",
     };
 
+    // norm_rope_heads' kernel over a cache of rows of `cache`: float32 words (norm_rope_heads_f32), the float16 cache
+    // (norm_rope_heads_h), rows of bfloat16 (norm_rope_heads_sb) or of int8 codes after their scale (norm_rope_heads_s8).
+    private static string NormRopeHeadsKernel(AttentionCache cache) => cache switch
+    {
+        AttentionCache.Half16 => "norm_rope_heads_h",
+        AttentionCache.Brain16 => "norm_rope_heads_sb",
+        AttentionCache.Codes8 => "norm_rope_heads_s8",
+        _ => "norm_rope_heads_f32",
+    };
+
+    /// <summary>
+    /// The LDS a norm_rope_heads kernel that writes a cache of stored rows declares (norm_rope_heads_h, _sb; with
+    /// <paramref name="codes"/>, _s8): its reductions' areas (one array, or three for the int8 row's largest magnitude and
+    /// first NaN) and a row of <see cref="AttentionMaxDim"/> floats staged. The backend runs them only where a block may
+    /// have this much.
+    /// </summary>
+    internal static int NormRopeStagedLdsBytes(bool codes) => 2 * 1024 * (codes ? 3 : 1) + 4 * AttentionMaxDim;
+
     // CUDA's argument names of each form: its pointers, then its 32-bit values (RowWriter's order).
     private static (string[] Pointers, string[] Scalars) NormRopeNames(NormRopeForm form) => form switch
     {
@@ -385,10 +410,16 @@ internal static partial class GcnKernels
     //   & 1, queries and keys are normalized with their gains; queries and keys are rotated (half pairs; half 0: none);
     //   values are copied (· 1 · 1, exact). Queries go to y [batch, heads, steps, cols]; keys and values to y2 and y3
     //   [batch, heads2, cap, stride] at row s + pos[0] (flags & 4: a cache) or s, as floats.
-    private static GcnKernelSource NormRope(NormRopeForm form)
+    // - norm_rope_heads_h, _sb and _s8: norm_rope_heads_f32 into a cache of stored rows (flags & 4 always; stride the
+    //   row's words): each row's outputs staged in LDS as floats, then queries stored as floats and each key and value row
+    //   rounded once into the cache's form: the float16 cache's pairs as kv_write_h rounds them, bfloat16 pairs as
+    //   kv_write_sb, an int8 row's scale and codes as kv_write_s8 (CodesRow): the bytes the write gives the same floats.
+    private static GcnKernelSource NormRope(NormRopeForm form, AttentionCache cache = AttentionCache.Float32)
     {
-        bool pair = form == NormRopeForm.Pair, heads3 = form == NormRopeForm.Heads;
-        var w = new RowWriter(NormRopeKernel(form), arrays: 1);
+        bool pair = form == NormRopeForm.Pair, heads3 = form == NormRopeForm.Heads, staged = heads3 && cache != AttentionCache.Float32;
+        bool codes = cache == AttentionCache.Codes8;
+        var w = new RowWriter(heads3 ? NormRopeHeadsKernel(cache) : NormRopeKernel(form), arrays: codes ? 3 : 1, extraLds: staged ? 4 * AttentionMaxDim : 0);
+        int stageLds = w.ExtraLdsBase;
         var (pointerNames, scalarNames) = NormRopeNames(form);
         var a = w.Arguments(pointerNames, scalarNames);
         string cols = a.Scalar("cols"), half = a.Scalar("half"), steps = a.Scalar("steps");
@@ -419,7 +450,12 @@ internal static partial class GcnKernels
 
         // The row's tensor: its row in it, its pointers and values (queries, then keys, then values for the heads).
         string local = w.S(), x = w.SPair(), gain = w.SPair(), y = w.SPair(), heads = w.S(), byRowHeads = w.S(), eps = w.S(), offset = w.S();
-        string rowHalf = w.S(), normalize = w.S(), outSteps = w.S(), outFirst = w.S(), outCols = w.S();
+        string rowHalf = w.S(), normalize = w.S(), outSteps = w.S(), outFirst = w.S(), outCols = w.S(), cacheRow = staged ? w.S() : "";
+        if (staged)
+        {
+            w.L($"s_mov_b32 {cacheRow}, 0                                ; a query row: floats");
+        }
+
         w.L($"""
             s_mov_b32 {local}, {w.Row}
             s_mov_b64 {x}, {a.Pointer("x")}
@@ -455,6 +491,13 @@ internal static partial class GcnKernels
                     s_mov_b32 {outSteps}, {a.Scalar("cap")}
                     s_mov_b32 {outFirst}, {position0}
                     s_mov_b32 {outCols}, {a.Scalar("stride")}
+                    """);
+                if (staged)
+                {
+                    w.L($"s_mov_b32 {cacheRow}, 1                            ; a key or value row: the cache's words");
+                }
+
+                w.L($"""
                     s_cmp_lt_u32 {local}, {a.Scalar("rows2")}
                     s_cbranch_scc1 .Ltensor
                     s_sub_u32 {local}, {local}, {a.Scalar("rows2")}
@@ -516,13 +559,20 @@ internal static partial class GcnKernels
             w.Label(".Lnormed");
         }
 
-        // A value's store at column `index` of the output row, a float.
+        // A value's store at column `index` of the output row, a float (with a cache of stored rows, into the row staged in
+        // LDS, stored after the row's every value).
         int stores = 0;
         string at = w.V();
-        string Store(string index, string value) => $"""
-            v_lshlrev_b32_e32 {at}, 2, {index}
-            global_store_dword {at}, {value}, {yb}
-            """;
+        string Store(string index, string value) => staged
+            ? $"""
+                v_lshlrev_b32_e32 {at}, 2, {index}
+                v_add_u32_e32 {at}, 0x{stageLds:x}, {at}
+                ds_write_b32 {at}, {value}
+                """
+            : $"""
+                v_lshlrev_b32_e32 {at}, 2, {index}
+                global_store_dword {at}, {value}, {yb}
+                """;
 
         // The gains at the given byte offsets (gain + offset, the loads first), or 1 without the norm.
         string Gains(params (string At, string Gain)[] items)
@@ -625,8 +675,97 @@ internal static partial class GcnKernels
             s_branch .Lrest
             """);
         w.Label(".Lrest_end");
+        if (staged)
+        {
+            StagedRowOut(w, cache, cols, cacheRow, yb, stageLds);
+        }
+
         w.EndRows();
         return w.Source();
+    }
+
+    // The staged row of a norm_rope_heads kernel over a cache of stored rows (its floats at `stageLds`) stored once every
+    // thread wrote its part: a query row (cacheRow 0) as cols floats at yb; a key or value row (cacheRow 1) rounded once
+    // into the cache's form at yb, its row's words: 16-bit pairs (two staged floats a word) or an int8 row (its scale, then
+    // its codes four a word). The block meets a barrier after, so the next row's staging waits for every read.
+    private static void StagedRowOut(RowWriter w, AttentionCache cache, string cols, string cacheRow, string yb, int stageLds)
+    {
+        string first = w.S(), index = w.V(), ldsAt = w.V(), at = w.V(), value = w.V(), saved = w.SPair(), limit = w.S();
+        w.L($"""
+            s_barrier
+            s_cmp_eq_u32 {cacheRow}, 0
+            s_cbranch_scc1 .Lstaged_floats
+            """);
+        if (cache == AttentionCache.Codes8)
+        {
+            string largest = w.V(), wordAt = w.V(), quad = w.V();
+            w.L($"""
+                s_lshr_b32 {limit}, {cols}, 2
+                v_mov_b32_e32 {largest}, 0x42fe0000
+                v_lshlrev_b32_e32 {wordAt}, 2, {w.Tid}
+                v_add_u32_e32 {wordAt}, 4, {wordAt}
+                v_lshlrev_b32_e32 {quad}, 4, {w.Tid}
+                v_add_u32_e32 {quad}, 0x{stageLds:x}, {quad}
+                """);
+            CodesRow(w, limit, xs =>
+            {
+                for (int e = 0; e < 4; e++)
+                {
+                    w.L($"ds_read_b32 {xs[e]}, {quad}{AttentionOffset(4 * e)}");
+                }
+            }, yb, largest, wordAt);
+        }
+        else
+        {
+            string low = w.V(), high = w.V(), packed = w.V();
+            w.L($"""
+                s_lshr_b32 {limit}, {cols}, 1
+                s_mov_b32 {first}, 0
+                """);
+            w.Label(".Lstaged_words");
+            w.L($"""
+                s_cmp_ge_u32 {first}, {limit}
+                s_cbranch_scc1 .Lstaged_end
+                v_add_u32_e32 {index}, {first}, {w.Tid}
+                v_cmp_gt_u32_e32 vcc, {limit}, {index}
+                s_and_saveexec_b64 {saved}, vcc
+                v_lshlrev_b32_e32 {ldsAt}, 3, {index}
+                v_add_u32_e32 {ldsAt}, 0x{stageLds:x}, {ldsAt}
+                ds_read_b32 {low}, {ldsAt}
+                ds_read_b32 {high}, {ldsAt} offset:4
+                """);
+            string lowBits = cache == AttentionCache.Brain16 ? BrainBits(w.V, w.L, low) : HalfBits(w.V, w.SPair, w.L, low);
+            string highBits = cache == AttentionCache.Brain16 ? BrainBits(w.V, w.L, high) : HalfBits(w.V, w.SPair, w.L, high);
+            w.L($"""
+                v_lshl_or_b32 {packed}, {highBits}, 16, {lowBits}
+                v_lshlrev_b32_e32 {at}, 2, {index}
+                global_store_dword {at}, {packed}, {yb}
+                s_or_b64 exec, exec, {saved}
+                s_add_u32 {first}, {first}, 0x{RowThreads:x}
+                s_branch .Lstaged_words
+                """);
+        }
+
+        w.L($"s_branch .Lstaged_end");
+        w.Label(".Lstaged_floats");
+        w.L($"s_mov_b32 {first}, 0");
+        w.Label(".Lstaged_copy");
+        w.L($"""
+            s_cmp_ge_u32 {first}, {cols}
+            s_cbranch_scc1 .Lstaged_end
+            v_add_u32_e32 {index}, {first}, {w.Tid}
+            v_cmp_gt_u32_e32 vcc, {cols}, {index}
+            s_and_saveexec_b64 {saved}, vcc
+            v_lshlrev_b32_e32 {at}, 2, {index}
+            v_add_u32_e32 {ldsAt}, 0x{stageLds:x}, {at}
+            ds_read_b32 {value}, {ldsAt}
+            global_store_dword {at}, {value}, {yb}
+            s_or_b64 exec, exec, {saved}
+            s_add_u32 {first}, {first}, 0x{RowThreads:x}
+            s_branch .Lstaged_copy
+            """);
+        w.Label(".Lstaged_end");
+        w.L($"s_barrier");
     }
 
     /// <summary>rope_f32's arguments, CUDA's: x, y, cos, sin, positions; heads, steps, dim, half, interleaved, sign, n (rows · half).</summary>
