@@ -38,7 +38,7 @@ internal sealed unsafe partial class HipBackend
     // the pool once the work stream waited for them, the latest batch, the copy stream, the events free for reuse and
     // every event made (the dispose destroys them). Under the pool lock, but the copy stream (made once, under a move).
     private readonly HipStorageSet _prefetched = new(HipStorageSet.Prefetched);
-    private readonly List<(ulong Pointer, int Capacity, PrefetchBatch Batch)> _stalePrefetches = [];
+    private readonly List<(HipDeviceBlock Block, PrefetchBatch Batch)> _stalePrefetches = [];
     private PrefetchBatch? _latestBatch;
     private IntPtr _copyStream;
     private readonly Stack<IntPtr> _offloadEvents = new();
@@ -94,7 +94,7 @@ internal sealed unsafe partial class HipBackend
                 host = home.Host;
             }
 
-            if (TryDeviceBlock(s.Length, 0, useCache: true) is not var (pointer, capacity))
+            if (TryDeviceBlock(s.Length, 0, useCache: true) is not { } block)
             {
                 break;                                                     // no room: the layer reads system memory directly
             }
@@ -121,10 +121,10 @@ internal sealed unsafe partial class HipBackend
             }
 
             long bytes = BlockBytes(s.Length);
-            Check(hipMemcpyAsync((void*)pointer, (void*)host, (nuint)bytes, MemcpyHostToDevice, _copyStream), nameof(hipMemcpyAsync));
+            Check(hipMemcpyAsync((void*)block.Pointer, (void*)host, (nuint)bytes, MemcpyHostToDevice, _copyStream), nameof(hipMemcpyAsync));
             lock (_pool)
             {
-                s.PrefetchCopy = (pointer, capacity, batch);
+                s.PrefetchCopy = (block, batch);
                 _prefetched.Add(s);
             }
 
@@ -202,21 +202,21 @@ internal sealed unsafe partial class HipBackend
                     }
 
                     FinishPrefetchLocked(copy.Batch);
-                    StageLocked(s, home, copy.Pointer, copy.Capacity);
+                    StageLocked(s, home, copy.Block);
                     (token ??= TakeTokenLocked()).Staged.Add(s);
                     continue;
                 }
 
                 long bytes = BlockBytes(s.Length);
-                if (TryDeviceBlock(s.Length, 0, useCache: true) is not var (pointer, capacity))
+                if (TryDeviceBlock(s.Length, 0, useCache: true) is not { } block)
                 {
                     OffloadTraffic.CountMapped(bytes);                     // no room: the layer's kernels read it over the bus
                     continue;
                 }
 
-                Check(hipMemcpyAsync((void*)pointer, (void*)home.Host, (nuint)bytes, MemcpyHostToDevice, _stream), nameof(hipMemcpyAsync));
+                Check(hipMemcpyAsync((void*)block.Pointer, (void*)home.Host, (nuint)bytes, MemcpyHostToDevice, _stream), nameof(hipMemcpyAsync));
                 OffloadTraffic.CountStaged(bytes);
-                StageLocked(s, home, pointer, capacity);
+                StageLocked(s, home, block);
                 (token ??= TakeTokenLocked()).Staged.Add(s);
             }
         }
@@ -225,10 +225,10 @@ internal sealed unsafe partial class HipBackend
     }
 
     // Kernels read the device copy from now on; Home keeps the pinned block. Under the pool lock.
-    private void StageLocked(HipStorage s, HipHostBlock home, ulong pointer, int capacity)
+    private void StageLocked(HipStorage s, HipHostBlock home, HipDeviceBlock block)
     {
         s.Home = home;
-        (s.Pointer, s.Capacity, s.Host) = (pointer, capacity, null);
+        (s.Pointer, s.Capacity, s.Block, s.Host) = (block.Pointer, block.Capacity, block, null);
         StagedStorages++;
     }
 
@@ -248,9 +248,9 @@ internal sealed unsafe partial class HipBackend
                     continue;                                              // released while staged (Return gave both back)
                 }
 
-                PoolDeviceBlockLocked(s.Pointer, s.Capacity);
+                PoolDeviceBlockLocked(s.Block!);
                 _memory.Returned(BlockBytes(s.Capacity));
-                (s.Pointer, s.Capacity, s.Host, s.Home) = (home.Pointer, home.Capacity, home, null);
+                (s.Pointer, s.Capacity, s.Block, s.Host, s.Home) = (home.Pointer, home.Capacity, null, home, null);
             }
         }
     }
@@ -294,7 +294,7 @@ internal sealed unsafe partial class HipBackend
     }
 
     // Takes `s`'s background copy out of the prefetched ones (false where it has none). Under the pool lock.
-    private bool TakePrefetchedLocked(HipStorage s, out (ulong Pointer, int Capacity, PrefetchBatch Batch) copy)
+    private bool TakePrefetchedLocked(HipStorage s, out (HipDeviceBlock Block, PrefetchBatch Batch) copy)
     {
         if (s.PrefetchCopy is not { } held || !_prefetched.Remove(s))
         {
@@ -326,7 +326,7 @@ internal sealed unsafe partial class HipBackend
             }
 
             PrefetchBatch? waited = null;
-            foreach (var (pointer, capacity, batch) in _stalePrefetches)
+            foreach (var (block, batch) in _stalePrefetches)
             {
                 if (!ReferenceEquals(waited, batch))
                 {
@@ -335,8 +335,8 @@ internal sealed unsafe partial class HipBackend
                 }
 
                 FinishPrefetchLocked(batch);
-                PoolDeviceBlockLocked(pointer, capacity);
-                _memory.Returned(BlockBytes(capacity));
+                PoolDeviceBlockLocked(block);
+                _memory.Returned(BlockBytes(block.Capacity));
             }
 
             _stalePrefetches.Clear();
@@ -381,9 +381,9 @@ internal sealed unsafe partial class HipBackend
     {
         if (s.Home is { } home)
         {
-            PoolDeviceBlockLocked(s.Pointer, s.Capacity);
+            PoolDeviceBlockLocked(s.Block!);
             _memory.Returned(BlockBytes(s.Capacity));
-            (s.Pointer, s.Capacity, s.Host, s.Home) = (home.Pointer, home.Capacity, home, null);
+            (s.Pointer, s.Capacity, s.Block, s.Host, s.Home) = (home.Pointer, home.Capacity, null, home, null);
         }
 
         if (_prefetched.Members > 0 && TakePrefetchedLocked(s, out var copy))

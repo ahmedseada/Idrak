@@ -12,8 +12,8 @@ namespace Idrak.Gpu.Hip;
 // (products and attention, so their rate shows). Outside a profile a launch is one call, as before.
 internal sealed unsafe partial class HipBackend : IKernelProfiler
 {
-    // Kernel times per name while a profile runs (null otherwise).
-    private Dictionary<string, (long Calls, long Ticks, double Flops)>? _profile;
+    // Kernel times per name (a kernel's, or a launch's label) while a profile runs, in the order first timed (null otherwise).
+    private ProfileEntries? _profile;
 
     // The two events a timed launch is recorded between (zero until the first timed launch creates them), and the lock
     // that keeps one timed launch between them at a time.
@@ -79,14 +79,22 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
             ReportProfileUnavailable(why);
         }
 
-        _profile = [];
+        _profile = new ProfileEntries();
     }
 
     IReadOnlyList<KernelProfile> IKernelProfiler.StopProfile()
     {
-        var profile = _profile ?? [];
+        var profile = _profile;
         _profile = null;
-        return [.. profile.Select(e => new KernelProfile(e.Key, e.Value.Calls, e.Value.Ticks, e.Value.Flops))];
+        if (profile is null)
+        {
+            return [];
+        }
+
+        lock (profile)
+        {
+            return [.. profile.All.Select(e => new KernelProfile(e.Name, e.Calls, e.Ticks, e.Flops))];
+        }
     }
 
     /// <summary>
@@ -131,10 +139,10 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
         }
     }
 
-    private void LaunchTimed(Dictionary<string, (long Calls, long Ticks, double Flops)> profile, GcnFunction function, uint blocks, uint blocksY, uint blocksZ,
+    private void LaunchTimed(ProfileEntries profile, GcnFunction function, uint blocks, uint blocksY, uint blocksZ,
         uint blockX, uint blockY, uint blockZ, uint sharedBytes, void** extra)
     {
-        string key = t_profileLabel ?? function.Name;
+        string? label = t_profileLabel;
         double flops = t_profileFlops;
         (t_profileLabel, t_profileFlops) = (null, 0);
         float elapsed;
@@ -163,8 +171,58 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
         long ticks = (long)(elapsed * (Stopwatch.Frequency / 1000.0));
         lock (profile)
         {
-            var entry = profile.GetValueOrDefault(key);
-            profile[key] = (entry.Calls + 1, entry.Ticks + ticks, entry.Flops + flops);
+            // A launch under its kernel's name: the entry its function keeps for this profile (found once); a labelled
+            // one: its label's, the entries walked in order.
+            ProfileEntry entry;
+            if (label is not null)
+            {
+                entry = profile.Named(label);
+            }
+            else if (function.Profiled is { } kept && ReferenceEquals(kept.Owner, profile))
+            {
+                entry = kept;
+            }
+            else
+            {
+                function.Profiled = entry = profile.Named(function.Name);
+            }
+
+            entry.Calls++;
+            entry.Ticks += ticks;
+            entry.Flops += flops;
         }
+    }
+
+    // A profile's entries (ProfileEntry), in the order first timed; a name's found by walking them. Under its own lock.
+    internal sealed class ProfileEntries
+    {
+        private readonly List<ProfileEntry> _entries = [];
+
+        public IReadOnlyList<ProfileEntry> All => _entries;
+
+        // The entry of `name`, made where none is.
+        public ProfileEntry Named(string name)
+        {
+            foreach (var entry in _entries)
+            {
+                if (string.Equals(entry.Name, name, StringComparison.Ordinal))
+                {
+                    return entry;
+                }
+            }
+
+            var made = new ProfileEntry(this, name);
+            _entries.Add(made);
+            return made;
+        }
+    }
+
+    // A profile's sums under one name: its launches, their device time and floating-point operations.
+    internal sealed class ProfileEntry(ProfileEntries owner, string name)
+    {
+        public readonly ProfileEntries Owner = owner;
+        public readonly string Name = name;
+        public long Calls, Ticks;
+        public double Flops;
     }
 }

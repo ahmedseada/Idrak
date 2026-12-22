@@ -44,7 +44,7 @@ internal sealed unsafe partial class HipBackend : IGraphCaptureBackend
     // The thread recording a graph (0: none); the blocks it freed while recording (the graph's), the argument blocks its
     // launches keep, and its operation scope (the move guard, from BeginCapture to its end). The blocks under the pool lock.
     private int _recordingThread;
-    private List<(ulong Pointer, int Capacity)>? _captureFree;
+    private List<HipDeviceBlock>? _captureFree;
     private List<byte[]>? _recordingArguments;
     private OperationScope _recording;
     private bool _recordingScoped;
@@ -346,10 +346,10 @@ internal sealed unsafe partial class HipBackend : IGraphCaptureBackend
         lock (_pool)
         {
             var owned = new List<Storage>();
-            foreach (var (pointer, capacity) in _captureFree ?? [])
+            foreach (var block in _captureFree ?? [])
             {
-                _memory.Reused(BlockBytes(capacity));
-                owned.Add(new HipStorage(this, pointer, capacity, capacity));
+                _memory.Reused(BlockBytes(block.Capacity));
+                owned.Add(new HipStorage(this, block.Pointer, block.Capacity, block.Capacity) { Block = block });
             }
 
             _captureFree = null;

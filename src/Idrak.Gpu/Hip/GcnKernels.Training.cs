@@ -1234,12 +1234,7 @@ internal static partial class GcnKernels
         var body = new StringBuilder();
         pw.Into(body);
         math(pw);
-        int shift;
-        lock (RowMathCalls)
-        {
-            var calls = RowMathCalls.GetOrCreateValue(w);
-            shift = 1000 + 200 * calls.Value++;
-        }
+        int shift = 1000 + 200 * w.MathCalls++;                         // one thread writes a kernel: no lock
 
         // Only the element writer's own temporaries (%v16 to %v99, %s64 to %s89): the row writer's registers (%v100 up,
         // %s90 up) passed in keep their names.
@@ -1262,8 +1257,6 @@ internal static partial class GcnKernels
     // %v16 / %s[64:65]: the element writer's virtual registers (its fixed frame, below 16 and 40, is never used by the math).
     [System.Text.RegularExpressions.GeneratedRegex(@"%([vs])(?:\[(\d+):(\d+)\]|(\d+))")]
     private static partial System.Text.RegularExpressions.Regex RowMathRegister();
-
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RowWriter, System.Runtime.CompilerServices.StrongBox<int>> RowMathCalls = [];
 
     private static void RowMath(RowWriter w, Action<PointwiseWriter> math) => w.L($"{RowMathText(w, math)}");
 

@@ -18,13 +18,16 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
     // device memory (HipBackend.Offload.cs).
     public HipHostBlock? Host;
 
+    // The device block Pointer is (null where it is a pinned block's address, or 0): what goes back to the pool.
+    public HipDeviceBlock? Block;
+
     // Offloading (HipBackend.Moves.cs; Storage's OffloadPriority and KeepOnHost), under the pool lock: whether it never
     // leaves device memory (AllocateDeviceOnly); while staged, the pinned block it lives in (Pointer then on a device copy:
     // HipBackend.Staging.cs); its background copy under way; and its places in the backend's cold, away, prefetched and
     // lookup table sets (HipStorageSet; −1: none).
     public bool DeviceOnly;
     public HipHostBlock? Home;
-    public (ulong Pointer, int Capacity, HipBackend.PrefetchBatch Batch)? PrefetchCopy;
+    public (HipDeviceBlock Block, HipBackend.PrefetchBatch Batch)? PrefetchCopy;
     public int ColdPlace = -1, AwayPlace = -1, PrefetchPlace = -1, TablePlace = -1;
 }
 
@@ -55,7 +58,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     // training loop stops calling hipMalloc after its first step). SizeClasses: a block is made at its length's class's
     // size and kept at the largest class its capacity holds (SizeClasses.Below), so a request takes any block of its
     // length's class; nothing is searched. CUDA's pool.
-    private readonly Stack<(ulong Pointer, int Capacity)>?[] _pool = new Stack<(ulong Pointer, int Capacity)>?[SizeClasses.Count];
+    private readonly Stack<HipDeviceBlock>?[] _pool = new Stack<HipDeviceBlock>?[SizeClasses.Count];
 
     // A block freed earlier in a graph's recording up to this fraction longer than a request (of at least BestFitMinimum
     // floats) may serve it (TakeRecorded).
@@ -72,9 +75,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     // Whether this is a separate backend (CreateSeparate), which its caller disposes; the device's own lives for the process.
     private readonly bool _separate;
 
-    // Device blocks this backend took from the runtime (hipMalloc), in use or cached: what a dispose frees. Touched only
-    // when the runtime allocates or frees (never on a pool hit), under the pool lock.
-    private readonly HashSet<ulong> _deviceBlocks = [];
+    // Device blocks this backend took from the runtime (hipMalloc), in use or cached: what a dispose frees. Each block
+    // keeps its place (HipDeviceBlocks: added and removed in constant time). Touched only when the runtime allocates or
+    // frees (never on a pool hit), under the pool lock.
+    private readonly HipDeviceBlocks _deviceBlocks = new();
 
     // Kernels loaded alone (LoadGcn) that own their module, unloaded when the backend is disposed if their owner has not.
     private readonly List<GcnFunction> _ownedFunctions = [];
@@ -292,63 +296,60 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return AllocateHost(length, zeroed);
         }
 
-        ulong pointer = 0;
-        int capacity = length;
+        HipDeviceBlock? block = null;
         lock (_pool)
         {
-            if (RecordingHere && TakeRecorded(length, out capacity) is var recorded && recorded != 0)
+            if (RecordingHere && TakeRecorded(length) is { } recorded)
             {
-                pointer = recorded;                                        // freed earlier in this recording: stream order keeps the uses apart
-                _memory.Reused(BlockBytes(capacity));
+                block = recorded;                                          // freed earlier in this recording: stream order keeps the uses apart
+                _memory.Reused(BlockBytes(block.Capacity));
             }
-            else if (TakeCached(length, out capacity) is var cached && cached != 0)
+            else if (TakeCached(length) is { } cached)
             {
-                pointer = cached;
-                _memory.Reused(BlockBytes(capacity));
+                block = cached;
+                _memory.Reused(BlockBytes(block.Capacity));
             }
         }
 
-        if (pointer == 0)
+        if (block is null)
         {
             if (releaseCache && Volatile.Read(ref _recordingThread) == 0)
             {
                 ReleaseCachedMemory();
             }
 
-            pointer = AllocateDevice(bytes, spill: !deviceOnly && HostOffload, tablesPlaced, out bool placeTables);
+            block = AllocateDevice(made, spill: !deviceOnly && HostOffload, tablesPlaced, out bool placeTables);
             if (placeTables)
             {
                 return null;                                               // the lookup tables leave first
             }
 
-            if (pointer == 0)
+            if (block is null)
             {
                 return AllocateHost(length, zeroed);                        // the device is full: pinned system memory
             }
 
             _memory.Allocated(bytes);
-            capacity = made;
         }
 
         if (zeroed && length > 0)
         {
             using var use = UseStream();
-            Check(hipMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
+            Check(hipMemsetD32Async(block.Pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
         }
 
-        return new HipStorage(this, pointer, length, capacity);
+        return new HipStorage(this, block.Pointer, length, block.Capacity) { Block = block };
     }
 
     // A block freed earlier in the recording for `length` floats (the exact length, else the smallest at most 25% longer),
-    // taken out of the recording's list; 0 when none. Under the pool lock.
-    private ulong TakeRecorded(int length, out int capacity)
+    // taken out of the recording's list; null when none. Under the pool lock.
+    private HipDeviceBlock? TakeRecorded(int length)
     {
-        capacity = length;
         int best = -1;
         long most = (long)length + (length >= BestFitMinimum ? length / BestFitSlack : 0);
         if (_captureFree is not { } free)
         {
-            return 0;                                                      // the recording is ending: its blocks are the graph's now
+            return null;                                                   // the recording is ending: its blocks are the graph's now
         }
 
         for (int i = 0; i < free.Count; i++)
@@ -362,36 +363,28 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (best < 0)
         {
-            return 0;
+            return null;
         }
 
-        (ulong pointer, capacity) = free[best];
+        var block = free[best];
         free.RemoveAt(best);
-        return pointer;
+        return block;
     }
 
     // A cached block for `length` floats: one of its length's size class (SizeClasses: varying shapes then reuse blocks
-    // instead of caching one of every length), its capacity at least that class's size; 0 when none. Under the pool lock.
-    private ulong TakeCached(int length, out int capacity)
-    {
-        capacity = length;
-        if (_pool[SizeClasses.Of(length)] is not { Count: > 0 } cached)
-        {
-            return 0;
-        }
-
-        (ulong pointer, capacity) = cached.Pop();
-        return pointer;
-    }
+    // instead of caching one of every length), its capacity at least that class's size; null when none. Under the pool lock.
+    private HipDeviceBlock? TakeCached(int length) => _pool[SizeClasses.Of(length)] is { Count: > 0 } cached ? cached.Pop() : null;
 
     // A new block's floats for `length`: its size class's size (SizeClasses: at most an eighth more), within an int.
     private static int ClassCapacity(int length) => (int)Math.Min(SizeClasses.Size(SizeClasses.Of(length)), int.MaxValue);
 
-    // New device memory; a block fits when the HIP device keeps MemoryReserve free afterwards. Full: give back the cache and
-    // what unreachable tensors hold, and try once more; then 0 with `placeTables` where lookup tables on the device could
-    // leave it first (not tried yet), else 0 where the caller may `spill` to system memory, else the failure.
-    private ulong AllocateDevice(long bytes, bool spill, bool tablesPlaced, out bool placeTables)
+    // A new device block of `capacity` floats; it fits when the HIP device keeps MemoryReserve free afterwards. Full: give
+    // back the cache and what unreachable tensors hold, and try once more; then null with `placeTables` where lookup tables
+    // on the device could leave it first (not tried yet), else null where the caller may `spill` to system memory, else
+    // the failure.
+    private HipDeviceBlock? AllocateDevice(int capacity, bool spill, bool tablesPlaced, out bool placeTables)
     {
+        long bytes = BlockBytes(capacity);
         placeTables = false;
         bool Fits()
         {
@@ -425,12 +418,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             if (!tablesPlaced && Volatile.Read(ref _lookupTableCount) > 0 && Volatile.Read(ref _recordingThread) == 0)
             {
                 placeTables = true;                                        // lookup tables to system memory for good, then again
-                return 0;
+                return null;
             }
 
             if (spill)
             {
-                return 0;
+                return null;
             }
 
             nuint free = 0, total = 0;
@@ -442,12 +435,13 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
 
         Check(result, nameof(hipMalloc));
+        var block = new HipDeviceBlock(pointer, capacity);
         lock (_pool)
         {
-            _deviceBlocks.Add(pointer);                                    // freed by the dispose if still held then
+            _deviceBlocks.Add(block);                                      // freed by the dispose if still held then
         }
 
-        return pointer;
+        return block;
     }
 
     // Called when the last reference is released, possibly from the finalizer thread, so it only touches the pool.
@@ -472,9 +466,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             {
                 PushHostBlockLocked(host);                                 // reused in stream order, as a device block
             }
-            else if (s.Pointer != 0)
+            else if (s.Block is { } block)
             {
-                PoolDeviceBlockLocked(s.Pointer, s.Capacity);
+                PoolDeviceBlockLocked(block);
+                s.Block = null;
             }
         }
 
@@ -490,24 +485,24 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     // A device block back to the cache, or (freed while this thread records a graph) to the graph's blocks
     // (TakeCaptureBlocks); counted by the caller. Under the pool lock.
-    private void PoolDeviceBlockLocked(ulong pointer, int capacity)
+    private void PoolDeviceBlockLocked(HipDeviceBlock block)
     {
         if (_captureFree is { } recorded && Environment.CurrentManagedThreadId == _recordingThread)
         {
-            recorded.Add((pointer, capacity));
+            recorded.Add(block);
             return;
         }
 
-        (_pool[SizeClasses.Below(capacity)] ??= new Stack<(ulong Pointer, int Capacity)>()).Push((pointer, capacity));
+        (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<HipDeviceBlock>()).Push(block);
     }
 
     protected override void Detach(Storage storage) =>
-        (((HipStorage)storage).Pointer, ((HipStorage)storage).Host, ((HipStorage)storage).Home) = (0, null, null);
+        (((HipStorage)storage).Pointer, ((HipStorage)storage).Block, ((HipStorage)storage).Host, ((HipStorage)storage).Home) = (0, null, null, null);
 
     protected override void Attach(Storage storage, Storage fresh)
     {
         var (s, f) = ((HipStorage)storage, (HipStorage)fresh);
-        (s.Pointer, s.Capacity, s.Host) = (f.Pointer, f.Capacity, f.Host);   // the fresh storage object is dropped, its block kept
+        (s.Pointer, s.Capacity, s.Block, s.Host) = (f.Pointer, f.Capacity, f.Block, f.Host);   // the fresh storage object is dropped, its block kept
         lock (_pool)
         {
             if (_awayCount > 0 && _away.Holds(f))
@@ -547,10 +542,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             {
                 while (bucket is { Count: > 0 })
                 {
-                    var (pointer, capacity) = bucket.Pop();
-                    Check(hipFree(pointer), nameof(hipFree));
-                    _deviceBlocks.Remove(pointer);
-                    _memory.Freed(BlockBytes(capacity));
+                    var block = bucket.Pop();
+                    Check(hipFree(block.Pointer), nameof(hipFree));
+                    _deviceBlocks.Remove(block);
+                    _memory.Freed(BlockBytes(block.Capacity));
                 }
             }
 

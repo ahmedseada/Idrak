@@ -629,6 +629,9 @@ internal static partial class GcnKernels
         private int _s = 100, _v = 100, _labels;
         private string _rows = "";
 
+        /// <summary>The element writer's math calls renumbered into this kernel so far (RowMathText: each call's range of its own).</summary>
+        public int MathCalls;
+
         public RowWriter(string name, int arrays, bool workgroupY = false, int extraLds = 0)
         {
             _name = name;

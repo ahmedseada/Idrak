@@ -51,6 +51,9 @@ internal sealed unsafe partial class HipBackend
         /// <summary>The block the kernel runs in, as its metadata declares it (0 when the function was loaded without it).</summary>
         public int Block { get; }
 
+        /// <summary>The entry its unlabelled launches add to in the profile that timed it last (HipBackend.LaunchTimed; under the profile's lock).</summary>
+        internal ProfileEntry? Profiled;
+
         /// <summary>The arguments the metadata declares, by offset (empty when the function was loaded without them).</summary>
         public IReadOnlyList<GcnArgument> Arguments { get; }
 

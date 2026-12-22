@@ -371,9 +371,9 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
             }
 
             Check(hipMemcpyAsync((void*)host.Host, (void*)s.Pointer, (nuint)BlockBytes(s.Length), MemcpyDeviceToHost, _stream), nameof(hipMemcpyAsync));
-            PoolDeviceBlockLocked(s.Pointer, s.Capacity);                  // reused only after the copy, in stream order
+            PoolDeviceBlockLocked(s.Block!);                               // reused only after the copy, in stream order
             _memory.Returned(BlockBytes(s.Capacity));
-            (s.Pointer, s.Capacity, s.Host) = (host.Pointer, host.Capacity, host);
+            (s.Pointer, s.Capacity, s.Block, s.Host) = (host.Pointer, host.Capacity, null, host);
             _memory.Offloaded(BlockBytes(host.Capacity));
             _cold.Remove(s);
             AddAwayLocked(s);
@@ -394,7 +394,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
             }
         }
 
-        if (TryDeviceBlock(s.Length, keepFree, useCache) is not var (pointer, capacity))
+        if (TryDeviceBlock(s.Length, keepFree, useCache) is not { } block)
         {
             return false;
         }
@@ -403,13 +403,13 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         {
             if (!s.Alive || s.Evicted || s.Host is not { } old || s.Home is not null || !MovableLocked)
             {
-                PoolDeviceBlockLocked(pointer, capacity);
-                _memory.Returned(BlockBytes(capacity));
+                PoolDeviceBlockLocked(block);
+                _memory.Returned(BlockBytes(block.Capacity));
                 return false;
             }
 
-            Check(hipMemcpyAsync((void*)pointer, (void*)old.Host, (nuint)BlockBytes(s.Length), MemcpyHostToDevice, _stream), nameof(hipMemcpyAsync));
-            (s.Pointer, s.Capacity, s.Host) = (pointer, capacity, null);
+            Check(hipMemcpyAsync((void*)block.Pointer, (void*)old.Host, (nuint)BlockBytes(s.Length), MemcpyHostToDevice, _stream), nameof(hipMemcpyAsync));
+            (s.Pointer, s.Capacity, s.Block, s.Host) = (block.Pointer, block.Capacity, block, null);
             s.KeepOnHost = false;
             _memory.Offloaded(-BlockBytes(old.Capacity));
             if (released is null)
@@ -434,7 +434,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
     // A device block for `length` floats: from the cache (when allowed), else new memory if the HIP device keeps the
     // reserve plus keepFree free and the memory limit allows it; null when there is no room. Never system memory.
-    private (ulong Pointer, int Capacity)? TryDeviceBlock(int length, long keepFree, bool useCache)
+    private HipDeviceBlock? TryDeviceBlock(int length, long keepFree, bool useCache)
     {
         int made = ClassCapacity(length);                                  // a new block's floats: its length's class's (SizeClasses)
         long bytes = BlockBytes(made);
@@ -448,11 +448,10 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         {
             lock (_pool)
             {
-                ulong cached = TakeCached(length, out int capacity);
-                if (cached != 0)
+                if (TakeCached(length) is { } cached)
                 {
-                    _memory.Reused(BlockBytes(capacity));
-                    return (cached, capacity);
+                    _memory.Reused(BlockBytes(cached.Capacity));
+                    return cached;
                 }
             }
         }
@@ -470,12 +469,13 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         }
 
         _memory.Allocated(bytes);
+        var block = new HipDeviceBlock(pointer, made);
         lock (_pool)
         {
-            _deviceBlocks.Add(pointer);                                    // freed by the dispose if still held then
+            _deviceBlocks.Add(block);                                      // freed by the dispose if still held then
         }
 
-        return (pointer, made);
+        return block;
     }
 
     // Offload bookkeeping when a storage is released for good (from Return, under the pool lock; possibly on the finalizer

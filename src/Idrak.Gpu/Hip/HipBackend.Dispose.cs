@@ -70,9 +70,9 @@ internal sealed unsafe partial class HipBackend
         // Every block it took (in use by a tensor that outlives the backend, or cached).
         lock (_pool)
         {
-            foreach (ulong pointer in _deviceBlocks)
+            foreach (var block in _deviceBlocks.All)
             {
-                Note(hipFree(pointer), nameof(hipFree));
+                Note(hipFree(block.Pointer), nameof(hipFree));
             }
 
             _deviceBlocks.Clear();

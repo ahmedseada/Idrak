@@ -129,9 +129,9 @@ internal sealed unsafe partial class HipBackend
             }
 
             Check(hipMemcpyAsync((void*)host.Host, (void*)s.Pointer, (nuint)BlockBytes(s.Length), MemcpyDeviceToHost, _stream), nameof(hipMemcpyAsync));
-            PoolDeviceBlockLocked(s.Pointer, s.Capacity);                  // reused only after the copy, in stream order
+            PoolDeviceBlockLocked(s.Block!);                               // reused only after the copy, in stream order
             _memory.Returned(BlockBytes(s.Capacity));
-            (s.Pointer, s.Capacity, s.Host) = (host.Pointer, host.Capacity, host);
+            (s.Pointer, s.Capacity, s.Block, s.Host) = (host.Pointer, host.Capacity, null, host);
             _memory.Offloaded(BlockBytes(host.Capacity));
             _cold.Remove(s);
             RemoveTableLocked(s);
