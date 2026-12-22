@@ -77,7 +77,20 @@ public interface ICodingLanguage
 
     /// <summary>Verification commands of a coding task of the language that names none (a build, then the tests).</summary>
     IReadOnlyList<string> DefaultVerify { get; }
+
+    /// <summary>
+    /// Files a coding run writes into the folder that holds its copies of the tasks, never into a copy. The language's
+    /// tools that look in the folders above a project for shared settings find these first and stop there, so a task
+    /// builds as it would on its own, never with the settings of a checkout or folder the run happens to sit in. A task's
+    /// own files of those names, in its copy, still come first.
+    /// </summary>
+    IReadOnlyList<CodingFile> BoundaryFiles { get; }
 }
+
+/// <summary>A file a coding language writes beside a run's task copies (<see cref="ICodingLanguage.BoundaryFiles"/>).</summary>
+/// <param name="Name">The file's name.</param>
+/// <param name="Text">What it holds.</param>
+public sealed record CodingFile(string Name, string Text);
 
 /// <summary>
 /// A coding language as data (<see cref="ICodingLanguage"/>): its lists as given, and <see cref="Detect"/> finding one of
@@ -116,6 +129,9 @@ public sealed record CodingLanguage(string Name, string Summary) : ICodingLangua
 
     /// <inheritdoc />
     public IReadOnlyList<string> DefaultVerify { get; init; } = [];
+
+    /// <inheritdoc />
+    public IReadOnlyList<CodingFile> BoundaryFiles { get; init; } = [];
 
     /// <inheritdoc />
     public bool Detect(string workspace, int depth) =>

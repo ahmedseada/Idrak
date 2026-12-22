@@ -456,6 +456,11 @@ internal sealed class CodingSuiteRun
         _ownsWork = settings.Work is null || !Directory.Exists(settings.Work);
         _work = settings.Work ?? Path.Combine(Path.GetTempPath(), "idrak-coding", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_work);
+
+        // The folders of the task copies end the build tools' search for shared settings (every language the tools know
+        // writes its files there), so a task builds as on its own wherever the work folder sits, a checkout included.
+        CodingWorkspace.WriteBoundary(Path.Combine(_work, "prepared"), available);
+        CodingWorkspace.WriteBoundary(Path.Combine(_work, "episodes"), available);
         Verifier = new CodingVerifier(new CodingVerifierOptions { Tools = Tools, Timeout = settings.VerifyTimeout });
         try
         {

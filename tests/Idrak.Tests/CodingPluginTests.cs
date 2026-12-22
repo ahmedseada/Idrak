@@ -576,7 +576,9 @@ internal abstract partial class DesktopTests : Tests
             Check(first.Verification!.Output.Contains("dotnet build", StringComparison.Ordinal), "the verification's output");
             Check(File.GetLastWriteTimeUtc(assets) == restored && Directory.GetDirectories(Path.Combine(work, "prepared")).Length == 3,
                 "setup ran once per task: the episodes cloned the prepared copy, restored once");
-            Check(!Directory.EnumerateFileSystemEntries(Path.Combine(work, "episodes")).Any(), "an ended episode's workspace is deleted");
+            Check(!Directory.EnumerateDirectories(Path.Combine(work, "episodes")).Any(), "an ended episode's workspace is deleted");
+            Check(Idrak.Text.Plugins.CSharp.CSharpLanguagePlugin.BoundaryFiles.All(f => File.Exists(Path.Combine(work, "episodes", f.Name)) && File.Exists(Path.Combine(work, "prepared", f.Name))),
+                "the C# boundary files lie beside the copies (in the episodes' and the prepared copies' folders), never in one");
 
             // Not solved: the build passes, the hidden test fails.
             var wrong = PlayCoding(first, hi, [CodingFix, CodingDone])[^1];

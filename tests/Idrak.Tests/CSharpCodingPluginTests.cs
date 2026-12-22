@@ -219,6 +219,12 @@ internal abstract partial class DesktopTests : Tests
     {
         string root = Path.Combine(Path.GetTempPath(), "idrak-csharp-test-" + Guid.NewGuid().ToString("N"));
         string suite = WriteCSharpSolutionSuite(root), work = Path.Combine(root, "work"), packages = CSharpTestPackages;
+
+        // Above the work folder, shared build files a checkout around it might hold: a global using of a namespace no task
+        // has, and central package versions. The task copies' builds stop at the files the run writes beside them, so
+        // neither reaches them (wherever the temporary folder is).
+        File.WriteAllText(Path.Combine(root, "Directory.Build.props"), "<Project><PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup><Using Include=\"Absent.Outer.Namespace\" /></ItemGroup></Project>\n");
+        File.WriteAllText(Path.Combine(root, "Directory.Packages.props"), "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup></Project>\n");
         var kind = KindOf("csharp");
         var options = new Dictionary<string, string>
         {

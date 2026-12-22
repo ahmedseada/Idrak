@@ -12,13 +12,28 @@ namespace Idrak.Text.Plugins.CSharp;
 /// <c>dotnet</c>, its build and test runner, by default (as every language's defaults, the build and test runners only;
 /// <c>CodingToolOptions.Commands</c> or IDRAK_AGENT_COMMANDS name others); the agent checks its work with
 /// <c>dotnet build</c> and <c>dotnet test</c>; <c>bin</c>, <c>obj</c> and <c>.vs</c> are skipped; a coding task that
-/// names no commands restores, builds and tests with dotnet. The C# task families of <c>idrak data code</c> are
-/// <see cref="CSharpTaskFamilies"/>' "method-body" and "test-subject".
+/// names no commands restores, builds and tests with dotnet. A coding run's task copies build on their own: beside them
+/// it writes empty files of every name MSBuild, NuGet, the dotnet host and the compiler look for in the folders above a
+/// project (<see cref="BoundaryFiles"/>), so none of a checkout's the run sits in reaches them. The C# task families of
+/// <c>idrak data code</c> are <see cref="CSharpTaskFamilies"/>' "method-body" and "test-subject".
 /// </summary>
 public static class CSharpLanguagePlugin
 {
     /// <summary>The language's name in <see cref="CodingLanguages"/>: "csharp".</summary>
     public const string LanguageName = "csharp";
+
+    /// <summary>
+    /// The files that end the search above a C# task's copy, each empty of settings: MSBuild's shared props, targets and
+    /// response file, a solution's props and targets, NuGet's central package versions, the dotnet host's global.json (no
+    /// SDK pinned, no test runner chosen) and an .editorconfig that is the root (no analyzer severities from above). NuGet's
+    /// config is not among them: its files add up rather than end the search, and a machine's package sources stay.
+    /// </summary>
+    public static IReadOnlyList<CodingFile> BoundaryFiles { get; } =
+    [
+        new("Directory.Build.props", "<Project />\n"), new("Directory.Build.targets", "<Project />\n"), new("Directory.Build.rsp", ""),
+        new("Directory.Solution.props", "<Project />\n"), new("Directory.Solution.targets", "<Project />\n"),
+        new("Directory.Packages.props", "<Project />\n"), new("global.json", "{}\n"), new(".editorconfig", "root = true\n"),
+    ];
 
     /// <summary>The language's profile.</summary>
     public static ICodingLanguage Language { get; } = new CodingLanguage(LanguageName, "C# (.NET): dotnet restores, builds and tests a solution or project")
@@ -35,5 +50,6 @@ public static class CSharpLanguagePlugin
         Environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1", ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1" },
         DefaultSetup = ["dotnet restore"],
         DefaultVerify = ["dotnet build --no-restore", "dotnet test --no-build"],
+        BoundaryFiles = BoundaryFiles,
     };
 }

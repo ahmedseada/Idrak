@@ -205,6 +205,7 @@ public sealed class CodingVerifier(CodingVerifierOptions? options = null)
         ArgumentNullException.ThrowIfNull(workFolder);
         var report = new StringBuilder();
         var results = new bool[2];
+        CodingWorkspace.WriteBoundary(workFolder, Options.Tools.AvailableLanguages);   // both copies build as on their own
         for (int pass = 0; pass < 2; pass++)
         {
             string name = pass == 0 ? "start" : "solution";

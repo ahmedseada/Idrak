@@ -22,6 +22,24 @@ public static class CodingWorkspace
         new([".git", .. languages.SelectMany(l => l.IgnoredDirectories), .. languages.SelectMany(l => l.LinkedDirectories)], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Writes the languages' <see cref="ICodingLanguage.BoundaryFiles"/> into <paramref name="folder"/> (created), the folder
+    /// that holds task copies, so their builds find those files above them before any of a folder the run sits in. A name
+    /// two languages give is kept as the first gives it.
+    /// </summary>
+    /// <param name="folder">The folder the task copies are made in.</param>
+    /// <param name="languages">The coding languages; null for none (nothing written).</param>
+    public static void WriteBoundary(string folder, IReadOnlyList<ICodingLanguage>? languages)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        Directory.CreateDirectory(folder);
+        var files = (languages ?? []).SelectMany(l => l.BoundaryFiles).ToArray();
+        for (int i = files.Length - 1; i >= 0; i--)
+        {
+            File.WriteAllText(Path.Combine(folder, files[i].Name), files[i].Text);   // the first language's last, so it stays
+        }
+    }
+
+    /// <summary>
     /// Fills <paramref name="workFolder"/> (created; it must be empty) with the task's project: <see cref="CodingTask.Base"/>,
     /// then <see cref="CodingTask.Workspace"/> over it. The languages' build output is not copied; their dependency
     /// folders (<see cref="ICodingLanguage.LinkedDirectories"/>) are linked, not copied (copied where links are not allowed).
