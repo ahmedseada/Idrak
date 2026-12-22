@@ -1674,6 +1674,47 @@ internal static partial class GcnKernels
         }
 
         /// <summary>
+        /// Issues the loads of every word value <paramref name="v"/> reads (its code's fields and its chunk's factors'),
+        /// so a set of values preloaded together waits for its loads once; a pattern not on whole words (its words joined
+        /// as they are read) or a split lane's loads as before.
+        /// </summary>
+        public void Preload(int v)
+        {
+            if (!_plan.WordPatterns || _regions is not null)
+            {
+                return;
+            }
+
+            foreach (var f in _plan.Fields[v])
+            {
+                Touch(f);
+            }
+
+            foreach (var factor in _plan.Scales.Concat(_plan.Mins))
+            {
+                if (factor.Fixed)
+                {
+                    continue;
+                }
+
+                foreach (var f in factor.Chunks[v / factor.Values])
+                {
+                    Touch(f);
+                }
+            }
+        }
+
+        // The words a field's bits lie in, loaded (Word: once each).
+        private void Touch(HipField f)
+        {
+            int first = f.Radix != 0 ? 8 * f.Byte : 8 * f.Byte + f.Shift, bits = f.Radix != 0 ? 8 : f.Bits;
+            for (int i = first >> 5; i <= (first + bits - 1) >> 5; i++)
+            {
+                _ = Word(i);
+            }
+        }
+
+        /// <summary>
         /// Value <paramref name="v"/>'s code as an int32, in a fresh register: its number plus the code offset (the digits
         /// lane's int8, HipTypePlan.DigitsAdd), a signed code sign-extended.
         /// </summary>

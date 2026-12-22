@@ -26,11 +26,18 @@ internal sealed unsafe partial class HipBackend
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
     // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), the few-row forms whose
     // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits),
-    // and the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs).
+    // the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs), and
+    // the pipelined tile (GcnKernels.TilePiped.cs).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
         DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
-        DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedKernelSlots = DescribedXDigitsKernel + 1;
+        DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedTilePipedLane = DescribedXDigitsKernel + 1, DescribedKernelSlots = DescribedTilePipedLane + 1;
+
+    /// <summary>Whether IDRAK_HIP_HIDE's "tile.piped" leaves the pipelined tile out of the stored products' candidates (tests set it).</summary>
+    internal static bool TilePipedHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "tile.piped");
+
+    // Whether `lane` is a tiled kernel's (described_tile or its pipelined form).
+    private static bool IsTileLane(int lane) => lane is DescribedTileLane or DescribedTilePipedLane;
 
     // Whether `lane` is the digits lane's (x as int8 digits, the dot products of four bytes).
     private static bool IsDigitsLane(int lane) => lane >= DescribedDigitsFirst && lane < DescribedXDigitsKernel;
@@ -113,7 +120,7 @@ internal sealed unsafe partial class HipBackend
     {
         int laneClass = LaneClass(plan, Math.Min(m, 8), units);
         return Listed(state, ListWays, laneClass)
-               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => lane != DescribedTileLane && !IsDigitsLane(lane)).Select(Way)]);
+               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane)).Select(Way)]);
     }
 
     // List `kind`'s lanes whose kernels load here at `laneClass` (`candidates`: the plain product's lanes, a group's or
@@ -159,7 +166,7 @@ internal sealed unsafe partial class HipBackend
             foreach (int m in rows)
             {
                 int[] lanes = DescribedLanes(plan, m, u), few = DescribedLanes(plan, Math.Min(m, 8), u);
-                int[] ways = [.. few.Where(lane => lane != DescribedTileLane && !IsDigitsLane(lane)).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
+                int[] ways = [.. few.Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane)).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
                 if (!LanesOf(state, plan, m, u).AsSpan().SequenceEqual(lanes) || !FormWays(state, plan, m, u).AsSpan().SequenceEqual(ways)
                     || m <= 8 && !GroupCandidates(state, plan, m, u).AsSpan().SequenceEqual(group))
                 {
@@ -369,6 +376,10 @@ internal sealed unsafe partial class HipBackend
         if (m > rows[^1] && plan is not null && GcnKernels.DescribedTiles(plan) && (long)units * plan.PatternValues % GcnKernels.DescribedDepth == 0)
         {
             list.Add(DescribedTileLane);
+            if (!TilePipedHidden && !plan.Periodic)
+            {
+                list.Add(DescribedTilePipedLane);                          // its loads pipelined, its sums the tile's: the tuner's to choose
+            }
         }
 
         list.Add(4 * r + formula);
@@ -517,7 +528,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         long blocksX, blocksY;
-        if (lane == DescribedTileLane)
+        if (IsTileLane(lane))
         {
             (blocksX, blocksY) = ((n + GcnKernels.DescribedTile - 1) / GcnKernels.DescribedTile, (m + GcnKernels.DescribedTile - 1) / GcnKernels.DescribedTile);
         }
@@ -600,7 +611,7 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane == DescribedXDigitsKernel ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                int place = lane is DescribedXDigitsKernel or DescribedTilePipedLane ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
                     : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
@@ -609,6 +620,7 @@ internal sealed unsafe partial class HipBackend
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
                     DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
+                    DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
                     >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
                     >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
                     >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
