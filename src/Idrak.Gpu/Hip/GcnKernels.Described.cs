@@ -1,0 +1,860 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using System.Numerics;
+
+namespace Idrak.Gpu.Hip;
+
+// HIP's described lane in GCN: the stored product y [m, n] = x [m, k] · Wᵀ, W's n rows of k values stored as a type whose
+// description alone (HipTypePlan) says how its values read, decoded in registers a pattern at a time (a whole number of the
+// type's units: no type's name, nothing widened in memory). The kernels are written per type the first time a device
+// multiplies it (HipBackend.Described.cs).
+//
+// - described_rows_{key}_m{M}_l{L}: few rows (decoding): L lanes of a wave a row of W (8, 16, 32 or 64; 64 / L rows a
+//   wave, four waves a block), lane j decoding the row's patterns j, j + L, ... in turn and adding each value's product
+//   with M rows of x (rows past m read row m − 1 and are not stored); each output's sum taken over k in increasing order
+//   within a lane, then the L lanes' sums by one tree of a fixed shape in the wave's LDS (rule 86: the same bits on every
+//   grid and every wave order). Grid: x = ⌈n / (4 · 64 / L)⌉, y = ⌈m / M⌉.
+// - described_tile_{key}: many rows (a prompt): 64 rows of x by 64 rows of W a block of 256, k in steps of 32 values: the
+//   first wave decodes the step's 32 values of its block's 64 rows of W into LDS (a work-item a row: a pattern's chunk of
+//   32 values, or the patterns 32 values take), the other three read x's 64 rows of the step into LDS; then every
+//   work-item adds its 4 × 4 outputs' 32 products in k's order (ds_read_b128 a step). Each output's sum is over k in
+//   order: the same bits on every grid. Taken where a pattern's values are a whole number of steps or a step a whole
+//   number of patterns. Grid: x = ⌈n / 64⌉, y = ⌈m / 64⌉.
+//
+// A pattern is read from its first byte on: its words loaded as they are first needed (a pattern not on a whole word,
+// from the word below its first byte and joined in pairs by its byte's shift: v_alignbit_b32; a word past its last byte
+// never read). A value's code is its fields joined (v_bfe_u32 within a word, v_alignbit_b32 across two; a radix's digit by
+// its byte's arithmetic), its number by the plan's reading (HipRead), each factor's number once a chunk; the value is the
+// number times the scales' numbers in order, less (or plus) the minimums' product, in float32.
+internal static partial class GcnKernels
+{
+    /// <summary>The x rows a <c>described_rows</c> launch takes, in the order its variants are numbered.</summary>
+    internal static ReadOnlySpan<int> DescribedRows => [1, 2, 4, 8];
+
+    /// <summary>The lanes a row of W takes in a <c>described_rows</c> kernel, in the order its variants are numbered.</summary>
+    internal static ReadOnlySpan<int> DescribedLanes => [8, 16, 32, 64];
+
+    /// <summary>Threads of a described kernel's block (four waves).</summary>
+    internal const int DescribedThreads = 256;
+
+    /// <summary>Rows of x and of W a <c>described_tile</c> block takes, and the values of k a step.</summary>
+    internal const int DescribedTile = 64, DescribedDepth = 32;
+
+    /// <summary>The described kernels' arguments: x, w, y, the type's tables; m, n, k, the patterns a row of W holds, its bytes.</summary>
+    internal static readonly GcnArgument[] DescribedArguments =
+    [
+        GcnArgument.Buffer(0, "x"), GcnArgument.Buffer(8, "w"), GcnArgument.Buffer(16, "y"), GcnArgument.Buffer(24, "tables"),
+        GcnArgument.Value(32, 4, "m"), GcnArgument.Value(36, 4, "n"), GcnArgument.Value(40, 4, "k"), GcnArgument.Value(44, 4, "units"),
+        GcnArgument.Value(48, 4, "rowbytes"),
+    ];
+
+    /// <summary>W rows a <c>described_rows</c> block takes with <paramref name="lanes"/> lanes a row.</summary>
+    internal static int DescribedRowsPerBlock(int lanes) => DescribedThreads / lanes;
+
+    /// <summary>Whether <paramref name="plan"/>'s patterns fit the tile's steps (a pattern a whole number of steps, or a step a whole number of patterns).</summary>
+    internal static bool DescribedTiles(HipTypePlan plan) =>
+        plan.PatternValues % DescribedDepth == 0 || DescribedDepth % plan.PatternValues == 0;
+
+    /// <summary>The name of <paramref name="plan"/>'s few-row kernel of <paramref name="rows"/> rows of x and <paramref name="lanes"/> lanes a row.</summary>
+    internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+
+    /// <summary>The name of <paramref name="plan"/>'s tiled kernel.</summary>
+    internal static string DescribedTileName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_tile_{plan.KeyNumber:x8}");
+
+    // ---- described_rows ---------------------------------------------------------------------------------------------
+
+    /// <summary>The few-row kernel of <paramref name="plan"/> (see the file's header).</summary>
+    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes)
+    {
+        if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
+        {
+            throw new ArgumentException($"No described_rows kernel of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
+        }
+
+        var w = new ProductWriter(DescribedRowsName(plan, rows, lanes));
+        // Each wave's own LDS: `rows` rows of 128 floats (the tree's lanes past the stride read the upper half, never written).
+        w.Head(DescribedArguments, DescribedThreads, lds: 4 * rows * 128 * 4, workgroupIds: 2);
+        string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
+        string xBase = w.Pointer("x"), weights = w.Pointer("w"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
+        int perWave = 64 / lanes, shift = BitOperations.Log2((uint)lanes);
+        string lane = w.V(), wave = w.S(), t = w.S(), first = w.S(), column = w.V(), part = w.V(), last = w.S(), readRow = w.V();
+        w.L($"v_and_b32_e32 {lane}, 63, {w.Tid}");
+        w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
+        w.L($"s_lshr_b32 {wave}, {t}, 6");
+        w.L($"s_mul_i32 {first}, {w.GroupX}, {4 * perWave}");
+        w.L($"s_mul_i32 {t}, {wave}, {perWave}");
+        w.L($"s_add_u32 {first}, {first}, {t}                       ; the wave's first row of W");
+        w.L($"v_lshrrev_b32_e32 {column}, {shift}, {lane}");
+        w.L($"v_add_u32_e32 {column}, {first}, {column}               ; the lane's row of W (y's column)");
+        w.L($"v_and_b32_e32 {part}, {lanes - 1}, {lane}               ; the lane's place among its row's lanes");
+        w.L($"s_sub_u32 {last}, {n}, 1");
+        w.L($"v_min_u32_e32 {readRow}, {last}, {column}               ; a row past n reads the last (and is not stored)");
+
+        string rg = w.S(), lastX = w.S();
+        w.L($"s_mul_i32 {rg}, {w.GroupY}, {rows}");
+        w.L($"s_sub_u32 {lastX}, {m}, 1");
+        string[] xRows = new string[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_add_u32 {r}, {rg}, {i}");
+            w.L($"s_min_u32 {r}, {r}, {lastX}");
+            xRows[i] = w.Strided(xBase, r, k);
+        }
+
+        string rowOffset = w.V();
+        w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
+        string[] acc = new string[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            acc[i] = w.V();
+            w.L($"v_mov_b32_e32 {acc[i]}, 0");
+        }
+
+        // The lane's patterns u = part, part + lanes, ...: whole rounds with every lane of the wave on (EXEC full, so no
+        // register of the round's straight-line code is kept from one round to the next), then the last round's lanes
+        // whose part is below the row's patterns mod lanes.
+        var temps = new Temps(w);
+        void Round(string at)
+        {
+            string offset = w.V(), xOffset = w.V();
+            w.L($"v_mul_u32_u24_e32 {offset}, {Literal(plan.PatternBytes)}, {at}");
+            w.L($"v_add_u32_e32 {offset}, {rowOffset}, {offset}             ; the pattern's first byte");
+            w.L($"v_mul_u32_u24_e32 {xOffset}, {Literal(4 * plan.PatternValues)}, {at}");
+            var reader = new UnitReader(w, temps, plan, weights, tables, offset, rowOffset);
+            for (int v = 0; v < plan.PatternValues; v++)
+            {
+                if (v % 4 == 0)
+                {
+                    w.Label(w.NewLabel());                                // a block of four values: its loads' registers reused by the next
+                }
+
+                string value = reader.Value(v);
+                for (int i = 0; i < rows; i++)
+                {
+                    string xv = temps.Load();
+                    w.L($"global_load_dword {xv}, {Near(w, xOffset, 4 * v, out int imm)}, {xRows[i]}{ProductWriter.Offset(imm)}");
+                    w.L($"v_fma_f32 {acc[i]}, {xv}, {value}, {acc[i]}");
+                }
+            }
+        }
+
+        string u = w.V(), saved = w.SPair(), full = w.S(), round = w.S(), rest = w.S();
+        w.L($"s_lshr_b32 {full}, {units}, {shift}                   ; the rounds every lane takes");
+        w.L($"s_mov_b32 {round}, 0");
+        w.L($"v_mov_b32_e32 {u}, {part}");
+        w.Label(".Lround");
+        w.L($"s_cmp_ge_u32 {round}, {full}");
+        w.L($"s_cbranch_scc1 .Llast");
+        Round(u);
+        w.L($"v_add_u32_e32 {u}, {lanes}, {u}");
+        w.L($"s_add_u32 {round}, {round}, 1");
+        w.L($"s_branch .Lround");
+        w.Label(".Llast");
+        w.L($"s_and_b32 {rest}, {units}, {lanes - 1}");
+        w.L($"v_cmp_gt_u32_e32 vcc, {rest}, {part}");
+        w.L($"s_and_saveexec_b64 {saved}, vcc");
+        w.L($"s_cbranch_execz .Lsums");
+        Round(u);
+        w.Label(".Lsums");
+        w.L($"s_or_b64 exec, exec, {saved}");
+
+        // Each row's lane sums by one tree in the wave's LDS: lane l adds lane l + L/2, ..., l + 1 (the row's first lane
+        // ends with the row's sum).
+        string slot = w.V();
+        w.L($"s_mul_i32 {t}, {wave}, {Literal(rows * 512)}");
+        w.L($"v_lshlrev_b32_e32 {slot}, 2, {lane}");
+        w.L($"v_add_u32_e32 {slot}, {t}, {slot}");
+        for (int i = 0; i < rows; i++)
+        {
+            w.L($"ds_write_b32 {slot}, {acc[i]}{ProductWriter.Offset(512 * i)}");
+        }
+
+        for (int stride = lanes / 2; stride >= 1; stride /= 2)
+        {
+            string[] other = new string[rows];
+            for (int i = 0; i < rows; i++)
+            {
+                other[i] = w.V();
+                w.L($"ds_read_b32 {other[i]}, {slot}{ProductWriter.Offset(512 * i + 4 * stride)}");
+            }
+
+            for (int i = 0; i < rows; i++)
+            {
+                w.L($"v_add_f32_e32 {acc[i]}, {acc[i]}, {other[i]}");
+                if (stride > 1)
+                {
+                    w.L($"ds_write_b32 {slot}, {acc[i]}{ProductWriter.Offset(512 * i)}");
+                }
+            }
+        }
+
+        // The row's first lane stores its sums, the rows of W below n and of x below m.
+        string stores = w.SPair(), inRange = w.SPair();
+        w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
+        w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
+        w.L($"s_and_b64 {stores}, {stores}, {inRange}");
+        w.L($"s_and_saveexec_b64 {saved}, {stores}");
+        w.L($"s_cbranch_execz .Ldone");
+        string columnBytes = w.V();
+        w.L($"v_lshlrev_b32_e32 {columnBytes}, 2, {column}");
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S(), skip = w.NewLabel();
+            w.L($"s_add_u32 {r}, {rg}, {i}");
+            w.L($"s_cmp_ge_u32 {r}, {m}");
+            w.L($"s_cbranch_scc1 {skip}");
+            string yRow = w.Strided(yBase, r, n);
+            w.L($"global_store_dword {columnBytes}, {acc[i]}, {yRow}");
+            w.Label(skip);
+        }
+
+        w.Label(".Ldone");
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // ---- described_tile ---------------------------------------------------------------------------------------------
+
+    /// <summary>The tiled kernel of <paramref name="plan"/> (see the file's header).</summary>
+    internal static GcnKernelSource DescribedTileKernel(HipTypePlan plan)
+    {
+        if (!plan.Readable || !DescribedTiles(plan))
+        {
+            throw new ArgumentException($"No described_tile kernel for this type ({plan.Reason ?? $"patterns of {plan.PatternValues} values"}).");
+        }
+
+        const int Tile = DescribedTile, Depth = DescribedDepth, WBytes = Depth * Tile * 4;
+        var w = new ProductWriter(DescribedTileName(plan));
+        w.Head(DescribedArguments, DescribedThreads, lds: 2 * WBytes, workgroupIds: 2);
+        string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), rowBytes = w.Scalar("rowbytes");
+        string xBase = w.Pointer("x"), weights = w.Pointer("w"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
+        string row0 = w.S(), col0 = w.S(), wave = w.S(), t = w.S();
+        w.L($"s_lshl_b32 {row0}, {w.GroupY}, 6                ; the tile's first row of x and of W");
+        w.L($"s_lshl_b32 {col0}, {w.GroupX}, 6");
+        w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
+        w.L($"s_lshr_b32 {wave}, {t}, 6");
+
+        // The decoding wave's row of W (clamped into W) and its first byte; the readers' x places.
+        string lane = w.V(), wRow = w.V(), lastW = w.S(), wOffset = w.V();
+        w.L($"v_and_b32_e32 {lane}, 63, {w.Tid}");
+        w.L($"s_sub_u32 {lastW}, {n}, 1");
+        w.L($"v_add_u32_e32 {wRow}, {col0}, {lane}");
+        w.L($"v_min_u32_e32 {wRow}, {lastW}, {wRow}");
+        w.L($"v_mul_lo_u32 {wOffset}, {wRow}, {rowBytes}");
+        string wSlot = w.V();
+        w.L($"v_lshlrev_b32_e32 {wSlot}, 2, {lane}                   ; W's LDS place: [kk][row]");
+
+        string[] acc = new string[16];
+        for (int i = 0; i < acc.Length; i++)
+        {
+            acc[i] = w.V();
+            w.L($"v_mov_b32_e32 {acc[i]}, 0");
+        }
+
+        string tx = w.V(), ty = w.V(), aRead = w.V(), bRead = w.V();
+        w.L($"v_and_b32_e32 {tx}, 15, {w.Tid}               ; this thread's four columns (tx) and four rows (ty)");
+        w.L($"v_lshrrev_b32_e32 {ty}, 4, {w.Tid}");
+        w.L($"v_lshlrev_b32_e32 {aRead}, 4, {ty}");
+        w.L($"v_lshlrev_b32_e32 {bRead}, 4, {tx}");
+
+        // A step's patterns: a pattern's chunk (chunks a pattern) or the patterns a step takes (each).
+        int chunks = Math.Max(1, plan.PatternValues / Depth), per = Math.Max(1, Depth / plan.PatternValues);
+        string k0 = w.S(), chunk = w.S(), unit = w.S(), lastX = w.S(), one = w.S();
+        w.L($"s_sub_u32 {lastX}, {m}, 1");
+        w.L($"s_mov_b32 {k0}, 0");
+        w.L($"s_mov_b32 {unit}, 0                                    ; the step's (first) pattern of the row");
+        w.L($"s_mov_b32 {chunk}, 0                                   ; and its chunk of 32 values");
+        w.Label(".Lstep");
+        w.L($"s_cmp_ge_u32 {k0}, {k}");
+        w.L($"s_cbranch_scc1 .Lstore");
+        w.L($"s_cmp_eq_u32 {wave}, 0");
+        w.L($"s_cbranch_scc0 .Lx");
+
+        // The first wave: the step's 32 values of the lane's row of W into LDS.
+        string unitBytes = w.S(), offset = w.V();
+        var tileTemps = new Temps(w);
+        w.L($"s_mul_i32 {unitBytes}, {unit}, {Literal(plan.PatternBytes)}");
+        w.L($"v_add_u32_e32 {offset}, {unitBytes}, {wOffset}            ; the step's first pattern's first byte");
+        for (int c = 0; c < chunks; c++)
+        {
+            if (chunks > 1 && c < chunks - 1)
+            {
+                w.L($"s_cmp_eq_u32 {chunk}, {c}");
+                w.L($"s_cbranch_scc0 {string.Create(CultureInfo.InvariantCulture, $".Lchunk{c + 1}")}");
+            }
+
+            for (int i = 0; i < per; i++)
+            {
+                string at = offset;
+                if (i > 0)
+                {
+                    at = w.V();
+                    w.L($"v_add_u32_e32 {at}, {Literal(i * plan.PatternBytes)}, {offset}");
+                }
+
+                var reader = new UnitReader(w, tileTemps, plan, weights, tables, at, wOffset);
+                int from = chunks > 1 ? c * Depth : 0, count = chunks > 1 ? Depth : plan.PatternValues;
+                for (int v = from; v < from + count; v++)
+                {
+                    if ((v - from) % 8 == 0)
+                    {
+                        w.Label(w.NewLabel());                            // a block of eight values: its loads' registers reused by the next
+                    }
+
+                    int kk = i * plan.PatternValues + v - from;
+                    w.L($"ds_write_b32 {wSlot}, {reader.Value(v)}{ProductWriter.Offset(kk * Tile * 4)}");
+                }
+            }
+
+            w.L($"s_branch .Lread");
+            if (chunks > 1 && c < chunks - 1)
+            {
+                w.Label(string.Create(CultureInfo.InvariantCulture, $".Lchunk{c + 1}"));
+            }
+        }
+
+        // The other three waves: x's 64 rows of the step (rows past m read row m - 1) into LDS: [kk][row].
+        w.Label(".Lx");
+        string e = w.V(), xRow = w.V(), kk2 = w.V(), xAt = w.V(), xValue = w.V(), xSlot = w.V(), savedX = w.SPair();
+        w.L($"v_subrev_u32_e32 {e}, 64, {w.Tid}                    ; this thread's place among the 192 readers");
+        w.Label(".Lxload");
+        w.L($"v_cmp_gt_u32_e32 vcc, {Literal(Tile * Depth)}, {e}");
+        w.L($"s_and_saveexec_b64 {savedX}, vcc");
+        w.L($"s_cbranch_execz .Lxdone");
+        w.L($"v_lshrrev_b32_e32 {xRow}, 5, {e}");
+        w.L($"v_and_b32_e32 {kk2}, 31, {e}");
+        w.L($"v_add_u32_e32 {xRow}, {row0}, {xRow}");
+        w.L($"v_min_u32_e32 {xRow}, {lastX}, {xRow}");
+        w.L($"v_mul_lo_u32 {xAt}, {xRow}, {k}");
+        w.L($"v_add_u32_e32 {xAt}, {k0}, {xAt}");
+        w.L($"v_add_u32_e32 {xAt}, {xAt}, {kk2}");
+        w.L($"v_lshlrev_b32_e32 {xAt}, 2, {xAt}");
+        w.L($"global_load_dword {xValue}, {xAt}, {xBase}");
+        w.L($"v_lshlrev_b32_e32 {xSlot}, 6, {kk2}                   ; [kk][row]: kk · 64 + row");
+        w.L($"v_lshrrev_b32_e32 {xRow}, 5, {e}");
+        w.L($"v_add_u32_e32 {xSlot}, {xSlot}, {xRow}");
+        w.L($"v_lshlrev_b32_e32 {xSlot}, 2, {xSlot}");
+        w.L($"ds_write_b32 {xSlot}, {xValue}{ProductWriter.Offset(WBytes)}");
+        w.L($"s_or_b64 exec, exec, {savedX}");
+        w.L($"v_add_u32_e32 {e}, {Literal(DescribedThreads - 64)}, {e}");
+        w.L($"s_branch .Lxload");
+        w.Label(".Lxdone");
+        w.L($"s_or_b64 exec, exec, {savedX}");
+
+        // Every thread: its 4 × 4 outputs' products of the step's 32 values, in k's order.
+        w.Label(".Lread");
+        w.L($"s_barrier");
+        for (int group = 0; group < Depth / 4; group++)
+        {
+            w.Label(string.Create(CultureInfo.InvariantCulture, $".Lk{group}"));
+            int[] ra = new int[4], rb = new int[4];
+            for (int q = 0; q < 4; q++)
+            {
+                int kk = 4 * group + q;
+                ra[q] = w.Range(4);
+                rb[q] = w.Range(4);
+                w.L($"ds_read_b128 %v[{ra[q]}:{ra[q] + 3}], {aRead}{ProductWriter.Offset(WBytes + Tile * 4 * kk)}");
+                w.L($"ds_read_b128 %v[{rb[q]}:{rb[q] + 3}], {bRead}{ProductWriter.Offset(Tile * 4 * kk)}");
+            }
+
+            for (int q = 0; q < 4; q++)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    for (int j = 0; j < 4; j++)
+                    {
+                        w.L($"v_fma_f32 {acc[4 * i + j]}, %v{ra[q] + i}, %v{rb[q] + j}, {acc[4 * i + j]}");
+                    }
+                }
+            }
+        }
+
+        w.L($"s_barrier");
+        w.L($"s_add_u32 {k0}, {k0}, {Depth}");
+        if (chunks > 1)
+        {
+            // The next chunk; past the pattern's last, the next pattern's first.
+            w.L($"s_add_u32 {chunk}, {chunk}, 1");
+            w.L($"s_cmp_eq_u32 {chunk}, {chunks}");
+            w.L($"s_cselect_b32 {chunk}, 0, {chunk}");
+            w.L($"s_cselect_b32 {one}, 1, 0");
+            w.L($"s_add_u32 {unit}, {unit}, {one}");
+        }
+        else
+        {
+            w.L($"s_add_u32 {unit}, {unit}, {per}");
+        }
+
+        w.L($"s_branch .Lstep");
+
+        // The outputs within m and n.
+        w.Label(".Lstore");
+        string rowsOut = w.V(), colsOut = w.V(), mask = w.SPair(), inside = w.SPair(), savedS = w.SPair(), address = w.V();
+        w.L($"v_lshlrev_b32_e32 {rowsOut}, 2, {ty}");
+        w.L($"v_add_u32_e32 {rowsOut}, {row0}, {rowsOut}");
+        w.L($"v_lshlrev_b32_e32 {colsOut}, 2, {tx}");
+        w.L($"v_add_u32_e32 {colsOut}, {col0}, {colsOut}");
+        for (int i = 0; i < 4; i++)
+        {
+            for (int j = 0; j < 4; j++)
+            {
+                string r = w.V(), c2 = w.V();
+                w.L($"v_add_u32_e32 {r}, {i}, {rowsOut}");
+                w.L($"v_add_u32_e32 {c2}, {j}, {colsOut}");
+                w.L($"v_cmp_gt_u32_e64 {mask}, {m}, {r}");
+                w.L($"v_cmp_gt_u32_e64 {inside}, {n}, {c2}");
+                w.L($"s_and_b64 {mask}, {mask}, {inside}");
+                w.L($"s_and_saveexec_b64 {savedS}, {mask}");
+                w.L($"v_mul_lo_u32 {address}, {r}, {n}");
+                w.L($"v_add_u32_e32 {address}, {address}, {c2}");
+                w.L($"v_lshlrev_b32_e32 {address}, 2, {address}");
+                w.L($"global_store_dword {address}, {acc[4 * i + j]}, {yBase}");
+                w.L($"s_or_b64 exec, exec, {savedS}");
+            }
+        }
+
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // ---- described_gather -------------------------------------------------------------------------------------------
+
+    /// <summary>The described gather's arguments: the table, the indices (int32 words), y, the type's tables; the rows gathered, the patterns a row holds, a row's bytes, the table's last row, the work-items.</summary>
+    internal static readonly GcnArgument[] DescribedGatherArguments =
+    [
+        GcnArgument.Buffer(0, "table"), GcnArgument.Buffer(8, "indices"), GcnArgument.Buffer(16, "y"), GcnArgument.Buffer(24, "tables"),
+        GcnArgument.Value(32, 4, "count"), GcnArgument.Value(36, 4, "patterns"), GcnArgument.Value(40, 4, "rowbytes"), GcnArgument.Value(44, 4, "last"),
+        GcnArgument.Value(48, 4, "items"),
+    ];
+
+    /// <summary>The name of <paramref name="plan"/>'s gather.</summary>
+    internal static string DescribedGatherName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_gather_{plan.KeyNumber:x8}");
+
+    /// <summary>
+    /// y[i, :] = the table's row indices[i] (int32 words), decoded: a work-item a pattern of a gathered row (no loop: the
+    /// lanes past the work-items left out), its values written as the plan reads them; an index outside the table gives a
+    /// row of zeros (the CPU's, gather_f32's), its pattern read from the table's first row.
+    /// </summary>
+    internal static GcnKernelSource DescribedGatherKernel(HipTypePlan plan)
+    {
+        if (!plan.Readable)
+        {
+            throw new ArgumentException($"No described_gather kernel for this type ({plan.Reason}).");
+        }
+
+        var w = new ProductWriter(DescribedGatherName(plan));
+        w.Head(DescribedGatherArguments, DescribedThreads);
+        string patterns = w.Scalar("patterns"), rowBytes = w.Scalar("rowbytes"), last = w.Scalar("last"), items = w.Scalar("items");
+        string table = w.Pointer("table"), indices = w.Pointer("indices"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
+        string item = w.V(), t = w.S(), saved = w.SPair();
+        w.L($"s_lshl_b32 {t}, {w.GroupX}, 8");
+        w.L($"v_add_u32_e32 {item}, {t}, {w.Tid}                   ; the work-item's pattern of a gathered row");
+        w.L($"v_cmp_gt_u32_e32 vcc, {items}, {item}");
+        w.L($"s_and_saveexec_b64 {saved}, vcc");
+        w.L($"s_cbranch_execz .Ldone");
+        var (row, pattern) = w.DivMod(item, patterns, w.Reciprocal(patterns));
+        string at = w.V(), id = w.V();
+        w.L($"v_lshlrev_b32_e32 {at}, 2, {row}");
+        w.L($"global_load_dword {id}, {at}, {indices}");
+        string inside = w.SPair();
+        w.L($"v_cmp_ge_u32_e64 {inside}, {last}, {id}               ; an index in the table (a negative one is past it unsigned)");
+        w.L($"v_cndmask_b32_e64 {id}, 0, {id}, {inside}             ; else its zeros, the first row read");
+        string rowStart = w.V(), offset = w.V(), part = w.V(), bytesOf = w.S();
+        w.L($"v_mul_lo_u32 {rowStart}, {id}, {rowBytes}");
+        w.L($"v_mul_u32_u24_e32 {part}, {Literal(plan.PatternBytes)}, {pattern}");
+        w.L($"v_add_u32_e32 {offset}, {rowStart}, {part}            ; the pattern's first byte in the table");
+        string yOffset = w.V();
+        w.L($"s_mov_b32 {bytesOf}, {Literal(4 * plan.PatternValues)}");
+        w.L($"v_mul_lo_u32 {yOffset}, {item}, {bytesOf}             ; y[row, pattern's first value]: item · its values · 4");
+        var temps = new Temps(w);
+        var reader = new UnitReader(w, temps, plan, table, tables, offset, rowStart);
+        for (int v = 0; v < plan.PatternValues; v++)
+        {
+            if (v % 8 == 0)
+            {
+                w.Label(w.NewLabel());
+            }
+
+            string value = reader.Value(v), stored = temps.Alu();
+            w.L($"v_cndmask_b32_e64 {stored}, 0, {value}, {inside}");
+            w.L($"global_store_dword {Near(w, yOffset, 4 * v, out int imm)}, {stored}, {yBase}{ProductWriter.Offset(imm)}");
+        }
+
+        w.Label(".Ldone");
+        w.L($"s_or_b64 exec, exec, {saved}");
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // A literal operand: an inline constant where it is one (0 to 64), else its 32 bits.
+    private static string Literal(int value) => value is >= 0 and <= 64
+        ? value.ToString(CultureInfo.InvariantCulture)
+        : string.Create(CultureInfo.InvariantCulture, $"0x{(uint)value:x}");
+
+    // A float's bits as a literal operand.
+    private static string FloatLiteral(float value) => string.Create(CultureInfo.InvariantCulture, $"0x{BitConverter.SingleToUInt32Bits(value):x}");
+
+    // A register holding `offset` plus the part of `bytes` past what an instruction's immediate offset takes (below 2048
+    // on every family), and that immediate.
+    private static string Near(ProductWriter w, string offset, int bytes, out int immediate)
+    {
+        const int Most = 2048;
+        immediate = bytes % Most;
+        if (bytes < Most)
+        {
+            return offset;
+        }
+
+        string moved = w.V();
+        w.L($"v_add_u32_e32 {moved}, {Literal(bytes - immediate)}, {offset}");
+        return moved;
+    }
+
+    /// <summary>
+    /// The per-value registers of a described kernel, taken in turn from two fixed sets of virtual registers (the text holds
+    /// at most 10,000): one for results of arithmetic, one for loads' destinations (a load's destination never one another
+    /// load of its block wrote: each block of a few values takes fewer loads than the set holds). A register of a set is
+    /// read before the set comes round to it again: a value's arithmetic takes a few, its products' loads take the other set.
+    /// </summary>
+    private sealed class Temps(ProductWriter w)
+    {
+        private const int Arithmetic = 32, Loads = 64;
+        private readonly string[] _arithmetic = [.. Enumerable.Range(0, Arithmetic).Select(_ => w.V())];
+        private readonly string[] _loads = [.. Enumerable.Range(0, Loads).Select(_ => w.V())];
+        private int _a, _l;
+
+        /// <summary>The next register for an arithmetic result.</summary>
+        public string Alu() => _arithmetic[_a++ % Arithmetic];
+
+        /// <summary>The next register for a load's destination.</summary>
+        public string Load() => _loads[_l++ % Loads];
+    }
+
+    /// <summary>
+    /// Decodes one pattern's values in registers (see the file's header): each word of the pattern loaded the first time a
+    /// value needs it, each factor's number once a chunk, each value as the plan reads it.
+    /// </summary>
+    private sealed class UnitReader
+    {
+        private readonly ProductWriter _w;
+        private readonly Temps _t;
+        private readonly HipTypePlan _plan;
+        private readonly string _weights, _tables, _offset, _unitOffset;
+        private readonly string? _below, _shift, _byteInWord;
+        private readonly string?[] _words, _physical, _unitWords;
+        private readonly string?[][] _numbers;
+        private readonly int[][] _numberChunk;
+        private string? _minProduct;
+        private int _minChunkKey = -1;
+
+        /// <summary>
+        /// A reader of the pattern whose first byte is <paramref name="offset"/> (a register) bytes past
+        /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
+        /// factors count from it).
+        /// </summary>
+        public UnitReader(ProductWriter w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset)
+        {
+            (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
+            // The bytes the pattern's fields and factors reach (a periodic plan's fields may start past its stride's first).
+            int extent = plan.PatternBytes;
+            foreach (var f in plan.Fields.SelectMany(v => v).Concat(plan.Scales.Concat(plan.Mins).Where(f => !f.Fixed).SelectMany(f => f.Chunks.SelectMany(c => c))))
+            {
+                extent = Math.Max(extent, f.Byte + (f.Radix != 0 ? 1 : (f.Shift + f.Bits + 7) / 8));
+            }
+
+            int words = (extent + 3) / 4;
+            _words = new string?[words + 1];
+            _physical = new string?[words + 2];
+            _unitWords = new string?[plan.Periodic ? 64 : 0];
+            var factors = plan.Scales.Concat(plan.Mins).ToArray();
+            _numbers = new string?[factors.Length][];
+            _numberChunk = new int[factors.Length][];
+            for (int f = 0; f < factors.Length; f++)
+            {
+                _numbers[f] = new string?[1];
+                _numberChunk[f] = [-1];
+            }
+
+            if (!plan.WordPatterns)
+            {
+                _below = w.V();
+                _byteInWord = w.V();
+                _shift = w.V();
+                w.L($"v_and_b32_e32 {_byteInWord}, 3, {offset}");
+                w.L($"v_sub_u32_e32 {_below}, {offset}, {_byteInWord}         ; the word below the pattern's first byte");
+                w.L($"v_lshlrev_b32_e32 {_shift}, 3, {_byteInWord}");
+            }
+        }
+
+        // Word i of the pattern (its bytes 4i to 4i + 3; bytes past the pattern read as whatever the next word holds, or 0).
+        private string Word(int i, bool unit = false)
+        {
+            if (unit)
+            {
+                // A periodic plan's factor: word i of the unit (its units are whole words: WordPatterns).
+                return _unitWords[i] ??= LoadWord(_unitOffset, i);
+            }
+
+            if (_words[i] is { } known)
+            {
+                return known;
+            }
+
+            string word;
+            if (_plan.WordPatterns)
+            {
+                word = LoadWord(_offset, i);
+            }
+            else
+            {
+                word = _w.V();
+                _w.L($"v_alignbit_b32 {word}, {Physical(i + 1)}, {Physical(i)}, {_shift}");
+            }
+
+            return _words[i] = word;
+        }
+
+        // Word i past `offset` (a whole word), loaded in a fresh register.
+        private string LoadWord(string offset, int i)
+        {
+            string word = _w.V();
+            _w.L($"global_load_dword {word}, {Near(_w, offset, 4 * i, out int imm)}, {_weights}{ProductWriter.Offset(imm)}");
+            return word;
+        }
+
+        // Physical word j from the word below the pattern's first byte (a pattern not on a whole word): read where it holds a
+        // byte of the pattern, else 0 (a word past the pattern's last byte may lie past the storage).
+        private string Physical(int j)
+        {
+            if (_physical[j] is { } known)
+            {
+                return known;
+            }
+
+            string word = _w.V();
+            int bytes = _plan.PatternBytes;
+            // Word j holds a byte of the pattern when byteInWord + bytes − 1 ≥ 4j: always where 4j ≤ bytes − 1, never where
+            // 4j > bytes + 2, else where byteInWord ≥ 4j − bytes + 1.
+            if (4 * j <= bytes - 1)
+            {
+                _w.L($"global_load_dword {word}, {Near(_w, _below!, 4 * j, out int imm)}, {_weights}{ProductWriter.Offset(imm)}");
+            }
+            else if (4 * j > bytes + 2)
+            {
+                _w.L($"v_mov_b32_e32 {word}, 0");
+            }
+            else
+            {
+                string saved = _w.SPair(), near = Near(_w, _below!, 4 * j, out int imm);
+                _w.L($"v_mov_b32_e32 {word}, 0");
+                _w.L($"v_cmp_le_u32_e32 vcc, {4 * j - bytes + 1}, {_byteInWord}");
+                _w.L($"s_and_saveexec_b64 {saved}, vcc");
+                _w.L($"global_load_dword {word}, {near}, {_weights}{ProductWriter.Offset(imm)}");
+                _w.L($"s_or_b64 exec, exec, {saved}");
+            }
+
+            return _physical[j] = word;
+        }
+
+        // A field's bits (a radix's digit) in a fresh register (`unit`: from the unit's first byte).
+        private string Field(HipField f, bool unit = false)
+        {
+            if (f.Radix != 0)
+            {
+                string b = Bits(8 * f.Byte, 8, unit), d = _t.Alu();
+                int power = 1;
+                for (int i = 0; i < f.Digit; i++)
+                {
+                    power *= f.Radix;
+                }
+
+                _w.L($"v_mul_u32_u24_e32 {d}, {Literal(power)}, {b}");
+                _w.L($"v_and_b32_e32 {d}, 0xff, {d}");
+                _w.L($"v_mul_u32_u24_e32 {d}, {Literal(f.Radix)}, {d}");
+                _w.L($"v_lshrrev_b32_e32 {d}, 8, {d}");
+                return d;
+            }
+
+            return Bits(8 * f.Byte + f.Shift, f.Bits, unit);
+        }
+
+        // Bits [bit, bit + count) of the pattern (count at most 32; `unit`: of the unit).
+        private string Bits(int bit, int count, bool unit = false)
+        {
+            int i = bit >> 5, s = bit & 31;
+            if (s == 0 && count == 32)
+            {
+                return Word(i, unit);
+            }
+
+            string r = _t.Alu();
+            if (s + count <= 32)
+            {
+                _w.L($"v_bfe_u32 {r}, {Word(i, unit)}, {s}, {count}");
+                return r;
+            }
+
+            _w.L($"v_alignbit_b32 {r}, {Word(i + 1, unit)}, {Word(i, unit)}, {s}");
+            if (count < 32)
+            {
+                _w.L($"v_bfe_u32 {r}, {r}, 0, {count}");
+            }
+
+            return r;
+        }
+
+        // A code or a factor's bits: its fields joined, the lowest first (`unit`: from the unit's first byte).
+        private string Joined(HipField[] fields, bool unit = false)
+        {
+            string code = Field(fields[0], unit);
+            if (fields[0].Low != 0)
+            {
+                string moved = _t.Alu();
+                _w.L($"v_lshlrev_b32_e32 {moved}, {fields[0].Low}, {code}");
+                code = moved;
+            }
+
+            for (int p = 1; p < fields.Length; p++)
+            {
+                string joined = _t.Alu();
+                _w.L($"v_lshl_or_b32 {joined}, {Field(fields[p], unit)}, {fields[p].Low}, {code}");
+                code = joined;
+            }
+
+            return code;
+        }
+
+        // The number `n` reads from `bits` (an entry's number `within` of a table), its addition made; in a fresh register
+        // where it is kept (a chunk's factor), else in one of the per-value sets.
+        private string Number(HipNumber n, string bits, int within, bool kept = false)
+        {
+            string f = kept ? _w.V() : n.Read == HipRead.Table ? _t.Load() : _t.Alu();
+            switch (n.Read)
+            {
+                case HipRead.Unsigned:
+                    _w.L($"v_cvt_f32_u32_e32 {f}, {bits}");
+                    break;
+                case HipRead.Signed:
+                    string extended = bits;
+                    if (n.Bits < 32)
+                    {
+                        extended = _t.Alu();
+                        _w.L($"v_bfe_i32 {extended}, {bits}, 0, {n.Bits}");
+                    }
+
+                    _w.L($"v_cvt_f32_i32_e32 {f}, {extended}");
+                    break;
+                case HipRead.Half:
+                    _w.L($"v_cvt_f32_f16_e32 {f}, {bits}");
+                    break;
+                case HipRead.High:
+                    _w.L($"v_lshlrev_b32_e32 {f}, {32 - n.Bits}, {bits}");
+                    break;
+                case HipRead.Float32:
+                    _w.L($"v_mov_b32_e32 {f}, {bits}");
+                    break;
+                default:
+                    string at = _t.Alu();
+                    int entry = 4 * n.Width;
+                    if (BitOperations.IsPow2(entry))
+                    {
+                        _w.L($"v_lshlrev_b32_e32 {at}, {BitOperations.Log2((uint)entry)}, {bits}");
+                    }
+                    else
+                    {
+                        _w.L($"v_mul_u32_u24_e32 {at}, {Literal(entry)}, {bits}");
+                    }
+
+                    int first = 4 * (n.TableAt + within);
+                    if (first != 0)
+                    {
+                        _w.L($"v_add_u32_e32 {at}, {Literal(first)}, {at}");
+                    }
+
+                    _w.L($"global_load_dword {f}, {at}, {_tables}");
+                    break;
+            }
+
+            if (n.Add != 0f)
+            {
+                _w.L($"v_add_f32_e32 {f}, {FloatLiteral(n.Add)}, {f}");
+            }
+
+            return f;
+        }
+
+        // Factor f's number value v takes (a number a chunk read once; a vector factor's a value at a time).
+        private string FactorNumber(int f, HipFactor factor, int v)
+        {
+            int j = v / factor.Values;
+            if (factor.Number.Width > 1)
+            {
+                return Number(factor.Number, Joined(factor.Chunks[j], factor.Fixed), v % factor.Values % factor.Number.Width);
+            }
+
+            if (_numberChunk[f][0] != j)
+            {
+                _numbers[f][0] = Number(factor.Number, Joined(factor.Chunks[j], factor.Fixed), 0, kept: true);
+                _numberChunk[f][0] = j;
+            }
+
+            return _numbers[f][0]!;
+        }
+
+        /// <summary>Value <paramref name="v"/> of the pattern, in a fresh register.</summary>
+        public string Value(int v)
+        {
+            var code = _plan.Code;
+            string value = Number(code, Joined(_plan.Fields[v]), code.Width > 1 ? v % code.Width : 0);
+            for (int f = 0; f < _plan.Scales.Length; f++)
+            {
+                string scaled = _t.Alu();
+                _w.L($"v_mul_f32_e32 {scaled}, {value}, {FactorNumber(f, _plan.Scales[f], v)}");
+                value = scaled;
+            }
+
+            if (_plan.Mins.Length == 0)
+            {
+                return value;
+            }
+
+            // The minimums' product, once for each set of their chunks (a vector minimum: a value at a time).
+            int key = 0;
+            bool vector = false;
+            for (int f = 0; f < _plan.Mins.Length; f++)
+            {
+                key = key * 1024 + v / _plan.Mins[f].Values;
+                vector |= _plan.Mins[f].Number.Width > 1;
+            }
+
+            if (vector || key != _minChunkKey || _minProduct is null)
+            {
+                string product = FactorNumber(_plan.Scales.Length, _plan.Mins[0], v);
+                for (int f = 1; f < _plan.Mins.Length; f++)
+                {
+                    string next = vector ? _t.Alu() : _w.V();
+                    _w.L($"v_mul_f32_e32 {next}, {product}, {FactorNumber(_plan.Scales.Length + f, _plan.Mins[f], v)}");
+                    product = next;
+                }
+
+                (_minProduct, _minChunkKey) = (product, vector ? -1 : key);
+            }
+
+            string result = _t.Alu();
+            if (_plan.MinsAdded)
+            {
+                _w.L($"v_add_f32_e32 {result}, {value}, {_minProduct}");
+            }
+            else
+            {
+                _w.L($"v_sub_f32_e32 {result}, {value}, {_minProduct}");
+            }
+
+            return result;
+        }
+    }
+}
