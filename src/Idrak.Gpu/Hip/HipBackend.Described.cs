@@ -21,8 +21,14 @@ namespace Idrak.Gpu.Hip;
 // (Reads) never sends its lookups to the host.
 internal sealed unsafe partial class HipBackend
 {
-    // The lanes' numbers: few-row (rows' index · 4 + lanes' index, below 16), the tile; and the gather's kernel's place.
-    private const int DescribedTileLane = 16, DescribedGatherKernel = 17;
+    // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
+    // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each) and the gate/up pair's of each activation (16
+    // lanes each).
+    private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
+        DescribedKernelSlots = DescribedGatedFirst + 64;
+
+    // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
+    private const int Split = 0;
 
     // Every plan's state on this backend, at its plan's number (null until this backend uses it).
     private DescribedState?[] _described = [];
@@ -32,8 +38,8 @@ internal sealed unsafe partial class HipBackend
     private sealed class DescribedState
     {
         public readonly Lock Gate = new();
-        public readonly GcnFunction?[] Kernels = new GcnFunction?[DescribedGatherKernel + 1];
-        public readonly string?[] Refused = new string?[DescribedGatherKernel + 1];
+        public readonly GcnFunction?[] Kernels = new GcnFunction?[DescribedKernelSlots];
+        public readonly string?[] Refused = new string?[DescribedKernelSlots];
         public Storage? Tables;
         public double? Rate;
         private bool _typeRefused;
@@ -120,7 +126,7 @@ internal sealed unsafe partial class HipBackend
     // The lanes of a product of m rows over rows of `units` patterns, the formula's first: few rows, the launch of the
     // fewest rows that hold m with each number of lanes a row (the formula's: the most whose lanes the patterns fill, at
     // least 8); more, the tile (where it fits) and the few-row kernel of 8 rows with each number of lanes.
-    private static int[] DescribedLanes(HipTypePlan plan, int m, int units)
+    private static int[] DescribedLanes(HipTypePlan? plan, int m, int units)
     {
         var lanes = GcnKernels.DescribedLanes;
         int formula = 0;
@@ -137,7 +143,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         var list = new List<int>(lanes.Length + 1);
-        if (m > rows[^1] && GcnKernels.DescribedTiles(plan))
+        if (m > rows[^1] && plan is not null && GcnKernels.DescribedTiles(plan))
         {
             list.Add(DescribedTileLane);
         }
@@ -252,11 +258,15 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
+                int place = lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16 : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
+                int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
                 var source = lane switch
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
-                    _ => GcnKernels.DescribedRowsKernel(plan, GcnKernels.DescribedRows[lane / 4], GcnKernels.DescribedLanes[lane % 4]),
+                    >= DescribedGatedFirst => GcnKernels.DescribedGatedKernel(plan, rows, lanes, (lane - DescribedGatedFirst) / 16),
+                    >= DescribedManyFirst => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + (lane - DescribedManyFirst) / 16),
+                    _ => GcnKernels.DescribedRowsKernel(plan, rows, lanes),
                 };
                 var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
                 return state.Kernels[lane] = LoadGcn(target =>
@@ -272,6 +282,185 @@ internal sealed unsafe partial class HipBackend
                 return null;
             }
         }
+    }
+
+    // ------------------------------------------------------------------ groups of products of one x (few rows)
+
+    /// <summary>Whether this device groups stored weights' products of <paramref name="m"/> rows (its grouped kernels: up to 8 rows).</summary>
+    public override bool StoredMatMulManyAvailable(int m) => m is >= 1 and <= 8 && LoadKernels() is not null;
+
+    /// <summary>
+    /// 2 or 3 products of weights of one stored type over one x of few rows: each by its own measured lane, or all in one
+    /// launch of the grouped kernel (each output then its product's by that kernel's lane), which of them measured once a
+    /// shape; false where this device does not take the group (the caller's products one by one).
+    /// </summary>
+    public override bool StoredMatMulManyKernel(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
+    {
+        if (!GroupShape(x, m, k, products, products.Length is 2 or 3, out var plan, out var state, out int units, out int rowBytes))
+        {
+            return false;
+        }
+
+        var group = products.ToArray();
+        int last = group.Length == 3 ? group[2].Columns : 0;
+        var key = new TuneKey(TuneOp.ProductRoute, 7100 + group.Length, m, group[0].Columns, k, group[1].Columns, last, plan.KeyNumber);
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        int chosen = GroupChoice(key, plan, state, x, m, k, group, units, -1, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, -1, null));
+        return RunGroup(chosen, state, plan, x, m, k, group, units, rowBytes, -1, null) || RunGroup(Split, state, plan, x, m, k, group, units, rowBytes, -1, null);
+    }
+
+    /// <summary>
+    /// The gate and up products of stored weights (one type, equal widths) over few rows and hidden = act(gate) · up: the
+    /// two by their own measured lanes then GatedActivation, or one launch of the gate/up pair's kernel, which of them
+    /// measured once a shape; false where this device does not take it.
+    /// </summary>
+    public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
+        Storage hidden)
+    {
+        if (activation is < 0 or > 3 || !GroupShape(x, m, k, products, products.Length == 2 && products[0].Columns == products[1].Columns, out var plan, out var state,
+                out int units, out int rowBytes) || hidden.Length < (long)m * products[0].Columns)
+        {
+            return false;
+        }
+
+        var group = products.ToArray();
+        var key = GatedKey(plan, activation, m, group[0].Columns, k);
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        int chosen = GroupChoice(key, plan, state, x, m, k, group, units, activation, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, activation, hidden));
+        return RunGroup(chosen, state, plan, x, m, k, group, units, rowBytes, activation, hidden)
+               || RunGroup(Split, state, plan, x, m, k, group, units, rowBytes, activation, hidden);
+    }
+
+    /// <summary>
+    /// Whether the gate/up pair's kernel measured faster than its composition at the shape (kind 0, the activation
+    /// <paramref name="detail"/>; null before it is measured); false for the residual and norm (kind 1: no fused pass here)
+    /// and where this device does not take the shape.
+    /// </summary>
+    public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        var plan = HipTypePlan.Of(description);
+        if (kind != 0 || detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || !plan.Holds(k) || !Reads(description))
+        {
+            return false;
+        }
+
+        return Tuning.TryKnown(GatedKey(plan, detail, m, n, k), GroupCandidates(m, k / plan.PatternValues), out int lane) ? lane != Split : null;
+    }
+
+    // The gate/up pair's measured choice's key.
+    private static TuneKey GatedKey(HipTypePlan plan, int activation, int m, int n, int k) =>
+        new(TuneOp.ProductRoute, 7200 + activation, m, n, k, n, 0, plan.KeyNumber);
+
+    // A group's candidates: the split (the formula's), then the grouped kernel at each number of lanes (the launch of the
+    // fewest rows that hold m), the single product's formula first among them.
+    private static int[] GroupCandidates(int m, int units)
+    {
+        int[] single = DescribedLanes(null, m, units);
+        return [Split, .. single.Where(lane => lane < DescribedTileLane).Select(lane => 1 + lane)];
+    }
+
+    // The group's choice at `key`: measured once (each product's own lane measured first, so the split runs them as they
+    // would run alone), the split while nothing can be measured.
+    private int GroupChoice(TuneKey key, HipTypePlan plan, DescribedState state, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] group, int units,
+        int activation, Action<int> run)
+    {
+        int[] candidates = GroupCandidates(m, units);
+        int[] runnable = [.. candidates.Where(c => c == Split || DescribedKernel(state, plan, GroupSlot(c - 1, group.Length, activation)) is not null)];
+        if (runnable.Length > 1 && !Tuning.TryKnown(key, runnable, out _))
+        {
+            foreach (var (values, output, columns) in group)
+            {
+                DescribedProduct(-1, x, values, output, m, columns, k);
+            }
+        }
+
+        return Tune(key, runnable, 0, run);
+    }
+
+    // A grouped kernel's place: the grouped kernels of `products` weights (activation −1) or the gate/up pair's.
+    private static int GroupSlot(int lane, int products, int activation) =>
+        activation >= 0 ? DescribedGatedFirst + 16 * activation + lane : DescribedManyFirst + 16 * (products - 2) + lane;
+
+    // Lane `lane` of a group (Split, or 1 + a few-row lane's place), launched; false where it does not run here.
+    private bool RunGroup(int lane, DescribedState state, HipTypePlan plan, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] group, int units,
+        int rowBytes, int activation, Storage? hidden)
+    {
+        if (lane == Split)
+        {
+            foreach (var (values, output, columns) in group)
+            {
+                if (DescribedProduct(-1, x, values, output, m, columns, k) is null)
+                {
+                    return false;
+                }
+            }
+
+            if (hidden is not null)
+            {
+                GatedActivationKernel(group[0].Output, group[1].Output, hidden, m * group[0].Columns, activation);
+            }
+
+            return true;
+        }
+
+        int place = lane - 1, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
+        if (DescribedKernel(state, plan, GroupSlot(place, group.Length, activation)) is not { } function || DescribedTables(state, plan) is not { } tables)
+        {
+            return false;
+        }
+
+        long b1 = (group[0].Columns + perBlock - 1) / perBlock, b2 = hidden is null ? b1 + (group[1].Columns + perBlock - 1) / perBlock : b1;
+        long blocks = hidden is not null ? b1 : group.Length == 3 ? b2 + (group[2].Columns + perBlock - 1) / perBlock : b2;
+        long blocksY = (m + rows - 1) / rows;
+        if (blocks > DeviceLimits.MaxGridDimX || blocksY > DeviceLimits.MaxGridDimY)
+        {
+            return false;
+        }
+
+        if (Profiling)
+        {
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{group.Sum(p => (long)p.Columns)}x{k}"), 2.0 * m * k * group.Sum(p => (long)p.Columns));
+        }
+
+        var third = group.Length == 3 ? group[2] : group[1];
+        LaunchKernel(function, (uint)blocks, (uint)blocksY, P(x), P(group[0].Values), P(group[1].Values), P(third.Values), P(group[0].Output), P(group[1].Output),
+            P(third.Output), hidden is null ? P(group[0].Output) : P(hidden), P(tables), U(m), U(k), U(units), U(rowBytes), U(group[0].Columns), U(group[1].Columns),
+            U(third.Columns), U((int)b1), U((int)b2));
+        return true;
+    }
+
+    // What a group of stored products over one x reads: one readable type for every weight, few rows, k whole patterns, each
+    // weight and output within the kernels' offsets; false where this device does not take it.
+    private bool GroupShape(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, bool shaped, out HipTypePlan plan,
+        out DescribedState state, out int units, out int rowBytes)
+    {
+        (plan, state, units, rowBytes) = (null!, null!, 0, 0);
+        if (!shaped || m is <= 0 or > 8 || k <= 0 || !products[0].Values.Typed || products[0].Values.Description is not { } description
+            || x.Length < (long)m * k || 4L * m * k > uint.MaxValue)
+        {
+            return false;
+        }
+
+        plan = HipTypePlan.Of(description);
+        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        {
+            return false;
+        }
+
+        state = Described(plan);
+        long bytes = plan.RowBytes(k);
+        foreach (var (values, output, columns) in products)
+        {
+            if (!values.Typed || !description.Equals(values.Description) || columns <= 0 || bytes * columns > 4L * values.Length || bytes * columns > uint.MaxValue
+                || output.Length < (long)m * columns || 4L * m * columns > uint.MaxValue)
+            {
+                return false;
+            }
+        }
+
+        (units, rowBytes) = (k / plan.PatternValues, (int)bytes);
+        return !state.TypeRefused;
     }
 
     /// <summary>

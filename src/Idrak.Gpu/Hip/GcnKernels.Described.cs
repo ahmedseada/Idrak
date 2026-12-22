@@ -13,9 +13,12 @@ namespace Idrak.Gpu.Hip;
 //
 // - described_rows_{key}_m{M}_l{L}: few rows (decoding): L lanes of a wave a row of W (8, 16, 32 or 64; 64 / L rows a
 //   wave, four waves a block), lane j decoding the row's patterns j, j + L, ... in turn and adding each value's product
-//   with M rows of x (rows past m read row m − 1 and are not stored); each output's sum taken over k in increasing order
-//   within a lane, then the L lanes' sums by one tree of a fixed shape in the wave's LDS (rule 86: the same bits on every
-//   grid and every wave order). Grid: x = ⌈n / (4 · 64 / L)⌉, y = ⌈m / M⌉.
+//   with M rows of x (rows past m read row m − 1 and are not stored; x four values a load; a lane past its row's patterns
+//   adding nothing: its adds under EXEC narrowed to the valid lanes); each output's sum taken over
+//   k in increasing order within a lane, then the L lanes' sums by one tree of a fixed shape in the wave's LDS (rule 86:
+//   the same bits on every grid and every wave order). Grid: x = ⌈n / (4 · 64 / L)⌉, y = ⌈m / M⌉. The grouped kernels
+//   (described_many2/3: 2 or 3 weights of one type, the blocks partitioned among them) and the gate/up pair's
+//   (described_gated: both weights' rows, then act(gate) · up as PointwiseWriter.Gated computes it) are its forms.
 // - described_tile_{key}: many rows (a prompt): 64 rows of x by 64 rows of W a block of 256, k in steps of 32 values: the
 //   first wave decodes the step's 32 values of its block's 64 rows of W into LDS (a work-item a row: a pattern's chunk of
 //   32 values, or the patterns 32 values take), the other three read x's 64 rows of the step into LDS; then every
@@ -66,25 +69,112 @@ internal static partial class GcnKernels
 
     // ---- described_rows ---------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// The grouped kernels' arguments: x; the weights w0 to w2 and their outputs y0 to y2 (a group of 2 a third's unused);
+    /// hidden (the gate/up pair's act(gate) · up); the type's tables; m, k, the patterns a row holds, a row's bytes; each
+    /// weight's rows n0 to n2; the first block of the second and the third weight (b1, b2).
+    /// </summary>
+    internal static readonly GcnArgument[] DescribedManyArguments =
+    [
+        GcnArgument.Buffer(0, "x"), GcnArgument.Buffer(8, "w0"), GcnArgument.Buffer(16, "w1"), GcnArgument.Buffer(24, "w2"),
+        GcnArgument.Buffer(32, "y0"), GcnArgument.Buffer(40, "y1"), GcnArgument.Buffer(48, "y2"), GcnArgument.Buffer(56, "hidden"),
+        GcnArgument.Buffer(64, "tables"), GcnArgument.Value(72, 4, "m"), GcnArgument.Value(76, 4, "k"), GcnArgument.Value(80, 4, "units"),
+        GcnArgument.Value(84, 4, "rowbytes"), GcnArgument.Value(88, 4, "n0"), GcnArgument.Value(92, 4, "n1"), GcnArgument.Value(96, 4, "n2"),
+        GcnArgument.Value(100, 4, "b1"), GcnArgument.Value(104, 4, "b2"),
+    ];
+
+    /// <summary>The name of <paramref name="plan"/>'s grouped kernel of <paramref name="products"/> weights.</summary>
+    internal static string DescribedManyName(HipTypePlan plan, int rows, int lanes, int products) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_many{products}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+
+    /// <summary>The name of <paramref name="plan"/>'s gate/up pair kernel of activation <paramref name="activation"/>.</summary>
+    internal static string DescribedGatedName(HipTypePlan plan, int rows, int lanes, int activation) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+
     /// <summary>The few-row kernel of <paramref name="plan"/> (see the file's header).</summary>
-    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes)
+    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes) => RowsKernel(plan, rows, lanes, 1, -1);
+
+    /// <summary>
+    /// The grouped few-row kernel of <paramref name="plan"/>: <paramref name="products"/> (2 or 3) weights of one type over
+    /// one x in one launch, the blocks below b1 the first weight's rows, then the second's and the third's, each output the
+    /// few-row kernel's of the same rows and lanes, bit for bit.
+    /// </summary>
+    internal static GcnKernelSource DescribedManyKernel(HipTypePlan plan, int rows, int lanes, int products) =>
+        products is 2 or 3 ? RowsKernel(plan, rows, lanes, products, -1) : throw new ArgumentOutOfRangeException(nameof(products), products, "A group of 2 or 3 weights.");
+
+    /// <summary>
+    /// The gate/up pair's kernel of <paramref name="plan"/>: each lane's row of the gate (w0) and of the up (w1), both of n0
+    /// rows, decoded and summed together, the sums stored to y0 and y1 (the few-row kernel's bits) and hidden =
+    /// act(gate) · up as GatedActivation computes it (<paramref name="activation"/>: 0 SiLU, 1 tanh GELU, 2 ReLU, 3 tanh ·
+    /// sigmoid; PointwiseWriter.Gated's sequence).
+    /// </summary>
+    internal static GcnKernelSource DescribedGatedKernel(HipTypePlan plan, int rows, int lanes, int activation) =>
+        activation is >= 0 and < 4 ? RowsKernel(plan, rows, lanes, 2, activation) : throw new ArgumentOutOfRangeException(nameof(activation), activation, "0 to 3.");
+
+    // The few-row kernels (see the file's header): one weight (products 1), a group of weights in one launch (2 or 3, the
+    // blocks partitioned among them), or the gate/up pair (activation 0 to 3: both weights' rows by each lane).
+    private static GcnKernelSource RowsKernel(HipTypePlan plan, int rows, int lanes, int products, int activation)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
         {
-            throw new ArgumentException($"No described_rows kernel of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
+            throw new ArgumentException($"No described few-row kernel of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
         }
 
-        var w = new ProductWriter(DescribedRowsName(plan, rows, lanes));
-        // Each wave's own LDS: `rows` rows of 128 floats (the tree's lanes past the stride read the upper half, never written).
-        w.Head(DescribedArguments, DescribedThreads, lds: 4 * rows * 128 * 4, workgroupIds: 2);
-        string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
-        string xBase = w.Pointer("x"), weights = w.Pointer("w"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
+        bool grouped = products > 1, gated = activation >= 0;
+        int sets = gated ? 2 : 1;                                          // the sums a lane keeps for each row of x
+        var w = new ProductWriter(gated ? DescribedGatedName(plan, rows, lanes, activation)
+            : grouped ? DescribedManyName(plan, rows, lanes, products) : DescribedRowsName(plan, rows, lanes));
+        // Each wave's own LDS: `sets · rows` rows of 128 floats (the tree's lanes past the stride read the upper half, never written).
+        w.Head(grouped ? DescribedManyArguments : DescribedArguments, DescribedThreads, lds: 4 * sets * rows * 128 * 4, workgroupIds: 2);
+        string m = w.Scalar("m"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
+        string xBase = w.Pointer("x"), tables = w.Pointer("tables");
+        string n, group;
+        string[] weights, outputs;
+        string? hidden = null;
+        var activationText = new System.Text.StringBuilder();
+        string g = "", up = "", h = "";
+        if (!grouped)
+        {
+            (n, group, weights, outputs) = (w.Scalar("n"), w.GroupX, [w.Pointer("w")], [w.Pointer("y")]);
+        }
+        else if (gated)
+        {
+            (n, group, weights, outputs, hidden) = (w.Scalar("n0"), w.GroupX, [w.Pointer("w0"), w.Pointer("w1")], [w.Pointer("y0"), w.Pointer("y1")], w.Pointer("hidden"));
+            var p = new PointwiseWriter(firstVector: 6000, firstScalar: 6000);
+            p.Into(activationText);
+            (g, up, h) = (w.V(), w.V(), w.V());
+            p.Gated(h, g, up, activation);
+            w.Lines(p.Held);
+        }
+        else
+        {
+            // The block's weight: the first below b1, the second below b2, the third past it.
+            string chosen = w.SPair(), output = w.SPair(), start = w.S();
+            (n, group) = (w.S(), w.S());
+            w.L($"s_cmp_lt_u32 {w.GroupX}, {w.Scalar("b1")}");
+            w.L($"s_cselect_b64 {chosen}, {w.Pointer("w0")}, {w.Pointer("w1")}");
+            w.L($"s_cselect_b64 {output}, {w.Pointer("y0")}, {w.Pointer("y1")}");
+            w.L($"s_cselect_b32 {n}, {w.Scalar("n0")}, {w.Scalar("n1")}");
+            w.L($"s_cselect_b32 {start}, 0, {w.Scalar("b1")}");
+            if (products == 3)
+            {
+                w.L($"s_cmp_lt_u32 {w.GroupX}, {w.Scalar("b2")}");
+                w.L($"s_cselect_b64 {chosen}, {chosen}, {w.Pointer("w2")}");
+                w.L($"s_cselect_b64 {output}, {output}, {w.Pointer("y2")}");
+                w.L($"s_cselect_b32 {n}, {n}, {w.Scalar("n2")}");
+                w.L($"s_cselect_b32 {start}, {start}, {w.Scalar("b2")}");
+            }
+
+            w.L($"s_sub_u32 {group}, {w.GroupX}, {start}                  ; the block among its weight's");
+            (weights, outputs) = ([chosen], [output]);
+        }
+
         int perWave = 64 / lanes, shift = BitOperations.Log2((uint)lanes);
         string lane = w.V(), wave = w.S(), t = w.S(), first = w.S(), column = w.V(), part = w.V(), last = w.S(), readRow = w.V();
         w.L($"v_and_b32_e32 {lane}, 63, {w.Tid}");
         w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
         w.L($"s_lshr_b32 {wave}, {t}, 6");
-        w.L($"s_mul_i32 {first}, {w.GroupX}, {4 * perWave}");
+        w.L($"s_mul_i32 {first}, {group}, {4 * perWave}");
         w.L($"s_mul_i32 {t}, {wave}, {perWave}");
         w.L($"s_add_u32 {first}, {first}, {t}                       ; the wave's first row of W");
         w.L($"v_lshrrev_b32_e32 {column}, {shift}, {lane}");
@@ -107,93 +197,135 @@ internal static partial class GcnKernels
 
         string rowOffset = w.V();
         w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
-        string[] acc = new string[rows];
-        for (int i = 0; i < rows; i++)
+        string[,] acc = new string[sets, rows];
+        for (int s = 0; s < sets; s++)
         {
-            acc[i] = w.V();
-            w.L($"v_mov_b32_e32 {acc[i]}, 0");
+            for (int i = 0; i < rows; i++)
+            {
+                acc[s, i] = w.V();
+                w.L($"v_mov_b32_e32 {acc[s, i]}, 0");
+            }
         }
 
-        // The lane's patterns u = part, part + lanes, ...: whole rounds with every lane of the wave on (EXEC full, so no
-        // register of the round's straight-line code is kept from one round to the next), then the last round's lanes
-        // whose part is below the row's patterns mod lanes.
+        // The lane's patterns u = part, part + lanes, ...: rounds with every lane of the wave on (EXEC full, so no register
+        // of the round's straight-line code is kept from one round to the next, and the round is one copy of its code), a
+        // lane past the row's patterns reading its last, its sums left as they are (EXEC narrowed to the valid lanes for
+        // the products' adds alone: the sums' registers, live through the loop anyway, the only ones written so), so each
+        // sum is the valid terms' alone, bit for bit, whatever x holds. Each of a pair's weights in a loop of its own (each
+        // loop's code one weight's: its branches within reach).
         var temps = new Temps(w);
-        void Round(string at)
+        string lastUnit = w.S(), rounds = w.S();
+        w.L($"s_sub_u32 {lastUnit}, {units}, 1");
+        w.L($"s_add_u32 {rounds}, {units}, {lanes - 1}");
+        w.L($"s_lshr_b32 {rounds}, {rounds}, {shift}                ; the rounds: the row's patterns over its lanes");
+        for (int s = 0; s < sets; s++)
         {
+            string u = w.V(), round = w.S(), valid = w.SPair(), whole = w.SPair(), at = w.V(), head = w.NewLabel(), end = w.NewLabel();
+            w.L($"s_mov_b32 {round}, 0");
+            w.L($"v_mov_b32_e32 {u}, {part}");
+            w.Label(head);
+            w.L($"s_cmp_ge_u32 {round}, {rounds}");
+            w.L($"s_cbranch_scc1 {end}");
+            w.L($"v_cmp_gt_u32_e64 {valid}, {units}, {u}                ; a pattern of the row");
+            w.L($"v_min_u32_e32 {at}, {lastUnit}, {u}");
             string offset = w.V(), xOffset = w.V();
             w.L($"v_mul_u32_u24_e32 {offset}, {Literal(plan.PatternBytes)}, {at}");
             w.L($"v_add_u32_e32 {offset}, {rowOffset}, {offset}             ; the pattern's first byte");
             w.L($"v_mul_u32_u24_e32 {xOffset}, {Literal(4 * plan.PatternValues)}, {at}");
-            var reader = new UnitReader(w, temps, plan, weights, tables, offset, rowOffset);
-            for (int v = 0; v < plan.PatternValues; v++)
+            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset);
+            for (int v0 = 0; v0 < plan.PatternValues; v0 += 4)
             {
-                if (v % 4 == 0)
+                w.Label(w.NewLabel());                                    // a block of four values: its loads' registers reused by the next
+                int count = Math.Min(4, plan.PatternValues - v0);
+                var values = new string[count];
+                for (int j = 0; j < count; j++)
                 {
-                    w.Label(w.NewLabel());                                // a block of four values: its loads' registers reused by the next
+                    values[j] = temps.Value();
+                    w.L($"v_mov_b32_e32 {values[j]}, {reader.Value(v0 + j)}");
                 }
 
-                string value = reader.Value(v);
+                var xs = new string[rows, count];
                 for (int i = 0; i < rows; i++)
                 {
-                    string xv = temps.Load();
-                    w.L($"global_load_dword {xv}, {Near(w, xOffset, 4 * v, out int imm)}, {xRows[i]}{ProductWriter.Offset(imm)}");
-                    w.L($"v_fma_f32 {acc[i]}, {xv}, {value}, {acc[i]}");
-                }
-            }
-        }
+                    string near = Near(w, xOffset, 4 * v0, out int imm);
+                    if (count == 4)
+                    {
+                        int first4 = w.Range(4);
+                        w.L($"global_load_dwordx4 %v[{first4}:{first4 + 3}], {near}, {xRows[i]}{ProductWriter.Offset(imm)}");
+                        for (int j = 0; j < 4; j++)
+                        {
+                            xs[i, j] = string.Create(CultureInfo.InvariantCulture, $"%v{first4 + j}");
+                        }
 
-        string u = w.V(), saved = w.SPair(), full = w.S(), round = w.S(), rest = w.S();
-        w.L($"s_lshr_b32 {full}, {units}, {shift}                   ; the rounds every lane takes");
-        w.L($"s_mov_b32 {round}, 0");
-        w.L($"v_mov_b32_e32 {u}, {part}");
-        w.Label(".Lround");
-        w.L($"s_cmp_ge_u32 {round}, {full}");
-        w.L($"s_cbranch_scc1 .Llast");
-        Round(u);
-        w.L($"v_add_u32_e32 {u}, {lanes}, {u}");
-        w.L($"s_add_u32 {round}, {round}, 1");
-        w.L($"s_branch .Lround");
-        w.Label(".Llast");
-        w.L($"s_and_b32 {rest}, {units}, {lanes - 1}");
-        w.L($"v_cmp_gt_u32_e32 vcc, {rest}, {part}");
-        w.L($"s_and_saveexec_b64 {saved}, vcc");
-        w.L($"s_cbranch_execz .Lsums");
-        Round(u);
-        w.Label(".Lsums");
-        w.L($"s_or_b64 exec, exec, {saved}");
+                        continue;
+                    }
+
+                    for (int j = 0; j < count; j++)
+                    {
+                        xs[i, j] = temps.Load();
+                        w.L($"global_load_dword {xs[i, j]}, {near}, {xRows[i]}{ProductWriter.Offset(imm + 4 * j)}");
+                    }
+                }
+
+                w.L($"s_and_saveexec_b64 {whole}, {valid}");
+                for (int i = 0; i < rows; i++)
+                {
+                    for (int j = 0; j < count; j++)
+                    {
+                        w.L($"v_fma_f32 {acc[s, i]}, {xs[i, j]}, {values[j]}, {acc[s, i]}");
+                    }
+                }
+
+                w.L($"s_mov_b64 exec, {whole}");
+            }
+
+            w.L($"v_add_u32_e32 {u}, {lanes}, {u}");
+            w.L($"s_add_u32 {round}, {round}, 1");
+            w.L($"s_branch {head}");
+            w.Label(end);
+        }
 
         // Each row's lane sums by one tree in the wave's LDS: lane l adds lane l + L/2, ..., l + 1 (the row's first lane
         // ends with the row's sum).
         string slot = w.V();
-        w.L($"s_mul_i32 {t}, {wave}, {Literal(rows * 512)}");
+        w.L($"s_mul_i32 {t}, {wave}, {Literal(sets * rows * 512)}");
         w.L($"v_lshlrev_b32_e32 {slot}, 2, {lane}");
         w.L($"v_add_u32_e32 {slot}, {t}, {slot}");
-        for (int i = 0; i < rows; i++)
+        for (int s = 0; s < sets; s++)
         {
-            w.L($"ds_write_b32 {slot}, {acc[i]}{ProductWriter.Offset(512 * i)}");
+            for (int i = 0; i < rows; i++)
+            {
+                w.L($"ds_write_b32 {slot}, {acc[s, i]}{ProductWriter.Offset(512 * (s * rows + i))}");
+            }
         }
 
         for (int stride = lanes / 2; stride >= 1; stride /= 2)
         {
-            string[] other = new string[rows];
-            for (int i = 0; i < rows; i++)
+            string[,] other = new string[sets, rows];
+            for (int s = 0; s < sets; s++)
             {
-                other[i] = w.V();
-                w.L($"ds_read_b32 {other[i]}, {slot}{ProductWriter.Offset(512 * i + 4 * stride)}");
+                for (int i = 0; i < rows; i++)
+                {
+                    other[s, i] = w.V();
+                    w.L($"ds_read_b32 {other[s, i]}, {slot}{ProductWriter.Offset(512 * (s * rows + i) + 4 * stride)}");
+                }
             }
 
-            for (int i = 0; i < rows; i++)
+            for (int s = 0; s < sets; s++)
             {
-                w.L($"v_add_f32_e32 {acc[i]}, {acc[i]}, {other[i]}");
-                if (stride > 1)
+                for (int i = 0; i < rows; i++)
                 {
-                    w.L($"ds_write_b32 {slot}, {acc[i]}{ProductWriter.Offset(512 * i)}");
+                    w.L($"v_add_f32_e32 {acc[s, i]}, {acc[s, i]}, {other[s, i]}");
+                    if (stride > 1)
+                    {
+                        w.L($"ds_write_b32 {slot}, {acc[s, i]}{ProductWriter.Offset(512 * (s * rows + i))}");
+                    }
                 }
             }
         }
 
-        // The row's first lane stores its sums, the rows of W below n and of x below m.
-        string stores = w.SPair(), inRange = w.SPair();
+        // The row's first lane stores its sums (and the pair's act(gate) · up), the rows of W below n and of x below m.
+        string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair();
         w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
         w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
         w.L($"s_and_b64 {stores}, {stores}, {inRange}");
@@ -207,8 +339,21 @@ internal static partial class GcnKernels
             w.L($"s_add_u32 {r}, {rg}, {i}");
             w.L($"s_cmp_ge_u32 {r}, {m}");
             w.L($"s_cbranch_scc1 {skip}");
-            string yRow = w.Strided(yBase, r, n);
-            w.L($"global_store_dword {columnBytes}, {acc[i]}, {yRow}");
+            for (int s = 0; s < sets; s++)
+            {
+                string yRow = w.Strided(outputs[s], r, n);
+                w.L($"global_store_dword {columnBytes}, {acc[s, i]}, {yRow}");
+            }
+
+            if (hidden is not null)
+            {
+                w.L($"v_mov_b32_e32 {g}, {acc[0, i]}");
+                w.L($"v_mov_b32_e32 {up}, {acc[1, i]}");
+                w.Lines(activationText);
+                string hiddenRow = w.Strided(hidden, r, n);
+                w.L($"global_store_dword {columnBytes}, {h}, {hiddenRow}");
+            }
+
             w.Label(skip);
         }
 
@@ -522,10 +667,14 @@ internal static partial class GcnKernels
     /// </summary>
     private sealed class Temps(ProductWriter w)
     {
-        private const int Arithmetic = 32, Loads = 64;
+        private const int Arithmetic = 32, Loads = 64, Values = 8;
         private readonly string[] _arithmetic = [.. Enumerable.Range(0, Arithmetic).Select(_ => w.V())];
         private readonly string[] _loads = [.. Enumerable.Range(0, Loads).Select(_ => w.V())];
-        private int _a, _l;
+        private readonly string[] _values = [.. Enumerable.Range(0, Values).Select(_ => w.V())];
+        private int _a, _l, _v;
+
+        /// <summary>The next register for a decoded value kept for a few products (at most eight at once).</summary>
+        public string Value() => _values[_v++ % Values];
 
         /// <summary>The next register for an arithmetic result.</summary>
         public string Alu() => _arithmetic[_a++ % Arithmetic];
