@@ -25,6 +25,12 @@ internal sealed unsafe partial class HipBackend
     /// <summary>Measure device-dependent choices (default); off (IDRAK_AUTOTUNE=0): the defaults and formulas only.</summary>
     internal static bool Autotune { get; set; } = !Idrak.Abstraction.Devices.TuningFiles.IsOff(Environment.GetEnvironmentVariable("IDRAK_AUTOTUNE"));
 
+    /// <summary>
+    /// Whether a backend's choices table, made from now on, is kept in the cache folder (read and written; the default),
+    /// or in this process only: a test that must see a choice measured turns it off, as CUDA's PersistTuning.
+    /// </summary>
+    internal static bool PersistTuning = true;
+
     // This backend's choices (null until first needed), or a cluster leader's it follows (ClusterOptions.ShareTuning).
     private HipTuningTable? _tuning;
     private HipBackend? _leader;
@@ -45,14 +51,16 @@ internal sealed unsafe partial class HipBackend
                 return table;
             }
 
-            var made = new HipTuningTable(TuningIdentity, Autotune ? TuningCache.Folder(kind: "hip") : null);
+            var made = new HipTuningTable(TuningIdentity, Autotune && PersistTuning ? TuningCache.Folder(kind: "hip") : null);
             return Interlocked.CompareExchange(ref _tuning, made, null) ?? made;
         }
     }
 
     /// <summary>What this device's cache file belongs to: the device, the runtime and driver, the library build with its GCN kernels.</summary>
+    // The device as the runtime names it (DeviceLimits.Name, as CUDA's), never the backend's display name, which a cluster's
+    // carved ranks of one HIP device prefix with their own (sim:N): ranks of one device, driver and build share one identity.
     internal TuningIdentity TuningIdentity => new(
-        string.Create(CultureInfo.InvariantCulture, $"{Name}; {DeviceLimits.Architecture}; {DeviceLimits.ComputeUnits} CUs; {DeviceLimits.TotalMemory >> 20} MiB"),
+        string.Create(CultureInfo.InvariantCulture, $"{DeviceLimits.Name}; {DeviceLimits.Architecture}; {DeviceLimits.ComputeUnits} CUs; {DeviceLimits.TotalMemory >> 20} MiB"),
         string.Create(CultureInfo.InvariantCulture, $"HIP runtime {FormatVersion(RuntimeVersion)}; driver {DriverVersion}"),
         TuningCache.LibraryBuild(HipKernelCache.KeyOf(GcnKernels.All, [], DeviceLimits.Architecture, "", "")));
 
@@ -102,9 +110,19 @@ internal sealed unsafe partial class HipBackend
                 return known;                                              // another thread measured it meanwhile
             }
 
-            int chosen = MeasureOnDevice(candidates, formula, run);
-            table.Record(key, chosen);
-            return chosen;
+            // Counted and reported as CUDA's and Vulkan's tunings are (Backend.TuningMeasurements, TuningCompleted): a step
+            // that measured is cold (rule 76).
+            long began = TuningBegan();
+            try
+            {
+                int chosen = MeasureOnDevice(candidates, formula, run);
+                table.Record(key, chosen);
+                return chosen;
+            }
+            finally
+            {
+                TuningMeasured(key.Op.ToString(), candidates.Length, began);
+            }
         }
     }
 

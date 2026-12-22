@@ -72,12 +72,25 @@ internal abstract partial class Tests
             return;
         }
 
-        // A product of a shape no other test meets, so the choices measured here reach nothing else.
+        // A product of a shape no other test meets, so the choices measured here reach nothing else. HIP measures no float32
+        // product's choice (its measured choices are the convolution's paths and attention's), so on HIP the work is a
+        // convolution of a shape no other test meets: which choice is shared is incidental to the sharing.
         const int M = 88, K = 328, N = 200;
         var random = new Random(43);
         float[] a = RandomArray(random, M * K), b = RandomArray(random, K * N);
+        bool hip = device.Backend is Idrak.Gpu.Hip.HipBackend, hipPersists = Idrak.Gpu.Hip.HipBackend.PersistTuning;
+        var geometry = new ConvGeometry(2, 9, 17, 15, 3, 3, 1, 1, 1, 1);
+        const int Filters = 36;
         float[] Product(Device on)
         {
+            if (hip)
+            {
+                using var input = Tensor.From(a.AsSpan(0, geometry.N * geometry.C * geometry.H * geometry.W).ToArray(), [geometry.N, geometry.C, geometry.H, geometry.W], on);
+                using var filter = Tensor.From(b.AsSpan(0, Filters * geometry.PatchSize).ToArray(), [Filters, geometry.PatchSize], on);
+                using var convolved = input.Convolution(filter, null, geometry);
+                return convolved.ToArray();
+            }
+
             using var ta = Tensor.From(a, [M, K], on);
             using var tb = Tensor.From(b, [K, N], on);
             using var c = ta.MatMul(tb);
@@ -108,6 +121,11 @@ internal abstract partial class Tests
         if (device.Backend is VulkanBackend)
         {
             VulkanBackend.TuningCacheFile = null;
+        }
+
+        if (hip)
+        {
+            Idrak.Gpu.Hip.HipBackend.PersistTuning = false;                     // the ranks' tables made from here keep no file
         }
 
         try
@@ -169,6 +187,11 @@ internal abstract partial class Tests
             if (device.Backend is VulkanBackend)
             {
                 VulkanBackend.UseDefaultTuningCacheFile();
+            }
+
+            if (hip)
+            {
+                Idrak.Gpu.Hip.HipBackend.PersistTuning = hipPersists;
             }
 
             foreach (var rank in carved)
