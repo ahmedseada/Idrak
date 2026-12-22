@@ -62,7 +62,7 @@ internal static partial class VulkanKernels
                 var best = k.Local(0f);
                 k.For(tid, depth, width, kk => best.V = k.Max(best.V, k.Abs(x[row * depth + kk])));
                 var most = k.ReduceMax(scratch, best.V);
-                var exponent = (most.AsInt() >> 23) & 0xFF;
+                var exponent = k.BitFieldUExtract(most.AsInt(), 23, 8);
                 var field = k.Select(exponent.Eq(0) | exponent.Eq(255), k.Int(127), k.Clamp(268 - exponent, k.Int(1), k.Int(254)));
                 var power = (field << 23).AsFloat();
                 k.If(tid.Eq(0), () => scales![row] = power);

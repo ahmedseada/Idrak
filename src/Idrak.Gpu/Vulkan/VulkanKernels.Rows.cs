@@ -572,7 +572,7 @@ internal static partial class VulkanKernels
                     for (int bit = 0; bit < LaneBits; bit++)
                     {
                         int b = bit;
-                        k.If(merging.V & ((position >> b) & 1).Eq(1), () =>
+                        k.If(merging.V & k.BitFieldUExtract(position, b, 1).Eq(1), () =>
                         {
                             depth.V = depth.V - 1;
                             for (int i = 0; i < count; i++)

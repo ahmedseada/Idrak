@@ -971,7 +971,7 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
     public Val BitsAt(Val bit, int count)
     {
         var joined = JoinedAt(bit);
-        return count == 32 ? joined : joined & (int)((1u << count) - 1);
+        return count == 32 ? joined : k.BitFieldUExtract(joined, 0, count);
     }
 
     /// <summary>Bits [<paramref name="bit"/>, + <paramref name="count"/>) of the block, both at run time (count 0 to 32: none gives 0).</summary>
@@ -992,11 +992,11 @@ internal sealed class DescribedWords(KernelBuilder k, Func<Val, Val> load, Val b
         int j = bit >> 5, s = bit & 31;
         if (s + count <= 32)
         {
-            return count == 32 ? Word(j) : s == 0 && count < 32 ? Word(j) & (int)((1u << count) - 1) : k.BitFieldUExtract(Word(j), s, count);
+            return count == 32 ? Word(j) : k.BitFieldUExtract(Word(j), s, count);
         }
 
         var joined = (Word(j) >> s) | (Word(j + 1) << (32 - s));
-        return count == 32 ? joined : joined & (int)((1u << count) - 1);
+        return count == 32 ? joined : k.BitFieldUExtract(joined, 0, count);
     }
 }
 
@@ -1459,15 +1459,17 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
         }
     }
 
-    // A small float's number by bit arithmetic (VulkanReader.MiniFloatBits: the same steps on the device).
+    // A small float's number by bit arithmetic (VulkanReader.MiniFloatBits: the same steps on the device). Every field is
+    // read by OpBitFieldUExtract, never by a mask after a shift: one vendor's driver folded a code's shift out of its word
+    // and the masks after it into the masks alone, leaving the mantissa at its byte's place in the word.
     private Val MiniFloat(NumberType n, Val code)
     {
         var k = _k;
         int m = n.Mantissa, sign = n.Signed ? 1 : 0;
         uint magnitudeMask = (1u << (n.Bits - sign)) - 1;
-        var magnitude = code & (int)magnitudeMask;
-        var e = magnitude >> m;
-        var mantissa = m == 0 ? k.UInt(0) : magnitude & (int)((1u << m) - 1);
+        var magnitude = k.BitFieldUExtract(code, 0, n.Bits - sign);
+        var e = k.BitFieldUExtract(magnitude, m, n.Exponent);
+        var mantissa = m == 0 ? k.UInt(0) : k.BitFieldUExtract(magnitude, 0, m);
         var biased = e.AsInt() + (127 - n.ExponentBias);
         var shifted = m == 0 ? mantissa : mantissa << (23 - m);
         Val result = (biased.AsUInt() << 23) | shifted;
@@ -1496,7 +1498,7 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
 
         if (sign != 0)
         {
-            result = result | ((code >> (n.Bits - 1)) << 31);
+            result = result | (k.BitFieldUExtract(code, n.Bits - 1, 1) << 31);
         }
 
         return result.AsFloat();

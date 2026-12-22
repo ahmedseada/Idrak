@@ -137,7 +137,7 @@ internal static partial class VulkanKernels
                 var row = queryBase + k.Min(r0 + r, rowsPerHead - 1);
                 var best = k.Local(0f);
                 k.For(k.Int(0), dim, 1, d => best.V = k.Max(best.V, k.Abs(q[row * dim + d])));
-                var exponent = (best.V.AsInt() >> 23) & 0xFF;                 // 0 for zeros
+                var exponent = k.BitFieldUExtract(best.V.AsInt(), 23, 8);                 // 0 for zeros
                 shifts[r] = k.Clamp(141 - exponent, k.Int(-126), k.Int(126)).AsFloat();
                 maxes[r] = k.Float(float.NegativeInfinity);
                 totals[r] = k.Float(0f);

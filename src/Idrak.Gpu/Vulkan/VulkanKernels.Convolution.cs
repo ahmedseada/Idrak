@@ -269,7 +269,7 @@ internal static partial class VulkanKernels
     private static VulkanKernelSpec[] ConvolutionKernels() => [ConvForwardKernel, ConvForwardTileKernel, ConvBackwardInputKernel, ConvBackwardInputTileKernel, ConvBackwardWeightKernel, ConvBackwardWeightTileKernel, ConvUnfoldedWeightKernel, ConvUnfoldedWeightTileKernel, ConvSplitReduceKernel, ConvDepthwiseKernel, ConvDepthwiseBackwardInputKernel, ConvDepthwiseBackwardWeightKernel, AvgPoolKernel, AvgPoolBackwardKernel, ResizeNormalizeKernel];
 
     // Byte i of the packed words (bits 8·(i % 4) of word i / 4) as an int.
-    private static Val Byte(KernelBuilder k, Buf x, Val i) => (x.UInt(i >> 2).ShiftRight(((i & 3) * 8).AsUInt()) & 0xFF).AsInt();
+    private static Val Byte(KernelBuilder k, Buf x, Val i) => k.BitFieldUExtract(x.UInt(i >> 2), ((i & 3) * 8).AsInt(), k.Int(8)).AsInt();
 
     // Pillow's clip8 of a 22-bit fixed-point sum, as a float: 255 from 2^30 up, 0 at or below 0, else the sum >> 22.
     private static Val Clip8(KernelBuilder k, Val sum) =>
@@ -467,7 +467,7 @@ internal static partial class VulkanKernels
             int bytes = UnitBytes;
             var start = FilterIndex(row, kk).AsUInt() * K.UInt((uint)bytes);
             return bytes % 4 == 0 ? Filters.UInt((start >> 2) + j.AsUInt())
-                : Filters.UInt(start >> 2).ShiftRight((start & 3) << 3) & (int)((1u << (8 * bytes)) - 1);
+                : K.BitFieldUExtract(Filters.UInt(start >> 2), ((start & 3) << 3).AsInt(), K.Int(8 * bytes));
         }
 
         // The left operand's value staged as stored at slot `slot` of `words` (StageStoredA), decoded in registers.

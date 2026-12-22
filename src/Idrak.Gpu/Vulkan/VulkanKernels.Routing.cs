@@ -229,7 +229,7 @@ internal static partial class VulkanKernels
         var (abits, bbits) = (a.AsInt(), b.AsInt());
         k.If(abits.Ne(0), () =>
         {
-            var ea = k.Local((abits >> 23) & 0xFF);
+            var ea = k.Local(k.BitFieldUExtract(abits, 23, 8));
             var ma = k.Local(abits & 0x7FFFFF);
             k.If(ea.V.Eq(0), () =>
             {
@@ -241,7 +241,7 @@ internal static partial class VulkanKernels
                 });
             }, () => ma.V = ma.V | 0x800000);
             var mb = (bbits & 0x7FFFFF) | 0x800000;
-            var e = k.Local(ea.V - ((bbits >> 23) & 0xFF) + 127);
+            var e = k.Local(ea.V - k.BitFieldUExtract(bbits, 23, 8) + 127);
             k.If(ma.V < mb, () =>
             {
                 ma.V = ma.V << 1;
@@ -273,7 +273,7 @@ internal static partial class VulkanKernels
             {
                 var shift = k.Min(k.Int(1) - e.V, k.Int(26));                // the bits a subnormal result drops
                 var mantissa = k.Local(q.V.ShiftRight(shift + 1));
-                var guard = (q.V.ShiftRight(shift) & 1).Ne(0);
+                var guard = k.BitFieldUExtract(q.V, shift, k.Int(1)).Ne(0);
                 var below = (q.V & ((k.Int(1).ShiftLeft(shift)) - 1)).Ne(0);
                 k.If(guard & (sticky | below | (mantissa.V & 1).Ne(0)), () => mantissa.V = mantissa.V + 1);
                 result.V = mantissa.V;

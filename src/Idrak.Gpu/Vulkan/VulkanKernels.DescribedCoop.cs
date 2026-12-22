@@ -129,7 +129,7 @@ internal static partial class VulkanKernels
                         best.V = k.Max(best.V, staged[r * 32 + q]);
                     }
 
-                    var exponent = (best.V.AsInt() >> 23) & 0xFF;
+                    var exponent = k.BitFieldUExtract(best.V.AsInt(), 23, 8);
                     var field = k.Select(exponent.Eq(0) | exponent.Eq(255), k.Int(127), k.Clamp(268 - exponent, k.Int(1), k.Int(254)));
                     scales[r] = (field << 23).AsFloat();
                 });
@@ -295,7 +295,7 @@ internal static partial class VulkanKernels
     /// </summary>
     internal static Val Float16Nearest(KernelBuilder k, Val value)
     {
-        var exponent = (value.AsInt() >> 23) & 0xFF;
+        var exponent = k.BitFieldUExtract(value.AsInt(), 23, 8);
         var step = k.Max(exponent, k.Int(113)) - 10;                    // the step's biased exponent: 2^(e - 10), at least 2^-24
         return k.RoundEven(value * ((254 - step) << 23).AsFloat()) * (step << 23).AsFloat();
     }

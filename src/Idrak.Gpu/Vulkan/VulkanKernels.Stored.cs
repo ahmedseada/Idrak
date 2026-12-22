@@ -121,8 +121,8 @@ internal static partial class VulkanKernels
     {
         var bits = x.AsUInt();
         var nan = (bits & 0x7FFFFFFF) > k.UInt(0x7F800000);
-        var rounded = (bits + (k.UInt(0x7FFF) + (bits >> 16 & 1))) >> 16;
-        var quiet = bits >> 16 & 0x8000 | 0x7FC0;
+        var rounded = (bits + (k.UInt(0x7FFF) + k.BitFieldUExtract(bits, 16, 1))) >> 16;
+        var quiet = (k.BitFieldUExtract(bits, 31, 1) << 15) | 0x7FC0;
         return k.Select(nan, quiet, rounded);
     }
 
@@ -225,7 +225,7 @@ internal static partial class VulkanKernels
     private static Val DividedExactly(KernelBuilder k, Val a, Val b)
     {
         var (ua, ub) = (a.AsUInt(), b.AsUInt());
-        var (ea, eb) = ((ua >> 23 & 0xFF).AsInt(), (ub >> 23 & 0xFF).AsInt());
+        var (ea, eb) = (k.BitFieldUExtract(ua, 23, 8).AsInt(), k.BitFieldUExtract(ub, 23, 8).AsInt());
         var ma = k.Local(ua & 0x7FFFFF | 0x800000);
         var mb = ub & 0x7FFFFF | 0x800000;
         var exponent = k.Local(ea - eb + 127);

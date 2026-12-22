@@ -196,6 +196,6 @@ internal static partial class VulkanKernels
     internal static Val BFloat16Nearest(KernelBuilder k, Val value)
     {
         var bits = value.AsUInt();
-        return ((bits + k.UInt(0x7FFFu) + ((bits >> 16) & k.UInt(1u))) & k.UInt(0xFFFF0000u)).AsFloat();
+        return ((bits + k.UInt(0x7FFFu) + k.BitFieldUExtract(bits, 16, 1)) & k.UInt(0xFFFF0000u)).AsFloat();
     }
 }

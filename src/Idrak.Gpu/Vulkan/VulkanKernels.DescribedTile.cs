@@ -205,7 +205,7 @@ internal static partial class VulkanKernels
 
     // The 16-bit code at value index `at` of a storage of 16-bit codes (two a word, the first in the low half).
     private static Val Stored16(KernelBuilder k, Buf w, Val at) =>
-        w.UInt(at >> 1).ShiftRight((at & k.UInt(1)) << 4) & k.UInt(0xFFFFu);
+        k.BitFieldUExtract(w.UInt(at >> 1), ((at & k.UInt(1)) << 4).AsInt(), k.Int(16));
 
     /// <summary>The decode tile's shapes: rows of x an invocation (4 invocations along x's rows, 64 along W's: 256 a workgroup).</summary>
     internal static readonly int[] DecodeTileRows = [8, 16];

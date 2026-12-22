@@ -60,7 +60,7 @@ internal static partial class VulkanKernels
             return (k.Select(wide, low, hi.ShiftLeft(a) | carry), k.Select(wide, u0, low));
         }
 
-        Val Bit(Val hi, Val lo, Val i) => k.Select(i >= 32, hi, lo).ShiftRight(i & 31) & 1;   // i in [0, 63]
+        Val Bit(Val hi, Val lo, Val i) => k.BitFieldUExtract(k.Select(i >= 32, hi, lo), (i & 31).AsInt(), k.Int(1));   // i in [0, 63]
 
         // The low `c` bits (c in [0, 64]) not all zero.
         Val LowNonzero(Val hi, Val lo, Val c)
@@ -155,7 +155,7 @@ internal static partial class VulkanKernels
                     k.If(fromBytes.Eq(8), () =>
                     {
                         var low = sl.V;
-                        var up = ((low >> 10) & 1).Ne(0) & ((low & 0x3FF).Ne(0) | ((low >> 11) & 1).Ne(0));
+                        var up = k.BitFieldUExtract(low, 10, 1).Ne(0) & ((low & 0x3FF).Ne(0) | k.BitFieldUExtract(low, 11, 1).Ne(0));
                         var kept = low & k.UInt(0xFFFFF800);
                         var raised = kept + k.Select(up, k.UInt(0x800), u0);
                         var carried = up & raised.Eq(0);
