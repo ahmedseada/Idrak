@@ -205,7 +205,9 @@ internal sealed unsafe partial class HipBackend
             fits &= ShapeFits(n, last);
         }
 
-        if (!fits || n > 0 && offset + last >= x.Length || typed is not null && offset != 0 || (typed ?? ShapeKernel("permute_f32")) is not { } f)
+        // The last element read is within x's values (ElementCount: a typed x holds more values than words, bfloat16 two a
+        // word; float32's and int32's words are their values).
+        if (!fits || n > 0 && offset + last >= x.ElementCount || typed is not null && offset != 0 || (typed ?? ShapeKernel("permute_f32")) is not { } f)
         {
             return false;
         }
