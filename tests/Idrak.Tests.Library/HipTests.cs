@@ -680,14 +680,14 @@ internal abstract partial class Tests
             cpu.RmsNormAffine(On(cpu, x2), On(cpu, gain), cy2, rows, cols, 1e-6f, 1f);
             AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with gain");
 
-            // A gain stored as bf16 (its words the CPU's, the same on both): read through its type (the kernels read float32
-            // words, so the host's path), never its words as float bits.
+            // A gain stored as bf16 (its words the CPU's, the same on both): read through its type in registers by its type's
+            // own kernel (HipBackend.StoredOperands.cs), never its words as float bits, on the device (no host call).
             var cpuStoredGain = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, cols, zeroed: true));
             cpu.Copy(On(cpu, gain), cpuStoredGain, cols);
             float[] storedWords = Read(cpu, cpuStoredGain, cpuStoredGain.Length);
             var hipStoredGain = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, cols, zeroed: true));
             hip.Upload(storedWords, hipStoredGain);
-            hip.RmsNormAffine(hx, hipStoredGain, hy2, rows, cols, 1e-6f, 1f);
+            Wired("RMS norm with a bf16 gain", () => hip.RmsNormAffine(hx, hipStoredGain, hy2, rows, cols, 1e-6f, 1f));
             cpu.RmsNormAffine(On(cpu, x2), cpuStoredGain, cy2, rows, cols, 1e-6f, 1f);
             AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with a bf16 gain");
 

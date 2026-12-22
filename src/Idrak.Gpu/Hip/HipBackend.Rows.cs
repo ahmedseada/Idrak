@@ -86,10 +86,17 @@ internal sealed unsafe partial class HipBackend
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(x), P(y), P(inv), U(cols), F(eps), U(rows));
     }
 
-    // rms_norm_affine_f32 reads the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes the host's path,
-    // which reads it through its type, never its words as float bits.
+    // rms_norm_affine_f32 reads the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes its type's own
+    // kernel (HipBackend.StoredOperands.cs, the gain read through its type in registers), else the host's path, which reads
+    // it through its type, never its words as float bits.
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
+        if (cols > 0 && StoredOperand(gain) && StoredOperandKernel(gain, GcnKernels.StoredRmsNormAffine) is ({ } typed, var tables))
+        {
+            LaunchRows(typed, rows, cols, Cost(typed.Name).Flops, WithTables([P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)], 3, tables));
+            return;
+        }
+
         if (StoredOperand(gain) || RowKernel("rms_norm_affine_f32", cols) is not { } f)
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
@@ -99,8 +106,18 @@ internal sealed unsafe partial class HipBackend
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows));
     }
 
+    // Gamma and beta of one stored type: its own kernel (both read through it), as the gain's; any other pair the host's.
+    private (GcnFunction Function, Storage? Tables)? StoredPair(Storage gamma, Storage beta, int which) =>
+        StoredOperand(gamma) && StoredOperand(beta) && Equals(gamma.Description, beta.Description) ? StoredOperandKernel(gamma, which) : null;
+
     public override void LayerNormFusedKernel(Storage x, Storage gamma, Storage beta, Storage y, int rows, int cols, float eps)
     {
+        if (cols > 0 && StoredPair(gamma, beta, GcnKernels.StoredLayerNorm) is ({ } typed, var tables))
+        {
+            LaunchRows(typed, rows, cols, Cost(typed.Name).Flops, WithTables([P(x), P(gamma), P(beta), P(y), U(cols), F(eps), U(rows)], 4, tables));
+            return;
+        }
+
         if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_fused_f32", cols) is not { } f)
         {
             base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
@@ -112,6 +129,12 @@ internal sealed unsafe partial class HipBackend
 
     public override void LayerNormTrainKernel(Storage x, Storage gamma, Storage beta, Storage y, Storage stats, int rows, int cols, float eps)
     {
+        if (cols > 0 && StoredPair(gamma, beta, GcnKernels.StoredLayerNormTrain) is ({ } typed, var tables))
+        {
+            LaunchRows(typed, rows, cols, Cost(typed.Name).Flops, WithTables([P(x), P(gamma), P(beta), P(y), P(stats), U(cols), F(eps), U(rows)], 5, tables));
+            return;
+        }
+
         if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_train_f32", cols) is not { } f)
         {
             base.LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);
@@ -124,10 +147,12 @@ internal sealed unsafe partial class HipBackend
     public override void LayerNormBackwardKernel(Storage x, Storage gamma, Storage dy, Storage stats, Storage? dx, Storage? dgamma, Storage? dbeta, int rows, int cols)
     {
         int chunks = (int)(((long)Math.Max(rows, 0) + ParameterChunk - 1) / ParameterChunk);
-        var backward = RowKernel("layernorm_bwd_f32", cols);
+        // A gamma stored as its type: its type's own backward kernel (gamma read through it); the parameters' kernels read no gamma.
+        var stored = StoredOperand(gamma) && cols > 0 ? StoredOperandKernel(gamma, GcnKernels.StoredLayerNormBackward) : null;
+        var backward = stored is ({ } typedBackward, _) ? typedBackward : RowKernel("layernorm_bwd_f32", cols);
         var parameters = RowKernel("layernorm_bwd_params_f32", cols);
         var fold = RowKernel("fold_chunks_f32", cols);
-        if (StoredOperand(gamma) || backward is null || parameters is null || fold is null || chunks > DeviceLimits.MaxGridDimY || 2L * chunks * cols > int.MaxValue)
+        if (StoredOperand(gamma) && stored is null || backward is null || parameters is null || fold is null || chunks > DeviceLimits.MaxGridDimY || 2L * chunks * cols > int.MaxValue)
         {
             // A gamma stored as its type (the kernels read float32 words), no kernels, rows of no columns, more chunks than
             // the device's grid holds in y (a larger chunk would change the order of the sums, rule 86) or partials past one
@@ -143,7 +168,7 @@ internal sealed unsafe partial class HipBackend
 
         if (dx is not null)
         {
-            LaunchRows(backward, rows, cols, Cost(backward.Name).Flops, P(x), P(gamma), P(dy), P(stats), P(dx), U(cols), U(rows));
+            LaunchRows(backward, rows, cols, Cost(backward.Name).Flops, WithTables([P(x), P(gamma), P(dy), P(stats), P(dx), U(cols), U(rows)], 5, stored?.Tables));
         }
 
         if (dgamma is null && dbeta is null)

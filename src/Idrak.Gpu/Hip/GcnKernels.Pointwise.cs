@@ -208,7 +208,7 @@ internal static partial class GcnKernels
             Kernel("mul_f32", binary, (w, i, _, o) => w.I($"v_mul_f32_e32 {o}, {i[0]}, {i[1]}")),
             Kernel("max_f32", binary, (w, i, _, o) => w.Extreme(o, i[0], i[1], minimum: false)),
             Kernel("min_f32", binary, (w, i, _, o) => w.Extreme(o, i[0], i[1], minimum: true)),
-            Kernel("add_rowvec_f32", new(["a", "v", "c"], ["cols"], [0], 2, RowVector: true), (w, i, _, o) => w.I($"v_add_f32_e32 {o}, {i[0]}, {i[1]}")),
+            Kernel("add_rowvec_f32", new(["a", "v", "c"], ["cols"], [0], 2, RowVector: true), AddRowBody),
             Kernel("relu_f32", unary, (w, i, _, o) =>
             {
                 w.I($"v_cmp_ge_f32_e32 vcc, 0, {i[0]}               ; x <= 0 (not NaN): +0");
@@ -267,15 +267,20 @@ internal static partial class GcnKernels
                 w.Sqrt(root, sum);
                 w.Div(o, "1.0", root);
             }),
-            Kernel("bias_gelu_f32", new(["x", "bias", "y"], ["cols"], [0], 2, RowVector: true), (w, i, _, o) =>
-            {
-                string sum = w.V();
-                w.I($"v_add_f32_e32 {sum}, {i[0]}, {i[1]}");
-                w.GeluTanh(o, sum);
-            }),
+            Kernel("bias_gelu_f32", new(["x", "bias", "y"], ["cols"], [0], 2, RowVector: true), BiasGeluBody),
             Kernel("add_scalar_f32", new(["s", "y"], ["scale"], [1], 1), (w, i, v, o) => w.I($"v_add_f32_e32 {o}, {w.HeldProduct("%s[0:1]", v[0])}, {i[0]}")),
             .. GatedKinds.Select((kind, k) => Kernel(kind, new(["gate", "up", "y"], [], [0, 1], 2), (w, i, _, o) => w.Gated(o, i[0], i[1], k))),
         ];
+    }
+
+    // add_rowvec_f32's and bias_gelu_f32's bodies (also their stored operands' kernels', GcnKernels.StoredOperands.cs).
+    private static void AddRowBody(PointwiseWriter w, string[] i, string[] values, string o) => w.I($"v_add_f32_e32 {o}, {i[0]}, {i[1]}");
+
+    private static void BiasGeluBody(PointwiseWriter w, string[] i, string[] values, string o)
+    {
+        string sum = w.V();
+        w.I($"v_add_f32_e32 {sum}, {i[0]}, {i[1]}");
+        w.GeluTanh(o, sum);
     }
 
     /// <summary>The gated activations' kernels by kind (0 SiLU, 1 GELU, 2 ReLU, 3 tanh · sigmoid): one a kind, no branch per element.</summary>
@@ -292,8 +297,9 @@ internal static partial class GcnKernels
     private const string Item = "%v0", LaneBytes = "%v1", Offset = "%v2", TailElement = "%v3", TailOffset = "%v4", Reciprocal = "%v5",
         Column = "%v6", ColumnStep = "%v7", TailColumn = "%v8", TailStep = "%v9";
 
-    // One element-wise kernel's text (see the file's remarks).
-    private static GcnKernelSource Kernel(string name, PointwiseShape shape, PointwiseBody body)
+    // One element-wise kernel's text (see the file's remarks). `read`: the row vector read through its stored type (its
+    // element read, GcnKernels.StoredOperands.cs; a table type's table buffer the shape's last), else as float32 words.
+    private static GcnKernelSource Kernel(string name, PointwiseShape shape, PointwiseBody body, ElementRead? read = null)
     {
         var w = new PointwiseWriter();
         int dwords = 2 * shape.Buffers.Length + shape.Values.Length + 1;
@@ -315,6 +321,7 @@ internal static partial class GcnKernels
         }
 
         var rowValues = new string[4];
+        string? tables = read is { Table: true } ? Pointer(shape.Buffers.Length - 1) : null;
         if (shape.RowVector)
         {
             string column = Column;
@@ -323,8 +330,16 @@ internal static partial class GcnKernels
                 column = e == 0 ? column : w.NextColumn(column, cols);
                 string bytes = w.V();
                 rowValues[e] = w.V();
-                w.I($"v_lshlrev_b32_e32 {bytes}, 2, {column}");
-                w.I($"global_load_dword {rowValues[e]}, {bytes}, {Pointer(1)}");
+                if (read is null)
+                {
+                    w.I($"v_lshlrev_b32_e32 {bytes}, 2, {column}");
+                    w.I($"global_load_dword {rowValues[e]}, {bytes}, {Pointer(1)}");
+                }
+                else
+                {
+                    string shift = w.V();
+                    Each(w, read.Load(rowValues[e], shift, bytes, column, Pointer(1)) + read.Make(rowValues[e], shift, tables));
+                }
             }
         }
 
@@ -356,8 +371,17 @@ internal static partial class GcnKernels
         {
             string bytes = w.V();
             string value = w.V();
-            w.I($"v_lshlrev_b32_e32 {bytes}, 2, {TailColumn}");
-            w.I($"global_load_dword {value}, {bytes}, {Pointer(1)}");
+            if (read is null)
+            {
+                w.I($"v_lshlrev_b32_e32 {bytes}, 2, {TailColumn}");
+                w.I($"global_load_dword {value}, {bytes}, {Pointer(1)}");
+            }
+            else
+            {
+                string shift = w.V();
+                Each(w, read.Load(value, shift, bytes, TailColumn, Pointer(1)) + read.Make(value, shift, tables));
+            }
+
             singles = [singles[0], value];
         }
 

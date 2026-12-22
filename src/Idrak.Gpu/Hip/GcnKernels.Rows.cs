@@ -100,12 +100,13 @@ internal static partial class GcnKernels
     // ---- The kernels -----------------------------------------------------------------------------------------------
 
     // y = x · inv, inv = 1 / sqrt(mean(x²) + eps) per row, inv stored (rms_norm_f32); or y = x · inv · (gain + offset)
-    // (rms_norm_affine_f32, inference).
-    private static GcnKernelSource RmsNorm(bool affine)
+    // (rms_norm_affine_f32, inference). `read`: the gain read through its stored type (GcnKernels.StoredOperands.cs; a
+    // table type's table buffer after the pointers).
+    private static GcnKernelSource RmsNorm(bool affine, ElementRead? read = null)
     {
         var w = new RowWriter(affine ? "rms_norm_affine_f32" : "rms_norm_f32", arrays: 1);
         var a = affine
-            ? w.Arguments(["x", "gain", "y"], ["cols", "eps", "offset", "n"])
+            ? w.Arguments(read is { Table: true } ? ["x", "gain", "y", "tables"] : ["x", "gain", "y"], ["cols", "eps", "offset", "n"])
             : w.Arguments(["x", "y", "inv"], ["cols", "eps", "n"]);
         string x = a.Pointer("x"), y = a.Pointer("y");
         string cols = a.Scalar("cols"), eps = a.Scalar("eps"), n = a.Scalar("n");
@@ -127,17 +128,19 @@ internal static partial class GcnKernels
         {
             string gain = a.Pointer("gain"), shift = a.Scalar("offset");
             var gs = w.Vs();
+            string[] bits = read is null ? [] : w.Vs();
+            string address = read is null ? "" : w.V(), tables = read is { Table: true } ? a.Pointer("tables") : "";
             w.Columns(cols,
                 e => $"""
                     global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}
-                    global_load_dword {gs[e.K]}, {e.Off}, {gain}{e.Imm}
-                    """,
-                e => $"""
+
+                    """ + (read is null ? $"global_load_dword {gs[e.K]}, {e.Off}, {gain}{e.Imm}" : read.Load(gs[e.K], bits[e.K], address, e.Column!, gain)),
+                e => (read is null ? "" : read.Make(gs[e.K], bits[e.K], tables)) + $"""
                     v_add_f32_e32 {gs[e.K]}, {shift}, {gs[e.K]}
                     v_mul_f32_e32 {ys[e.K]}, {xs[e.K]}, {r}
                     v_mul_f32_e32 {ys[e.K]}, {ys[e.K]}, {gs[e.K]}
                     global_store_dword {e.Off}, {ys[e.K]}, {yb}{e.Imm}
-                    """);
+                    """, columns: read is not null);
         }
         else
         {
@@ -157,12 +160,12 @@ internal static partial class GcnKernels
 
     // LayerNorm over a row with gamma and beta: the mean, then the variance around it (two passes), y = (x - mean) ·
     // rstd · gamma + beta (layernorm_fused_f32); layernorm_train_f32 also stores stats[row] = mean, stats[n + row] = rstd.
-    private static GcnKernelSource LayerNorm(bool train)
+    // `read`: gamma and beta both read through their stored type (a table type's table buffer after the pointers).
+    private static GcnKernelSource LayerNorm(bool train, ElementRead? read = null)
     {
         var w = new RowWriter(train ? "layernorm_train_f32" : "layernorm_fused_f32", arrays: 1);
-        var a = train
-            ? w.Arguments(["x", "gamma", "beta", "y", "stats"], ["cols", "eps", "n"])
-            : w.Arguments(["x", "gamma", "beta", "y"], ["cols", "eps", "n"]);
+        string[] pointers = train ? ["x", "gamma", "beta", "y", "stats"] : ["x", "gamma", "beta", "y"];
+        var a = w.Arguments(read is { Table: true } ? [.. pointers, "tables"] : pointers, ["cols", "eps", "n"]);
         string x = a.Pointer("x"), y = a.Pointer("y"), gamma = a.Pointer("gamma"), beta = a.Pointer("beta");
         string cols = a.Scalar("cols"), eps = a.Scalar("eps"), n = a.Scalar("n");
         string rc = w.ReciprocalOf(cols);
@@ -198,28 +201,36 @@ internal static partial class GcnKernels
 
         var gs = w.Vs();
         var bs = w.Vs();
+        string[] gbits = read is null ? [] : w.Vs(), bbits = read is null ? [] : w.Vs();
+        string address = read is null ? "" : w.V(), tables = read is { Table: true } ? a.Pointer("tables") : "";
         w.Columns(cols,
             e => $"""
                 global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}
-                global_load_dword {gs[e.K]}, {e.Off}, {gamma}{e.Imm}
-                global_load_dword {bs[e.K]}, {e.Off}, {beta}{e.Imm}
-                """,
-            e => $"""
+
+                """ + (read is null
+                    ? $"""
+                        global_load_dword {gs[e.K]}, {e.Off}, {gamma}{e.Imm}
+                        global_load_dword {bs[e.K]}, {e.Off}, {beta}{e.Imm}
+                        """
+                    : read.Load(gs[e.K], gbits[e.K], address, e.Column!, gamma) + read.Load(bs[e.K], bbits[e.K], address, e.Column!, beta)),
+            e => (read is null ? "" : read.Make(gs[e.K], gbits[e.K], tables) + read.Make(bs[e.K], bbits[e.K], tables)) + $"""
                 v_sub_f32_e32 {ds[e.K]}, {xs[e.K]}, {mean}
                 v_mul_f32_e32 {ds[e.K]}, {ds[e.K]}, {rstd}
                 v_fma_f32 {ds[e.K]}, {ds[e.K]}, {gs[e.K]}, {bs[e.K]}
                 global_store_dword {e.Off}, {ds[e.K]}, {yb}{e.Imm}
-                """);
+                """, columns: read is not null);
         w.EndRows();
         return w.Source();
     }
 
     // LayerNorm's input gradient per row: g = dy · gamma, x̂ = (x - mean) · rstd, s1 = Σ g / cols, s2 = Σ g · x̂ / cols
     // (one tree for both), dx += rstd · (g - s1 - x̂ · s2).
-    private static GcnKernelSource LayerNormBackward()
+    // `read`: gamma read through its stored type (a table type's table buffer after the pointers).
+    private static GcnKernelSource LayerNormBackward(ElementRead? read = null)
     {
         var w = new RowWriter("layernorm_bwd_f32", arrays: 2);
-        var a = w.Arguments(["x", "gamma", "dy", "stats", "dx"], ["cols", "n"]);
+        string[] pointers = ["x", "gamma", "dy", "stats", "dx"];
+        var a = w.Arguments(read is { Table: true } ? [.. pointers, "tables"] : pointers, ["cols", "n"]);
         string x = a.Pointer("x"), gamma = a.Pointer("gamma"), dy = a.Pointer("dy"), stats = a.Pointer("stats"), dx = a.Pointer("dx");
         string cols = a.Scalar("cols"), n = a.Scalar("n");
         string rc = w.ReciprocalOf(cols);
@@ -239,12 +250,17 @@ internal static partial class GcnKernels
         var gs = w.Vs();
         var dys = w.Vs();
         var hs = w.Vs();
-        string Loads(RowWriter.Element e) => $"""
-            global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}
-            global_load_dword {gs[e.K]}, {e.Off}, {gamma}{e.Imm}
-            global_load_dword {dys[e.K]}, {e.Off}, {dyb}{e.Imm}
-            """;
-        string Terms(RowWriter.Element e) => $"""
+        string[] gbits = read is null ? [] : w.Vs();
+        string address = read is null ? "" : w.V(), tables = read is { Table: true } ? a.Pointer("tables") : "";
+        string Loads(RowWriter.Element e) => read is null
+            ? $"""
+                global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}
+                global_load_dword {gs[e.K]}, {e.Off}, {gamma}{e.Imm}
+                global_load_dword {dys[e.K]}, {e.Off}, {dyb}{e.Imm}
+                """
+            : $"global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}\n" + read.Load(gs[e.K], gbits[e.K], address, e.Column!, gamma)
+              + $"global_load_dword {dys[e.K]}, {e.Off}, {dyb}{e.Imm}\n";
+        string Terms(RowWriter.Element e) => (read is null ? "" : read.Make(gs[e.K], gbits[e.K], tables)) + $"""
             v_mul_f32_e32 {gs[e.K]}, {dys[e.K]}, {gs[e.K]}
             v_sub_f32_e32 {hs[e.K]}, {xs[e.K]}, {mean}
             v_mul_f32_e32 {hs[e.K]}, {hs[e.K]}, {rstd}
@@ -253,7 +269,7 @@ internal static partial class GcnKernels
 
             v_add_f32_e32 {s1}, {s1}, {gs[e.K]}
             v_fma_f32 {s2}, {gs[e.K]}, {hs[e.K]}, {s2}
-            """);
+            """, columns: read is not null);
         w.ReduceAdd(s1, s2);
         w.L($"v_mul_f32_e32 {s1}, {s1}, {rc}");
         w.L($"v_mul_f32_e32 {s2}, {s2}, {rc}");
@@ -265,7 +281,7 @@ internal static partial class GcnKernels
             v_sub_f32_e32 {gs[e.K]}, {gs[e.K]}, {hs[e.K]}
             v_fma_f32 {dxs[e.K]}, {gs[e.K]}, {rstd}, {dxs[e.K]}
             global_store_dword {e.Off}, {dxs[e.K]}, {dxb}{e.Imm}
-            """);
+            """, columns: read is not null);
         w.EndRows();
         return w.Source();
     }

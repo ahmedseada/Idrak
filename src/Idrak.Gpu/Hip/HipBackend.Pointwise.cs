@@ -145,13 +145,20 @@ internal sealed unsafe partial class HipBackend
         LaunchPointwise(f, n, P(a), P(b), P(c), U(n));
     }
 
-    // An operand kept as stored in a type of its own (a bias, a norm's gain, a convolution's filters): the HIP kernels read
-    // float32 words, so such an operation goes to the host's (or the composed path's host products), never widened.
+    // An operand kept as stored in a type of its own (a bias, a norm's gain, a convolution's filters): the float32 kernels
+    // read float32 words, so such an operation takes its type's own kernel where there is one (HipBackend.StoredOperands.cs:
+    // the operand read through its type in registers), else the host's (or the composed path's host products), never widened.
     private static bool StoredOperand(Storage? s) => s is { Typed: true } && s.Type.Native != NativeKind.Float32;
 
     public override void AddRowVectorKernel(Storage a, Storage v, Storage c, int rows, int cols)
     {
         long n = (long)rows * cols;
+        if (cols > 0 && n < GcnKernels.PointwiseMostElements && StoredOperand(v) && StoredOperandKernel(v, GcnKernels.StoredAddRow) is ({ } typed, var tables))
+        {
+            LaunchPointwise(typed, (int)n, WithTables([P(a), P(v), P(c), U(cols), U((int)n)], 3, tables));
+            return;
+        }
+
         if (cols <= 0 || StoredOperand(v) || PointwiseKernel("add_rowvec_f32", n) is not { } f)
         {
             base.AddRowVectorKernel(a, v, c, rows, cols);
@@ -218,6 +225,12 @@ internal sealed unsafe partial class HipBackend
 
     public override void BiasGeluKernel(Storage x, Storage bias, Storage y, int n, int cols)
     {
+        if (cols > 0 && n < GcnKernels.PointwiseMostElements && StoredOperand(bias) && StoredOperandKernel(bias, GcnKernels.StoredBiasGelu) is ({ } typed, var tables))
+        {
+            LaunchPointwise(typed, n, WithTables([P(x), P(bias), P(y), U(cols), U(n)], 3, tables));
+            return;
+        }
+
         if (cols <= 0 || StoredOperand(bias) || PointwiseKernel("bias_gelu_f32", n) is not { } f)
         {
             base.BiasGeluKernel(x, bias, y, n, cols);

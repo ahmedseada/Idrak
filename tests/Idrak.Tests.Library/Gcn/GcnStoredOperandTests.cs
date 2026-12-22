@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Runtime.InteropServices;
+using Idrak;
+using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Gpu.Abstractions;
+using Idrak.Gpu.Hip;
+using Idrak.Tests.Gcn;
+
+// HIP's kernels over operands kept as stored in a per-element type (GcnKernels.StoredOperands.cs, plan A3), run by the GCN
+// interpreter: a bias, a norm's gain, gamma and beta of bfloat16, float16, float8_e4m3 (through its table), int8 and
+// uint16, each read through its type in registers. Each kernel gives the float32 kernel's bits over the values the
+// operand holds as its type reads them, and the CPU's operation over the stored operand within the kernels' tolerance.
+internal abstract partial class Tests
+{
+    internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
+    [
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine and layernorm fused, train and backward give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+    ];
+
+    internal static void GcnStoredOperands(Device device)
+    {
+        if (!FirstRun(nameof(GcnStoredOperands)))
+        {
+            return;
+        }
+
+        _ = device;
+        Check(GcnKernels.ElementRead.Of(HipTypePlan.Of(Idrak.Types.Q8_0.Type.Description!)) is null, "q8_0 (blocks under a scale): no element read, the host's");
+        (IElementType Type, float Low, float High)[] types =
+        [
+            (Idrak.Abstraction.Types.BF16.Type, -3f, 3f), (Idrak.Abstraction.Types.F16.Type, -3f, 3f), (Idrak.Abstraction.Types.F8E4M3.Type, -3f, 3f),
+            (Idrak.Abstraction.Types.I8.Type, -100f, 100f), (Idrak.Abstraction.Types.U16.Type, 0f, 3000f),
+        ];
+        var random = new Random(73);
+        int checkedCases = 0;
+        foreach (string target in (string[])["gfx906", "gfx1030", "gfx1100"])
+        {
+            var isa = GcnIsaVersion.Parse(target);
+            foreach (var (type, low, high) in types)
+            {
+                var read = GcnKernels.ElementRead.Of(HipTypePlan.Of(type.Description!));
+                Check(read is not null, $"{type.Name}: an element read");
+                for (int which = 0; which < GcnKernels.StoredOperandNames.Length; which++)
+                {
+                    StoredOperandCase(isa, type, read!, which, low, high, random);
+                    checkedCases++;
+                }
+            }
+        }
+
+        Console.WriteLine($"    {checkedCases} kernels over stored operands: the float32 kernel's bits, the CPU's within tolerance");
+    }
+
+    // One kernel over a stored operand on `isa`: against the float32 kernel over its values, and against the CPU.
+    private static void StoredOperandCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
+    {
+        string name = GcnKernels.StoredOperandNames[which];
+        bool rows = which >= GcnKernels.StoredRmsNormAffine;
+        int count = rows ? 3 : 40, cols = rows ? 1037 : 13, n = count * cols;
+        string what = $"{name} over {type.Name} ({isa}, {count} rows of {cols})";
+        float[] Random(int length, float scale) => [.. Enumerable.Range(0, length).Select(_ => (float)(random.NextDouble() * 2 - 1) * scale)];
+        (byte[] Stored, float[] Values) Operand()
+        {
+            float[] chosen = [.. Enumerable.Range(0, cols).Select(_ => low + (float)random.NextDouble() * (high - low))];
+            var stored = new byte[(type.ByteCount(cols) + 3) / 4 * 4];
+            type.Write(chosen, stored);
+            var values = new float[cols];
+            type.Read(stored, values);
+            return (stored, values);
+        }
+
+        byte[] Bytes(float[] values) => MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+        float[] Floats(byte[] bytes) => MemoryMarshal.Cast<byte, float>(bytes.AsSpan()).ToArray();
+        var tables = Bytes(HipTypePlan.Of(type.Description!).Tables.Length > 0 ? HipTypePlan.Of(type.Description!).Tables : [0f]);
+        var typedSource = GcnKernels.StoredOperandKernel(read, which);
+        var floatSource = (rows ? GcnKernels.Rows : GcnKernels.Pointwise).Single(k => k.Name == name);
+        (int, int) grid = rows ? (count, 1) : (2, 1);
+        int block = rows ? GcnKernels.RowThreads : GcnKernels.PointwiseBlock;
+
+        // The buffers: the operands' places (stored or float32), the rest float32; the arguments their addresses, then values.
+        var x = Random(n, 2f);
+        var first = Operand();
+        var second = Operand();
+        var dy = Random(n, 1f);
+        var stats = new float[2 * count];
+        for (int r = 0; r < count; r++)
+        {
+            (stats[r], stats[count + r]) = ((float)random.NextDouble() - 0.5f, 0.5f + (float)random.NextDouble());
+        }
+
+        var dx = Random(n, 0.5f);
+        ulong Bits(float value) => BitConverter.SingleToUInt32Bits(value);
+        const float Eps = 1e-5f, Offset = 0.25f;
+
+        // Each kernel's buffers as (typed run's, float32 run's), the written ones' places, and its values after the pointers.
+        (byte[] Typed, byte[] Float)[] buffers;
+        int[] written;
+        ulong[] values;
+        switch (which)
+        {
+            case GcnKernels.StoredAddRow:
+            case GcnKernels.StoredBiasGelu:
+                buffers = [(Bytes(x), Bytes(x)), (first.Stored, Bytes(first.Values)), (new byte[4 * n], new byte[4 * n])];
+                (written, values) = ([2], [(ulong)cols, (ulong)n]);
+                break;
+            case GcnKernels.StoredRmsNormAffine:
+                buffers = [(Bytes(x), Bytes(x)), (first.Stored, Bytes(first.Values)), (new byte[4 * n], new byte[4 * n])];
+                (written, values) = ([2], [(ulong)cols, Bits(Eps), Bits(Offset), (ulong)count]);
+                break;
+            case GcnKernels.StoredLayerNorm:
+                buffers = [(Bytes(x), Bytes(x)), (first.Stored, Bytes(first.Values)), (second.Stored, Bytes(second.Values)), (new byte[4 * n], new byte[4 * n])];
+                (written, values) = ([3], [(ulong)cols, Bits(Eps), (ulong)count]);
+                break;
+            case GcnKernels.StoredLayerNormTrain:
+                buffers = [(Bytes(x), Bytes(x)), (first.Stored, Bytes(first.Values)), (second.Stored, Bytes(second.Values)), (new byte[4 * n], new byte[4 * n]),
+                    (new byte[8 * count], new byte[8 * count])];
+                (written, values) = ([3, 4], [(ulong)cols, Bits(Eps), (ulong)count]);
+                break;
+            default:
+                buffers = [(Bytes(x), Bytes(x)), (first.Stored, Bytes(first.Values)), (Bytes(dy), Bytes(dy)), (Bytes(stats), Bytes(stats)), (Bytes(dx), Bytes(dx))];
+                (written, values) = ([4], [(ulong)cols, (ulong)count]);
+                break;
+        }
+
+        byte[][] typedBuffers = [.. buffers.Select(b => b.Typed), .. read.Table ? [tables] : Array.Empty<byte[]>()];
+        byte[][] floatBuffers = [.. buffers.Select(b => b.Float)];
+        var typed = OperandDispatch(typedSource, isa, typedBuffers, at => [.. at, .. values], grid, block, what);
+        var plain = OperandDispatch(floatSource, isa, floatBuffers, at => [.. at, .. values], grid, block, what + ", the float32 kernel");
+        foreach (int w in written)
+        {
+            Check(typed[w].AsSpan().SequenceEqual(plain[w]), $"{what}: buffer {w} is not the float32 kernel's over the values the type reads");
+        }
+
+        // The CPU over the stored operand (its own element read).
+        var cpu = CpuBackend.Instance;
+        using var xs = Tensor.From(x, [n], Device.Cpu);
+        using var firstStored = Tensor.Stored(type, first.Stored.AsSpan(0, (int)type.ByteCount(cols)), [cols], Device.Cpu);
+        using var secondStored = Tensor.Stored(type, second.Stored.AsSpan(0, (int)type.ByteCount(cols)), [cols], Device.Cpu);
+        using var output = Tensor.Zeros([n], Device.Cpu);
+        float[] expected;
+        int at;
+        switch (which)
+        {
+            case GcnKernels.StoredAddRow:
+                cpu.AddRowVectorKernel(xs.Storage, firstStored.Storage, output.Storage, count, cols);
+                (expected, at) = (output.ToArray(), 2);
+                break;
+            case GcnKernels.StoredBiasGelu:
+                cpu.BiasGeluKernel(xs.Storage, firstStored.Storage, output.Storage, n, cols);
+                (expected, at) = (output.ToArray(), 2);
+                break;
+            case GcnKernels.StoredRmsNormAffine:
+                cpu.RmsNormAffineKernel(xs.Storage, firstStored.Storage, output.Storage, count, cols, Eps, Offset);
+                (expected, at) = (output.ToArray(), 2);
+                break;
+            case GcnKernels.StoredLayerNorm:
+                cpu.LayerNormFusedKernel(xs.Storage, firstStored.Storage, secondStored.Storage, output.Storage, count, cols, Eps);
+                (expected, at) = (output.ToArray(), 3);
+                break;
+            case GcnKernels.StoredLayerNormTrain:
+            {
+                using var statsOut = Tensor.Zeros([2 * count], Device.Cpu);
+                cpu.LayerNormTrainKernel(xs.Storage, firstStored.Storage, secondStored.Storage, output.Storage, statsOut.Storage, count, cols, Eps);
+                (expected, at) = (output.ToArray(), 3);
+                break;
+            }
+
+            default:
+            {
+                using var dys = Tensor.From(dy, [n], Device.Cpu);
+                using var statsIn = Tensor.From(stats, [2 * count], Device.Cpu);
+                using var dxs = Tensor.From(dx, [n], Device.Cpu);
+                cpu.LayerNormBackwardKernel(xs.Storage, firstStored.Storage, dys.Storage, statsIn.Storage, dxs.Storage, null, null, count, cols);
+                (expected, at) = (dxs.ToArray(), 4);
+                break;
+            }
+        }
+
+        float[] device = Floats(typed[at]);
+        bool exact = which == GcnKernels.StoredAddRow;
+        for (int i = 0; i < n; i++)
+        {
+            double gap = Math.Abs((double)device[i] - expected[i]) / Math.Max(1.0, Math.Abs((double)expected[i]));
+            Check(exact ? BitConverter.SingleToInt32Bits(device[i]) == BitConverter.SingleToInt32Bits(expected[i]) : gap <= RowsTolerance,
+                $"{what}: element {i} is {device[i]:R}, the CPU's {expected[i]:R}");
+        }
+    }
+
+    // A kernel run once by the interpreter over `buffers` (each mapped as its bytes), its arguments the buffers' addresses
+    // and values as `values` makes them; the buffers read back.
+    private static byte[][] OperandDispatch(GcnKernelSource source, GcnIsaVersion isa, byte[][] buffers, Func<ulong[], ulong[]> values, (int X, int Y) grid, int block, string what)
+    {
+        var (code, image, _) = DescribedImage(source, isa);
+        var memory = new GcnMemory();
+        ulong[] at = [.. buffers.Select((b, i) => memory.Map<byte>($"buffer {i}", b.Length == 0 ? new byte[4] : b))];
+        var arguments = new byte[GcnCodeObject.KernargBytes(code)];
+        GcnKernels.PackArguments(code.Arguments, arguments, values(at));
+        try
+        {
+            GcnInterpreter.Run(image, memory, new GcnDispatch { Workgroups = (grid.X, grid.Y, 1), WorkgroupSize = (block, 1, 1), Arguments = arguments, Seed = 11 });
+        }
+        catch (GcnInterpreterException e)
+        {
+            throw new Exception($"{what}: the interpreter reports {e.Kind}: {e.Message}", e);
+        }
+
+        return [.. buffers.Select((b, i) => memory.Read<byte>(at[i], Math.Max(4, b.Length)))];
+    }
+}
