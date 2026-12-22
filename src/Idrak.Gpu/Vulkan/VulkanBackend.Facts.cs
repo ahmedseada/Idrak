@@ -32,6 +32,15 @@ internal sealed record VulkanDeviceFacts
     /// <summary>The driver's version number, as the driver encodes it.</summary>
     public uint DriverVersion { get; init; }
 
+    /// <summary>vendorID and deviceID: what a pipeline cache's header names its device by (with <see cref="PipelineCacheUuid"/>).</summary>
+    public uint VendorId { get; init; }
+
+    /// <inheritdoc cref="VendorId"/>
+    public uint DeviceId { get; init; }
+
+    /// <summary>pipelineCacheUUID: the pipeline caches the device's driver reads (a pipeline cache of another is not read).</summary>
+    public Guid PipelineCacheUuid { get; init; }
+
     /// <summary>The default subgroup size (lanes that run in lockstep).</summary>
     public uint SubgroupSize { get; init; }
 
@@ -130,6 +139,7 @@ internal sealed unsafe partial class VulkanBackend
                 : "off (the device's default size)"),
             new("subgroup sizes measured", DescribeSubgroupChoices()),
             new("refused kernels", DescribeRefusals()),
+            new("pipeline cache", DescribePipelineCache()),
             new("subgroup-size requests dropped", DescribeUnsized()),
             new("memory budget", budget is { } b
                 ? string.Create(culture, $"read (VK_EXT_memory_budget): budget {b.Budget >> 20:N0} MiB, this process uses {b.Usage >> 20:N0} MiB")
@@ -144,6 +154,9 @@ internal sealed unsafe partial class VulkanBackend
         $"{Name}: storages {DescribeStorage()} on a {StorageHeapBytes >> 20:N0} MiB heap{(ReadsThroughStaging ? ", reads through staging" : "")}" +
         $"{(MemoryBudget ? " (memory budget read)" : "")}, " +
         $"{(PushDescriptors ? "pushed descriptors" : "descriptor sets")} ({PushDescriptorsChoice}), pages of {PageBytes >> 20} MiB; {Facts.Describe()}; {DescribeMatrixUnits()}";
+
+    // The pipeline cache UUID the device reports, as its 16 bytes lie (read from a copy on the stack, as the IDs are).
+    private static Guid PipelineCacheUuidOf(VkPhysicalDeviceProperties properties) => new(new ReadOnlySpan<byte>(properties.PipelineCacheUuid, 16));
 
     // The device's facts and its driver's name, from one vkGetPhysicalDeviceProperties2 chain (every structure in it
     // valid for the device's and the instance's Vulkan versions and its extensions).
@@ -198,6 +211,9 @@ internal sealed unsafe partial class VulkanBackend
             PciAddress = hasPci ? (pci.PciDomain, pci.PciBus, pci.PciDevice, pci.PciFunction) : null,
             DriverUuid = new Guid(new ReadOnlySpan<byte>(id.DriverUuid, 16)),
             DriverVersion = properties.DriverVersion,
+            VendorId = properties.VendorId,
+            DeviceId = properties.DeviceId,
+            PipelineCacheUuid = PipelineCacheUuidOf(properties),
             SubgroupSize = subgroup.SubgroupSize,
             MinSubgroupSize = sized ? sizes.MinSubgroupSize : subgroup.SubgroupSize,
             MaxSubgroupSize = sized ? sizes.MaxSubgroupSize : subgroup.SubgroupSize,

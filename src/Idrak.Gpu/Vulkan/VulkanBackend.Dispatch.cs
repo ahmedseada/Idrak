@@ -370,8 +370,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             QueueFamilyIndex = _physical.QueueFamily,
         };
         Check(vkCreateCommandPool(_device, &poolInfo, null, out _commandPool), nameof(vkCreateCommandPool));
-        var cacheInfo = new VkPipelineCacheCreateInfo { SType = StructurePipelineCacheCreateInfo };
-        Check(vkCreatePipelineCache(_device, &cacheInfo, null, out _pipelineCache), nameof(vkCreatePipelineCache));
+        CreatePipelineCache();                                             // from the kept file where it is this device's (VulkanBackend.PipelineCache.cs)
         _batch = NewBatch();
     }
 

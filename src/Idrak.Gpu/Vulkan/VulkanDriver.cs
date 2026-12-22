@@ -467,6 +467,7 @@ internal unsafe struct VkPhysicalDeviceProperties
     [FieldOffset(12)] public uint DeviceId;
     [FieldOffset(16)] public uint DeviceType;
     [FieldOffset(20)] public fixed byte DeviceName[256];
+    [FieldOffset(276)] public fixed byte PipelineCacheUuid[16];
     [FieldOffset(296 + 28)] public uint MaxStorageBufferRange;
     [FieldOffset(296 + 32)] public uint MaxPushConstantsSize;
     [FieldOffset(296 + 36)] public uint MaxMemoryAllocationCount;

@@ -202,6 +202,8 @@ internal static class EnvironmentVariables
         new("IDRAK_VULKAN_PAGE_BYTES", Vulkan, "from the heap", "The size of the memory pages storages are carved from, in bytes (tests)", OnDevice),
         new("IDRAK_VULKAN_MAX_STORAGE_BYTES", Vulkan, "maxStorageBufferRange", "Lowers the largest storage binding, to reach the windowed paths on any device (tests)", OnDevice),
         new("IDRAK_VULKAN_MAX_ALLOCATIONS", Vulkan, "the driver's cap", "Lowers the memory allocation count cap (to reproduce a low cap on any device)", OnDevice),
+        new("IDRAK_VULKAN_PIPELINE_CACHE", Vulkan, "on", "0, false, off or no: no pipeline cache file is kept (the driver's own cache alone); on: the device's compiled pipelines kept beside the Vulkan tuning cache (vulkan-pipelines-DEVICE.bin), read at start where it is this device's and driver's", OnDevice),
+        new("IDRAK_VULKAN_PIPELINE_CACHE_MB", Vulkan, "1024", "The most MiB a Vulkan pipeline cache file holds: past it, the file is deleted and the next process keeps only its own pipelines", OnDevice),
         new("IDRAK_VULKAN_BATCH_COMMANDS", Vulkan, "measured", "Commands recorded per submitted batch", OnDevice),
         new("IDRAK_VULKAN_IN_FLIGHT", Vulkan, "measured", "Batches in flight at once", OnDevice),
         new("IDRAK_VULKAN_BARRIERS", Vulkan, "where storages are shared", "all: a barrier before every command (diagnostics: results that change with it point to a missed dependency)", OnDevice),

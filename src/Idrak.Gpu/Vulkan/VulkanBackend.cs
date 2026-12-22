@@ -72,9 +72,10 @@ internal sealed unsafe partial class VulkanBackend : Backend
     protected override bool LivesForProcess => _processWide;
 
     private VulkanBackend(PhysicalDevice physical, int ordinal, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
-        long? stagingBytes = null, long? pageBytes = null, SeparateBackendOptions? separate = null, bool processWide = false)
+        long? stagingBytes = null, long? pageBytes = null, SeparateBackendOptions? separate = null, bool processWide = false, string? pipelineCacheFile = null)
     {
         _processWide = processWide;
+        _pipelineCacheForTests = pipelineCacheFile;
         _physical = physical;
         var p = physical.Properties;
         MaxAllocations = MemoryAllocationCap(p.MaxMemoryAllocationCount, maxAllocations);
@@ -319,6 +320,10 @@ internal sealed unsafe partial class VulkanBackend : Backend
     internal static VulkanBackend CreateSeparate(int ordinal, bool preferMapped, bool? pushDescriptors = null, int? maxAllocations = null,
         long? stagingBytes = null, long? pageBytes = null) =>
         new(Probe.Value.Devices[ordinal], ordinal, preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
+
+    /// <summary>Tests: a second backend on device <paramref name="ordinal"/> whose pipeline cache is kept in <paramref name="pipelineCacheFile"/>, as the device's own backend keeps its (VulkanBackend.PipelineCache.cs).</summary>
+    internal static VulkanBackend CreateWithPipelineCache(int ordinal, string pipelineCacheFile) =>
+        new(Probe.Value.Devices[ordinal], ordinal, preferMapped: Environment.GetEnvironmentVariable("IDRAK_VULKAN_STAGING") is not ("1" or "true"), pipelineCacheFile: pipelineCacheFile);
 
     // A separate backend of the device (plan 23: a simulated cluster's devices carved from one Vulkan device): its own logical
     // device, queue, pool and cap, with the staging choice every backend of the process makes. Vulkan has no host
@@ -984,6 +989,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             }
 
             FreeEmptyPages();
+            ClosePipelineCache();                                          // written a last time (VulkanBackend.PipelineCache.cs)
             StopQueue();
             vkDestroyDevice(_device, null);
         }

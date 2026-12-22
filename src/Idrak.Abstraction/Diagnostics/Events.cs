@@ -417,7 +417,9 @@ public readonly record struct TuningCompleted(string Device, string Operation, i
 /// A device loaded its set of kernels (<c>TelemetryLevel.Devices</c>), once per device and process: from the kernel cache
 /// (warm: the code read and handed to the driver) or made first (cold: generated, assembled or compiled, then loaded and
 /// kept in the cache), with the time it took and the code's size, so the cold start shows apart from the warm one
-/// (rule 76) on any device whose kernels are loaded as a set.
+/// (rule 76) on any device whose kernels are loaded as a set. Vulkan builds its pipelines as its kernels are first used:
+/// it reports each time its pipeline cache is written, the process's pipelines so far (warm where every one was found in
+/// the cache kept on disk).
 /// </summary>
 /// <param name="Device">The device ("hip:0").</param>
 /// <param name="Backend">The kind of device ("hip", …).</param>

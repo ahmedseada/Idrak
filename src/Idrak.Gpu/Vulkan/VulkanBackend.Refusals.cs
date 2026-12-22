@@ -237,9 +237,13 @@ internal sealed unsafe partial class VulkanBackend
             SType = StructurePipelineShaderStageRequiredSubgroupSizeCreateInfo,
             RequiredSubgroupSize = (uint)kernel.RequiredSubgroupSize,
         };
+        // Its creation's feedback (Vulkan 1.3): whether the pipeline cache held it (VulkanBackend.PipelineCache.cs).
+        VkPipelineCreationFeedback feedback = default;
+        var feedbackInfo = new VkPipelineCreationFeedbackCreateInfo { SType = StructurePipelineCreationFeedbackCreateInfo, PipelineCreationFeedback = &feedback };
         var info = new VkComputePipelineCreateInfo
         {
             SType = StructureComputePipelineCreateInfo,
+            PNext = _pipelineFeedback ? &feedbackInfo : null,
             Stage = new VkPipelineShaderStageCreateInfo
             {
                 SType = StructurePipelineShaderStageCreateInfo,
@@ -253,8 +257,14 @@ internal sealed unsafe partial class VulkanBackend
             BasePipelineIndex = -1,
         };
         ulong built;
+        long began = System.Diagnostics.Stopwatch.GetTimestamp();
         int result = vkCreateComputePipelines(_device, _pipelineCache, 1, &info, null, &built);
         handle = result == Success ? built : 0;
+        if (result == Success)
+        {
+            PipelineBuilt(System.Diagnostics.Stopwatch.GetTimestamp() - began, _pipelineFeedback ? feedback.Flags : 0);
+        }
+
         return result;
     }
 

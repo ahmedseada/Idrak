@@ -18,7 +18,196 @@ internal abstract partial class Tests
         ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the choice compares what a step pays (its inputs' upload, the device's reads, its output's download, one measured quantity), candidates within 3% of the fastest step tie (re-timed head to head), whatever their bandwidths or order", VulkanMappedByDeviceType),
         ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start (the descriptor mode by a dispatch's host and device time, a tie within 3% re-timed head to head, neither mode the default), cached per device and driver, overridable; the storage memory kept is the fastest step's or one tied with it", VulkanRuntimeMeasured),
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
+        ("vulkan runtime: the pipeline cache file is read back as written, and refused and deleted where it is another device's (foreign), another driver's (stale), cut short, changed on disk, of another format, past its bound or its driver header is not the device's; it lies beside the tuning cache, off with IDRAK_VULKAN_PIPELINE_CACHE=0", d => { CpuOnly(d); VulkanPipelineCacheFileChecks(); }),
+        ("vulkan runtime: a backend's pipeline cache is written to its file when it is disposed, the file is the device's (its header and the driver's), a backend after reads it and finds every pipeline in it where the driver keeps them, and a corrupted file is dropped and written again", VulkanPipelineCacheOnDevice),
     ];
+
+    // A pipeline cache file's identity, the driver data a device's driver would give (its header, then the pipelines'
+    // bytes), and every way a kept file is refused.
+    private static void VulkanPipelineCacheFileChecks()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-pipeline-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var identity = new VulkanPipelineCacheFile.Identity(Guid.NewGuid(), Guid.NewGuid(), 0x2040607u, 0x1234u, 0x5678u, Guid.NewGuid());
+            byte[] Driver(uint version = 1, uint vendor = 0x1234u, uint deviceId = 0x5678u, Guid? uuid = null, uint size = 32, int pipelines = 4000)
+            {
+                var data = new byte[32 + pipelines];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data, size);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4), version);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8), vendor);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(12), deviceId);
+                (uuid ?? identity.PipelineCache).TryWriteBytes(data.AsSpan(16, 16));
+                for (int i = 32; i < data.Length; i++)
+                {
+                    data[i] = (byte)(i * 37 + 11);
+                }
+
+                return data;
+            }
+
+            string file = Path.Combine(folder, "pipelines.bin");
+            Check(VulkanPipelineCacheFile.Load(file, identity, long.MaxValue, out var none) is null && none is null, "no file: nothing read, nothing refused");
+            var written = Driver();
+            Check(VulkanPipelineCacheFile.Store(file, identity, written) && !Directory.EnumerateFiles(folder, "*.tmp").Any(), "written through a temporary file, moved into place");
+            var read = VulkanPipelineCacheFile.Load(file, identity, long.MaxValue, out var refusal);
+            Check(read is not null && refusal is null && read.AsSpan().SequenceEqual(written), $"read back as written ({refusal})");
+
+            // Each refusal: the file deleted, nothing read, the reason named.
+            void Refused(string what, Action<string> make, VulkanPipelineCacheFile.Identity reader, long max, string reason)
+            {
+                make(file);
+                var got = VulkanPipelineCacheFile.Load(file, reader, max, out var why);
+                Check(got is null && why is not null && why.Contains(reason, StringComparison.Ordinal) && !File.Exists(file), $"{what}: refused ({why}), the file deleted");
+            }
+
+            void Kept(byte[] data) => VulkanPipelineCacheFile.Store(file, identity, data);
+            Refused("another device", f => Kept(written), identity with { Device = Guid.NewGuid() }, long.MaxValue, "foreign");
+            Refused("another vendor and device ID", f => Kept(written), identity with { DeviceId = 0x9999u }, long.MaxValue, "foreign");
+            Refused("another driver", f => Kept(written), identity with { Driver = Guid.NewGuid() }, long.MaxValue, "stale");
+            Refused("another driver version", f => Kept(written), identity with { DriverVersion = 0x2040608u }, long.MaxValue, "stale");
+            Refused("another pipeline cache UUID", f => Kept(written), identity with { PipelineCache = Guid.NewGuid() }, long.MaxValue, "stale");
+            Refused("past the bound", f => Kept(written), identity, written.Length - 1, "past the bound");
+            Refused("a byte of the data changed", f =>
+            {
+                Kept(written);
+                var bytes = File.ReadAllBytes(f);
+                bytes[^7] ^= 0x40;
+                File.WriteAllBytes(f, bytes);
+            }, identity, long.MaxValue, "does not match the hash");
+            Refused("cut short", f =>
+            {
+                Kept(written);
+                var bytes = File.ReadAllBytes(f);
+                File.WriteAllBytes(f, bytes[..^100]);
+            }, identity, long.MaxValue, "cut short");
+            Refused("another format", f => File.WriteAllBytes(f, [.. "NOTIDRAK"u8, .. new byte[200]]), identity, long.MaxValue, "another format");
+            Refused("shorter than a header", f => File.WriteAllBytes(f, new byte[20]), identity, long.MaxValue, "shorter");
+            Refused("the driver header's version", f => Kept(Driver(version: 2)), identity, long.MaxValue, "version 2");
+            Refused("the driver header's device", f => Kept(Driver(vendor: 0x4321u)), identity, long.MaxValue, "another device");
+            Refused("the driver header's pipeline cache UUID", f => Kept(Driver(uuid: Guid.NewGuid())), identity, long.MaxValue, "stale");
+            Refused("the driver header's size", f => Kept(Driver(size: 16)), identity, long.MaxValue, "states 16 bytes");
+
+            // Where it lies: beside the tuning cache, named by the device; none with the tuning cache off or the setting off.
+            string? before = Environment.GetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE"), bound = Environment.GetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE_MB");
+            try
+            {
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE", null);
+                string tuning = Path.Combine(folder, "vulkan-tuning.tsv");
+                Check(VulkanPipelineCacheFile.PathFor(tuning, "abc") == Path.Combine(folder, "vulkan-pipelines-abc.bin") && VulkanPipelineCacheFile.PathFor(null, "abc") is null,
+                    "the file lies beside the tuning cache, named by the device; none without a tuning cache");
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE", "0");
+                Check(VulkanPipelineCacheFile.PathFor(tuning, "abc") is null && !VulkanPipelineCacheFile.Enabled, "IDRAK_VULKAN_PIPELINE_CACHE=0: none kept");
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE_MB", "5");
+                Check(VulkanPipelineCacheFile.MaxBytes == 5L << 20, $"IDRAK_VULKAN_PIPELINE_CACHE_MB=5: {VulkanPipelineCacheFile.MaxBytes} bytes");
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE_MB", null);
+                Check(VulkanPipelineCacheFile.MaxBytes == VulkanPipelineCacheFile.DefaultMaxBytes, "unset: the default bound");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE", before);
+                Environment.SetEnvironmentVariable("IDRAK_VULKAN_PIPELINE_CACHE_MB", bound);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // A backend keeping its pipeline cache in a file of its own (VulkanBackend.CreateWithPipelineCache): written when it is
+    // disposed (the pipelines its start and a few kernels built: a fill, a copy, a product); the file the
+    // device's; a second backend reads it and, where the device reports creation feedback and the driver's data holds more
+    // than its header, finds every pipeline it builds in it; a corrupted file is dropped (the cache made empty) and written
+    // again when that backend is disposed.
+    internal static void VulkanPipelineCacheOnDevice(Device device)
+    {
+        if (device.Kind != "vulkan")
+        {
+            Skip($"{device} is not a Vulkan device");
+            return;
+        }
+
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-pipeline-device-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            int ordinal = device.Ordinal;
+            string file = Path.Combine(folder, "pipelines.bin");
+            var identity = VulkanPipelineCacheFile.Identity.Of(VulkanBackend.FactsOf(ordinal));
+            (string? File, long BytesRead, string? Refusal, int Built, int FromCache, int WithFeedback, TimeSpan Building) first, second, third;
+
+            // A few kernels run (a fill, a copy, a product): their pipelines built on first use, their results read back.
+            void Run(VulkanBackend backend)
+            {
+                const int M = 8, K = 16, N = 12;
+                var a = backend.Allocate(M * K, zeroed: false);
+                var b = backend.Allocate(K * N, zeroed: false);
+                var c = backend.Allocate(M * N, zeroed: false);
+                var copy = backend.Allocate(M * K, zeroed: false);
+                try
+                {
+                    backend.Fill(a, M * K, 0.5f);
+                    backend.Fill(b, K * N, 2f);
+                    backend.Copy(a, copy, M * K);
+                    backend.BatchedMatMul(copy, b, c, 1, M, N, K, false, false, 0f);
+                    var got = new float[M * N];
+                    backend.Download(c, got);
+                    Check(got.All(v => v == K), $"{backend.Name}: the kernels' results ({got[0]}, wanted {K})");
+                }
+                finally
+                {
+                    backend.Return(a);
+                    backend.Return(b);
+                    backend.Return(c);
+                    backend.Return(copy);
+                }
+            }
+
+            using (var backend = VulkanBackend.CreateWithPipelineCache(ordinal, file))
+            {
+                Run(backend);
+                first = backend.PipelineCacheState;
+            }
+
+            Check(first.Built > 0 && first.BytesRead == 0 && first.Refusal is null && File.Exists(file), $"the first backend built {first.Built} pipelines on an empty cache, written at its dispose ({first.Refusal})");
+            var data = VulkanPipelineCacheFile.Load(file, identity, long.MaxValue, out var refusal);
+            Check(data is not null && refusal is null && VulkanPipelineCacheFile.DriverHeaderRefusal(data, identity) is null,
+                $"the file is the device's: its header and the driver's name this device and pipeline cache UUID ({refusal})");
+            using (var backend = VulkanBackend.CreateWithPipelineCache(ordinal, file))
+            {
+                Run(backend);
+                second = backend.PipelineCacheState;
+            }
+
+            bool holds = data!.Length > VulkanPipelineCacheFile.DriverHeaderBytes;
+            Check(second.BytesRead == data.Length && second.Refusal is null, $"the second backend read the file ({second.BytesRead} of {data.Length} bytes; {second.Refusal})");
+            if (second.WithFeedback == second.Built && holds)
+            {
+                Check(second.FromCache == second.Built, $"every pipeline the second backend built was found in the cache: {second.FromCache} of {second.Built}");
+            }
+
+            var bytes = File.ReadAllBytes(file);
+            bytes[^1] ^= 0x5a;
+            File.WriteAllBytes(file, bytes);
+            using (var backend = VulkanBackend.CreateWithPipelineCache(ordinal, file))
+            {
+                Run(backend);
+                third = backend.PipelineCacheState;
+            }
+
+            Check(third.BytesRead == 0 && third.Refusal is { } why && why.Contains("does not match the hash", StringComparison.Ordinal),
+                $"a corrupted file is dropped: the third backend read nothing ({third.Refusal})");
+            Check(VulkanPipelineCacheFile.Load(file, identity, long.MaxValue, out var again) is not null && again is null, $"and written again at its dispose ({again})");
+            Console.WriteLine($"    {device}: {first.Built} pipelines built cold in {first.Building.TotalMilliseconds:0} ms; then {second.FromCache} of {second.Built} found in the {data.Length}-byte cache in {second.Building.TotalMilliseconds:0} ms "
+                              + $"({(second.WithFeedback == second.Built ? "creation feedback reported" : "no creation feedback")}{(holds ? "" : "; the driver keeps no pipelines in it")})");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     // A kind whose devices report the UUIDs given (never opened).
     private sealed class FakeUuidKind(string name, params Guid?[] uuids) : IDeviceKind
