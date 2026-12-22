@@ -39,14 +39,16 @@ internal static class Http
 
     /// <summary>
     /// A client for calls to a running server (api, server ...). Without <paramref name="perCall"/>, <c>--timeout</c> is
-    /// the command's whole time (a streamed answer is cut off when it runs out); with it, <c>--timeout</c> (else
-    /// <paramref name="perCall"/>) limits each call on its own (ping's checks).
+    /// the command's whole time (a streamed answer is cut off when it runs out), kept by the command's own token alone
+    /// (<see cref="CommandContext.TimeoutToken"/>): no client timer of the same length races it, so a call it ends is
+    /// reported as the command's time limit. With it, <c>--timeout</c> (else <paramref name="perCall"/>) limits each call
+    /// on its own (ping's checks).
     /// </summary>
     public static HttpClient Client(CommandContext context, TimeSpan? perCall = null)
     {
         var http = new HttpClient(new Guard(context, offline: false, wholeCommand: perCall is null) { InnerHandler = new SocketsHttpHandler() })
         {
-            Timeout = context.Timeout ?? perCall ?? Timeout.InfiniteTimeSpan,
+            Timeout = perCall is null ? Timeout.InfiniteTimeSpan : context.Timeout ?? perCall.Value,
         };
         if (perCall is null)
         {
