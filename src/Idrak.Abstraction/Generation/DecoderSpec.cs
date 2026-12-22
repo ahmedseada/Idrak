@@ -228,13 +228,11 @@ public sealed record DecoderSpec
         return (long)Vocabulary * Dim * (TieEmbeddings ? 1 : 2) + (LearnedPositions ? (long)MaxPositions * Dim : 0) + layers + Dim;
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Module, DecoderSpec> Specs = [];
-
     /// <summary>
     /// The spec <paramref name="model"/> was built from, or null: its own (<see cref="IDescribedModel.Spec"/>) when it
     /// describes itself, else the one a build recorded for it (see <see cref="Describe"/>).
     /// </summary>
-    public static DecoderSpec? Of(Module model) => model is IDescribedModel described ? described.Spec : Specs.TryGetValue(model, out var spec) ? spec : null;
+    public static DecoderSpec? Of(Module model) => model is IDescribedModel described ? described.Spec : model.DescribedSpec;
 
     /// <summary>
     /// Records that <paramref name="model"/> is the network this spec describes, so <see cref="Of"/> finds it (the inference
@@ -244,7 +242,7 @@ public sealed record DecoderSpec
     public void Describe(Module model)
     {
         ArgumentNullException.ThrowIfNull(model);
-        Specs.AddOrUpdate(model, this);
+        model.DescribedSpec = this;                                       // held by the network itself
     }
 
     /// <summary>The spec as JSON (format "idrak-decoder/1"), for packages.</summary>

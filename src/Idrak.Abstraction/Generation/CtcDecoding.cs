@@ -50,6 +50,18 @@ internal static class CtcDecoding
         public readonly double Total => LogAdd(Blank, Label);
     }
 
+    // One addition to a step's candidate prefix (key: its parent node and last label), the `Order`-th of the step.
+    private readonly record struct Part(int Parent, int Label, int Order, double Blank, double LabelPart);
+
+    // Parts by their key, then in the order they were made: each key's parts together, in the order a running sum takes them.
+    private sealed class ByKey : IComparer<Part>
+    {
+        public static readonly ByKey Instance = new();
+
+        public int Compare(Part a, Part b) =>
+            a.Parent != b.Parent ? a.Parent.CompareTo(b.Parent) : a.Label != b.Label ? a.Label.CompareTo(b.Label) : a.Order.CompareTo(b.Order);
+    }
+
     /// <summary>
     /// Prefix beam search: after each step the <see cref="CtcDecodeOptions.BeamWidth"/> most likely prefixes are kept, each
     /// scored over all the paths that read as it (ending in a blank or not, so "a a" and "a - a" stay apart); a step's
@@ -62,9 +74,13 @@ internal static class CtcDecoding
         var values = logProbs.Span;
         int blank = options.Blank;
         var nodes = new List<Node> { new(-1, -1) };                          // node 0: the empty prefix
-        var children = new Dictionary<(int Parent, int Label), int>();
+        // Each node's children as a chain (its first child, each child's next sibling), walked by label.
+        var firstChild = new List<int> { -1 };
+        var nextSibling = new List<int> { -1 };
         var beam = new List<(int Node, Score Score)> { (0, new Score(0, double.NegativeInfinity)) };
-        var next = new Dictionary<(int Parent, int Label), Score>();
+        // A step's additions in the order they are made, then merged by key (each key's parts summed in that order).
+        var parts = new List<Part>();
+        var next = new List<KeyValuePair<(int Parent, int Label), Score>>();
         var candidates = new List<int>(classes);
 
         // Made once per search and reused at every step: the heap and list of the best prefixes, and the scores and order
@@ -74,23 +90,26 @@ internal static class CtcDecoding
         float[] scores = options.TopClasses is null ? [] : new float[classes];
         Comparison<int> byScore = (a, b) => scores[b].CompareTo(scores[a]) is var order && order != 0 ? order : a.CompareTo(b);
 
-        void Add((int Parent, int Label) key, double blankPart, double labelPart)
+        void Add((int Parent, int Label) key, double blankPart, double labelPart) => parts.Add(new Part(key.Parent, key.Label, parts.Count, blankPart, labelPart));
+
+        int ChildOf(int parent, int label)
         {
-            ref var score = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(next, key, out bool found);
-            if (!found)
+            for (int child = firstChild[parent]; child >= 0; child = nextSibling[child])
             {
-                score = new Score(double.NegativeInfinity, double.NegativeInfinity);
+                if (nodes[child].Label == label)
+                {
+                    return child;
+                }
             }
 
-            score.Blank = LogAdd(score.Blank, blankPart);
-            score.Label = LogAdd(score.Label, labelPart);
+            return -1;
         }
 
         for (int t = 0; t < steps; t++)
         {
             var row = values.Slice(t * classes, classes);
             Candidates(row, options, candidates, scores, byScore);
-            next.Clear();
+            parts.Clear();
             foreach (var (prefix, score) in beam)
             {
                 double total = score.Total;
@@ -115,15 +134,18 @@ internal static class CtcDecoding
                 }
             }
 
+            Merge(parts, next);
             beam.Clear();
             foreach (var (key, score) in Best(next, options.BeamWidth, heap, best))
             {
-                int node = key.Parent < 0 ? 0 : children.TryGetValue(key, out int known) ? known : -1;
+                int node = key.Parent < 0 ? 0 : ChildOf(key.Parent, key.Label);
                 if (node < 0)
                 {
                     node = nodes.Count;
                     nodes.Add(new Node(key.Parent, key.Label));
-                    children[key] = node;
+                    firstChild.Add(-1);
+                    nextSibling.Add(firstChild[key.Parent]);
+                    firstChild[key.Parent] = node;
                 }
 
                 beam.Add((node, score));
@@ -175,9 +197,29 @@ internal static class CtcDecoding
         }
     }
 
+    // The step's parts merged into one candidate a key: its scores from -∞, each part added (LogAdd) in the order it was made.
+    private static void Merge(List<Part> parts, List<KeyValuePair<(int Parent, int Label), Score>> merged)
+    {
+        merged.Clear();
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(parts);
+        span.Sort(ByKey.Instance);
+        for (int i = 0; i < span.Length;)
+        {
+            var (parent, label) = (span[i].Parent, span[i].Label);
+            var score = new Score(double.NegativeInfinity, double.NegativeInfinity);
+            for (; i < span.Length && span[i].Parent == parent && span[i].Label == label; i++)
+            {
+                score.Blank = LogAdd(score.Blank, span[i].Blank);
+                score.Label = LogAdd(score.Label, span[i].LabelPart);
+            }
+
+            merged.Add(new((parent, label), score));
+        }
+    }
+
     // The `count` most likely prefixes, the most likely first (on a tie the one with the older parent, then the smaller
     // label, so results are stable): a heap of the best `count` seen, O(n log count).
-    private static List<KeyValuePair<(int Parent, int Label), Score>> Best(Dictionary<(int Parent, int Label), Score> prefixes, int count,
+    private static List<KeyValuePair<(int Parent, int Label), Score>> Best(List<KeyValuePair<(int Parent, int Label), Score>> prefixes, int count,
         PriorityQueue<KeyValuePair<(int Parent, int Label), Score>, (double Total, int Parent, int Label)> heap, List<KeyValuePair<(int Parent, int Label), Score>> best)
     {
         heap.Clear();

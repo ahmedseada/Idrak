@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 
 namespace Idrak.Abstraction.Generation;
 
@@ -50,16 +49,12 @@ public interface IDraftSession : IDisposable
 /// <summary>Speculative decoding's shared rules: whether a draft fits a target, greedy or sampled, and the adapted round size.</summary>
 public static class SpeculativeDecoding
 {
-    // A verdict per pair of tokenizers, computed once (a vocabulary of 150,000 ids is compared entry by entry).
-    private static readonly ConditionalWeakTable<ITokenizer, ConditionalWeakTable<ITokenizer, Verdict>> Verdicts = new();
-
-    private sealed record Verdict(string? Reason);
-
     /// <summary>
     /// Why <paramref name="draft"/> cannot draft for a target with <paramref name="target"/>'s vocabulary, or null when it
     /// can: every id both tokenizers have must be the same vocabulary entry (<see cref="ITokenizer.TokenOf"/>), and the ids
     /// only one has must be padding (an empty entry; a family's models often pad their vocabulary to different widths).
-    /// Compared once per pair of tokenizers.
+    /// Compared entry by entry on each call: a caller that checks one draft again keeps its verdict (a generator keeps its
+    /// last draft's).
     /// </summary>
     public static string? Refusal(ITokenizer target, IDraftModel draft)
     {
@@ -71,8 +66,7 @@ public static class SpeculativeDecoding
             return null;
         }
 
-        var verdicts = Verdicts.GetValue(target, _ => new());
-        return verdicts.GetValue(other, d => new Verdict(Compare(target, d))).Reason;
+        return Compare(target, other);
     }
 
     private static string? Compare(ITokenizer target, ITokenizer draft)

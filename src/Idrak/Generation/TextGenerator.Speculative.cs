@@ -17,6 +17,12 @@ public sealed partial class TextGenerator
     private DecodingContext? _draftKept;
     private List<int> _draftKeptIds = [];
 
+    // The last draft tokenizer checked against this generator's and the verdict (SpeculativeDecoding.Refusal, an entry by
+    // entry comparison of the vocabularies): a draft drafting again is not compared again. One reference, swapped whole.
+    private DraftVerdict? _draftVerdict;
+
+    private sealed record DraftVerdict(ITokenizer Draft, string? Reason);
+
     /// <summary>
     /// Whether a key/value cache is kept from this generator's last drafting for another (<see cref="StartDraft"/>, while
     /// <see cref="KeepCache"/> is on), apart from its own (<see cref="HoldsCache"/>); <see cref="ReleaseCache"/> frees it.
@@ -49,7 +55,14 @@ public sealed partial class TextGenerator
     // sampling rule on the host, which another sampler would not follow).
     private void CheckDraft(IDraftModel draft)
     {
-        if (SpeculativeDecoding.Refusal(Tokenizer, draft) is { } reason)
+        var verdict = Volatile.Read(ref _draftVerdict);
+        if (verdict is null || !ReferenceEquals(verdict.Draft, draft.Tokenizer))
+        {
+            verdict = new DraftVerdict(draft.Tokenizer, SpeculativeDecoding.Refusal(Tokenizer, draft));
+            Volatile.Write(ref _draftVerdict, verdict);
+        }
+
+        if (verdict.Reason is { } reason)
         {
             throw new InvalidOperationException(reason);
         }

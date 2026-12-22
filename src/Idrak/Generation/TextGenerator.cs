@@ -1482,19 +1482,34 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         }
 
         string[] stops = [.. options.Stop.Where(s => s.Length > 0)];
-        var known = new Dictionary<int, bool>();
+        // What is known of each id by the id (0 not asked yet, 1 left out, 2 shown), grown to the largest asked; an id past
+        // MemoIds is worked out each time.
+        sbyte[] known = [];
         return id =>
         {
-            if (!known.TryGetValue(id, out bool hide))
+            if ((uint)id < (uint)known.Length && known[id] != 0)
             {
-                string text = pretrained.IsSpecial(id) ? pretrained.TokenOf(id) : "";
-                hide = text.Length > 0 && !stops.Any(s => s.Contains(text, StringComparison.Ordinal) || text.Contains(s, StringComparison.Ordinal));
-                known[id] = hide;
+                return known[id] == 1;
+            }
+
+            string text = pretrained.IsSpecial(id) ? pretrained.TokenOf(id) : "";
+            bool hide = text.Length > 0 && !stops.Any(s => s.Contains(text, StringComparison.Ordinal) || text.Contains(s, StringComparison.Ordinal));
+            if ((uint)id < MemoIds)
+            {
+                if (id >= known.Length)
+                {
+                    Array.Resize(ref known, Math.Max(id + 1, Math.Min(MemoIds, Math.Max(256, 2 * known.Length))));
+                }
+
+                known[id] = hide ? (sbyte)1 : (sbyte)2;
             }
 
             return hide;
         };
     }
+
+    // The ids whose hiding is remembered (HiddenTokens), past every vocabulary in use.
+    private const int MemoIds = 1 << 22;
 
     // The text of `ids` without the ones `hidden` leaves out.
     private string DecodeShown(ReadOnlySpan<int> ids, Func<int, bool>? hidden)

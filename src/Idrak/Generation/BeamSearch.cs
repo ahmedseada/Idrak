@@ -508,7 +508,17 @@ public static class BeamSearch
     // the filtered row has, in the order the host's choice gives them.
     private sealed class Picks(int beams)
     {
-        private readonly HashSet<int>[] _banned = [.. Enumerable.Range(0, beams).Select(_ => new HashSet<int>())];
+        // Ids past this are looked for in a row's list instead of being marked (a user's suppression of an id far past any
+        // vocabulary grows no array).
+        private const int MarkedIds = 1 << 22;
+
+        // The tokens each live row may not take this step, each once, in the order the rules give them (a list a row: its
+        // count sizes the device's top-k).
+        private readonly List<int>[] _banned = [.. Enumerable.Range(0, beams).Select(_ => new List<int>())];
+
+        // Marks by token id: one row's banned tokens at a time, cleared after (Ban's each-once, Candidates' check); grown to
+        // the largest id marked.
+        private bool[] _marked = [];
         private float[] _values = [];
         private int[] _tokens = [];
         private int _k;
@@ -525,20 +535,95 @@ public static class BeamSearch
                     continue;
                 }
 
-                banned.UnionWith(options.SuppressTokens);
+                foreach (int token in options.SuppressTokens)
+                {
+                    Add(banned, token);
+                }
+
                 if (step == 0)
                 {
-                    banned.UnionWith(options.BeginSuppressTokens);
+                    foreach (int token in options.BeginSuppressTokens)
+                    {
+                        Add(banned, token);
+                    }
                 }
 
                 if (step < options.MinTokens && options.EndToken >= 0)
                 {
-                    banned.Add(options.EndToken);
+                    Add(banned, options.EndToken);
                 }
 
                 if (options.NoRepeatNgram > 0)
                 {
                     RepeatedNgramEnds(prompt, sequences[b], options.NoRepeatNgram, banned);
+                }
+
+                Mark(banned, false);
+            }
+        }
+
+        // `token` into the row's list once (marked while the row's list is made).
+        private void Add(List<int> banned, int token)
+        {
+            if ((uint)token < MarkedIds)
+            {
+                if (token >= _marked.Length)
+                {
+                    Array.Resize(ref _marked, Math.Max(token + 1, Math.Min(MarkedIds, Math.Max(256, 2 * _marked.Length))));
+                }
+
+                if (_marked[token])
+                {
+                    return;
+                }
+
+                _marked[token] = true;
+            }
+            else if (banned.Contains(token))
+            {
+                return;
+            }
+
+            banned.Add(token);
+        }
+
+        // The row's tokens marked (or cleared) by id.
+        private void Mark(List<int> banned, bool value)
+        {
+            foreach (int token in banned)
+            {
+                if ((uint)token < (uint)_marked.Length)
+                {
+                    _marked[token] = value;
+                }
+            }
+        }
+
+        // Whether `token` is among the row's (its tokens marked now).
+        private bool Banned(List<int> banned, int token) =>
+            (uint)token < (uint)_marked.Length ? _marked[token] : (uint)token >= MarkedIds && banned.Contains(token);
+
+        // The tokens that would complete an n-gram the sequence (prompt and generated) already holds, into the row's list.
+        private void RepeatedNgramEnds(IReadOnlyList<int> prompt, List<int> generated, int n, List<int> banned)
+        {
+            int length = prompt.Count + generated.Count;
+            if (length < n)
+            {
+                return;
+            }
+
+            int At(int i) => i < prompt.Count ? prompt[i] : generated[i - prompt.Count];
+            for (int start = 0; start + n <= length; start++)
+            {
+                bool same = true;
+                for (int j = 0; j < n - 1 && same; j++)
+                {
+                    same = At(start + j) == At(length - (n - 1) + j);
+                }
+
+                if (same)
+                {
+                    Add(banned, At(start + n - 1));
                 }
             }
         }
@@ -578,48 +663,31 @@ public static class BeamSearch
         public void Candidates(int b, double score, int count, List<(int Beam, int Token, double Score)> candidates)
         {
             var banned = _banned[b];
-            int added = 0;
-            for (int j = 0; j < _k && added < count; j++)
+            Mark(banned, true);
+            try
             {
-                int token = _tokens[b * _k + j];
-                float value = _values[b * _k + j];
-                if (token < 0 || float.IsNegativeInfinity(value) || float.IsNaN(value))
+                int added = 0;
+                for (int j = 0; j < _k && added < count; j++)
                 {
-                    break;
+                    int token = _tokens[b * _k + j];
+                    float value = _values[b * _k + j];
+                    if (token < 0 || float.IsNegativeInfinity(value) || float.IsNaN(value))
+                    {
+                        break;
+                    }
+
+                    if (Banned(banned, token))
+                    {
+                        continue;
+                    }
+
+                    candidates.Add((b, token, score + value));
+                    added++;
                 }
-
-                if (banned.Contains(token))
-                {
-                    continue;
-                }
-
-                candidates.Add((b, token, score + value));
-                added++;
             }
-        }
-    }
-
-    // The tokens that would complete an n-gram the sequence (prompt and generated) already holds, added to `banned`.
-    private static void RepeatedNgramEnds(IReadOnlyList<int> prompt, List<int> generated, int n, HashSet<int> banned)
-    {
-        int length = prompt.Count + generated.Count;
-        if (length < n)
-        {
-            return;
-        }
-
-        int At(int i) => i < prompt.Count ? prompt[i] : generated[i - prompt.Count];
-        for (int start = 0; start + n <= length; start++)
-        {
-            bool same = true;
-            for (int j = 0; j < n - 1 && same; j++)
+            finally
             {
-                same = At(start + j) == At(length - (n - 1) + j);
-            }
-
-            if (same)
-            {
-                banned.Add(At(start + n - 1));
+                Mark(banned, false);
             }
         }
     }

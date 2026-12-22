@@ -27,6 +27,9 @@ public abstract class Module : ITensorOwner
     // ran after it, the fused group it heads), held by the module itself; null until a device offloads.
     internal object? OffloadingState;
 
+    // The decoder spec a build recorded for this network (Generation.DecoderSpec.Describe), held by the module itself.
+    internal Generation.DecoderSpec? DescribedSpec;
+
     /// <summary>
     /// True in training mode (the default), false in evaluation mode. Layers such as
     /// <c>Dropout</c> behave differently in each. Change it with <see cref="Train"/> and <see cref="Eval"/>.
