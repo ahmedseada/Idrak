@@ -225,6 +225,8 @@ internal abstract partial class Tests
         {
             using var model = HostTiny();
             using var pipe = PipelineStage.Place(model.Network, rank.Collectives, options);
+            // A move never changes what trains: every parameter the host model trained still takes gradients on the stage's device.
+            int[] untrained = [.. Enumerable.Range(0, pipe.Parameters.Count).Where(i => !pipe.Parameters[i].RequiresGrad).Select(i => pipe.ParameterIndices[i])];
             var seen = new float[2][];
             var result = pipe.Step(2,
                 m => Tensor.From(ids.AsSpan(m * 64, 64), [2, 32], pipe.Device),
@@ -234,9 +236,13 @@ internal abstract partial class Tests
                     return Losses.SparseCrossEntropy(output, Tensor.From(targets.AsSpan(m * 64, 64), [2, 32], pipe.Device)) * 0.5f;
                 });
             var grads = pipe.Parameters.Select((p, i) => (Index: pipe.ParameterIndices[i], Values: p.Grad!.ToArray())).ToList();
-            return (pipe.Stage, Logits: pipe.IsLast ? seen.SelectMany(s => s).ToArray() : [], result, Grads: grads, Shared: Enumerable.Range(0, pipe.Parameters.Count).Count(i => !pipe.Owns(i)));
+            return (pipe.Stage, Logits: pipe.IsLast ? seen.SelectMany(s => s).ToArray() : [], result, Grads: grads, Shared: Enumerable.Range(0, pipe.Parameters.Count).Count(i => !pipe.Owns(i)),
+                Untrained: untrained);
         });
 
+        Check(ranks.All(r => r.Untrained.Length == 0),
+            $"every parameter trained on the host still takes gradients on its stage's {device} after the move: "
+            + string.Join("; ", ranks.Where(r => r.Untrained.Length > 0).Select(r => $"stage {r.Stage}: parameter(s) {string.Join(", ", r.Untrained)} untrainable")));
         var last = ranks.Single(r => r.Stage == 1);
         float logitGap = Gap(logits, last.Logits), largest = logits.Max(MathF.Abs);
         Check(last.Logits.Length == logits.Length && logitGap <= 1e-5f * Math.Max(1f, largest), $"the last stage's logits are one device's: largest gap {logitGap:G3} of {largest:G3}");

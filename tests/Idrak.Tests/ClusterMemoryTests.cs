@@ -136,11 +136,13 @@ internal abstract partial class DesktopTests : Tests
         long whole = FileTensorBytes(TinyLlama).Values.Sum();
         float[][] reference;
         Dictionary<string, float[]> referenceStored;
-        using (var one = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader, Device = Device.Cpu }))
+        using (var one = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader, Device = device }))
         {
-            // The whole load keeps each float32 product weight as stored, as a deferred load does: the same parameters, and
-            // the stored weights by their module's path.
-            reference = [.. one.Network.Parameters().Distinct().Select(p => p.ToArray())];
+            // One process's whole load onto the device under test holds each weight in the form a stage moved there does (a
+            // float32 product weight kept as stored [out, in] where the device's products read float32 rows, its float32
+            // master [in, out] where they read none): its tensors by the stages' slots (a stored weight's too), and the
+            // weights it keeps as stored by their module's path.
+            reference = [.. Idrak.Training.PipelineStage.Slots(one.Network).Select(p => p.ToArray())];
             referenceStored = one.NamedModules().Where(m => m.Module is Linear { Stored: not null }).ToDictionary(m => m.Path, m => ((Linear)m.Module).Stored!.ToArray());
         }
 
@@ -159,7 +161,8 @@ internal abstract partial class DesktopTests : Tests
             var held = new HashSet<Module>(pipe.Modules.SelectMany(m => m.Descendants()), ReferenceEqualityComparer.Instance);
             var stored = model.NamedModules().Where(m => held.Contains(m.Module) && m.Module is Linear { Stored: not null })
                 .Select(m => (m.Path, Values: ((Linear)m.Module).Stored!.ToArray())).ToList();
-            return (pipe.Stage, Deferred: deferred, AtLoad: atLoad, Read: read, Own: own, InUse: inUse, pipe.Bytes, Weights: weights, Stored: stored);
+            var products = model.NamedModules().Where(m => held.Contains(m.Module) && m.Module is Linear { TiedTo: null }).Select(m => m.Path).ToList();
+            return (pipe.Stage, Deferred: deferred, AtLoad: atLoad, Read: read, Own: own, InUse: inUse, pipe.Bytes, Weights: weights, Stored: stored, Products: products);
         });
 
 
@@ -173,7 +176,13 @@ internal abstract partial class DesktopTests : Tests
                 Check(values.SequenceEqual(reference[index]), $"stage {r.Stage}: parameter {index} as one process loads it, bit for bit");
             }
 
-            Check(r.Stored.Count > 0, $"stage {r.Stage}: its float32 product weights kept as stored, as one process keeps them");
+            // Its float32 product weights in one process's form on this device: kept as stored where one process keeps them
+            // (the CPU's), else masters, compared among the parameters above.
+            var kept = r.Stored.Select(s => s.Path).ToList();
+            var keptByOne = r.Products.Where(referenceStored.ContainsKey).ToList();
+            Check(r.Products.Count > 0 && kept.SequenceEqual(keptByOne) && (kept.Count > 0) == device.Backend.StoredFloat32,
+                $"stage {r.Stage}: its float32 product weights kept as stored where one process keeps them on {device} (StoredFloat32 {device.Backend.StoredFloat32}): "
+                + $"{kept.Count} of its {r.Products.Count} kept as stored, one process {keptByOne.Count}");
             foreach (var (path, values) in r.Stored)
             {
                 Check(referenceStored.TryGetValue(path, out var expected) && values.SequenceEqual(expected), $"stage {r.Stage}: {path}'s stored weight as one process loads it, bit for bit");

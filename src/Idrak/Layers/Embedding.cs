@@ -123,6 +123,9 @@ public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloada
     /// <remarks>A table stored in its own type, which takes no gradient.</remarks>
     public override IEnumerable<Tensor> Buffers() => Stored ? [_weight!] : [];
 
+    // The layer's parameter slots (PipelineStage.Slots): its table in one slot whether kept as stored or as values.
+    internal IEnumerable<Tensor> ParameterSlots() => _weight is null ? [] : [_weight];
+
     internal Device Device => Weight.Device;
 
     // The table's values [vocabulary, dim] on the host.
@@ -136,11 +139,13 @@ public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloada
             // A float32 table kept as stored (a CPU load's, a deferred build's) going to a device whose products read no
             // float32 rows (Backend.StoredFloat32 false): plain float32 values there, as a direct load onto that device makes
             // it; inside DeferredTensors.StayDeferred still unread, read on its first restore.
-            // Values made only so the device can compute take no gradient (a move never changes what trains): a trainer
-            // turns it on (TrainStored).
-            _weight = DeferredTensors.TryMoveAsValues(table, device, transposed: false, requiresGrad: false)
-                ?? Tensor.Persistent(table.ToArray(), [.. table.Shape], device, requiresGrad: false);
-            _computeTable = true;
+            // A move never changes what trains: values made only so the device can compute take no gradient (a trainer
+            // turns it on, TrainStored), and a table that took gradients keeps taking them (a float32 table read as stored
+            // and trained, as a pipeline stage moves it to its device: every stage holding it sums its gradient).
+            bool trained = table.RequiresGrad;
+            _weight = DeferredTensors.TryMoveAsValues(table, device, transposed: false, requiresGrad: trained)
+                ?? Tensor.Persistent(table.ToArray(), [.. table.Shape], device, requiresGrad: trained);
+            _computeTable = !trained;
             table.Dispose();
             return;
         }

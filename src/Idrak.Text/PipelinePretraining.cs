@@ -510,8 +510,10 @@ public static partial class Pretrainer
         }
         else if (pipe.Replica == 0)
         {
+            // By the pipeline's slots (PipelineStage.Slots), as the stages number their tensors: a weight kept as stored and
+            // a master take the same place.
             var global = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
-            foreach (var p in model.Network.Parameters())
+            foreach (var p in PipelineStage.Slots(model.Network))
             {
                 global.TryAdd(p, global.Count);
             }

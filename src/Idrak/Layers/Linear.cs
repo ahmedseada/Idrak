@@ -300,6 +300,21 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
     /// <remarks>The weight as stored (<see cref="FromStored"/>), which takes no gradient.</remarks>
     public override IEnumerable<Tensor> Buffers() => _stored is { } stored ? [stored] : [];
 
+    // The layer's parameter slots (PipelineStage.Slots): its weight in one slot whether kept as stored or its master, then
+    // its bias and its adapter's parameters, as Parameters gives them.
+    internal IEnumerable<Tensor> ParameterSlots()
+    {
+        var weight = _weight ?? _stored;
+        IEnumerable<Tensor> own = (weight, Bias) switch
+        {
+            (null, null) => [],
+            (null, { } b) => [b],
+            ({ } w, null) => [w],
+            ({ } w, { } b) => [w, b],
+        };
+        return Adapter is { } a ? own.Concat(a.Parameters) : own;
+    }
+
     // The float weight values.
     internal float[] WeightValues() => _tiedTo is not null ? TiedValues() : _stored is { } stored ? HostParallel.Transpose(stored.ToArray(), OutFeatures, InFeatures) : Weight.ToArray();
 

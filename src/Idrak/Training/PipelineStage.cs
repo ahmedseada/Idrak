@@ -133,7 +133,61 @@ public sealed class PipelineStage : IDisposable
     /// <summary>The stage's parameters (a table a tied head reads included), each once, in the model's order: what its optimizer trains.</summary>
     public IReadOnlyList<Tensor> Parameters { get; }
 
-    /// <summary>Each of <see cref="Parameters"/>' index among the whole model's distinct parameters (the same on every rank).</summary>
+    /// <summary>
+    /// The model's distinct parameter slots in order: its modules' parameters as they compose them, except that a layer's
+    /// weight (a Linear's, an Embedding's table) holds one slot whether it is kept as stored (a buffer: a deferred load's or
+    /// a stored type's) or a float32 master (a parameter: made by a move to a device whose products read no float32 rows,
+    /// or by a trainer). The places are the same on every rank and every device kind, before and after any move: a
+    /// pipeline numbers its stages' tensors by them (<see cref="ParameterIndices"/>), and a checkpoint's writer finds them by
+    /// them.
+    /// </summary>
+    internal static List<Tensor> Slots(Module network)
+    {
+        var slots = new List<Tensor>();
+        AddSlots(network, slots);
+        var distinct = new List<Tensor>(slots.Count);
+        foreach (var t in slots)
+        {
+            if (!distinct.Any(d => ReferenceEquals(d, t)))
+            {
+                distinct.Add(t);
+            }
+        }
+
+        return distinct;
+    }
+
+    // `module`'s slots into `slots`: a Linear's and an Embedding's own; any other module's own parameters (those no child
+    // gives) and then its children's slots, in their order.
+    private static void AddSlots(Module module, List<Tensor> slots)
+    {
+        switch (module)
+        {
+            case Idrak.Layers.Linear linear:
+                slots.AddRange(linear.ParameterSlots());
+                return;
+            case Idrak.Layers.Embedding table:
+                slots.AddRange(table.ParameterSlots());
+                return;
+        }
+
+        var children = module.Children().ToList();
+        var given = children.SelectMany(c => c.Parameters()).ToList();
+        foreach (var p in module.Parameters())
+        {
+            if (!given.Any(g => ReferenceEquals(g, p)))
+            {
+                slots.Add(p);
+            }
+        }
+
+        foreach (var child in children)
+        {
+            AddSlots(child, slots);
+        }
+    }
+
+    /// <summary>Each of <see cref="Parameters"/>' index among the whole model's distinct parameter slots (<see cref="Slots"/>: the same on every rank).</summary>
     public IReadOnlyList<int> ParameterIndices { get; }
 
     /// <summary>
@@ -222,8 +276,9 @@ public sealed class PipelineStage : IDisposable
             return held;
         }
 
-        // The whole model's distinct parameters (their order is the model's, the same on every rank) and the stages holding each.
-        var all = network.Parameters().Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>().ToList();
+        // The whole model's distinct parameter slots (Slots: their order is the model's, the same on every rank and every
+        // device kind, a layer's weight in one slot whether kept as stored or its master) and the stages holding each.
+        var all = Slots(network);
         var index = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < all.Count; i++)
         {
@@ -234,7 +289,7 @@ public sealed class PipelineStage : IDisposable
         var mine = new HashSet<int>();
         for (int s = 0; s < plan.Stages.Count; s++)
         {
-            foreach (var p in Held(plan.Stages[s]).SelectMany(m => m.Parameters()).Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>())
+            foreach (var p in Held(plan.Stages[s]).SelectMany(m => Slots(m)).Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>())
             {
                 (holders[index[p]] ??= []).Add(s);
                 if (s == stage)
@@ -280,9 +335,12 @@ public sealed class PipelineStage : IDisposable
             }
         }
 
-        // The tensors after the move (a moved module holds new ones), at the same places in the model's order.
-        var moved = network.Parameters().Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>().ToList();
-        int[] indices = [.. mine.Order()];
+        // The tensors after the move (a moved module holds new ones: a float32 weight kept as stored may be its master now,
+        // in the same slot), at the same places in the model's order; the stage's parameters those of its slots that are
+        // parameters now (a weight kept as stored is none), each with its slot's place.
+        var moved = Slots(network);
+        var now = network.Parameters().ToList();
+        int[] indices = [.. mine.Order().Where(i => now.Any(p => ReferenceEquals(p, moved[i])))];
         var parameters = indices.Select(i => moved[i]).ToList();
         var shared = indices.Where(i => holders[i].Count > 1).Select(i => (i, holders[i].ToArray(), moved[i])).ToList();
 
