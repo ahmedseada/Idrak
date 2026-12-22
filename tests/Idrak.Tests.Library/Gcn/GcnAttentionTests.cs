@@ -28,6 +28,9 @@ internal abstract partial class Tests
         ("gcn kernels: shapes: gather_f32 (int32 indices; an odd width, the last row; indices outside the table, negative or past it: rows of zeros) equals the CPU's gather bit for bit, the same bits on two grids and wave orders", GcnShapesGather),
         ("gcn kernels: shapes: index_words_f32 makes float ids the CPU's int32 index words bit for bit (whole numbers, fractions toward zero of either sign, -0, NaN as -1, infinities and values past int32 saturated, denormals), the same bits on two grids and wave orders", GcnShapesIndexWords),
         ("gcn kernels: shapes: permute_f32 (ranks 1, 4 and 6; adding) and copy2d_f32 (pitches, adding) equal the CPU's bit for bit, the same bits on two grids and wave orders", GcnShapesPermute),
+        ("gcn kernels: float16 cache: kv_write_h rounds keys and values to the CPU's float16 bit for bit ((Half): ties to even, subnormals and their ties, the largest float16 and the overflow past it, infinities, signed zeros, NaNs quieted with their payload), two to a word at the device position, slots past the capacity not written, the same bits on two grids and wave orders", GcnHalfWrite),
+        ("gcn kernels: float16 cache: attention_decode_h equals the CPU's decoding and tiled attention over the values the cache holds (one position to a few tiles, heads of 38, 64 and 300, rows of several steps, a window, a soft-cap, the log-sum-exp; one split, and two merged by attention_merge_f32 and by the last split block), the same bits on two grids and wave orders", GcnHalfDecode),
+        ("gcn kernels: float16 cache: attention_spans_h equals a float64 reference over the values the cache holds: tables of ranges (grouped heads, two tables, an empty range, a soft-cap), causal from the position (a window and a cap), a position bias (slots past its columns: none), three splits merged both ways; the same bits on two grids and wave orders", GcnHalfSpans),
     ];
 
     private static readonly GcnIsaVersion[] AttentionIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100")];
@@ -134,7 +137,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = AttentionAndShapes.Select(k => k.Name).ToArray();
-        Check(names.Length == 12 && names.Distinct().Count() == names.Length, $"12 attention and shape kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 15 && names.Distinct().Count() == names.Length, $"15 attention and shape kernels, each once: {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");
@@ -144,7 +147,7 @@ internal abstract partial class Tests
                 var (code, _) = AttentionKernel(name, isa);
                 Check(code is { RequiredWorkgroupSize: (256, 1, 1), MaxFlatWorkgroupSize: 256, WaveSize: 64 },
                     $"{name} ({isa}): declares the block of 256 (required {code.RequiredWorkgroupSize}, max flat {code.MaxFlatWorkgroupSize}, wave {code.WaveSize})");
-                bool rows = name is "attention_decode_f32" or "attention_spans_f32";
+                bool rows = name is "attention_decode_f32" or "attention_spans_f32" or "attention_decode_h" or "attention_spans_h";
                 int tiled = name.StartsWith("attention_tiled_r", StringComparison.Ordinal) ? name["attention_tiled_r".Length] - '0' : 0;
                 int lds = rows ? GcnKernels.AttentionLdsBytes : tiled > 0 ? GcnKernels.AttentionTiledLdsBytes(tiled) : 0;
                 Check(code.LdsBytes == lds && name == (tiled > 0 ? GcnKernels.AttentionTiledKernel(tiled) : name),

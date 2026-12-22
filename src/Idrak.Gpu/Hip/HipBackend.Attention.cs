@@ -109,6 +109,8 @@ internal sealed unsafe partial class HipBackend
     private static (double Flops, double Bytes) AttentionShapeCost(string kernel, bool variant) => kernel switch
     {
         "attention_decode_f32" or "attention_spans_f32" => (4, 8),                // per row × position × dimension
+        "attention_decode_h" or "attention_spans_h" => (4, 4),                    // a float16 cache: two bytes a key's value and a value's
+        "kv_write_h" => (0, 24),                                                  // per word of keys and of values
         "attention_merge_f32" => (3, 4),                                          // per row × split × dimension
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),
@@ -173,13 +175,13 @@ internal sealed unsafe partial class HipBackend
 
     // Attention over a cache up to the device position (attention_decode_f32): false when it cannot run here.
     // With `starts` (attention_rows_*, HipBackend.Decoding.cs), each row also from its sequence's start, headsPerRow heads a
-    // packed row of the table.
+    // packed row of the table. With `half` (attention_decode_h, HipBackend.Half.cs), a float16 cache's rows of dim / 2 words.
     private bool CacheAttention(string kernel, Storage q, Storage keys, Storage values, Storage position, Storage y,
         Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant, Storage? starts = null,
-        int headsPerRow = 0)
+        int headsPerRow = 0, bool half = false)
     {
         long rows = (long)heads * rowsPerHead;
-        int rowWords = dim;
+        int rowWords = half ? dim / 2 : dim;
         if (AttentionKernel(kernel, dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || steps <= 0 || capacity <= 0 || rows > int.MaxValue
             || (long)capacity * rowWords * sizeof(float) >= 1L << 32 || SplitsFor((int)rows, capacity, dim) is not { } split)
         {

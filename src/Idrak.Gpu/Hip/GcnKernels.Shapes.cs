@@ -57,6 +57,7 @@ internal static partial class GcnKernels
         ShapeDecoderMask(),
         ShapeGather(),
         ShapeIndexWords(),
+        HalfWrite(),
         ShapePermute(),
         ShapeCopy2D(),
     ];

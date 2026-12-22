@@ -233,6 +233,11 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return false;                           // a cache of stored rows: the layout's write rounds the rows (no GCN kernel writes them)
         }
 
+        if (position is not null && cols % 2 == 0 && 2L * stride == cols)
+        {
+            return false;                           // a float16 cache (rows of cols / 2 words): written by kv_write_h after the steps (HipBackend.Half.cs)
+        }
+
         if (StoredOperand(gainQ) || StoredOperand(gainK) || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
             || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
