@@ -202,7 +202,7 @@ internal sealed unsafe partial class HipBackend
             return null;
         }
 
-        int chosen = Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, n, k, (int)units, (int)rowBytes));
+        int chosen = Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, n, k, (int)units, (int)rowBytes), inPass: true);
         return RunDescribed(state, plan, chosen, x, weight, y, m, n, k, (int)units, (int)rowBytes)
                ?? RunDescribed(state, plan, runnable[0], x, weight, y, m, n, k, (int)units, (int)rowBytes);
     }

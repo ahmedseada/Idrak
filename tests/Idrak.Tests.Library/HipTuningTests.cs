@@ -1,0 +1,223 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Gpu;
+using Idrak.Gpu.Cuda;
+using Idrak.Gpu.Hip;
+
+// HIP's measured choices without a device (C2 of the HIP inventory): a class none measured lent by the nearest measured
+// class of its shape (HipTuningTable), a tie re-timed in the real pass by its uses' segments and over whole prompt passes
+// (HipRetimes, played on made-up clocks), what the kernels run as (KernelPaths' lines) and IDRAK_HIP_HIDE's names.
+internal abstract partial class Tests
+{
+    internal static readonly (string Name, Action<Device> Run)[] HipTuningGroup =
+    [
+        ("hip tuning: a size class none measured takes the nearest measured class's choice of its shape within ComputeResources.TuningNeighbourOctaves (a float32 product's rows, a described stored product's rows exact up to 8, attention's rows and key rows, a convolution's images): lent, never saved, exported, counted or lent on; none past the reach, none not among the candidates, none at 0 octaves", HipLending),
+        ("hip tuning: a stored product's tie re-timed in the real pass: by its uses' segments on the device's points (the record holds the set's code, saved and exported as its winner, each use its turn's lane, the faster wins and replaces the code) and over whole prompt passes between PassBegins and PassEnds (one lane a pass, the least median pass wins, a pass a measurement ran inside is no sample); the measured tie handed back with its winner first; IDRAK_HIP_HIDE names retime.pass and retime.passes, an unknown name refused", HipPassRetimes),
+        ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
+    ];
+
+    internal static void HipLending(Device device)
+    {
+        if (!FirstRun(nameof(HipLending)))
+        {
+            return;
+        }
+
+        _ = device;
+        double octaves = ComputeResources.TuningNeighbourOctaves;
+        string folder = Directory.CreateTempSubdirectory("idrak-hip-lend-").FullName;
+        try
+        {
+            ComputeResources.TuningNeighbourOctaves = 1;
+            var identity = new TuningIdentity("test device", "test runtime", "test build");
+            var table = new HipTuningTable(identity, folder);
+
+            // A float32 product measured at 32 rows lends to 48 (0.58 octaves), not to 128 (2 octaves); a lent choice lends on
+            // to none (80 is 1.3 octaves from 32 and 0.7 from 48), and none that its shape does not offer.
+            var at32 = new TuneKey(TuneOp.FloatTile, 0, TuneSizes.Class(32), 4096, 4096, 1);
+            table.Record(at32, 7);
+            string file = table.File!, alone = Path.Combine(folder, "alone.txt");
+            Check(TuningCache.Save(alone, identity, new Dictionary<TuneKey, int> { [at32] = 7 }) && File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(alone)),
+                "the table's file is the one TuningCache.Save writes of its measured choice, byte for byte");
+            byte[] before = File.ReadAllBytes(file);
+            Check(table.TryKnown(at32 with { A = TuneSizes.Class(48) }, [5, 7], out int lent) && lent == 7, $"48 rows: lent 32's choice ({lent})");
+            Check(!table.TryKnown(at32 with { A = TuneSizes.Class(128) }, [5, 7], out _), "128 rows: past the reach, measured");
+            Check(!table.TryKnown(at32 with { A = TuneSizes.Class(80) }, [5, 7], out _), "80 rows: only the lent 48 within reach, which lends on to none");
+            Check(!table.TryKnown(at32 with { A = TuneSizes.Class(40) }, [5, 6], out _), "40 rows: 32's choice is not among its candidates");
+            Check(!table.TryKnown(at32 with { B = 2048 }, [5, 7], out _), "another n: another shape, nothing lent");
+            Check(table.Count == 1, $"the lent choices are not counted ({table.Count})");
+            table.Record(at32, 7);                                         // saved again with a lent choice held
+            Check(File.ReadAllBytes(file).SequenceEqual(before), "saved again with a lent choice held: the same file, byte for byte");
+            Check(table.Export().Count(e => e.Key.StartsWith("t ", StringComparison.Ordinal)) == 1, "exported: the measured choice alone");
+            var reread = new HipTuningTable(identity, folder);
+            ComputeResources.TuningNeighbourOctaves = 0;
+            Check(reread.TryKnown(at32, [5, 7], out int saved) && saved == 7 && !reread.TryKnown(at32 with { A = TuneSizes.Class(48) }, [5, 7], out _),
+                "saved: the measured choice, never the lent one");
+            ComputeResources.TuningNeighbourOctaves = 1;
+
+            // A described stored product's rows, exact up to 8 (8 past their class beyond): 4 rows lend to 6, not to 16.
+            var route4 = new TuneKey(TuneOp.ProductRoute, 7000, 4, 2048, 2048, 0, 0, 3);
+            table.Record(route4, 2);
+            Check(table.TryKnown(route4 with { A = 6 }, [1, 2], out int route) && route == 2, $"6 rows: lent 4's lane ({route})");
+            Check(!table.TryKnown(route4 with { A = 8 + TuneSizes.Class(16) }, [1, 2], out _), "16 rows: two octaves away");
+
+            // Attention's rows and key rows (B, C), a convolution's images (A).
+            var attention = new TuneKey(TuneOp.AttentionPath, 0, 16, TuneSizes.Class(256), TuneSizes.Class(512), 128, 0);
+            table.Record(attention, 1);
+            Check(table.TryKnown(attention with { B = TuneSizes.Class(320) }, [0, 1], out int path) && path == 1, "attention: 320 rows lent 256's path");
+            var convolution = new TuneKey(TuneOp.Convolution, 1, 8, 64, 64, 32 << 16 | 32, 3, 3);
+            table.Record(convolution, 4);
+            Check(table.TryKnown(convolution with { A = 10 }, [3, 4], out int conv) && conv == 4, "convolution: 10 images lent 8's choice");
+
+            // At 0 octaves: nothing lent.
+            ComputeResources.TuningNeighbourOctaves = 0;
+            Check(!new HipTuningTable(identity, null).TryKnown(at32 with { A = 33 }, [5, 7], out _), "0 octaves: nothing lent");
+        }
+        finally
+        {
+            ComputeResources.TuningNeighbourOctaves = octaves;
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void HipPassRetimes(Device device)
+    {
+        if (!FirstRun(nameof(HipPassRetimes)))
+        {
+            return;
+        }
+
+        _ = device;
+        var identity = new TuningIdentity("test device", "test runtime", "test build");
+        string folder = Directory.CreateTempSubdirectory("idrak-hip-retime-").FullName;
+        try
+        {
+            // By segments: lanes 7 (the head to head's winner) and 9, 9 a fifth slower where the pass runs it; another tie's
+            // use after each (its own lanes alike), so each use's segment ends at the next.
+            var table = new HipTuningTable(identity, folder);
+            var retimes = table.Retimes;
+            var clock = new FakePassClock();
+            var decided = new List<HipRetimes.Decided>();
+            var key = new TuneKey(TuneOp.ProductRoute, 7000, 16, 1024, 1024, 0, 0, 1);
+            var other = key with { B = 2048 };
+            int code = retimes.Open(key, [7, 9], wholePasses: false), otherCode = retimes.Open(other, [3, 4], wholePasses: false);
+            Check(HipRetimes.IsCode(code) && HipRetimes.IsCode(otherCode) && retimes.Undecided == 2, "two segment sets open, their codes held");
+            table.Record(key, code);
+            table.Record(other, otherCode);
+            Check(table.Export().Any(e => e.Key.EndsWith(" 16 1024 1024 0 0 1", StringComparison.Ordinal) && e.Value == "7"), "exported as its winner while open");
+            long launches = 0;
+            int Turn(int c)
+            {
+                int lane = retimes.Use(c, ++launches, clock, decided);
+                foreach (var (k, v) in decided)
+                {
+                    table.Keep(k, v);
+                }
+
+                decided.Clear();
+                return lane;
+            }
+
+            bool ran7 = false, ran9 = false;
+            int uses = 0;
+            for (; uses < 2000 && retimes.Undecided > 0; uses++)
+            {
+                Check(table.TryKnown(key, [7, 9], out int lane, Turn), "the record's code gives its turn's lane");
+                (ran7, ran9) = (ran7 | lane == 7, ran9 | lane == 9);
+                clock.Now += lane == 9 ? 1.2 : 1.0;
+                Check(table.TryKnown(other, [3, 4], out int second, Turn), "the other set's turn");
+                clock.Now += 0.5;
+            }
+
+            bool known = table.TryKnown(key, [7, 9], out int kept);
+            Check(ran7 && ran9 && known && kept == 7 && !retimes.Pending, $"the faster in the pass wins after {uses} uses ({kept})");
+            Check(new HipTuningTable(identity, folder).TryKnown(key, [7, 9], out int file) && file == 7, "saved as the decided lane, never a code");
+
+            // Over whole prompt passes: a tie measured inside a marked pass, its lanes a pass each; lane 2's passes take 10 ms,
+            // lane 5's 12 ms, and a pass a measurement ran inside (timed 1 ms) is no sample.
+            var passes = new HipTuningTable(identity, null);
+            var whole = passes.Retimes;
+            Check(!whole.PassBegins(64, decided), "no set yet: the first pass is not timed");
+            var prompt = new TuneKey(TuneOp.FloatTile, 0, TuneSizes.Class(64), 1024, 1024, 1);
+            int passCode = whole.Open(prompt, [2, 5], wholePasses: true);
+            passes.Record(prompt, passCode);
+            Check(passes.TryKnown(prompt, [2, 5], out int first, c => whole.Use(c, 0, null, decided)) && first == 2, "the pass's next use asks the set: its winner until timed");
+            whole.PassEnds(float.NaN, decided);
+            Check(StepRetimes.IsPassCode(passCode, out _) && whole.Pending, "measured inside a marked pass: a whole-pass set, pending");
+            int timedPasses = 0;
+            bool measuredOnce = false;
+            for (int p = 0; p < 64 && whole.Undecided > 0; p++)
+            {
+                bool timed = whole.PassBegins(64, decided);
+                Check(passes.TryKnown(prompt, [2, 5], out int lane, c => whole.Use(c, 0, null, decided)), "the pass asks the set");
+                float ms = lane == 2 ? 10f : 12f;
+                if (!measuredOnce && lane == 5)
+                {
+                    whole.Measured();                                      // a measurement inside this pass
+                    (measuredOnce, ms) = (true, 1f);
+                }
+
+                timedPasses += timed ? 1 : 0;
+                whole.PassEnds(timed ? ms : float.NaN, decided);
+                foreach (var (k, v) in decided)
+                {
+                    passes.Keep(k, v);
+                }
+
+                decided.Clear();
+            }
+
+            Check(passes.TryKnown(prompt, [2, 5], out int byPasses) && byPasses == 2 && !whole.Pending && measuredOnce,
+                $"the lane of the least median pass wins ({byPasses} after {timedPasses} timed passes), the measured pass no sample");
+
+            // A tie measured outside a prompt's pass: by segments.
+            int outside = whole.Open(prompt with { B = 512 }, [2, 5], wholePasses: true);
+            Check(Idrak.Abstraction.Devices.PassRetimes.IsCode(outside, out _) && whole.Undecided == 1, "measured outside a pass: a segment set");
+
+            // The measurement hands its tie back, the winner first (made-up timings: 5 and 6 a hair apart, 4 far slower).
+            var tied = new List<int>();
+            int chosen = HipBackend.MeasureChoice([4, 5, 6], 0, (c, runs) => runs * (c == 4 ? 2f : c == 5 ? 1f : 1.001f), tied);
+            Check(chosen is 5 or 6 && tied.Count == 2 && new[] { 4, 5, 6 }[tied[0]] == chosen, $"the tie handed back, its winner first ({chosen}: {string.Join(",", tied)})");
+
+            // IDRAK_HIP_HIDE's names.
+            Check(HipBackend.HideNames("retime.pass, retime.passes", "retime.passes") && !HipBackend.HideNames("retime.pass", "retime.passes") && !HipBackend.HideNames(null, "retime.pass"),
+                "IDRAK_HIP_HIDE names retime.pass and retime.passes");
+            bool refused = false;
+            try
+            {
+                HipBackend.HideNames("retime.nothing", "retime.pass");
+            }
+            catch (ArgumentException e)
+            {
+                refused = e.Message.Contains("retime.nothing", StringComparison.Ordinal);
+            }
+
+            Check(refused, "an unknown name refused, named");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void HipKernelPaths(Device device)
+    {
+        if (!FirstRun(nameof(HipKernelPaths)))
+        {
+            return;
+        }
+
+        _ = device;
+        var lines = HipBackend.PathLines(("gfx1030", 5, true, 120, "format 6: refused", "attention_tiled: 4160 argument bytes past 4096; ctc_loss: a block of 2048 past 1024"),
+            null, "retime.pass");
+        Check(lines.Count == 5 && lines[0] == "GCN gfx1030, code object v5 (from the kernel cache), 120 kernels" && lines[1] == "refused before it: format 6: refused"
+              && lines[2] == "left out (its operation through the host fallback): attention_tiled: 4160 argument bytes past 4096"
+              && lines[3] == "left out (its operation through the host fallback): ctc_loss: a block of 2048 past 1024" && lines[4] == "IDRAK_HIP_HIDE: retime.pass",
+            $"a loaded set's lines: {string.Join(" | ", lines)}");
+        var assembled = HipBackend.PathLines(("gfx906", 4, false, 118, "", ""), null, null);
+        Check(assembled.Count == 1 && assembled[0] == "GCN gfx906, code object v4 (assembled), 118 kernels", $"every kernel kept, the first format taken: {string.Join(" | ", assembled)}");
+        var none = HipBackend.PathLines(null, "turned off by IDRAK_HIP_KERNELS=0", null);
+        Check(none.Count == 1 && none[0] == "no GCN kernels: turned off by IDRAK_HIP_KERNELS=0", $"no kernels: why ({string.Join(" | ", none)})");
+    }
+}

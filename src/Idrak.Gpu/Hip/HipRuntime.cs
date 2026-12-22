@@ -154,6 +154,7 @@ internal static unsafe class HipRuntime
         hipEventRecord = (delegate* unmanaged<IntPtr, IntPtr, int>)Optional(nameof(hipEventRecord));
         hipEventSynchronize = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventSynchronize));
         hipEventElapsedTime = (delegate* unmanaged<float*, IntPtr, IntPtr, int>)Optional(nameof(hipEventElapsedTime));
+        hipEventQuery = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventQuery));   // a pass's points passed (HipBackend.Retime.cs)
         hipGetErrorName = (delegate* unmanaged<int, byte*>)Optional(nameof(hipGetErrorName));
         hipStreamQuery = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipStreamQuery));   // polled waits (HipBackend.WaitStream)
         hipModuleUnload = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipModuleUnload));   // GCN modules given back (HipBackend.GcnFunction)
@@ -247,5 +248,6 @@ internal static unsafe class HipRuntime
     public static delegate* unmanaged<IntPtr, IntPtr, int> hipEventRecord;
     public static delegate* unmanaged<IntPtr, int> hipEventSynchronize;
     public static delegate* unmanaged<float*, IntPtr, IntPtr, int> hipEventElapsedTime;
+    public static delegate* unmanaged<IntPtr, int> hipEventQuery;
     public static delegate* unmanaged<int, byte*> hipGetErrorName;
 }

@@ -74,6 +74,7 @@ internal sealed unsafe partial class HipBackend
             _poolSizes.Clear();
         }
 
+        DestroyRetimeEvents();
         if (hipEventDestroy != null)
         {
             foreach (var (start, end) in new[] { _profileEvents, _tuneEvents })

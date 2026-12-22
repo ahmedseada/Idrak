@@ -214,6 +214,7 @@ internal static class EnvironmentVariables
         new("IDRAK_HIP_RUNTIME", Hip, "the system's search", "A HIP runtime (a file name or path) tried before the graphics driver's", OnDevice),
         new("IDRAK_HIP_CODE_OBJECT", Hip, "5, then 4", "The code object version Idrak writes HIP's GCN kernels in (5 or 4), when the runtime needs one", OnDevice),
         new("IDRAK_HIP_ARGUMENT_BYTES", Hip, "4096", "The most bytes of kernel arguments a HIP GCN kernel may declare: one of the library's past it is left out (its operation through the host fallback), a plug-in's refused", OnDevice),
+        new("IDRAK_HIP_HIDE", Hip, "none", "HIP's tuner ways with a fallback, taken away (comma-separated): retime.pass (a stored product's tie keeps its head to head's winner, not re-timed again inside the real pass), retime.passes (a prompt's tie re-timed by its uses' segments in the pass, not over whole prompt passes)", OnDevice),
         new("IDRAK_HIP_KERNELS", Hip, "on", "0 or false: HIP's GCN kernels stay off, every operation through the host fallback (to compare or isolate a kernel)", OnDevice),
         new("IDRAK_HIP_POINTWISE_BLOCKS", Hip, "8", "Blocks of 256 an element-wise HIP launch may take per compute unit (its grid-stride loop takes the rest)", OnDevice),
         new("IDRAK_HIP_ATTENTION_SPLIT", Hip, "512", "Key positions one split of a HIP attention row takes (a multiple of 256; 0: no splits); the splits are merged in split order", OnDevice),

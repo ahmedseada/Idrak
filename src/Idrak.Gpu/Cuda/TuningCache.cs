@@ -167,9 +167,10 @@ internal static class TuningCache
     /// lock across processes (<see cref="Idrak.Abstraction.Devices.TuningFiles.Lock"/>), so two processes saving at once
     /// both keep their choices; written to a temporary file first and moved into place, so a reader never sees half a
     /// file. False when it could not be written (a read-only folder, or the lock held too long: the choices are then
-    /// measured again next time).
+    /// measured again next time). <paramref name="entries"/> is enumerated once, inside the lock (a table's own entries as
+    /// it filters them, no copy).
     /// </summary>
-    internal static bool Save(string path, TuningIdentity identity, IReadOnlyDictionary<TuneKey, int> entries)
+    internal static bool Save(string path, TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries)
     {
         try
         {

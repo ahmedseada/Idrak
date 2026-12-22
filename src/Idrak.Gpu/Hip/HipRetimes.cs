@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Abstraction.Devices;
+using Idrak.Gpu.Cuda;
+
+namespace Idrak.Gpu.Hip;
+
+/// <summary>
+/// HIP's ties re-timed in the real pass (the owner's tie rule, as CUDA's CudaBackend.Retime.cs): a stored product's tie
+/// that its measurement re-timed head to head (TuneTiming.Choose) is re-timed again where the pass runs it, over whole
+/// prompt passes where a text generator marks them and the tie was measured inside one (Backend.PassBegins and PassEnds:
+/// StepRetimes' pass codes, one lane a pass, the pass timed on the device), else by its uses' segments in the pass
+/// (PassRetimes, each use a point on the device's work stream). The choice's record holds the set's code until the pass
+/// decides; the decision replaces it (<see cref="Decided"/>: the caller keeps it in its table and saves it). Pure: the
+/// device's clock and the passes' device times are handed in, so tests play passes on made-up clocks. Thread-safe; one per
+/// HIP device's table, shared by a cluster's followers (which read the lanes the sets stand for, unmarked).
+/// </summary>
+internal sealed class HipRetimes
+{
+    private readonly Lock _gate = new();
+
+    // The sets re-timed by their uses' segments and their keys (by place).
+    private readonly PassRetimes _sets = new();
+    private readonly TuneKey[] _keys = new TuneKey[PassRetimes.Capacity];
+
+    // The sets re-timed over whole prompt passes, their keys and each set's positions a pass (its passes compared only at
+    // those); the prompt passes begun, the set the open one times, its positions and thread, whether a measurement ran
+    // inside it, and whether a text generator marks its passes at all.
+    private readonly StepRetimes _passSets = new(StepRetimes.PassChunks);
+    private readonly TuneKey[] _passKeys = new TuneKey[StepRetimes.Capacity];
+    private readonly int[] _passPositions = new int[StepRetimes.Capacity];
+    private long _passes;
+    private int _passActive = -1, _passAt, _passThread;
+    private bool _passOpen, _passMeasured, _passesMarked;
+
+    /// <summary>A set's decision for the caller to keep: its choice's key and the lane decided.</summary>
+    internal readonly record struct Decided(TuneKey Key, int Value);
+
+    /// <summary>Whether <paramref name="value"/> is a set's code (its choice's record holds it until the pass decides).</summary>
+    internal static bool IsCode(int value) => PassRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _);
+
+    /// <summary>Whether a prompt's pass is open now (between <see cref="PassBegins"/> and <see cref="PassEnds"/>).</summary>
+    internal bool PassOpen
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _passOpen;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Opens the re-time of <paramref name="lanes"/> (the tie's lanes, its head to head's winner first) for
+    /// <paramref name="key"/>: over whole prompt passes where <paramref name="wholePasses"/> and the tie was measured inside
+    /// a marked prompt pass, else by its uses' segments. The code its record holds until decided, or the winner itself where
+    /// no place is free.
+    /// </summary>
+    internal int Open(TuneKey key, int[] lanes, bool wholePasses)
+    {
+        ArgumentNullException.ThrowIfNull(lanes);
+        if (lanes.Length < 2)
+        {
+            return lanes.Length == 1 ? lanes[0] : 0;
+        }
+
+        lock (_gate)
+        {
+            if (wholePasses && _passesMarked && _passOpen)
+            {
+                int place = _passSets.Open(lanes);
+                if (place < 0 && _passSets.Unasked() is int unasked and >= 0)
+                {
+                    _passSets.Settle(unasked);                                  // a set no pass asked keeps its winner
+                    place = _passSets.Open(lanes);
+                }
+
+                if (place >= 0)
+                {
+                    (_passKeys[place], _passPositions[place]) = (key, 0);
+                    return StepRetimes.PassCode(place);
+                }
+            }
+
+            int index = _sets.Open(lanes);
+            if (index < 0)
+            {
+                return lanes[0];
+            }
+
+            _keys[index] = key;
+            return PassRetimes.Code(index);
+        }
+    }
+
+    /// <summary>The lane set <paramref name="code"/> is saved as and stands for, unmarked (a follower's read, a save): decided, else its head to head's winner.</summary>
+    internal int Standing(int code)
+    {
+        lock (_gate)
+        {
+            if (PassRetimes.IsCode(code, out int index))
+            {
+                return _sets.At(index)?.Value ?? 0;
+            }
+
+            return StepRetimes.IsPassCode(code, out int pass) && _passSets.Holds(pass) ? _passSets.Standing(pass) : 0;
+        }
+    }
+
+    /// <summary>
+    /// A use of set <paramref name="code"/> in the pass, the device having had <paramref name="launches"/> launches: the lane
+    /// its turn runs. A segment set marks the pass's point on <paramref name="clock"/> (null: the standing lane, unmarked),
+    /// reads the segments the device has run and decides the sets ready, their decisions added to
+    /// <paramref name="decided"/> once every set is (so no segment changes what it holds while others are timed). A
+    /// whole-pass set asked in the open pass on its thread is marked as held by that pass.
+    /// </summary>
+    internal int Use(int code, long launches, IPassClock? clock, List<Decided> decided)
+    {
+        ArgumentNullException.ThrowIfNull(decided);
+        lock (_gate)
+        {
+            if (StepRetimes.IsPassCode(code, out int pass))
+            {
+                if (!_passSets.Holds(pass))
+                {
+                    return 0;
+                }
+
+                if (_passOpen && _passThread == Environment.CurrentManagedThreadId)
+                {
+                    _passSets.Asked(pass, _passes);
+                }
+
+                return _passSets.Value(pass);
+            }
+
+            if (!PassRetimes.IsCode(code, out int index) || _sets.At(index) is not { } set)
+            {
+                return 0;
+            }
+
+            if (clock is null)
+            {
+                return set.Value;
+            }
+
+            int lane = _sets.Use(index, launches, clock);
+            _sets.Drain(clock);
+            for (int ready; (ready = _sets.Ready()) >= 0;)
+            {
+                _sets[ready].Decide(new float[_sets[ready].Lanes.Length]);
+            }
+
+            if (_sets.AllDecided)
+            {
+                for (int i = 0; i < PassRetimes.Capacity; i++)
+                {
+                    if (_sets.At(i) is { } done)
+                    {
+                        decided.Add(new Decided(_keys[i], done.Value));
+                        _sets.Release(i);
+                    }
+                }
+            }
+
+            return lane;
+        }
+    }
+
+    /// <summary>
+    /// A prompt's pass of <paramref name="positions"/> positions begins on this thread: the set the passes time (StepRetimes.Next
+    /// over the sets the latest pass asked; one that pass did not ask decided with what it has, into
+    /// <paramref name="decided"/>) runs its turn's lane through this pass. True where the caller times this pass on the
+    /// device (a set is active).
+    /// </summary>
+    internal bool PassBegins(int positions, List<Decided> decided)
+    {
+        ArgumentNullException.ThrowIfNull(decided);
+        lock (_gate)
+        {
+            _passesMarked = true;
+            int active = _passSets.Next(_passes, out int settled);
+            if (settled >= 0)
+            {
+                KeepPass(settled, decided);
+            }
+
+            _passes++;
+            (_passActive, _passAt, _passThread, _passMeasured, _passOpen) = (active, positions, Environment.CurrentManagedThreadId, false, true);
+            return active >= 0;
+        }
+    }
+
+    /// <summary>
+    /// The prompt's pass ended, <paramref name="ms"/> its device time (NaN where it was not timed): the active set's sample
+    /// where the pass ran that set's turn whole (it asked the set, no measurement ran inside it, its positions are the
+    /// set's); after every lane's passes the lane of the least median pass wins by any amount, its decision added to
+    /// <paramref name="decided"/>.
+    /// </summary>
+    internal void PassEnds(float ms, List<Decided> decided)
+    {
+        ArgumentNullException.ThrowIfNull(decided);
+        lock (_gate)
+        {
+            if (!_passOpen)
+            {
+                return;
+            }
+
+            _passOpen = false;
+            int index = _passActive;
+            if (index < 0 || float.IsNaN(ms) || _passMeasured || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
+                || _passPositions[index] != 0 && _passPositions[index] != _passAt)
+            {
+                return;
+            }
+
+            _passPositions[index] = _passAt;
+            int done = _passSets.Sample(ms);
+            if (done >= 0)
+            {
+                KeepPass(done, decided);
+            }
+        }
+    }
+
+    /// <summary>A measurement ran: inside an open prompt pass, that pass is not a sample.</summary>
+    internal void Measured()
+    {
+        lock (_gate)
+        {
+            _passMeasured |= _passOpen;
+        }
+    }
+
+    /// <summary>Whether a tie the pass or the passes still use is undecided (a bench's fill runs on while one is: Backend.ChoicesOpen).</summary>
+    internal bool Pending
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sets.Pending || _passSets.Pending(_passes);
+            }
+        }
+    }
+
+    /// <summary>The sets undecided now (both kinds), for tests and diagnostics.</summary>
+    internal int Undecided
+    {
+        get
+        {
+            lock (_gate)
+            {
+                int open = 0;
+                for (int i = 0; i < PassRetimes.Capacity; i++)
+                {
+                    open += _sets.At(i) is { Decided: < 0 } ? 1 : 0;
+                }
+
+                for (int i = 0; i < StepRetimes.Capacity; i++)
+                {
+                    open += _passSets.Holds(i) && !_passSets.Decided(i) ? 1 : 0;
+                }
+
+                return open;
+            }
+        }
+    }
+
+    /// <summary>Forgets every set (a table read again, tests).</summary>
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _sets.Clear();
+            _passSets.Clear();
+            (_passes, _passActive, _passOpen, _passMeasured, _passesMarked) = (0, -1, false, false, false);
+        }
+    }
+
+    // Whole-pass set `index`'s decision into `decided`, the set released. Under the gate.
+    private void KeepPass(int index, List<Decided> decided)
+    {
+        decided.Add(new Decided(_passKeys[index], _passSets.Value(index)));
+        _passSets.Release(index);
+    }
+}

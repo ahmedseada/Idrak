@@ -200,6 +200,7 @@ internal sealed unsafe partial class HipBackend
                 catch (HipException e)
                 {
                     why = e.Message;                                             // reported itself (DeviceFailed)
+                    KeepKernelFailure(e.Message);                               // refused in every format for its own target
                 }
             }
 
@@ -280,6 +281,7 @@ internal sealed unsafe partial class HipBackend
                     {
                         unavailable = $"Idrak's GCN kernels do not assemble for {isa}: {e.Message}";
                         ReportKernelsFailed(unavailable);
+                        KeepKernelFailure(unavailable);
                         return null;
                     }
                 }
@@ -313,6 +315,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     unavailable = $"Idrak's GCN code object for {isa} does not declare its kernels as written: {problem}";
                     ReportKernelsFailed(unavailable);
+                    KeepKernelFailure(unavailable);
                     return null;
                 }
 

@@ -82,9 +82,11 @@ internal sealed unsafe partial class HipBackend
     private bool CanMeasure => Autotune && !t_timing && _profile is null && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null
                                && hipEventElapsedTime != null;
 
-    // The fastest of `candidates` for `key`, measured once (or kept); the default (at `formula` among the candidates as
-    // their maker placed it; −1: the first) while it cannot be measured.
-    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run)
+    // The fastest of `candidates` for `key`, measured once (or kept, or lent by the nearest measured class of its shape);
+    // the default (at `formula` among the candidates as their maker placed it; −1: the first) while it cannot be measured.
+    // `inPass`: a stored product's choice asked once a product, whose tie is re-timed again in the real pass
+    // (HipBackend.Retime.cs); a use of such a tie runs its turn's lane.
+    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false)
     {
         int fallback = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
         var table = Tuning;
@@ -93,7 +95,7 @@ internal sealed unsafe partial class HipBackend
             return candidates.Length == 1 ? candidates[0] : fallback;
         }
 
-        if (table.TryKnown(key, candidates, out int known))
+        if (table.TryKnown(key, candidates, out int known, Turn))
         {
             return known;
         }
@@ -105,7 +107,7 @@ internal sealed unsafe partial class HipBackend
 
         lock (table.Measuring)
         {
-            if (table.TryKnown(key, candidates, out known))
+            if (table.TryKnown(key, candidates, out known, Turn))
             {
                 return known;                                              // another thread measured it meanwhile
             }
@@ -115,8 +117,13 @@ internal sealed unsafe partial class HipBackend
             long began = TuningBegan();
             try
             {
-                int chosen = MeasureOnDevice(candidates, formula, run);
-                table.Record(key, chosen);
+                var tied = inPass && CanRetime ? new List<int>() : null;
+                int chosen = MeasureOnDevice(candidates, formula, run, tied);
+                // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the
+                // set's code until the pass decides, the winner running until then.
+                int value = tied is { Count: > 1 } ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden) : chosen;
+                table.Record(key, value);
+                table.Retimes.Measured();                                  // inside a prompt's pass: that pass is no sample
                 return chosen;
             }
             finally
@@ -127,8 +134,8 @@ internal sealed unsafe partial class HipBackend
     }
 
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
-    // kernel), CUDA's comparison deciding.
-    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run)
+    // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices.
+    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null)
     {
         MakeCurrent();
         if (_tuneEvents.Start == IntPtr.Zero)
@@ -160,7 +167,7 @@ internal sealed unsafe partial class HipBackend
                 float ms;
                 Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
                 return ms;
-            });
+            }, tied);
         }
         finally
         {
@@ -172,9 +179,11 @@ internal sealed unsafe partial class HipBackend
     /// The choice among <paramref name="candidates"/>, <paramref name="time"/>(candidate, runs) giving the milliseconds of
     /// that many runs back to back: every candidate in turns until the timings settle (<see cref="TuneTiming.Warm"/>), the
     /// runs a timing takes from one run's time (about 0.2 ms, at most 16), then CUDA's paired comparison against
-    /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>). Pure, so tests run it with a made-up timer.
+    /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>; <paramref name="tied"/>, where given,
+    /// receives the tie its head to head settled: indices into the candidates, the winner first). Pure, so tests run it
+    /// with a made-up timer.
     /// </summary>
-    internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time)
+    internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
@@ -195,7 +204,7 @@ internal sealed unsafe partial class HipBackend
             repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold: false);
         }
 
-        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i])];
+        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i], tied: tied)];
     }
 
     // ---- Sharing between a cluster's ranks (ClusterOptions.ShareTuning) -----------------------------------------------------
@@ -268,11 +277,17 @@ internal sealed unsafe partial class HipBackend
 
 /// <summary>
 /// One HIP device's measured choices: those measured here, those its cache file keeps (read once, when first needed) and
-/// those taken from another process's rank 0 (never written to the file). Thread-safe; a cluster's followers in one process
-/// share their leader's table and its measuring lock.
+/// those taken from another process's rank 0 (never written to the file); a size class none measured takes the nearest
+/// measured class's choice of its shape within ComputeResources.TuningNeighbourOctaves (lent: kept with
+/// <see cref="Lent"/> on, never saved, exported or lent on, as CUDA's and Vulkan's TryLent); a tie the real pass re-times
+/// (<see cref="Retimes"/>) is held as its set's code until decided, saved and exported as the lane it stands for.
+/// Thread-safe; a cluster's followers in one process share their leader's table, its measuring lock and its re-times.
 /// </summary>
 internal sealed class HipTuningTable
 {
+    /// <summary>The bit a lent choice is held with (choices are lanes and counts far below it; a set's code is negative).</summary>
+    internal const int Lent = 1 << 30;
+
     private readonly Lock _gate = new();
     private readonly Dictionary<TuneKey, int> _tuned = [];
     private readonly Dictionary<TuneKey, int> _imported = [];
@@ -295,63 +310,226 @@ internal sealed class HipTuningTable
     /// <summary>Held while candidates are timed: one measurement a device at a time (followers share it).</summary>
     internal Lock Measuring { get; } = new();
 
-    /// <summary>Choices known now: measured or taken here.</summary>
+    /// <summary>The ties the real pass re-times for this device's choices (followers share them).</summary>
+    internal HipRetimes Retimes { get; } = new();
+
+    /// <summary>Choices known now: measured or taken here (not those lent).</summary>
     internal int Count
     {
         get
         {
             lock (_gate)
             {
-                return _tuned.Count;
+                int count = 0;
+                foreach (var (_, value) in _tuned)
+                {
+                    count += value >= 0 && (value & Lent) != 0 ? 0 : 1;
+                }
+
+                return count;
             }
         }
     }
 
-    /// <summary>The choice known for <paramref name="key"/> (measured, taken or kept in the file) when it is one of <paramref name="candidates"/>.</summary>
-    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    /// <summary>
+    /// The choice known for <paramref name="key"/> (measured, taken, kept in the file, or lent by the nearest measured class
+    /// of its shape) when it is one of <paramref name="candidates"/>; a tie the pass re-times gives the lane its use runs
+    /// (<paramref name="turn"/>: the set's code to its turn's lane, marking the pass; null: the lane it stands for).
+    /// </summary>
+    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null)
     {
+        int code = 0;
         lock (_gate)
         {
             if (_tuned.TryGetValue(key, out value))
             {
-                return candidates.Contains(value);
-            }
+                if (!HipRetimes.IsCode(value))
+                {
+                    value = value >= 0 ? value & ~Lent : value;
+                    return candidates.Contains(value);
+                }
 
-            _persisted ??= _path is null ? [] : TuningCache.Load(_path, Identity);
-            if (_persisted.TryGetValue(key, out value) && candidates.Contains(value))
-            {
-                _tuned[key] = value;
-                return true;
+                code = value;                                                   // the set's turn, outside the table's lock
             }
+            else
+            {
+                _persisted ??= _path is null ? [] : TuningCache.Load(_path, Identity);
+                if (_persisted.TryGetValue(key, out value) && candidates.Contains(value))
+                {
+                    _tuned[key] = value;
+                    return true;
+                }
+
+                if (candidates.Length > 1 && NearestLocked(key, candidates, out value))
+                {
+                    _tuned[key] = value | Lent;
+                    return true;
+                }
+            }
+        }
+
+        if (code != 0)
+        {
+            value = turn is null ? Retimes.Standing(code) : turn(code);
+            return candidates.Contains(value);
         }
 
         value = 0;
         return false;
     }
 
-    /// <summary>Keeps a choice measured here and writes the file (the choices measured here, merged with what others stored).</summary>
+    /// <summary>Keeps a choice measured here (or a tie's code while the pass re-times it) and writes the file (the choices measured here, merged with what others stored).</summary>
     internal void Record(TuneKey key, int value)
     {
-        Dictionary<TuneKey, int> own;
         lock (_gate)
         {
             _tuned[key] = value;
             _imported.Remove(key);
-            own = new Dictionary<TuneKey, int>(_tuned);
-            foreach (var (taken, choice) in _imported)
+        }
+
+        Save();
+    }
+
+    /// <summary>
+    /// Keeps a tie's decision for <paramref name="key"/> where its record still holds a set's code (a table read again or
+    /// another measurement since holds its own), and writes the file; false where it did not.
+    /// </summary>
+    internal bool Keep(TuneKey key, int value)
+    {
+        lock (_gate)
+        {
+            if (!_tuned.TryGetValue(key, out int held) || !HipRetimes.IsCode(held))
             {
-                if (own.TryGetValue(taken, out int current) && current == choice)
+                return false;
+            }
+
+            _tuned[key] = value;
+        }
+
+        Save();
+        return true;
+    }
+
+    // Writes the choices measured here (a tie's as the lane it stands for; none lent, none rank 0's) to the file, the
+    // table's entries read as they stand under its gate (Own: filtered as they are enumerated, no copy).
+    private void Save()
+    {
+        if (_path is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            TuningCache.Save(_path, Identity, Own());
+        }
+    }
+
+    // The choices measured here, as they are enumerated: a tie's code as the lane it stands for, none lent, none taken from
+    // rank 0. Enumerated under the gate.
+    private IEnumerable<KeyValuePair<TuneKey, int>> Own()
+    {
+        foreach (var (key, value) in _tuned)
+        {
+            if (value >= 0 && (value & Lent) != 0)
+            {
+                continue;                                                       // lent: this process's alone
+            }
+
+            if (_imported.TryGetValue(key, out int taken) && taken == value)
+            {
+                continue;                                                       // rank 0's, not measured here
+            }
+
+            yield return new(key, HipRetimes.IsCode(value) ? Retimes.Standing(value) : value);
+        }
+    }
+
+    // The choice from the nearest measured (or stored) class of `key`'s shape, its data-sized fields apart, within
+    // ComputeResources.TuningNeighbourOctaves of the work they size (CUDA's NearestTunedLocked: a convolution's images
+    // and height and width, a float32 product's rows and count, attention's rows and key rows; and a described stored
+    // product's rows, exact up to 8 and then their class); false where none is, the reach is 0 or the op has no
+    // data-sized fields. The neighbours are the keys made from the classes within reach (TuneSizes.ClassesWithin), each
+    // read from the record by its key; a lent choice lends on to none, a tie's lends the lane it stands for. Under the gate.
+    private bool NearestLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    {
+        value = 0;
+        double reach = ComputeResources.TuningNeighbourOctaves;
+        if (reach <= 0 || key.Op is not (TuneOp.Convolution or TuneOp.FloatTile or TuneOp.AttentionPath or TuneOp.ProductRoute))
+        {
+            return false;
+        }
+
+        var (first, second) = key.Op switch
+        {
+            TuneOp.Convolution => (key.A, key.D),
+            TuneOp.FloatTile => (key.A, key.D),
+            TuneOp.ProductRoute => (RouteRows(key.A), 1),
+            _ => (key.B, key.C),
+        };
+        List<int> firsts = [], heights = [], seconds = [];
+        TuneSizes.ClassesWithin(first, reach, firsts);
+        if (key.Op == TuneOp.Convolution)
+        {
+            TuneSizes.ClassesWithin(second >>> 16, reach, heights);
+            TuneSizes.ClassesWithin(second & 0xFFFF, reach, seconds);
+        }
+        else
+        {
+            heights.Add(1);
+            if (key.Op == TuneOp.ProductRoute)
+            {
+                seconds.Add(1);
+            }
+            else
+            {
+                TuneSizes.ClassesWithin(second, reach, seconds);
+            }
+        }
+
+        long extent = Extent(key.Op, first, second);
+        double best = double.MaxValue;
+        foreach (int f in firsts)
+        {
+            foreach (int h in heights)
+            {
+                foreach (int w in seconds)
                 {
-                    own.Remove(taken);                                          // rank 0's, not measured here
+                    int packed = key.Op == TuneOp.Convolution ? h << 16 | w : w;
+                    var near = key.Op switch
+                    {
+                        TuneOp.Convolution => key with { A = f, D = packed },
+                        TuneOp.FloatTile => key with { A = f, D = packed },
+                        TuneOp.ProductRoute => key with { A = RouteClass(f) },
+                        _ => key with { B = f, C = packed },
+                    };
+                    double distance = ConvolutionShapes.Octaves(extent, Extent(key.Op, f, packed));
+                    if (near == key || distance > reach || distance >= best
+                        || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false))
+                        || stored >= 0 && (stored & Lent) != 0)
+                    {
+                        continue;                                               // none there, or a lent one (never lent on)
+                    }
+
+                    int choice = HipRetimes.IsCode(stored) ? Retimes.Standing(stored) : stored;
+                    if (candidates.Contains(choice))                            // the record's read: still one of the candidates
+                    {
+                        (best, value) = (distance, choice);
+                    }
                 }
             }
         }
 
-        if (_path is not null)
-        {
-            TuningCache.Save(_path, Identity, own);
-        }
+        return best <= reach;
+
+        static long Extent(TuneOp op, int first, int second) => op == TuneOp.Convolution ? ConvolutionShapes.Positions(first, second) : (long)first * second;
     }
+
+    // A described stored product's rows as its key holds them (HipBackend.Described.cs: exact up to 8, then 8 past their
+    // class), and back.
+    private static int RouteRows(int field) => field <= 8 ? field : field - 8;
+
+    private static int RouteClass(int rows) => rows <= 8 ? rows : 8 + TuneSizes.Class(rows);
 
     /// <summary>Every choice known: "t key" for those measured or taken here, "p key" for those the file keeps (read again).</summary>
     internal List<MeasuredChoice> Export()
@@ -371,7 +549,13 @@ internal sealed class HipTuningTable
 
             foreach (var (key, value) in _tuned)
             {
-                entries.Add(new MeasuredChoice("t " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
+                if (value >= 0 && (value & Lent) != 0)
+                {
+                    continue;                                                   // lent: never exported
+                }
+
+                int stands = HipRetimes.IsCode(value) ? Retimes.Standing(value) : value;
+                entries.Add(new MeasuredChoice("t " + Format(key), stands.ToString(CultureInfo.InvariantCulture)));
             }
         }
 
@@ -386,6 +570,7 @@ internal sealed class HipTuningTable
             _tuned.Clear();
             _imported.Clear();
             _persisted = [];
+            Retimes.Clear();
             foreach (var (name, text) in entries)
             {
                 if (name.Length > 2 && name[1] == ' ' && (name[0] is 't' or 'p') && TryParse(name[2..], out var key)

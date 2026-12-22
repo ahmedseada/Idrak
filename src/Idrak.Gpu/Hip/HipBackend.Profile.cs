@@ -112,6 +112,7 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
     /// </summary>
     private void Launch(GcnFunction function, uint blocks, uint blocksY, uint blocksZ, uint blockX, uint blockY, uint blockZ, uint sharedBytes, void** extra)
     {
+        Interlocked.Increment(ref _launches);                                   // a pass's point marked where a launch came since the last (HipBackend.Retime.cs)
         if (_profile is { } profile && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null && hipEventElapsedTime != null)
         {
             LaunchTimed(profile, function, blocks, blocksY, blocksZ, blockX, blockY, blockZ, sharedBytes, extra);
