@@ -17,8 +17,8 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GcnDescribedGroup =
     [
         ("gcn kernels: described: every built-in type HIP's plan reads, by the few-row kernels (1, 3 and 8 rows of x in launches of 1, 4 and 8; 8, 16, 32 and 64 lanes a row of W) and the tiled kernel (70 rows), on gfx90c, gfx1030, gfx1100 and gfx1151: each output within 1e-5 of its terms' magnitudes of the float64 product of x and the type's decoded weights, the same bits under two wave orders; the described gather of its rows (int32 ids; ids outside the table rows of zeros) each value within 1e-6 of its row's largest magnitude of the decoded value; int8's and int16's rows under a float32 scale (rows of 256, and of 1,024 decoded 32 values at a time) too; the kernels' printed text reading back to their bytes; the types it does not read named, with why", GcnDescribedProducts),
-        ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter), and over a gain kept as bfloat16 and as float8_e4m3 the bits over the gain's float32 values; for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030, gfx1100 and gfx1151; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
-        ("gcn kernels: described: a mixture's experts kept as stored (3 experts of 5, 0 and 3 rows, the launch's experts in grid z and their groups of rows in grid y, each expert's weights from the arguments' table, its rows from int32 offsets): each expert's rows of the product the few-row kernel's over just those rows, and of the gate/up pair (SiLU, tanh GELU, ReLU, tanh · sigmoid) HIP's GatedActivation of those, bit for bit, for q4_k, q8_0, iq2_xs and bfloat16 on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedExperts),
+        ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter), and over a gain kept as bfloat16 and as float8_e4m3 the bits over the gain's float32 values; each with a lane a pattern and, where the type allows it at the lanes, with a pattern shared among 4, 8 or 16 of them (one in turn) against the few-row kernel of that split; for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030, gfx1100 and gfx1151; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
+        ("gcn kernels: described: a mixture's experts kept as stored (3 experts of 5, 0 and 3 rows, the launch's experts in grid z and their groups of rows in grid y, each expert's weights from the arguments' table, its rows from int32 offsets): each expert's rows of the product the few-row kernel's over just those rows, and of the gate/up pair (SiLU, tanh GELU, ReLU, tanh · sigmoid) HIP's GatedActivation of those, bit for bit, with a lane a pattern and, where the type allows it at the lanes, a pattern shared among 4, 8 or 16 of them (one in turn) against the few-row kernel of that split, for q4_k, q8_0, iq2_xs and bfloat16 on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedExperts),
         ("gcn kernels: described: the input's gradient through a stored weight (dx += dy · W, W as stored: a lane a chunk of a pattern of W's columns, W's rows in order, one fused multiply-add a term; 3 rows of dy in a launch of 4, 11 in launches of 8) within 1e-5 of the float64 sum's terms' magnitudes (dx's start among them), the same bits under two wave orders, for q4_k, q8_0, iq2_xs, tq1_0, the types read a value at a time (bfloat16, float16, float8 e4m3 and e5m2) and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedGradient),
         ("gcn kernels: described: rows of whole units but not whole patterns (q8_0's 34-byte units an odd number of them, mxfp4's 17-byte ones not a multiple of 4, every built-in type whose pattern is doubled to whole words: a pattern and a half, and a pattern and a quarter; the one-value types' rows of 8, 16 and 24 values, whole words below their pattern of 32) are read by the type's plan of fewer units a pattern (the one-value types' of 8 and 16 units; a row not of whole words by none), made once, whose patterns need not start on whole words: by the few-row kernels (3 rows in launches of 4 with 8 lanes a row, 8 in launches of 8 with 64), the tiled kernel (70 rows, where a row is whole steps of 32 values), the gather and the gradient, each within the bounds of the tests above, on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedOddUnits),
         ("gcn kernels: described: the few-row kernels whose row's lanes share each pattern among 4, 8 or 16 of them (lane t of a pattern its runs of four values, its code fields that many steps further on, the factors at lane 0's places), for every built-in type whose patterns lie so (q4_k's and q8_0's among them; rows of five patterns, 1, 3 and 8 rows of x in launches of 1, 4 and 8, the fewest lanes a row that hold the split and 64): each output within 1e-5 of its terms' magnitudes of the float64 product, the same bits under two wave orders; q4_k's and q8_0's over x holding an infinity and a NaN where the lanes past a row's patterns read (16 lanes a row, 4 a pattern): the float64 product's NaNs and infinities, its finite outputs within 1e-5; on gfx90c, gfx1030, gfx1100 and gfx1151; the types that do not split named", GcnDescribedSplit),
@@ -219,6 +219,7 @@ internal abstract partial class Tests
         IElementType[] types = [.. BuiltInTypes.All.Types.Where(t => names.Contains(t.Name)), Idrak.Abstraction.Types.I8.Type.ForRow(1024)];
         Check(types.Length == names.Length + 1, $"only {types.Length - 1} of the types {string.Join(", ", names)}");
         int[] widths = [37, 19, 5];
+        var shared = new List<string>();
         int target = 0;
         foreach (var type in types)
         {
@@ -255,136 +256,147 @@ internal abstract partial class Tests
             }
 
             byte[][] weights = [Weights(widths[0]), Weights(widths[1]), Weights(widths[2]), Weights(widths[0])];
-            string what = $"{type.Name} ({isa}, {lanes} lanes)";
+            // A lane a pattern, then a split the type's patterns allow at these lanes (one of them, in turn): each form
+            // against the plain few-row kernel of the same split.
+            int[] offered = [.. GcnKernels.DescribedSplits.ToArray().Where(split => GcnKernels.DescribedSplitOffered(plan, lanes, split))];
+            int[] splits = offered.Length == 0 ? [1] : [1, offered[random.Next(offered.Length)]];
+            Check(offered.Length > 0 || type.Name is not ("q4_k" or "q8_0"), $"{type.Name}: no split at {lanes} lanes a row");
+            shared.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} at {lanes} lanes{(splits.Length > 1 ? $" among {splits[1]}" : ", a lane a pattern only")} ({isa})"));
+            foreach (int split in splits)
+            {
+                string what = $"{type.Name} ({isa}, {lanes} lanes, a pattern among {split})";
 
-            // Each weight alone by the few-row kernel.
-            var single = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, lanes), isa);
-            float[] Alone(int j, int n) => DescribedRun(single, plan, (memory, tables) =>
-            {
-                ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[j]), y = memory.Map<float>("y", new float[M * n]);
-                return ([x, w, y, tables, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes], [y], [M * n], ((n + perBlock - 1) / perBlock, 1));
-            })[0];
-            float[][] alone = [Alone(0, widths[0]), Alone(1, widths[1]), Alone(2, widths[2]), Alone(3, widths[0])];
-            if (type.Name is "q4_k" or "q8_0")
-            {
-                DescribedSpecials(type, plan, isa, weights[0], widths[0], k, random);
-            }
-
-            // The residual and norm pass: y the few-row kernel's bits, sum = residual + y, normalized add_rms_norm_affine_f32's
-            // of residual and y, bit for bit.
-            {
-                int n = widths[0], blocks = (n + perBlock - 1) / perBlock;
-                const float Eps = 1e-6f, Offset = 0.5f;
-                var residual = new float[M * n];
-                var gain = new float[n];
-                for (int i = 0; i < residual.Length; i++)
+                // Each weight alone by the few-row kernel.
+                var single = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, lanes, split), isa);
+                float[] Alone(int j, int n) => DescribedRun(single, plan, (memory, tables) =>
                 {
-                    residual[i] = (float)(random.NextDouble() * 4 - 2);
+                    ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[j]), y = memory.Map<float>("y", new float[M * n]);
+                    return ([x, w, y, tables, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes], [y], [M * n], ((n + perBlock - 1) / perBlock, 1));
+                })[0];
+                float[][] alone = [Alone(0, widths[0]), Alone(1, widths[1]), Alone(2, widths[2]), Alone(3, widths[0])];
+                if (split == 1 && type.Name is "q4_k" or "q8_0")
+                {
+                    DescribedSpecials(type, plan, isa, weights[0], widths[0], k, random);
                 }
 
-                for (int i = 0; i < gain.Length; i++)
+                // The residual and norm pass: y the few-row kernel's bits, sum = residual + y, normalized add_rms_norm_affine_f32's
+                // of residual and y, bit for bit.
                 {
-                    gain[i] = (float)(random.NextDouble() + 0.25);
-                }
+                    int n = widths[0], blocks = (n + perBlock - 1) / perBlock;
+                    const float Eps = 1e-6f, Offset = 0.5f;
+                    var residual = new float[M * n];
+                    var gain = new float[n];
+                    for (int i = 0; i < residual.Length; i++)
+                    {
+                        residual[i] = (float)(random.NextDouble() * 4 - 2);
+                    }
 
-                var fused = DescribedRun(DescribedImage(GcnKernels.DescribedAddNormKernel(plan, Rows, lanes), isa), plan, (memory, tables) =>
-                {
-                    ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[0]), y = memory.Map<float>("y", new float[M * n]);
-                    ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<float>("gain", gain);
-                    ulong normalized = memory.Map<float>("normalized", new float[M * n]), counters = memory.Map<uint>("counters", [0u]);
-                    return ([x, w, y, tables, r, sum, g, normalized, counters, 0, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
-                        BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [y, sum, normalized], [M * n, M * n, M * n],
-                        (blocks, 1));
-                });
-                var composed = DescribedRun(DescribedImage(GcnKernels.All.Single(kernel => kernel.Name == "add_rms_norm_affine_f32"), isa), plan, (memory, _) =>
-                {
-                    ulong ra = memory.Map<float>("a", residual), b = memory.Map<float>("b", alone[0]), sum = memory.Map<float>("sum", new float[M * n]);
-                    ulong g = memory.Map<float>("gain", gain), y = memory.Map<float>("y", new float[M * n]);
-                    return ([ra, b, sum, g, y, (ulong)n, BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), M], [sum, y], [M * n, M * n], (M, 1));
-                });
-                Check(MemoryMarshal.AsBytes(fused[0].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[0].AsSpan())), $"{what}: the residual and norm pass's y is not the few-row kernel's bits");
-                Check(MemoryMarshal.AsBytes(fused[1].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[0].AsSpan())), $"{what}: the residual and norm pass's sum is not residual + y");
-                Check(MemoryMarshal.AsBytes(fused[2].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[1].AsSpan())),
-                    $"{what}: the residual and norm pass's normalized is not add_rms_norm_affine_f32's bits");
+                    for (int i = 0; i < gain.Length; i++)
+                    {
+                        gain[i] = (float)(random.NextDouble() + 0.25);
+                    }
 
-                // A gain kept as bfloat16 and as float8_e4m3 (through its table): read in registers, the bits of the pass over
-                // the gain's own float32 values.
-                foreach (var gainType in BuiltInTypes.All.Types.Where(t => t.Name is "bfloat16" or "float8_e4m3"))
-                {
-                    var gainPlan = HipTypePlan.Of(gainType.Description);
-                    var read = GcnKernels.ElementRead.Of(gainPlan);
-                    Check(read is not null, $"{gainType.Name}: no element read");
-                    long gainBytes = gainType.ByteCount(n);
-                    var storedGain = new byte[(gainBytes + 3) / 4 * 4];
-                    gainType.Write(gain, storedGain.AsSpan(0, (int)gainBytes));
-                    var decoded = new float[n];
-                    gainType.Read(storedGain.AsSpan(0, (int)gainBytes), decoded);
-                    var typed = DescribedRun(DescribedImage(GcnKernels.DescribedAddNormKernel(plan, Rows, lanes, read, gainPlan.KeyNumber), isa), plan, (memory, tables) =>
+                    var fused = DescribedRun(DescribedImage(GcnKernels.DescribedAddNormKernel(plan, Rows, lanes, split: split), isa), plan, (memory, tables) =>
                     {
                         ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[0]), y = memory.Map<float>("y", new float[M * n]);
-                        ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<byte>("gain", storedGain);
+                        ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<float>("gain", gain);
                         ulong normalized = memory.Map<float>("normalized", new float[M * n]), counters = memory.Map<uint>("counters", [0u]);
-                        ulong gainTables = memory.Map<float>("gaintables", gainPlan.Tables.Length == 0 ? [0f] : gainPlan.Tables);
-                        return ([x, w, y, tables, r, sum, g, normalized, counters, gainTables, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
-                            BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [normalized], [M * n], (blocks, 1));
-                    })[0];
-                    var expected = DescribedRun(DescribedImage(GcnKernels.All.Single(kernel => kernel.Name == "add_rms_norm_affine_f32"), isa), plan, (memory, _) =>
+                        return ([x, w, y, tables, r, sum, g, normalized, counters, 0, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
+                            BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [y, sum, normalized], [M * n, M * n, M * n],
+                            (blocks, 1));
+                    });
+                    var composed = DescribedRun(DescribedImage(GcnKernels.All.Single(kernel => kernel.Name == "add_rms_norm_affine_f32"), isa), plan, (memory, _) =>
                     {
                         ulong ra = memory.Map<float>("a", residual), b = memory.Map<float>("b", alone[0]), sum = memory.Map<float>("sum", new float[M * n]);
-                        ulong g = memory.Map<float>("gain", decoded), y = memory.Map<float>("y", new float[M * n]);
-                        return ([ra, b, sum, g, y, (ulong)n, BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), M], [y], [M * n], (M, 1));
+                        ulong g = memory.Map<float>("gain", gain), y = memory.Map<float>("y", new float[M * n]);
+                        return ([ra, b, sum, g, y, (ulong)n, BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), M], [sum, y], [M * n, M * n], (M, 1));
+                    });
+                    Check(MemoryMarshal.AsBytes(fused[0].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[0].AsSpan())), $"{what}: the residual and norm pass's y is not the few-row kernel's bits");
+                    Check(MemoryMarshal.AsBytes(fused[1].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[0].AsSpan())), $"{what}: the residual and norm pass's sum is not residual + y");
+                    Check(MemoryMarshal.AsBytes(fused[2].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[1].AsSpan())),
+                        $"{what}: the residual and norm pass's normalized is not add_rms_norm_affine_f32's bits");
+
+                    // A gain kept as bfloat16 and as float8_e4m3 (through its table): read in registers, the bits of the pass over
+                    // the gain's own float32 values.
+                    foreach (var gainType in BuiltInTypes.All.Types.Where(t => t.Name is "bfloat16" or "float8_e4m3"))
+                    {
+                        var gainPlan = HipTypePlan.Of(gainType.Description);
+                        var read = GcnKernels.ElementRead.Of(gainPlan);
+                        Check(read is not null, $"{gainType.Name}: no element read");
+                        long gainBytes = gainType.ByteCount(n);
+                        var storedGain = new byte[(gainBytes + 3) / 4 * 4];
+                        gainType.Write(gain, storedGain.AsSpan(0, (int)gainBytes));
+                        var decoded = new float[n];
+                        gainType.Read(storedGain.AsSpan(0, (int)gainBytes), decoded);
+                        var typed = DescribedRun(DescribedImage(GcnKernels.DescribedAddNormKernel(plan, Rows, lanes, read, gainPlan.KeyNumber, split), isa), plan, (memory, tables) =>
+                        {
+                            ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[0]), y = memory.Map<float>("y", new float[M * n]);
+                            ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<byte>("gain", storedGain);
+                            ulong normalized = memory.Map<float>("normalized", new float[M * n]), counters = memory.Map<uint>("counters", [0u]);
+                            ulong gainTables = memory.Map<float>("gaintables", gainPlan.Tables.Length == 0 ? [0f] : gainPlan.Tables);
+                            return ([x, w, y, tables, r, sum, g, normalized, counters, gainTables, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
+                                BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [normalized], [M * n], (blocks, 1));
+                        })[0];
+                        var expected = DescribedRun(DescribedImage(GcnKernels.All.Single(kernel => kernel.Name == "add_rms_norm_affine_f32"), isa), plan, (memory, _) =>
+                        {
+                            ulong ra = memory.Map<float>("a", residual), b = memory.Map<float>("b", alone[0]), sum = memory.Map<float>("sum", new float[M * n]);
+                            ulong g = memory.Map<float>("gain", decoded), y = memory.Map<float>("y", new float[M * n]);
+                            return ([ra, b, sum, g, y, (ulong)n, BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), M], [y], [M * n], (M, 1));
+                        })[0];
+                        Check(MemoryMarshal.AsBytes(typed.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
+                            $"{what}: the residual and norm pass over a {gainType.Name} gain is not add_rms_norm_affine_f32's bits over its values");
+                    }
+                }
+
+                // The groups of 2 and of 3, and the gate/up pair of each activation.
+                foreach (int products in (int[])[2, 3])
+                {
+                    var image = DescribedImage(GcnKernels.DescribedManyKernel(plan, Rows, lanes, products, split), isa);
+                    int b1 = (widths[0] + perBlock - 1) / perBlock, b2 = b1 + (widths[1] + perBlock - 1) / perBlock;
+                    int blocks = products == 3 ? b2 + (widths[2] + perBlock - 1) / perBlock : b2;
+                    var got = DescribedRun(image, plan, (memory, tables) =>
+                    {
+                        ulong x = memory.Map<float>("x", xs);
+                        ulong[] w = [.. Enumerable.Range(0, 3).Select(j => memory.Map<byte>($"w{j}", weights[j]))];
+                        ulong[] y = [.. Enumerable.Range(0, 3).Select(j => memory.Map<float>($"y{j}", new float[M * widths[j]]))];
+                        return ([x, w[0], w[1], w[2], y[0], y[1], y[2], y[0], tables, M, (ulong)k, (ulong)units, (ulong)rowBytes, (ulong)widths[0], (ulong)widths[1],
+                            (ulong)widths[2], (ulong)b1, (ulong)b2], y, [.. widths.Select(n => M * n)], (blocks, 1));
+                    });
+                    for (int j = 0; j < products; j++)
+                    {
+                        Check(MemoryMarshal.AsBytes(got[j].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[j].AsSpan())),
+                            $"{what}: the group of {products}'s output {j} is not the few-row kernel's bits");
+                    }
+                }
+
+                for (int activation = 0; activation < 4; activation++)
+                {
+                    var image = DescribedImage(GcnKernels.DescribedGatedKernel(plan, Rows, lanes, activation, split), isa);
+                    int n = widths[0];
+                    var got = DescribedRun(image, plan, (memory, tables) =>
+                    {
+                        ulong x = memory.Map<float>("x", xs), gate = memory.Map<byte>("gate", weights[0]), up = memory.Map<byte>("up", weights[3]);
+                        ulong yg = memory.Map<float>("yg", new float[M * n]), yu = memory.Map<float>("yu", new float[M * n]), hidden = memory.Map<float>("hidden", new float[M * n]);
+                        return ([x, gate, up, up, yg, yu, yu, hidden, tables, M, (ulong)k, (ulong)units, (ulong)rowBytes, (ulong)n, (ulong)n, (ulong)n, 0, 0], [yg, yu, hidden],
+                            [M * n, M * n, M * n], ((n + perBlock - 1) / perBlock, 1));
+                    });
+                    Check(MemoryMarshal.AsBytes(got[0].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[0].AsSpan())), $"{what}: the pair's gate is not the few-row kernel's bits");
+                    Check(MemoryMarshal.AsBytes(got[1].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[3].AsSpan())), $"{what}: the pair's up is not the few-row kernel's bits");
+                    // hidden: GatedActivation's of the pair's gate and up, as HIP's own pointwise kernel computes it (the
+                    // composed path's), bit for bit.
+                    var pointwise = DescribedImage(GcnKernels.Pointwise.Single(kernel => kernel.Name == GcnKernels.GatedKinds[activation]), isa);
+                    var expected = DescribedRun(pointwise, plan, (memory, _) =>
+                    {
+                        ulong gate = memory.Map<float>("gate", got[0]), up = memory.Map<float>("up", got[1]), y = memory.Map<float>("y", new float[M * n]);
+                        return ([gate, up, y, (ulong)(M * n)], [y], [M * n], ((M * n + GcnKernels.PointwiseBlock - 1) / GcnKernels.PointwiseBlock, 1));
                     })[0];
-                    Check(MemoryMarshal.AsBytes(typed.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
-                        $"{what}: the residual and norm pass over a {gainType.Name} gain is not add_rms_norm_affine_f32's bits over its values");
+                    Check(MemoryMarshal.AsBytes(got[2].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
+                        $"{what}: activation {activation}'s act(gate) · up is not GatedActivation's bits of the pair's gate and up");
                 }
-            }
-
-            // The groups of 2 and of 3, and the gate/up pair of each activation.
-            foreach (int products in (int[])[2, 3])
-            {
-                var image = DescribedImage(GcnKernels.DescribedManyKernel(plan, Rows, lanes, products), isa);
-                int b1 = (widths[0] + perBlock - 1) / perBlock, b2 = b1 + (widths[1] + perBlock - 1) / perBlock;
-                int blocks = products == 3 ? b2 + (widths[2] + perBlock - 1) / perBlock : b2;
-                var got = DescribedRun(image, plan, (memory, tables) =>
-                {
-                    ulong x = memory.Map<float>("x", xs);
-                    ulong[] w = [.. Enumerable.Range(0, 3).Select(j => memory.Map<byte>($"w{j}", weights[j]))];
-                    ulong[] y = [.. Enumerable.Range(0, 3).Select(j => memory.Map<float>($"y{j}", new float[M * widths[j]]))];
-                    return ([x, w[0], w[1], w[2], y[0], y[1], y[2], y[0], tables, M, (ulong)k, (ulong)units, (ulong)rowBytes, (ulong)widths[0], (ulong)widths[1],
-                        (ulong)widths[2], (ulong)b1, (ulong)b2], y, [.. widths.Select(n => M * n)], (blocks, 1));
-                });
-                for (int j = 0; j < products; j++)
-                {
-                    Check(MemoryMarshal.AsBytes(got[j].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[j].AsSpan())),
-                        $"{what}: the group of {products}'s output {j} is not the few-row kernel's bits");
-                }
-            }
-
-            for (int activation = 0; activation < 4; activation++)
-            {
-                var image = DescribedImage(GcnKernels.DescribedGatedKernel(plan, Rows, lanes, activation), isa);
-                int n = widths[0];
-                var got = DescribedRun(image, plan, (memory, tables) =>
-                {
-                    ulong x = memory.Map<float>("x", xs), gate = memory.Map<byte>("gate", weights[0]), up = memory.Map<byte>("up", weights[3]);
-                    ulong yg = memory.Map<float>("yg", new float[M * n]), yu = memory.Map<float>("yu", new float[M * n]), hidden = memory.Map<float>("hidden", new float[M * n]);
-                    return ([x, gate, up, up, yg, yu, yu, hidden, tables, M, (ulong)k, (ulong)units, (ulong)rowBytes, (ulong)n, (ulong)n, (ulong)n, 0, 0], [yg, yu, hidden],
-                        [M * n, M * n, M * n], ((n + perBlock - 1) / perBlock, 1));
-                });
-                Check(MemoryMarshal.AsBytes(got[0].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[0].AsSpan())), $"{what}: the pair's gate is not the few-row kernel's bits");
-                Check(MemoryMarshal.AsBytes(got[1].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(alone[3].AsSpan())), $"{what}: the pair's up is not the few-row kernel's bits");
-                // hidden: GatedActivation's of the pair's gate and up, as HIP's own pointwise kernel computes it (the
-                // composed path's), bit for bit.
-                var pointwise = DescribedImage(GcnKernels.Pointwise.Single(kernel => kernel.Name == GcnKernels.GatedKinds[activation]), isa);
-                var expected = DescribedRun(pointwise, plan, (memory, _) =>
-                {
-                    ulong gate = memory.Map<float>("gate", got[0]), up = memory.Map<float>("up", got[1]), y = memory.Map<float>("y", new float[M * n]);
-                    return ([gate, up, y, (ulong)(M * n)], [y], [M * n], ((M * n + GcnKernels.PointwiseBlock - 1) / GcnKernels.PointwiseBlock, 1));
-                })[0];
-                Check(MemoryMarshal.AsBytes(got[2].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
-                    $"{what}: activation {activation}'s act(gate) · up is not GatedActivation's bits of the pair's gate and up");
             }
         }
+
+        Console.WriteLine($"    split: {string.Join(", ", shared)}");
     }
 
     internal static void GcnDescribedExperts(Device device)
@@ -401,6 +413,7 @@ internal abstract partial class Tests
         Check(types.Length == names.Length, $"only {types.Length} of the types {string.Join(", ", names)}");
         int[] counts = [5, 0, 3], starts = [0, 5, 5, 8];
         const int Rows = 8, N = 37, Total = 8;
+        var shared = new List<string>();
         int target = 0;
         foreach (var type in types)
         {
@@ -435,76 +448,87 @@ internal abstract partial class Tests
             }
 
             byte[][] gates = [Weights(), Weights(), Weights()], ups = [Weights(), Weights(), Weights()];
-            string what = $"{type.Name} ({isa}, {lanes} lanes)";
-            var single = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, lanes), isa);
-
-            // Each expert's rows alone by the few-row kernel.
-            float[] Alone(byte[] weight, int expert)
+            // A lane a pattern, then a split the type's patterns allow at these lanes (one of them, in turn): each form
+            // against the plain few-row kernel of the same split.
+            int[] offered = [.. GcnKernels.DescribedSplits.ToArray().Where(split => GcnKernels.DescribedSplitOffered(plan, lanes, split))];
+            int[] splits = offered.Length == 0 ? [1] : [1, offered[random.Next(offered.Length)]];
+            Check(offered.Length > 0 || type.Name is not ("q4_k" or "q8_0"), $"{type.Name}: no split at {lanes} lanes a row");
+            shared.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} at {lanes} lanes{(splits.Length > 1 ? $" among {splits[1]}" : ", a lane a pattern only")} ({isa})"));
+            foreach (int split in splits)
             {
-                int m = counts[expert];
-                if (m == 0)
+                string what = $"{type.Name} ({isa}, {lanes} lanes, a pattern among {split})";
+                var single = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, lanes, split), isa);
+
+                // Each expert's rows alone by the few-row kernel.
+                float[] Alone(byte[] weight, int expert)
                 {
-                    return [];
+                    int m = counts[expert];
+                    if (m == 0)
+                    {
+                        return [];
+                    }
+
+                    return DescribedRun(single, plan, (memory, tables) =>
+                    {
+                        ulong x = memory.Map<float>("x", xs.AsSpan(starts[expert] * k, m * k)), w = memory.Map<byte>("w", weight), y = memory.Map<float>("y", new float[m * N]);
+                        return ([x, w, y, tables, (ulong)m, N, (ulong)k, (ulong)units, (ulong)rowBytes], [y], [m * N], (blocks, (m + Rows - 1) / Rows));
+                    })[0];
                 }
 
-                return DescribedRun(single, plan, (memory, tables) =>
+                float[][] Run(int activation)
                 {
-                    ulong x = memory.Map<float>("x", xs.AsSpan(starts[expert] * k, m * k)), w = memory.Map<byte>("w", weight), y = memory.Map<float>("y", new float[m * N]);
-                    return ([x, w, y, tables, (ulong)m, N, (ulong)k, (ulong)units, (ulong)rowBytes], [y], [m * N], (blocks, (m + Rows - 1) / Rows));
-                })[0];
-            }
-
-            float[][] Run(int activation)
-            {
-                var image = DescribedImage(GcnKernels.DescribedExpertsKernel(plan, Rows, lanes, activation), isa);
-                return DescribedRun(image, plan, (memory, tables) =>
-                {
-                    ulong x = memory.Map<float>("x", xs), offsets = memory.Map<int>("offsets", starts), y = memory.Map<float>("y", new float[Total * N]);
-                    var values = new List<ulong> { x, offsets, y, tables, 0, 3, (ulong)k, N, (ulong)units, (ulong)rowBytes };
-                    ulong[] g = [.. gates.Select((b, e) => memory.Map<byte>($"gate{e}", b))], u = [.. ups.Select((b, e) => memory.Map<byte>($"up{e}", b))];
-                    for (int j = 0; j < GcnKernels.ExpertsPerLaunch; j++)
+                    var image = DescribedImage(GcnKernels.DescribedExpertsKernel(plan, Rows, lanes, activation, split), isa);
+                    return DescribedRun(image, plan, (memory, tables) =>
                     {
-                        values.Add(g[Math.Min(j, 2)]);
-                        if (activation >= 0)
+                        ulong x = memory.Map<float>("x", xs), offsets = memory.Map<int>("offsets", starts), y = memory.Map<float>("y", new float[Total * N]);
+                        var values = new List<ulong> { x, offsets, y, tables, 0, 3, (ulong)k, N, (ulong)units, (ulong)rowBytes };
+                        ulong[] g = [.. gates.Select((b, e) => memory.Map<byte>($"gate{e}", b))], u = [.. ups.Select((b, e) => memory.Map<byte>($"up{e}", b))];
+                        for (int j = 0; j < GcnKernels.ExpertsPerLaunch; j++)
                         {
-                            values.Add(u[Math.Min(j, 2)]);
+                            values.Add(g[Math.Min(j, 2)]);
+                            if (activation >= 0)
+                            {
+                                values.Add(u[Math.Min(j, 2)]);
+                            }
                         }
-                    }
 
-                    return ([.. values], [y], [Total * N], (blocks, (5 + Rows - 1) / Rows));
-                }, depth: 3);
-            }
+                        return ([.. values], [y], [Total * N], (blocks, (5 + Rows - 1) / Rows));
+                    }, depth: 3);
+                }
 
-            var product = Run(-1)[0];
-            for (int e = 0; e < 3; e++)
-            {
-                var expected = Alone(gates[e], e);
-                Check(MemoryMarshal.AsBytes(product.AsSpan(starts[e] * N, counts[e] * N)).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
-                    $"{what}: expert {e}'s rows of the product are not the few-row kernel's bits");
-            }
-
-            for (int activation = 0; activation < 4; activation++)
-            {
-                var hidden = Run(activation)[0];
-                var pointwise = DescribedImage(GcnKernels.Pointwise.Single(kernel => kernel.Name == GcnKernels.GatedKinds[activation]), isa);
+                var product = Run(-1)[0];
                 for (int e = 0; e < 3; e++)
                 {
-                    if (counts[e] == 0)
-                    {
-                        continue;
-                    }
+                    var expected = Alone(gates[e], e);
+                    Check(MemoryMarshal.AsBytes(product.AsSpan(starts[e] * N, counts[e] * N)).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
+                        $"{what}: expert {e}'s rows of the product are not the few-row kernel's bits");
+                }
 
-                    float[] gate = Alone(gates[e], e), up = Alone(ups[e], e);
-                    var expected = DescribedRun(pointwise, plan, (memory, _) =>
+                for (int activation = 0; activation < 4; activation++)
+                {
+                    var hidden = Run(activation)[0];
+                    var pointwise = DescribedImage(GcnKernels.Pointwise.Single(kernel => kernel.Name == GcnKernels.GatedKinds[activation]), isa);
+                    for (int e = 0; e < 3; e++)
                     {
-                        ulong ga = memory.Map<float>("gate", gate), ua = memory.Map<float>("up", up), y = memory.Map<float>("y", new float[gate.Length]);
-                        return ([ga, ua, y, (ulong)gate.Length], [y], [gate.Length], ((gate.Length + GcnKernels.PointwiseBlock - 1) / GcnKernels.PointwiseBlock, 1));
-                    })[0];
-                    Check(MemoryMarshal.AsBytes(hidden.AsSpan(starts[e] * N, counts[e] * N)).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
-                        $"{what}: expert {e}'s rows of the pair (activation {activation}) are not GatedActivation's bits of its own products");
+                        if (counts[e] == 0)
+                        {
+                            continue;
+                        }
+
+                        float[] gate = Alone(gates[e], e), up = Alone(ups[e], e);
+                        var expected = DescribedRun(pointwise, plan, (memory, _) =>
+                        {
+                            ulong ga = memory.Map<float>("gate", gate), ua = memory.Map<float>("up", up), y = memory.Map<float>("y", new float[gate.Length]);
+                            return ([ga, ua, y, (ulong)gate.Length], [y], [gate.Length], ((gate.Length + GcnKernels.PointwiseBlock - 1) / GcnKernels.PointwiseBlock, 1));
+                        })[0];
+                        Check(MemoryMarshal.AsBytes(hidden.AsSpan(starts[e] * N, counts[e] * N)).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
+                            $"{what}: expert {e}'s rows of the pair (activation {activation}) are not GatedActivation's bits of its own products");
+                    }
                 }
             }
         }
+
+        Console.WriteLine($"    split: {string.Join(", ", shared)}");
     }
 
     internal static void GcnDescribedGradient(Device device)

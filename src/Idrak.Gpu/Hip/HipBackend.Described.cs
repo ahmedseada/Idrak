@@ -24,16 +24,47 @@ internal sealed unsafe partial class HipBackend
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
     // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
-    // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), and the few-row lanes whose
-    // patterns a row's lanes share (16 lanes for each of GcnKernels.DescribedSplits).
+    // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), and the few-row forms whose
+    // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
-        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedKernelSlots = DescribedSplitFirst + 48;
+        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedKernelSlots = DescribedSplitFirst + FormSplitSlots * SplitForms;
+
+    // The few-row forms whose patterns a row's lanes may share, in their slots' order from DescribedSplitFirst: the plain
+    // kernel, the grouped of 2 and of 3 weights, the gate/up pair's of each activation, the residual and norm pass's, the
+    // experts' product's and gate/up pair's of each activation; each form's slots its 16 places for each split in turn.
+    private const int SplitPlain = 0, SplitMany = 1, SplitGated = 3, SplitAddNorm = 7, SplitExperts = 8, SplitExpertsGated = 9, SplitForms = 13, FormSplitSlots = 48;
 
     // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's too.
     private static int RowsPlace(int lane) => lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
 
-    // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
+    // A few-row form's way: its place (below 16: a lane a pattern), or 16 + 16 · the split's index in GcnKernels.DescribedSplits
+    // + the place (a pattern shared); of the plain kernel's lane `lane` (DescribedLanes', not the tile).
+    private static int Way(int lane) => lane >= DescribedSplitFirst ? 16 + lane - DescribedSplitFirst : lane;
+
+    // The ways a few-row form takes at m rows over rows of `units` patterns: the plain kernel's few-row lanes' (the launch
+    // of the fewest rows that hold m with each number of lanes, the formula's first; then the splits the type allows).
+    private static int[] FormWays(HipTypePlan plan, int m, int units) => [.. DescribedLanes(plan, Math.Min(m, 8), units).Where(lane => lane != DescribedTileLane).Select(Way)];
+
+    // The slot of a form's kernel at way `way`: below 16 its own slots' (`single` its place 0's), else the form's split slots'.
+    private static int FormSlot(int single, int form, int way) => way < 16 ? single + way : DescribedSplitFirst + FormSplitSlots * form + way - 16;
+
+    // A split slot's kernel (`rows`, `lanes`: its place's).
+    private static GcnKernelSource SplitSource(HipTypePlan plan, int lane, int rows, int lanes)
+    {
+        int at = lane - DescribedSplitFirst, form = at / FormSplitSlots, split = GcnKernels.DescribedSplits[at % FormSplitSlots / 16];
+        return form switch
+        {
+            SplitPlain => GcnKernels.DescribedRowsKernel(plan, rows, lanes, split),
+            < SplitGated => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + form - SplitMany, split),
+            < SplitAddNorm => GcnKernels.DescribedGatedKernel(plan, rows, lanes, form - SplitGated, split),
+            SplitAddNorm => GcnKernels.DescribedAddNormKernel(plan, rows, lanes, split: split),
+            SplitExperts => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1, split),
+            _ => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, form - SplitExpertsGated, split),
+        };
+    }
+
+    // A group's lanes: each product by its own measured lane (Split), or 1 + a way of the grouped kernel (FormWays).
     private const int Split = 0;
 
     // Every plan's state on this backend, at its plan's number (null until this backend uses it).
@@ -51,8 +82,8 @@ internal sealed unsafe partial class HipBackend
         public double? Rate;
 
         // The residual and norm pass's kernels over a gain kept as a per-element type: the gain type's plan's number, the
-        // lane's place, the kernel (null where it did not assemble or load), walked in order.
-        public readonly List<(int Gain, int Place, GcnFunction? Function)> GainKernels = [];
+        // pass's way (FormWays'), the kernel (null where it did not assemble or load), walked in order.
+        public readonly List<(int Gain, int Way, GcnFunction? Function)> GainKernels = [];
         private bool _typeRefused;
 
         public bool TypeRefused
@@ -182,7 +213,7 @@ internal sealed unsafe partial class HipBackend
             {
                 if (GcnKernels.DescribedSplitOffered(plan, lanes[l], splits[s]))
                 {
-                    list.Add(DescribedSplitFirst + 16 * s + 4 * r + l);
+                    list.Add(FormSlot(0, SplitPlain, 16 + 16 * s + 4 * r + l));
                 }
             }
         }
@@ -296,7 +327,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
-                    >= DescribedSplitFirst => GcnKernels.DescribedRowsKernel(plan, rows, lanes, GcnKernels.DescribedSplits[(lane - DescribedSplitFirst) / 16]),
+                    >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
                     >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
                     >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
                     >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),
@@ -464,8 +495,8 @@ internal sealed unsafe partial class HipBackend
 
         var state = Described(plan);
         int units = k / plan.PatternValues;
-        int[] candidates = [.. DescribedLanes(null, Math.Min(most, 8), units).Where(lane => lane < DescribedTileLane)];
-        int First(int lane) => activation >= 0 ? DescribedExpertsGatedFirst + 16 * activation + lane : DescribedExpertsFirst + lane;
+        int[] candidates = FormWays(plan, most, units);
+        int First(int way) => activation >= 0 ? FormSlot(DescribedExpertsGatedFirst + 16 * activation, SplitExpertsGated + activation, way) : FormSlot(DescribedExpertsFirst, SplitExperts, way);
         int[] runnable = [.. candidates.Where(lane => DescribedKernel(state, plan, First(lane)) is not null)];
         if (state.TypeRefused || runnable.Length == 0 || DescribedTables(state, plan) is not { } tables)
         {
@@ -475,7 +506,7 @@ internal sealed unsafe partial class HipBackend
         bool Run(int lane)
         {
             var function = DescribedKernel(state, plan, First(lane))!;
-            int perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[lane % 4]), groupRows = GcnKernels.DescribedRows[lane / 4];
+            int place = lane % 16, perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]), groupRows = GcnKernels.DescribedRows[place / 4];
             long blocks = (n + perBlock - 1) / perBlock, groups = (most + groupRows - 1) / groupRows;
             if (blocks > DeviceLimits.MaxGridDimX || groups > DeviceLimits.MaxGridDimY || Math.Min(GcnKernels.ExpertsPerLaunch, experts.Length) > DeviceLimits.MaxGridDimZ)
             {
@@ -585,7 +616,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         var key = kind == 0 ? GatedKey(plan, detail, m, n, k) : AddNormKey(plan, m, n, k);
-        return Tuning.TryKnown(key, GroupCandidates(m, k / plan.PatternValues), out int lane) ? lane != Split : null;
+        return Tuning.TryKnown(key, GroupCandidates(plan, m, k / plan.PatternValues), out int lane) ? lane != Split : null;
     }
 
     // The residual and norm pass's measured choice's key.
@@ -614,7 +645,7 @@ internal sealed unsafe partial class HipBackend
         var key = AddNormKey(plan, m, n, k) with { E = gainPlan?.KeyNumber ?? 0 };
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         using var point = GroupPoint();                                    // the pass's choice and its product's at one point of the pass
-        int[] candidates = GroupCandidates(m, units);
+        int[] candidates = GroupCandidates(plan, m, units);
         int[] runnable = [.. candidates.Where(c => c == Split || AddNormKernel(state, plan, c - 1, gainPlan, gainRead) is not null)];
         if (runnable.Length > 1 && !Tuning.TryKnown(key, runnable, out _))
         {
@@ -634,9 +665,9 @@ internal sealed unsafe partial class HipBackend
                 return true;
             }
 
-            int place = lane - 1, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
+            int way = lane - 1, place = way % 16, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
             long blocks = (n + perBlock - 1) / perBlock;
-            if (rows < m || blocks > DeviceLimits.MaxGridDimX || AddNormKernel(state, plan, place, gainPlan, gainRead) is not { } function
+            if (rows < m || blocks > DeviceLimits.MaxGridDimX || AddNormKernel(state, plan, way, gainPlan, gainRead) is not { } function
                 || DescribedTables(state, plan) is not { } tables)
             {
                 return false;
@@ -662,21 +693,21 @@ internal sealed unsafe partial class HipBackend
     private static TuneKey GatedKey(HipTypePlan plan, int activation, int m, int n, int k) =>
         new(TuneOp.ProductRoute, 7200 + activation, m, n, k, n, 0, plan.KeyNumber);
 
-    // The residual and norm pass's kernel at lane place `place`: over a float32 gain (gainPlan null) the type's own slot,
+    // The residual and norm pass's kernel at way `way` (FormWays'): over a float32 gain (gainPlan null) the type's own slot,
     // over a gain kept as a per-element type the one for that type (made the first time, kept in the type's list); null
     // where it does not assemble or load.
-    private GcnFunction? AddNormKernel(DescribedState state, HipTypePlan plan, int place, HipTypePlan? gainPlan, GcnKernels.ElementRead? gainRead)
+    private GcnFunction? AddNormKernel(DescribedState state, HipTypePlan plan, int way, HipTypePlan? gainPlan, GcnKernels.ElementRead? gainRead)
     {
         if (gainPlan is null || gainRead is null)
         {
-            return DescribedKernel(state, plan, DescribedAddNormFirst + place);
+            return DescribedKernel(state, plan, FormSlot(DescribedAddNormFirst, SplitAddNorm, way));
         }
 
         lock (state.Gate)
         {
             foreach (var (gain, at, function) in state.GainKernels)
             {
-                if (gain == gainPlan.Number && at == place)
+                if (gain == gainPlan.Number && at == way)
                 {
                     return function;
                 }
@@ -685,7 +716,8 @@ internal sealed unsafe partial class HipBackend
             GcnFunction? made = null;
             try
             {
-                var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber);
+                int place = way % 16, split = way < 16 ? 1 : GcnKernels.DescribedSplits[way / 16 - 1];
+                var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber, split);
                 var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
                 made = LoadGcn(target =>
                 {
@@ -698,25 +730,22 @@ internal sealed unsafe partial class HipBackend
                 ReportKernelsFailed(string.Create(CultureInfo.InvariantCulture, $"the residual and norm pass over a gain kept as a type: {e.Message}"));
             }
 
-            state.GainKernels.Add((gainPlan.Number, place, made));
+            state.GainKernels.Add((gainPlan.Number, way, made));
             return made;
         }
     }
 
-    // A group's candidates: the split (the formula's), then the grouped kernel at each number of lanes (the launch of the
-    // fewest rows that hold m), the single product's formula first among them.
-    private static int[] GroupCandidates(int m, int units)
-    {
-        int[] single = DescribedLanes(null, m, units);
-        return [Split, .. single.Where(lane => lane < DescribedTileLane).Select(lane => 1 + lane)];
-    }
+    // A group's candidates: the split (the formula's), then the grouped kernel at each of its ways (FormWays: the launch of
+    // the fewest rows that hold m at each number of lanes, the single product's formula first, then the patterns shared),
+    // each 1 + its way.
+    private static int[] GroupCandidates(HipTypePlan plan, int m, int units) => [Split, .. FormWays(plan, m, units).Select(way => 1 + way)];
 
     // The group's choice at `key`: measured once (each product's own lane measured first, so the split runs them as they
     // would run alone), the split while nothing can be measured.
     private int GroupChoice(TuneKey key, HipTypePlan plan, DescribedState state, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] group, int units,
         int activation, Action<int> run)
     {
-        int[] candidates = GroupCandidates(m, units);
+        int[] candidates = GroupCandidates(plan, m, units);
         int[] runnable = [.. candidates.Where(c => c == Split || DescribedKernel(state, plan, GroupSlot(c - 1, group.Length, activation)) is not null)];
         if (runnable.Length > 1 && !Tuning.TryKnown(key, runnable, out _))
         {
@@ -729,11 +758,11 @@ internal sealed unsafe partial class HipBackend
         return Tune(key, runnable, 0, run, inPass: true);
     }
 
-    // A grouped kernel's place: the grouped kernels of `products` weights (activation −1) or the gate/up pair's.
-    private static int GroupSlot(int lane, int products, int activation) =>
-        activation >= 0 ? DescribedGatedFirst + 16 * activation + lane : DescribedManyFirst + 16 * (products - 2) + lane;
+    // A grouped kernel's slot at way `way`: the grouped kernels' of `products` weights (activation −1) or the gate/up pair's.
+    private static int GroupSlot(int way, int products, int activation) =>
+        activation >= 0 ? FormSlot(DescribedGatedFirst + 16 * activation, SplitGated + activation, way) : FormSlot(DescribedManyFirst + 16 * (products - 2), SplitMany + products - 2, way);
 
-    // Lane `lane` of a group (Split, or 1 + a few-row lane's place), launched; false where it does not run here.
+    // Lane `lane` of a group (Split, or 1 + a way of its grouped kernel), launched; false where it does not run here.
     private bool RunGroup(int lane, DescribedState state, HipTypePlan plan, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] group, int units,
         int rowBytes, int activation, Storage? hidden)
     {
@@ -755,8 +784,8 @@ internal sealed unsafe partial class HipBackend
             return true;
         }
 
-        int place = lane - 1, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
-        if (DescribedKernel(state, plan, GroupSlot(place, group.Length, activation)) is not { } function || DescribedTables(state, plan) is not { } tables)
+        int way = lane - 1, place = way % 16, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
+        if (DescribedKernel(state, plan, GroupSlot(way, group.Length, activation)) is not { } function || DescribedTables(state, plan) is not { } tables)
         {
             return false;
         }

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Numerics;
 
 namespace Idrak.Gpu.Hip;
 
@@ -82,6 +83,9 @@ internal sealed class HipTypePlan
     // (For), each a plan of its own number. Empty for a plan of fewer units a pattern itself.
     private readonly HipTypePlan?[] _narrower;
 
+    // SplitSteps' answers for 2, 4, 8 and 16 lanes a pattern, worked out once (a product's lanes ask on every call).
+    private readonly int[]?[] _splitSteps;
+
     private HipTypePlan(TypeDescription d, int pattern = 0, HipTypePlan? main = null)
     {
         Description = d;
@@ -105,6 +109,11 @@ internal sealed class HipTypePlan
         var tables = new List<float>();
         Reason = Compile(d, tables);
         Tables = [.. tables];
+        _splitSteps = new int[]?[4];
+        for (int i = 0; i < _splitSteps.Length; i++)
+        {
+            _splitSteps[i] = StepsOf(2 << i);
+        }
     }
 
     /// <summary>The plan <paramref name="description"/> holds, made the first time.</summary>
@@ -210,9 +219,12 @@ internal sealed class HipTypePlan
     /// (a run of every lane within one chunk of each). Null where the pattern does not lie so: a periodic plan or one not
     /// on whole words, runs that do not tile the pattern, a code read as several values or a radix's digits, values of other field lists, a
     /// field a lane's offset does not move alike for every value or by whole words, a factor whose chunk differs between
-    /// the lanes of a run or that reads a value at a time.
+    /// the lanes of a run or that reads a value at a time. The array is shared: not to be written.
     /// </summary>
-    public int[]? SplitSteps(int split)
+    public int[]? SplitSteps(int split) => split is 2 or 4 or 8 or 16 ? _splitSteps[BitOperations.Log2((uint)split) - 1] : StepsOf(split);
+
+    // SplitSteps worked out.
+    private int[]? StepsOf(int split)
     {
         if (!Readable || Periodic || !WordPatterns || split < 2 || PatternValues % (SplitRun * split) != 0 || Code.Width != 1 || Fields.Length != PatternValues)
         {
