@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Idrak.Abstraction.Devices;
 using static Idrak.Gpu.Hip.HipRuntime;
 
@@ -187,23 +188,27 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    // Keeps the decisions handed back (each where its record still holds the set's code), logged with IDRAK_TUNE_LOG.
-    // Under _retimeLock.
+    // Keeps the decisions handed back (each where its record still holds the set's code), logged with IDRAK_TUNE_LOG in
+    // CUDA's words (how the tie was re-timed, each lane's device time). Under _retimeLock.
     private void KeepDecided()
     {
-        foreach (var (key, value) in _decided)
+        foreach (var (key, value, how) in _decided)
         {
             if (Tuning.Keep(key, value) && LogTuning)
             {
-                Console.Error.WriteLine($"idrak tune hip {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass) -> {value}");
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}) -> {value}"));
             }
         }
 
         _decided.Clear();
     }
 
-    // IDRAK_TUNE_LOG=1: the pass's decisions on the error stream, as CUDA's and Vulkan's tuners log theirs.
-    private static readonly bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
+    /// <summary>
+    /// IDRAK_TUNE_LOG=1: every measured choice (its candidates' times to the formula's, a tie re-timed head to head), every
+    /// tie's decision in the pass and every choice lent, on the error stream in CUDA's words.
+    /// </summary>
+    internal static readonly bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
     /// <summary>Whether a tie is still re-timed in the real pass or over prompt passes (a bench's fill runs on while one is).</summary>
     public override bool ChoicesOpen => Autotune && Tuning.Retimes.Pending;

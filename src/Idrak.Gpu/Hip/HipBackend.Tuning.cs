@@ -119,12 +119,19 @@ internal sealed unsafe partial class HipBackend
             try
             {
                 var tied = inPass && CanRetime ? new List<int>() : null;
-                int chosen = MeasureOnDevice(candidates, formula, run, tied);
+                var medians = LogTuning ? new float[candidates.Length] : null;
+                var confirmation = LogTuning ? new float[1] : null;
+                int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation);
                 // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the
                 // set's code until the pass decides, the winner running until then.
                 int value = tied is { Count: > 1 } ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden) : chosen;
                 table.Record(key, value);
                 table.Retimes.Measured();                                  // inside a prompt's pass: that pass is no sample
+                if (medians is not null)
+                {
+                    LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass);
+                }
+
                 return chosen;
             }
             finally
@@ -134,9 +141,24 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    // A measured choice in CUDA's log's words (IDRAK_TUNE_LOG): each candidate's median time to the formula's choice, the
+    // confirmation, a tie re-timed head to head and where it is re-timed again (`value`: the record, a set's code there).
+    private static void LogMeasured(TuneKey key, int[] candidates, int formula, int chosen, int value, float[] medians, float confirmed, List<int>? tied, bool inPass)
+    {
+        bool retimed = HipRetimes.IsCode(value), wholePasses = StepRetimes.IsPassCode(value, out _);
+        string where = !retimed ? inPass ? " (no place to re-time it in the pass or step)" : "" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
+        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (warm): ")
+            + string.Join(", ", candidates.Select((c, i) => string.Create(CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
+            + string.Create(CultureInfo.InvariantCulture, $" (time / formula {candidates[Math.Max(formula, 0)]}'s)")
+            + (float.IsNaN(confirmed) ? "" : string.Create(CultureInfo.InvariantCulture, $", timed again {confirmed:F3}"))
+            + (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => candidates[i]))} re-timed head to head{where}")
+            + string.Create(CultureInfo.InvariantCulture, $" -> {chosen}"));
+    }
+
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
-    // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices.
-    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null)
+    // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices;
+    // `medians` and `confirmation` (where given) each candidate's median time to the formula's and the confirmation (the log's).
+    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null)
     {
         MakeCurrent();
         if (_tuneEvents.Start == IntPtr.Zero)
@@ -168,7 +190,7 @@ internal sealed unsafe partial class HipBackend
                 float ms;
                 Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
                 return ms;
-            }, tied);
+            }, tied, medians, confirmation);
         }
         finally
         {
@@ -184,7 +206,8 @@ internal sealed unsafe partial class HipBackend
     /// receives the tie its head to head settled: indices into the candidates, the winner first). Pure, so tests run it
     /// with a made-up timer.
     /// </summary>
-    internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null)
+    internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null, float[]? medians = null,
+        float[]? confirmation = null)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
@@ -205,7 +228,7 @@ internal sealed unsafe partial class HipBackend
             repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold: false);
         }
 
-        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i], tied: tied)];
+        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i], medians: medians, confirmation: confirmation, tied: tied)];
     }
 
     // ---- Sharing between a cluster's ranks (ClusterOptions.ShareTuning) -----------------------------------------------------
@@ -340,6 +363,7 @@ internal sealed class HipTuningTable
     internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null)
     {
         int code = 0;
+        bool lent = false;
         lock (_gate)
         {
             if (_tuned.TryGetValue(key, out value))
@@ -364,9 +388,20 @@ internal sealed class HipTuningTable
                 if (candidates.Length > 1 && NearestLocked(key, candidates, out value))
                 {
                     _tuned[key] = value | Lent;
-                    return true;
+                    lent = true;
                 }
             }
+        }
+
+        if (lent)
+        {
+            if (HipBackend.LogTuning)
+            {
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (lent by the nearest measured class of its shape, not saved) -> {value}"));
+            }
+
+            return true;
         }
 
         if (code != 0)

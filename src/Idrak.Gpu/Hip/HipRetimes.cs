@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Cuda;
 
@@ -34,8 +35,11 @@ internal sealed class HipRetimes
     private int _passActive = -1, _passAt, _passThread;
     private bool _passOpen, _passMeasured, _passesMarked;
 
-    /// <summary>A set's decision for the caller to keep: its choice's key and the lane decided.</summary>
-    internal readonly record struct Decided(TuneKey Key, int Value);
+    /// <summary>A set's decision for the caller to keep: its choice's key, the lane decided and how (CUDA's log's words, IDRAK_TUNE_LOG).</summary>
+    internal readonly record struct Decided(TuneKey Key, int Value, string How);
+
+    // Each segment set's decision as the log reads it, made when it decides (by place).
+    private readonly string?[] _how = new string?[PassRetimes.Capacity];
 
     /// <summary>Whether <paramref name="value"/> is a set's code (its choice's record holds it until the pass decides).</summary>
     internal static bool IsCode(int value) => PassRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _);
@@ -150,7 +154,9 @@ internal sealed class HipRetimes
             _sets.Drain(clock);
             for (int ready; (ready = _sets.Ready()) >= 0;)
             {
-                _sets[ready].Decide(new float[_sets[ready].Lanes.Length]);
+                var means = new float[_sets[ready].Lanes.Length];
+                int groups = _sets[ready].Decide(means);
+                _how[ready] = SegmentsHow(_sets[ready], groups, means);
             }
 
             if (_sets.AllDecided)
@@ -159,7 +165,8 @@ internal sealed class HipRetimes
                 {
                     if (_sets.At(i) is { } done)
                     {
-                        decided.Add(new Decided(_keys[i], done.Value));
+                        decided.Add(new Decided(_keys[i], done.Value, _how[i] ?? "tie re-timed in the pass"));
+                        _how[i] = null;
                         _sets.Release(i);
                     }
                 }
@@ -284,7 +291,18 @@ internal sealed class HipRetimes
     // Whole-pass set `index`'s decision into `decided`, the set released. Under the gate.
     private void KeepPass(int index, List<Decided> decided)
     {
-        decided.Add(new Decided(_passKeys[index], _passSets.Value(index)));
+        var lanes = _passSets.Lanes(index);
+        var medians = _passSets.Medians(index);
+        string how = "tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time "
+                     + string.Join(", ", lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")));
+        decided.Add(new Decided(_passKeys[index], _passSets.Value(index), how));
         _passSets.Release(index);
     }
+
+    // A segment set's decision in CUDA's log's words: its groups of uses and each lane's mean device time a sample.
+    private static string SegmentsHow(TieRetime set, int groups, float[] means) => "tie re-timed in the pass: " + (groups == 0
+        ? string.Create(CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
+        : string.Create(CultureInfo.InvariantCulture,
+              $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ")
+          + string.Join(", ", set.Lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us"))));
 }

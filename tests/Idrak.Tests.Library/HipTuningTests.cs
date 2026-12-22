@@ -111,7 +111,7 @@ internal abstract partial class Tests
             int Turn(int c)
             {
                 int lane = retimes.Use(c, ++launches, clock, decided);
-                foreach (var (k, v) in decided)
+                foreach (var (k, v, _) in decided)
                 {
                     table.Keep(k, v);
                 }
@@ -161,7 +161,7 @@ internal abstract partial class Tests
 
                 timedPasses += timed ? 1 : 0;
                 whole.PassEnds(timed ? ms : float.NaN, decided);
-                foreach (var (k, v) in decided)
+                foreach (var (k, v, _) in decided)
                 {
                     passes.Keep(k, v);
                 }
@@ -227,7 +227,7 @@ internal abstract partial class Tests
         int Turn(int code)
         {
             int lane = retimes.Use(code, point, clock, decided);
-            foreach (var (k, v) in decided)
+            foreach (var (k, v, _) in decided)
             {
                 table.Keep(k, v);
             }
