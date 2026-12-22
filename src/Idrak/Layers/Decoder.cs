@@ -121,7 +121,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 {
     private Tensor _cos = null!;
     private Tensor _sin = null!;
-    private readonly Dictionary<int, Tensor> _masks = [];
+    private readonly List<(int T, int Repeats, Tensor Mask)> _masks = [];         // the causal masks made, by size, walked in order
     private Tensor? _iota;
 
     // The query, key and value projections, built once: read by every forward without a new array per call.
@@ -761,8 +761,14 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // length below the diagonal on), cached per size.
     private Tensor CausalMask(int t, int repeats)
     {
-        int key = t * 1024 + repeats;
-        if (_masks.TryGetValue(key, out var mask) && mask.Device == Query.Device)
+        int at = 0;
+        while (at < _masks.Count && (_masks[at].T != t || _masks[at].Repeats != repeats))
+        {
+            at++;
+        }
+
+        Tensor? mask = at < _masks.Count ? _masks[at].Mask : null;
+        if (mask is not null && mask.Device == Query.Device)
         {
             return mask;
         }
@@ -783,7 +789,16 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         }
 
         mask?.Dispose();
-        _masks[key] = mask = Tensor.Persistent(values, [repeats * t, t], Query.Device, requiresGrad: false);
+        mask = Tensor.Persistent(values, [repeats * t, t], Query.Device, requiresGrad: false);
+        if (at < _masks.Count)
+        {
+            _masks[at] = (t, repeats, mask);
+        }
+        else
+        {
+            _masks.Add((t, repeats, mask));
+        }
+
         return mask;
     }
 
@@ -798,7 +813,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         }
 
         // The masks and positions made on the old device are made again on the new one when needed.
-        foreach (var mask in _masks.Values)
+        foreach (var (_, _, mask) in _masks)
         {
             mask.Dispose();
         }
@@ -817,7 +832,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             _cos = _sin = null!;
         }
 
-        foreach (var mask in _masks.Values)
+        foreach (var (_, _, mask) in _masks)
         {
             mask.Dispose();
         }
@@ -1405,22 +1420,45 @@ public sealed class Scale(float factor) : Module
 /// </summary>
 internal static class RopeTables
 {
-    private sealed class Entry(Tensor cos, Tensor sin)
+    private sealed class Entry(RopeSettings rope, int headDim, int maxPositions, Device device, Tensor cos, Tensor sin)
     {
+        public RopeSettings Rope { get; } = rope;
+        public int HeadDim { get; } = headDim;
+        public int MaxPositions { get; } = maxPositions;
+        public Device Device { get; } = device;
         public Tensor Cos { get; } = cos;
         public Tensor Sin { get; } = sin;
         public int Users;
+
+        public bool Is(RopeSettings rope, int headDim, int maxPositions, Device device) =>
+            HeadDim == headDim && MaxPositions == maxPositions && Device.Equals(device) && Rope.Equals(rope);
     }
 
-    private static readonly Dictionary<(RopeSettings, int, int, Device), Entry> Tables = new();
+    // The tables in use, walked in order under the gate (a model's layers share one or two).
+    private static readonly List<Entry> Tables = [];
     private static readonly Lock Gate = new();
+
+    // The entry of these settings in Tables, or -1. Under the gate.
+    private static int IndexOf(RopeSettings rope, int headDim, int maxPositions, Device device)
+    {
+        for (int i = 0; i < Tables.Count; i++)
+        {
+            if (Tables[i].Is(rope, headDim, maxPositions, device))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 
     public static (Tensor Cos, Tensor Sin) Acquire(RopeSettings rope, int headDim, int maxPositions, Device device)
     {
-        var key = (rope, headDim, maxPositions, device);
         lock (Gate)
         {
-            if (!Tables.TryGetValue(key, out var entry))
+            int at = IndexOf(rope, headDim, maxPositions, device);
+            var entry = at >= 0 ? Tables[at] : null;
+            if (entry is null)
             {
                 // The scaled frequencies (per position for a scaling that depends on it), and the attention factor on both
                 // tables, as transformers multiplies cos and sin by it.
@@ -1439,9 +1477,9 @@ internal static class RopeTables
                         sin[p * half + i] = (float)(PortableMath.Sin(angle) * factor);
                     }
                 });
-                entry = new Entry(Tensor.Persistent(cos, [maxPositions, half], device, requiresGrad: false),
+                entry = new Entry(rope, headDim, maxPositions, device, Tensor.Persistent(cos, [maxPositions, half], device, requiresGrad: false),
                     Tensor.Persistent(sin, [maxPositions, half], device, requiresGrad: false));
-                Tables[key] = entry;
+                Tables.Add(entry);
             }
 
             entry.Users++;
@@ -1451,12 +1489,12 @@ internal static class RopeTables
 
     public static void Release(RopeSettings rope, int headDim, int maxPositions, Device device)
     {
-        var key = (rope, headDim, maxPositions, device);
         lock (Gate)
         {
-            if (Tables.TryGetValue(key, out var entry) && --entry.Users == 0)
+            int at = IndexOf(rope, headDim, maxPositions, device);
+            if (at >= 0 && Tables[at] is var entry && --entry.Users == 0)
             {
-                Tables.Remove(key);
+                Tables.RemoveAt(at);
                 entry.Cos.Dispose();
                 entry.Sin.Dispose();
             }

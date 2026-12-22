@@ -22,8 +22,10 @@ public sealed class PaddedSequences : IDisposable
 
     private readonly int[] _lengths;
     private readonly Device _device;
-    private readonly Dictionary<int, Tensor> _byChannels = [];
-    private readonly Dictionary<int, Tensor> _keys = [];
+    // The masks made so far, each by the channel (or head) count it was made for, walked in order: a model's layers ask for
+    // one or two counts.
+    private readonly List<(int Channels, Tensor Mask)> _byChannels = [];
+    private readonly List<(int Heads, Tensor Keys)> _keys = [];
     private Tensor? _rows;
 
     /// <summary>The batch of <paramref name="lengths"/>, each at most <paramref name="length"/> (the padded length), on <paramref name="device"/>.</summary>
@@ -60,20 +62,25 @@ public sealed class PaddedSequences : IDisposable
     /// <summary>The mask [B, channels, T]: 1 within each sequence's length, 0 after.</summary>
     public Tensor Of(int channels)
     {
-        if (!_byChannels.TryGetValue(channels, out var mask))
+        foreach (var made in _byChannels)
         {
-            var values = new float[Batch * channels * Length];
-            for (int b = 0; b < Batch; b++)
+            if (made.Channels == channels)
             {
-                for (int c = 0; c < channels; c++)
-                {
-                    values.AsSpan((b * channels + c) * Length, _lengths[b]).Fill(1f);
-                }
+                return made.Mask;
             }
-
-            _byChannels[channels] = mask = TensorScope.Untrack(Tensor.From(values, [Batch, channels, Length], _device));
         }
 
+        var values = new float[Batch * channels * Length];
+        for (int b = 0; b < Batch; b++)
+        {
+            for (int c = 0; c < channels; c++)
+            {
+                values.AsSpan((b * channels + c) * Length, _lengths[b]).Fill(1f);
+            }
+        }
+
+        var mask = TensorScope.Untrack(Tensor.From(values, [Batch, channels, Length], _device));
+        _byChannels.Add((channels, mask));
         return mask;
     }
 
@@ -106,23 +113,28 @@ public sealed class PaddedSequences : IDisposable
     /// <summary>The attention bias [B·heads, T, T]: 0 where the key is within its sequence, -1e4 where it is padding (a masked fill before the softmax).</summary>
     public Tensor Keys(int heads)
     {
-        if (!_keys.TryGetValue(heads, out var keys))
+        foreach (var made in _keys)
         {
-            var values = new float[Batch * heads * Length * Length];
-            for (int b = 0; b < Batch; b++)
+            if (made.Heads == heads)
             {
-                for (int h = 0; h < heads; h++)
-                {
-                    for (int i = 0; i < Length; i++)
-                    {
-                        values.AsSpan(((b * heads + h) * Length + i) * Length + _lengths[b], Length - _lengths[b]).Fill(-1e4f);
-                    }
-                }
+                return made.Keys;
             }
-
-            _keys[heads] = keys = TensorScope.Untrack(Tensor.From(values, [Batch * heads, Length, Length], _device));
         }
 
+        var values = new float[Batch * heads * Length * Length];
+        for (int b = 0; b < Batch; b++)
+        {
+            for (int h = 0; h < heads; h++)
+            {
+                for (int i = 0; i < Length; i++)
+                {
+                    values.AsSpan(((b * heads + h) * Length + i) * Length + _lengths[b], Length - _lengths[b]).Fill(-1e4f);
+                }
+            }
+        }
+
+        var keys = TensorScope.Untrack(Tensor.From(values, [Batch * heads, Length, Length], _device));
+        _keys.Add((heads, keys));
         return keys;
     }
 
@@ -148,12 +160,12 @@ public sealed class PaddedSequences : IDisposable
     /// <summary>Releases the masks: after the pass's backward step, which reads them.</summary>
     public void Dispose()
     {
-        foreach (var mask in _byChannels.Values)
+        foreach (var (_, mask) in _byChannels)
         {
             mask.Dispose();
         }
 
-        foreach (var keys in _keys.Values)
+        foreach (var (_, keys) in _keys)
         {
             keys.Dispose();
         }

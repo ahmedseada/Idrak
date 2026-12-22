@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using Idrak.Models;
 
 namespace Idrak.Layers;
@@ -19,7 +18,11 @@ public sealed class RelativePositionAttention : Module
     private readonly Linear _q, _k, _v, _out;
     private readonly float[]? _relK, _relV;                                      // [2w + 1, d] each
     private readonly Tensor? _relKParameter, _relVParameter, _zeroRow;          // training: the relative embeddings [2w + 1, d] as parameters, and a zero row [1, d]
-    private readonly ConcurrentDictionary<int, (float[] RelK, float[] RelV, int[] Offsets)> _byLength = new();
+
+    // The host tables sliced for each length T so far, by T: read without a lock, grown and filled under one (each length
+    // sliced once), a new array or table published with Volatile.
+    private RelativeTables?[] _byLength = [];
+    private readonly Lock _tablesGate = new();
 
     // Speaking from embeddings kept as their checkpoint stores them (a type of one value a block): the keys' and values'
     // stored bytes [2w + 1, d] (StoredRelative), read by the products of stored weights through their type, never widened.
@@ -168,10 +171,10 @@ public sealed class RelativePositionAttention : Module
             return StoredRelative(q, v, scores, batch, t, mask);
         }
 
-        var tables = _relK is null ? default : _byLength.GetOrAdd(t, BuildTables);
+        var tables = _relK is null ? null : TablesFor(t);
         if (_relK is not null)
         {
-            var relK = RelativeTable(_relKParameter, tables.RelK, tables.Offsets, t, d, x.Device);
+            var relK = RelativeTable(_relKParameter, tables!.RelK, tables.Offsets, t, d, x.Device);
             var relative = q.MatMul(relK, transposeB: true);                    // [B·h, T, 2T - 1]: query i against offset r - (T - 1)
             scores = scores + RelativeToAbsolute(relative, bh, t, x.Device);
         }
@@ -185,7 +188,7 @@ public sealed class RelativePositionAttention : Module
         var output = probs.MatMul(v);                                            // [B·h, T, d]
         if (_relV is not null)
         {
-            output = output + AbsoluteToRelative(probs, bh, t, x.Device).MatMul(RelativeTable(_relVParameter, tables.RelV, tables.Offsets, t, d, x.Device));
+            output = output + AbsoluteToRelative(probs, bh, t, x.Device).MatMul(RelativeTable(_relVParameter, tables!.RelV, tables.Offsets, t, d, x.Device));
         }
 
         return _out.Forward(output.Reshape(batch, h, t, d).Permute(0, 2, 1, 3).Reshape(batch * t, c));
@@ -264,6 +267,40 @@ public sealed class RelativePositionAttention : Module
         parameter is null
             ? Tensor.From(host, [2 * t - 1, d], device)
             : Tensor.Concat([parameter, _zeroRow!], 0).EmbeddingLookup(Tensor.Indices(offsets, device));
+
+    // The tables for T queries: the ones sliced before, or sliced now under the lock and kept.
+    private RelativeTables TablesFor(int t)
+    {
+        var byLength = Volatile.Read(ref _byLength);
+        if (t < byLength.Length && Volatile.Read(ref byLength[t]) is { } tables)
+        {
+            return tables;
+        }
+
+        lock (_tablesGate)
+        {
+            byLength = _byLength;
+            if (t < byLength.Length && byLength[t] is { } made)
+            {
+                return made;
+            }
+
+            if (t >= byLength.Length)
+            {
+                var grown = new RelativeTables?[Math.Max(t + 1, 2 * byLength.Length)];
+                byLength.CopyTo(grown, 0);
+                byLength = grown;
+            }
+
+            var (relK, relV, offsets) = BuildTables(t);
+            var built = new RelativeTables(relK, relV, offsets);
+            Volatile.Write(ref byLength[t], built);
+            Volatile.Write(ref _byLength, byLength);
+            return built;
+        }
+    }
+
+    private sealed record RelativeTables(float[] RelK, float[] RelV, int[] Offsets);
 
     // The relative embeddings for T queries: offset r in [0, 2T - 2] is key j = i + r - (T - 1).
     private (float[] RelK, float[] RelV, int[] Offsets) BuildTables(int t)

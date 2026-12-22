@@ -393,16 +393,16 @@ public sealed class ImagePrefillInputs : IDisposable
 
         // One pair of rotary rows per rotary setting with several axes (every position of every row placed by the rule,
         // text-only rows too), and the index the layers read them by.
-        var rotary = decoder.Descendants().OfType<CausalSelfAttention>().Where(a => a.Rope?.Sections is not null)
+        (RopeSettings Rope, int HeadDim, Tensor Cos, Tensor Sin)[] rotary = [.. decoder.Descendants().OfType<CausalSelfAttention>().Where(a => a.Rope?.Sections is not null)
             .Select(a => (Rope: a.Rope!, a.HeadDim)).Distinct()
-            .ToDictionary(r => r, r => (Tensor.PersistentZeros([batch * steps, r.Rope.Scaled(r.HeadDim).Frequencies.Length], device),
-                Tensor.PersistentZeros([batch * steps, r.Rope.Scaled(r.HeadDim).Frequencies.Length], device)));
+            .Select(r => (r.Rope, r.HeadDim, Tensor.PersistentZeros([batch * steps, r.Rope.Scaled(r.HeadDim).Frequencies.Length], device),
+                Tensor.PersistentZeros([batch * steps, r.Rope.Scaled(r.HeadDim).Frequencies.Length], device)))];
         var buffers = new ImageBlocks.Buffers(Tensor.PersistentZeros([imageTokens, dim], device),
             Tensor.Empty([batch * steps], device, zeroed: true, track: false),
-            windows.ToDictionary(w => w, _ => (Tensor.PersistentZeros([batch * steps], device), Tensor.PersistentZeros([batch * steps], device))))
+            [.. windows.Select(w => (w, Tensor.PersistentZeros([batch * steps], device), Tensor.PersistentZeros([batch * steps], device)))])
         {
             Rotary = rotary,
-            RotaryIndex = rotary.Count == 0 ? null : Tensor.Persistent([.. Enumerable.Range(0, batch * steps).Select(i => (float)i)], [batch * steps], device, requiresGrad: false),
+            RotaryIndex = rotary.Length == 0 ? null : Tensor.Persistent([.. Enumerable.Range(0, batch * steps).Select(i => (float)i)], [batch * steps], device, requiresGrad: false),
         };
         return new ImagePrefillInputs(new ImageBlocks(batch, steps, dim, [], attention, null, buffers), first);
     }
@@ -490,14 +490,15 @@ internal sealed class ImageBlocks
     private List<(int Start, int Length)>[] _blocks = [];
     private IReadOnlyList<IReadOnlyList<int>>? _segments;
 
-    // The key ranges last computed for each window (with the offset and row starts they were for): every attention layer of
-    // a pass with that window asks for the same ones, so the host computes them once per pass, not once per layer.
-    private readonly Dictionary<int, (int Offset, int[]? RowStarts, float[] Starts, float[] Ends)> _spanValues = [];
-    private readonly Dictionary<int, (int Offset, int[]? RowStarts, int KeyRows, float[] Mask)> _maskValues = [];
+    // The key ranges last computed for each window (with the offset and row starts they were for), one entry per window
+    // walked in order (a decoder attends with one or two): every attention layer of a pass with that window asks for the
+    // same ones, so the host computes them once per pass, not once per layer.
+    private readonly List<(int Window, int Offset, int[]? RowStarts, float[] Starts, float[] Ends)> _spanValues = [];
+    private readonly List<(int Window, int Offset, int[]? RowStarts, int KeyRows, float[] Mask)> _maskValues = [];
 
-    // The device copies of those host tables (by the array copied), while KeepOnDevice: one upload per table and pass
-    // instead of one per attention layer; freed by ReleaseDevice.
-    private readonly Dictionary<float[], Tensor> _uploaded = new(ReferenceEqualityComparer.Instance);
+    // The device copies of those host tables (each by the array copied, found by reference), while KeepOnDevice: one upload
+    // per table and pass instead of one per attention layer; freed by ReleaseDevice. A pass holds a few tables.
+    private readonly List<(float[] Values, Tensor Copy)> _uploaded = [];
 
     // Multi-axis rotary positions (images whose features carry axis positions): each row's first rotary position and
     // first real token (a cached pass; 0 and 0 without a cache), every token's position on each axis [axes · batch ·
@@ -507,7 +508,7 @@ internal sealed class ImageBlocks
     private float[]? _axisPositions;
     private int[]? _rotaryEnds;
     private float[]? _rotaryIndex;
-    private readonly Dictionary<(RopeSettings Rope, int HeadDim), (float[] Cos, float[] Sin)> _rotaryRows = [];
+    private readonly List<(RopeSettings Rope, int HeadDim, float[] Cos, float[] Sin)> _rotaryRows = [];
 
     public ImageBlocks(int batch, int steps, int dim, IReadOnlyList<PromptImage> images, IImageAttentionRule rule, IReadOnlyList<IReadOnlyList<int>>? segments,
         Buffers? buffers = null)
@@ -582,7 +583,7 @@ internal sealed class ImageBlocks
 
         if (Fixed is { } buffers)
         {
-            return buffers.RotaryIndex is not null && buffers.Rotary.TryGetValue((rope, headDim), out var rows) ? (rows.Cos, rows.Sin, buffers.RotaryIndex) : null;
+            return buffers.RotaryIndex is not null && buffers.RotaryOf(rope, headDim) is { } rows ? (rows.Cos, rows.Sin, buffers.RotaryIndex) : null;
         }
 
         if (!HasAxes)
@@ -600,9 +601,12 @@ internal sealed class ImageBlocks
     // axis of i (RopeTables' arithmetic, so a text token's row is bit for bit the table's).
     private (float[] Cos, float[] Sin) RotaryRows(RopeSettings rope, int headDim)
     {
-        if (_rotaryRows.TryGetValue((rope, headDim), out var rows))
+        foreach (var made in _rotaryRows)
         {
-            return rows;
+            if (made.HeadDim == headDim && made.Rope.Equals(rope))
+            {
+                return (made.Cos, made.Sin);
+            }
         }
 
         var sections = rope.Sections ?? throw new NotSupportedException("The prompt's images carry multi-axis position ids (M-RoPE), but this attention layer's "
@@ -633,8 +637,8 @@ internal sealed class ImageBlocks
             }
         }
 
-        _rotaryRows[(rope, headDim)] = rows = (cos, sin);
-        return rows;
+        _rotaryRows.Add((rope, headDim, cos, sin));
+        return (cos, sin);
     }
 
     // Every token's position on each axis, [axes · batch · steps], placed by the image position rule: each row from its
@@ -650,15 +654,17 @@ internal sealed class ImageBlocks
         var rule = new GridRule();
         var positions = new float[axes * tokens];
         var ends = new int[Batch];
-        var relative = new Dictionary<PromptImage, float[]>(ReferenceEqualityComparer.Instance);
-        foreach (var image in _images)
+
+        // Each image's axis positions on the host, by its place in the images.
+        var relative = new float[_images.Count][];
+        for (int k = 0; k < relative.Length; k++)
         {
-            relative[image] = image.Positions?.ToArray() ?? [];
+            relative[k] = _images[k].Positions?.ToArray() ?? [];
         }
 
         for (int b = 0; b < Batch; b++)
         {
-            var row = _images.Where(i => i.Sequence == b).OrderBy(i => i.Position).ToList();
+            var row = Enumerable.Range(0, _images.Count).Where(k => _images[k].Sequence == b).OrderBy(k => _images[k].Position).ToList();
             var pieces = _segments is not null
                 ? Pieces(_segments[b].Append(Steps - _segments[b].Sum()), start: _ => 0)
                 : [(Begin: _rotaryFirst?[b] ?? 0, Length: Steps - (_rotaryFirst?[b] ?? 0), Start: _rotaryStarts?[b] ?? 0)];
@@ -669,8 +675,8 @@ internal sealed class ImageBlocks
                     continue;
                 }
 
-                var runs = row.Where(i => i.Position >= begin && i.Position < begin + length)
-                    .Select(i => new ImageRun(i.Position - begin, i.Tokens, relative[i])).ToList();
+                var runs = row.Where(k => _images[k].Position >= begin && _images[k].Position < begin + length)
+                    .Select(k => new ImageRun(_images[k].Position - begin, _images[k].Tokens, relative[k])).ToList();
                 var placed = new float[axes * length];
                 int end = rule.Place(start, length, runs, axes, placed);
                 for (int a = 0; a < axes; a++)
@@ -814,9 +820,9 @@ internal sealed class ImageBlocks
     {
         if (Fixed is not null)
         {
-            if (offset != 0 || rowStarts is not null || !Fixed.Spans.TryGetValue(window, out var spans))
+            if (offset != 0 || rowStarts is not null || Fixed.SpansOf(window) is not { } spans)
             {
-                throw new InvalidOperationException($"The recorded image inputs hold the key ranges of a pass without a cache for windows {string.Join(", ", Fixed.Spans.Keys)}; "
+                throw new InvalidOperationException($"The recorded image inputs hold the key ranges of a pass without a cache for windows {string.Join(", ", Fixed.Spans.Select(s => s.Window))}; "
                     + $"asked for window {window} at offset {offset}.");
             }
 
@@ -835,19 +841,40 @@ internal sealed class ImageBlocks
             return Tensor.From(values, shape, device);
         }
 
-        if (_uploaded.TryGetValue(values, out var copy) && copy.Device == device && !copy.IsDisposed)
+        int at = 0;
+        while (at < _uploaded.Count && !ReferenceEquals(_uploaded[at].Values, values))
         {
-            return copy;
+            at++;
         }
 
-        copy?.Dispose();
-        return _uploaded[values] = Tensor.Persistent(values, shape, device, requiresGrad: false);
+        if (at < _uploaded.Count)
+        {
+            var copy = _uploaded[at].Copy;
+            if (copy.Device == device && !copy.IsDisposed)
+            {
+                return copy;
+            }
+
+            copy.Dispose();
+        }
+
+        var made = Tensor.Persistent(values, shape, device, requiresGrad: false);
+        if (at < _uploaded.Count)
+        {
+            _uploaded[at] = (values, made);
+        }
+        else
+        {
+            _uploaded.Add((values, made));
+        }
+
+        return made;
     }
 
     /// <summary>Frees the device copies kept for the pass (<see cref="KeepOnDevice"/>).</summary>
     public void ReleaseDevice()
     {
-        foreach (var copy in _uploaded.Values)
+        foreach (var (_, copy) in _uploaded)
         {
             copy.Dispose();
         }
@@ -869,7 +896,13 @@ internal sealed class ImageBlocks
             return null;
         }
 
-        if (!_maskValues.TryGetValue(window, out var cached) || cached.Offset != offset || cached.KeyRows != keyRows || !SameStarts(cached.RowStarts, rowStarts))
+        int at = 0;
+        while (at < _maskValues.Count && _maskValues[at].Window != window)
+        {
+            at++;
+        }
+
+        if (at == _maskValues.Count || _maskValues[at].Offset != offset || _maskValues[at].KeyRows != keyRows || !SameStarts(_maskValues[at].RowStarts, rowStarts))
         {
             var (starts, ends) = HostSpans(window, offset, rowStarts);
             var mask = new float[(long)starts.Length * keyRows];
@@ -881,24 +914,45 @@ internal sealed class ImageBlocks
                 row[Math.Max(from, to)..].Fill(-1e30f);                    // [from, to) stays 0
             }
 
-            cached = (offset, rowStarts is null ? null : [.. rowStarts], keyRows, mask);
-            _maskValues[window] = cached;
+            (int Window, int Offset, int[]? RowStarts, int KeyRows, float[] Mask) entry = (window, offset, rowStarts is null ? null : [.. rowStarts], keyRows, mask);
+            if (at < _maskValues.Count)
+            {
+                _maskValues[at] = entry;
+            }
+            else
+            {
+                _maskValues.Add(entry);
+            }
         }
 
-        return Upload(cached.Mask, [cached.Mask.Length / keyRows, keyRows], device);
+        var values = _maskValues[at].Mask;
+        return Upload(values, [values.Length / keyRows, keyRows], device);
     }
 
     // The host tables of Spans, computed once per window, offset and row starts.
     private (float[] Starts, float[] Ends) HostSpans(int window, int offset, IReadOnlyList<int>? rowStarts)
     {
-        if (!_spanValues.TryGetValue(window, out var cached) || cached.Offset != offset || !SameStarts(cached.RowStarts, rowStarts))
+        int at = 0;
+        while (at < _spanValues.Count && _spanValues[at].Window != window)
         {
-            var (starts, ends) = SpanValues(window, offset, rowStarts);
-            cached = (offset, rowStarts is null ? null : [.. rowStarts], starts, ends);
-            _spanValues[window] = cached;
+            at++;
         }
 
-        return (cached.Starts, cached.Ends);
+        if (at == _spanValues.Count || _spanValues[at].Offset != offset || !SameStarts(_spanValues[at].RowStarts, rowStarts))
+        {
+            var (starts, ends) = SpanValues(window, offset, rowStarts);
+            (int Window, int Offset, int[]? RowStarts, float[] Starts, float[] Ends) entry = (window, offset, rowStarts is null ? null : [.. rowStarts], starts, ends);
+            if (at < _spanValues.Count)
+            {
+                _spanValues[at] = entry;
+            }
+            else
+            {
+                _spanValues.Add(entry);
+            }
+        }
+
+        return (_spanValues[at].Starts, _spanValues[at].Ends);
     }
 
     private static bool SameStarts(int[]? cached, IReadOnlyList<int>? rowStarts)
@@ -1025,14 +1079,14 @@ internal sealed class ImageBlocks
         }
 
         buffers.Rows.LoadIndices(Rows(Batch * Steps));
-        foreach (var (window, (starts, ends)) in buffers.Spans)
+        foreach (var (window, starts, ends) in buffers.Spans)
         {
             var (s, e) = SpanValues(window, 0, null);
             starts.Load(s);
             ends.Load(e);
         }
 
-        foreach (var ((rope, headDim), (cos, sin)) in buffers.Rotary)
+        foreach (var (rope, headDim, cos, sin) in buffers.Rotary)
         {
             // A batch without axis positions is placed as text, one position each: the plain tables' rows.
             if (!HasAxes)
@@ -1088,34 +1142,63 @@ internal sealed class ImageBlocks
     }
 
     /// <summary>The fixed buffers of a recordable pass: the features [capacity, dim], the rows [batch · steps], each window's ranges.</summary>
-    internal sealed class Buffers(Tensor features, Tensor rows, Dictionary<int, (Tensor Starts, Tensor Ends)> spans) : IDisposable
+    internal sealed class Buffers(Tensor features, Tensor rows, (int Window, Tensor Starts, Tensor Ends)[] spans) : IDisposable
     {
         public Tensor Features { get; } = features;
 
         public Tensor Rows { get; } = rows;
 
-        public Dictionary<int, (Tensor Starts, Tensor Ends)> Spans { get; } = spans;
+        /// <summary>Each window's key ranges [batch · steps], one entry per window the decoder's layers attend with.</summary>
+        public (int Window, Tensor Starts, Tensor Ends)[] Spans { get; } = spans;
 
         /// <summary>The rotary rows [batch · steps, half] per rotary setting with sections (none for a decoder rotating by one position).</summary>
-        public Dictionary<(RopeSettings Rope, int HeadDim), (Tensor Cos, Tensor Sin)> Rotary { get; init; } = [];
+        public (RopeSettings Rope, int HeadDim, Tensor Cos, Tensor Sin)[] Rotary { get; init; } = [];
 
         /// <summary>The index [batch · steps] reading the rotary rows, one per token; null without them.</summary>
         public Tensor? RotaryIndex { get; init; }
 
-        public long Bytes => 4L * (Features.Size + Rows.Size + Spans.Values.Sum(s => (long)s.Starts.Size + s.Ends.Size)
-            + Rotary.Values.Sum(r => (long)r.Cos.Size + r.Sin.Size) + (RotaryIndex?.Size ?? 0));
+        public long Bytes => 4L * (Features.Size + Rows.Size + Spans.Sum(s => (long)s.Starts.Size + s.Ends.Size)
+            + Rotary.Sum(r => (long)r.Cos.Size + r.Sin.Size) + (RotaryIndex?.Size ?? 0));
+
+        /// <summary>The key ranges of <paramref name="window"/>, or null when no layer attends with it.</summary>
+        public (Tensor Starts, Tensor Ends)? SpansOf(int window)
+        {
+            foreach (var (w, starts, ends) in Spans)
+            {
+                if (w == window)
+                {
+                    return (starts, ends);
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>The rotary rows of <paramref name="rope"/> over heads of <paramref name="headDim"/>, or null without them.</summary>
+        public (Tensor Cos, Tensor Sin)? RotaryOf(RopeSettings rope, int headDim)
+        {
+            foreach (var (r, h, cos, sin) in Rotary)
+            {
+                if (h == headDim && r.Equals(rope))
+                {
+                    return (cos, sin);
+                }
+            }
+
+            return null;
+        }
 
         public void Dispose()
         {
             Features.Dispose();
             Rows.Dispose();
-            foreach (var (starts, ends) in Spans.Values)
+            foreach (var (_, starts, ends) in Spans)
             {
                 starts.Dispose();
                 ends.Dispose();
             }
 
-            foreach (var (cos, sin) in Rotary.Values)
+            foreach (var (_, _, cos, sin) in Rotary)
             {
                 cos.Dispose();
                 sin.Dispose();
