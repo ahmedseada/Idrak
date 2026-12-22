@@ -534,7 +534,7 @@ internal abstract partial class Tests
                                               && Kept(storageTimings, storage))),
                     $"vulkan:{i}: storage memory {first.DescribeStorage()}");
                 Check(first.UnifiedMemory == (storage != StorageMemory.Staging) && (candidates == 1 || (first.Allocations == 0 && first.PageCount == 0)),
-                    $"vulkan:{i}: nothing left behind by the measurement");
+                    $"vulkan:{i}: nothing left behind by the measurement ({first.Allocations} allocations, {first.PageCount} pages; the hand-off check {first.HandOffChoice})");
                 first.Shutdown();
                 Check(first.PushDescriptorsChoice == "measured" && measured.Sets > 0 && measured.Record > 0 && batch >= 1 && inFlight >= 2,
                     $"vulkan:{i}: measured ({measured}; batches of {batch}, {inFlight} in flight)");

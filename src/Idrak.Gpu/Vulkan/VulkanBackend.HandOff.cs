@@ -135,7 +135,12 @@ internal sealed partial class VulkanBackend
         const int K = HandOffColumns, N = HandOffRows;
         const float Eps = 1e-6f, Offset = 1f;
         failure = null;
+        // The check's products take the standing or the formula's choice: nothing measured for a shape no model runs
+        // (Backend.HoldMeasurements, as the device's proof holds them), so no tuning cost at opening and no measurement's
+        // kept scratch left behind.
+        using var held = HoldMeasurements();
         var made = new List<Storage>();
+        bool counted = _epilogueCount is not null;                       // the pass's workgroup count, made by its first run
         try
         {
             Storage Floats(int length)
@@ -229,6 +234,26 @@ internal sealed partial class VulkanBackend
             foreach (var s in made)
             {
                 s.Release();
+            }
+
+            // The pass's workgroup count where the check's run made it: made again by the first real run, as without the
+            // check.
+            if (!counted && _epilogueCount is { } count)
+            {
+                count.Release();
+                _epilogueCount = null;
+            }
+
+            // Nothing the check made stays behind, as the storage and width probes leave nothing: its blocks and pages,
+            // its pass's count, and the staging buffer its copies went through.
+            ReleaseCachedMemory();
+            lock (_gate)
+            {
+                if (_staging is not null)
+                {
+                    DestroyBlock(_staging);
+                    _staging = null;
+                }
             }
         }
 
