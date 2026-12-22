@@ -151,7 +151,7 @@ internal sealed unsafe partial class CudaBackend
 
     // The term product by lane `lane`: k split in the lane's parts (whole stages; their sums added in order by SplitSum), or
     // stream-k (a grid of the blocks resident at once, the split tiles' partial sums added in order by each tile's last block).
-    private bool RunTerms(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k)
+    private bool RunTerms(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, LaneCarve carve = default)
     {
         var (shape, streamed, splits) = TermOf(lane);
         if (!TermTakes(plan, w.Description!, m, k, shape, streamed) || TermModule(plan) is not { } functions)
@@ -186,21 +186,21 @@ internal sealed unsafe partial class CudaBackend
             }
 
             var parts = _splitPartials.Get(this, (int)slots);
-            t_sharedBytes = (uint)shared;
-            Launch(function, (uint)grid, 1, 1, (uint)tile.Threads, 1, P(x), P(w), P(y), P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), 0UL);
+            Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, (uint)grid, 1, 1, (uint)tile.Threads, 1,
+                P(x), P(w), P(y), P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), 0UL);
             return true;
         }
 
         splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
         int per = (stages + splits - 1) / splits, used = (stages + per - 1) / per;
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        t_sharedBytes = (uint)shared;
-        Launch(function, (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
+        var settings = new LaunchSettings(Shared: (uint)shared, Carve: carve);
+        Launch(settings, function, (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
             P(x), P(w), P(target), 0UL, 0UL, U(m), U(n), U(k), U(per));
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;

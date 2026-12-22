@@ -602,14 +602,25 @@ internal abstract partial class Tests
         Check(TuneTiming.Retried(n => { seen.Add(n); return false; }) == TuneTiming.BusyAttempts && seen.SequenceEqual([0, 1, 2]), "busy throughout: three attempts, then left");
         Check(TuneTiming.Retried(_ => false, 1) == 1, "one attempt without IDRAK_TUNE_BUSY");
 
-        // A lane's split around its launches: the body runs once with it, nested splits restore the outer one, none after.
-        int bodies = 0;
-        Check(CudaBackend.WithLaneCarveout(CudaBackend.NoCarveout, () => ++bodies == 1 && CudaBackend.LaneCarveoutNow == CudaBackend.NoCarveout),
-            "no split: the body runs once, as it is");
-        Check(CudaBackend.WithLaneCarveout(0, () => ++bodies == 2 && CudaBackend.LaneCarveoutNow == 0) && bodies == 2, "split 0: the body runs once, under it");
-        Check(CudaBackend.WithLaneCarveout(100, () => CudaBackend.WithLaneCarveout(-1, () => CudaBackend.LaneCarveoutNow == -1) && CudaBackend.LaneCarveoutNow == 100),
-            "a nested split restores the outer one");
-        Check(CudaBackend.LaneCarveoutNow == CudaBackend.NoCarveout, "no split left after");
+        // A lane's split as its launches take it (LaneCarve, handed to each launch): none by default; each of the splits
+        // (both ends and the driver's own) kept as given; a lane inside another's takes its own, the list kept, and keeps
+        // the enclosing one's where its own is unknown.
+        var none = default(CudaBackend.LaneCarve);
+        Check(!none.Given && none.Carveout == CudaBackend.NoCarveout && none.Functions is null, "no split by default: each kernel launched as it is");
+        Check(!new CudaBackend.LaneCarve(CudaBackend.NoCarveout).Given, "NoCarveout gives none");
+        foreach (int carveout in new[] { -1, 0, 100 })
+        {
+            var given = new CudaBackend.LaneCarve(carveout);
+            Check(given.Given && given.Carveout == carveout, $"the split {carveout} given and kept as it is");
+        }
+
+        var list = new List<CudaFunction>();
+        var measured = new CudaBackend.LaneCarve(100, list);
+        Check(measured.With(0) is { Given: true, Carveout: 0 } inner && inner.Functions == list, "a lane inside another's: its own split, the list kept");
+        Check(measured.With(CudaBackend.NoCarveout) is { Given: false } bare && bare.Functions == list, "its own split none: none, the list kept");
+        Check(measured.Within(CudaBackend.NoCarveout) is { Given: true, Carveout: 100 } kept && kept.Functions == list, "its own split unknown: the enclosing one's");
+        Check(measured.Within(-1) is { Carveout: -1 } own && own.Functions == list, "its own split known: it, the list kept");
+        Check(none.Within(CudaBackend.NoCarveout) is { Given: false }, "no enclosing split, none of its own: none");
     }
 
     // A device's points as a test plays them: each mark takes the device time the test has reached, and a point counts as

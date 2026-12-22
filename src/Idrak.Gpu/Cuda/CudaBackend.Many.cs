@@ -27,7 +27,9 @@ internal sealed unsafe partial class CudaBackend
     // of one description (refused before any lane is asked: the caller runs each on its own).
     // `written`: x's digits a writer wrote for the group (StoredMatMulOnDigits), read instead of that one rounding where
     // they are in the lanes' layout (a group whose lanes share none rounds nothing once: each product by its own lane).
-    private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null)
+    // `carve`: the enclosing lane's split (a group's: LaneCarve), the rounding's; each product's lane takes its own.
+    private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null,
+        LaneCarve carve = default)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { } plan
             || !DescribedRow(plan, description, k, out _, out int align) || Described(plan, align, true) is not { } functions || functions.Quant == 0)
@@ -72,21 +74,13 @@ internal sealed unsafe partial class CudaBackend
                 return false;
             }
 
-            int before = t_laneCarveout;
-            try
+            for (int i = 0; i < products.Length; i++)
             {
-                for (int i = 0; i < products.Length; i++)
+                // Each lane's own split at its shape.
+                if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true, carve: carve.With(carveouts[i])))
                 {
-                    t_laneCarveout = carveouts[i];                         // each lane's own split at its shape
-                    if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true))
-                    {
-                        throw new InvalidOperationException($"The lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
-                    }
+                    throw new InvalidOperationException($"The lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
                 }
-            }
-            finally
-            {
-                t_laneCarveout = before;
             }
 
             return true;
@@ -99,43 +93,26 @@ internal sealed unsafe partial class CudaBackend
                 return false;
             }
 
-            var digits = WrittenFor(written, lanes[0], plan, m, k) ?? Float4Quantize(plan, float4Functions, x, m, k);
-            int before = t_laneCarveout;
-            try
+            var digits = WrittenFor(written, lanes[0], plan, m, k) ?? Float4Quantize(plan, float4Functions, x, m, k, carve);
+            for (int i = 0; i < products.Length; i++)
             {
-                for (int i = 0; i < products.Length; i++)
+                if (!RunFloat4(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, digits, carve.With(carveouts[i])))
                 {
-                    t_laneCarveout = carveouts[i];                         // each lane's own split at its shape
-                    if (!RunFloat4(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, digits))
-                    {
-                        throw new InvalidOperationException($"The float4 lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
-                    }
+                    throw new InvalidOperationException($"The float4 lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
                 }
-            }
-            finally
-            {
-                t_laneCarveout = before;
             }
 
             return true;
         }
 
-        var rounded = WrittenFor(written, lanes[0], plan, m, k) ?? DescribedQuantize(plan, functions.Quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
-        int was = t_laneCarveout;
-        try
+        var rounded = WrittenFor(written, lanes[0], plan, m, k)
+            ?? DescribedQuantize(plan, functions.Quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min), carve);
+        for (int i = 0; i < products.Length; i++)
         {
-            for (int i = 0; i < products.Length; i++)
+            if (!RunNarrowLane(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded, carve.With(carveouts[i])))
             {
-                t_laneCarveout = carveouts[i];                             // each lane's own split at its shape
-                if (!RunNarrowLane(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, rounded))
-                {
-                    throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
-                }
+                throw new InvalidOperationException($"The narrow lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
             }
-        }
-        finally
-        {
-            t_laneCarveout = was;
         }
 
         return true;
@@ -148,8 +125,10 @@ internal sealed unsafe partial class CudaBackend
     // Timed as the step runs the group: where the step's writer rounds x for its split launches (WriterRounding), x rounded
     // once outside the candidates, the writer's work not theirs; else each rounds x itself (a group once for all its
     // products). `written`: x's digits a writer wrote for the group (StoredMatMulOnDigits), read by the chosen lanes in
-    // their layout.
-    private bool FewMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null)
+    // their layout. `carve`: the enclosing lane's (a fused pass's composition: LaneCarve), its list kept under the group's
+    // own split.
+    private bool FewMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null,
+        LaneCarve carve = default)
     {
         if (products.Length == 0 || products[0].Values.Description is not { } description)
         {
@@ -191,20 +170,11 @@ internal sealed unsafe partial class CudaBackend
             int chosen = lane;
             var pre = written ?? WriterRounding(x, m, k, products);
             using var carveFrom = MeasuredFrom();
-            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GroupLane(chosen, x, m, k, array, sized: true, pre),
-                w => GroupLane(chosen, x, m, k, WithWeights(array, w), sized: true, pre), Weights(array), Spacer(x, m, k));
+            carveout = LaneCarveout(key, carvePlan, chosen, m, c => GroupLane(chosen, x, m, k, array, sized: true, pre, c),
+                (w, c) => GroupLane(chosen, x, m, k, WithWeights(array, w), sized: true, pre, c), Weights(array), Spacer(x, m, k));
         }
 
-        int was = t_laneCarveout;
-        t_laneCarveout = carveout;
-        try
-        {
-            return GroupLane(lane, x, m, k, products, sized: true, written);
-        }
-        finally
-        {
-            t_laneCarveout = was;
-        }
+        return GroupLane(lane, x, m, k, products, sized: true, written, carve.With(carveout));     // the group's lane's own split
     }
 
     // Each product's own lane settled (measured where it is not yet) before a pass that runs them is measured, so no
@@ -322,13 +292,15 @@ internal sealed unsafe partial class CudaBackend
 
     // One lane of a group: 0 each product by its own measured lane, DescribedFusedLane + split the described rows product's
     // one launch; `sized`: in the sizes measured for it at the group's shape (GroupSizes), else the module's own. `written`:
-    // x's digits a writer wrote for the group, read by the split launches' lanes in their layout.
+    // x's digits a writer wrote for the group, read by the split launches' lanes in their layout. `carve`: the split its
+    // launches take (LaneCarve; a measurement of its sizes launches as it is).
     private bool GroupLane(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, bool sized = false,
-        Written? written = null) => lane switch
+        Written? written = null, LaneCarve carve = default) => lane switch
     {
-        >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
-        >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane, sizes: sized ? GroupSizes(lane, x, m, k, products) : null),
-        _ => EachRouted(x, m, k, products, written),
+        >= DescribedFusedDirectLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedDirectLane, direct: true, sizes: sized ? GroupSizes(lane, x, m, k, products) : null,
+            carve: carve),
+        >= DescribedFusedLane => RunDescribedMany(x, m, k, products, lane - DescribedFusedLane, sizes: sized ? GroupSizes(lane, x, m, k, products) : null, carve: carve),
+        _ => EachRouted(x, m, k, products, written, carve),
     };
 
     // A group's one launch's sizes at its shape (RowsSizesFor, the group's key): known, or measured on the group's operands.
@@ -388,25 +360,27 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Each product of a group by its own measured lane (StoredRouted); false where one is not taken so (the caller runs them all).
-    // `written`: x's digits a writer wrote for the group, read by the lanes in their layout.
-    private bool EachRouted(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null)
+    // `written`: x's digits a writer wrote for the group, read by the lanes in their layout. `carve`: the group's split
+    // (LaneCarve), each product's lane taking its own where it is known.
+    private bool EachRouted(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null,
+        LaneCarve carve = default)
     {
         // Few rows whose products all take the integer lane over narrow codes (a plane of digits): x rounded once, as a
         // prompt's group (PromptMany).
         if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && products[0].Values.Description is { } description
-            && DescribedOf(description) is { RowsReason: not null } && PromptMany(x, m, k, products, written))
+            && DescribedOf(description) is { RowsReason: not null } && PromptMany(x, m, k, products, written, carve))
         {
             return true;
         }
 
-        if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && FewDotMany(x, m, k, products, written))
+        if (m <= PtxKernels.TypedGemvRows[^1] && products.Length > 1 && FewDotMany(x, m, k, products, written, carve))
         {
             return true;
         }
 
         foreach (var (values, output, columns) in products)
         {
-            if (!StoredRouted(x, values, output, m, columns, k, written))
+            if (!StoredRouted(x, values, output, m, columns, k, written, carve))
             {
                 return false;
             }
@@ -418,8 +392,10 @@ internal sealed unsafe partial class CudaBackend
     // Few rows whose products of one description all take a dp4a lane (the generation lanes): x rounded once for the group
     // (each product's own launch rounds it alike), then each lane's launch on that rounding. False where one takes another
     // lane (the caller runs each on its own). `written`: x's digits a writer wrote for the group, read instead of that one
-    // rounding where they are in the lanes' layout.
-    private bool FewDotMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null)
+    // rounding where they are in the lanes' layout. `carve`: the group's split (LaneCarve), the rounding's; each lane takes
+    // its own.
+    private bool FewDotMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, Written? written = null,
+        LaneCarve carve = default)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description || DescribedOf(description) is not { RowsReason: null } plan
             || !RowsRow(plan, description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is not { } functions
@@ -447,22 +423,14 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        rounded ??= DescribedQuantize(plan, quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min));
-        int was = t_laneCarveout;
-        try
+        rounded ??= DescribedQuantize(plan, quant, x, m, k, DescribedPadded(plan, k), plan.Factors.Any(f => f.Min), carve);
+        for (int i = 0; i < products.Length; i++)
         {
-            for (int i = 0; i < products.Length; i++)
+            // Each lane's own split at its shape.
+            if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true, rounded, carve: carve.With(carveouts[i])))
             {
-                t_laneCarveout = carveouts[i];                             // each lane's own split at its shape
-                if (!RunRouted(lanes[i], plan, x, products[i].Values, products[i].Output, m, products[i].Columns, k, sized: true, rounded))
-                {
-                    throw new InvalidOperationException($"The dp4a lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
-                }
+                throw new InvalidOperationException($"The dp4a lane {lanes[i]} measured for {m}x{k}->{products[i].Columns} did not take it.");
             }
-        }
-        finally
-        {
-            t_laneCarveout = was;
         }
 
         return true;
@@ -565,11 +533,11 @@ internal sealed unsafe partial class CudaBackend
             // The gated pass's lane's own split at this shape.
             int chosen = lane;
             using var carveFrom = MeasuredFrom();
-            carveout = LaneCarveout(key, carvePlan, chosen, m, () => GatedLane(chosen, activation, x, m, k, array, hidden, sized: true),
-                w => GatedLane(chosen, activation, x, m, k, WithWeights(array, w), hidden, sized: true), Weights(array), Spacer(x, m, k));
+            carveout = LaneCarveout(key, carvePlan, chosen, m, c => GatedLane(chosen, activation, x, m, k, array, hidden, sized: true, carve: c),
+                (w, c) => GatedLane(chosen, activation, x, m, k, WithWeights(array, w), hidden, sized: true, carve: c), Weights(array), Spacer(x, m, k));
         }
 
-        return WithLaneCarveout(carveout, () => GatedLane(lane, activation, x, m, k, array, hidden, sized: true));
+        return GatedLane(lane, activation, x, m, k, array, hidden, sized: true, carve: new LaneCarve(carveout));
     }
 
     // Each epilogue shape is recorded once a weight (ProductRoutes.Chose), measured here or read from the tuning cache
@@ -628,9 +596,11 @@ internal sealed unsafe partial class CudaBackend
 
     // 0 the grouped products, then act(gate) · up as a pass of its own; DescribedFusedLane + split the described lane's,
     // `sized`: in the sizes measured for it at the shape (else the module's own).
-    // `written`: x's digits for the composition's products (a measurement's: WriterRounding).
+    // `written`: x's digits for the composition's products (a measurement's: WriterRounding). `carve`: the split its
+    // launches take (LaneCarve): the fused pass's and the products' (the group's own split, the list kept); the
+    // composition's activation goes through Backend's operation, as it is.
     private bool GatedLane(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden,
-        bool sized = false, Written? written = null)
+        bool sized = false, Written? written = null, LaneCarve carve = default)
     {
         if (lane >= DescribedFusedLane)
         {
@@ -645,10 +615,10 @@ internal sealed unsafe partial class CudaBackend
                 sizes = measured;
             }
 
-            return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes);
+            return RunDescribedGated(activation, x, m, k, products, hidden, lane - DescribedFusedLane, sizes, carve);
         }
 
-        if (!FewMany(x, m, k, products, written))
+        if (!FewMany(x, m, k, products, written, carve))
         {
             return false;
         }
@@ -696,17 +666,20 @@ internal sealed unsafe partial class CudaBackend
             // The fused pass's lane's own split at this shape.
             int chosen = lane;
             using var carveFrom = MeasuredFrom();
-            carveout = LaneCarveout(key, carvePlan, chosen, m, () => AddNormLane(chosen, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true),
-                w => AddNormLane(chosen, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), [weight], Spacer(x, m, k));
+            carveout = LaneCarveout(key, carvePlan, chosen, m, c => AddNormLane(chosen, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true, carve: c),
+                (w, c) => AddNormLane(chosen, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true, carve: c), [weight],
+                Spacer(x, m, k));
         }
 
-        return WithLaneCarveout(carveout, () => AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true));
+        return AddNormLane(lane, x, weight, y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true, carve: new LaneCarve(carveout));
     }
 
     // 0 the product (the routed few-row lane), then residual + y and its norm as a pass of its own; DescribedFusedLane +
-    // split the described lane's, `sized`: in the sizes measured for it at the shape (else the module's own).
+    // split the described lane's, `sized`: in the sizes measured for it at the shape (else the module's own). `carve`: the
+    // split its launches take (LaneCarve): the fused pass's and the product's (its own split where known); the
+    // composition's norm goes through Backend's operation, as it is.
     private bool AddNormLane(int lane, Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
-        Storage normalized, float eps, float offset, bool sized = false)
+        Storage normalized, float eps, float offset, bool sized = false, LaneCarve carve = default)
     {
         if (lane >= DescribedFusedLane)
         {
@@ -722,10 +695,10 @@ internal sealed unsafe partial class CudaBackend
                 sizes = measured;
             }
 
-            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes);
+            return RunDescribedAddNorm(x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, lane - DescribedFusedLane, sizes, carve);
         }
 
-        if (!StoredRouted(x, weight, y, m, n, k))
+        if (!StoredRouted(x, weight, y, m, n, k, carve: carve))
         {
             return false;
         }

@@ -86,8 +86,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     {
         var counters = SplitCounters(attention.Rows);
         var (splits, minChunk) = DecodeConfig(variant, attention, counters);
-        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
-        RunDecode(attention, counters, splits, minChunk, P(position));
+        RunDecode(attention, counters, splits, minChunk, P(position), MayRepeat([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]));
     }
 
     // DecodeSplit's split count and least chunk for `attention` (measured once per shape, or the forced ones).
@@ -221,18 +220,19 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage Y, int RowsPerHead, int Steps, int Capacity,
         int Dim, float Scale, AttentionVariant Variant, int Rows, Storage? Starts = null, int HeadsPerRow = 1);
 
-    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
+    // `repeatable`: whether its launch may run again as it is (LaunchSettings.Repeatable).
+    private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at, bool repeatable = false)
     {
         if (splits == 1)
         {
-            LaunchDecode(a, 1, 1, a.Y, counters, at);
+            LaunchDecode(a, 1, 1, a.Y, counters, at, repeatable);
             return;
         }
 
         var part = Allocate(a.Rows * splits * (a.Dim + 2), zeroed: false);
         try
         {
-            LaunchDecode(a, splits, minChunk, part, counters, at);
+            LaunchDecode(a, splits, minChunk, part, counters, at, repeatable);
         }
         finally
         {
@@ -240,17 +240,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
     }
 
-    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at)
+    private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at, bool repeatable)
     {
+        var settings = new LaunchSettings(Repeatable: repeatable);
         if (a.Format == 3)
         {
-            Launch(_k.AttentionRowsF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+            Launch(settings, _k.AttentionRowsF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
                 P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), P(a.Starts!), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale),
                 U(minChunk), U(a.Variant.Window), F(a.Variant.Softcap), U(a.HeadsPerRow), U(a.Rows));
             return;
         }
 
-        Launch(_k.AttentionDecodeF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
+        Launch(settings, _k.AttentionDecodeF32, (uint)a.Rows, (uint)splits, 1, PtxKernels.RowThreads, 1,
             P(a.Q), P(a.Keys), P(a.Values), at, P(a.Y), P(part), P(counters), U(a.RowsPerHead), U(a.Steps), U(a.Capacity), U(a.Dim), F(a.Scale), U(minChunk),
             U(a.Variant.Window), F(a.Variant.Softcap), U(a.Rows));
     }
@@ -306,11 +307,10 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        MarkRepeatable([P(y)], [P(x), P(gain)]);
+        bool repeatable = MayRepeat([P(y)], [P(x), P(gain)]);
         if (stored is { Loaded: false }
-            || !LaunchNorm(stored is { } own ? whole ? own.Rms4 : own.Rms : (whole ? _k.RmsNormAffineF32V4 : _k.RmsNormAffineF32), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
+            || !LaunchNorm(repeatable, stored is { } own ? whole ? own.Rms4 : own.Rms : (whole ? _k.RmsNormAffineF32V4 : _k.RmsNormAffineF32), rows, cols, P(x), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
-            t_repeatable = false;
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
         }
     }
@@ -394,7 +394,6 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return false;
         }
 
-        t_repeatable = false;
         var zeros = _zeroGain.Get(this, cols);
         Fill(zeros, cols, 0f);
         bool whole = b is null ? Whole(cols, a, zeros, y) : Whole(cols, a, b, sum!, zeros, y);
@@ -444,8 +443,8 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     {
         int chunks = (cols + plan.PatternValues - 1) / plan.PatternValues;
         chunks = (chunks + threads / 4 - 1) / (threads / 4);
-        t_sharedBytes = (uint)PtxKernels.DescribedGatherShared(plan, threads);
-        Launch(scale, (uint)((long)rows * chunks), 1, (uint)threads, 1, P(gain), P(y), U(rows), U(cols), U(rowBytes), U(chunks), F(offset));
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedGatherShared(plan, threads));
+        Launch(settings, scale, (uint)((long)rows * chunks), 1, (uint)threads, 1, P(gain), P(y), U(rows), U(cols), U(rowBytes), U(chunks), F(offset));
     }
 
     // A plan's gain-rows kernel for rows of `align` (DescribedFunctions.GainRows: PtxKernels.GainRowsModule), loaded once;
@@ -500,8 +499,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
-        MarkRepeatable([P(y)], [P(gate), P(up)]);
-        Launch1D(_k.GatedActF32, n, P(gate), P(up), P(y), U(kind), U(n));
+        Launch1D(new LaunchSettings(Repeatable: MayRepeat([P(y)], [P(gate), P(up)])), _k.GatedActF32, n, P(gate), P(up), P(y), U(kind), U(n));
     }
 
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags) =>
@@ -537,12 +535,13 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     // attention_flash_f32 (attention_flash4_f32 where the head size is whole fours and the operands lie on 16 bytes: four
-    // values a load).
+    // values a load). `repeatable`: LaunchSettings.Repeatable.
     private void Flash(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps,
-        int capacity, int dim, float scale, AttentionVariant variant)
+        int capacity, int dim, float scale, AttentionVariant variant, bool repeatable = false)
     {
         bool fours = dim % 4 == 0 && ((P(q) | P(keys) | P(values)) & 15) == 0;
-        Launch((fours ? _k.AttentionFlash4F32 : _k.AttentionFlashF32), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
+        var settings = new LaunchSettings(Repeatable: repeatable);
+        Launch(settings, (fours ? _k.AttentionFlash4F32 : _k.AttentionFlashF32), (uint)((rowsPerHead + PtxKernels.FlashTile - 1) / PtxKernels.FlashTile), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
             U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(variant.Window), F(variant.Softcap));
     }
@@ -636,11 +635,10 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
             return;
         }
 
-        MarkRepeatable([P(sum), P(y)], [P(a), P(b), P(gain)]);
-        if (stored is { Loaded: false } || !LaunchNorm(stored is { } own ? whole ? own.Add4 : own.Add : (whole ? _k.AddRmsNormAffineF32V4 : _k.AddRmsNormAffineF32), rows, cols,
+        bool repeatable = MayRepeat([P(sum), P(y)], [P(a), P(b), P(gain)]);
+        if (stored is { Loaded: false } || !LaunchNorm(repeatable, stored is { } own ? whole ? own.Add4 : own.Add : (whole ? _k.AddRmsNormAffineF32V4 : _k.AddRmsNormAffineF32), rows, cols,
             P(a), P(b), P(sum), P(gain), P(y), U(cols), F(eps), F(offset), U(rows)))
         {
-            t_repeatable = false;
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
         }
     }
@@ -650,7 +648,10 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     // (whole warps of the kernel's 32 lanes): a choice the device's limits give, not a timing (a launch of about a
     // microsecond times as the host's launches do). Its dynamic shared memory holds a chunk's sum of squares a chunk; a row
     // of more chunks than a block may declare goes through the host.
-    private bool LaunchNorm(CudaFunction? function, int rows, int cols, params ReadOnlySpan<ulong> args)
+    private bool LaunchNorm(CudaFunction? function, int rows, int cols, params ReadOnlySpan<ulong> args) => LaunchNorm(false, function, rows, cols, args);
+
+    // The same, `repeatable`: whether the launch may run again as it is (LaunchSettings.Repeatable).
+    private bool LaunchNorm(bool repeatable, CudaFunction? function, int rows, int cols, params ReadOnlySpan<ulong> args)
     {
         const int Lanes = 32;
         long chunks = ((long)cols + PtxKernels.NormChunk - 1) / PtxKernels.NormChunk;
@@ -660,8 +661,7 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
         }
 
         int most = Math.Max(Lanes, Math.Min(_limits.MaxThreadsPerBlock, 32 * Lanes) / Lanes * Lanes);
-        t_sharedBytes = (uint)(4 * chunks);
-        LaunchRows(function, rows, (int)Math.Clamp(chunks * Lanes, Lanes, most), args);
+        LaunchRows(new LaunchSettings(Shared: (uint)(4 * chunks), Repeatable: repeatable), function, rows, (int)Math.Clamp(chunks * Lanes, Lanes, most), args);
         return true;
     }
 

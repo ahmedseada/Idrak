@@ -205,12 +205,7 @@ internal sealed unsafe partial class CudaBackend
             tile = MeasureStoredTile(stored, key, candidates[..count].ToArray(), formula, p);
         }
 
-        if (_profile is not null)
-        {
-            _profileFlops = 2.0 * m * n * k * batch;                        // the profile's rate for the product's kernel
-        }
-
-        LaunchStoredTile(stored, p, tile, p.C);
+        LaunchStoredTile(stored, p, tile, p.C, _profile is not null ? 2.0 * m * n * k * batch : 0);   // the profile's rate for the product's kernel
         return true;
     }
 
@@ -261,7 +256,8 @@ internal sealed unsafe partial class CudaBackend
     // One candidate: gemm64_f32 or gemm128_f32 (64, 128), or a register-tiled shape by its k splits (1000 + 100 · shape +
     // split count): unsplit, into the target (y · beta + sum); split, each split's sums into the partials, then added in
     // split order into the target (split_sum_parts where beta is 0, else split_add_parts: target · beta + their sum).
-    private void LaunchStoredTile(StoredOperandFunctions stored, in StoredTileProduct p, int tile, ulong target)
+    // `flops`: the profile's rate for its product kernel (LaunchSettings.Flops).
+    private void LaunchStoredTile(StoredOperandFunctions stored, in StoredTileProduct p, int tile, ulong target, double flops = 0)
     {
         if (tile >= 1000)
         {
@@ -270,7 +266,7 @@ internal sealed unsafe partial class CudaBackend
             int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
             long mn = (long)p.M * p.N;
             ulong parts = used == 1 ? target : P(_splitPartials.Get(this, checked((int)(used * mn))));
-            Launch(stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), (uint)used, 256, 1,
+            Launch(new LaunchSettings(Flops: flops), stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), (uint)used, 256, 1,
                 p.A, p.B, parts, U(p.M), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
             if (used > 1)
             {
@@ -288,7 +284,8 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Launch(tile == 128 ? stored.Gemm128 : stored.Gemm64, (uint)((p.N + tile - 1) / tile), (uint)((p.M + tile - 1) / tile), (uint)p.Batch, PtxKernels.GemmThreads, 1,
+        var settings = new LaunchSettings(Flops: flops);
+        Launch(settings, tile == 128 ? stored.Gemm128 : stored.Gemm64, (uint)((p.N + tile - 1) / tile), (uint)((p.M + tile - 1) / tile), (uint)p.Batch, PtxKernels.GemmThreads, 1,
             p.A, p.B, target, U(p.M), U(p.N), U(p.K), U(p.TransA ? 1 : 0), U(p.TransB ? 1 : 0), F(p.Beta), (ulong)p.M * (ulong)p.K, (ulong)p.K * (ulong)p.N,
             (ulong)p.M * (ulong)p.N);
     }

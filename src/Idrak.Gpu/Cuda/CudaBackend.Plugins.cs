@@ -57,8 +57,7 @@ internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
             Check(cuFuncSetAttribute(function, FunctionAttributeMaxDynamicSharedSizeBytes, (int)sharedBytes), $"cuFuncSetAttribute({kernel.Name})");
         }
 
-        t_sharedBytes = sharedBytes;
-        LaunchGrid(function, gridX, gridY, gridZ, blockX, blockY, blockZ, values);
+        LaunchGrid(new LaunchSettings(Shared: sharedBytes), function, gridX, gridY, gridZ, blockX, blockY, blockZ, values);
     }
 
     // The device address argument i stands for: a live storage of this device, at its offset.

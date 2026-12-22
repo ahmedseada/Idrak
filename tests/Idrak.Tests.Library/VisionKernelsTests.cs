@@ -388,7 +388,12 @@ internal abstract partial class Tests
                 int[] lengths = [labels, labels / 2, 0], inputs = [steps, steps - 3, steps / 2], offsets = [0, labels, labels + labels / 2];
                 var targets = Enumerable.Range(0, lengths.Sum()).Select(_ => (float)(1 + random.Next(classes - 1))).ToArray();
                 string label = $"CTC, {labels} labels{(batchFirst ? ", batch first" : "")}{(scratch ? ", scratch rows" : "")}";
-                CudaBackend.t_ctcScratchRows = scratch;
+                var cuda = device.Backend as CudaBackend;
+                if (cuda is not null)
+                {
+                    cuda.CtcScratchRows = scratch;
+                }
+
                 try
                 {
                     OnBoth(device, label, [logProbs, targets, new float[batch]],
@@ -398,7 +403,10 @@ internal abstract partial class Tests
                 }
                 finally
                 {
-                    CudaBackend.t_ctcScratchRows = false;
+                    if (cuda is not null)
+                    {
+                        cuda.CtcScratchRows = false;
+                    }
                 }
             }
         }

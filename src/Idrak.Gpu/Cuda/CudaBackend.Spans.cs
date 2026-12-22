@@ -64,8 +64,7 @@ internal sealed unsafe partial class CudaBackend
         if (fd > 0 && SpanFunction(fd) is { } tiled)
         {
             int blockRows = PtxKernels.SpanFloatRows(fd);
-            t_sharedBytes = (uint)PtxKernels.SpanFloatShared(fd);
-            Launch(tiled, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
+            Launch(new LaunchSettings(Shared: (uint)PtxKernels.SpanFloatShared(fd)), tiled, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
                 P(q), P(keys), P(values), P(starts), P(ends), P(y), lse, U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable),
                 F(variant.Softcap));
             return;
@@ -110,18 +109,10 @@ internal sealed unsafe partial class CudaBackend
             ReadOnlySpan<ulong> args = [P(q), P(keys), P(values), P(starts), P(ends), P(dOutput), P(logSumExp), P(delta), P(dq), P(dkeys), P(dvalues),
                 U(rows), U(keyRows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable), F(variant.Softcap)];
             var (keysKernel, queriesKernel) = wide ? SpanBackwardWide()!.Value : (_k.AttnSpansBwdKvF32, _k.AttnSpansBwdQF32);
-            if (wide)
-            {
-                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideKeysShared;
-            }
-
-            Launch(keysKernel, (uint)((keyRows + PtxKernels.SpanBackwardKeys - 1) / PtxKernels.SpanBackwardKeys), (uint)kvHeads, 1, 128, 1, args);
-            if (wide)
-            {
-                t_sharedBytes = (uint)PtxKernels.SpanBackwardWideQueriesShared;
-            }
-
-            Launch(queriesKernel, (uint)((rows + PtxKernels.SpanBackwardRows - 1) / PtxKernels.SpanBackwardRows), (uint)heads, 1, 128, 1, args);
+            Launch(new LaunchSettings(Shared: wide ? (uint)PtxKernels.SpanBackwardWideKeysShared : 0), keysKernel,
+                (uint)((keyRows + PtxKernels.SpanBackwardKeys - 1) / PtxKernels.SpanBackwardKeys), (uint)kvHeads, 1, 128, 1, args);
+            Launch(new LaunchSettings(Shared: wide ? (uint)PtxKernels.SpanBackwardWideQueriesShared : 0), queriesKernel,
+                (uint)((rows + PtxKernels.SpanBackwardRows - 1) / PtxKernels.SpanBackwardRows), (uint)heads, 1, 128, 1, args);
         }
         finally
         {
@@ -161,8 +152,8 @@ internal sealed unsafe partial class CudaBackend
         int fd = PtxKernels.SpanFloatDim(dim);
         if (fd > 0 && SpanFunction(fd) is not null && SpanFloatStrided(fd) is { } strided)
         {
-            t_sharedBytes = (uint)PtxKernels.SpanFloatShared(fd);
-            Launch(strided, (uint)((rows + PtxKernels.SpanFloatRows(fd) - 1) / PtxKernels.SpanFloatRows(fd)), (uint)allHeads, 1, 128, 1,
+            var settings = new LaunchSettings(Shared: (uint)PtxKernels.SpanFloatShared(fd));
+            Launch(settings, strided, (uint)((rows + PtxKernels.SpanFloatRows(fd) - 1) / PtxKernels.SpanFloatRows(fd)), (uint)allHeads, 1, 128, 1,
                 qp, kp, vp, P(starts), P(ends), P(y), 0UL, U(rows), U(rows), U(dim), F(scale), U(heads / kvHeads), U(headsPerTable), F(0f),
                 U(queries.PerBatch), U(queries.Batch), U(queries.Head), U(queries.Row), U(outputs.Batch), U(outputs.Head), U(outputs.Row),
                 U(keyValues.PerBatch), U(keyValues.Batch), U(keyValues.Head), U(keyValues.Row));

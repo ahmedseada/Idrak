@@ -13,9 +13,8 @@ namespace Idrak.Gpu.Cuda;
 // sequence). The labels are not checked on the device (the CPU checks them).
 internal sealed unsafe partial class CudaBackend
 {
-    /// <summary>Tests set it (on their thread) to run the scratch-buffer kernels where the shared-memory ones would run.</summary>
-    [ThreadStatic]
-    internal static bool t_ctcScratchRows;
+    /// <summary>Tests set it on the backend to run the scratch-buffer kernels where the shared-memory ones would run.</summary>
+    internal bool CtcScratchRows;
 
     // Dynamic shared memory (bytes) a CTC block may take beside its static arrays: what a block may opt in to, when the
     // opt-in succeeded (CtcOptIn), else the default.
@@ -37,8 +36,8 @@ internal sealed unsafe partial class CudaBackend
         var work = shared ? null : Allocate(batch * rows * states, zeroed: false);
         try
         {
-            t_sharedBytes = shared ? (uint)(4 * rows * states) : 0;
-            Launch((shared ? _k.CtcLossF32 : _k.CtcLossGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta), P(losses),
+            var settings = new LaunchSettings(Shared: shared ? (uint)(4 * rows * states) : 0);
+            Launch(settings, (shared ? _k.CtcLossF32 : _k.CtcLossGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta), P(losses),
                 P(work ?? losses), U(steps), U(batch), U(classes), U(blank), U(batchFirst ? 1 : 0), U(zeroInfinity ? 1 : 0), U(states));
         }
         finally
@@ -67,8 +66,8 @@ internal sealed unsafe partial class CudaBackend
         var work = shared ? null : Allocate(batch * rows * states, zeroed: false);
         try
         {
-            t_sharedBytes = shared ? (uint)(4 * rows * states) : 0;
-            Launch((shared ? _k.CtcLossBwdF32 : _k.CtcLossBwdGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta),
+            var settings = new LaunchSettings(Shared: shared ? (uint)(4 * rows * states) : 0);
+            Launch(settings, (shared ? _k.CtcLossBwdF32 : _k.CtcLossBwdGlobalF32), (uint)batch, 1, (uint)_shapes.BlockSize, 1, P(logProbs), P(targets), P(meta),
                 P(lossGrads), P(dLogProbs), P(alpha), P(work ?? alpha), U(steps), U(batch), U(classes), U(blank), U(batchFirst ? 1 : 0), U(zeroInfinity ? 1 : 0),
                 U(states));
         }
@@ -81,7 +80,7 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Whether `rows` rows of `states` floats fit the block's dynamic shared memory.
-    private bool CtcShared(int rows, int states) => !t_ctcScratchRows && 4L * rows * states <= _ctcSharedRoom;
+    private bool CtcShared(int rows, int states) => !CtcScratchRows && 4L * rows * states <= _ctcSharedRoom;
 
     // Lets the shared-memory CTC kernels take what a block may opt in to (called once the kernels are loaded); when the
     // driver refuses, they keep the default room.

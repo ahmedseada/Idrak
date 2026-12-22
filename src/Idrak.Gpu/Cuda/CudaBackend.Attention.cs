@@ -240,8 +240,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             rowsPerHead);
         int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
             : TryTuned(key, candidates, formula, out int known) ? known : MeasureLanes(key, candidates.ToArray(), formulaAt, a, lanes, null);
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
-        RunLane(choice, a, lanes, P(position), null);
+        RunLane(choice, a, lanes, P(position), null, MayRepeat([P(y)], [P(q), P(keys), P(values), P(position)]));
 
         // A lane placed among the candidates, its position noted where it is the forced one (ForcedDecodeLane).
         void Place(int lane, Span<int> placed)
@@ -260,8 +259,8 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             return false;
         }
 
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
-        LaunchPrompt(lanes.Tensor[PtxKernels.PromptHalfSlot], q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
+        LaunchPrompt(lanes.Tensor[PtxKernels.PromptHalfSlot], q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale,
+            MayRepeat([P(y)], [P(q), P(keys), P(values), P(position)]));
         return true;
     }
 
@@ -310,9 +309,8 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         }
 
         static ulong Optional(Storage? storage) => storage is null ? 0UL : P(storage);
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
-        t_sharedBytes = (uint)shared;
-        Launch(kernel, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
+        bool repeatable = MayRepeat([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
+        Launch(new LaunchSettings(Shared: (uint)shared, Repeatable: repeatable), kernel, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias), P(y), U(rows), U(capacity), U(dim), F(scale),
             U(heads / kvHeads), U(Math.Max(1, headsPerTable)), F(variant.Softcap), U(Math.Max(1, steps)), U(variant.Window), U(Math.Max(1, biasRows)),
             U(biasColumns));
@@ -442,8 +440,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         var existing = (attention, counters, config);
         int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
             : TryTuned(key, candidates, 0, out int known) ? known : MeasureLanes(key, candidates.ToArray(), 0, a, lanes, existing);
-        MarkRepeatable([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]);
-        RunLane(choice, a, lanes, P(position), existing);
+        RunLane(choice, a, lanes, P(position), existing, MayRepeat([P(attention.Y)], [P(attention.Q), P(attention.Keys), P(attention.Values), P(position)]));
         return true;
     }
 
@@ -494,14 +491,15 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
     // Runs decoding lane `choice` (lane · 128 + splits): 0 attention_decode_f32 with `existing`'s splits; 1 the tensor
     // cores combined in one kernel (splits = the cluster); 2 the tensor cores' parts and the combine; 3 SIMT (one split:
     // written directly; else the parts and the combine).
+    // `repeatable`: whether its attention's launch may run again as it is (LaunchSettings.Repeatable).
     private void RunLane(int choice, in LaneAttention a, AttentionLanes lanes, ulong at,
-        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing)
+        (DecodeAttention Attention, Storage Counters, (int Splits, int MinChunk) Config)? existing, bool repeatable = false)
     {
         int lane = choice / 128, splits = Math.Max(1, choice % 128);
         if (lane == 0)
         {
             var (attention, counters, (s, chunk)) = existing ?? throw new InvalidOperationException("The decoding lane 0 runs attention_decode_f32 over a float32 cache only.");
-            RunDecode(attention, counters, s, chunk, at);
+            RunDecode(attention, counters, s, chunk, at, repeatable);
             return;
         }
 
@@ -536,7 +534,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
                 2 => lanes.Tensor[PtxKernels.MmaPartSlot],
                 _ => splits == 1 ? lanes.Plain[PtxKernels.SimtDirect(a.Form)] : lanes.Plain[PtxKernels.SimtPartSlot + a.Form],
             };
-            Launch(kernel, gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
+            Launch(new LaunchSettings(Repeatable: repeatable), kernel, gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
             if (part is not null)
             {
                 n = 0;
@@ -567,33 +565,33 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         }
 
         CudaFunction? prompt = lanes.Tensor[PtxKernels.PromptFloatSlot];
-        void Run(int lane)
+        void Run(int lane, bool repeatable)
         {
             if (lane == 1)
             {
-                LaunchPrompt(prompt, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale);
+                LaunchPrompt(prompt, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale, repeatable);
             }
             else
             {
-                Flash(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                Flash(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, repeatable);
             }
         }
 
         ReadOnlySpan<int> candidates = [0, 1];
         var key = new TuneKey(TuneOp.AttentionPath, 40, heads, TuneSizes.Class(rowsPerHead), TuneSizes.Class(capacity), dim);
         int choice = ForcedPromptLane is int forced and (0 or 1) ? forced                    // the two candidates
-            : TryTuned(key, candidates, 1, out int known) ? known : Tune(key, candidates, 1, Run, cold: true);   // lane 1 at 1
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
-        Run(choice);
+            : TryTuned(key, candidates, 1, out int known) ? known : Tune(key, candidates, 1, c => Run(c, false), cold: true);   // lane 1 at 1
+        Run(choice, MayRepeat([P(y)], [P(q), P(keys), P(values), P(position)]));
         return true;
     }
 
-    // A prompt kernel of the lanes: a block an m16 tile of a cache head's query rows.
+    // A prompt kernel of the lanes: a block an m16 tile of a cache head's query rows (`repeatable`: LaunchSettings.Repeatable).
     private void LaunchPrompt(CudaFunction? kernel, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
-        int capacity, float scale)
+        int capacity, float scale, bool repeatable = false)
     {
         uint tiles = (uint)((rowsPerHead + PtxKernels.AttentionPromptRows - 1) / PtxKernels.AttentionPromptRows);
-        Launch(kernel, tiles, (uint)heads, 1, PtxKernels.AttentionThreads, 1, P(q), P(keys), P(values), P(position), P(y), U(rowsPerHead), U(steps),
+        var settings = new LaunchSettings(Repeatable: repeatable);
+        Launch(settings, kernel, tiles, (uint)heads, 1, PtxKernels.AttentionThreads, 1, P(q), P(keys), P(values), P(position), P(y), U(rowsPerHead), U(steps),
             U(capacity), F(scale), U((int)tiles));
     }
 }

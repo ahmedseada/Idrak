@@ -12,7 +12,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] DeviceStateGroup =
     [
         ("tensor scope: disposing an outer scope first throws, the inner stays current, a later tensor lands in the live scope, and disposing in order afterwards disposes every tensor", d => { CpuOnly(d); TensorScopeOutOfOrder(); }),
-        ("cuda launch: a launch with the wrong argument count throws naming the kernel, leaves no shared bytes or cooperative flag to the next launch, and the next launch runs", CudaLaunchRefusedLeavesNothing),
+        ("cuda launch: a launch with the wrong argument count throws naming the kernel, and the next launch runs with its own settings", CudaLaunchRefusedLeavesNothing),
     ];
 
     private static void TensorScopeOutOfOrder()
@@ -80,9 +80,6 @@ internal abstract partial class DesktopTests : Tests
 
             Check(refusal is not null && refusal.Contains("fill_f32", StringComparison.Ordinal) && refusal.Contains("1 arguments", StringComparison.Ordinal),
                 $"a launch with the wrong argument count throws naming the kernel and the count: {refusal ?? "it launched"}");
-            Check(CudaBackend.PendingLaunchSettings == (0u, false),
-                $"the refused launch took its settings: none left for the next launch on this thread, not {CudaBackend.PendingLaunchSettings}");
-
             cuda.FillKernel(y, 4, 2.5f);
             var values = new float[4];
             cuda.Download(y, values);

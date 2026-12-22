@@ -99,12 +99,7 @@ internal sealed partial class CudaBackend
             return true;
         }
 
-        if (_profile is not null)
-        {
-            _profileFlops = 2.0 * m * n * k;                                // the profile's rate for the product's kernel
-        }
-
-        LaunchStoredTile(stored, p, tile == GradientKernelCandidate ? formula : tile, p.C);
+        LaunchStoredTile(stored, p, tile == GradientKernelCandidate ? formula : tile, p.C, _profile is not null ? 2.0 * m * n * k : 0);   // the profile's rate
         return true;
     }
 
@@ -154,8 +149,8 @@ internal sealed partial class CudaBackend
     private void LaunchGradient((CudaFunction Gradient, DescribedPlan Plan, int RowBytes, uint GroupsY) launch, ulong weight, ulong dy, ulong dx, int m, int n, int k)
     {
         var (gradient, plan, rowBytes, groupsY) = launch;
-        t_sharedBytes = (uint)PtxKernels.GradientShared(plan);
-        Launch(gradient, (uint)(k / plan.PatternValues), groupsY, PtxKernels.GradientThreads, 1, weight, dy, dx, U(m), U(n), U(k), U(rowBytes));
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.GradientShared(plan));
+        Launch(settings, gradient, (uint)(k / plan.PatternValues), groupsY, PtxKernels.GradientThreads, 1, weight, dy, dx, U(m), U(n), U(k), U(rowBytes));
     }
 
     // The gradient kernel, its plan, W's row bytes and the grid's rows for W at m × n × k: null where this device does not

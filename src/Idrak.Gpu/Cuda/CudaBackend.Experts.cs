@@ -389,8 +389,7 @@ internal sealed unsafe partial class CudaBackend
                 }
             }
 
-            t_sharedBytes = (uint)shared;
-            Launch(kernels[variant], gridX, gridY, (uint)count, (uint)sizes.Threads, 1, values);
+            Launch(new LaunchSettings(Shared: (uint)shared), kernels[variant], gridX, gridY, (uint)count, (uint)sizes.Threads, 1, values);
         }
 
         return true;

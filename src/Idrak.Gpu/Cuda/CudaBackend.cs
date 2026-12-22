@@ -182,27 +182,22 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// <summary>The kernel shapes generated for this CUDA device (tests and diagnostics).</summary>
     internal KernelShapes Shapes => _shapes;
 
-    // Dynamic shared memory of the next launch on this thread (consumed by Launch).
-    [ThreadStatic]
-    private static uint t_sharedBytes;
-
-    // Whether the next launch on this thread is cooperative (cuLaunchCooperativeKernel: every block resident at once;
-    // consumed by Launch).
-    [ThreadStatic]
-    private static bool t_cooperative;
-
-    // Whether the next launch on this thread waits for the kernel before it to end, though its kernel is a programmatic
-    // dependent's (a measured choice: IndependentLane; consumed by Launch).
-    [ThreadStatic]
-    private static bool t_independent;
+    /// <summary>
+    /// What a launch takes beside its grid, block and arguments, handed to the launch itself (never left on a thread for
+    /// the next one): its dynamic shared memory (bytes), whether it is cooperative (cuLaunchCooperativeKernel: every block
+    /// resident at once), whether it may run again as it is (<see cref="MayRepeat"/>: a measurement replays it before its
+    /// timed runs, as the product's neighbour in the step), whether it waits for the kernel before it to end though its
+    /// kernel is a programmatic dependent (a measured choice: IndependentLane), the floating-point operations a profile
+    /// rates its kernel by, and the split of each SM's L1 and shared memory its lane gives its kernel (<see cref="LaneCarve"/>;
+    /// none by default).
+    /// </summary>
+    internal readonly record struct LaunchSettings(uint Shared = 0, bool Cooperative = false, bool Repeatable = false, bool Independent = false, double Flops = 0,
+        LaneCarve Carve = default);
 
     // The kernels timed while GpuProfiler runs, in the order each was first launched (null otherwise): each kernel holds its
     // own times (CudaFunction's), this list only where they are.
     private List<CudaFunction>? _profile;
     private (IntPtr Start, IntPtr End) _profileEvents;
-
-    [ThreadStatic]
-    private static double _profileFlops;
 
     void IKernelProfiler.StartProfile() => _profile = [];
 
@@ -1496,19 +1491,15 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                     continue;
                 }
 
-                if (_profile is not null)
-                {
-                    _profileFlops = 2.0 * rows * n * k * count;             // the profile's rate for the product's kernel
-                }
-
+                double flops = _profile is not null ? 2.0 * rows * n * k * count : 0;   // the profile's rate for the product's kernel
                 if (gemmTile > 0)
                 {
                     FloatTileRows(gemmTile, new FloatProduct(P(a) + offset * mk + aRow, P(b) + offset * kn, rows, m, n, k, count, transA, transB, beta, mk, kn, mn),
-                        P(c) + offset * mn + cRow);
+                        P(c) + offset * mn + cRow, flops);
                     continue;
                 }
 
-                Launch(_matmul, (uint)((n + T - 1) / T), (uint)((rows + T - 1) / T), (uint)count, T, T,
+                Launch(new LaunchSettings(Flops: flops), _matmul, (uint)((n + T - 1) / T), (uint)((rows + T - 1) / T), (uint)count, T, T,
                     P(a) + offset * mk + aRow, P(b) + offset * kn, P(c) + offset * mn + cRow, U(rows), U(n), U(k), U(transA ? 1 : 0), U(transB ? 1 : 0), F(beta),
                     mk, kn, mn);
             }
@@ -1523,12 +1514,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // The register-blocked product of `p` into `cAt`: the tile from the SM count, then measured once per shape (both
     // tiles add k terms in the same order). Once known, read without allocating (no candidate array, no closure). An
     // inference pass's product (x · W, neither transposed, one batch entry, k and n whole fours on 16 bytes) measures the
-    // register-tiled kernels too (FloatTiled).
-    private void FloatTileRows(int gemmTile, in FloatProduct p, ulong cAt)
+    // register-tiled kernels too (FloatTiled). `flops`: the profile's rate for the product's kernel (its first launch).
+    private void FloatTileRows(int gemmTile, in FloatProduct p, ulong cAt, double flops = 0)
     {
         if (FloatTiledTakes(p, cAt))
         {
-            FloatTiled(gemmTile, p, cAt);
+            FloatTiled(gemmTile, p, cAt, flops);
             return;
         }
 
@@ -1539,7 +1530,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             tile = MeasureFloatTile(key, gemmTile, p, cAt);
         }
 
-        LaunchFloatTile(p, tile, cAt);
+        LaunchFloatTile(p, tile, cAt, flops);
     }
 
     // The register-tiled float32 product's kernels (PtxKernels.GemmTiled, a module loaded on first use), or null where it
@@ -1577,7 +1568,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // their k splits (1000 + 100 · shape + split count: each split whole steps of 8, two at least, up to four waves of
     // blocks on the device's multiprocessors; one where the output adds to what it holds), measured once a shape, cold as the stored products are (a pass reads each weight from
     // memory); the formula's tile before.
-    private void FloatTiled(int gemmTile, in FloatProduct p, ulong cAt)
+    private void FloatTiled(int gemmTile, in FloatProduct p, ulong cAt, double flops = 0)
     {
         var key = new TuneKey(TuneOp.FloatTile, 8, TuneSizes.Class(p.Rows), p.N, p.K, 1, p.Beta == 0f ? 0 : 1);
         Span<int> candidates = stackalloc int[2 + 4 * SplitCountsLength];
@@ -1605,7 +1596,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             chosen = MeasureFloatTiled(key, candidates[..count].ToArray(), gemmTile, p, cAt);
         }
 
-        LaunchFloatTiled(p, chosen, cAt);
+        LaunchFloatTiled(p, chosen, cAt, flops);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1622,12 +1613,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     }
 
     // One candidate of FloatTiled: an old tile (64, 128), or a register-tiled shape and k split (each split's sums in
-    // scratch, then added in split order).
-    private void LaunchFloatTiled(in FloatProduct p, int candidate, ulong cAt)
+    // scratch, then added in split order). `flops`: the profile's rate for its product kernel.
+    private void LaunchFloatTiled(in FloatProduct p, int candidate, ulong cAt, double flops = 0)
     {
         if (candidate < 1000)
         {
-            LaunchFloatTile(p, candidate, cAt);
+            LaunchFloatTile(p, candidate, cAt, flops);
             return;
         }
 
@@ -1636,7 +1627,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
         long mn = (long)p.Rows * p.N;
         ulong target = used == 1 ? cAt : P(_splitPartials.Get(this, (int)(used * mn)));
-        Launch(GemmTiled()![shape], (uint)((p.N + columns - 1) / columns), (uint)((p.Rows + rows - 1) / rows), (uint)used, 256, 1,
+        Launch(new LaunchSettings(Flops: flops), GemmTiled()![shape], (uint)((p.N + columns - 1) / columns), (uint)((p.Rows + rows - 1) / rows), (uint)used, 256, 1,
             p.A, p.B, target, U(p.Rows), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
         if (used > 1)
         {
@@ -1663,8 +1654,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         return tile;
     }
 
-    private void LaunchFloatTile(in FloatProduct p, int tile, ulong target) =>
-        Launch((tile == 128 ? _k.Gemm128F32 : _k.Gemm64F32), (uint)((p.N + tile - 1) / tile), (uint)((p.Rows + tile - 1) / tile),
+    private void LaunchFloatTile(in FloatProduct p, int tile, ulong target, double flops = 0) =>
+        Launch(new LaunchSettings(Flops: flops), (tile == 128 ? _k.Gemm128F32 : _k.Gemm64F32), (uint)((p.N + tile - 1) / tile), (uint)((p.Rows + tile - 1) / tile),
             (uint)p.Count, PtxKernels.GemmThreads, 1, p.A, p.B, target,
             U(p.Rows), U(p.N), U(p.K), U(p.TransA ? 1 : 0), U(p.TransB ? 1 : 0), F(p.Beta), p.Mk, p.Kn, p.Mn);
 
@@ -1859,42 +1850,43 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     }
 
     // One block of PtxKernels.RowThreads threads per row (PtxKernels.RowBlock kernels).
-    private void LaunchRows(CudaFunction? function, int rows, params ReadOnlySpan<ulong> args) => LaunchRows(function, rows, PtxKernels.RowThreads, args);
+    private void LaunchRows(CudaFunction? function, int rows, params ReadOnlySpan<ulong> args) => LaunchRows(default, function, rows, PtxKernels.RowThreads, args);
 
-    private void LaunchRows(CudaFunction? function, int rows, int threads, params ReadOnlySpan<ulong> args)
+    private void LaunchRows(CudaFunction? function, int rows, int threads, params ReadOnlySpan<ulong> args) => LaunchRows(default, function, rows, threads, args);
+
+    private void LaunchRows(LaunchSettings settings, CudaFunction? function, int rows, int threads, params ReadOnlySpan<ulong> args)
     {
         if (rows > 0)
         {
-            Launch(function, (uint)rows, 1, 1, (uint)threads, 1, args);
+            Launch(settings, function, (uint)rows, 1, 1, (uint)threads, 1, args);
         }
     }
 
-    private void Launch1D(CudaFunction? function, int n, params ReadOnlySpan<ulong> args)
+    private void Launch1D(CudaFunction? function, int n, params ReadOnlySpan<ulong> args) => Launch1D(default, function, n, args);
+
+    private void Launch1D(LaunchSettings settings, CudaFunction? function, int n, params ReadOnlySpan<ulong> args)
     {
         if (n > 0)
         {
-            Launch(function, (uint)((n + _shapes.BlockSize - 1) / _shapes.BlockSize), 1, (uint)_shapes.BlockSize, 1, args);
+            Launch(settings, function, (uint)((n + _shapes.BlockSize - 1) / _shapes.BlockSize), 1, (uint)_shapes.BlockSize, 1, args);
         }
     }
 
-    // Whether this thread's next launch may run again as it is (MarkRepeatable): its outputs none of its inputs, nothing
-    // kept between launches. A measurement replays such a launch before each timed run when it is the launch right before
-    // the product measured (Spacer): the product's own neighbour in the step.
-    [ThreadStatic]
-    private static bool t_repeatable;
-
-    // Marks this thread's next launch repeatable where none of `outputs` is one of `inputs` (device addresses).
-    private static void MarkRepeatable(ReadOnlySpan<ulong> outputs, ReadOnlySpan<ulong> inputs)
+    // Whether a launch may run again as it is (LaunchSettings.Repeatable): none of `outputs` is one of `inputs` (device
+    // addresses) and no output is given twice, so nothing it reads is what it wrote. A measurement replays such a launch
+    // before each timed run when it is the launch right before the product measured (Spacer): the product's own neighbour
+    // in the step.
+    private static bool MayRepeat(ReadOnlySpan<ulong> outputs, ReadOnlySpan<ulong> inputs)
     {
         foreach (ulong output in outputs)
         {
             if (inputs.Contains(output) || outputs.Count(output) > 1)
             {
-                return;
+                return false;
             }
         }
 
-        t_repeatable = true;
+        return true;
     }
 
     // The last launch where it was repeatable (its launch index, the storages given back before it, function, grid, block,
@@ -1920,11 +1912,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return null;
         }
 
-        return () =>
-        {
-            t_sharedBytes = last.Shared;
-            LaunchGrid(last.Function, last.GridX, last.GridY, last.GridZ, last.BlockX, last.BlockY, last.BlockZ, last.Args);
-        };
+        return () => LaunchGrid(new LaunchSettings(Shared: last.Shared), last.Function, last.GridX, last.GridY, last.GridZ, last.BlockX, last.BlockY, last.BlockZ, last.Args);
     }
 
     /// <summary>
@@ -1932,27 +1920,35 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     /// parameter's actual size from the slot's start, which on little-endian hosts is the value itself.
     /// </summary>
     private void Launch(CudaFunction? function, uint gridX, uint gridY, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
-        Launch(function, gridX, gridY, 1, blockX, blockY, args);
+        LaunchGrid(default, function, gridX, gridY, 1, blockX, blockY, 1, args);
 
     private void Launch(CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
-        LaunchGrid(function, gridX, gridY, gridZ, blockX, blockY, 1, args);
+        LaunchGrid(default, function, gridX, gridY, gridZ, blockX, blockY, 1, args);
 
-    private void LaunchGrid(CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args)
+    // A launch with `settings` (LaunchSettings: its shared memory, cooperative, repeatable, independent, its profile's flops).
+    private void Launch(LaunchSettings settings, CudaFunction? function, uint gridX, uint gridY, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
+        LaunchGrid(settings, function, gridX, gridY, 1, blockX, blockY, 1, args);
+
+    private void Launch(LaunchSettings settings, CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, params ReadOnlySpan<ulong> args) =>
+        LaunchGrid(settings, function, gridX, gridY, gridZ, blockX, blockY, 1, args);
+
+    private void LaunchGrid(CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, ReadOnlySpan<ulong> args) =>
+        LaunchGrid(default, function, gridX, gridY, gridZ, blockX, blockY, blockZ, args);
+
+    private void LaunchGrid(LaunchSettings settings, CudaFunction? function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ,
+        ReadOnlySpan<ulong> args)
     {
         // A slot whose kernel did not load is never launched (its caller asks first).
         ArgumentNullException.ThrowIfNull(function);
 
-        // This launch's settings, taken and reset first: a launch refused below must not leave them to the next one.
         long index = Interlocked.Increment(ref _launches);
-        uint shared = t_sharedBytes;
-        bool cooperative = t_cooperative, repeatable = t_repeatable, independent = t_independent;
-        (t_sharedBytes, t_cooperative, t_repeatable, t_independent) = (0, false, false, false);
+        var (shared, cooperative, repeatable, independent, flops, carve) = settings;
         KeepLast(repeatable && !cooperative, index, function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, args);
-        if (t_laneCarveout != NoCarveout)
+        if (carve.Given)
         {
             // A lane's own split (LaneCarveout) given to its kernel as it is launched.
-            OneCarveout(function, t_laneCarveout);
-            t_carveFunctions?.Add(function);
+            OneCarveout(function, carve.Carveout);
+            carve.Functions?.Add(function);
         }
 
         if (function.Parameters >= 0 && function.Parameters != args.Length)
@@ -1975,12 +1971,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 pointers[i] = &values[i];
             }
 
-            LaunchStaged(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, cooperative, pointers, args, independent);
+            LaunchStaged(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, cooperative, pointers, args, independent, flops);
         }
     }
 
     private void LaunchStaged(CudaFunction function, uint gridX, uint gridY, uint gridZ, uint blockX, uint blockY, uint blockZ, uint shared, bool cooperative,
-        void** pointers, ReadOnlySpan<ulong> args, bool independent = false)
+        void** pointers, ReadOnlySpan<ulong> args, bool independent = false, double flops = 0)
     {
         using var use = UseStream();
         if (_profile is { } profile && _captureFree is null)
@@ -2010,10 +2006,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 }
 
                 (function.ProfiledCalls, function.ProfiledTicks, function.ProfiledFlops) =
-                    (function.ProfiledCalls + 1, function.ProfiledTicks + ticks, function.ProfiledFlops + _profileFlops);
+                    (function.ProfiledCalls + 1, function.ProfiledTicks + ticks, function.ProfiledFlops + flops);
             }
 
-            _profileFlops = 0;
             return;
         }
 
@@ -2064,15 +2059,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
     }
 
-    /// <summary>The launch settings this thread leaves for its next launch: (0, false) after every launch, refused or not (tests).</summary>
-    internal static (uint SharedBytes, bool Cooperative) PendingLaunchSettings => (t_sharedBytes, t_cooperative);
-
-    /// <summary>Sets this thread's launch settings, then launches fill_f32 over one element with <paramref name="args"/> (tests: a wrong count is refused).</summary>
-    internal void LaunchFill(uint sharedBytes, bool cooperative, params ReadOnlySpan<ulong> args)
-    {
-        (t_sharedBytes, t_cooperative) = (sharedBytes, cooperative);
-        Launch1D(_fill, 1, args);
-    }
+    /// <summary>Launches fill_f32 over one element with <paramref name="args"/> and these settings (tests: a wrong count is refused).</summary>
+    internal void LaunchFill(uint sharedBytes, bool cooperative, params ReadOnlySpan<ulong> args) =>
+        Launch1D(new LaunchSettings(Shared: sharedBytes, Cooperative: cooperative), _fill, 1, args);
 
     // Kernel arguments staged on the stack at most (two 8-byte slots each: 1 KiB); more go to pinned memory.
     private const int StackArguments = 64;

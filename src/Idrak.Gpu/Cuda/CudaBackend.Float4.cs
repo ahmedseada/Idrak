@@ -202,10 +202,10 @@ internal sealed unsafe partial class CudaBackend
     // [digits][m][k / 16] bytes, the rows' powers of two [m] floats, one after another; their addresses. A group of products
     // of one x rounds it once for all of them; digits a writer wrote for the products (Float4Layout's) are handed to them
     // explicitly instead (CudaBackend.Digits.cs).
-    private (ulong Codes, ulong Scales, ulong Rows) Float4Quantize(DescribedPlan plan, Float4Functions functions, Storage x, int m, int k)
+    private (ulong Codes, ulong Scales, ulong Rows) Float4Quantize(DescribedPlan plan, Float4Functions functions, Storage x, int m, int k, LaneCarve carve = default)
     {
         var (q, s, g) = Float4Scratch(plan.Float4Digits, m, k);
-        Launch(functions.Quant, (uint)m, 1, 256, 1, P(x), q, s, g, U(m), U(k));
+        Launch(new LaunchSettings(Carve: carve), functions.Quant, (uint)m, 1, 256, 1, P(x), q, s, g, U(m), U(k));
         return (q, s, g);
     }
 
@@ -224,7 +224,8 @@ internal sealed unsafe partial class CudaBackend
     // The float4 product by lane `lane` (`rounded`: x as Float4Quantize rounded it already for this plan, a group sharing
     // x), k split in the lane's parts (whole stages; their sums added in order): y = the kind's sums · the x row's power of
     // two · 2^(base − one − 8), base the weight's checked scale code (CudaStorage.Float4Base).
-    private bool RunFloat4(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Rows)? rounded = null)
+    private bool RunFloat4(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Rows)? rounded = null,
+        LaneCarve carve = default)
     {
         var (shape, throughput, splits) = Float4Of(lane);
         if (!Float4Reads(w) || !Float4Takes(plan, w.Description!, m, k, shape, throughput) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out _)
@@ -238,18 +239,18 @@ internal sealed unsafe partial class CudaBackend
             return true;
         }
 
-        var (q, s, g) = rounded ?? Float4Quantize(plan, functions, x, m, k);
+        var (q, s, g) = rounded ?? Float4Quantize(plan, functions, x, m, k, carve);
         var tile = PtxKernels.Float4Tiles[shape];
         int stages = k / tile.StageValues, per = (stages + splits - 1) / splits, used = (stages + per - 1) / per;
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         int baseCode = ((CudaStorage)w).Float4Base;
-        t_sharedBytes = (uint)PtxKernels.Float4Shared(plan, shape);
-        Launch(functions.Mma[2 * shape + (throughput ? 1 : 0)], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used,
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.Float4Shared(plan, shape), Carve: carve);
+        Launch(settings, functions.Mma[2 * shape + (throughput ? 1 : 0)], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used,
             (uint)tile.Threads, 1, q, s, g, P(w), P(target), U(m), U(n), U(k), U(rowBytes), U(per), U(baseCode), F(MathF.ScaleB(1f, baseCode - plan.Float4One - 8)));
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;

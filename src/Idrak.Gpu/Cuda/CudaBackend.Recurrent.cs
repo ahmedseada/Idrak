@@ -257,8 +257,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
         if (batch > 0 && steps > 0 && hiddenSize > 0)
         {
             int items = batch * ((hiddenSize + 31) / 32);
-            t_cooperative = true;
-            Launch(kernel.Function, (uint)Math.Min(items, kernel.Blocks), 1, (uint)(32 * StepSlices), 1, args);
+            Launch(new LaunchSettings(Cooperative: true), kernel.Function, (uint)Math.Min(items, kernel.Blocks), 1, (uint)(32 * StepSlices), 1, args);
         }
     }
 

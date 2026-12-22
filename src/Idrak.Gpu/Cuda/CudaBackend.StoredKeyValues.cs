@@ -95,10 +95,10 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         var kernels = StoredOf(read, row, dim);
         int d = PtxKernels.SpanStoredDim(dim, read);
         static ulong Optional(Storage? storage) => storage is null ? 0UL : P(storage);
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
+        bool repeatable = MayRepeat([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
         int blockRows = PtxKernels.SpanHalfGenericRows(d);
-        t_sharedBytes = (uint)PtxKernels.SpanStoredShared(d, read);
-        Launch(kernels.Attention, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.SpanStoredShared(d, read), Repeatable: repeatable);
+        Launch(settings, kernels.Attention, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias), P(y), U(rows), U(capacity), U(dim), F(scale),
             U(heads / kvHeads), U(Math.Max(1, headsPerTable)), F(variant.Softcap), U(Math.Max(1, steps)), U(variant.Window), U(Math.Max(1, biasRows)),
             U(biasColumns));
@@ -146,8 +146,7 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             TuneSizes.Class(capacity), dim, rowsPerHead);
         int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
             : TryTuned(key, candidates, candidates[formulaAt], out int known) ? known : MeasureStoredLane(key, candidates.ToArray(), formulaAt, a, kernels, lanes);
-        MarkRepeatable([P(y)], [P(q), P(keys), P(values), P(position)]);
-        RunStoredLane(choice, a, kernels, lanes, P(position));
+        RunStoredLane(choice, a, kernels, lanes, P(position), MayRepeat([P(y)], [P(q), P(keys), P(values), P(position)]));
         return true;
     }
 
@@ -187,8 +186,8 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
     }
 
     // Runs the stored lane with `choice` (384 + splits): one split written directly; else the splits' parts and the plain
-    // module's combine.
-    private void RunStoredLane(int choice, in LaneAttention a, CudaFunction?[] kernels, AttentionLanes lanes, ulong at)
+    // module's combine. `repeatable`: whether its attention's launch may run again as it is (LaunchSettings.Repeatable).
+    private void RunStoredLane(int choice, in LaneAttention a, CudaFunction?[] kernels, AttentionLanes lanes, ulong at, bool repeatable = false)
     {
         int splits = Math.Max(1, choice % 128);
         int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
@@ -210,7 +209,8 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             args[n++] = U(a.Variant.Window);
             args[n++] = F(a.Variant.Softcap);
             args[n++] = U((int)gridX);
-            Launch(kernels[part is null ? PtxKernels.StoredDirectSlot : PtxKernels.StoredPartSlot], gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
+            var settings = new LaunchSettings(Repeatable: repeatable);
+            Launch(settings, kernels[part is null ? PtxKernels.StoredDirectSlot : PtxKernels.StoredPartSlot], gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
             if (part is not null)
             {
                 n = 0;

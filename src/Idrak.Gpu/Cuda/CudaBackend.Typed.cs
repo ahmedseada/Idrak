@@ -467,12 +467,13 @@ internal sealed unsafe partial class CudaBackend
     private static TuneKey LaneCarveoutKey(TuneKey key, int lane) => key with { Variant = key.Variant * 100000 + 90000 + lane };
 
     // The split of the lane chosen at `key`, measured at the key's own shape as the lane was (cold for a prompt, replayed as
-    // a step runs it): `run` runs the chosen lane with every launch of it given the split being timed, `runOn` the same on
-    // rotated weights. K12's stage 2 measured it against the type's one split (a lower prompt regret, and none of the
-    // 16-bit types' slow prompts the one split gave). The split is a function's attribute: each launch of a lane sets
-    // it (LaunchGrid), so a kernel shared by shapes takes each shape's own as it is launched; a replay's graphs get it
-    // before each replay (Replayed.Prepare).
-    private int LaneCarveout(TuneKey key, DescribedPlan plan, int lane, int m, Action run, Action<Storage[]>? runOn, Storage[] rotated, Action? spacer)
+    // a step runs it): `run` runs the chosen lane with every launch of it given the split being timed (LaneCarve), `runOn`
+    // the same on rotated weights. K12's stage 2 measured it against the type's one split (a lower prompt regret, and none
+    // of the 16-bit types' slow prompts the one split gave). The split is a function's attribute: each launch of a lane
+    // sets it (LaunchGrid), so a kernel shared by shapes takes each shape's own as it is launched; a replay's graphs get it
+    // before each replay (Replayed.Prepare), on the kernels the lane's first run launched.
+    private int LaneCarveout(TuneKey key, DescribedPlan plan, int lane, int m, Action<LaneCarve> run, Action<Storage[], LaneCarve>? runOn, Storage[] rotated,
+        Action? spacer)
     {
         var candidates = CarveoutCandidates(plan);
         var carveKey = LaneCarveoutKey(key, lane);
@@ -482,27 +483,14 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var functions = new List<CudaFunction>();
-        void Under(int carveout, Action body)
-        {
-            var (was, list) = (t_laneCarveout, t_carveFunctions);
-            (t_laneCarveout, t_carveFunctions) = (carveout, functions.Count == 0 ? functions : null);   // the lane's kernels, from its first run
-            try
-            {
-                body();
-            }
-            finally
-            {
-                (t_laneCarveout, t_carveFunctions) = (was, list);
-            }
-        }
-
-        var replay = runOn is null ? null : ProductReplay(rotated, (c, w) => Under(c, () => runOn(w)), spacer, m);
+        LaneCarve Under(int carveout) => new(carveout, functions.Count == 0 ? functions : null);   // the lane's kernels, from its first run
+        var replay = runOn is null ? null : ProductReplay(rotated, (c, w) => runOn(w, Under(c)), spacer, m);
         if (replay is not null)
         {
             replay = replay with { Prepare = c => functions.ForEach(f => OneCarveout(f, c)) };
         }
 
-        return Tune(carveKey, candidates, 0, c => Under(c, run), cold: true, before: spacer, replay: replay, inPass: true);
+        return Tune(carveKey, candidates, 0, c => run(Under(c)), cold: true, before: spacer, replay: replay, inPass: true);
     }
 
     // Whether the split of the lane chosen at `key` is known (measured or read), and it.
@@ -512,46 +500,43 @@ internal sealed unsafe partial class CudaBackend
         return TryTuned(LaneCarveoutKey(key, lane), candidates, candidates[0], out carveout, widen);
     }
 
-    // Runs `body` with every launch given `carveout` (NoCarveout: as it is). One overload only: a second one taking an
-    // Action, called with `() => done = body()`, bound back to this one (the lambda is a Func<bool>) and recursed until the
-    // stack overflowed (K11's dc0bae97).
-    internal static bool WithLaneCarveout(int carveout, Func<bool> body)
-    {
-        if (carveout == NoCarveout)
-        {
-            return body();
-        }
-
-        int was = t_laneCarveout;
-        t_laneCarveout = carveout;
-        try
-        {
-            return body();
-        }
-        finally
-        {
-            t_laneCarveout = was;
-        }
-    }
-
-    // The split given to the launches being made now (NoCarveout: none; tests).
-    internal static int LaneCarveoutNow => t_laneCarveout;
-
-    // The split for the launches being made (NoCarveout: none), and the kernels launched under it (a replay's Prepare).
+    // The split for the launches being made (NoCarveout: none).
     internal const int NoCarveout = int.MinValue;
 
-    [ThreadStatic]
-    private static int t_laneCarveoutStore;
-
-    // Stored offset so that a thread's default (0) reads as NoCarveout.
-    private static int t_laneCarveout
+    /// <summary>
+    /// The split of each SM's L1 and shared memory (OneCarveout) a lane's launches take, handed down with them to each
+    /// launch (LaunchSettings.Carve), never left on a thread: none (the default: each kernel launched as it is), or a lane's
+    /// split, with the list a measurement's first run adds the kernels it launched to (its replays' Prepare gives them the
+    /// split being timed). A lane inside another's (a group's products, a fused pass's product) takes its own split, the
+    /// list kept.
+    /// </summary>
+    internal readonly struct LaneCarve
     {
-        get => t_laneCarveoutStore == 0 ? NoCarveout : t_laneCarveoutStore - 2;
-        set => t_laneCarveoutStore = value == NoCarveout ? 0 : value + 2;
+        // The split + 2 (OneCarveout's -1 to 100), 0 for none: the default value is none.
+        private readonly int _stored;
+
+        public LaneCarve(int carveout, List<CudaFunction>? functions = null)
+        {
+            _stored = carveout == NoCarveout ? 0 : carveout + 2;
+            Functions = functions;
+        }
+
+        /// <summary>Whether a split is given (else each kernel is launched as it is).</summary>
+        public bool Given => _stored != 0;
+
+        /// <summary>The split given; NoCarveout where none is.</summary>
+        public int Carveout => _stored == 0 ? NoCarveout : _stored - 2;
+
+        /// <summary>The list the kernels launched with the split are added to (a measurement's first run), or null.</summary>
+        public List<CudaFunction>? Functions { get; }
+
+        /// <summary>A lane's launches inside this one's: <paramref name="carveout"/> (NoCarveout: none), this one's list kept.</summary>
+        public LaneCarve With(int carveout) => new(carveout, Functions);
+
+        /// <summary>The same where <paramref name="carveout"/> is a split; this one where it is NoCarveout (a lane whose split is unknown keeps the enclosing one's).</summary>
+        public LaneCarve Within(int carveout) => carveout == NoCarveout ? this : With(carveout);
     }
 
-    [ThreadStatic]
-    private static List<CudaFunction>? t_carveFunctions;
     [MethodImpl(MethodImplOptions.NoInlining)]
     private DescribedFunctions? LoadDescribed(DescribedPlan plan, int align, bool pairs)
     {
@@ -641,7 +626,7 @@ internal sealed unsafe partial class CudaBackend
     // log2 of the warps a group of weight rows takes (0 - 3: 1, 2, 4 or 8 warps; a block of the sizes' warps W, its rows
     // W · R >> split: RowsSizes.PerBlock).
     private bool RunDescribedRows(DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, int split = 3, bool direct = false,
-        PtxKernels.RowsSizes? sizes = null)
+        PtxKernels.RowsSizes? sizes = null, LaneCarve carve = default)
     {
         if (!RowsRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)m * k > int.MaxValue / 2
             || Described(plan, align, k % 2 == 0) is not { } functions || direct && k % plan.PatternValues != 0)
@@ -690,12 +675,11 @@ internal sealed unsafe partial class CudaBackend
         if (plan.Wide)
         {
             input = _describedWide.Get(this, 2 * m * k);
-            Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
+            Launch(new LaunchSettings(Carve: carve), functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
         int perBlock = z.PerBlock(split);
-        t_sharedBytes = (uint)shared;
-        Launch(function, (uint)((n + perBlock - 1) / perBlock), (uint)((m + rows - 1) / rows),
+        Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, (uint)((n + perBlock - 1) / perBlock), (uint)((m + rows - 1) / rows),
             (uint)z.Threads, 1, P(input), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
         return true;
     }
@@ -1124,7 +1108,7 @@ internal sealed unsafe partial class CudaBackend
     // The described rows product over a group of 2 or 3 weights of one type sharing x (few rows) in one launch, each block
     // one weight's rows (RowsSizes.PerBlock): each output its own product's bits.
     private bool RunDescribedMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, int split, bool direct = false,
-        PtxKernels.RowsSizes? sizes = null)
+        PtxKernels.RowsSizes? sizes = null, LaneCarve carve = default)
     {
         var description = products[0].Values.Description!;
         if (products.Length is < 2 or > 3 || m is <= 0 or > 8 || k <= 0 || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
@@ -1163,7 +1147,7 @@ internal sealed unsafe partial class CudaBackend
         if (plan.Wide)
         {
             input = _describedWide.Get(this, 2 * m * k);
-            Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
+            Launch(new LaunchSettings(Carve: carve), functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
         int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
@@ -1175,8 +1159,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         (args[0], args[7], args[8], args[9]) = (P(input), U(m), U(k), U(rowBytes));
-        t_sharedBytes = (uint)shared;
-        Launch(function, (uint)blocks, 1, (uint)z.Threads, 1, args);
+        Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, (uint)blocks, 1, (uint)z.Threads, 1, args);
         return true;
     }
 
@@ -1188,7 +1171,7 @@ internal sealed unsafe partial class CudaBackend
     // warps a group of 8 rows takes), then hidden = act(gate) · up as gated_act_f32 computes it; neither product stored.
     // False where the plan, the shapes or the device do not take it.
     private bool RunDescribedGated(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
-        Storage hidden, int split, PtxKernels.RowsSizes? sizes = null)
+        Storage hidden, int split, PtxKernels.RowsSizes? sizes = null, LaneCarve carve = default)
     {
         if (products.Length != 2 || m is <= 0 or > 8 || k <= 0 || activation is < 0 or > 2)
         {
@@ -1223,11 +1206,10 @@ internal sealed unsafe partial class CudaBackend
         if (plan.Wide)
         {
             input = _describedWide.Get(this, 2 * m * k);
-            Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
+            Launch(new LaunchSettings(Carve: carve), functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
-        t_sharedBytes = (uint)shared;
-        Launch(kernel, (uint)((n + perBlock - 1) / perBlock), 1, (uint)z.Threads, 1, P(input), P(gate.Values),
+        Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), kernel, (uint)((n + perBlock - 1) / perBlock), 1, (uint)z.Threads, 1, P(input), P(gate.Values),
             P(hidden), P(up.Values), U(m), U(n), U(k), U(rowBytes), U(split), U(activation));
         return true;
     }
@@ -1240,7 +1222,7 @@ internal sealed unsafe partial class CudaBackend
     // eps) · (gain + offset) by the last block to finish, as add_rms_norm_affine_f32 computes it; y not stored. False where
     // the plan, the shapes or the device do not take it.
     private bool RunDescribedAddNorm(Storage x, Storage weight, int m, int n, int k, Storage residual, Storage sum, Storage gain, Storage normalized,
-        float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null)
+        float eps, float offset, int split, PtxKernels.RowsSizes? sizes = null, LaneCarve carve = default)
     {
         var description = weight.Description!;
         if (m is <= 0 or > 8 || n <= 0 || k <= 0 || StoredGainNorms(gain) is not null || DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align)
@@ -1268,12 +1250,11 @@ internal sealed unsafe partial class CudaBackend
         if (plan.Wide)
         {
             input = _describedWide.Get(this, 2 * m * k);
-            Launch(functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
+            Launch(new LaunchSettings(Carve: carve), functions.Widen, (uint)((m * k + 255) / 256), 1, 256, 1, P(x), P(input), U(m * k));
         }
 
         var parts = _describedNormParts.Get(this, blocks * m);
-        t_sharedBytes = (uint)shared;
-        Launch(kernel, (uint)blocks, 1, (uint)z.Threads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
+        Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), kernel, (uint)blocks, 1, (uint)z.Threads, 1, P(input), P(weight), P(residual), P(sum), P(gain), P(normalized),
             P(parts), EpilogueCount(), U(m), U(n), U(k), U(rowBytes), U(split), F(eps), F(offset));
         return true;
     }
@@ -1305,8 +1286,8 @@ internal sealed unsafe partial class CudaBackend
     {
         int chunks = (dim + plan.PatternValues - 1) / plan.PatternValues;
         chunks = (chunks + threads / 4 - 1) / (threads / 4);
-        t_sharedBytes = (uint)PtxKernels.DescribedGatherShared(plan, threads);
-        Launch(gather, (uint)((long)count * chunks), 1, (uint)threads, 1, P(table), P(indices), P(y), U(count), U(dim), U(vocabulary), U(rowBytes), U(chunks));
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedGatherShared(plan, threads));
+        Launch(settings, gather, (uint)((long)count * chunks), 1, (uint)threads, 1, P(table), P(indices), P(y), U(count), U(dim), U(vocabulary), U(rowBytes), U(chunks));
     }
 
     // The stored lookup's threads a block (whole groups of four lanes, a warp at least): of 32, 64, 128 and 256 (those the
@@ -1367,7 +1348,7 @@ internal sealed unsafe partial class CudaBackend
     // x packed once (bfloat16 pairs, DescribedPack; or float16 pairs, each row brought into float16's range by a power of
     // two the outputs undo, DescribedHalfPack), then the tile shape's tiles by the kind's tensor cores, the weights the mma's
     // A, decoded in registers from the stored bytes or their stored pairs themselves (PtxKernels.DescribedMma).
-    private bool RunDescribedMma(DescribedPlan plan, int shape, int splits, bool half, Storage x, Storage w, Storage y, int m, int n, int k)
+    private bool RunDescribedMma(DescribedPlan plan, int shape, int splits, bool half, Storage x, Storage w, Storage y, int m, int n, int k, LaneCarve carve = default)
     {
         if (!DescribedMmaTakes(plan, w.Description!, m, k, half, shape) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
             || Described(plan, align, true) is not { } functions)
@@ -1386,30 +1367,30 @@ internal sealed unsafe partial class CudaBackend
         ulong px = P(packed), scales = px + (ulong)((long)m * kp / 2 * sizeof(float));
         if (half)
         {
-            Launch(functions.HalfPack, (uint)m, 1, 256, 1, P(x), px, scales, U(m), U(k), U(kp));
+            Launch(new LaunchSettings(Carve: carve), functions.HalfPack, (uint)m, 1, 256, 1, P(x), px, scales, U(m), U(k), U(kp));
         }
         else
         {
-            Launch(functions.Pack, (uint)(((long)m * kp / 2 + 255) / 256), 1, 256, 1, P(x), px, U(m), U(k), U(kp));
+            Launch(new LaunchSettings(Carve: carve), functions.Pack, (uint)(((long)m * kp / 2 + 255) / 256), 1, 256, 1, P(x), px, U(m), U(k), U(kp));
         }
 
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
         var tile = PtxKernels.NarrowTiles[shape];
-        t_sharedBytes = (uint)PtxKernels.DescribedMmaShared(plan, align, shape);
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedMmaShared(plan, align, shape), Carve: carve);
         uint gridX = (uint)((n + tile.RowsW - 1) / tile.RowsW), gridY = (uint)((m + tile.RowsX - 1) / tile.RowsX);
         if (half)
         {
-            Launch(functions.HalfMma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), scales, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
+            Launch(settings, functions.HalfMma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), scales, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         }
         else
         {
-            Launch(functions.Mma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
+            Launch(settings, functions.Mma[shape], gridX, gridY, (uint)used, (uint)tile.Threads, 1, px, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         }
 
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;
@@ -1428,7 +1409,7 @@ internal sealed unsafe partial class CudaBackend
 
     // The described integer product, k split in up to `splits` parts (each whole steps of 32; their sums added in order):
     // x rounded to int8 a block of 32 values once (DescribedQuant), then the codes' byte planes by int8 tensor cores.
-    private bool RunDescribedInt(DescribedPlan plan, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    private bool RunDescribedInt(DescribedPlan plan, int splits, Storage x, Storage w, Storage y, int m, int n, int k, LaneCarve carve = default)
     {
         if (!DescribedIntTakes(plan, w.Description!, m, k) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out _) || Described(plan, 16, true) is not { } functions)
         {
@@ -1442,15 +1423,15 @@ internal sealed unsafe partial class CudaBackend
 
         int kp = (k + 31) / 32 * 32, steps = kp / 32;
         int per = (steps + splits - 1) / splits, used = (steps + per - 1) / per;
-        var (q, s, _) = DescribedQuantize(plan, functions.Quant, x, m, k, kp, sums: false);
+        var (q, s, _) = DescribedQuantize(plan, functions.Quant, x, m, k, kp, sums: false, carve: carve);
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        t_sharedBytes = (uint)PtxKernels.DescribedIntShared(plan);
-        Launch(functions.Int, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedIntShared(plan), Carve: carve);
+        Launch(settings, functions.Int, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
             (uint)used, PtxKernels.DescribedMmaThreads, 1, q, s, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;
@@ -1473,12 +1454,13 @@ internal sealed unsafe partial class CudaBackend
     // [kp / 32, ms] and (minimums) the chunks' code sums [kp / chunk, ms], ms the rows rounded up to 4. Its scratch and
     // the launch; the scales' and sums' addresses. A group of products of one x (CudaBackend.Many.cs) rounds it once and
     // hands the rounding to each; a product alone rounds its own.
-    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, CudaFunction? quantKernel, Storage x, int m, int k, int kp, bool sums)
+    private (ulong Codes, ulong Scales, ulong Sums) DescribedQuantize(DescribedPlan plan, CudaFunction? quantKernel, Storage x, int m, int k, int kp, bool sums,
+        LaneCarve carve = default)
     {
         int digits = Math.Max(1, plan.XDigits), ms = (m + 3) & ~3, chunk = plan.NarrowChunk > 0 ? plan.NarrowChunk : 16, codes = digits * m * kp / 4;
         var quant = _describedQuant.Get(this, codes + kp / 32 * ms + (sums ? kp / chunk * ms : 0));
         ulong q = P(quant), s = q + (ulong)codes * sizeof(float), sumsAt = sums ? s + (ulong)(kp / 32 * ms) * sizeof(float) : 0UL;
-        Launch(quantKernel, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
+        Launch(new LaunchSettings(Carve: carve), quantKernel, (uint)(((long)m * kp / 4 + 255) / 256), 1, 256, 1, P(x), q, s, sumsAt, U(m), U(k), U(kp));
         return (q, s, sumsAt);
     }
 
@@ -1538,8 +1520,8 @@ internal sealed unsafe partial class CudaBackend
                 return false;
             }
 
-            MarkRepeatable([P(y), q, s, sumsAt], [P(gate), P(up)]);
-            Launch(float4.Gated, (uint)rows, 1, 256, 1, P(gate), P(up), P(y), q, s, sumsAt, U(rows), U(cols), U(kind));
+            Launch(new LaunchSettings(Repeatable: MayRepeat([P(y), q, s, sumsAt], [P(gate), P(up)])), float4.Gated, (uint)rows, 1, 256, 1,
+                P(gate), P(up), P(y), q, s, sumsAt, U(rows), U(cols), U(kind));
             return true;
         }
 
@@ -1548,8 +1530,8 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        MarkRepeatable([P(y), q, s], [P(gate), P(up)]);
-        Launch1D((rounding.Digits == 1 ? _k.GatedActQuantF32 : _k.GatedActQuant2F32), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
+        var settings = new LaunchSettings(Repeatable: MayRepeat([P(y), q, s], [P(gate), P(up)]));
+        Launch1D(settings, (rounding.Digits == 1 ? _k.GatedActQuantF32 : _k.GatedActQuant2F32), n, P(gate), P(up), P(y), q, s, sumsAt, U(kind), U(cols),
             U(rounding.Sums ? rounding.Chunk : 0), U(rows), U(n));
         return true;
     }
@@ -1824,7 +1806,7 @@ internal sealed unsafe partial class CudaBackend
     // of partials (at most the steps a block takes over a tile's spans, plus one), its counts in StreamCounters.
     // `independent`: launched after the kernel before it has ended (not as its programmatic dependent).
     private bool RunDescribedNarrow(DescribedPlan plan, int shape, int variant, int splits, Storage x, Storage w, Storage y, int m, int n, int k,
-        (ulong Codes, ulong Scales, ulong Sums)? rounded = null, bool independent = false)
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null, bool independent = false, LaneCarve carve = default)
     {
         if (!DescribedNarrowTakes(plan, w.Description!, m, k, shape, variant) || !DescribedRow(plan, w.Description!, k, out int rowBytes, out int align)
             || Described(plan, align, true) is not { } functions)
@@ -1842,7 +1824,7 @@ internal sealed unsafe partial class CudaBackend
         int index = shape * PtxKernels.NarrowVariants + variant;
         uint shared = (uint)PtxKernels.DescribedNarrowShared(plan, align, shape);
         int kp = DescribedPadded(plan, k), spans = kp / PtxKernels.DescribedMmaSpan(plan);
-        var (q, s, sums) = rounded ?? DescribedQuantize(plan, functions.Quant, x, m, k, kp, mins);
+        var (q, s, sums) = rounded ?? DescribedQuantize(plan, functions.Quant, x, m, k, kp, mins, carve);
         if ((variant & PtxKernels.NarrowStreamed) != 0)
         {
             long tiles = (long)((n + tile.RowsW - 1) / tile.RowsW) * ((m + tile.RowsX - 1) / tile.RowsX), total = tiles * spans;
@@ -1856,23 +1838,20 @@ internal sealed unsafe partial class CudaBackend
             int grid = (int)Math.Min(total, functions.NarrowResident[index]);
             int planes = (int)Math.Min(grid, spans / Math.Max(1, total / grid) + 2);    // a block takes at least total / grid steps
             var parts = _splitPartials.Get(this, planes * m * n);
-            t_sharedBytes = shared;
-            t_independent = independent;
-            Launch(functions.Narrow[index], (uint)grid, 1, 1, (uint)tile.Threads, 1,
+            Launch(new LaunchSettings(Shared: shared, Independent: independent, Carve: carve), functions.Narrow[index], (uint)grid, 1, 1, (uint)tile.Threads, 1,
                 q, s, P(w), P(y), sums, P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), U(kp), U(rowBytes), 0UL);
             return true;
         }
 
         int per = (spans + splits - 1) / splits, used = (spans + per - 1) / per;
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        t_sharedBytes = shared;
-        t_independent = independent;
-        Launch(functions.Narrow[index], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
+        var settings = new LaunchSettings(Shared: shared, Independent: independent, Carve: carve);
+        Launch(settings, functions.Narrow[index], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
             q, s, P(w), P(target), sums, 0UL, 0UL, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;
@@ -1931,7 +1910,7 @@ internal sealed unsafe partial class CudaBackend
     // are measured beside it, the tile the first candidate. One float32 sum over k = 6144 fails the floor on a real down
     // projection (1.40e-6), block sums of 8, 32 and 64 values pass (5.1e-7, 2.7e-7, 2.3e-7): the three are the tuner's
     // candidates.
-    private bool RunDescribedTile(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k)
+    private bool RunDescribedTile(DescribedPlan plan, int shape, int splits, Storage x, Storage w, Storage y, int m, int n, int k, LaneCarve carve = default)
     {
         if (!DescribedTileTakes(plan, w.Description!, m, k, shape, out var functions))
         {
@@ -1948,12 +1927,12 @@ internal sealed unsafe partial class CudaBackend
         splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
         int steps = (k + 7) / 8, per = (steps + splits - 1) / splits * 8, used = (k + per - 1) / per;
         var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
-        Launch(functions.Tile[shape], (uint)((n + columns - 1) / columns), (uint)((m + rows - 1) / rows), (uint)used, 256, 1,
+        Launch(new LaunchSettings(Carve: carve), functions.Tile[shape], (uint)((n + columns - 1) / columns), (uint)((m + rows - 1) / rows), (uint)used, 256, 1,
             P(x), P(w), P(target), U(m), U(n), U(k), U(per), used == 1 ? 0UL : (ulong)m * (ulong)n);
         if (used > 1)
         {
             var sum = SplitSum();
-            Launch(sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
+            Launch(new LaunchSettings(Carve: carve), sum, (uint)((m * n + 255) / 256), 1, 256, 1, P(target), P(y), U(m * n), U(used));
         }
 
         return true;
@@ -2008,11 +1987,12 @@ internal sealed unsafe partial class CudaBackend
             $"described lane, int8 tensor cores over narrow codes (made int8 in registers, x as int8 digits a block of 32; {tile.RowsW} x {tile.RowsX} tiles{warps}{direct}){way}{pragma}{launch}");
     }
 
-    // Runs a narrow lane (`rounded`: x as DescribedQuantize rounded it already).
-    private bool RunNarrowLane(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
+    // Runs a narrow lane (`rounded`: x as DescribedQuantize rounded it already; `carve`: its launches' split, LaneCarve).
+    private bool RunNarrowLane(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k, (ulong Codes, ulong Scales, ulong Sums)? rounded = null,
+        LaneCarve carve = default)
     {
         var (shape, variant, splits) = NarrowOf(lane);
-        return RunDescribedNarrow(plan, shape, variant, splits, x, weight, y, m, n, k, rounded, (lane & IndependentLane) != 0);
+        return RunDescribedNarrow(plan, shape, variant, splits, x, weight, y, m, n, k, rounded, (lane & IndependentLane) != 0, carve);
     }
 
     // How a described lane takes x (ProductPrecision): the rows products as it is (float32; a wide plan's in float64); the
@@ -2035,8 +2015,9 @@ internal sealed unsafe partial class CudaBackend
     /// on the real operands (Tune). False where the described lane does not read the weight's description.
     /// </summary>
     // `written`: x's digits a writer wrote for this product (Backend.StoredMatMulOnDigits), read where its lane takes x in
-    // their layout (else it rounds x itself).
-    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k, Written? written = null)
+    // their layout (else it rounds x itself). `carve`: the enclosing lane's split (a group's, a fused pass's), kept where
+    // this lane's own is not known (LaneCarve.Within).
+    private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k, Written? written = null, LaneCarve carve = default)
     {
         if (RoutedLane(x, weight, y, m, n, k, out int carveout) is not { } lane)
         {
@@ -2045,7 +2026,7 @@ internal sealed unsafe partial class CudaBackend
 
         var plan = DescribedOf(weight.Description);
         var rounded = plan is null ? null : WrittenFor(written, lane, plan, m, k);
-        return m == 0 || n == 0 || WithLaneCarveout(carveout, () => RunRouted(lane, plan, x, weight, y, m, n, k, sized: true, rounded));
+        return m == 0 || n == 0 || RunRouted(lane, plan, x, weight, y, m, n, k, sized: true, rounded, carve: carve.Within(carveout));
     }
 
     private int? RoutedLane(Storage x, Storage weight, Storage y, int m, int n, int k) => RoutedLane(x, weight, y, m, n, k, out _);
@@ -2117,8 +2098,8 @@ internal sealed unsafe partial class CudaBackend
                 var (sliced, output, rows) = MeasuredSlice(plan, weight, y, m, n, k);
                 try
                 {
-                    carveout = LaneCarveout(laneKey, plan, chosenLane, m, () => RunRouted(chosenLane, plan, x, sliced, output, m, rows, k, sized: true, keyN: n),
-                        w => RunRouted(chosenLane, plan, x, w[0], output, m, rows, k, sized: true, keyN: n), [sliced], Spacer(x, m, k));
+                    carveout = LaneCarveout(laneKey, plan, chosenLane, m, c => RunRouted(chosenLane, plan, x, sliced, output, m, rows, k, sized: true, keyN: n, carve: c),
+                        (w, c) => RunRouted(chosenLane, plan, x, w[0], output, m, rows, k, sized: true, keyN: n, carve: c), [sliced], Spacer(x, m, k));
                 }
                 finally
                 {
@@ -2337,7 +2318,7 @@ internal sealed unsafe partial class CudaBackend
     // The generation lanes' product (PtxKernels.RowsForm Dot or Decode; few rows), as RunDescribedRows runs the rows
     // product: the dp4a form on x rounded to int8 (DescribedQuantize, or `rounded`: x as it rounded it already).
     private bool RunDescribedForm(DescribedPlan plan, PtxKernels.RowsForm form, Storage x, Storage w, Storage y, int m, int n, int k, int split, bool direct,
-        PtxKernels.RowsSizes? sizes = null, (ulong Codes, ulong Scales, ulong Sums)? rounded = null)
+        PtxKernels.RowsSizes? sizes = null, (ulong Codes, ulong Scales, ulong Sums)? rounded = null, LaneCarve carve = default)
     {
         bool pairs = k % 2 == 0, dot = form == PtxKernels.RowsForm.Dot;
         if (m is < 0 or > 8 || !RowsRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)Math.Max(m, 1) * DescribedPadded(plan, k) > int.MaxValue / 2
@@ -2371,15 +2352,13 @@ internal sealed unsafe partial class CudaBackend
         uint grid = (uint)((n + perBlock - 1) / perBlock);
         if (!dot)
         {
-            t_sharedBytes = (uint)shared;
-            Launch(function, grid, 1, (uint)z.Threads, 1, P(x), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
+            Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, grid, 1, (uint)z.Threads, 1, P(x), P(w), P(y), U(m), U(n), U(k), U(rowBytes), U(split));
             return true;
         }
 
         int kp = DescribedPadded(plan, k);
-        var (q, s, sums) = rounded ?? DescribedQuantize(plan, quant, x, m, k, kp, plan.Factors.Any(f => f.Min));
-        t_sharedBytes = (uint)shared;
-        Launch(function, grid, 1, (uint)z.Threads, 1, q, P(w), P(y), s, sums, U(m), U(n), U(k), U(rowBytes), U(split), U(kp));
+        var (q, s, sums) = rounded ?? DescribedQuantize(plan, quant, x, m, k, kp, plan.Factors.Any(f => f.Min), carve);
+        Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, grid, 1, (uint)z.Threads, 1, q, P(w), P(y), s, sums, U(m), U(n), U(k), U(rowBytes), U(split), U(kp));
         return true;
     }
 
@@ -2441,22 +2420,26 @@ internal sealed unsafe partial class CudaBackend
     // `rounded`: x's digits in the lane's layout made already (a group's rounding, or a writer's: WrittenFor), read by a
     // lane that takes x as digits (dp4a, the narrow lanes, the float4 lane) instead of rounding x itself.
     // `keyN`: the product's n where this is a measurement's slice of it (MeasuredSlice: the sizes kept for the product).
+    // `carve`: the split its launches take (LaneCarve; a measurement of its sizes launches as it is).
     private bool RunRouted(int lane, DescribedPlan? plan, Storage x, Storage weight, Storage y, int m, int n, int k, bool sized = false,
-        (ulong Codes, ulong Scales, ulong Sums)? rounded = null, int keyN = 0) => lane switch
+        (ulong Codes, ulong Scales, ulong Sums)? rounded = null, int keyN = 0, LaneCarve carve = default) => lane switch
     {
         _ when IsGenerationLane(lane) => RunDescribedForm(plan!, FormOf(lane), x, weight, y, m, n, k, GenerationSplit(lane), DirectOf(lane),
-            sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null, IsDotLane(lane) ? rounded : null),
+            sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null, IsDotLane(lane) ? rounded : null, carve),
         >= DescribedRowsLane and < DescribedRowsLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedRowsLane,
-            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null),
+            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null, carve: carve),
         >= DescribedDirectLane and < DescribedDirectLane + 4 => RunDescribedRows(plan!, x, weight, y, m, n, k, lane - DescribedDirectLane, direct: true,
-            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null),
-        >= DescribedMmaLane and < DescribedMmaLane + 16 => RunDescribedMma(plan!, (lane - DescribedMmaLane) / 4, DescribedSplits[(lane - DescribedMmaLane) % 4], false, x, weight, y, m, n, k),
-        >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true, x, weight, y, m, n, k),
-        >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k),
-        _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k, rounded),
-        _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y, m, n, k),
-        _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k, rounded),
-        _ when IsTermLane(lane) => RunTerms(lane, plan!, x, weight, y, m, n, k),
+            sizes: sized ? RoutedSizes(lane, plan!, x, weight, y, m, n, k, keyN) : null, carve: carve),
+        >= DescribedMmaLane and < DescribedMmaLane + 16 => RunDescribedMma(plan!, (lane - DescribedMmaLane) / 4, DescribedSplits[(lane - DescribedMmaLane) % 4], false,
+            x, weight, y, m, n, k, carve),
+        >= DescribedHalfLane and < DescribedHalfLane + 16 => RunDescribedMma(plan!, (lane - DescribedHalfLane) / 4, DescribedSplits[(lane - DescribedHalfLane) % 4], true,
+            x, weight, y, m, n, k, carve),
+        >= DescribedIntLane and < DescribedIntLane + 4 => RunDescribedInt(plan!, DescribedSplits[lane - DescribedIntLane], x, weight, y, m, n, k, carve),
+        _ when IsNarrowLane(lane) => RunNarrowLane(lane, plan!, x, weight, y, m, n, k, rounded, carve),
+        _ when lane >= DescribedTileLane && lane < TileLaneEnd => RunDescribedTile(plan!, (lane - DescribedTileLane) / 4, DescribedSplits[(lane - DescribedTileLane) % 4], x, weight, y,
+            m, n, k, carve),
+        _ when IsFloat4Lane(lane) => RunFloat4(lane, plan!, x, weight, y, m, n, k, rounded, carve),
+        _ when IsTermLane(lane) => RunTerms(lane, plan!, x, weight, y, m, n, k, carve),
         _ => false,
     };
 
