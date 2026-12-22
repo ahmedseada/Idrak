@@ -10,6 +10,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
     [
+        ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
@@ -18,6 +19,117 @@ internal abstract partial class Tests
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
     ];
+
+    // A fresh backend of the device measures a prompt shape of a stored type from nothing (no choice known, no file): its
+    // candidates' pipelines built side by side before their first runs (counted), every pipeline the measurement built one
+    // of a kernel its runs dispatched (no other built), the product within float32's rounding of float64's over the CPU's
+    // read of the weight; with IDRAK_VULKAN_HIDE=tune.prebuild (BuildsInFirstRuns) another type's measurement builds none
+    // side by side, its pipelines again only its runs' kernels.
+    internal static void VulkanPrebuiltCandidates(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"Vulkan's own measurement (not on {device})");
+            return;
+        }
+
+        bool inRuns = VulkanBackend.BuildsInFirstRuns;
+        var backend = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: true);
+        var random = new Random(53);
+        int measuredTypes = 0;
+        try
+        {
+            VulkanBackend.TuningCacheFile = null;                              // no choice read or written
+            foreach (var (type, sideBySide) in new[] { (Idrak.Types.Q4_K.Type, true), (Idrak.Types.Q8_0.Type, false) })
+            {
+                if (backend.ReaderOf(type.Description) is null)
+                {
+                    continue;
+                }
+
+                const int M = 16, N = 64, K = 512;                             // more rows than a decoding step's: every candidate's first run whole
+                var values = Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+                long bytes = type.ByteCount((long)N * K);
+                var stored = new byte[(bytes + 3) / 4 * 4];
+                type.Write(values, stored.AsSpan(0, (int)bytes));
+                var x = Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+                var w = new double[(long)N * K];
+                type.Read(stored.AsSpan(0, (int)bytes), w);
+                var (want, magnitude) = (new double[M * N], new double[M * N]);
+                for (int r = 0; r < M; r++)
+                {
+                    for (int c = 0; c < N; c++)
+                    {
+                        for (int j = 0; j < K; j++)
+                        {
+                            double term = (double)x[r * K + j] * w[(long)c * K + j];
+                            want[r * N + c] += term;
+                            magnitude[r * N + c] += Math.Abs(term);
+                        }
+                    }
+                }
+
+                VulkanBackend.BuildsInFirstRuns = !sideBySide;
+                backend.ForgetTuning();                                        // nothing known: the shape is measured
+                var weight = backend.Allocate(type, (long)N * K, zeroed: false);
+                var xs = backend.Allocate(M * K, zeroed: false);
+                var y = backend.Allocate(M * N, zeroed: true);
+                try
+                {
+                    backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), weight);
+                    backend.Upload(x, xs);
+                    int builtBefore = backend.BuiltKernelsForTests.Count;
+                    long prebuilt = backend.PrebuiltPipelines, measured = backend.Measurements;
+                    var dispatched = new List<string>();
+                    backend.DispatchedKernel = name =>
+                    {
+                        lock (dispatched)
+                        {
+                            dispatched.Add(name);
+                        }
+                    };
+                    backend.StoredMatMul(xs, weight, y, M, N, K);
+                    backend.DispatchedKernel = null;
+                    var got = new float[M * N];
+                    backend.Download(y, got);
+                    string[] built = [.. backend.BuiltKernelsForTests.Skip(builtBefore)];
+                    string[] extra = [.. built.Where(name => !dispatched.Contains(name)).Distinct()];
+                    long sideBySideBuilt = backend.PrebuiltPipelines - prebuilt;
+                    if (backend.Measurements == measured)
+                    {
+                        continue;                                              // one lane here: nothing measured
+                    }
+
+                    measuredTypes++;
+                    Check(extra.Length == 0, $"{device} {type.Name}: every pipeline built for a kernel the runs dispatched ({string.Join(", ", extra)} not dispatched)");
+                    Check(sideBySide ? sideBySideBuilt >= 2 : sideBySideBuilt == 0,
+                        $"{device} {type.Name}: {sideBySideBuilt} of {built.Length} pipelines built side by side ({(sideBySide ? "side by side" : "tune.prebuild hidden")})");
+                    double worst = 0;
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        worst = Math.Max(worst, Math.Abs(got[i] - want[i]) / (magnitude[i] + 1e-30));
+                    }
+
+                    Check(worst <= 1e-3, $"{device} {type.Name}: the product within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+                    Console.WriteLine($"    {device} {type.Name}: {built.Length} pipelines built by the measurement, {sideBySideBuilt} side by side{(sideBySide ? "" : " (tune.prebuild hidden)")}");
+                }
+                finally
+                {
+                    weight.Release();
+                    xs.Release();
+                    y.Release();
+                }
+            }
+
+            Check(measuredTypes > 0, $"{device}: a prompt shape was measured");
+        }
+        finally
+        {
+            VulkanBackend.BuildsInFirstRuns = inRuns;
+            VulkanBackend.UseDefaultTuningCacheFile();
+            backend.Dispose();
+        }
+    }
 
     internal static void VulkanCoop2HalfLane(Device device)
     {

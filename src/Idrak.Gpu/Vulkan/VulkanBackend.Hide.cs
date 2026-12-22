@@ -13,7 +13,8 @@ namespace Idrak.Gpu.Vulkan;
 /// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on); and the tuner's ways
 /// that have a fallback: retime.alone (<see cref="RetimeTogether"/>), retime.replay (<see cref="ReplayTiesAlone"/>),
 /// retime.passes (<see cref="PassTiesInSegments"/>), tune.parts (<see cref="WholeRunsOnly"/>), tune.screen
-/// (<see cref="ScreenOverBudgetOnly"/>) and tune.settle (<see cref="SettleAlways"/>). An unknown name throws.
+/// (<see cref="ScreenOverBudgetOnly"/>), tune.settle (<see cref="SettleAlways"/>) and tune.prebuild
+/// (<see cref="BuildsInFirstRuns"/>). An unknown name throws.
 /// </summary>
 internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, string? Said)
 {
@@ -61,6 +62,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
     /// </summary>
     public bool SettleAlways { get; init; }
 
+    /// <summary>
+    /// "tune.prebuild": a measurement's candidates build their pipelines one after another inside their first runs (as
+    /// before), where otherwise those the first runs ask for are built side by side before them
+    /// (VulkanBackend.KernelTuning.cs: PrebuildCandidates). The same pipelines either way; no kernel or feature changes.
+    /// </summary>
+    public bool BuildsInFirstRuns { get; init; }
+
     /// <summary>Nothing hidden.</summary>
     public static VulkanHide None { get; } = new(VulkanFeatures.None, null, false, null);
 
@@ -93,7 +101,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         var hidden = VulkanFeatures.None;
         uint? api = null;
         bool plain = false, retimeTogether = false, replayAlone = false, passSegments = false, wholeRuns = false, screenOverBudget = false,
-            settleAlways = false;
+            settleAlways = false, inFirstRuns = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -159,6 +167,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "tune.prebuild", StringComparison.OrdinalIgnoreCase))
+            {
+                inFirstRuns = true;
+                said.Add("no tune.prebuild");
+                continue;
+            }
+
             int at = -1;
             for (int i = 0; i < Names.Count; i++)
             {
@@ -170,7 +185,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle)");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, tune.prebuild)");
             }
 
             hidden |= Names[at].Features;
@@ -178,7 +193,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         }
 
         return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments, WholeRunsOnly = wholeRuns, ScreenOverBudgetOnly = screenOverBudget,
-            SettleAlways = settleAlways };
+            SettleAlways = settleAlways, BuildsInFirstRuns = inFirstRuns };
     }
 }
 

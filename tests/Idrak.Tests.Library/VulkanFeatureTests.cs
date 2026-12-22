@@ -79,6 +79,9 @@ internal abstract partial class Tests
         var settle = VulkanHide.Parse("tune.settle");
         Check(settle.SettleAlways && !VulkanHide.None.SettleAlways && !settle.ScreenOverBudgetOnly && settle.Hidden == VulkanFeatures.None
               && settle.Said == "no tune.settle" && device13.Lower(settle).Features == full, "tune.settle: the full warm-up always, no feature hidden");
+        var prebuild = VulkanHide.Parse("tune.prebuild");
+        Check(prebuild.BuildsInFirstRuns && !VulkanHide.None.BuildsInFirstRuns && !prebuild.SettleAlways && prebuild.Hidden == VulkanFeatures.None
+              && prebuild.Said == "no tune.prebuild" && device13.Lower(prebuild).Features == full, "tune.prebuild: the candidates' pipelines built in their first runs, no feature hidden");
 
         // An unknown name or version throws naming what is known.
         foreach (string bad in (string[])["dp4a", "api=1.0", "api=2"])

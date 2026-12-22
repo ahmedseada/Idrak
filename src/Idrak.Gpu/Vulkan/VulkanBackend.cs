@@ -865,6 +865,11 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
     public override void DownloadRange(Storage source, int offset, Span<float> destination)
     {
+        if (CollectingHere)
+        {
+            throw CollectionStopped.Instance;                              // a collected run reads what it never wrote: its collection stops (PrebuildCandidates)
+        }
+
         var block = BlockOf(source);
         if ((uint)offset > (uint)source.Length || destination.Length > source.Length - offset)
         {

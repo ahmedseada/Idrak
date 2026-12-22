@@ -126,6 +126,32 @@ internal sealed unsafe partial class VulkanBackend
 
     private long _measurements;
 
+    // A measurement's collection of what its candidates' first runs dispatch (PrebuildCandidates): the managed id of the
+    // thread collecting (0: none; one at a time on a backend) and the kernels its dispatches asked for, in order. While it
+    // runs, Enqueue on that thread only notes the kernel (nothing is recorded or built), and a measurement that would start
+    // stops the collection (CollectionStopped).
+    private int _collectingThread;
+    private List<VulkanKernel>? _collected;
+    private long _prebuilt;
+
+    /// <summary>Pipelines built side by side before a measurement's first runs (PrebuildCandidates; tests and diagnostics).</summary>
+    internal long PrebuiltPipelines => Interlocked.Read(ref _prebuilt);
+
+    /// <summary>
+    /// Whether a measurement's candidates build their pipelines in their first runs, one after another, instead of side by
+    /// side before them: IDRAK_VULKAN_HIDE=tune.prebuild (<see cref="VulkanHide.BuildsInFirstRuns"/>); tests set it.
+    /// </summary>
+    internal static bool BuildsInFirstRuns { get; set; } = VulkanHide.Process.BuildsInFirstRuns;
+
+    // Whether this thread is collecting (PrebuildCandidates).
+    private bool CollectingHere => Volatile.Read(ref _collectingThread) is var thread and not 0 && thread == Environment.CurrentManagedThreadId;
+
+    // A collected run that reached a measurement of its own: what it asked for before is kept, the rest built as it runs.
+    private sealed class CollectionStopped : Exception
+    {
+        public static readonly CollectionStopped Instance = new();
+    }
+
     // Whether candidates can be timed now: measuring is on, not inside another measurement, no graph is being recorded
     // (nothing recorded runs; the step before the recording measures its shapes), and no hold is on measuring (the
     // device's proof: Backend.HoldMeasurements).
@@ -419,6 +445,11 @@ internal sealed unsafe partial class VulkanBackend
             return fallback;
         }
 
+        if (CollectingHere)
+        {
+            throw CollectionStopped.Instance;                              // a collected run reached a measurement: what it asked so far is kept
+        }
+
         long began = TuningBegan();
         try
         {
@@ -457,6 +488,11 @@ internal sealed unsafe partial class VulkanBackend
             lock (_gate)
             {
                 Submit();                                                  // the step's work before the measurement, on its own
+            }
+
+            if (!BuildsInFirstRuns)
+            {
+                PrebuildCandidates(key, all, formula, run, parts);
             }
 
             var phase = LogTuning ? Stopwatch.StartNew() : null;               // the measurement's phases, for the log
@@ -577,6 +613,101 @@ internal sealed unsafe partial class VulkanBackend
             t_timing = false;
             t_firstRunsOf = outer;
         }
+    }
+
+    // Before an untuned key's measurement (TuneTimed), the pipelines its candidates'
+    // first runs will build, built side by side on the thread pool, outside the dispatch gate (PipelineOf), instead of one
+    // after another inside those runs (VK3L: a first fill's builds took over half its run, most of it inside the tuner's
+    // measurements). Each candidate's first run, as the measurement will make it first, runs collecting the kernels its
+    // dispatches ask for and recording nothing: where parts screen the candidates (Screened), the formula's whole run and
+    // every other candidate's first part; else its whole run. Only those kernels are built, so the measurement builds the
+    // pipelines it built before, the same choices following: a run's dispatches follow from its operands and the choices
+    // known, so its collected run asks for what its first run will, up to a point the two could part, where its collection
+    // stops (what it asked before is built, the rest as it runs): a measurement of a choice of its own (Tune), or a read of
+    // the device's memory by the host (DownloadRange: the collected run wrote nothing there). One that fails keeps what it
+    // asked (its first run fails as before). A kernel refused stays refused, its first run saying so; one or no kernel to build is
+    // left to its run. Not where this thread holds the gate (the builds publish under it) or another thread collects.
+    private void PrebuildCandidates(VulkanTuneKey key, int[] all, int formula, Action<int> run, VulkanParts? parts)
+    {
+        if (_gate.IsHeldByCurrentThread || Interlocked.CompareExchange(ref _collectingThread, Environment.CurrentManagedThreadId, 0) != 0)
+        {
+            return;
+        }
+
+        var kernels = new List<VulkanKernel>();
+        try
+        {
+            bool screened = parts is { Whole: > 1 } && !VulkanHide.Process.WholeRunsOnly && formula >= 0 && parts.Fits(all[formula], parts.Whole);
+            _collected = kernels;
+            for (int at = 0; at < all.Length; at++)
+            {
+                int candidate = all[at], part = screened && at != formula ? FirstPart(parts!, candidate) : 0;
+                try
+                {
+                    if (part > 0)
+                    {
+                        parts!.Run(candidate, part);
+                    }
+                    else
+                    {
+                        run(candidate);
+                    }
+                }
+                catch (CollectionStopped)
+                {
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    // its first run fails there as well: what it asked before is built
+                }
+            }
+        }
+        finally
+        {
+            _collected = null;
+            Volatile.Write(ref _collectingThread, 0);
+        }
+
+        lock (_gate)
+        {
+            Submit();                                                      // what the runs recorded besides (scratch zeroed) before the first runs
+        }
+
+        var missing = kernels.Where(k => Built(k) is null && RefusalOf(k) is null).ToArray();
+        if (missing.Length < 2)
+        {
+            return;
+        }
+
+        string asked = $"TuneTimed {key.Op}: built side by side before its candidates' first runs";
+        Parallel.ForEach(missing, kernel =>
+        {
+            try
+            {
+                using var quiet = DeviceException.Handled();
+                _ = PipelineOf(kernel, asked);
+                Interlocked.Increment(ref _prebuilt);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // refused (kept: its first run says so) or not buildable here (its first run says so)
+            }
+        });
+    }
+
+    // The first part of the rows Screened runs `candidate` on (the least it takes, doubling from one), or 0 where none
+    // below the whole: its first run is whole.
+    private static int FirstPart(VulkanParts parts, int candidate)
+    {
+        for (int size = 1; size < parts.Whole; size = (int)Math.Min(parts.Whole, 2L * size))
+        {
+            if (parts.Fits(candidate, size))
+            {
+                return size;
+            }
+        }
+
+        return 0;
     }
 
     // The candidates a measurement runs whole (TuneTimed): every one whose parts (VulkanParts: of the rows, of each row's

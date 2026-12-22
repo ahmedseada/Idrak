@@ -192,9 +192,10 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // A pipeline built on a kernel's first dispatch on this device: the kernel's name, the build's microseconds (its shader
-    // module and pipeline made) and the first managed frames that asked for it, nearest first (diagnostics: a kernel whose
-    // object is made again builds a pipeline again).
-    private static void ProfilePipeline(VulkanKernel kernel, long started)
+    // module and pipeline made) and the first managed frames that asked for it, nearest first, or `asked` where the build
+    // ran for someone else (a measurement's candidates built side by side) (diagnostics: a kernel whose object is made
+    // again builds a pipeline again).
+    private static void ProfilePipeline(VulkanKernel kernel, long started, string? asked = null)
     {
         if (s_profileFile is null)
         {
@@ -202,8 +203,8 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         double us = Stopwatch.GetElapsedTime(started).TotalMicroseconds;
-        var frames = Environment.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var callers = string.Join(" < ", frames.Skip(3).Take(8).Select(f => f.Length > 140 ? f[..140] : f));   // past StackTrace, this and PipelineOf
+        var callers = asked ?? string.Join(" < ", Environment.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Skip(3).Take(8).Select(f => f.Length > 140 ? f[..140] : f));                          // past StackTrace, this and PipelineOf
         ProfileLine(string.Create(CultureInfo.InvariantCulture, $"pipeline\t{kernel.Name}\t{Us(us)}\t{callers}"));
     }
 

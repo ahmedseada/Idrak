@@ -18,6 +18,12 @@ namespace Idrak.Gpu.Vulkan;
 //   3. the operation's fallback through the dispatcher (Backend.BuildsKernelsWhenUsed): its composed path, or the
 //      caller's own path.
 // What was refused, how, and what it fell back to are in the device's facts ("refused kernels").
+//
+// The ladder runs on any thread, outside the dispatch gate (PipelineOf builds there), several at once where a
+// measurement builds its candidates side by side: its state is this backend's, behind _refusing (the refusals, the
+// widths, the kernels built without their request: a kernel two threads built adds its line once), its counters
+// Interlocked, the injected names read-only; a kernel's refusal slot is written under _refusing, so two threads refused
+// the same kernel keep one refusal. RefuseKernels, the process's, is read once as a backend starts.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>
@@ -330,7 +336,10 @@ internal sealed unsafe partial class VulkanBackend
     {
         lock (_refusing)
         {
-            _unsized.Add(line);
+            if (!_unsized.Contains(line))
+            {
+                _unsized.Add(line);                                        // once, where two threads built the kernel
+            }
         }
     }
 

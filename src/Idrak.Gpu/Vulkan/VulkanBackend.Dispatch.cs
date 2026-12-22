@@ -187,6 +187,21 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     {
         /// <summary>Whether it was destroyed before the device (the runtime measurement's, VulkanBackend.Tuning.cs).</summary>
         public bool Destroyed { get; set; }
+
+        /// <summary>The name of the kernel it was built for (tests and diagnostics).</summary>
+        public string Kernel { get; init; } = "";
+    }
+
+    /// <summary>The kernels this device built pipelines for, by name, in the order built (tests: the same pipelines whichever way they were built).</summary>
+    internal IReadOnlyList<string> BuiltKernelsForTests
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _pipelines.Select(p => p.Kernel)];
+            }
+        }
     }
 
     // A plug-in's kernel (VulkanKernel.Dispatch): every storage bound whole.
@@ -255,14 +270,27 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     }
 
     // Records a dispatch (Dispatch, DispatchIndirect): the counts' block, when indirect, joins the command's blocks as one
-    // it reads, so a barrier orders it after the command that wrote the counts.
+    // it reads, so a barrier orders it after the command that wrote the counts. Its pipeline is asked for before the gate
+    // is taken, so a first dispatch's build holds no other thread's dispatches (PipelineOf); inside a measurement's
+    // collection on this thread (PrebuildCandidates, KernelTuning.cs) the kernel is only noted, nothing recorded.
     private void Enqueue(VulkanKernel kernel, uint groupsX, uint groupsY, uint groupsZ, ReadOnlySpan<Storage> storages, ReadOnlySpan<byte> pushConstants,
         ReadOnlySpan<long> windows, Storage? counts, long countsOffset)
     {
+        if (_collected is { } collect && CollectingHere)
+        {
+            if (!collect.Contains(kernel))
+            {
+                collect.Add(kernel);
+            }
+
+            return;
+        }
+
         int bindings = kernel.Bindings;
+        _ = PipelineOf(kernel);                                                // built outside the gate where missing
         lock (_gate)
         {
-            var pipeline = PipelineOf(kernel);
+            var pipeline = PipelineOf(kernel);                                 // (built again only where it was destroyed meanwhile)
             var blocks = _commandBlocks.AsSpan(0, bindings + (counts is null ? 0 : 1));
             if (counts is not null)
             {
@@ -765,19 +793,19 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         return layout;
     }
 
-    // The pipeline of `kernel` on this device, built on its first dispatch.
-    private Pipeline PipelineOf(VulkanKernel kernel)
+    // The pipeline of `kernel` on this device, built on its first dispatch. The build is split so it holds no other
+    // thread's dispatches: its layouts are made under _gate (they and the pipelines' list are the gate's), its shader
+    // module and pipeline outside it (vkCreateShaderModule and vkCreateComputePipelines take only the device and this
+    // backend's pipeline cache, which the driver synchronizes itself; the refusal ladder's state is behind _refusing),
+    // and the pipeline published under _gate again: where two threads raced to build it, the first published is kept and
+    // the other's destroyed (it was never recorded). A caller holding _gate (a probe, or a dispatch whose pipeline was
+    // destroyed since it asked) builds it under the gate, as before. `asked`: who asked for it, for the queue's trace (null:
+    // the caller's frames).
+    private Pipeline PipelineOf(VulkanKernel kernel, string? asked = null)
     {
-        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this) && !last.Destroyed)
+        if (Built(kernel) is { } known)
         {
-            return last;
-        }
-
-        var slots = Volatile.Read(ref kernel.Pipelines) ?? Interlocked.CompareExchange(ref kernel.Pipelines, new object?[DeviceCount], null) ?? kernel.Pipelines!;
-        if (slots[_ordinal] is Pipeline mine && ReferenceEquals(mine.Owner, this) && !mine.Destroyed)
-        {
-            kernel.LastPipeline = mine;
-            return mine;
+            return known;
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)
@@ -793,6 +821,81 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             throw new VulkanException($"Vulkan kernel '{kernel.Name}' takes {kernel.PushConstantBytes} bytes of push constants; {Name} allows {p.MaxPushConstantsSize}.");
         }
 
+        ulong layout;
+        lock (_gate)
+        {
+            if (Built(kernel) is { } raced)
+            {
+                return raced;                                                  // another thread built it meanwhile
+            }
+
+            layout = PipelineLayout(kernel);
+        }
+
+        ulong module;
+        // The library's kernels as their builder made them; a plug-in's own SPIR-V with the mode added.
+        uint[] words = !Limits.InfNanPreserve ? kernel.Spirv : kernel.InfNanSpirv ?? SpirvModule.WithInfNanPreserved(kernel.Spirv);
+        fixed (uint* code = words)
+        {
+            var info = new VkShaderModuleCreateInfo { SType = StructureShaderModuleCreateInfo, CodeSize = (nuint)words.Length * sizeof(uint), Code = code };
+            int result = vkCreateShaderModule(_device, &info, null, out module);
+            if (result != Success)
+            {
+                throw Refuse(kernel, $"vkCreateShaderModule: {VulkanDriver.Describe(result)}");
+            }
+        }
+
+        ulong handle;
+        try
+        {
+            handle = BuildPipeline(kernel, module, layout);                    // the ladder: VulkanBackend.Refusals.cs
+        }
+        finally
+        {
+            vkDestroyShaderModule(_device, module, null);
+        }
+
+        Pipeline pipeline;
+        lock (_gate)
+        {
+            if (Built(kernel) is { } first)
+            {
+                vkDestroyPipeline(_device, handle, null);                      // another thread's came first: never recorded
+                return first;
+            }
+
+            pipeline = new Pipeline(handle, layout, this) { Kernel = kernel.Name };
+            _pipelines.Add(pipeline);
+            var slots = Volatile.Read(ref kernel.Pipelines) ?? Interlocked.CompareExchange(ref kernel.Pipelines, new object?[DeviceCount], null) ?? kernel.Pipelines!;
+            slots[_ordinal] = pipeline;
+            kernel.LastPipeline = pipeline;
+        }
+
+        ProfilePipeline(kernel, started, asked);                               // IDRAK_VULKAN_PROFILE: which kernel built a pipeline, when, asked by whom
+        return pipeline;
+    }
+
+    // The pipeline of `kernel` this device built and has not destroyed, or null (looked up without a lock).
+    private Pipeline? Built(VulkanKernel kernel)
+    {
+        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this) && !last.Destroyed)
+        {
+            return last;
+        }
+
+        if (Volatile.Read(ref kernel.Pipelines) is { } slots && slots[_ordinal] is Pipeline mine && ReferenceEquals(mine.Owner, this) && !mine.Destroyed)
+        {
+            kernel.LastPipeline = mine;
+            return mine;
+        }
+
+        return null;
+    }
+
+    // The pipeline layout of `kernel`'s bindings and push constants, made the first time. Under _gate.
+    private ulong PipelineLayout(VulkanKernel kernel)
+    {
+        ref readonly var p = ref _physical.Properties;
         var layouts = _pipelineLayouts[_usePush ? 1 : 0, kernel.Bindings] ??= new ulong[(int)(p.MaxPushConstantsSize / 4) + 1];
         ulong layout = layouts[kernel.PushConstantBytes / 4];
         if (layout == 0)
@@ -811,32 +914,6 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             layouts[kernel.PushConstantBytes / 4] = layout;
         }
 
-        ulong module;
-        // The library's kernels as their builder made them; a plug-in's own SPIR-V with the mode added.
-        uint[] words = !Limits.InfNanPreserve ? kernel.Spirv : kernel.InfNanSpirv ?? SpirvModule.WithInfNanPreserved(kernel.Spirv);
-        fixed (uint* code = words)
-        {
-            var info = new VkShaderModuleCreateInfo { SType = StructureShaderModuleCreateInfo, CodeSize = (nuint)words.Length * sizeof(uint), Code = code };
-            int result = vkCreateShaderModule(_device, &info, null, out module);
-            if (result != Success)
-            {
-                throw Refuse(kernel, $"vkCreateShaderModule: {VulkanDriver.Describe(result)}");
-            }
-        }
-
-        try
-        {
-            ulong handle = BuildPipeline(kernel, module, layout);                // the ladder: VulkanBackend.Refusals.cs
-            var pipeline = new Pipeline(handle, layout, this);
-            _pipelines.Add(pipeline);
-            slots[_ordinal] = pipeline;
-            kernel.LastPipeline = pipeline;
-            ProfilePipeline(kernel, started);                                  // IDRAK_VULKAN_PROFILE: which kernel built a pipeline, when, asked by whom
-            return pipeline;
-        }
-        finally
-        {
-            vkDestroyShaderModule(_device, module, null);
-        }
+        return layout;
     }
 }
