@@ -81,7 +81,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             for (int i = G.Count - 1; i >= 0; i--)
             {
                 var g = G[i];
-                if ((g.Mask & mask) != 0 && !Ignored(g, lookup))
+                if (lookup.CanStart(g.Glyph) && (g.Mask & mask) != 0 && !Ignored(g, lookup))
                 {
                     foreach (int sub in lookup.Subtables)
                     {
@@ -99,7 +99,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         for (int i = 0; i < G.Count;)
         {
             var g = G[i];
-            if ((g.Mask & mask) == 0 || Ignored(g, lookup))
+            if (!lookup.CanStart(g.Glyph) || (g.Mask & mask) == 0 || Ignored(g, lookup))      // no subtable starts on it: none tried
             {
                 i++;
                 continue;
@@ -110,9 +110,15 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         }
     }
 
-    // The lookup's subtables at position i, the first that applies: the position after what it handled, or -1.
+    // The lookup's subtables at position i, the first that applies: the position after what it handled, or -1 (at once
+    // when no subtable starts on its glyph: each would turn it away at its first test).
     private int ApplyAt(Lookup lookup, int i)
     {
+        if (!lookup.CanStart(G[i].Glyph))
+        {
+            return -1;
+        }
+
         var saved = _lookup;
         _lookup = lookup;
         try

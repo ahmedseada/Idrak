@@ -193,12 +193,21 @@ internal sealed class GlyphDefinitions
     }
 }
 
-/// <summary>A lookup of GSUB or GPOS: its type (extensions unwrapped per subtable), flags and subtables (absolute offsets).</summary>
-internal readonly record struct Lookup(int Index, int Type, int Flags, int MarkSet, int[] Subtables)
+/// <summary>
+/// A lookup of GSUB or GPOS: its type (extensions unwrapped per subtable), flags and subtables (absolute offsets), and
+/// the glyphs it can start on (<see cref="Starts"/>, a bit a glyph id).
+/// </summary>
+internal readonly record struct Lookup(int Index, int Type, int Flags, int MarkSet, int[] Subtables, ulong[] Starts)
 {
     public const int RightToLeft = 1, IgnoreBases = 2, IgnoreLigatures = 4, IgnoreMarks = 8, UseMarkSet = 0x10;
 
     public int MarkAttachment => Flags >> 8;
+
+    /// <summary>
+    /// Whether a subtable can apply at <paramref name="glyph"/>: it is in the first coverage of one of them. A glyph
+    /// outside every one is turned away by each subtable's first test, so the lookup is not tried there.
+    /// </summary>
+    public bool CanStart(int glyph) => (uint)(glyph >> 6) < (uint)Starts.Length && (Starts[glyph >> 6] & (1UL << glyph)) != 0;
 }
 
 /// <summary>
@@ -225,6 +234,7 @@ internal sealed class LayoutTable
         int count = Bytes.U16(t, lookups);
         Lookups = new Lookup[count];
         int extension = positioning ? 9 : 7;
+        var starts = new ulong[1 << 10];                                        // a bit for each of the 65,536 glyph ids
         for (int i = 0; i < count; i++)
         {
             int at = lookups + Bytes.U16(t, lookups + 2 + 2 * i);
@@ -243,8 +253,90 @@ internal sealed class LayoutTable
             }
 
             int markSet = (flags & Lookup.UseMarkSet) != 0 ? Bytes.U16(t, at + 6 + 2 * subtables) : 0;
-            Lookups[i] = new Lookup(i, type, flags, markSet, offsets);
+            Lookups[i] = new Lookup(i, type, flags, markSet, offsets, Starts(t, type, offsets, positioning, starts));
         }
+    }
+
+    // The glyphs a lookup can start on: each subtable's first coverage, read where LayoutEngine's SubstituteAt and
+    // PositionAt read it before anything else (a context's or chain's first input coverage in format 3; at sub + 2
+    // otherwise), every glyph of its glyph list or ranges. That is every glyph the engine's first test can take (a
+    // coverage out of order gives its binary search fewer, never more), so a glyph outside is turned away by every
+    // subtable. A type or format the engine does not apply adds none. `bits` is scratch, cleared here.
+    private static ulong[] Starts(ReadOnlySpan<byte> t, int type, int[] subtables, bool positioning, ulong[] bits)
+    {
+        Array.Clear(bits);
+        int highest = -1;
+        int context = positioning ? 7 : 5, chain = positioning ? 8 : 6;
+        bool covered = positioning ? type is >= 1 and <= 6 : type is >= 1 and <= 4 or 8;
+        foreach (int sub in subtables)
+        {
+            int coverage;
+            if (type == context || type == chain)
+            {
+                int format = Bytes.U16(t, sub);
+                if (format is 1 or 2)
+                {
+                    coverage = sub + Bytes.U16(t, sub + 2);
+                }
+                else if (format == 3 && type == context)
+                {
+                    if (Bytes.U16(t, sub + 2) == 0)
+                    {
+                        continue;                                               // no input: never applies
+                    }
+
+                    coverage = sub + Bytes.U16(t, sub + 6);
+                }
+                else if (format == 3)
+                {
+                    int at = sub + 2 + 2 + 2 * Bytes.U16(t, sub + 2);           // past the backtrack coverages
+                    if (Bytes.U16(t, at) == 0)
+                    {
+                        continue;
+                    }
+
+                    coverage = sub + Bytes.U16(t, at + 2);
+                }
+                else
+                {
+                    continue;
+                }
+            }
+            else if (covered)
+            {
+                coverage = sub + Bytes.U16(t, sub + 2);
+            }
+            else
+            {
+                continue;
+            }
+
+            int format2 = Bytes.U16(t, coverage), entries = Bytes.U16(t, coverage + 2);
+            if (format2 == 1)
+            {
+                for (int k = 0; k < entries; k++)
+                {
+                    int g = Bytes.U16(t, coverage + 4 + 2 * k);
+                    bits[g >> 6] |= 1UL << g;
+                    highest = Math.Max(highest, g);
+                }
+            }
+            else if (format2 == 2)
+            {
+                for (int k = 0; k < entries; k++)
+                {
+                    int r = coverage + 4 + 6 * k, first = Bytes.U16(t, r), last = Bytes.U16(t, r + 2);
+                    for (int g = first; g <= last; g++)
+                    {
+                        bits[g >> 6] |= 1UL << g;
+                    }
+
+                    highest = Math.Max(highest, last);
+                }
+            }
+        }
+
+        return highest < 0 ? [] : bits.AsSpan(0, (highest >> 6) + 1).ToArray();
     }
 
     public ReadOnlyMemory<byte> Data { get; }
