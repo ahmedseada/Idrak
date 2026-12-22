@@ -25,8 +25,9 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
 
     private readonly Lock _pluginLock = new();
 
-    // Loaded functions by GCN text (two kernels of one text share it), and the modules they live in (kept while the device lives).
-    private readonly Dictionary<string, GcnFunction> _pluginFunctions = new(StringComparer.Ordinal);
+    // Loaded functions with their GCN texts, in the order loaded (two kernels of one text share one, found by walking the
+    // list), and the modules they live in (kept while the device lives). Under _pluginLock.
+    private readonly List<(string Text, GcnFunction Function)> _pluginFunctions = [];
     private readonly List<GcnKernelSet> _pluginModules = [];
 
     /// <summary>
@@ -143,15 +144,30 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
 
         lock (_pluginLock)
         {
-            if (!_pluginFunctions.TryGetValue(kernel.Gcn, out var function))
+            var function = LoadedPlugin(kernel.Gcn);
+            if (function is null)
             {
                 function = LoadPlugin(kernel, HipKernelCache.FromEnvironment());
-                _pluginFunctions[kernel.Gcn] = function;
+                _pluginFunctions.Add((kernel.Gcn, function));
             }
 
             kernel.LastFunction = new(this, function);
             return function;
         }
+    }
+
+    // The function loaded already for GCN text `text` (another kernel's of the same text), or null. Under _pluginLock.
+    private GcnFunction? LoadedPlugin(string text)
+    {
+        foreach (var (loaded, function) in _pluginFunctions)
+        {
+            if (string.Equals(loaded, text, StringComparison.Ordinal))
+            {
+                return function;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
