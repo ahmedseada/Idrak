@@ -303,23 +303,47 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    // A new folder no checkout holds, for `name`: under the temporary folder, else under the user's local application
+    // data or home (a run's temporary folder may sit inside a checkout, as a run inside one sets it); null when every one
+    // of them is inside one.
+    private static string? DevTempOutsideCheckout(string name)
+    {
+        foreach (string parent in new[] { Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) })
+        {
+            if (parent.Length > 0 && Directory.Exists(parent) && TestCommand.FindRepositoryRoot(parent) is null)
+            {
+                string folder = Path.Combine(parent, $"idrak-cli-dev-{name}-{Environment.ProcessId}-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(folder);
+                return folder;
+            }
+        }
+
+        return null;
+    }
+
     private static void CliDevTest(Device device)
     {
         _ = device;
-        string folder = DevTemp("test");
+        string? root = TestCommand.FindRepositoryRoot(AppContext.BaseDirectory);
+        Check(root is not null && File.Exists(Path.Combine(root, "Idrak.slnx")), $"the checkout from {AppContext.BaseDirectory}");
+        Check(TestCommand.FindRepositoryRoot(Path.Combine(root!, "src", "Idrak.Cli")) == root, "from a folder inside it");
+
+        // The counts come from the runner's summary line, which --failures-only and --progress keep (PASS lines are not shown).
+        Check(TestCommand.SummaryCounts("112 passed, 2 failed") == (112, 2), "the summary line");
+        Check(TestCommand.SummaryCounts("5 passed, 0 failed in 3m 05s") == (5, 0), "the summary line with --progress's time");
+        Check(TestCommand.SummaryCounts("0 passed, 1 failed, 1 hung") == (0, 1), "the summary line of a hang");
+        Check(TestCommand.SummaryCounts("  PASS 3 passed, 2 failed") is null && TestCommand.SummaryCounts("== cpu: CPU") is null
+            && TestCommand.SummaryCounts("3 passed") is null && TestCommand.SummaryCounts("x passed, 2 failed") is null, "other lines are not a summary");
+
+        if (DevTempOutsideCheckout("test") is not { } folder)
+        {
+            Skip($"outside a checkout: the temporary folder ({Path.GetTempPath()}), local application data and home are all inside one (the checkout and summary checks passed)");
+            return;
+        }
+
         try
         {
-            string? root = TestCommand.FindRepositoryRoot(AppContext.BaseDirectory);
-            Check(root is not null && File.Exists(Path.Combine(root, "Idrak.slnx")), $"the checkout from {AppContext.BaseDirectory}");
-            Check(TestCommand.FindRepositoryRoot(Path.Combine(root!, "src", "Idrak.Cli")) == root, "from a folder inside it");
-            Check(TestCommand.FindRepositoryRoot(folder) is null, "no checkout around a temporary folder");
-
-            // The counts come from the runner's summary line, which --failures-only and --progress keep (PASS lines are not shown).
-            Check(TestCommand.SummaryCounts("112 passed, 2 failed") == (112, 2), "the summary line");
-            Check(TestCommand.SummaryCounts("5 passed, 0 failed in 3m 05s") == (5, 0), "the summary line with --progress's time");
-            Check(TestCommand.SummaryCounts("0 passed, 1 failed, 1 hung") == (0, 1), "the summary line of a hang");
-            Check(TestCommand.SummaryCounts("  PASS 3 passed, 2 failed") is null && TestCommand.SummaryCounts("== cpu: CPU") is null
-                && TestCommand.SummaryCounts("3 passed") is null && TestCommand.SummaryCounts("x passed, 2 failed") is null, "other lines are not a summary");
+            Check(TestCommand.FindRepositoryRoot(folder) is null, $"no checkout around {folder}");
             TestCommand.StartFolder = folder;
             try
             {
