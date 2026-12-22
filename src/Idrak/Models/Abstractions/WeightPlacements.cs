@@ -534,6 +534,15 @@ public static class WeightPlacements
         return (double.IsNaN(previous) ? total / Math.Max(runs, 1) : previous) / 1e3;
     }
 
+    /// <summary>
+    /// What <paramref name="free"/> bytes on <paramref name="device"/> are, for a plan's reason: "left within the memory
+    /// limit" where the user's limit binds there (its room, the limit less the bytes in use, at most the figure:
+    /// <see cref="Backend.AvailableMemory"/> is already bounded by it, so a room equal to the figure is the limit binding),
+    /// else "free".
+    /// </summary>
+    internal static string FreeWords(Device device, long free) =>
+        device.Backend.GetMemoryUsage() is { Limit: { } max } usage && Math.Max(0, max - usage.InUse) <= free ? "left within the memory limit" : "free";
+
     // Gigabytes with two decimals, for the reasons.
     internal static string Gigabytes(long bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1e9:0.##} GB");
 
@@ -551,7 +560,7 @@ public static class WeightPlacements
 
         int layers = Math.Clamp(r.DeviceLayers ?? r.LayersThatFit, 0, r.Layers);
         string sized = r.DeviceLayers is not null ? "as asked" : r.AvailableBytes is { } free
-            ? $"as {Gigabytes(free)} free holds, {Gigabytes(r.LayerBytes)} a layer" : "the device reports no free memory";
+            ? $"as {Gigabytes(free)} {FreeWords(r.Device, free)} holds, {Gigabytes(r.LayerBytes)} a layer" : "the device reports no free memory";
         return new WeightPlan(placement, layers, r.Layers, false,
             $"{layers} of {r.Layers} layers on {r.Device}, {r.Layers - layers} computed by the CPU from system memory ({sized}{(why is null ? "" : "; " + why)})");
     }

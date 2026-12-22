@@ -157,7 +157,7 @@ public static class ExpertPlacements
         ArgumentNullException.ThrowIfNull(request);
         int kept = request.DeviceExperts;
         string sized = request.CacheBytes is { } limit ? $"{WeightPlacements.Gigabytes(limit)} asked ({CacheVariable})"
-            : request.AvailableBytes is { } free ? $"as {WeightPlacements.Gigabytes(free)} free holds beside {WeightPlacements.Gigabytes(request.OtherBytes)} of the rest"
+            : request.AvailableBytes is { } free ? $"as {WeightPlacements.Gigabytes(free)} {WeightPlacements.FreeWords(request.Device, free)} holds beside {WeightPlacements.Gigabytes(request.OtherBytes)} of the rest"
             : "the device reports no free memory";
         return new ExpertPlan(placement, true, kept, request.ColdOnCpu,
             $"{kept} of {request.Experts} experts a layer on {request.Device}, the rest in system memory, {(request.ColdOnCpu ? "computed by the CPU" : "copied in when picked")} "

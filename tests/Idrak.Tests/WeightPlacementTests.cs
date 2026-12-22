@@ -462,6 +462,23 @@ internal abstract partial class DesktopTests : Tests
         Check(request.LayersThatFit == 10 && !request.Fits, $"the layers that fit within the limit: {request.LayersThatFit} of 28");
         var stream = WeightPlacements.All.First(p => p.Name == "stream").Place(request);
         Check(stream.Reason.Contains("18 of them kept in system memory", StringComparison.Ordinal), $"the stream placement names the layers past the limit: {stream.Reason}");
+
+        // A plan's reason names the limit where it binds: its room at most the figure (a tie is the limit, since the
+        // available memory is bounded by it), else the memory is free.
+        long? cpuLimit = ComputeResources.CpuMemoryLimit;
+        try
+        {
+            ComputeResources.CpuMemoryLimit = null;
+            string unlimited = WeightPlacements.FreeWords(Device.Cpu, 64 * M);
+            ComputeResources.CpuMemoryLimit = Device.Cpu.Backend.GetMemoryUsage().InUse + 64 * M;
+            string tie = WeightPlacements.FreeWords(Device.Cpu, 64 * M), under = WeightPlacements.FreeWords(Device.Cpu, 64 * M - 1);
+            Check(unlimited == "free" && tie == "left within the memory limit" && under == "free",
+                $"the reason's words: no limit '{unlimited}', the limit's room equal to the figure '{tie}', above it '{under}'");
+        }
+        finally
+        {
+            ComputeResources.CpuMemoryLimit = cpuLimit;
+        }
     }
 
     // A device whose every storage counts as offloaded: Stage hands back one token, Prefetch counts (the staging hooks
