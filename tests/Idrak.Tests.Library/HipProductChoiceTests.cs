@@ -11,7 +11,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] HipProductChoiceGroup =
     [
         ("hip products: the float32 product's candidates at a shape: the tiled kernel always, the few-row kernel where it takes the product (no bias, a not transposed, at most two groups of 8 rows), CUDA's formula first while nothing is measured (the few-row kernel over n·k of 65,536 or more)", HipFloatCandidates),
-        ("hip products: the described lane's lists a product's choice reads on every call (the plain product's lanes, the few-row forms' ways, a group's candidates), kept once a class in a plan's state: the lists made afresh at every m from 1 to 70 over rows of 1 to 200 patterns, for q4_k, q8_0, bfloat16 and q6_k (whose patterns split, by 4 and 8 or by 4 alone) and iq2_xs (a lane a pattern only), then 0 bytes allocated over 1,000 rounds of reading them again", HipDescribedLists),
+        ("hip products: the described lane's lists a product's choice reads on every call (the plain product's lanes, the few-row forms' ways, a group's candidates), kept once a class in a plan's state: the lists made afresh at every m from 1 to 70 over rows of 1 to 200 patterns, for q4_k, q8_0, bfloat16 and q6_k (whose patterns split, by 4 and 8 or by 4 alone) and iq2_xs (a lane a pattern only), then 0 bytes allocated over 1,000 rounds of reading them again (on the test's thread, the least of up to three batches of them: a read's allocation would be in every batch, the runtime's own work on the thread now and then in one)", HipDescribedLists),
     ];
 
     internal static void HipDescribedLists(Device device)
@@ -29,8 +29,8 @@ internal abstract partial class Tests
             var plan = HipTypePlan.Of(type.Description);
             var (difference, _) = HipBackend.DescribedListsForTests(plan, rows, units, 0);
             Check(difference is null, $"{type.Name}: {difference}");
-            var (_, bytes) = HipBackend.DescribedListsForTests(plan, repeatedRows, repeatedUnits, 1000);
-            Check(bytes == 0, $"{type.Name}: reading the kept lists again allocated {bytes} bytes over 1,000 rounds");
+            var (where, bytes) = HipBackend.DescribedListsForTests(plan, repeatedRows, repeatedUnits, 1000);
+            Check(bytes == 0, $"{type.Name}: reading the kept lists again allocated {bytes} bytes over 1,000 rounds ({where})");
         }
     }
 

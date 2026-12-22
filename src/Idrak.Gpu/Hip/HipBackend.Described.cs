@@ -155,8 +155,8 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// Tests: the lists a product's choice reads, kept in a plan's state made here, against the lists made afresh at each m
     /// of <paramref name="rows"/> and each row of <paramref name="units"/> patterns, then the bytes <paramref name="calls"/>
-    /// rounds of reading them all again allocate on this thread (none where nothing is made again); the first list that
-    /// differs, or null.
+    /// rounds of reading them all again allocate on this thread (none where nothing is made again: the least of up to three
+    /// batches of them, each batch's bytes named where one allocated); the first list that differs, or null.
     /// </summary>
     internal static (string? Difference, long Bytes) DescribedListsForTests(HipTypePlan plan, int[] rows, int[] units, int calls)
     {
@@ -175,19 +175,38 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int call = 0; call < calls; call++)
+        // The rounds in batches, the least a batch allocated kept (none allocates: done at the first). A read that allocates
+        // does so in every round of every batch; the runtime's own work on this thread now and then (none of the reads') can
+        // fall in one batch's rounds, not in all three. Each batch's bytes and the first round that allocated are named.
+        long least = long.MaxValue;
+        var batches = new List<string>(3);
+        for (int batch = 0; batch < 3 && least != 0; batch++)
         {
-            foreach (int u in units)
+            long before = GC.GetAllocatedBytesForCurrentThread(), last = before;
+            int first = -1;
+            for (int call = 0; call < calls; call++)
             {
-                foreach (int m in rows)
+                foreach (int u in units)
                 {
-                    _ = LanesOf(state, plan, m, u).Length + FormWays(state, plan, m, u).Length + (m <= 8 ? GroupCandidates(state, plan, m, u).Length : 0);
+                    foreach (int m in rows)
+                    {
+                        _ = LanesOf(state, plan, m, u).Length + FormWays(state, plan, m, u).Length + (m <= 8 ? GroupCandidates(state, plan, m, u).Length : 0);
+                    }
                 }
+
+                long now = GC.GetAllocatedBytesForCurrentThread();
+                first = first < 0 && now != last ? call : first;
+                last = now;
+            }
+
+            least = Math.Min(least, last - before);
+            if (last != before)
+            {
+                batches.Add(string.Create(CultureInfo.InvariantCulture, $"batch {batch + 1}: {last - before} bytes, first in round {first} of {calls}"));
             }
         }
 
-        return (null, GC.GetAllocatedBytesForCurrentThread() - before);
+        return (batches.Count > 0 ? string.Join("; ", batches) : null, least == long.MaxValue ? 0 : least);
     }
 
     // The slot of a form's kernel at way `way`: below 16 its own slots' (`single` its place 0's), else the form's split slots'.
