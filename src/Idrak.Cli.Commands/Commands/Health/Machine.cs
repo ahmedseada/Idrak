@@ -111,26 +111,41 @@ internal static class Machine
     private static string? s_defaultWhy;
 
     /// <summary>
-    /// Sets <see cref="Device.Default"/> from the devices' saved proofs (<see cref="DeviceProof.Fastest"/>: the device that
-    /// runs a model step's work fastest) unless a host (an app, the test runner) set it first; --device and the config's
-    /// "device" still win for a command. The reason says what the pick cost the start.
+    /// Has <see cref="Device.Default"/> picked from the devices' saved proofs (<see cref="DeviceProof.Fastest"/>: the device
+    /// that runs a model step's work fastest) the first time a command reads it, unless a host (an app, the test runner)
+    /// set it first (<see cref="Device.PickDefaultWhenRead"/>): a command that names its device (--device, or the
+    /// config's "device") never reads the default, so it probes no other kind of device. The reason says what the pick
+    /// cost. The scope drops a pick its command did not need; null when a host set the default.
     /// </summary>
-    public static void PickDefault()
+    public static IDisposable? PickDefaultWhenRead()
     {
         if (Device.DefaultSet)
         {
             Volatile.Write(ref s_defaultWhy, Volatile.Read(ref s_defaultWhy) ?? Messages.T("set by the host"));
-            return;
+            return null;
         }
 
-        long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        var picked = DeviceProof.Fastest(Kinds.Kinds, out string why);
-        Device.Default = picked;
-        Volatile.Write(ref s_defaultWhy, why + string.Create(CultureInfo.InvariantCulture, $"; picked in {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:0.#} ms"));
+        return Device.PickDefaultWhenRead(static () =>
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var picked = DeviceProof.Fastest(Kinds.Kinds, out string why);
+            Volatile.Write(ref s_defaultWhy, why + string.Create(CultureInfo.InvariantCulture, $"; picked in {System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds:0.#} ms"));
+            return picked;
+        });
     }
 
-    /// <summary>Why <see cref="Device.Default"/> is the device it is: the measured pick's reason, or that a host set it.</summary>
-    public static string DefaultWhy => Volatile.Read(ref s_defaultWhy) ?? (Device.DefaultSet ? Messages.T("set by the host") : Messages.T("the CPU"));
+    /// <summary>
+    /// Why <see cref="Device.Default"/> is the device it is: the measured pick's reason, or that a host set it (the default
+    /// read first, so a pick that waits for it runs).
+    /// </summary>
+    public static string DefaultWhy
+    {
+        get
+        {
+            _ = Device.Default;                                          // a pick waiting for the default runs first
+            return Volatile.Read(ref s_defaultWhy) ?? (Device.DefaultSet ? Messages.T("set by the host") : Messages.T("the CPU"));
+        }
+    }
 
     /// <summary>
     /// The device <paramref name="text"/> names ("cuda:1", "vulkan", "cpu"), found by walking <see cref="Kinds"/> and

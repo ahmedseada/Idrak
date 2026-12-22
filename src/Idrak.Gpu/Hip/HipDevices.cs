@@ -6,6 +6,12 @@ namespace Idrak.Gpu.Hip;
 /// <summary>AMD HIP devices through the HIP runtime as a device kind ("hip:N"), found by the runtime's probe alone, each listed.</summary>
 public static class HipDevices
 {
+    // How many times the kind's devices were read (tests: a command that names its device reads no other kind's).
+    private static long s_reads;
+
+    /// <summary>How many times the kind's <see cref="IDeviceKind.Devices"/> were read in this process (tests).</summary>
+    internal static long Reads => Interlocked.Read(ref s_reads);
+
     /// <summary>The HIP kind ("hip").</summary>
     public static IDeviceKind Kind { get; } = new HipKind();
 
@@ -21,7 +27,14 @@ public static class HipDevices
 
         public DeviceType Type => DeviceType.Hip;
 
-        public IReadOnlyList<Device> Devices => _devices ??= Found();
+        public IReadOnlyList<Device> Devices
+        {
+            get
+            {
+                Interlocked.Increment(ref s_reads);
+                return _devices ??= Found();
+            }
+        }
 
         public string? UnavailableReason => HipBackend.DeviceCount == 0 ? HipBackend.UnavailableReason : null;
 

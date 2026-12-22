@@ -6,6 +6,12 @@ namespace Idrak.Gpu.Cuda;
 /// <summary>NVIDIA CUDA devices through the CUDA driver as a device kind ("cuda:N"), found by the driver's probe alone.</summary>
 public static class CudaDevices
 {
+    // How many times the kind's devices were read (tests: a command that names its device reads no other kind's).
+    private static long s_reads;
+
+    /// <summary>How many times the kind's <see cref="IDeviceKind.Devices"/> were read in this process (tests).</summary>
+    internal static long Reads => Interlocked.Read(ref s_reads);
+
     /// <summary>The CUDA kind ("cuda"): every CUDA device the driver reports, each listed.</summary>
     public static IDeviceKind Kind { get; } = new CudaKind();
 
@@ -21,7 +27,14 @@ public static class CudaDevices
 
         public DeviceType Type => DeviceType.Cuda;
 
-        public IReadOnlyList<Device> Devices => _devices ??= Found();
+        public IReadOnlyList<Device> Devices
+        {
+            get
+            {
+                Interlocked.Increment(ref s_reads);
+                return _devices ??= Found();
+            }
+        }
 
         public string? UnavailableReason => CudaBackend.DeviceCount == 0 ? CudaBackend.UnavailableReason : null;
 

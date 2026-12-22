@@ -15,6 +15,12 @@ public static class VulkanDevices
     // VK_PHYSICAL_DEVICE_TYPE_CPU: a software driver.
     private const uint DeviceTypeCpu = 4;
 
+    // How many times the kind's devices were read (tests: a command that names its device reads no other kind's).
+    private static long s_reads;
+
+    /// <summary>How many times the kind's <see cref="IDeviceKind.Devices"/> were read in this process (tests).</summary>
+    internal static long Reads => Interlocked.Read(ref s_reads);
+
     /// <summary>The Vulkan kind ("vulkan"): every device the loader reports, numbered by what they report.</summary>
     public static IDeviceKind Kind { get; } = new VulkanKind();
 
@@ -56,7 +62,14 @@ public static class VulkanDevices
 
         public DeviceType Type => DeviceType.Vulkan;
 
-        public IReadOnlyList<Device> Devices => _devices ??= Found();
+        public IReadOnlyList<Device> Devices
+        {
+            get
+            {
+                Interlocked.Increment(ref s_reads);
+                return _devices ??= Found();
+            }
+        }
 
         public string? UnavailableReason => VulkanBackend.DeviceCount == 0 ? VulkanBackend.UnavailableReason : null;
 

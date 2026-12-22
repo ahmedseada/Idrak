@@ -59,16 +59,65 @@ public sealed class Device : IEquatable<Device>
     // The default a host set, or null.
     private static Device? s_setDefault;
 
+    // A pick of the default waiting until something reads it (PickDefaultWhenRead), and the lock it runs under, once.
+    private static Func<Device>? s_defaultPick;
+    private static readonly Lock s_picking = new();
+
     /// <summary>
     /// The device new tensors and layers use when none is given: the CPU unless set. Set it to change the default for the
     /// process; an edge that lists the device kinds sets it from the devices' proof records
     /// (<see cref="DeviceProof.Fastest"/>: the device, or the CPU, that runs a model step's work fastest, each timed its own
-    /// way, a tie within 3 % re-timed head to head), unless something set it first.
+    /// way, a tie within 3 % re-timed head to head), unless something set it first, the first time it is read
+    /// (<see cref="PickDefaultWhenRead"/>).
     /// </summary>
     public static Device Default
     {
-        get => Volatile.Read(ref s_setDefault) ?? Cpu;
+        get => Volatile.Read(ref s_setDefault) ?? PickedDefault();
         set => Volatile.Write(ref s_setDefault, value ?? throw new ArgumentNullException(nameof(value)));
+    }
+
+    /// <summary>
+    /// Has <paramref name="pick"/> choose <see cref="Default"/> the first time it is read while nothing set it, rather than at
+    /// once: a measured pick (<see cref="DeviceProof.Fastest"/>) probes every kind of device, and work that names its device
+    /// never reads the default, so it probes no other kind. The same default as picking at once, only picked when needed.
+    /// Disposing the returned scope drops a pick nothing needed (the latest pick given waits; one runs at most).
+    /// </summary>
+    public static IDisposable PickDefaultWhenRead(Func<Device> pick)
+    {
+        ArgumentNullException.ThrowIfNull(pick);
+        Volatile.Write(ref s_defaultPick, pick);
+        return new DefaultPick(pick);
+    }
+
+    // A waiting pick dropped when its scope ends, unless it ran or another took its place.
+    private sealed class DefaultPick(Func<Device> pick) : IDisposable
+    {
+        public void Dispose() => Interlocked.CompareExchange(ref s_defaultPick, null, pick);
+    }
+
+    // The default nothing set: the waiting pick's, run once (a read during the pick itself gets the CPU), else the CPU.
+    private static Device PickedDefault()
+    {
+        if (Volatile.Read(ref s_defaultPick) is null)
+        {
+            return Cpu;
+        }
+
+        lock (s_picking)
+        {
+            if (Volatile.Read(ref s_setDefault) is { } set)
+            {
+                return set;
+            }
+
+            if (Interlocked.Exchange(ref s_defaultPick, null) is not { } pick)
+            {
+                return Cpu;
+            }
+
+            Interlocked.CompareExchange(ref s_setDefault, pick(), null);
+            return Volatile.Read(ref s_setDefault) ?? Cpu;
+        }
     }
 
     /// <summary>Whether <see cref="Default"/> was set (by a host, a test runner, a measured pick), rather than the CPU by default.</summary>

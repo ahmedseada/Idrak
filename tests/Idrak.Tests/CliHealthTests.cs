@@ -23,6 +23,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli health: doctor checks the runtime, backends, the device and the cache (text and JSON)", CliDoctor),
         ("cli health: doctor --android --fix --yes adds the safe lines once; --network --offline", CliDoctorAndroidFix),
         ("cli health: devices and version list the device and the drivers (text and JSON)", CliDevicesVersion),
+        ("cli health: a command that names its device (-d cpu) probes no other kind and loads no GPU library: the default is picked from the saved proofs only when a command reads it", CliNamedDeviceProbesNoOtherKind),
         ("cli health: report writes Markdown and JSON, a zip, README rows and benchmarks", CliReport),
         ("cli health: env lists values, defaults and meanings; secrets only as set; help env", CliEnv),
         ("cli health: env set saves variables every run applies (asked or given), the terminal wins; env unset; idrak test passes runner arguments", CliEnvSet),
@@ -112,6 +113,48 @@ internal abstract partial class DesktopTests : Tests
         Check(json.Exit == 0 && JsonNode.Parse(json.Out)?["devices"]?[0]?["backend"] is not null, $"-j keeps every field: {json.Out}");
         var unknown = Cli("devices", "-C", config, "--columns", "speed");
         Check(unknown.Exit == ExitCodes.Usage && unknown.Err.Contains("no column 'speed'", StringComparison.Ordinal), $"an unknown column: {unknown.Exit}, {unknown.Err}");
+    }
+
+    // A process as it starts (no host set the default): run on the tiny model with -d cpu reads no CUDA, Vulkan or HIP
+    // kind's devices (their probes: the kinds' read counters), leaves the default unpicked (nothing read it) and loads
+    // none of their libraries (the Vulkan loader and drivers, the CUDA driver, the HIP runtime and its compiler) where the
+    // process had not loaded them before; a command that reads the default (devices) still picks it, as at every start before.
+    private static void CliNamedDeviceProbesNoOtherKind(Device device)
+    {
+        _ = device;
+        static long Reads() => Idrak.Gpu.Cuda.CudaDevices.Reads + Idrak.Gpu.Vulkan.VulkanDevices.Reads + Idrak.Gpu.Hip.HipDevices.Reads;
+        static string[] GpuLibraries()
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            string[] prefixes = ["vulkan-1", "amdvlk", "nvoglv", "nvcuda", "amdhip", "amd_comgr", "libvulkan", "libcuda", "libamdhip"];
+            return [.. self.Modules.Cast<System.Diagnostics.ProcessModule>().Select(m => m.ModuleName)
+                .Where(n => prefixes.Any(p => n.StartsWith(p, StringComparison.OrdinalIgnoreCase))).Order(StringComparer.Ordinal)];
+        }
+
+        var pinned = Device.Default;
+        var loadedBefore = GpuLibraries();
+        try
+        {
+            Device.ClearDefault();
+            long before = Reads();
+            var (exit, _, error) = Cli("run", CliModel, "Hello", "--max-tokens", "2", "--temperature", "0", "-d", "cpu");
+            long read = Reads() - before;
+            var loaded = GpuLibraries().Except(loadedBefore, StringComparer.Ordinal).ToArray();
+            Check(exit == 0, $"run -d cpu exited with {exit}: {error}");
+            Check(read == 0, $"run -d cpu read the CUDA, Vulkan or HIP kind's devices {read} times (a probe of a kind it did not name)");
+            Check(!Device.DefaultSet, $"run -d cpu picked the default ({Device.Default}): nothing it ran should read it");
+            Check(loaded.Length == 0, $"run -d cpu loaded {string.Join(", ", loaded)}");
+
+            // A command that reads the default picks it then, as every command did at its start before.
+            var (devicesExit, devicesOutput, devicesError) = Cli("devices");
+            Check(devicesExit == 0 && Device.DefaultSet && devicesOutput.Contains("default device: ", StringComparison.Ordinal),
+                $"devices reads the default and picks it ({devicesExit}, set {Device.DefaultSet}): {devicesError}");
+            Console.WriteLine($"    run -d cpu: 0 reads of another kind's devices, no GPU library loaded ({(loadedBefore.Length == 0 ? "none loaded before" : "already loaded before: " + string.Join(", ", loadedBefore))}); devices picked {Device.Default}");
+        }
+        finally
+        {
+            Device.Default = pinned;
+        }
     }
 
     // Runs the tool in-process: the exit code and what it wrote.

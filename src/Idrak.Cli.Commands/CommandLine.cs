@@ -93,7 +93,7 @@ internal static class CommandLine
 
     private static int RunOn(IReadOnlyList<string> args, TextWriter output, TextWriter error, CommandHost host, CancellationToken cancellation)
     {
-        Commands.Health.Machine.PickDefault();                         // the default device from the saved proofs, unless a host set one
+        using var pick = Commands.Health.Machine.PickDefaultWhenRead();  // the default from the saved proofs when a command reads it, unless a host set one
         var commands = CommandTable.All;
         try
         {
