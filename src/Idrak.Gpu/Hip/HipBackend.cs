@@ -91,6 +91,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         _offload = separate?.Offload;
         _device = device;
         MakeCurrent();
+        long freeAtStart = DriverFree();                                  // the reserve's floor: what the start takes beyond Idrak's own
         IntPtr stream;
         Check(hipStreamCreate(&stream), nameof(hipStreamCreate));
         _stream = stream;
@@ -106,6 +107,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
 
         _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, separate?.Name ?? $"hip:{Ordinal}");
+        DriverTook(freeAtStart, 0);
     }
 
     /// <summary>The number of HIP devices found (0 when there is no runtime or no device).</summary>
@@ -251,8 +253,34 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     private static long BlockBytes(int length) => (long)Math.Max(length, 1) * sizeof(float);
 
-    /// <summary>Memory kept free on this HIP device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB, as on CUDA).</summary>
-    private long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _device.Limits.TotalMemory / 16);
+    /// <summary>Memory kept free on this HIP device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least the floor: DeviceMemoryFloors, as on CUDA).</summary>
+    internal long MemoryReserve => DeviceMemoryFloors.Reserve(ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, Interlocked.Read(ref _reserveFloor),
+        _device.Limits.TotalMemory);
+
+    // The reserve's measured floor: what the driver took for this backend beyond Idrak's own allocations as it started and
+    // as each code object loaded (the GCN kernel set, a plug-in's kernel), added up; the return headroom's: the most a step
+    // has needed above what was in use when it began (HipBackend.Moves.cs).
+    private long _reserveFloor, _largestTransient;
+
+    /// <summary>The reserve's and the return headroom's measured floors (DeviceMemoryFloors; tests and diagnostics).</summary>
+    internal (long Reserve, long Headroom) MeasuredFloors => (Interlocked.Read(ref _reserveFloor), Interlocked.Read(ref _largestTransient));
+
+    // The driver's free memory on this device, or -1 where it does not say.
+    private long DriverFree()
+    {
+        nuint free, total;
+        return hipMemGetInfo(&free, &total) == Success ? (long)free : -1;
+    }
+
+    // Adds what the driver took since `before` (DriverFree) beyond `allocated` bytes of Idrak's own to the reserve's floor.
+    private void DriverTook(long before, long allocated)
+    {
+        long after = DriverFree();
+        if (before >= 0 && after >= 0)
+        {
+            Interlocked.Add(ref _reserveFloor, DeviceMemoryFloors.DriverGrowth(before, after, allocated));
+        }
+    }
 
     public override Storage Allocate(int length, bool zeroed) => AllocatePlacing(length, zeroed, deviceOnly: false);
 

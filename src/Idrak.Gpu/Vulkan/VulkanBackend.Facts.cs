@@ -144,7 +144,7 @@ internal sealed unsafe partial class VulkanBackend
             new("memory budget", budget is { } b
                 ? string.Create(culture, $"read (VK_EXT_memory_budget): budget {b.Budget >> 20:N0} MiB, this process uses {b.Usage >> 20:N0} MiB")
                 : MemoryBudget ? "enabled, but the driver reports none for the storage heap" : "not read (the heap less the reserve)"),
-            new("storage heap", string.Create(culture, $"{StorageHeapBytes >> 20:N0} MiB, {MemoryReserve >> 20:N0} MiB kept free")),
+            new("storage heap", string.Create(culture, $"{StorageHeapBytes >> 20:N0} MiB, {MemoryReserve >> 20:N0} MiB kept free (the driver's own at start {MeasuredReserveFloor >> 20:N0} MiB)")),
             new("limits", Facts.Describe()),
         ];
     }

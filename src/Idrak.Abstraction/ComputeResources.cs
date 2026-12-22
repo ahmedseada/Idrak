@@ -228,9 +228,17 @@ public static class ComputeResources
     /// Device memory left free for the display and other programs: a new allocation on a CUDA, Vulkan or HIP device that would leave less free is treated
     /// as not fitting, so the driver never has to page device memory out to system memory on its own (on Windows that makes
     /// long kernels, which the watchdog resets as a hung device). Null (the default): a sixteenth of each device's memory, at
-    /// least 256 MiB (512 MiB on an 8 GB card, 1 GiB on a 16 GB one). IDRAK_GPU_MEMORY_RESERVE_MB sets it in MiB (0: none).
+    /// least <see cref="GpuMemoryReserveFloor"/>. IDRAK_GPU_MEMORY_RESERVE_MB sets it in MiB (0: none).
     /// </summary>
     public static long? GpuMemoryReserve { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_RESERVE_MB");
+
+    /// <summary>
+    /// The least <see cref="GpuMemoryReserve"/> keeps free on a CUDA, Vulkan or HIP device (its share, a sixteenth, where that is
+    /// more). Null (the default): measured on the device, what its driver took for the backend beyond Idrak's own allocations
+    /// while it opened the device and loaded or ran its first kernels (Vulkan's where the driver reports its memory budget;
+    /// 0 where nothing is reported). IDRAK_GPU_MEMORY_RESERVE_FLOOR_MB sets it in MiB.
+    /// </summary>
+    public static long? GpuMemoryReserveFloor { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_RESERVE_FLOOR_MB");
 
     /// <summary>
     /// When a device is full (or at <see cref="GpuMemoryLimit"/>), place new tensors in pinned system memory that the device
@@ -319,10 +327,17 @@ public static class ComputeResources
 
     /// <summary>
     /// Device memory kept free when offloaded tensors come back, so a step that needs a little more does not push them
-    /// straight out again. Null (the default): an eighth of each device's memory, at least 256 MiB. IDRAK_OFFLOAD_RETURN_HEADROOM_MB
-    /// sets it in MiB.
+    /// straight out again. Null (the default): an eighth of each device's memory, at least <see cref="OffloadReturnHeadroomFloor"/>.
+    /// IDRAK_OFFLOAD_RETURN_HEADROOM_MB sets it in MiB.
     /// </summary>
     public static long? OffloadReturnHeadroom { get; set; } = EnvironmentMebibytes("IDRAK_OFFLOAD_RETURN_HEADROOM_MB");
+
+    /// <summary>
+    /// The least <see cref="OffloadReturnHeadroom"/> keeps free on a CUDA or HIP device (its share, an eighth, where that is
+    /// more). Null (the default): measured, the most a step has needed above what was in use when it began (0 before a step
+    /// has run). IDRAK_OFFLOAD_RETURN_HEADROOM_FLOOR_MB sets it in MiB.
+    /// </summary>
+    public static long? OffloadReturnHeadroomFloor { get; set; } = EnvironmentMebibytes("IDRAK_OFFLOAD_RETURN_HEADROOM_FLOOR_MB");
 
     /// <summary>
     /// Brings offloaded tensors back to the device (or every device when <paramref name="device"/> is null) where they fit now,

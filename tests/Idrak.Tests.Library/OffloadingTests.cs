@@ -2,7 +2,10 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak;
+using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Cuda;
+using Idrak.Gpu.Hip;
+using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 using Idrak.Optimizers;
@@ -11,8 +14,112 @@ using Idrak.Optimizers;
 // data first, and bringing tensors back.
 internal abstract partial class Tests
 {
+    // DeviceMemoryFloors' formulas and MemoryAccountant's step transient, without a device (a device of any size: the
+    // share is of what it reports).
+    private static void DeviceMemoryFloorFormulas()
+    {
+        const long Total = 3L << 30;
+        Check(DeviceMemoryFloors.Reserve(null, null, 0, Total) == Total / 16 && DeviceMemoryFloors.Reserve(null, null, Total, Total) == Total
+              && DeviceMemoryFloors.Reserve(null, 1, Total, Total) == Total / 16 && DeviceMemoryFloors.Reserve(7, Total, Total, Total) == 7
+              && DeviceMemoryFloors.Reserve(null, null, -5, 160) == 10 && DeviceMemoryFloors.Reserve(0, null, Total, Total) == 0,
+            "the reserve: the setting, else the larger of a sixteenth and the floor (its setting, else measured; never below 0)");
+        Check(DeviceMemoryFloors.Headroom(null, null, 0, Total) == Total / 8 && DeviceMemoryFloors.Headroom(null, null, Total, Total) == Total
+              && DeviceMemoryFloors.Headroom(null, Total / 2, 1, Total) == Total / 2 && DeviceMemoryFloors.Headroom(9, null, Total, Total) == 9,
+            "the return headroom: the setting, else the larger of an eighth and the floor");
+        Check(DeviceMemoryFloors.DriverGrowth(1000, 400, 100) == 500 && DeviceMemoryFloors.DriverGrowth(1000, 400, 700) == 0 && DeviceMemoryFloors.DriverGrowth(400, 1000, 0) == 0,
+            "the driver's growth: the free memory it took beyond Idrak's own allocations, never below 0");
+
+        var memory = new MemoryAccountant(() => null, "floors test");
+        memory.Allocated(100);
+        memory.Allocated(300);
+        memory.Returned(300);
+        long first = memory.TakeTransient(), second = memory.TakeTransient();
+        memory.Reused(50);
+        memory.ResetPeak();
+        memory.Returned(50);
+        long third = memory.TakeTransient();
+        Check(first == 300 && second == 0 && third == 50, $"a step's transient: the most in use since the last mark less what is in use now ({first}, {second}, {third}), apart from the profile's peak");
+    }
+
+    // A backend's measured floors and its reserve and headroom from them (DeviceMemoryFloors): the reserve's floor read as
+    // the backend started; the headroom's after a step that held a block above what it left (CUDA and HIP).
+    internal static void DeviceMemoryFloorsMeasured(Device device)
+    {
+        long total, measured;
+        Func<long> reserve;
+        Func<(long Measured, long Headroom)>? headroom = null;
+        Action? boundary = null;
+        switch (device.Backend)
+        {
+            case CudaBackend cuda:
+                total = cuda.Limits.MemoryBytes;
+                measured = cuda.MeasuredFloors.Reserve;
+                reserve = () => cuda.MemoryReserve;
+                headroom = () => (cuda.MeasuredFloors.Headroom, cuda.ReturnHeadroom);
+                boundary = () => cuda.Rebalance(makeRoom: false);
+                break;
+            case HipBackend hip:
+                total = HipBackend.Limits(device.Ordinal).TotalMemory;
+                measured = hip.MeasuredFloors.Reserve;
+                reserve = () => hip.MemoryReserve;
+                headroom = () => (hip.MeasuredFloors.Headroom, hip.ReturnHeadroom);
+                boundary = () => hip.Rebalance(makeRoom: false);
+                break;
+            case VulkanBackend vulkan:
+                total = vulkan.StorageHeapBytes;
+                measured = vulkan.MeasuredReserveFloor;
+                reserve = () => vulkan.MemoryReserve;
+                break;
+            default:
+                Skip($"{device} keeps no device reserve (CUDA, Vulkan and HIP do)");
+                return;
+        }
+
+        var (setReserve, setFloor, setHeadroom, setHeadroomFloor) =
+            (ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, ComputeResources.OffloadReturnHeadroom, ComputeResources.OffloadReturnHeadroomFloor);
+        try
+        {
+            (ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, ComputeResources.OffloadReturnHeadroom, ComputeResources.OffloadReturnHeadroomFloor) =
+                (null, null, null, null);
+            Check(measured >= 0 && reserve() == DeviceMemoryFloors.Reserve(null, null, measured, total),
+                $"{device}: unset, the reserve is the larger of a sixteenth and the measured floor ({reserve() >> 20} MiB; floor {measured >> 20} MiB of a {total >> 20} MiB device)");
+            ComputeResources.GpuMemoryReserveFloor = total / 2;
+            Check(reserve() == total / 2, $"{device}: the floor's setting takes over the measured one ({reserve() >> 20} MiB)");
+            ComputeResources.GpuMemoryReserve = 3L << 20;
+            Check(reserve() == 3L << 20, $"{device}: the reserve's own setting takes over ({reserve() >> 20} MiB)");
+            (ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor) = (null, null);
+            string headroomLine = "";
+            if (headroom is not null && boundary is not null)
+            {
+                const int Floats = 16 << 20;                                   // a step's transient of 64 MiB
+                boundary();
+                using (var transient = Tensor.Zeros([Floats], device))
+                {
+                }
+
+                boundary();
+                var (floor, kept) = headroom();
+                Check(floor >= 4L * Floats && kept == DeviceMemoryFloors.Headroom(null, null, floor, total),
+                    $"{device}: a step that held {4L * Floats >> 20} MiB above what it left raises the headroom's floor to it at least ({floor >> 20} MiB), the headroom the larger of an eighth and it ({kept >> 20} MiB)");
+                ComputeResources.OffloadReturnHeadroomFloor = total;
+                Check(headroom().Headroom == total, $"{device}: the headroom floor's setting takes over");
+                headroomLine = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; the return headroom's floor {floor >> 20} MiB after the step");
+            }
+
+            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"    {device}: the reserve's measured floor {measured >> 20} MiB (what the driver took for the backend beyond Idrak's own), the reserve {DeviceMemoryFloors.Reserve(null, null, measured, total) >> 20} MiB of {total >> 20} MiB{headroomLine}"));
+        }
+        finally
+        {
+            (ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, ComputeResources.OffloadReturnHeadroom, ComputeResources.OffloadReturnHeadroomFloor) =
+                (setReserve, setFloor, setHeadroom, setHeadroomFloor);
+        }
+    }
+
     internal static readonly (string Name, Action<Device> Run)[] OffloadingGroup =
     [
+        ("offloading: the memory a device keeps free and keeps free when tensors come back: the setting where given, else the larger of the device's share (a sixteenth, an eighth) and the floor (its own setting, else measured); the driver's growth beyond Idrak's own allocations; a step's transient taken at its boundary (MemoryAccountant.TakeTransient), apart from the profile's peak", d => { CpuOnly(d); DeviceMemoryFloorFormulas(); }),
+        ("offloading: on CUDA, Vulkan and HIP the reserve's floor is measured as the backend starts and loads its kernels (what its driver took beyond Idrak's own allocations) and, on CUDA and HIP, the return headroom's at each step's boundary (a step's transient); unset, each is the larger of the share and the measured floor, its floor's setting or its own setting taking over", DeviceMemoryFloorsMeasured),
         ("offloading: HostOptimizer (AdamW, Adam, SGD with momentum, run on the CPU) gives the weights of the same optimizer on the device, with and without clipping", HostOptimizerMatches),
         ("offloading: Tensor.To moves a typed tensor in its own type with its words (int32, float64, block types; through a device beside the CPU and back), never widened; float32 values as before", TypedMovesKeepWords),
         ("offloading: a tensor moved to system memory and back keeps its values, a typed one its words, type and bytes (and through To the CPU and back); nothing moves while a recorded graph exists", OffloadMoves),

@@ -253,7 +253,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
     }
 
     // What the device reports holding no live tensors: the storage heap less what is in use and less the reserve kept for
-    // the display and other programs (ComputeResources.GpuMemoryReserve, else a sixteenth of the heap, at least 256 MiB, as
+    // the display and other programs (ComputeResources.GpuMemoryReserve, else a sixteenth of the heap, at least the floor, as
     // the CUDA and HIP devices keep), blocks kept in the pool counting as available; with the memory-budget extension, at
     // most what the driver's budget leaves this process (AvailableBytes, VulkanBackend.MemoryBudget.cs).
     long? IMemoryReport.ReportAvailableMemory()
@@ -271,6 +271,22 @@ internal sealed partial class VulkanBackend : IMemoryReport
     // (budget less usage, never below 0); without it Vulkan reports none.
     long? IMemoryReport.ReportFreeMemory() => StorageHeapBudget() is { } budget ? Math.Max(0, budget.Budget - budget.Usage) : null;
 
-    /// <summary>Memory kept free on this device (ComputeResources.GpuMemoryReserve, else a sixteenth of the storage heap, at least 256 MiB).</summary>
-    internal long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, StorageHeapBytes / 16);
+    /// <summary>Memory kept free on this device (ComputeResources.GpuMemoryReserve, else a sixteenth of the storage heap, at least the floor: DeviceMemoryFloors).</summary>
+    internal long MemoryReserve => DeviceMemoryFloors.Reserve(ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, Volatile.Read(ref _reserveFloor), StorageHeapBytes);
+
+    // The reserve's measured floor: with the memory budget, what this process uses of the storage heap beyond the device
+    // memory Idrak holds when the backend has started (the device's own, its pipelines and pools, the start probes'); 0 where
+    // the driver reports no budget.
+    private long _reserveFloor;
+
+    /// <summary>The reserve's measured floor (DeviceMemoryFloors; tests and diagnostics).</summary>
+    internal long MeasuredReserveFloor => Volatile.Read(ref _reserveFloor);
+
+    private void MeasureReserveFloor()
+    {
+        if (StorageHeapBudget() is { } budget)
+        {
+            Volatile.Write(ref _reserveFloor, Math.Max(0, budget.Usage - Interlocked.Read(ref _allocatedBytes)));
+        }
+    }
 }

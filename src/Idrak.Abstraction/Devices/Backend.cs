@@ -2719,6 +2719,7 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
     private long _offloaded;
     private long _peak;
     private long _largest;
+    private long _highSinceMark;
     private long _hostStaging;
     private long _hostCached;
 
@@ -2753,20 +2754,38 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
         }
     }
 
-    // Raises the peak to `inUse` when higher.
+    // Raises the peak, and the most in use since the last mark (TakeTransient), to `inUse` when higher.
     private void Peak(long inUse)
     {
-        long peak = Interlocked.Read(ref _peak);
-        while (inUse > peak)
+        Raise(ref _highSinceMark, inUse);
+        Raise(ref _peak, inUse);
+    }
+
+    private static void Raise(ref long field, long value)
+    {
+        long current = Interlocked.Read(ref field);
+        while (value > current)
         {
-            long seen = Interlocked.CompareExchange(ref _peak, inUse, peak);
-            if (seen == peak)
+            long seen = Interlocked.CompareExchange(ref field, value, current);
+            if (seen == current)
             {
                 return;
             }
 
-            peak = seen;
+            current = seen;
         }
+    }
+
+    /// <summary>
+    /// The most bytes in use since the last call less what is in use now (what the work between the two calls needed above
+    /// what it left: a step's transient, taken at a step's boundary), and a new mark from what is in use now. Apart from
+    /// <see cref="ResetPeak"/>, which a profile moves.
+    /// </summary>
+    internal long TakeTransient()
+    {
+        long inUse = Interlocked.Read(ref _inUse);
+        long high = Interlocked.Exchange(ref _highSinceMark, inUse);
+        return Math.Max(0, high - inUse);
     }
 
     /// <summary>Counts bytes placed in system memory for this device (negative when released).</summary>

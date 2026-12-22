@@ -139,8 +139,13 @@ internal sealed unsafe partial class HipBackend
         {
             var image = GCHandle.Alloc(GcnCodeObject.Write(target, isa, format, [code]), GCHandleType.Pinned);
             IntPtr module = IntPtr.Zero, function = IntPtr.Zero;
+            long freeBefore = DriverFree();                               // the code object's load, toward the reserve's floor
             int result = hipModuleLoadData(&module, (void*)image.AddrOfPinnedObject());
             string call = nameof(hipModuleLoadData);
+            if (result == Success)
+            {
+                DriverTook(freeBefore, 0);
+            }
             if (result == Success)
             {
                 fixed (byte* p = name)

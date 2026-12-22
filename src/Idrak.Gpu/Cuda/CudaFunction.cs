@@ -82,4 +82,8 @@ internal sealed unsafe class CudaFunction
 
     /// <summary>Whether this kernel is in the profile's list yet.</summary>
     internal bool Profiled;
+
+    // Whether the kernel's first launch was taken (1) toward its backend's reserve floor: lazy loading defers the kernel's
+    // allocation in the driver to it (CudaBackend's LaunchStaged).
+    internal int FirstLaunch;
 }

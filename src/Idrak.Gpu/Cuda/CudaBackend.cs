@@ -126,11 +126,45 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private readonly int _multiprocessors;
     private readonly long _totalMemory;
 
-    /// <summary>Memory kept free on this CUDA device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB).</summary>
-    internal long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _totalMemory / 16);
+    /// <summary>Memory kept free on this CUDA device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least the floor: DeviceMemoryFloors).</summary>
+    internal long MemoryReserve => DeviceMemoryFloors.Reserve(ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, Interlocked.Read(ref _reserveFloor), _totalMemory);
 
-    /// <summary>Memory kept free when offloaded tensors come back (ComputeResources.OffloadReturnHeadroom, else an eighth, at least 256 MiB).</summary>
-    internal long ReturnHeadroom => ComputeResources.OffloadReturnHeadroom ?? Math.Max(256L << 20, _totalMemory / 8);
+    /// <summary>Memory kept free when offloaded tensors come back (ComputeResources.OffloadReturnHeadroom, else an eighth, at least the floor: DeviceMemoryFloors).</summary>
+    internal long ReturnHeadroom => DeviceMemoryFloors.Headroom(ComputeResources.OffloadReturnHeadroom, ComputeResources.OffloadReturnHeadroomFloor, Volatile.Read(ref _largestTransient), _totalMemory);
+
+    // The reserve's measured floor: what the driver took for this backend beyond Idrak's own allocations, as HIP's is
+    // measured: the context's setup (its stream and stack limit), each module it loads (LoadModule) and each kernel's first
+    // launch (LaunchStaged: lazy loading defers a kernel's allocation in the driver to it), added up, each over a window
+    // where Idrak allocates nothing (another process's allocation would have to fall inside one to count); and the return
+    // headroom's: the most a step has needed above what was in use when it began (NoteStepTransient, at each step's boundary).
+    private long _reserveFloor, _largestTransient;
+
+    // Adds what the driver took since `before` (DriverFree) to the reserve's floor (nothing where either reading failed).
+    private void DriverTook(long before)
+    {
+        long after = DriverFree();
+        if (before >= 0 && after >= 0)
+        {
+            Interlocked.Add(ref _reserveFloor, DeviceMemoryFloors.DriverGrowth(before, after, 0));
+        }
+    }
+
+    /// <summary>The reserve's and the return headroom's measured floors (DeviceMemoryFloors; tests and diagnostics).</summary>
+    internal (long Reserve, long Headroom) MeasuredFloors => (Interlocked.Read(ref _reserveFloor), Volatile.Read(ref _largestTransient));
+
+    // The driver's free memory on the current context, or -1 where it does not say.
+    private static long DriverFree() => cuMemGetInfo(out nuint free, out _) == 0 ? (long)free : -1;
+
+    // A step's boundary (Rebalance, KeepFree): the most it needed above what it left, kept where it is the most yet.
+    private void NoteStepTransient()
+    {
+        long transient = _memory.TakeTransient();
+        long kept = Volatile.Read(ref _largestTransient);
+        while (transient > kept && Interlocked.CompareExchange(ref _largestTransient, transient, kept) is var seen && seen != kept)
+        {
+            kept = seen;
+        }
+    }
     private readonly int _computeMajor, _computeMinor;
     private readonly string _deviceName;
     private readonly int _driverVersion;                                         // the CUDA version the driver supports (13000 = 13.0)
@@ -434,12 +468,14 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         _deviceHandle = device;
         Check(cuDevicePrimaryCtxRetain(out _context, device), nameof(cuDevicePrimaryCtxRetain));
         MakeCurrent();
+        long freeAtContext = DriverFree();                                // the reserve's floor: the context's setup (DriverTook)
 
         // The stack every thread the device can run at once is given (ComputeResources.GpuStackBytes): none by default,
         // since the driver raises it for any kernel that needs more and the library's kernels need none. A value the
         // driver refuses leaves its own.
         cuCtxSetLimit(LimitStackSize, (nuint)Math.Max(0, ComputeResources.GpuStackBytes ?? 0));
         Check(cuStreamCreate(out _stream, 0), nameof(cuStreamCreate));
+        DriverTook(freeAtContext);                                        // the context's setup (its stack limit and stream)
 
         byte* name = stackalloc byte[256];
         Check(cuDeviceGetName(name, 256, device), nameof(cuDeviceGetName));
@@ -509,6 +545,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             SequenceKernelOf(_k.GruSeqBwdF32));
         CtcOptIn();
         SequenceBarrier();
+        _memory.TakeTransient();                                          // a step's transient counts from here
     }
 
     public static int DeviceCount => Probe.Value.Count;
@@ -639,7 +676,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // Loads a module and keeps it for the dispose (LoadImage does the loading).
     private IntPtr LoadModule(string ptx, string what = "the Idrak kernels")
     {
+        long before = DriverFree();                                       // the module's load, toward the reserve's floor
         IntPtr module = LoadImage(ptx, what);
+        DriverTook(before);
         lock (_modules)
         {
             _modules.Add(module);
@@ -1978,6 +2017,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;
         }
 
+        // A kernel's first launch (none while a graph records): what the driver takes for it then, toward the reserve's floor.
+        long firstLaunch = Volatile.Read(ref function.FirstLaunch) == 0 && _captureFree is null && Interlocked.Exchange(ref function.FirstLaunch, 1) == 0
+            ? DriverFree() : -1;
         if (!cooperative && !independent && function.Dependent)
         {
             // A programmatic dependent: launched while the kernel before it runs, it waits for it at griddepcontrol.wait.
@@ -1996,6 +2038,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             Check(cooperative
                     ? cuLaunchCooperativeKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers)
                     : cuLaunchKernel(function, gridX, gridY, gridZ, blockX, blockY, blockZ, shared, _stream, pointers, null), nameof(cuLaunchKernel));
+        }
+
+        if (firstLaunch >= 0)
+        {
+            DriverTook(firstLaunch);
         }
 
         if (DebugLaunches && _captureFree is null)

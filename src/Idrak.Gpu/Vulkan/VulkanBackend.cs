@@ -179,6 +179,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         TuneStorage(decided);
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         CheckHandOff();                                                    // at that width (VulkanBackend.HandOff.cs)
+        MeasureReserveFloor();                                             // what the start took beyond Idrak's own (VulkanBackend.Spans.cs)
     }
 
     /// <summary>Whether dispatches push their descriptors (VK_KHR_push_descriptor) instead of allocating descriptor sets.</summary>

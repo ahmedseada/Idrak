@@ -218,6 +218,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     public int Rebalance(bool makeRoom = true)
     {
+        NoteStepTransient();                                               // the return headroom's floor (DeviceMemoryFloors)
         lock (_pool)
         {
             if (_spilled == 0 && _awayCount == 0 && _prefetched.Members == 0 && _stalePrefetches.Count == 0)
@@ -326,6 +327,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     public int KeepFree()
     {
+        NoteStepTransient();
         if (OffloadedCount == 0)
         {
             return 0;                                                      // the model fits: nothing to make room for

@@ -310,6 +310,7 @@ internal sealed unsafe partial class VulkanBackend
             Check(result, nameof(vkAllocateMemory));
         }
 
+        Interlocked.Add(ref _allocatedBytes, size);
         return memory;
     }
 
@@ -365,7 +366,12 @@ internal sealed unsafe partial class VulkanBackend
 
         vkFreeMemory(_device, block.Memory, null);                           // unmaps it too
         Interlocked.Decrement(ref _allocations);
+        Interlocked.Add(ref _allocatedBytes, -block.Reserved);
     }
+
+    // The bytes of device memory Idrak holds from the driver now (its pages and its own blocks): what the memory budget's
+    // usage counts beyond the driver's own (the reserve's floor, VulkanBackend.cs).
+    private long _allocatedBytes;
 
     // Gives the pages no block uses back to the driver.
     private void FreeEmptyPages()
@@ -378,6 +384,7 @@ internal sealed unsafe partial class VulkanBackend
                 {
                     vkFreeMemory(_device, _pages[i].Memory, null);
                     Interlocked.Decrement(ref _allocations);
+                    Interlocked.Add(ref _allocatedBytes, -_pages[i].Size);
                     _pages.RemoveAt(i);
                 }
             }

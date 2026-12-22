@@ -34,8 +34,20 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     /// <summary>Storages moved to system memory and back to the HIP device (tests and diagnostics).</summary>
     internal long MovedToHost, MovedToDevice;
 
-    /// <summary>Memory kept free when offloaded storages come back (ComputeResources.OffloadReturnHeadroom, else an eighth of the device, at least 256 MiB, as on CUDA).</summary>
-    internal long ReturnHeadroom => ComputeResources.OffloadReturnHeadroom ?? Math.Max(256L << 20, _device.Limits.TotalMemory / 8);
+    /// <summary>Memory kept free when offloaded storages come back (ComputeResources.OffloadReturnHeadroom, else an eighth of the device, at least the floor: DeviceMemoryFloors, as on CUDA).</summary>
+    internal long ReturnHeadroom => DeviceMemoryFloors.Headroom(ComputeResources.OffloadReturnHeadroom, ComputeResources.OffloadReturnHeadroomFloor,
+        Interlocked.Read(ref _largestTransient), _device.Limits.TotalMemory);
+
+    // A step's boundary (Rebalance, KeepFree): the most it needed above what it left, kept where it is the most yet.
+    private void NoteStepTransient()
+    {
+        long transient = _memory.TakeTransient();
+        long kept = Interlocked.Read(ref _largestTransient);
+        while (transient > kept && Interlocked.CompareExchange(ref _largestTransient, transient, kept) is var seen && seen != kept)
+        {
+            kept = seen;
+        }
+    }
 
     public int OffloadedCount => Volatile.Read(ref _awayCount);
 
@@ -196,6 +208,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
     public int Rebalance(bool makeRoom = true)
     {
+        NoteStepTransient();                                               // the return headroom's floor (DeviceMemoryFloors)
         lock (_pool)
         {
             if (_spilled == 0 && _awayCount == 0 && _prefetched.Members == 0 && _stalePrefetches.Count == 0)
@@ -295,6 +308,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
     public int KeepFree()
     {
+        NoteStepTransient();
         if (OffloadedCount == 0)
         {
             return 0;                                                      // the model fits: nothing to make room for

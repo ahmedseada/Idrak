@@ -440,7 +440,12 @@ internal sealed unsafe partial class HipBackend
         functions = new GcnFunction[layouts.Count];
         pinned = GCHandle.Alloc(image, GCHandleType.Pinned);
         IntPtr loaded = IntPtr.Zero;
+        long freeBefore = DriverFree();                                   // the code object's load, toward the reserve's floor
         int result = hipModuleLoadData(&loaded, (void*)pinned.AddrOfPinnedObject());
+        if (result == Success)
+        {
+            DriverTook(freeBefore, 0);
+        }
         module = loaded;
         error = null;
         if (result != Success)
