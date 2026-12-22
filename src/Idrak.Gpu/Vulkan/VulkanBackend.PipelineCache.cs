@@ -10,7 +10,9 @@ namespace Idrak.Gpu.Vulkan;
 // The device's pipeline cache kept on disk (VulkanPipelineCacheFile): the device's own backend (Device.Backend, which
 // lives for the process) makes its VkPipelineCache from the kept file where it is this device's and driver's, and writes
 // the cache back where pipelines were built since and its data grew: a short while after the last pipeline was built
-// (PipelineSaveQuiet, so a long run keeps what its first pass compiled), when it is disposed and when the process exits.
+// (PipelineSaveQuiet, so a long run keeps what its first pass compiled), when asked (ComputeResources.FlushCaches: a command
+// line's end, before its last output, so a run shorter than the quiet still reports its pipelines), when it is disposed
+// and when the process exits.
 // Past the size bound the file is deleted instead, so the next process starts empty and keeps only its own pipelines.
 // A separate or a test's backend keeps its cache in memory alone. Each pipeline's creation is timed, and where the device
 // reports creation feedback (Vulkan 1.3) counted as found in the cache or compiled: each write reports the process's
@@ -113,6 +115,9 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     private void WritePipelineCacheAtExit(object? sender, EventArgs e) => WritePipelineCacheQuietly();
+
+    // ComputeResources.FlushCaches: the cache written now where pipelines were built since its last write (and reported).
+    internal override void FlushCaches() => WritePipelineCacheQuietly();
 
     // A write from the timer or the process's exit: what fails is left (the cache stays in memory; nothing thrown there).
     private void WritePipelineCacheQuietly()

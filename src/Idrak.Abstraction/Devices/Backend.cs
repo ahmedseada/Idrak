@@ -1232,6 +1232,15 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     internal virtual long ReleaseUnheld() => 0;
 
+    /// <summary>
+    /// Writes what the device keeps for later processes and has not written yet (Vulkan's pipeline cache), reporting it as it
+    /// does when it writes on its own (<see cref="ComputeResources.FlushCaches"/>); nothing on a device that keeps nothing so.
+    /// Never throws: what it cannot write stays in memory.
+    /// </summary>
+    internal virtual void FlushCaches()
+    {
+    }
+
     /// <summary>Copies <paramref name="source"/> into the first source.Length floats of <paramref name="destination"/>.</summary>
     public abstract void Upload(ReadOnlySpan<float> source, Storage destination);
 

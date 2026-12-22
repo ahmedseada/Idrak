@@ -365,6 +365,20 @@ public static class ComputeResources
     /// <summary>Starts the device's peak of bytes in use (<see cref="MemoryUsage.Peak"/>) again from what is in use now.</summary>
     public static void ResetPeakMemoryUsage(Device device) => device.Backend.ResetPeakMemoryUsage();
 
+    /// <summary>
+    /// Writes what every device in use keeps for later processes and has not written yet (Vulkan's pipeline cache, which a
+    /// device otherwise writes a short while after its last new pipeline and when the process exits), reporting it to
+    /// telemetry as it does when it writes on its own (<c>KernelsLoaded</c>). A command line calls it before its last output, so
+    /// a run that ends sooner than that still reports its pipelines; an app may call it whenever it wants them kept.
+    /// </summary>
+    public static void FlushCaches()
+    {
+        foreach (var started in Device.InUse())
+        {
+            started.Backend.FlushCaches();
+        }
+    }
+
     /// <summary>Returns cached (unused) blocks to the system for one device, or every initialized device when null.</summary>
     public static void ReleaseCachedMemory(Device? device = null)
     {

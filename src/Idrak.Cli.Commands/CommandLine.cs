@@ -236,6 +236,9 @@ internal static class CommandLine
         }
         finally
         {
+            // What the devices keep for later processes written now (Vulkan's pipeline cache), so its report reaches
+            // --verbose however short the run (a write left to the process's exit comes after the listener is gone).
+            Idrak.Abstraction.ComputeResources.FlushCaches();
             verbose?.Dispose();
             profile?.End(exit, failure);                                        // the report, however the command ended
             context?.Dispose();
