@@ -565,6 +565,17 @@ internal abstract partial class Tests
             cpu.RmsNormAffine(On(cpu, x2), On(cpu, gain), cy2, rows, cols, 1e-6f, 1f);
             AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with gain");
 
+            // A gain stored as bf16 (its words the CPU's, the same on both): read through its type (the kernels read float32
+            // words, so the host's path), never its words as float bits.
+            var cpuStoredGain = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, cols, zeroed: true));
+            cpu.Copy(On(cpu, gain), cpuStoredGain, cols);
+            float[] storedWords = Read(cpu, cpuStoredGain, cpuStoredGain.Length);
+            var hipStoredGain = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, cols, zeroed: true));
+            hip.Upload(storedWords, hipStoredGain);
+            hip.RmsNormAffine(hx, hipStoredGain, hy2, rows, cols, 1e-6f, 1f);
+            cpu.RmsNormAffine(On(cpu, x2), cpuStoredGain, cy2, rows, cols, 1e-6f, 1f);
+            AssertClose(Read(cpu, cy2, rows * cols), Read(hip, hy2, rows * cols), 1e-4f, "RMS norm with a bf16 gain");
+
             // Every other kernel against the CPU: the same inputs on both, the outputs starting from the same values (for the
             // products' beta and the accumulating copies), every output compared.
             void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false)
@@ -679,8 +690,10 @@ internal abstract partial class Tests
             int dimP = 37, capP = 40;
 
             // Gathers, the cache writes and mask, permutes and an accumulating strided copy, on the GCN kernels.
-            float[] ids = [0f, 5f, 36f, 2f];
-            Both("gather", [Values(37 * 13), ids], [4 * 13], (k, s) => k.Gather(s[0], s[1], s[2], 4, 13, 37), 0f, wired: true);
+            // The float ids made int32 words on the device (index_words_f32) as the CPU reads them: fractions toward zero; -1,
+            // the vocabulary and NaN outside the table, rows of zeros.
+            float[] ids = [0f, 5f, 36f, 2f, 2.9f, -1f, 37f, float.NaN];
+            Both("gather", [Values(37 * 13), ids], [ids.Length * 13], (k, s) => k.Gather(s[0], s[1], s[2], ids.Length, 13, 37), 0f, wired: true);
             Both("cache write", [Values(heads * 2 * dimA), [6f]], [heads * 50 * dimA], (k, s) => k.KeyValueWrite(s[0], s[2], s[1], heads, 2, 50, dimA), 0f, wired: true);
             Both("decoder mask", [[6f]], [3 * 50], (k, s) => k.DecoderMask(s[0], s[1], 3, 50), 0f, wired: true);
             Both("permute", [Values(2 * 3 * 4 * 5)], [120], (k, s) => k.Permute(s[0], s[1], [2, 4, 5, 3], [60, 5, 1, 20], accumulate: false), 0f, wired: true);
@@ -713,7 +726,8 @@ internal abstract partial class Tests
             Both("rotary embedding", [ropeX, ropeCos, ropeSin, [5f, 7f]], [6 * 40], (k, s) => k.Rope(s[0], s[4], s[1], s[2], s[3], 6, 3, 2, 40, 16, false, -1f), wired: true);
             Both("RMS norm and rotary embedding", [ropeX, Values(40), ropeCos, ropeSin, [5f, 7f]], [6 * 40],
                 (k, s) => k.RmsNormRope(s[0], s[1], s[2], s[3], s[4], s[5], 6, 40, 1e-6f, 0f, 3, 2, 16, true), wired: true);
-            Both("one-hot", [[0f, 12f, 5f, 3f]], [4 * 13], (k, s) => k.OneHot(s[0], s[1], 4, 13), 0f, wired: true);
+            Both("one-hot (ids outside the classes: rows of zeros)", [[0f, 12f, 5f, 3f, -1f, 13f, float.NaN]], [7 * 13], (k, s) => k.OneHot(s[0], s[1], 7, 13), 0f,
+                wired: true);
             Both("history push", [[17f, 4f], [12f]], [2 * 5], (k, s) => k.HistoryPush(s[0], s[2], s[1], 2, 5), 0f, wired: true);
             Both("repetition penalties", [Values(2 * 310, -4f, 4f), [12, 40, 299, 12, 350, 7, 40, 12, 3, -1, 3, 3, 250, 0, 9, 3], [11f]], [2 * 300],
                 (k, s) => k.PenalizeRows(s[0], s[3], s[1], s[2], 2, 300, 310, 5, 8, 6, 1.3f, 0.2f, 0.1f), wired: true);

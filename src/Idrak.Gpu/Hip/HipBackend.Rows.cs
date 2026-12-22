@@ -86,9 +86,11 @@ internal sealed unsafe partial class HipBackend
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(x), P(y), P(inv), U(cols), F(eps), U(rows));
     }
 
+    // rms_norm_affine_f32 reads the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes the host's path,
+    // which reads it through its type, never its words as float bits.
     public override void RmsNormAffineKernel(Storage x, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (RowKernel("rms_norm_affine_f32", cols) is not { } f)
+        if (StoredOperand(gain) || RowKernel("rms_norm_affine_f32", cols) is not { } f)
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
             return;
@@ -125,10 +127,11 @@ internal sealed unsafe partial class HipBackend
         var backward = RowKernel("layernorm_bwd_f32", cols);
         var parameters = RowKernel("layernorm_bwd_params_f32", cols);
         var fold = RowKernel("fold_chunks_f32", cols);
-        if (backward is null || parameters is null || fold is null || chunks > DeviceLimits.MaxGridDimY || 2L * chunks * cols > int.MaxValue)
+        if (StoredOperand(gamma) || backward is null || parameters is null || fold is null || chunks > DeviceLimits.MaxGridDimY || 2L * chunks * cols > int.MaxValue)
         {
-            // No kernels, rows of no columns, more chunks than the device's grid holds in y (a larger chunk would change the
-            // order of the sums, rule 86) or partials past one storage: the host's.
+            // A gamma stored as its type (the kernels read float32 words), no kernels, rows of no columns, more chunks than
+            // the device's grid holds in y (a larger chunk would change the order of the sums, rule 86) or partials past one
+            // storage: the host's.
             base.LayerNormBackwardKernel(x, gamma, dy, stats, dx, dgamma, dbeta, rows, cols);
             return;
         }

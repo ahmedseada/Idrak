@@ -67,15 +67,71 @@ internal sealed unsafe partial class HipBackend
     public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
     {
         long n = (long)count * dim;
-        // gather_f32 reads float32 rows: a table stored as its type is read through its type on the host.
-        if (dim <= 0 || vocabulary <= 0 || table.Typed && table.Type.Native != NativeKind.Float32 || !ShapeFits(n, (long)vocabulary * dim)
-            || ShapeKernel("gather_f32") is not { } f)
+        // gather_f32 reads float32 rows and int32 index words (an index outside the table gives a row of zeros, the CPU's):
+        // a table stored as its type, and ids of a 64-bit type, are read on the host.
+        if (dim <= 0 || vocabulary <= 0 || table.Typed && table.Type.Native != NativeKind.Float32 || !IndexWords(indices) && !FloatIds(indices)
+            || !ShapeFits(n, (long)vocabulary * dim) || ShapeKernel("gather_f32") is not { } f)
         {
             base.GatherKernel(table, indices, y, count, dim, vocabulary);
             return;
         }
 
+        if (!IndexWords(indices) && count > 0)
+        {
+            // float32 ids: made int32 words first, as the CPU reads an index (index_words_f32), then gathered over the words.
+            var words = IndexWordsOf(indices, count);
+            try
+            {
+                LaunchShape(f, (int)n, 0, P(table), P(words), P(y), U(dim), U(vocabulary - 1), U((int)n));
+            }
+            finally
+            {
+                words.Release();                                                // reused in stream order
+            }
+
+            return;
+        }
+
         LaunchShape(f, (int)n, 0, P(table), P(indices), P(y), U(dim), U(vocabulary - 1), U((int)n));
+    }
+
+    // Whether ids are float32 values (a float tensor's: a public form of the index operations' ids).
+    private static bool FloatIds(Storage indices) => !indices.Typed || indices.Type.Native == NativeKind.Float32;
+
+    // float32 values' indices as int32 words on the device (index_words_f32: truncated toward zero, NaN as -1, saturating
+    // at int32's ends), as the CPU reads them, where a copy would write the float's bits; another pair of types, or a count
+    // past the kernel's 32-bit offsets, the host's.
+    internal override void MakeIndexWords(Storage values, Storage words, int n)
+    {
+        if (n <= 0)
+        {
+            return;
+        }
+
+        if (!FloatIds(values) || !IndexWords(words) || !ShapeFits(n) || ShapeKernel("index_words_f32") is not { } f)
+        {
+            base.MakeIndexWords(values, words, n);
+            return;
+        }
+
+        LaunchShape(f, n, 0, P(values), P(words), U(n));
+    }
+
+    // `count` float32 ids made int32 words on the device (MakeIndexWords), in a storage the caller releases (the pool takes
+    // it back in stream order, after the launches that read it).
+    private Storage IndexWordsOf(Storage ids, int count)
+    {
+        var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+        try
+        {
+            MakeIndexWords(ids, words, count);
+            return words;
+        }
+        catch
+        {
+            words.Release();
+            throw;
+        }
     }
 
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)

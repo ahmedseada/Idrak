@@ -1022,7 +1022,8 @@ internal static partial class GcnKernels
 
     // ---- Element-wise reductions' companions --------------------------------------------------------------------------
 
-    // dx[o, d, j] += scale · dy[o, j] (i = (o · dim + d) · inner + j; diminner = dim · inner): the product, then the sum.
+    // dx[o, d, j] += scale · dy[o, j] (i = (o · dim + d) · inner + j; diminner = dim · inner): one fused multiply-add, as
+    // the CPU's (CpuBackend.Layout's AxisMap: Fma(scale, dy, dx)) and CUDA's, so the three give the same bits.
     private static GcnKernelSource BroadcastAxis() =>
         TrainingElementwise("broadcast_axis_f32", new(["dy", "dx"], ["diminner", "inner", "scale"], [1], [1])
         {
@@ -1032,14 +1033,13 @@ internal static partial class GcnKernels
         {
             var (outer, _) = TrainingDivMod(w, e.Index, e.Values[0], e.Reciprocals[0]);
             var (_, j) = TrainingDivMod(w, e.Index, e.Values[1], e.Reciprocals[1]);
-            string at = w.V(), value = w.V(), t = w.V();
+            string at = w.V(), value = w.V();
             w.I(TrainingText($"""
                 v_mul_lo_u32 {at}, {outer}, {e.Values[1]}
                 v_add_u32_e32 {at}, {at}, {j}
                 v_lshlrev_b32_e32 {at}, 2, {at}
                 global_load_dword {value}, {at}, {e.Pointers[0]}
-                v_mul_f32_e32 {t}, {e.Values[2]}, {value}
-                v_add_f32_e32 {e.Out[1]}, {e.In[1]}, {t}
+                v_fma_f32 {e.Out[1]}, {e.Values[2]}, {value}, {e.In[1]}
                 """));
         });
 

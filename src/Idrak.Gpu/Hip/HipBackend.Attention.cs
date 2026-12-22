@@ -113,7 +113,7 @@ internal sealed unsafe partial class HipBackend
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),
         "attention_tiled_r8_f32" => (4, 1),
-        "kv_write_f32" or "gather_f32" => (0, 8),
+        "kv_write_f32" or "gather_f32" or "index_words_f32" => (0, 8),
         "decoder_mask_f32" => (0, 4),
         "permute_f32" or "copy2d_f32" => variant ? (1, 12) : (0, 8),             // variant: adding into the output
         _ => TrainingCost(kernel),                                          // GcnKernels.Training.cs's table

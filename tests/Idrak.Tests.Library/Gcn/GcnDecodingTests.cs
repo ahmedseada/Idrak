@@ -24,7 +24,7 @@ internal abstract partial class Tests
         ("gcn kernels: decoding: attention_rows_f32 equals the CPU's AttentionRows (each row from its sequence's start; padding rows of zeros; a window and a soft-cap; splits merged by attention_merge_f32 or by each row's last split block, the same bits), and segment_spans_f32 then attention_spans_f32 equal the CPU's AttentionSegmented (with the log-sum-exp, a window and a soft-cap); the same bits on a second run", GcnDecodingAttention),
         ("gcn kernels: decoding: pow_f32 (every exponent kind, negative bases, zeros, infinities, NaN), clamp_f32, leaky_relu_f32, where_f32 (±0 and NaN conditions), inv_sqrt_f32, bias_gelu_f32, add_scalar_f32 and the four gated activations equal the CPU's; the same bits on two grids", GcnDecodingPointwise),
         ("gcn kernels: decoding: argmax_f32 (ties, all -inf, a NaN first), class_match_f32 (one column and many), add_rms_norm_affine_f32, rms_norm_rope_f32 (interleaved or not, dimensions past the rotated ones) and penalize_rows_f32 (repeated ids, ids out of the vocabulary, a wrapped history) equal the CPU's over rows of 1 to 2,333 columns; the same bits on two grids", GcnDecodingRows),
-        ("gcn kernels: decoding: rope_f32 (interleaved or not, either sign), one_hot_f32 and history_push_f32 equal the CPU's, the same bits on two grids", GcnDecodingShapes),
+        ("gcn kernels: decoding: rope_f32 (interleaved or not, either sign), one_hot_f32 (ids outside the classes, negative or past them: rows of zeros) and history_push_f32 equal the CPU's, the same bits on two grids", GcnDecodingShapes),
         ("gcn kernels: decoding: rms_norm_rope2_f32 (queries and keys, interleaved or not, every dimension rotated or some) and norm_rope_heads_f32 (norms or none, rotation or none, values copied; no cache and a float32 cache with padded rows at a position) equal the CPU's composed operations; the same bits on two grids", GcnDecodingNormRope),
         ("gcn kernels: decoding: gemv_multi_f32 equals the CPU's float32 products of one input (MatMulMany: biases on some) for one and three products of different widths and 1 and 5 rows; the same bits on a second run", GcnDecodingFloatMulti),
         ("gcn kernels: decoding: the sampler (sample_rows_f32; topk_candidates_f32 then sample_candidates_f32; topk_greedy_f32 then sample_candidates_greedy_f32, or topk_greedy_f32 alone, its last block of a row sampling it) draws the CPU's tokens from its seeded stream over two steps (temperature, top-k, top-p, min-p; tied scores, +∞, NaN and all -∞ rows; ties overflowing a candidate block): the same tokens and alternatives, probabilities and entropy within the tolerance; the same bits on two grids; the one launch's the two launches' bit for bit", GcnDecodingSampler),
@@ -431,14 +431,18 @@ internal abstract partial class Tests
         }
 
         {
-            const int Count = 7, Classes = 13;
-            float[] indices = Int32Words(0, 12, 5, 5, 3, 11, 1);
-            float[] expected = RowsOnCpu([indices, new float[Count * Classes]], (cpu, s) => cpu.OneHot(s[0], s[1], Count, Classes))[1];
+            // The last four ids outside the classes (negative, the class count, int32's ends): rows of zeros, as the CPU's,
+            // written over an output of other values.
+            const int Classes = 13;
+            float[] indices = Int32Words(0, 12, 5, 5, 3, 11, 1, -1, Classes, int.MaxValue, int.MinValue);
+            int count = indices.Length;
+            float[] before = RowsRandom(random, count * Classes, 1f);
+            float[] expected = RowsOnCpu([indices, before], (cpu, s) => cpu.OneHot(s[0], s[1], count, Classes))[1];
             foreach (var isa in ProductIsas)
             {
-                ProductsCase($"one_hot_f32 {Count}x{Classes} ({isa})", [indices, new float[Count * Classes]], [1], [indices, expected],
-                    (memory, at, second, seed) => DecodingDispatch("one_hot_f32", isa, memory, (DecodingBlocks(Count * Classes, second), 1, 1), seed,
-                        at[0], at[1], Classes, Classes - 1, Count * Classes),
+                ProductsCase($"one_hot_f32 {count}x{Classes} ({isa})", [indices, before], [1], [indices, expected],
+                    (memory, at, second, seed) => DecodingDispatch("one_hot_f32", isa, memory, (DecodingBlocks(count * Classes, second), 1, 1), seed,
+                        at[0], at[1], Classes, Classes - 1, (ulong)(count * Classes)),
                     worst, "one_hot_f32", exact: true);
             }
         }

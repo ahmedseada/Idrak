@@ -685,18 +685,22 @@ internal static partial class GcnKernels
         return w.Source();
     }
 
-    /// <summary>one_hot_f32's arguments, CUDA's: indices, y; classes, last (classes - 1), n (count · classes).</summary>
+    /// <summary>
+    /// one_hot_f32's arguments, CUDA's: indices, y; classes, last (classes - 1: not read, as CUDA's maxindex), n
+    /// (count · classes).
+    /// </summary>
     internal static IReadOnlyList<GcnArgument> OneHotArguments => _oneHotArguments ??=
         [GcnArgument.Buffer(0, "indices"), GcnArgument.Buffer(8, "y"), GcnArgument.Value(16, 4, "classes"), GcnArgument.Value(20, 4, "last"), GcnArgument.Value(24, 4, "n")];
 
     private static GcnArgument[]? _oneHotArguments;
 
-    // y[i · classes + c] = 1 where c is index i's class (clamped to [0, last]), else 0.
+    // y[i · classes + c] = 1 where c is index i's class, else 0: an index outside [0, classes) (a negative one, an int32
+    // word, is past every column as an unsigned number) equals no column, so its row is zeros, as the CPU's and CUDA's.
     private static GcnKernelSource OneHot()
     {
         var w = new ProductWriter("one_hot_f32");
         w.Head(OneHotArguments, ExpansionBlock, dispatch: true);
-        string indices = w.Pointer("indices"), y = w.Pointer("y"), classes = w.Scalar("classes"), last = w.Scalar("last"), n = w.Scalar("n");
+        string indices = w.Pointer("indices"), y = w.Pointer("y"), classes = w.Scalar("classes"), n = w.Scalar("n");
         string index = w.GridIndex(), byClasses = w.Reciprocal(classes);
         w.GridLoop(n, index, () =>
         {
@@ -704,8 +708,6 @@ internal static partial class GcnKernels
             string at = w.V(), id = w.V(), value = w.V();
             w.L($"v_lshlrev_b32_e32 {at}, 2, {item}");
             w.L($"global_load_dword {id}, {at}, {indices}");             // an int32 (the device's index type, plan 37 T1b)
-            w.L($"v_min_i32_e32 {id}, {last}, {id}");
-            w.L($"v_max_i32_e32 {id}, 0, {id}");
             w.L($"v_cmp_eq_u32_e32 vcc, {id}, {column}");
             w.L($"v_cndmask_b32_e64 {value}, 0, 1.0, vcc");
             w.L($"v_lshlrev_b32_e32 {at}, 2, {index}");

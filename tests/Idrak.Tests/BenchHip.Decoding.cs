@@ -70,14 +70,15 @@ internal abstract partial class DesktopTests
             // The rows of decoding over a vocabulary and a model's width.
             int vocabulary = (int)Math.Clamp(b.LargeElements / 16L, 1024, 262_144), rows = 8, width = 4096;
             Storage logits = on.Random(rows * vocabulary, -8f, 8f), work = on.Random(rows * vocabulary), picks = on.Random(rows), matches = on.Random(rows);
-            Storage history = on.Of([.. Enumerable.Range(0, rows * 64).Select(_ => (float)random.Next(vocabulary))]), length = on.Of([200f]);
+            // The ids as the index kernels read them (int32 words): float ids would add index_words_f32 to each timing.
+            Storage history = on.Words([.. Enumerable.Range(0, rows * 64).Select(_ => random.Next(vocabulary))]), length = on.Of([200f]);
             string vocab = string.Create(CultureInfo.InvariantCulture, $"{rows}x{vocabulary}");
             BenchOperation(b, $"arg-max {vocab}", (long)rows * vocabulary, HipBackend.Cost("argmax_f32"), () => hip.ArgMax(logits, picks, rows, vocabulary));
             BenchOperation(b, $"class match {vocab}", (long)rows * vocabulary, HipBackend.Cost("class_match_f32"), () => hip.ClassMatch(logits, work, matches, rows, vocabulary, 0.5f));
             BenchOperation(b, $"repetition penalties (a window of 64) {vocab}", (long)rows * vocabulary, HipBackend.Cost("penalize_rows_f32"),
                 () => hip.PenalizeRows(logits, work, history, length, rows, vocabulary, vocabulary, 0, 64, 64, 1.1f, 0.1f, 0.05f));
-            BenchOperation(b, $"history push, {rows} rows", rows, HipBackend.Cost("history_push_f32"), () => hip.HistoryPush(picks, history, length, rows, 64));
-            Storage ids = on.Of([.. Enumerable.Range(0, rows).Select(i => (float)(i * 7))]), hot = on.Random(rows * vocabulary);
+            Storage ids = on.Words([.. Enumerable.Range(0, rows).Select(i => i * 7)]), hot = on.Random(rows * vocabulary);
+            BenchOperation(b, $"history push, {rows} rows", rows, HipBackend.Cost("history_push_f32"), () => hip.HistoryPush(ids, history, length, rows, 64));
             BenchOperation(b, $"one-hot {vocab}", (long)rows * vocabulary, HipBackend.Cost("one_hot_f32"), () => hip.OneHot(ids, hot, rows, vocabulary));
             Storage a = on.Random(rows * width), bb = on.Random(rows * width), s = on.Random(rows * width), widthGain = on.Random(width), z = on.Random(rows * width);
             string matrix = string.Create(CultureInfo.InvariantCulture, $"{rows}x{width}");

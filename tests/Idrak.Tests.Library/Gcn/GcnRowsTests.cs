@@ -100,13 +100,15 @@ internal abstract partial class Tests
     // The int32 values an index buffer holds.
     private static int[] Int32Values(float[] words) => MemoryMarshal.Cast<float, int>(words.AsSpan()).ToArray();
 
-    // The buffers on the CPU backend after op (an index buffer in an int32 storage).
+    // The buffers on the CPU backend after op (an index buffer, Int32Words', in an int32 storage: the CPU reads its words
+    // as int32 indices and writes indices there as int32 words, as a device's kernels do; its words uploaded and read back
+    // as they lie).
     private static float[][] RowsOnCpu(float[][] inputs, Action<Backend, Storage[]> op)
     {
         var cpu = CpuBackend.Instance;
         var storages = inputs.Select(d =>
         {
-            var s = cpu.Allocate(Math.Max(1, d.Length), false);
+            var s = IsInt32(d) ? cpu.Allocate(Idrak.Abstraction.Types.I32.Type, Math.Max(1, d.Length), false) : cpu.Allocate(Math.Max(1, d.Length), false);
             cpu.Upload(d, s);
             return s;
         }).ToArray();

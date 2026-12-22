@@ -1037,19 +1037,22 @@ internal sealed unsafe partial class CpuBackend
         }
     }
 
-    // y = keep(i) ? x / (1 - p) : 0 (plus the residual where given; added into y with accumulate).
+    // y = keep(i) ? x · (1 / (1 - p)) : 0 (plus the residual where given; added into y with accumulate): the scale made
+    // once, in float32, and multiplied, as CUDA's, Vulkan's and HIP's kernels take it (the same bits on every device; a
+    // multiply where a division per kept value cost more).
     private struct DropoutMap(float* x, float* y, float* residual, float p, uint seed, long n, bool accumulate) : IMap
     {
+        private readonly float _scale = 1f / (1f - p);
         private float* _y = y;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV>
         {
-            float keep = 1f - p;
+            float scale = _scale;                                        // held in a register: the stores through y may alias the fields
             for (int j = 0; j < TF.Count; j++)
             {
                 nint at = i + j;
-                float v = DropoutMask.Keep(seed, (uint)at, p) ? x[at] / keep : 0f;
+                float v = DropoutMask.Keep(seed, (uint)at, p) ? x[at] * scale : 0f;
                 if (residual != null)
                 {
                     v = residual[at] + v;

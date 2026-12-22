@@ -610,6 +610,8 @@ internal sealed unsafe partial class HipBackend
     }
 
     // Each id's rows added in position order (rule 86): the positions linked id by id, then each chain walked by its head.
+    // The kernels read int32 index words: float32 ids (a float tensor's) made words on the device first, as the CPU reads
+    // an index (index_words_f32); ids of a 64-bit type, the host's.
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         if (count == 0 || dim == 0)
@@ -617,7 +619,22 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!ChainAndWalk("scatter_chain_u32", "scatter_walk_f32", dy, indices, dtable, count, dim, vocabulary))
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0)
+        {
+            var words = IndexWordsOf(indices, count);
+            try
+            {
+                ScatterAddKernel(dy, words, dtable, count, dim, vocabulary);
+            }
+            finally
+            {
+                words.Release();                                                 // reused in stream order
+            }
+
+            return;
+        }
+
+        if (!IndexWords(indices) || !ChainAndWalk("scatter_chain_u32", "scatter_walk_f32", dy, indices, dtable, count, dim, vocabulary))
         {
             base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
         }

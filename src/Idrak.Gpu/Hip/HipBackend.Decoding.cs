@@ -177,9 +177,11 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         LaunchRows(f, rows, cols, Cost(f.Name).Flops, P(predictions), P(targets), P(y), U(cols), F(threshold), U(rows));
     }
 
+    // The norm kernels read the gain as float32 words: a gain stored as its type (bf16, f16, ...) takes the host's path,
+    // which reads it through its type, never its words as float bits.
     public override void AddRmsNormAffineKernel(Storage a, Storage b, Storage sum, Storage gain, Storage y, int rows, int cols, float eps, float offset)
     {
-        if (RowKernel("add_rms_norm_affine_f32", cols) is not { } f)
+        if (StoredOperand(gain) || RowKernel("add_rms_norm_affine_f32", cols) is not { } f)
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
             return;
@@ -191,7 +193,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     public override void RmsNormRopeKernel(Storage x, Storage gain, Storage cos, Storage sin, Storage positions, Storage y, int rows, int cols,
         float eps, float offset, int heads, int steps, int half, bool interleaved)
     {
-        if (heads <= 0 || steps <= 0 || half < 0 || 2L * half > cols || RowKernel("rms_norm_rope_f32", cols) is not { } f)
+        if (StoredOperand(gain) || heads <= 0 || steps <= 0 || half < 0 || 2L * half > cols || RowKernel("rms_norm_rope_f32", cols) is not { } f)
         {
             base.RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
             return;
@@ -205,8 +207,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         Storage x2, Storage gain2, Storage y2, int rows2, float eps2, float offset2, int heads2,
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
-        if (rows1 < 0 || rows2 < 0 || heads <= 0 || heads2 <= 0 || steps <= 0 || half < 0 || 2L * half > cols || !ShapeFits((long)rows1 * cols, (long)rows2 * cols)
-            || RowKernel("rms_norm_rope2_f32", cols) is not { } f)
+        if (StoredOperand(gain) || StoredOperand(gain2) || rows1 < 0 || rows2 < 0 || heads <= 0 || heads2 <= 0 || steps <= 0 || half < 0 || 2L * half > cols
+            || !ShapeFits((long)rows1 * cols, (long)rows2 * cols) || RowKernel("rms_norm_rope2_f32", cols) is not { } f)
         {
             base.RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
             return;
@@ -218,7 +220,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
     // The attention layer's queries, keys and values into the layouts attention reads in one launch (norm_rope_heads_f32,
     // CUDA's flags: 1 the norms, 4 a cache position); false where the kernel cannot take it (the same
-    // refusals as Vulkan's, a tensor of 2^30 elements or more), so callers run the steps one by one.
+    // refusals as Vulkan's, a tensor of 2^30 elements or more, a gain stored as its type: the kernel reads float32 words),
+    // so callers run the steps one by one.
     public override bool NormRopeHeadsKernel(Storage q, Storage k, Storage v, int batch, int steps, int heads, int kvHeads, int cols,
         Storage? gainQ, float epsQ, float offsetQ, Storage? gainK, float epsK, float offsetK, Storage? cos, Storage? sin, Storage? positions,
         int half, bool interleaved, Storage yq, Storage yk, Storage yv, Storage? position, int capacity, int stride)
@@ -230,7 +233,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return false;                           // a cache of stored rows: the layout's write rounds the rows (no GCN kernel writes them)
         }
 
-        if (cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0 || (gainQ is null) != (gainK is null)
+        if (StoredOperand(gainQ) || StoredOperand(gainK) || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
+            || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
             || rows1 + 2 * rows2 > int.MaxValue || !ShapeFits(rows1 * cols, rows2 * cols, (long)batch * kvHeads * capacity * stride)
             || RowKernel("norm_rope_heads_f32", cols) is not { } f)
@@ -260,36 +264,103 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             U((int)n));
     }
 
+    // One-hot rows over int32 index words (an id outside the classes: a zero row, as the CPU's); float32 ids (a float
+    // tensor's labels) made words on the device first, as the CPU reads an index (index_words_f32). Ids of a 64-bit type,
+    // the host's.
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
         long n = (long)count * classes;
-        if (classes <= 0 || !ShapeFits(n) || ShapeKernel("one_hot_f32") is not { } f)
+        if (classes <= 0 || !IndexWords(indices) && !FloatIds(indices) || !ShapeFits(n) || ShapeKernel("one_hot_f32") is not { } f)
         {
             base.OneHotKernel(indices, y, count, classes);
+            return;
+        }
+
+        if (!IndexWords(indices) && count > 0)
+        {
+            var words = IndexWordsOf(indices, count);
+            try
+            {
+                LaunchShape(f, (int)n, 0, P(words), P(y), U(classes), U(classes - 1), U((int)n));
+            }
+            finally
+            {
+                words.Release();                                                // reused in stream order
+            }
+
             return;
         }
 
         LaunchShape(f, (int)n, 0, P(indices), P(y), U(classes), U(classes - 1), U((int)n));
     }
 
+    // history_push_f32 copies each id's word as it lies, so the ids and the history hold one form: ids of the other form
+    // are made the history's first, as the CPU writes an id into a history of the other form (as CUDA's): float32 ids made
+    // int32 words (index_words_f32: truncated toward zero, NaN as -1), int32 ids made float values (Copy: each its nearest
+    // float). Ids or a history of a 64-bit type, the host's.
     public override void HistoryPushKernel(Storage ids, Storage history, Storage length, int rows, int capacity)
     {
-        if (capacity <= 0 || !ShapeFits((long)rows * capacity) || ShapeKernel("history_push_f32") is not { } f)
+        bool sameForm = IndexWords(ids) ? IndexWords(history) : FloatIds(ids) && FloatIds(history);
+        bool otherForm = !sameForm && (IndexWords(ids) || FloatIds(ids)) && (IndexWords(history) || FloatIds(history));
+        if (capacity <= 0 || !sameForm && !otherForm || !ShapeFits((long)rows * capacity) || ShapeKernel("history_push_f32") is not { } f)
         {
             base.HistoryPushKernel(ids, history, length, rows, capacity);
+            return;
+        }
+
+        if (otherForm && rows > 0)
+        {
+            var held = IndexWords(history) ? Allocate(Idrak.Abstraction.Types.I32.Type, rows, zeroed: false) : Allocate(rows, zeroed: false);
+            try
+            {
+                if (IndexWords(history))
+                {
+                    MakeIndexWords(ids, held, rows);
+                }
+                else
+                {
+                    Copy(ids, held, rows);
+                }
+
+                LaunchShape(f, rows, 0, P(held), P(history), P(length), U(capacity), U(rows), U(rows));
+            }
+            finally
+            {
+                held.Release();                                                 // reused in stream order
+            }
+
             return;
         }
 
         LaunchShape(f, rows, 0, P(ids), P(history), P(length), U(capacity), U(rows), U(rows));
     }
 
+    // penalize_rows_f32 reads the history's ids as int32 words: a float32 history's made words first, as the CPU reads them
+    // (index_words_f32: truncated toward zero, NaN as -1, which the kernel skips as an id outside the vocabulary), as
+    // CUDA's. A history of a 64-bit type, the host's.
     public override void PenalizeRowsKernel(Storage logits, Storage work, Storage history, Storage length, int rows, int vocabulary,
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
-        if (capacity <= 0 || lastN < 0 || !ShapeFits((long)rows * vocabulary, (long)rows * rowStride + rowOffset, (long)rows * capacity)
-            || RowKernel("penalize_rows_f32", vocabulary) is not { } f)
+        if (capacity <= 0 || lastN < 0 || !IndexWords(history) && !FloatIds(history)
+            || !ShapeFits((long)rows * vocabulary, (long)rows * rowStride + rowOffset, (long)rows * capacity) || RowKernel("penalize_rows_f32", vocabulary) is not { } f)
         {
             base.PenalizeRowsKernel(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
+            return;
+        }
+
+        if (!IndexWords(history) && rows > 0)
+        {
+            var words = IndexWordsOf(history, rows * capacity);
+            try
+            {
+                LaunchRows(f, rows, vocabulary, 0, P(logits), P(work), P(words), P(length), U(vocabulary), U(rowStride), U(rowOffset), U(capacity),
+                    U(Math.Min(lastN, capacity)), F(repeat), F(presence), F(frequency), U(rows), U(rows));
+            }
+            finally
+            {
+                words.Release();                                                // reused in stream order
+            }
+
             return;
         }
 

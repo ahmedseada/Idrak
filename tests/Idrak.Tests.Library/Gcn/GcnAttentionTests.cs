@@ -25,7 +25,8 @@ internal abstract partial class Tests
         ("gcn kernels: attention: attention_tiled_r2/r4/r8_f32 (a block's rows sharing each key and value tile) equal attention_decode_f32 bit for bit without a window and the CPU's tiled attention over a cache with a window and a soft-cap (heads of 37, 64 and 256, rows of a head not a multiple of the block's, the log-sum-exp), the same bits on two grids and wave orders", GcnAttentionTiled),
         ("gcn kernels: attention: attention_spans_f32 equals the CPU's attention over key ranges (grouped heads, two tables, an empty range: zeros and a log-sum-exp of -inf; a soft-cap; two splits merged) and its strided form over packed rows (two batches), the same bits on two grids and wave orders", GcnAttentionSpans),
         ("gcn kernels: shapes: kv_write_f32 writes the CPU's cache bit for bit, decoder_mask_f32 its mask, the same bits on two grids and wave orders", GcnShapesCache),
-        ("gcn kernels: shapes: gather_f32 (int32 indices; an odd width, the last row) equals the CPU's gather bit for bit, the same bits on two grids and wave orders", GcnShapesGather),
+        ("gcn kernels: shapes: gather_f32 (int32 indices; an odd width, the last row; indices outside the table, negative or past it: rows of zeros) equals the CPU's gather bit for bit, the same bits on two grids and wave orders", GcnShapesGather),
+        ("gcn kernels: shapes: index_words_f32 makes float ids the CPU's int32 index words bit for bit (whole numbers, fractions toward zero of either sign, -0, NaN as -1, infinities and values past int32 saturated, denormals), the same bits on two grids and wave orders", GcnShapesIndexWords),
         ("gcn kernels: shapes: permute_f32 (ranks 1, 4 and 6; adding) and copy2d_f32 (pitches, adding) equal the CPU's bit for bit, the same bits on two grids and wave orders", GcnShapesPermute),
     ];
 
@@ -133,7 +134,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = AttentionAndShapes.Select(k => k.Name).ToArray();
-        Check(names.Length == 11 && names.Distinct().Count() == names.Length, $"11 attention and shape kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 12 && names.Distinct().Count() == names.Length, $"12 attention and shape kernels, each once: {string.Join(", ", names)}");
         foreach (string name in names)
         {
             Check(GcnKernels.All.Count(k => k.Name == name) == 1, $"GcnKernels.All lists {name} once");
@@ -347,16 +348,40 @@ internal abstract partial class Tests
     internal static void GcnShapesGather(Device device)
     {
         _ = device;
-        const int Vocabulary = 37, Dim = 13, Count = 5;
+        const int Vocabulary = 37, Dim = 13;
         var random = new Random(46);
-        float[] ids = Int32Words(0, 5, 36, 2, 36);                              // int32, the device's index type (plan 37, T1b)
+        // int32, the device's index type (plan 37, T1b); the last four outside the table (negative, the vocabulary, int32's
+        // ends): rows of zeros, as the CPU's, written over an output of other values.
+        float[] ids = Int32Words(0, 5, 36, 2, 36, -1, Vocabulary, int.MaxValue, int.MinValue);
         float[] table = RowsRandom(random, Vocabulary * Dim, 2f);
-        int n = Count * Dim;
+        int count = ids.Length, n = count * Dim;
+        float[] before = RowsRandom(random, n, 1f);
         foreach (var isa in AttentionIsas)
         {
-            ShapesCase($"gather_f32 ({isa})", [table, ids, new float[n]], ShapeGrid(n), [2],
-                (b, s) => b.Gather(s[0], s[1], s[2], Count, Dim, Vocabulary),
+            ShapesCase($"gather_f32 ({isa})", [table, ids, before], ShapeGrid(n), [2],
+                (b, s) => b.Gather(s[0], s[1], s[2], count, Dim, Vocabulary),
                 (m, a, grid, seed) => AttentionDispatch("gather_f32", isa, m, (grid.X, 1), seed, a[0], a[1], a[2], Dim, Vocabulary - 1, (ulong)n));
+        }
+    }
+
+    internal static void GcnShapesIndexWords(Device device)
+    {
+        _ = device;
+        var random = new Random(48);
+        // Float ids as the CPU reads an index (CpuBackend.IndicesOf: truncated toward zero, NaN as -1), saturated at
+        // int32's ends, then enough random ones (of either sign, past 2^24) for the first grid's two blocks to stride.
+        float[] special =
+        [
+            0f, -0f, 1f, 36f, 2.9f, -2.9f, 0.5f, -0.5f, 37.99f, float.NaN, -float.NaN, float.PositiveInfinity, float.NegativeInfinity,
+            2147483648f, -2147483648f, 2147483520f, -2147483520f, 3e9f, -3e9f, 16777217f, float.Epsilon, -float.Epsilon, float.MaxValue, float.MinValue,
+        ];
+        float[] values = [.. special, .. RowsRandom(random, 700, 3e7f)];
+        int n = values.Length;
+        foreach (var isa in AttentionIsas)
+        {
+            ShapesCase($"index_words_f32 ({isa}), {n} ids", [values, Int32Words(new int[n])], ShapeGrid(n), [1],
+                (_, s) => CpuBackend.IndexWordsOnHost(s[0], s[1], n),
+                (m, a, grid, seed) => AttentionDispatch("index_words_f32", isa, m, (grid.X, 1), seed, a[0], a[1], (ulong)n));
         }
     }
 

@@ -6,8 +6,8 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's shape kernels in GCN (plan 35, G4b): the key/value cache write, the decoder mask, the gather, the permute and
-// the strided copy (adding or not), with CUDA's names
+// HIP's shape kernels in GCN (plan 35, G4b): the key/value cache write, the decoder mask, the gather, float ids made
+// index words, the permute and the strided copy (adding or not), with CUDA's names
 // and arguments in CUDA's order (PtxKernels.Decoding.cs, .Advanced.cs: the buffers, then the 32-bit
 // values, the count n last), each computing what the CPU backend computes (CpuBackend.Decoding.cs,
 // .Advanced.cs), the reference their results are proven against.
@@ -19,8 +19,10 @@ namespace Idrak.Gpu.Hip;
 // element's row and column) are LLVM's unsigned division by a value the whole grid shares: its reciprocal is made once at
 // the kernel's start (rule 85), then each element takes a high product and two corrections. A position read from the
 // device (pos, position: a float holding a whole number) is read once. Byte offsets are 32-bit: every buffer a kernel
-// indexes stays below 2^30 floats (the backend checks and otherwise takes the host fallback). Out-of-range indices are
-// clamped to [0, the table's last row] as CUDA's are (the CPU refuses them).
+// indexes stays below 2^30 floats (the backend checks and otherwise takes the host fallback). An index is an int32 word
+// (the device's index type): a gather's index outside the table gives a row of zeros, as the CPU's gather gives it (the
+// load reads the table's last row, its value not kept); float ids are made such words first by index_words_f32, as the
+// CPU reads an index (truncated toward zero, NaN as -1, saturating at int32's ends).
 //
 // For the profile's labels and --bench-hip's rates (HipBackend.Cost): each kernel, its arguments, its unit of work and
 // its floating-point operations and global-memory bytes per unit (an index's read counted with its row's elements, so
@@ -31,6 +33,7 @@ namespace Idrak.Gpu.Hip;
 // | kv_write_f32         | src, cache, pos; stepsdim, capdim, dim, n                            | a source float       | 0     | 8            |
 // | decoder_mask_f32     | pos, mask; cap, n                                                    | a mask float         | 0     | 4            |
 // | gather_f32           | table, indices, y; dim, maxindex, n                                  | an output float      | 0     | 8            |
+// | index_words_f32      | x, y; n                                                              | an id                | 0     | 8            |
 // | permute_f32          | x, y; s0..s5, t0..t5, accumulate, n                                  | an output float      | 0 (1) | 8 (12)       |
 // | copy2d_f32           | src, dst; srcoff, srcstride, dstoff, dststride, cols, accumulate, n  | a copied float       | 0 (1) | 8 (12)       |
 //
@@ -53,6 +56,7 @@ internal static partial class GcnKernels
         ShapeKeyValueWrite(),
         ShapeDecoderMask(),
         ShapeGather(),
+        ShapeIndexWords(),
         ShapePermute(),
         ShapeCopy2D(),
     ];
@@ -101,36 +105,47 @@ internal static partial class GcnKernels
         return w.End();
     }
 
-    // The row of a gather's output element i: (row, column) = i / dim, the index indices[row] as an unsigned whole number
-    // (saturated: a negative one is 0), clamped to maxindex.
-    private static (string Index, string Column) ShapeGatherIndex(ElementWriter w, string dim, string byDim)
-    {
-        var (row, column) = w.DivMod(w.Item, dim, byDim);
-        string at = w.V(), index = w.V();
-        w.L($"""
-            v_lshlrev_b32_e32 {at}, 2, {row}
-            global_load_dword {index}, {at}, {w.Pointer("indices")}
-            v_max_i32_e32 {index}, 0, {index}
-            v_min_u32_e32 {index}, {w.Scalar("maxindex")}, {index}
-            """);
-        return (index, column);
-    }
-
-    // y[i, j] = table[indices[i], j].
+    // y[i, j] = table[indices[i], j] for an index in the table, 0 for one outside it (negative, or past maxindex: the CPU's
+    // zero row). The index (an int32 word) is compared as an unsigned whole number, so a negative one is past every row;
+    // the load reads a row of the table either way (an index outside it reads the last row, whose value is not kept).
     private static GcnKernelSource ShapeGather()
     {
         var w = new ElementWriter("gather_f32", ["table", "indices", "y"], ["dim", "maxindex", "n"]);
-        string dim = w.Scalar("dim"), byDim = w.Reciprocal(dim);
+        string dim = w.Scalar("dim"), maxIndex = w.Scalar("maxindex"), byDim = w.Reciprocal(dim);
         w.Begin();
-        var (index, column) = ShapeGatherIndex(w, dim, byDim);
-        string from = w.V(), value = w.V(), at = w.V();
+        var (row, column) = w.DivMod(w.Item, dim, byDim);
+        string at = w.V(), index = w.V(), from = w.V(), value = w.V(), inside = w.SPair();
         w.L($"""
+            v_lshlrev_b32_e32 {at}, 2, {row}
+            global_load_dword {index}, {at}, {w.Pointer("indices")}
+            v_cmp_ge_u32_e64 {inside}, {maxIndex}, {index}
+            v_min_u32_e32 {index}, {maxIndex}, {index}
             v_mul_lo_u32 {from}, {index}, {dim}
             v_add_u32_e32 {from}, {from}, {column}
             v_lshlrev_b32_e32 {from}, 2, {from}
             global_load_dword {value}, {from}, {w.Pointer("table")}
+            v_cndmask_b32_e64 {value}, 0, {value}, {inside}
             v_lshlrev_b32_e32 {at}, 2, {w.Item}
             global_store_dword {at}, {value}, {w.Pointer("y")}
+            """);
+        return w.End();
+    }
+
+    // y[i] = the index the float x[i] holds as the CPU reads one (CpuBackend.IndicesOf: truncated toward zero, NaN as -1),
+    // saturated at int32's ends (v_cvt_i32_f32, whose NaN is 0, then NaN made -1), as CUDA's index_words_f32: float ids made
+    // the int32 words the index kernels read, where a copy would write the float's bits.
+    private static GcnKernelSource ShapeIndexWords()
+    {
+        var w = new ElementWriter("index_words_f32", ["x", "y"], ["n"]);
+        w.Begin();
+        string at = w.V(), value = w.V(), word = w.V();
+        w.L($"""
+            v_lshlrev_b32_e32 {at}, 2, {w.Item}
+            global_load_dword {value}, {at}, {w.Pointer("x")}
+            v_cvt_i32_f32_e32 {word}, {value}
+            v_cmp_u_f32_e32 vcc, {value}, {value}
+            v_cndmask_b32_e64 {word}, {word}, -1, vcc
+            global_store_dword {at}, {word}, {w.Pointer("y")}
             """);
         return w.End();
     }

@@ -7,7 +7,8 @@ using System.Text;
 namespace Idrak.Gpu.Hip;
 
 // HIP's mixture-of-experts kernels in GCN (plan 37, R0b; Backend.Routing.cs), the same operations, order and arithmetic
-// as Vulkan's (VulkanKernels.Routing.cs) and the CPU's (CpuBackend.Routing.cs), whose results they equal bit for bit:
+// as the CPU's (CpuBackend.Routing.cs), whose results they equal bit for bit (Vulkan's, VulkanKernels.Routing.cs, and
+// CUDA's add an expert product's bias after its sum, where the CPU and these start the sum from it):
 // - route_choose_f32: one work-item per token: its k most probable experts (ties to the lowest index) walked in as the
 //   CPU walks a row, the list kept in the token's own slots of `choices` (int32), sorted into increasing expert order;
 //   the weights' sum added in that order and each weight divided by it (LLVM's correctly rounded division) when asked.
@@ -18,8 +19,9 @@ namespace Idrak.Gpu.Hip;
 //   addresses are read from the arguments' table, its rows from the offsets on the device, and the whole grid runs over
 //   its rows × n outputs grid-stride. So an expert without rows costs two reads, not a launch, and a mixture of up to 32
 //   experts takes one launch.
-//   Each output is one fused multiply-add chain over k from zero, in order (rule 86, the CPU's product). The bias is
-//   added after it (a null bias pointer means none), then the gated activation as gated_*_f32's (PointwiseWriter.Gated).
+//   Each output is one fused multiply-add chain over k in order started from its bias (a null bias pointer: from zero),
+//   as the CPU's products start each sum (rule 86, the CPU's product), then the gated activation as gated_*_f32's
+//   (PointwiseWriter.Gated).
 // Every kernel walks its work grid-stride in blocks of ShapeBlock, as the shape kernels do; byte offsets are 32-bit (the
 // backend checks every buffer stays below 2^30 floats, else the host fallback).
 //
@@ -416,15 +418,21 @@ internal static partial class GcnKernels
         return (first, count);
     }
 
-    // `sum` = Σ over p < k of x[row · k + p] · w[p · n + col] (one fused chain from zero, p in order), then + bias[col]
-    // unless the bias pointer is 0; several weights' chains side by side (the gated pair's gate and up).
+    // `sum` = bias[col] (0 when the bias pointer is 0), then + x[row · k + p] · w[p · n + col] for p < k (one fused chain
+    // from the bias, p in order: the CPU's products start each sum from its bias, CpuBackend.Routing's Project), several
+    // weights' chains side by side (the gated pair's gate and up). The bias read first costs what adding it last did.
     private static void ExpertChains(ProductWriter w, string x, string row, string col, string k, string n, (string Weight, string Bias, string Sum)[] chains)
     {
         string rowStart = w.V(), p = w.S(), pn = w.S();
         w.L($"v_mul_lo_u32 {rowStart}, {row}, {k}");
         foreach (var chain in chains)
         {
+            string unbiased = w.NewLabel();
             w.L($"v_mov_b32_e32 {chain.Sum}, 0");
+            w.L($"s_cmp_eq_u64 {chain.Bias}, 0");
+            w.L($"s_cbranch_scc1 {unbiased}");
+            LoadAt(w, chain.Sum, col, chain.Bias);
+            w.Label(unbiased);
         }
 
         w.L($"s_mov_b32 {pn}, 0");
@@ -443,16 +451,6 @@ internal static partial class GcnKernels
 
             w.L($"s_add_u32 {pn}, {pn}, {n}");
         });
-
-        foreach (var chain in chains)
-        {
-            string unbiased = w.NewLabel(), bias = w.V();
-            w.L($"s_cmp_eq_u64 {chain.Bias}, 0");
-            w.L($"s_cbranch_scc1 {unbiased}");
-            LoadAt(w, bias, col, chain.Bias);
-            w.L($"v_add_f32_e32 {chain.Sum}, {chain.Sum}, {bias}");
-            w.Label(unbiased);
-        }
     }
 
     // The experts first … first + experts - 1, one after another (a scalar loop: the whole grid on one expert at a time):

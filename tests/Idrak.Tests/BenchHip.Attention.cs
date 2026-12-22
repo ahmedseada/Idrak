@@ -36,6 +36,16 @@ internal abstract partial class DesktopTests
             return s;
         }
 
+        // Ids as the device's index type (int32 words, Types.I32), the form the index kernels read: float ids would time
+        // index_words_f32 too.
+        public Storage Words(int[] ids)
+        {
+            var s = hip.Allocate(Idrak.Abstraction.Types.I32.Type, ids.Length, zeroed: false);
+            _owned.Add(s);
+            hip.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(ids), s);
+            return s;
+        }
+
         public void Dispose()
         {
             foreach (var s in _owned)
@@ -109,7 +119,7 @@ internal abstract partial class DesktopTests
                 () => hip.DecoderMask(at, mask, Steps, capacity));
 
             var random = new Random(9);
-            Storage ids = on.Of([.. Enumerable.Range(0, Count).Select(_ => (float)random.Next(vocabulary))]);
+            Storage ids = on.Words([.. Enumerable.Range(0, Count).Select(_ => random.Next(vocabulary))]);
             Storage table = on.Random(vocabulary * Width), gathered = on.Random(Count * Width);
             string gather = string.Create(CultureInfo.InvariantCulture, $"{Count} of {vocabulary} rows of {Width}");
             BenchOperation(b, $"gather, float32, {gather}", (long)Count * Width, HipBackend.Cost("gather_f32"), () => hip.Gather(table, ids, gathered, Count, Width, vocabulary));
