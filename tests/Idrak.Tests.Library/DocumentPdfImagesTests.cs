@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -21,6 +22,7 @@ internal abstract partial class Tests
         ("documents pdf: images: the scan-like pages give their one JPEG over the whole page and their hidden OCR text, read together; every image page read in parallel gives the same images (boxes, matrices, pixels, masks) as read in order", PdfImagesScanAndParallel),
         ("documents pdf: images: embedded files (an EmbeddedFiles name tree with kids and limits, file-attachment annotations) with their names, media types, sizes and descriptions, their bytes read back exactly and again, none in the other samples, refused once the document is closed", PdfImagesAttachments),
         ("documents pdf: images: hand-made files: an encrypted file's XObject and inline image decode; an image drawn by a form takes the form's matrix; JPEG 2000, CCITT and JBIG2 are handed over as stored and named (an issue, a NotSupportedException) unless a codec of their name is handed over; the pixel limit is named; a damaged image is left out or refused as damaged with its place kept; a Separation image decodes through its tint transform (D7); a JPEG whose size is not its dictionary's is refused naming both", PdfImagesHandMade),
+        ("documents pdf: images: tint images (a Separation of 8-bit and of 16-bit samples, DeviceN images of two and of three 8-bit inks, exponential and calculator tint transforms) decode to the pixels the reader gave before it kept their colours by the samples' packed value and in slots by their hash", PdfImagesTint),
     ];
 
     private static readonly float[] PdfImageLevels = [.. Enumerable.Range(0, 256).Select(k => k * (1f / 255f))];
@@ -503,6 +505,26 @@ internal abstract partial class Tests
         return copy.ToArray();
     }
 
+    // A hand-made file of four tint images, each decoded and hashed against what the reader gave before it kept a tint
+    // image's colours by packed value (16 bits of samples or fewer: the first three) and in slots (the fourth, 24 bits):
+    // the references were made by the reader of commit a5815021, which kept them in a dictionary.
+    private static void PdfImagesTint(Device device)
+    {
+        CpuOnly(device);
+        string[] expected = ["3x48x32:ab5a98b8818f8e94", "1x48x32:db7e0c588b0dfb92", "3x48x32:bbbd737e1f7ad519", "3x48x32:8facf8387ccbefc1"];
+        using var document = PdfOpened(PdfTintFile().AsMemory(), "tint.pdf");
+        Check(document.PageCount == expected.Length, $"{document.PageCount} pages");
+        for (int p = 0; p < expected.Length; p++)
+        {
+            var page = document.ReadPage(p, DocumentParts.Images);
+            Check(page.Images.Count == 1 && page.Issues.Count == 0, $"page {p + 1}: {page.Images.Count} images, issues {string.Join("; ", page.Issues.Select(i => i.Detail))}");
+            var image = page.Images[0].Decode();
+            byte[] pixels = PdfInterleaved(image);
+            int colours = Enumerable.Range(0, pixels.Length / image.Channels).Select(i => Convert.ToHexString(pixels, i * image.Channels, image.Channels)).Distinct().Count();
+            Check(PdfImageHash(image) == expected[p] && colours > 32, $"page {p + 1}'s tint image: {PdfImageHash(image)} ({colours} colours), before {expected[p]}");
+        }
+    }
+
     private static void PdfImagesHandMade(Device device)
     {
         CpuOnly(device);
@@ -699,6 +721,79 @@ internal abstract partial class Tests
 
     // A file of the given objects (numbered from 1), a classic table and a trailer naming object 1 its catalog, with more
     // trailer entries.
+    // The tint test's file: four pages of 48 x 32, each one tint image whose samples repeat in 2 x 2 blocks.
+    private static byte[] PdfTintFile()
+    {
+        const int W = 48, H = 32;
+        byte[] sep8 = new byte[W * H], sep16 = new byte[2 * W * H], two = new byte[2 * W * H], three = new byte[3 * W * H];
+        for (int y = 0; y < H; y++)
+        {
+            for (int x = 0; x < W; x++)
+            {
+                int i = y * W + x, bx = x / 2, by = y / 2;                                    // samples repeat in 2 x 2 blocks
+                sep8[i] = (byte)((bx * 7 + by * 13) ^ (bx * by));
+                int deep = ((bx * 1021 + by * 4099) * 31 + bx * by * 17) & 0xFFFF;
+                (sep16[2 * i], sep16[2 * i + 1]) = ((byte)(deep >> 8), (byte)deep);
+                (two[2 * i], two[2 * i + 1]) = ((byte)(bx * 9 + by), (byte)(by * 11 ^ bx * 3));
+                (three[3 * i], three[3 * i + 1], three[3 * i + 2]) = ((byte)(bx * 5), (byte)(by * 7), (byte)((bx + by) * 13 + bx * by));
+            }
+        }
+
+        string Image(string space, int bits, byte[] samples) =>
+            Stream($"/Type /XObject /Subtype /Image /Width {W} /Height {H} /BitsPerComponent {bits} /ColorSpace {space} /Filter /FlateDecode", Deflate(samples));
+        string Page(int image, int content) =>
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents {content} 0 R /Resources << /XObject << /Im {image} 0 R >> >> >>";
+        string Content() => Stream("", Encoding.Latin1.GetBytes($"q {W} 0 0 {H} 0 0 cm /Im Do Q\n"));
+        return Assemble([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+            Page(7, 11), Page(8, 12), Page(9, 13), Page(10, 14),
+            Image("[/Separation /Spot1 /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.1 0.4 0.8] /N 1 >>]", 8, sep8),
+            Image("[/Separation /Spot2 /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 2 >>]", 16, sep16),
+            Image("[/DeviceN [/InkA /InkB] /DeviceRGB 15 0 R]", 8, two),
+            Image("[/DeviceN [/Ink1 /Ink2 /Ink3] /DeviceRGB 16 0 R]", 8, three),
+            Content(), Content(), Content(), Content(),
+            Stream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]", "{ 2 copy add 2 div 3 1 roll 1 exch sub exch 1 exch sub exch 3 2 roll }"u8.ToArray()),
+            Stream("/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]", "{ 1 exch sub 3 1 roll 1 exch sub 3 1 roll 1 exch sub 3 1 roll }"u8.ToArray()),
+        ]);
+
+        static string Stream(string entries, byte[] data) => $"<< {entries} /Length {data.Length} >>\nstream\n{Encoding.Latin1.GetString(data)}\nendstream";
+
+        static byte[] Deflate(byte[] data)
+        {
+            var output = new MemoryStream();
+            using (var compressor = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+            {
+                compressor.Write(data);
+            }
+
+            return output.ToArray();
+        }
+
+        static byte[] Assemble(IReadOnlyList<string> objects)
+        {
+            var file = new MemoryStream();
+            file.Write("%PDF-1.7\n"u8);
+            var offsets = new long[objects.Count];
+            for (int i = 0; i < objects.Count; i++)
+            {
+                offsets[i] = file.Position;
+                file.Write(Encoding.Latin1.GetBytes($"{i + 1} 0 obj\n{objects[i]}\nendobj\n"));
+            }
+
+            long table = file.Position;
+            var text = new StringBuilder($"xref\n0 {objects.Count + 1}\n0000000000 65535 f \n");
+            foreach (long offset in offsets)
+            {
+                text.Append($"{offset:D10} 00000 n \n");
+            }
+
+            text.Append($"trailer\n<< /Size {objects.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
+            file.Write(Encoding.Latin1.GetBytes(text.ToString()));
+            return file.ToArray();
+        }
+    }
+
     private static byte[] PdfImagesFile(IReadOnlyList<string> objects, string trailer)
     {
         var file = new MemoryStream();
