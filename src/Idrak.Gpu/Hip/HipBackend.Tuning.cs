@@ -81,7 +81,7 @@ internal sealed unsafe partial class HipBackend
 
     /// <summary>Whether candidates can be timed now: autotuning on, not inside a measurement, no profile, the runtime's events there.</summary>
     private bool CanMeasure => Autotune && !t_timing && _profile is null && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null
-                               && hipEventElapsedTime != null;
+                               && hipEventElapsedTime != null && Volatile.Read(ref _recordingThread) == 0;   // none while a graph records (HipBackend.Graphs.cs)
 
     // The fastest of `candidates` for `key`, measured once (or kept, or lent by the nearest measured class of its shape);
     // the default (at `formula` among the candidates as their maker placed it; −1: the first) while it cannot be measured.
@@ -160,6 +160,7 @@ internal sealed unsafe partial class HipBackend
     // `medians` and `confirmation` (where given) each candidate's median time to the formula's and the confirmation (the log's).
     private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null)
     {
+        using var use = UseStream();                                             // its events and runs: no recording begins among them
         MakeCurrent();
         if (_tuneEvents.Start == IntPtr.Zero)
         {
@@ -337,6 +338,12 @@ internal sealed class HipTuningTable
     /// <summary>The ties the real pass re-times for this device's choices (followers share them).</summary>
     internal HipRetimes Retimes { get; } = new();
 
+    // Moves whenever a choice is recorded, a tie decided or choices taken (a recorded graph's RecordingEpoch).
+    private long _changes;
+
+    /// <summary>A count that moves whenever the table's choices change (HipBackend.Graphs.cs: a graph recorded before is stale).</summary>
+    internal long Changes => Volatile.Read(ref _changes);
+
     /// <summary>Choices known now: measured or taken here (not those lent).</summary>
     internal int Count
     {
@@ -423,6 +430,7 @@ internal sealed class HipTuningTable
             _imported.Remove(key);
         }
 
+        Interlocked.Increment(ref _changes);
         Save();
     }
 
@@ -442,6 +450,7 @@ internal sealed class HipTuningTable
             _tuned[key] = value;
         }
 
+        Interlocked.Increment(ref _changes);
         Save();
         return true;
     }
@@ -617,6 +626,7 @@ internal sealed class HipTuningTable
                 }
             }
 
+            Interlocked.Increment(ref _changes);
             return _tuned.Count;
         }
     }

@@ -21,6 +21,7 @@ internal sealed unsafe partial class HipBackend : IDeviceTiming
             return null;
         }
 
+        using var use = UseStream();                                             // its events and runs: no recording begins among them
         MakeCurrent();
         if (_clockEvents.Start == IntPtr.Zero)
         {

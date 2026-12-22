@@ -244,7 +244,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         int capacity = length;
         lock (_pool)
         {
-            if (TakeCached(length, out capacity) is var cached && cached != 0)
+            if (RecordingHere && TakeRecorded(length, out capacity) is var recorded && recorded != 0)
+            {
+                pointer = recorded;                                        // freed earlier in this recording: stream order keeps the uses apart
+                _memory.Reused(BlockBytes(capacity));
+            }
+            else if (TakeCached(length, out capacity) is var cached && cached != 0)
             {
                 pointer = cached;
                 _memory.Reused(BlockBytes(capacity));
@@ -253,7 +258,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (pointer == 0)
         {
-            if (releaseCache)
+            if (releaseCache && Volatile.Read(ref _recordingThread) == 0)
             {
                 ReleaseCachedMemory();
             }
@@ -264,10 +269,42 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (zeroed && length > 0)
         {
+            using var use = UseStream();
             Check(hipMemsetD32Async(pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
         }
 
         return new HipStorage(this, pointer, length, capacity);
+    }
+
+    // A block freed earlier in the recording for `length` floats (the exact length, else the smallest at most 25% longer),
+    // taken out of the recording's list; 0 when none. Under the pool lock.
+    private ulong TakeRecorded(int length, out int capacity)
+    {
+        capacity = length;
+        int best = -1;
+        long most = (long)length + (length >= BestFitMinimum ? length / BestFitSlack : 0);
+        if (_captureFree is not { } free)
+        {
+            return 0;                                                      // the recording is ending: its blocks are the graph's now
+        }
+
+        for (int i = 0; i < free.Count; i++)
+        {
+            int c = free[i].Capacity;
+            if (c >= length && c <= most && (best < 0 || c < free[best].Capacity))
+            {
+                best = i;
+            }
+        }
+
+        if (best < 0)
+        {
+            return 0;
+        }
+
+        (ulong pointer, capacity) = free[best];
+        free.RemoveAt(best);
+        return pointer;
     }
 
     // A cached block for `length` floats: the exact length, else the smallest cached length at most 25% longer (varying
@@ -317,6 +354,13 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         {
             if (attempt == 1)
             {
+                // While a graph records nothing may wait for the stream or free a block: the recording fails as out of
+                // memory and its step runs as it is.
+                if (Volatile.Read(ref _recordingThread) != 0)
+                {
+                    break;
+                }
+
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 ReleaseCachedMemory();
@@ -355,7 +399,11 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 return;                                                    // the dispose freed the block: nothing to keep
             }
 
-            if (s.Pointer != 0)
+            if (s.Pointer != 0 && _captureFree is { } recorded && Environment.CurrentManagedThreadId == _recordingThread)
+            {
+                recorded.Add((s.Pointer, s.Capacity));                     // freed while a graph records: the graph's (TakeCaptureBlocks)
+            }
+            else if (s.Pointer != 0)
             {
                 if (!_pool.TryGetValue(s.Capacity, out var bucket))
                 {
@@ -387,6 +435,11 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return;                                                        // nothing is cached once disposed
         }
 
+        if (Volatile.Read(ref _recordingThread) != 0)
+        {
+            return;                                                        // recording a graph: no wait and no free until it ends
+        }
+
         MakeCurrent();
         WaitStream();
         lock (_pool)
@@ -413,6 +466,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return;
         }
 
+        RefuseRecording("an upload");
+        using var use = UseStream();
         MakeCurrent();
         fixed (float* p = source)
         {
@@ -430,6 +485,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return;
         }
 
+        RefuseRecording("a download (a read of device memory on the host)");
+        using var use = UseStream();
         MakeCurrent();
         fixed (float* p = destination)
         {
@@ -443,6 +500,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     {
         if (n > 0)
         {
+            using var use = UseStream();
             MakeCurrent();
             Check(hipMemsetD32Async(P(y), BitConverter.SingleToInt32Bits(value), (nuint)n, _stream), nameof(hipMemsetD32Async));
         }
@@ -465,6 +523,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (n > 0 && !ReferenceEquals(x, y))
         {
+            using var use = UseStream();
             MakeCurrent();
             Check(hipMemcpyAsync((void*)P(y), (void*)P(x), (nuint)bytes, MemcpyDeviceToDevice, _stream), nameof(hipMemcpyAsync));
         }
@@ -487,6 +546,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (rows > 0 && cols > 0)
         {
+            using var use = UseStream();
             MakeCurrent();
             Check(hipMemcpy2DAsync((void*)(P(dst) + (ulong)dstOffset * sizeof(float)), (nuint)dstStride * sizeof(float),
                 (void*)(P(src) + (ulong)srcOffset * sizeof(float)), (nuint)srcStride * sizeof(float),
@@ -508,9 +568,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     /// </summary>
     internal static bool PollWaits { get; set; } = Environment.GetEnvironmentVariable("IDRAK_HIP_WAIT") is not "block";
 
-    // Waits until the stream's work is done (PollWaits says how).
+    // Waits until the stream's work is done (PollWaits says how); refused on a thread recording a graph (another waits
+    // at the stream gate for the recording to end first).
     private void WaitStream()
     {
+        RefuseRecording("a wait for the stream (a synchronize)");
+        using var use = UseStream();
         if (PollWaits && hipStreamQuery != null)
         {
             var spin = new SpinWait();

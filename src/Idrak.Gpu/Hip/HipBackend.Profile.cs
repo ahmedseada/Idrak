@@ -113,6 +113,11 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
     private void Launch(GcnFunction function, uint blocks, uint blocksY, uint blocksZ, uint blockX, uint blockY, uint blockZ, uint sharedBytes, void** extra)
     {
         Interlocked.Increment(ref _launches);                                   // a pass's point marked where a launch came since the last (HipBackend.Retime.cs)
+        using var use = UseStream();                                            // no other thread's recording takes it (HipStreamGate)
+        if (Volatile.Read(ref _recordingThread) != 0)
+        {
+            extra = RecordingExtra(extra);                                      // a graph records: its arguments kept with it (HipBackend.Graphs.cs)
+        }
         if (_profile is { } profile && hipEventCreate != null && hipEventRecord != null && hipEventSynchronize != null && hipEventElapsedTime != null)
         {
             LaunchTimed(profile, function, blocks, blocksY, blocksZ, blockX, blockY, blockZ, sharedBytes, extra);

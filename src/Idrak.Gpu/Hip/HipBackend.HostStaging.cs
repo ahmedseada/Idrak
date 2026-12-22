@@ -36,6 +36,8 @@ internal sealed unsafe partial class HipBackend
         }
 
         using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
+        RefuseRecording("an upload");
+        using var use = UseStream();
         MakeCurrent();
         fixed (float* p = source)
         {
@@ -94,6 +96,8 @@ internal sealed unsafe partial class HipBackend
             }
 
             using var operation = _backend.EnterOperation();                   // addresses read until the copy is queued (the move guard)
+            _backend.RefuseRecording("a staged copy to host memory");
+            using var use = _backend.UseStream();
             _backend.MakeCurrent();
             Check(hipMemcpyAsync((float*)_buffers[slot] + slotOffset, (void*)(P(source) + (ulong)offset * sizeof(float)), (nuint)floats * sizeof(float),
                 MemcpyDeviceToHost, _backend._stream), nameof(hipMemcpyAsync));
@@ -103,6 +107,8 @@ internal sealed unsafe partial class HipBackend
         public void Upload(int slot, Storage destination, int offset, int floats)
         {
             using var operation = _backend.EnterOperation();                   // addresses read until the copy is queued (the move guard)
+            _backend.RefuseRecording("a staged copy from host memory");
+            using var use = _backend.UseStream();
             _backend.MakeCurrent();
             Check(hipMemcpyAsync((void*)(P(destination) + (ulong)offset * sizeof(float)), (void*)_buffers[slot], (nuint)floats * sizeof(float), MemcpyHostToDevice,
                 _backend._stream), nameof(hipMemcpyAsync));

@@ -61,6 +61,8 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
+        DestroyGraphs();                                                   // graphs their owners left: their kernels and blocks go next
+
         // Every block it took (in use by a tensor that outlives the backend, or cached).
         lock (_pool)
         {

@@ -219,6 +219,7 @@ internal static class EnvironmentVariables
         new("IDRAK_HIP_POINTWISE_BLOCKS", Hip, "8", "Blocks of 256 an element-wise HIP launch may take per compute unit (its grid-stride loop takes the rest)", OnDevice),
         new("IDRAK_HIP_ATTENTION_SPLIT", Hip, "measured, else 512", "Key positions one split of a HIP attention row takes (a multiple of 256; 0: no splits); unset, the split count is measured per shape (decoding's and over tables of ranges), 512 positions a split while nothing is measured; the splits are merged in split order", OnDevice),
         new("IDRAK_HIP_ATTENTION_ROWS", Hip, "measured", "Query rows of a head one block of HIP's tiled attention takes (2, 4 or 8, sharing each key and value tile; 0 or 1: a block a row), within the device's LDS; unset, a prompt's lane is measured per shape (the tiled kernel at 2, 4 or 8 rows against the decoding kernel)", OnDevice),
+        new("IDRAK_HIP_GRAPHS", Hip, "on", "0, false, off or no: HIP records no graphs (a decoding step runs launch by launch); on where the runtime has the graph calls and records an empty stream", OnDevice),
         new("IDRAK_HIP_FINISH", Hip, "block", "How HIP finishes split sums and the fused decoding kernels' tails: block (the launch's last block, counted by a self-resetting counter: one launch) or launch (a second kernel); both add in the same order", OnDevice),
         new("ROCM_PATH", Hip, "/opt/rocm", "Where ROCm is (Linux)", OnDevice),
 

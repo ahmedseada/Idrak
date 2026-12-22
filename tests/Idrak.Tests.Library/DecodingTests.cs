@@ -198,7 +198,7 @@ internal abstract partial class Tests
                     }
                 }
 
-                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan && device.Backend.SupportsGraphs)
+                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan or DeviceType.Hip && device.Backend.SupportsGraphs)
                 {
                     Check(graph.IsRecorded, $"{device.Kind} graph recording failed: {graph.FailureReason}");
                 }
@@ -416,7 +416,7 @@ internal abstract partial class Tests
                 void Step() => sampler.Sample(model.ForwardCached(sampler.Ids.Reshape(B, 1), context));
                 context.Reserve(context.Length + steps);                   // the caches hold every step before the recording
                 using var graph = useGraph ? context.CaptureStep(Step) : null;
-                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan && device.Backend.SupportsGraphs)
+                if (graph is not null && device.Type is DeviceType.Cuda or DeviceType.Vulkan or DeviceType.Hip && device.Backend.SupportsGraphs)
                 {
                     Check(graph.IsRecorded, $"{device.Kind} graph recording failed: {graph.FailureReason}");
                 }

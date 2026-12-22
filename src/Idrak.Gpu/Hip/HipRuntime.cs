@@ -164,6 +164,15 @@ internal static unsafe class HipRuntime
         hipEventDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventDestroy));
         hipStreamDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipStreamDestroy));   // a disposed separate backend's stream
 
+        // Graphs (HipBackend.Graphs.cs): the stream recorded and replayed; none, and the backend records no graphs.
+        hipStreamBeginCapture = (delegate* unmanaged<IntPtr, int, int>)Optional(nameof(hipStreamBeginCapture));
+        hipStreamEndCapture = (delegate* unmanaged<IntPtr, IntPtr*, int>)Optional(nameof(hipStreamEndCapture));
+        hipGraphInstantiate = (delegate* unmanaged<IntPtr*, IntPtr, IntPtr*, byte*, nuint, int>)Optional(nameof(hipGraphInstantiate));
+        hipGraphLaunch = (delegate* unmanaged<IntPtr, IntPtr, int>)Optional(nameof(hipGraphLaunch));
+        hipGraphExecDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipGraphExecDestroy));
+        hipGraphDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipGraphDestroy));
+        hipGraphUpload = (delegate* unmanaged<IntPtr, IntPtr, int>)Optional(nameof(hipGraphUpload));   // an older runtime uploads at the first launch
+
         if (missing.Count > 0)
         {
             NativeLibrary.Free(handle);
@@ -206,6 +215,9 @@ internal static unsafe class HipRuntime
     // hipMemcpyKind.
     public const int MemcpyHostToDevice = 1, MemcpyDeviceToHost = 2, MemcpyDeviceToDevice = 3;
 
+    // hipStreamCaptureMode: relaxed (as CUDA's recording: allocation stays allowed while the stream records).
+    public const int StreamCaptureModeRelaxed = 2;
+
     // hipDeviceAttribute_t (the CUDA-compatible range, numbered as since ROCm 5.0). Each value read is checked for
     // plausibility (HipDeviceLimits.Problem): a runtime numbering them differently disables the kernels instead of
     // launching them with wrong sizes.
@@ -241,6 +253,13 @@ internal static unsafe class HipRuntime
     public static delegate* unmanaged<void*, int> hipHostFree;
     public static delegate* unmanaged<IntPtr, int> hipEventDestroy;
     public static delegate* unmanaged<IntPtr, int> hipStreamDestroy;
+    public static delegate* unmanaged<IntPtr, int, int> hipStreamBeginCapture;
+    public static delegate* unmanaged<IntPtr, IntPtr*, int> hipStreamEndCapture;
+    public static delegate* unmanaged<IntPtr*, IntPtr, IntPtr*, byte*, nuint, int> hipGraphInstantiate;
+    public static delegate* unmanaged<IntPtr, IntPtr, int> hipGraphLaunch;
+    public static delegate* unmanaged<IntPtr, int> hipGraphExecDestroy;
+    public static delegate* unmanaged<IntPtr, int> hipGraphDestroy;
+    public static delegate* unmanaged<IntPtr, IntPtr, int> hipGraphUpload;
     public static delegate* unmanaged<byte*, int, int> hipGetDevicePropertiesR0600;
     public static delegate* unmanaged<byte*, int, int> hipGetDeviceProperties;
     public static delegate* unmanaged<byte*, int, int> hipDeviceGetUuid;

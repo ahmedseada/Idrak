@@ -107,7 +107,11 @@ internal sealed unsafe partial class HipBackend
     // The events of the pass's points on the device's stream.
     private sealed class PassClock(HipBackend backend, IntPtr[] events) : IPassClock
     {
-        public void Mark(int slot) => Check(hipEventRecord(events[slot], backend._stream), nameof(hipEventRecord));
+        public void Mark(int slot)
+        {
+            using var use = backend.UseStream();
+            Check(hipEventRecord(events[slot], backend._stream), nameof(hipEventRecord));
+        }
 
         public bool Reached(int slot) => hipEventQuery(events[slot]) == Success;
 
@@ -243,6 +247,7 @@ internal sealed unsafe partial class HipBackend
                 _passTimes = (start, end);
             }
 
+            using var use = UseStream();
             Check(hipEventRecord(_passTimes.Start, _stream), nameof(hipEventRecord));
         }
     }
@@ -264,6 +269,7 @@ internal sealed unsafe partial class HipBackend
         {
             _passTimed = false;
             MakeCurrent();
+            using var use = UseStream();
             Check(hipEventRecord(_passTimes.End, _stream), nameof(hipEventRecord));
             Check(hipEventSynchronize(_passTimes.End), nameof(hipEventSynchronize));
             float elapsed;
