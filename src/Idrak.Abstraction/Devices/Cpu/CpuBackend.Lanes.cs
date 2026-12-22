@@ -161,17 +161,21 @@ internal sealed partial class CpuBackend
     // the float32 twin).
     private static bool OwnLane(int lane) => KindOf(lane) is ProductLaneId or FloatLaneId;
 
-    // The float product's kind of lane, float32 rows' one candidate (DescribedPlan.FloatRows): x by W as the float32 product
-    // takes a B transposed (its tiles packing W's rows as it reads them; ProductOverRows), its sums MatMul's, so a weight kept
-    // as stored gives the bits of the same weight as a float32 master whatever was measured.
+    // The float product's kind of lane, a candidate for float32 rows (DescribedPlan.FloatRows): x by W as the float32 product
+    // takes a B transposed by its tiles at any rows (W's rows packed a block at a time as it reads them; ProductOverRows),
+    // measured against the described lane's at each shape, the faster kept. Its sums are MatMul's, the described lane's
+    // float32 sums run in an order of their own: the lane kept decides a float32 weight's last bits, each within float32's
+    // rounding of the float64 sum (every candidate held to its type's bound). (The few-row kernel, FewRowsOverRows, is no
+    // candidate here: timed on a weight warm in the cache, as the measured choice times its candidates, it beat the
+    // described lane where a decoding step reading the weight from memory ran slower by it.)
     private const int ProductLaneId = 12;
 
-    // The product of x by float32 rows (W [n, k] where they lie, its rows `lane.RowBytes` apart) by the float32 product.
+    // The product of x by float32 rows (W [n, k] where they lie, its rows `lane.RowBytes` apart) by the float32 product's tiles.
     private static unsafe void ProductOverRows(StoredLane lane, float[] x, float[] y, int m, int n, int k)
     {
         fixed (float* a = x, w = lane.Words, c = y)
         {
-            Product(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, ldb: lane.RowBytes / 4);
+            Product(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, ldb: lane.RowBytes / 4, tiles: true);
         }
     }
 
@@ -7531,14 +7535,13 @@ internal sealed partial class CpuBackend
         }
 
         // The integer arithmetic's int8 dot products take AVX2's multiply-adds where its unsigned codes are at most 127 and
-        // a byte plane each (DescribedPlan.PairsFit). Float32 rows take the float32 product alone (ProductLaneId): its sums
-        // are MatMul's (each output's terms fused in k's order), where the described lane's float32 sums run in an order of
-        // their own, so a measured choice between them would decide a float32 weight's bits (a weight kept as stored, and
-        // the same weight as a float32 master, give the same outputs).
+        // a byte plane each (DescribedPlan.PairsFit). Float32 rows take the float32 product's tiles (ProductLaneId) as a
+        // candidate beside the described lane's: the faster at each shape is kept (a decoding step's row reads every weight
+        // once, its rows a stream each by the described lane's dot products; a prompt's rows reuse each weight, the tiles).
         public LaneList Lanes => plan.Mode == DescribedMode.Integer
             ? default(LaneList).WithKind(DescribedLaneId, dots: true, pairs: plan.P == 1 && plan.PairsFit).WithDeposits(plan.Natural is { DepositSteps: true }, plan.P == 1 && plan.PairsFit)
                 .WithExact(plan.Exact is not null, plan.P == 1 && plan.PairsFit).WithFloatTwin(plan.FloatTwin is not null)
-            : plan.FloatRows ? default(LaneList).With(LaneOf(ProductLaneId, Instructions.Portable)) : default(LaneList).WithKind(DescribedLaneId);
+            : plan.FloatRows ? default(LaneList).WithKind(DescribedLaneId).With(LaneOf(ProductLaneId, Instructions.Portable)) : default(LaneList).WithKind(DescribedLaneId);
 
         public int First => DescribedLaneId;
 

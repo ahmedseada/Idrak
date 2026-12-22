@@ -123,11 +123,11 @@ internal sealed unsafe partial class CpuBackend
     // A view's planes (aStride, bStride: the step between matrices, 0 for one shared, negative where packed; lda, ldb:
     // between stored rows, 0 or less where packed) are read where they lie.
     private static void Product(float* a, float* b, float* bias, float* c, int batch, int m, int n, int k, bool transA, bool transB, float beta, long lda = 0,
-        IElementType? bType = null, long bBase = 0, long aStride = -1, long bStride = -1, long ldb = 0)
+        IElementType? bType = null, long bBase = 0, long aStride = -1, long bStride = -1, long ldb = 0, bool tiles = false)
     {
         var shape = new ProductShape(a, b, bias, c, batch, m, n, k, transA, transB, beta, lda > 0 ? lda : transA ? m : k, bType, bBase,
             aStride >= 0 ? aStride : (long)m * k, bStride >= 0 ? bStride : (long)k * n, ldb > 0 ? ldb : transB ? k : n);
-        var run = new ProductRun(shape);
+        var run = new ProductRun(shape, tiles);
         run.Run(ChosenLanes(bType is null ? CpuLaneSites.MatMul : CpuLaneSites.MatMulTypedB, SizeClass((long)batch * m), SizeClass(n) << 6 | SizeClass(k), ref run));
     }
 
@@ -144,12 +144,21 @@ internal sealed unsafe partial class CpuBackend
         public ProductShape WithC(float* to) => new(A, B, Bias, to, Batch, M, N, K, TransA, TransB, 0f, Lda, BType, BBase, AStride, BStride, Ldb);
     }
 
-    private struct ProductRun(ProductShape shape) : ILanesRun
+    // `tiles`: the tiles at any rows (float32 rows' product lane, ProductLaneId: the few-row kernel is no candidate there).
+    private struct ProductRun(ProductShape shape, bool tiles = false) : ILanesRun
     {
         private ProductShape _shape = shape;
+        private readonly bool _tiles = tiles;
 
         public readonly void Run(Lanes lanes)
         {
+            // A few rows of x by a B transposed (MatMul's transposeB, a float32 table's rows) by the rows' own kernel where this
+            // CPU has one: every width's bits, so whichever width was measured.
+            if (!_tiles && lanes != Lanes.One && FewRowsOverRows(_shape))
+            {
+                return;
+            }
+
             switch (lanes)
             {
                 case Lanes.Wide512:
@@ -377,6 +386,477 @@ internal sealed unsafe partial class CpuBackend
         // op(a)'s value at row i, k p.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float A(float* a, in ProductShape s, int i, int p) => s.TransA ? a[(long)p * s.Lda + i] : a[(long)i * s.Lda + p];
+    }
+
+    // A few rows of op(a) (at most FewRows, not transposed) by a B stored transposed, [n, k] rows of float32 (MatMul with
+    // transposeB: a float32 table's rows, as a tied output projection reads its token table at a decoding step; float32
+    // rows kept as stored take the tiles, ProductOverRows, as their product lane): each item a matrix and a group of
+    // B's rows (a group of outputs), its outputs started (Start) and then made a few values of k at a time in k's order,
+    // every row of a fused into its outputs (each term fused in k's order, as Tile's and StreamProducts': the same bits).
+    // B's rows are transposed in registers as they are read, not packed a block at a time into memory for six rows of tile
+    // (the packing's shuffles and stores, and a tile's rows past a few, were a decoding step's cost): AVX2's kernel loads
+    // each 128-bit half of 8 rows' values into its place (half the 8x8 transpose in the loads) and transposes 4x4 within
+    // each half; NEON's transposes 4 values of 4 rows. False where this CPU has neither, the vector paths (IDRAK_CPU_VECTORS:
+    // portable, scalar) leave out the platform's own instructions, or IDRAK_CPU_HIDE takes it away (rows.stream): the tiles then.
+    private static bool FewRowsOverRows(in ProductShape s)
+    {
+        if (!RowsKernelRuns(s.K) || !s.TransB || s.TransA || s.BType is not null || s.M < 1 || s.M > CpuTuning.FewRows || s.N < 1)
+        {
+            return false;
+        }
+
+        if (Avx2.IsSupported && Fma.IsSupported)
+        {
+            RowsProducts<Avx2Rows>(s);
+            return true;
+        }
+
+        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+        {
+            RowsProducts<NeonRows>(s);
+            return true;
+        }
+
+        return false;
+    }
+
+    // Whether the few-row kernel runs here for rows of `k` values: this CPU has AVX2 and FMA, or NEON, the vector paths take
+    // the platform's own instructions, and IDRAK_CPU_HIDE does not take it away (rows.stream).
+    private static bool RowsKernelRuns(int k) => !CpuRetimes.RowsStreamHidden && k >= 4
+        && ComputeResources.CpuVectors is not (CpuVectorPaths.Portable or CpuVectorPaths.Scalar)
+        && (Avx2.IsSupported && Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported);
+
+    // The items (a matrix and a run of outputs) over the threads, as StreamProducts spreads its runs.
+    private static void RowsProducts<TK>(in ProductShape s) where TK : struct, IRowsKernel
+    {
+        int width = TK.Group * RowsGroups, runs = (s.N + width - 1) / width, count = s.Batch * runs;
+        long work = (long)s.Batch * s.M * s.N * s.K;
+        int threads = ComputeResources.MaxCpuThreads;
+        var body = new RowsBody<TK> { Shape = s, Width = width, Runs = runs };
+        if (threads <= 1 || work < ParallelThreshold || count == 1)
+        {
+            body.Run(0, count);
+            return;
+        }
+
+        CpuRanges.Run(count, 1, count, threads, ref body);
+    }
+
+    // Groups of outputs (B's rows) a pass takes: each output's terms are one chain of fused multiply-adds in k's order, so a
+    // second group's chains (and the other rows of x) keep the multiply-adds in flight while a group's transposes run; more
+    // groups read more of B's rows at once, which the memory's prefetching follows worse (measured on a decoding step's
+    // products: two groups the fastest for one row of x and for four). Any grouping gives the same bits.
+    private const int RowsGroups = 2;
+
+    // A kernel of FewRowsOverRows: `Group` outputs (B's rows) a vector of sums; Pass makes `TG` groups for `TR` rows of x.
+    private interface IRowsKernel
+    {
+        static abstract int Group { get; }
+
+        static abstract void Pass<TR, TG>(float* x, long lda, float* w, long ldb, int k, float* c, long ldc) where TR : struct, IRowCount where TG : struct, IRowCount;
+    }
+
+    private struct RowsBody<TK> : IRangeBody where TK : struct, IRowsKernel
+    {
+        public ProductShape Shape;
+        public int Width, Runs;
+
+        [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+        public readonly void Run(int first, int last)
+        {
+            var s = Shape;
+            int g = TK.Group;
+            for (int item = first; item < last; item++)
+            {
+                int matrix = item / Runs, j0 = item % Runs * Width, columns = Math.Min(Width, s.N - j0);
+                float* a = s.A + matrix * s.AStride, b = s.B + matrix * s.BStride + j0 * s.Ldb, c = s.C + (long)matrix * s.M * s.N;
+                Start(s, c, 0, s.M, j0, columns);
+                c += j0;
+                int whole = columns / g;
+                for (int i = 0; i < s.M; i += 4)
+                {
+                    int rows = Math.Min(4, s.M - i);
+                    float* xi = a + i * s.Lda, ci = c + i * s.N;
+                    // The run's whole groups by passes of RowsGroups groups (the last of an odd count alone), the rest one at a time.
+                    for (int done = 0; done < whole;)
+                    {
+                        int take = Math.Min(RowsGroups, whole - done);
+                        RowsPass<TK>(rows, take, xi, s.Lda, b + done * g * s.Ldb, s.Ldb, s.K, ci + done * g, s.N);
+                        done += take;
+                    }
+
+                    if (columns > whole * g)
+                    {
+                        RowsOneByOne(xi, s.Lda, rows, b + whole * g * s.Ldb, s.Ldb, s.K, ci + whole * g, s.N, columns - whole * g, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    // A pass of `take` groups (1 or 2) for `rows` rows of x (1 to 4): the kernel's pass for those constants.
+    private static void RowsPass<TK>(int rows, int take, float* x, long lda, float* w, long ldb, int k, float* c, long ldc) where TK : struct, IRowsKernel
+    {
+        switch (rows * 4 + take)
+        {
+            case 4 + 2: TK.Pass<OneRow, TwoRows>(x, lda, w, ldb, k, c, ldc); break;
+            case 4 + 1: TK.Pass<OneRow, OneRow>(x, lda, w, ldb, k, c, ldc); break;
+            case 8 + 2: TK.Pass<TwoRows, TwoRows>(x, lda, w, ldb, k, c, ldc); break;
+            case 8 + 1: TK.Pass<TwoRows, OneRow>(x, lda, w, ldb, k, c, ldc); break;
+            case 12 + 2: TK.Pass<ThreeRows, TwoRows>(x, lda, w, ldb, k, c, ldc); break;
+            case 12 + 1: TK.Pass<ThreeRows, OneRow>(x, lda, w, ldb, k, c, ldc); break;
+            case 16 + 2: TK.Pass<FourRows, TwoRows>(x, lda, w, ldb, k, c, ldc); break;
+            default: TK.Pass<FourRows, OneRow>(x, lda, w, ldb, k, c, ldc); break;
+        }
+    }
+
+    // Outputs [0, columns) of `m` rows from k's value `from` on, one value at a time (each term fused in k's order): a
+    // run's outputs past its last whole group, and the values of k past a pass's last step.
+    private static void RowsOneByOne(float* x, long lda, int m, float* w, long ldb, int k, float* c, long ldc, int columns, int from)
+    {
+        for (int i = 0; i < m; i++)
+        {
+            float* xi = x + i * lda;
+            for (int j = 0; j < columns; j++)
+            {
+                float* wj = w + j * ldb;
+                float sum = c[i * ldc + j];
+                for (int p = from; p < k; p++)
+                {
+                    sum = MathF.FusedMultiplyAdd(xi[p], wj[p], sum);
+                }
+
+                c[i * ldc + j] = sum;
+            }
+        }
+    }
+
+    // A count a pass takes (rows of x, groups of outputs), a constant to the JIT: its sums in registers.
+    private interface IRowCount
+    {
+        static abstract int Count { get; }
+    }
+
+    private struct OneRow : IRowCount
+    {
+        public static int Count => 1;
+    }
+
+    private struct TwoRows : IRowCount
+    {
+        public static int Count => 2;
+    }
+
+    private struct ThreeRows : IRowCount
+    {
+        public static int Count => 3;
+    }
+
+    private struct FourRows : IRowCount
+    {
+        public static int Count => 4;
+    }
+
+    // AVX2 and FMA: 8 outputs (8 rows of B) a vector of sums. A step of 4 values of k: B's 8 rows at p, each 128-bit half
+    // loaded into its place (rows 0-3 low, rows 4-7 high: half the 8x8 transpose in the loads), then transposed 4x4 within
+    // each half (v_t: the 8 outputs' values at p + t); each row of x's terms fused in k's order into its sums.
+    private struct Avx2Rows : IRowsKernel
+    {
+        public static int Group => 8;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void Step<TR>(float* r, long ldb, float* x0, float* x1, float* x2, float* x3,
+            ref Vector256<float> c0, ref Vector256<float> c1, ref Vector256<float> c2, ref Vector256<float> c3) where TR : struct, IRowCount
+        {
+            var q0 = Avx.InsertVector128(Sse.LoadVector128(r).ToVector256Unsafe(), Sse.LoadVector128(r + 4 * ldb), 1);
+            var q1 = Avx.InsertVector128(Sse.LoadVector128(r + ldb).ToVector256Unsafe(), Sse.LoadVector128(r + 5 * ldb), 1);
+            var q2 = Avx.InsertVector128(Sse.LoadVector128(r + 2 * ldb).ToVector256Unsafe(), Sse.LoadVector128(r + 6 * ldb), 1);
+            var q3 = Avx.InsertVector128(Sse.LoadVector128(r + 3 * ldb).ToVector256Unsafe(), Sse.LoadVector128(r + 7 * ldb), 1);
+            var t0 = Avx.UnpackLow(q0, q1);
+            var t1 = Avx.UnpackHigh(q0, q1);
+            var t2 = Avx.UnpackLow(q2, q3);
+            var t3 = Avx.UnpackHigh(q2, q3);
+            var v0 = Avx.Shuffle(t0, t2, 0x44);
+            var v1 = Avx.Shuffle(t0, t2, 0xEE);
+            var v2 = Avx.Shuffle(t1, t3, 0x44);
+            var v3 = Avx.Shuffle(t1, t3, 0xEE);
+            c0 = Terms(x0, v0, v1, v2, v3, c0);
+            if (TR.Count > 1)
+            {
+                c1 = Terms(x1, v0, v1, v2, v3, c1);
+            }
+
+            if (TR.Count > 2)
+            {
+                c2 = Terms(x2, v0, v1, v2, v3, c2);
+            }
+
+            if (TR.Count > 3)
+            {
+                c3 = Terms(x3, v0, v1, v2, v3, c3);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> Terms(float* x, Vector256<float> v0, Vector256<float> v1, Vector256<float> v2, Vector256<float> v3, Vector256<float> c)
+        {
+            c = Fma.MultiplyAdd(Vector256.Create(x[0]), v0, c);
+            c = Fma.MultiplyAdd(Vector256.Create(x[1]), v1, c);
+            c = Fma.MultiplyAdd(Vector256.Create(x[2]), v2, c);
+            return Fma.MultiplyAdd(Vector256.Create(x[3]), v3, c);
+        }
+
+        // Sum i of the pass (i < rows · groups): row i % rows of group i / rows, at c + that row · ldc + that group · 8.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float* Sum(float* c, long ldc, int rows, int i) => c + i % rows * ldc + i / rows * 8;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Pass<TR, TG>(float* x0, long lda, float* w, long ldb, int k, float* c, long ldc) where TR : struct, IRowCount where TG : struct, IRowCount
+        {
+            int rows = TR.Count, n = TR.Count * TG.Count;
+            float* x1 = rows > 1 ? x0 + lda : x0, x2 = rows > 2 ? x0 + 2 * lda : x0, x3 = rows > 3 ? x0 + 3 * lda : x0;
+            long group = 8 * ldb;
+            var a0 = Avx.LoadVector256(c);
+            var a1 = n > 1 ? Avx.LoadVector256(Sum(c, ldc, rows, 1)) : default;
+            var a2 = n > 2 ? Avx.LoadVector256(Sum(c, ldc, rows, 2)) : default;
+            var a3 = n > 3 ? Avx.LoadVector256(Sum(c, ldc, rows, 3)) : default;
+            var a4 = n > 4 ? Avx.LoadVector256(Sum(c, ldc, rows, 4)) : default;
+            var a5 = n > 5 ? Avx.LoadVector256(Sum(c, ldc, rows, 5)) : default;
+            var a6 = n > 6 ? Avx.LoadVector256(Sum(c, ldc, rows, 6)) : default;
+            var a7 = n > 7 ? Avx.LoadVector256(Sum(c, ldc, rows, 7)) : default;
+            int p = 0;
+            for (; p + 4 <= k; p += 4)
+            {
+                float* r = w + p;
+                float* y0 = x0 + p, y1 = x1 + p, y2 = x2 + p, y3 = x3 + p;
+                if (rows == 1)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a0, ref a0, ref a0);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a1, ref a1, ref a1, ref a1);
+                    }
+
+                }
+                else if (rows == 2)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a1, ref a1);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a2, ref a3, ref a3, ref a3);
+                    }
+
+                }
+                else if (rows == 3)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a2, ref a2);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a3, ref a4, ref a5, ref a5);
+                    }
+                }
+                else
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a2, ref a3);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a4, ref a5, ref a6, ref a7);
+                    }
+                }
+            }
+
+            Avx.Store(c, a0);
+            if (n > 1)
+            {
+                Avx.Store(Sum(c, ldc, rows, 1), a1);
+            }
+
+            if (n > 2)
+            {
+                Avx.Store(Sum(c, ldc, rows, 2), a2);
+            }
+
+            if (n > 3)
+            {
+                Avx.Store(Sum(c, ldc, rows, 3), a3);
+            }
+
+            if (n > 4)
+            {
+                Avx.Store(Sum(c, ldc, rows, 4), a4);
+            }
+
+            if (n > 5)
+            {
+                Avx.Store(Sum(c, ldc, rows, 5), a5);
+            }
+
+            if (n > 6)
+            {
+                Avx.Store(Sum(c, ldc, rows, 6), a6);
+            }
+
+            if (n > 7)
+            {
+                Avx.Store(Sum(c, ldc, rows, 7), a7);
+            }
+
+            if (p < k)
+            {
+                RowsOneByOne(x0, lda, rows, w, ldb, k, c, ldc, 8 * TG.Count, p);
+            }
+        }
+    }
+
+    // NEON: 4 outputs (4 rows of B) a vector of sums. A step of 4 values of k: B's 4 rows at p transposed 4x4 (TRN1 and
+    // TRN2, then ZIP1 and ZIP2 of their 64-bit halves: v_t, the 4 outputs' values at p + t); each row of x's terms fused in
+    // k's order into its sums (FMLA).
+    private struct NeonRows : IRowsKernel
+    {
+        public static int Group => 4;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void Step<TR>(float* r, long ldb, float* x0, float* x1, float* x2, float* x3,
+            ref Vector128<float> c0, ref Vector128<float> c1, ref Vector128<float> c2, ref Vector128<float> c3) where TR : struct, IRowCount
+        {
+            var r0 = System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(r);
+            var r1 = System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(r + ldb);
+            var r2 = System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(r + 2 * ldb);
+            var r3 = System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(r + 3 * ldb);
+            var t0 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.TransposeEven(r0, r1).AsUInt64();
+            var t1 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.TransposeOdd(r0, r1).AsUInt64();
+            var t2 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.TransposeEven(r2, r3).AsUInt64();
+            var t3 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.TransposeOdd(r2, r3).AsUInt64();
+            var v0 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipLow(t0, t2).AsSingle();
+            var v1 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipLow(t1, t3).AsSingle();
+            var v2 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipHigh(t0, t2).AsSingle();
+            var v3 = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.ZipHigh(t1, t3).AsSingle();
+            c0 = Terms(x0, v0, v1, v2, v3, c0);
+            if (TR.Count > 1)
+            {
+                c1 = Terms(x1, v0, v1, v2, v3, c1);
+            }
+
+            if (TR.Count > 2)
+            {
+                c2 = Terms(x2, v0, v1, v2, v3, c2);
+            }
+
+            if (TR.Count > 3)
+            {
+                c3 = Terms(x3, v0, v1, v2, v3, c3);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> Terms(float* x, Vector128<float> v0, Vector128<float> v1, Vector128<float> v2, Vector128<float> v3, Vector128<float> c)
+        {
+            c = System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(c, v0, Vector128.Create(x[0]));
+            c = System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(c, v1, Vector128.Create(x[1]));
+            c = System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(c, v2, Vector128.Create(x[2]));
+            return System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(c, v3, Vector128.Create(x[3]));
+        }
+
+        // Sum i of the pass (i < rows · groups): row i % rows of group i / rows, at c + that row · ldc + that group · 4.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float* Sum(float* c, long ldc, int rows, int i) => c + i % rows * ldc + i / rows * 4;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Pass<TR, TG>(float* x0, long lda, float* w, long ldb, int k, float* c, long ldc) where TR : struct, IRowCount where TG : struct, IRowCount
+        {
+            int rows = TR.Count, n = TR.Count * TG.Count;
+            float* x1 = rows > 1 ? x0 + lda : x0, x2 = rows > 2 ? x0 + 2 * lda : x0, x3 = rows > 3 ? x0 + 3 * lda : x0;
+            long group = 4 * ldb;
+            var a0 = System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(c);
+            var a1 = n > 1 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 1)) : default;
+            var a2 = n > 2 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 2)) : default;
+            var a3 = n > 3 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 3)) : default;
+            var a4 = n > 4 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 4)) : default;
+            var a5 = n > 5 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 5)) : default;
+            var a6 = n > 6 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 6)) : default;
+            var a7 = n > 7 ? System.Runtime.Intrinsics.Arm.AdvSimd.LoadVector128(Sum(c, ldc, rows, 7)) : default;
+            int p = 0;
+            for (; p + 4 <= k; p += 4)
+            {
+                float* r = w + p;
+                float* y0 = x0 + p, y1 = x1 + p, y2 = x2 + p, y3 = x3 + p;
+                if (rows == 1)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a0, ref a0, ref a0);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a1, ref a1, ref a1, ref a1);
+                    }
+
+                }
+                else if (rows == 2)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a1, ref a1);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a2, ref a3, ref a3, ref a3);
+                    }
+
+                }
+                else if (rows == 3)
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a2, ref a2);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a3, ref a4, ref a5, ref a5);
+                    }
+                }
+                else
+                {
+                    Step<TR>(r, ldb, y0, y1, y2, y3, ref a0, ref a1, ref a2, ref a3);
+                    if (TG.Count > 1)
+                    {
+                        Step<TR>(r + group, ldb, y0, y1, y2, y3, ref a4, ref a5, ref a6, ref a7);
+                    }
+                }
+            }
+
+            System.Runtime.Intrinsics.Arm.AdvSimd.Store(c, a0);
+            if (n > 1)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 1), a1);
+            }
+
+            if (n > 2)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 2), a2);
+            }
+
+            if (n > 3)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 3), a3);
+            }
+
+            if (n > 4)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 4), a4);
+            }
+
+            if (n > 5)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 5), a5);
+            }
+
+            if (n > 6)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 6), a6);
+            }
+
+            if (n > 7)
+            {
+                System.Runtime.Intrinsics.Arm.AdvSimd.Store(Sum(c, ldc, rows, 7), a7);
+            }
+
+            if (p < k)
+            {
+                RowsOneByOne(x0, lda, rows, w, ldb, k, c, ldc, 4 * TG.Count, p);
+            }
+        }
     }
 
     // Each output's start: β · c (0 where β is 0), or the bias.

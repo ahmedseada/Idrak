@@ -31,6 +31,13 @@ internal static class CpuRetimes
     /// </summary>
     internal static bool QuietAlways = Names(Environment.GetEnvironmentVariable(HideVariable), "tune.quiet");
 
+    /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "rows.stream" takes the few-row product over float32 rows away (CpuBackend.FewRowsOverRows,
+    /// B's rows transposed in registers as they are read): a few rows of x by a B transposed (MatMul's transposeB) by the
+    /// tiles then, the same bits.
+    /// </summary>
+    internal static bool RowsStreamHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "rows.stream");
+
     private static readonly Lock s_gate = new();
     private static readonly PassRetimes s_sets = new();
     private static readonly Action<int, string>?[] s_keep = new Action<int, string>?[PassRetimes.Capacity];
@@ -66,16 +73,16 @@ internal static class CpuRetimes
         }
     }
 
-    // Whether `setting` names retime.pass (an unknown name throws, as IDRAK_CUDA_HIDE's and IDRAK_VULKAN_HIDE's do).
-    // Whether `setting` names `wanted`; an unknown name throws.
+    // Whether `setting` names `wanted`; an unknown name throws (as IDRAK_CUDA_HIDE's and IDRAK_VULKAN_HIDE's do).
     private static bool Names(string? setting, string wanted)
     {
         bool found = false;
         foreach (var name in (setting ?? "").Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

@@ -14,6 +14,7 @@ internal abstract partial class Tests
     [
         ("cpu tuning: the formulas (the element-wise cut-over, the transpose tile) give the former constants on a 32 KiB L1 / 1 MiB L2 / 8-wide machine and scale with the reported caches", CpuTuningFormulas),
         ("cpu tuning: cut-overs, every vector path setting and one thread give the results of the fallback formulas, bit for bit", CpuTunedChoicesMatch),
+        ("cpu tuning: a few rows of x by float32 rows as stored: the float32 product's lane over [n, k] rows (its tiles) and MatMul with B transposed (the few-row kernel where it runs) give MatMul's bits over the weight transposed, and every other lane offered (the described lane's, and StoredMatMul's measured choice) the float64 sum within float32's rounding, for 1 to 9 rows, k and n off the kernels' steps, under every vector path setting and every width that runs, on one thread and with IDRAK_CPU_HIDE=rows.stream", CpuFloatRowsAsMatMul),
         ("cpu tuning: the machine's report parses", CpuTuningCache),
         ("cpu tuning: the CPU's memory is the system's (/proc/meminfo, the lowest cgroup v1 or v2 limit above the process with its usage less inactive file cache) where the runtime's figure is its heap budget (Mono), held to the runtime's heap limit where it has one (CoreCLR: unchanged), the runtime's where the system reports none; both listed, labelled", CpuSystemMemory),
         ("cpu tuning: the cores are named by their groups from /proc/cpuinfo and cpufreq (part numbers and highest frequencies, raw; the system's name where given; x86's model name as before)", CpuCoreGroups),
@@ -427,6 +428,136 @@ internal abstract partial class Tests
         var bigL1 = reference with { L1 = 128 << 10, L2 = 4 << 20 };
         Check(CpuTuning.TransposeTile(bigL1) == 64, "128 KiB L1 / 4 MiB L2: transpose tile 64");
         Console.WriteLine($"    {CpuTuning.Describe().Replace("\n", "\n    ")}");
+    }
+
+    // The products of a float32 weight kept as its checkpoint stores it (rows [n, k]: a CPU load's, StoredMatMul by the
+    // float32 product alone) and of B given transposed (MatMul's transposeB) against MatMul over the weight as a float32
+    // master ([k, n]): one order, each output's terms fused in k's order, so the same bits whatever path, width or row count
+    // runs (a few rows by the rows' own kernel, more by the tiles).
+    internal static void CpuFloatRowsAsMatMul(Device device)
+    {
+        if (device.Backend is not CpuBackend backend)
+        {
+            return;
+        }
+
+        var r = new Random(41);
+        var shapes = new List<(int M, int K, int N, float[] X, float[] W, float[] Expected)>();
+        foreach (int k in new[] { 4, 37, 1037 })
+        {
+            foreach (int n in new[] { 1, 8, 37, 129 })
+            {
+                float[] w = [.. Enumerable.Range(0, n * k).Select(_ => r.NextSingle() * 2 - 1)];
+                var transposed = new float[k * n];
+                for (int j = 0; j < n; j++)
+                {
+                    for (int p = 0; p < k; p++)
+                    {
+                        transposed[p * n + j] = w[j * k + p];
+                    }
+                }
+
+                foreach (int m in new[] { 1, 2, 3, 4, 5, 8, 9 })
+                {
+                    float[] x = [.. Enumerable.Range(0, m * k).Select(_ => r.NextSingle() * 2 - 1)];
+                    using var xs = Tensor.From(x, [m, k], device);
+                    using var ws = Tensor.From(transposed, [k, n], device);
+                    using var expected = xs.MatMul(ws);
+                    shapes.Add((m, k, n, x, w, expected.ToArray()));
+                }
+            }
+        }
+
+        var d = Idrak.Abstraction.Types.F32.Type.Description!;
+        void Same(string what)
+        {
+            foreach (var (m, k, n, x, w, expected) in shapes)
+            {
+                var lanes = CpuBackend.DescribedLanesOf(d, k);
+                Check(lanes.Count > 1 && lanes.Contains("the float32 product (W's rows packed as it reads them)"),
+                    $"{what}: float32 rows of {k} values offer the float32 product beside the described lane: {string.Join(", ", lanes)}");
+                using var xs = Tensor.From(x, [m, k], device);
+                using var stored = Tensor.Stored(Idrak.Abstraction.Types.F32.Type, System.Runtime.InteropServices.MemoryMarshal.AsBytes(w.AsSpan()), [n, k], device);
+                using var y = Tensor.Zeros([m, n], device);
+                backend.StoredMatMul(xs.Storage, stored.Storage, y.Storage, m, n, k);
+                using var rows = Tensor.From(w, [n, k], device);
+                using var byRows = xs.MatMul(rows, transposeB: true);
+                var byLanes = new List<(string Name, float[] Values, bool Bits)>
+                {
+                    ("MatMul with B transposed", byRows.ToArray(), true), ("StoredMatMul (its measured lane)", y.ToArray(), false),
+                };
+                for (int lane = 0; lane < lanes.Count; lane++)
+                {
+                    var values = new float[m * n];
+                    Check(CpuBackend.DescribedRowLane(lane, d, w, w.Length, x, values, m, n, k), $"{what}: the lane {lanes[lane]} runs");
+                    byLanes.Add((lanes[lane], values, lanes[lane].StartsWith("the float32 product", StringComparison.Ordinal)));
+                }
+
+                foreach (var (name, values, bits) in byLanes)
+                {
+                    for (int i = 0; i < expected.Length; i++)
+                    {
+                        if (bits && BitConverter.SingleToInt32Bits(values[i]) != BitConverter.SingleToInt32Bits(expected[i]))
+                        {
+                            throw new Exception($"{what}: {name}, {m} x {k} by {n}: element {i} is {values[i]}, MatMul over the weight transposed {expected[i]}");
+                        }
+
+                        // Every lane: the float64 sum of the terms within float32's rounding of their size.
+                        int row = i / n, column = i % n;
+                        double sum = 0, size = 0;
+                        for (int p = 0; p < k; p++)
+                        {
+                            double term = (double)x[row * k + p] * w[column * k + p];
+                            (sum, size) = (sum + term, size + Math.Abs(term));
+                        }
+
+                        if (!(Math.Abs(values[i] - sum) <= 1e-5 * size + 1e-30))
+                        {
+                            throw new Exception($"{what}: {name}, {m} x {k} by {n}: element {i} is {values[i]:R}, the float64 sum {sum:R} (terms' size {size:R})");
+                        }
+                    }
+                }
+            }
+        }
+
+        var vectors = ComputeResources.CpuVectors;
+        int threads = ComputeResources.MaxCpuThreads;
+        bool rowsHidden = CpuRetimes.RowsStreamHidden;
+        try
+        {
+            foreach (var paths in Enum.GetValues<CpuVectorPaths>())
+            {
+                ComputeResources.CpuVectors = paths;
+                Same($"vector paths {paths}");
+                foreach (var lanes in Enum.GetValues<CpuBackend.Lanes>().Where(CpuBackend.LanesRun))
+                {
+                    CpuBackend.ForcedLanes = lanes;
+                    try
+                    {
+                        Same($"vector paths {paths}, {CpuBackend.LanesName(lanes)}");
+                    }
+                    finally
+                    {
+                        CpuBackend.ForcedLanes = null;
+                    }
+                }
+            }
+
+            ComputeResources.CpuVectors = vectors;
+            ComputeResources.MaxCpuThreads = 1;
+            Same("one thread");
+            ComputeResources.MaxCpuThreads = threads;
+            CpuRetimes.RowsStreamHidden = true;                                   // IDRAK_CPU_HIDE=rows.stream: the tiles
+            Same("rows.stream hidden");
+        }
+        finally
+        {
+            ComputeResources.CpuVectors = vectors;
+            ComputeResources.MaxCpuThreads = threads;
+            CpuRetimes.RowsStreamHidden = rowsHidden;
+        }
+
+        Console.WriteLine($"    {shapes.Count} shapes: the float32 product's lane and B transposed give MatMul's bits, every lane the float64 sum within float32's rounding, on every path, width, one thread and with rows.stream hidden");
     }
 
     internal static void CpuTunedChoicesMatch(Device device)

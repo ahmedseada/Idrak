@@ -9,10 +9,9 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // as it packs it (y = x · Wᵀ, W [n, k]), in float64 where W's values need it.
 internal sealed partial class CpuBackend
 {
-    // Float32 rows are read where they lie by the float32 product (CpuBackend.Lanes.cs, ProductOverRows: W's rows packed a
-    // block at a time as it reads them), MatMul's sums; for a few rows of x faster than MatMul over the values transposed.
-    // (The described lane read them faster for a decoding step's rows while they stayed in the cache, its sums in an order
-    // of its own: not taken, so a float32 weight's outputs never hang on a measured choice.)
+    // Float32 rows are read where they lie, by the faster measured at each shape of the described lane (its dot products
+    // along each row, a stream a row: a decoding step's) and the float32 product's tiles (ProductOverRows: W's rows packed a
+    // block at a time, MatMul's sums: a prompt's); CpuBackend.Lanes.cs, ProductLaneId.
     public override bool StoredFloat32 => true;
 
     // The rate the CPU reads a type at is kept by the description (its CPU slot), as the lane's plan of it is.
