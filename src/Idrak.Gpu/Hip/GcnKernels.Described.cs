@@ -140,11 +140,7 @@ internal static partial class GcnKernels
         else if (gated)
         {
             (n, group, weights, outputs, hidden) = (w.Scalar("n0"), w.GroupX, [w.Pointer("w0"), w.Pointer("w1")], [w.Pointer("y0"), w.Pointer("y1")], w.Pointer("hidden"));
-            var p = new PointwiseWriter(firstVector: 90000, firstScalar: 90000);
-            p.Into(activationText);
-            (g, up, h) = (w.V(), w.V(), w.V());
-            p.Gated(h, g, up, activation);
-            w.Lines(p.Held);
+            (g, up, h) = GatedText(w, activation, activationText);
         }
         else
         {
@@ -566,11 +562,7 @@ internal static partial class GcnKernels
         string g = "", up = "", h = "";
         if (pair)
         {
-            var p = new PointwiseWriter(firstVector: 90000, firstScalar: 90000);
-            p.Into(activationText);
-            (g, up, h) = (w.V(), w.V(), w.V());
-            p.Gated(h, g, up, activation);
-            w.Lines(p.Held);
+            (g, up, h) = GatedText(w, activation, activationText);
         }
 
         // The block's expert: its weights' addresses from the table, its rows from the offsets.
@@ -650,6 +642,158 @@ internal static partial class GcnKernels
         }
 
         w.Label(skip);
+        w.L($"s_or_b64 exec, exec, {saved}");
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // ---- described_gradient ------------------------------------------------------------------------------------------
+
+    /// <summary>The stored gradient's arguments: dy, w, dx, the type's tables; m, n, k, the patterns a row of W holds, its bytes.</summary>
+    internal static readonly GcnArgument[] DescribedGradientArguments =
+    [
+        GcnArgument.Buffer(0, "dy"), GcnArgument.Buffer(8, "w"), GcnArgument.Buffer(16, "dx"), GcnArgument.Buffer(24, "tables"),
+        GcnArgument.Value(32, 4, "m"), GcnArgument.Value(36, 4, "n"), GcnArgument.Value(40, 4, "k"), GcnArgument.Value(44, 4, "units"),
+        GcnArgument.Value(48, 4, "rowbytes"),
+    ];
+
+    /// <summary>Lanes a stored gradient's block takes (one wave), each a pattern of W's columns.</summary>
+    internal const int DescribedGradientLanes = 64;
+
+    /// <summary>The values of a pattern a stored gradient's lane takes (a chunk: grid y numbers them), its pattern's all where it holds fewer or not a whole number of them.</summary>
+    internal static int DescribedGradientChunk(HipTypePlan plan) => plan.PatternValues % 8 == 0 ? 8 : plan.PatternValues;
+
+    /// <summary>The name of <paramref name="plan"/>'s stored gradient of <paramref name="rows"/> rows of dy a launch.</summary>
+    internal static string DescribedGradientName(HipTypePlan plan, int rows) => string.Create(CultureInfo.InvariantCulture, $"described_gradient_{plan.KeyNumber:x8}_m{rows}");
+
+    /// <summary>
+    /// The input's gradient through a weight kept as <paramref name="plan"/>'s type (Backend.StoredGradient): dx [m, k] +=
+    /// dy [m, n] · W, W [n, k] as stored, read by its description in registers. A lane takes one chunk of one pattern of W's
+    /// columns (grid x the patterns, 64 a block of one wave; grid y the pattern's chunk, one code path each, taken by a
+    /// uniform branch; grid z the groups of <paramref name="rows"/> rows of dy), holds dx's values of those columns for its
+    /// rows, and adds each row of W's terms in W's row order, one fused multiply-add a term (dy's value read by the scalar
+    /// unit): each output's sum in the CPU's order, whatever the grid.
+    /// </summary>
+    internal static GcnKernelSource DescribedGradientKernel(HipTypePlan plan, int rows)
+    {
+        if (!plan.Readable || !DescribedRows.Contains(rows))
+        {
+            throw new ArgumentException($"No described gradient of {rows} rows for this type ({plan.Reason ?? "readable"}).");
+        }
+
+        int chunk = DescribedGradientChunk(plan), chunks = plan.PatternValues / chunk;
+        var w = new ProductWriter(DescribedGradientName(plan, rows));
+        w.Head(DescribedGradientArguments, DescribedGradientLanes, workgroupIds: 3);
+        var text = new ProductText(w);
+        var temps = new Temps(text);
+        string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
+        string dyBase = w.Pointer("dy"), weights = w.Pointer("w"), dxBase = w.Pointer("dx"), tables = w.Pointer("tables");
+
+        // The lane's pattern (clamped into the row for its reads), its chunk's first column, dy's and dx's rows.
+        string p = w.V(), t = w.S(), lastUnit = w.S(), pattern = w.V(), patternOffset = w.V(), column = w.V(), columnBytes = w.V();
+        w.L($"s_lshl_b32 {t}, {w.GroupX}, 6");
+        w.L($"v_add_u32_e32 {p}, {t}, {w.Tid}                         ; the lane's pattern of W's columns");
+        w.L($"s_sub_u32 {lastUnit}, {units}, 1");
+        w.L($"v_min_u32_e32 {pattern}, {lastUnit}, {p}");
+        w.L($"v_mul_u32_u24_e32 {patternOffset}, {Literal(plan.PatternBytes)}, {pattern}");
+        w.L($"s_mul_i32 {t}, {w.GroupY}, {chunk}");
+        w.L($"v_mul_u32_u24_e32 {column}, {Literal(plan.PatternValues)}, {pattern}");
+        w.L($"v_add_u32_e32 {column}, {t}, {column}                     ; the chunk's first column of dx");
+        w.L($"v_lshlrev_b32_e32 {columnBytes}, 2, {column}");
+        string rg = w.S(), lastRow = w.S();
+        w.L($"s_mul_i32 {rg}, {w.GroupZ}, {rows}");
+        w.L($"s_sub_u32 {lastRow}, {m}, 1");
+        string[] dyRows = new string[rows], dxRows = new string[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_add_u32 {r}, {rg}, {i}");
+            w.L($"s_min_u32 {r}, {r}, {lastRow}");
+            dyRows[i] = w.Strided(dyBase, r, n);
+            dxRows[i] = w.Strided(dxBase, r, k);
+        }
+
+        // dx's values of the lane's columns for each row, the sums' starts.
+        var acc = new string[rows, chunk];
+        for (int i = 0; i < rows; i++)
+        {
+            for (int c = 0; c < chunk; c++)
+            {
+                acc[i, c] = w.V();
+                w.L($"global_load_dword {acc[i, c]}, {Near(text, columnBytes, 4 * c, out int imm)}, {dxRows[i]}{ProductWriter.Offset(imm)}");
+            }
+        }
+
+        // The chunk's code path, then W's rows in order: each row's chunk decoded, its terms added.
+        for (int c = 0; c < chunks; c++)
+        {
+            if (c < chunks - 1)
+            {
+                w.L($"s_cmp_eq_u32 {w.GroupY}, {c}");
+                w.L($"s_cbranch_scc0 {string.Create(CultureInfo.InvariantCulture, $".Lchunk{c + 1}")}");
+            }
+
+            string j = w.S(), head = w.NewLabel(), end = w.NewLabel();
+            w.L($"s_mov_b32 {j}, 0");
+            w.Label(head);
+            w.L($"s_cmp_ge_u32 {j}, {n}");
+            w.L($"s_cbranch_scc1 {end}");
+            string rowStart = w.S(), unitStart = w.V(), offset = w.V(), jBytes = w.S();
+            w.L($"s_mul_i32 {rowStart}, {j}, {rowBytes}");
+            w.L($"v_mov_b32_e32 {unitStart}, {rowStart}");
+            w.L($"v_add_u32_e32 {offset}, {rowStart}, {patternOffset}         ; the pattern's first byte in W's row j");
+            w.L($"s_lshl_b32 {jBytes}, {j}, 2");
+            string[] dys = new string[rows];
+            for (int i = 0; i < rows; i++)
+            {
+                dys[i] = w.S();
+                w.L($"s_load_dword {dys[i]}, {dyRows[i]}, {jBytes}                ; dy[i, j]");
+            }
+
+            var reader = new UnitReader(text, temps, plan, weights, tables, offset, unitStart);
+            for (int v = 0; v < chunk; v++)
+            {
+                if (v % 4 == 0)
+                {
+                    w.Label(w.NewLabel());
+                }
+
+                string value = reader.Value(c * chunk + v);
+                for (int i = 0; i < rows; i++)
+                {
+                    w.L($"v_fma_f32 {acc[i, v]}, {dys[i]}, {value}, {acc[i, v]}");
+                }
+            }
+
+            w.L($"s_add_u32 {j}, {j}, 1");
+            w.L($"s_branch {head}");
+            w.Label(end);
+            w.L($"s_branch .Lstore");
+            if (c < chunks - 1)
+            {
+                w.Label(string.Create(CultureInfo.InvariantCulture, $".Lchunk{c + 1}"));
+            }
+        }
+
+        // The lanes of the row's patterns store their columns for the rows of dy below m.
+        w.Label(".Lstore");
+        string saved = w.SPair();
+        w.L($"v_cmp_gt_u32_e32 vcc, {units}, {p}");
+        w.L($"s_and_saveexec_b64 {saved}, vcc");
+        w.L($"s_cbranch_execz .Ldone");
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_add_u32 {r}, {rg}, {i}");
+            w.L($"s_cmp_ge_u32 {r}, {m}");
+            w.L($"s_cbranch_scc1 .Ldone");
+            for (int c = 0; c < chunk; c++)
+            {
+                w.L($"global_store_dword {Near(text, columnBytes, 4 * c, out int imm)}, {acc[i, c]}, {dxRows[i]}{ProductWriter.Offset(imm)}");
+            }
+        }
+
+        w.Label(".Ldone");
         w.L($"s_or_b64 exec, exec, {saved}");
         w.L($"s_endpgm");
         return w.Source();
@@ -928,6 +1072,24 @@ internal static partial class GcnKernels
         w.L($"s_or_b64 exec, exec, {saved}");
         w.L($"s_endpgm");
         return w.Source();
+    }
+
+    // The gated activation's text (PointwiseWriter.Gated, act(gate) · up into its third register) written into `text`, its
+    // held constants into the kernel at once: the pointwise writer's registers are the product writer's next ones, kept
+    // from its later ones (its counts after the text reserved in the product writer), so no register of the two is the
+    // other's whatever either numbers; the gate's, the up's and the result's registers.
+    private static (string Gate, string Up, string Result) GatedText(ProductWriter w, int activation, System.Text.StringBuilder text)
+    {
+        string g = w.V(), up = w.V(), h = w.V();
+        int vector = w.Range(0), scalar = w.SRange(0);
+        var p = new PointwiseWriter(firstVector: vector, firstScalar: scalar);
+        p.Into(text);
+        p.Gated(h, g, up, activation);
+        w.Lines(p.Held);
+        w.Range(p.Range(0) - vector);
+        string mask = p.Mask();                                            // the scalar after the writer's last (a pair: its first)
+        w.SRange(int.Parse(mask.AsSpan(3, mask.IndexOf(':', StringComparison.Ordinal) - 3), CultureInfo.InvariantCulture) - scalar);
+        return (g, up, h);
     }
 
     // A literal operand: an inline constant where it is one (0 to 64), else its 32 bits.

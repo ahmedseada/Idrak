@@ -24,10 +24,10 @@ internal sealed unsafe partial class HipBackend
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
     // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
-    // of each activation (16 lanes each).
+    // of each activation (16 lanes each), and the stored gradient's of each launch's rows (4).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
-        DescribedKernelSlots = DescribedExpertsGatedFirst + 64;
+        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedKernelSlots = DescribedGradientFirst + 4;
 
     // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
     private const int Split = 0;
@@ -260,7 +260,7 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                int place = lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
                     : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
@@ -268,6 +268,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+                    >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
                     >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
                     >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),
                     >= DescribedAddNormFirst => GcnKernels.DescribedAddNormKernel(plan, rows, lanes),
@@ -289,6 +290,70 @@ internal sealed unsafe partial class HipBackend
                 return null;
             }
         }
+    }
+
+    // ------------------------------------------------------------------ the input's gradient through a stored weight
+
+    /// <summary>
+    /// dx [m, k] += dy [m, n] · W for a weight kept as stored, read by its description in registers (the described
+    /// gradient: a lane a chunk of a pattern of W's columns, W's rows in order, one fused multiply-add a term, as the
+    /// CPU's); the host's where this device does not take it (a type the plan does not read, a row it does not hold, the
+    /// kernels' offsets or the device's grid).
+    /// </summary>
+    public override void StoredGradientKernel(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        if (!DescribedGradient(dy, weight, dx, m, n, k))
+        {
+            base.StoredGradientKernel(dy, weight, dx, m, n, k);
+        }
+    }
+
+    private bool DescribedGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
+    {
+        if (m <= 0 || n <= 0 || k <= 0)
+        {
+            return true;
+        }
+
+        if (!weight.Typed || weight.Description is not { } description || dy.Length < (long)m * n || dx.Length < (long)m * k
+            || 4L * m * Math.Max(n, k) > uint.MaxValue)
+        {
+            return false;
+        }
+
+        var plan = HipTypePlan.Of(description);
+        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        {
+            return false;
+        }
+
+        var state = Described(plan);
+        long rowBytes = plan.RowBytes(k), units = k / plan.PatternValues;
+        var rowsOf = GcnKernels.DescribedRows;
+        int r = rowsOf.Length - 1;
+        for (int i = rowsOf.Length - 1; i >= 0; i--)
+        {
+            r = rowsOf[i] >= m ? i : r;
+        }
+
+        int rows = rowsOf[r];
+        long blocksX = (units + GcnKernels.DescribedGradientLanes - 1) / GcnKernels.DescribedGradientLanes, blocksY = plan.PatternValues / GcnKernels.DescribedGradientChunk(plan),
+            blocksZ = (m + rows - 1) / rows;
+        if (state.TypeRefused || rowBytes * n > 4L * weight.Length || rowBytes * n > uint.MaxValue || blocksX > DeviceLimits.MaxGridDimX
+            || blocksY > DeviceLimits.MaxGridDimY || blocksZ > DeviceLimits.MaxGridDimZ || DescribedKernel(state, plan, DescribedGradientFirst + r) is not { } function
+            || DescribedTables(state, plan) is not { } tables)
+        {
+            return false;
+        }
+
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        if (Profiling)
+        {
+            LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
+        }
+
+        LaunchPacked(function, (uint)blocksX, (uint)blocksY, (uint)blocksZ, [P(dy), P(weight), P(dx), P(tables), U(m), U(n), U(k), U((int)units), U((int)rowBytes)]);
+        return true;
     }
 
     // ------------------------------------------------------------------ a mixture's experts kept as stored
