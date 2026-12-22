@@ -191,7 +191,7 @@ internal sealed class ReinforceCommand : Command
         IEnvironmentKind kind;
         try
         {
-            kind = ReinforcementTrainer.Kind(envName, EnvironmentChoices.Kinds);
+            kind = ReinforcementTrainer.Kind(envName, ToolFamilies.EnvironmentKinds(context));
         }
         catch (NotSupportedException e)
         {
@@ -269,7 +269,7 @@ internal sealed class ReinforceCommand : Command
         var choice = ModelChoices.Choose(context, model);
         var args = TuneArguments.Train(context, choice, prompts ? data : [], output);
         TuneArguments.Pass(context, args, TuneTool.SessionValueOptions, TuneTool.SessionFlags);
-        var tool = new TuneTool(console) { Verbose = context.Verbose };
+        var tool = new TuneTool(console) { Verbose = context.Verbose, Families = ToolFamilies.Of(context) };
         try
         {
             tool.Parse(args);
@@ -710,7 +710,7 @@ internal sealed class ReinforceCommand : Command
     {
         var sections = new (string Name, IReadOnlyList<string> Names)[]
         {
-            ("environments", [.. EnvironmentChoices.Kinds.Select(k => k.Name)]),
+            ("environments", [.. ToolFamilies.EnvironmentKinds(context).Select(k => k.Name)]),
             ("rewards", [TextRewards.Metric, TextRewards.Pattern, TextRewards.Json, TextRewards.Length, TextRewards.Judge, TextRewards.Sum,
                 .. Idrak.Reinforcement.Plugins.Coding.CodingRewards.All.Select(r => r.Name), .. Idrak.Reinforcement.Plugins.CSharp.CSharpRewards.All.Select(r => r.Name)]),
             ("algorithms", [.. ReinforcementNames.Algorithms, Distill]),

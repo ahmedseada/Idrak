@@ -231,7 +231,7 @@ internal sealed class VoiceTrainCommand : Command
                 return new SpeechTrainingResult(state.Step, state.Losses, state.Evaluations, checkpoint, TimeSpan.Zero, 0, 0, state.MicroBatchSeconds, 0, 0, []);
             }
 
-            return AdversarialSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis);
+            return AdversarialSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, ToolFamilies.Synthesis(context));
         });
     }
 
@@ -333,7 +333,7 @@ internal sealed class VoiceTrainCommand : Command
     {
         try
         {
-            return SpeechSynthesisModels.LoadForTraining(folder, new SpeechSynthesisLoadOptions { Device = context.Device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
+            return SpeechSynthesisModels.LoadForTraining(folder, new SpeechSynthesisLoadOptions { Device = context.Device, Families = ToolFamilies.Synthesis(context) });
         }
         catch (FileNotFoundException e)
         {

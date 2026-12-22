@@ -105,11 +105,11 @@ internal sealed class SpeakCommand : Command
             ISpeechSynthesizer synthesizer;
             using (var loading = new ProgressLine(context, $"loading {choice.Model} on {device}", unit: ProgressUnit.Elapsed))
             {
-                synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
+                synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = device, Families = ToolFamilies.Synthesis(context) });
                 loading.Clear();
             }
 
-            using var voiced = new VoicedSynthesizer(synthesizer, store) { ConverterFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.VoiceConverters, SynthesisFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis };
+            using var voiced = new VoicedSynthesizer(synthesizer, store) { ConverterFamilies = ToolFamilies.VoiceConverters(context), SynthesisFamilies = ToolFamilies.Synthesis(context) };
             if (list)
             {
                 return ListVoices(context, choice.Model, synthesizer, store);

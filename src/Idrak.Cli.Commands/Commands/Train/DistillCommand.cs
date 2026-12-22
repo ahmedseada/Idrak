@@ -223,7 +223,7 @@ internal sealed class DistillCommand : Command
         }
 
         TuneArguments.Pass(context, args, TuneValues, TuneFlags, Renamed);
-        var tool = new TuneTool(console);
+        var tool = new TuneTool(console) { Families = ToolFamilies.Of(context) };
         try
         {
             tool.Parse(args);

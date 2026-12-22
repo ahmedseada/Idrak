@@ -231,25 +231,14 @@ internal static class ModelChoices
     }
 
     /// <summary>
-    /// The families the tool reads models with: Idrak.Text.Plugins' text families, Idrak.Audio.Plugins' audio-language
-    /// ones and Idrak.Vision.Plugins' vision-language ones (with their vision parts).
+    /// The families a command reads models with (<see cref="ToolFamilies.Of"/>): the plug-ins' (<c>-P</c>) first, then
+    /// Idrak.Text.Plugins' text families, Idrak.Audio.Plugins' audio-language ones and Idrak.Vision.Plugins'
+    /// vision-language ones (with their vision parts).
     /// </summary>
-    public static Idrak.Models.Abstractions.IFamilyProvider Families { get; } = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All);
+    public static Idrak.Models.Abstractions.IFamilyProvider Families(CommandContext context) => ToolFamilies.Of(context);
 
-    /// <summary>The vision family among the tool's (<see cref="Families"/>) that states the architecture name <paramref name="architecture"/>, or null.</summary>
-    public static Idrak.Models.Abstractions.IVisionFamily? VisionFamilyOf(string architecture)
-    {
-        ArgumentNullException.ThrowIfNull(architecture);
-        foreach (var family in Families.VisionFamilies)
-        {
-            if (family.Names.Contains(architecture, StringComparer.Ordinal))
-            {
-                return family;
-            }
-        }
-
-        return null;
-    }
+    /// <summary>The vision family among <paramref name="context"/>'s (<see cref="Families"/>) that states the architecture name <paramref name="architecture"/>, or null.</summary>
+    public static Idrak.Models.Abstractions.IVisionFamily? VisionFamilyOf(CommandContext context, string architecture) => ToolFamilies.VisionFamilyOf(context, architecture);
 
     /// <summary>The command's <c>--image-transform</c> pipeline (several joined in order), or null when not given.</summary>
     /// <exception cref="UsageException">An unknown transform (not registered) or option, or a bad value.</exception>
@@ -290,7 +279,7 @@ internal static class ModelChoices
 
         if (File.Exists(model))
         {
-            return model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufModel.Prepare(model, context.CacheFolder, Idrak.Text.Plugins.BuiltInFamilies.All) : model;
+            return model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? GgufModel.Prepare(model, context.CacheFolder, ToolFamilies.Of(context, ToolFamilies.Text)) : model;
         }
 
         if (LooksLocal(model))
@@ -315,7 +304,7 @@ internal static class ModelChoices
             throw new InvalidOperationException($"{model} is not in the cache ({context.CacheFolder}). Download it first: idrak pull {model}");
         }
 
-        string folder = ModelSource.Resolve(model, token: Hub.Token(context), downloader: Http.Downloader(context), sources: ModelCache.Sources(context.CacheFolder));
+        string folder = ModelSource.Resolve(model, token: Hub.Token(context), downloader: Http.Downloader(context), sources: ModelCache.Sources(context.CacheFolder, context));
         ModelCache.Touch(context.CacheFolder, folder);
         return folder;
     }
@@ -355,7 +344,7 @@ internal static class ModelChoices
                 DeviceLayers = choice.DeviceLayers,
                 ExpertPlacement = choice.MoeExperts,
                 Weights = choice.Weights,
-                Families = Families,                                    // the text families, the audio-language and the vision-language ones
+                Families = Families(context),                           // the plug-ins', then the text, audio-language and vision-language ones
                 ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
             });
             progress.Clear();

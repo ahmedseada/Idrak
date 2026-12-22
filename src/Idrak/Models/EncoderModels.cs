@@ -371,8 +371,8 @@ internal static class EncoderCheckpoints
     /// itself where the checkpoint comes in.
     /// </summary>
     public static NotSupportedException Unstated<T>(IReadOnlyList<T> families, Func<T, IReadOnlyList<string>> names, string name, string kind) => new(families.Count == 0
-        ? $"The checkpoint is a '{name}'; no {kind} family was handed over to read it (give the options' Families: Idrak.Text.Plugins' BuiltInFamilies.All, or a package's own list)."
-        : $"The checkpoint is a '{name}'; none of the {kind} families handed over states that name ({string.Join(", ", families.SelectMany(names))}).");
+        ? $"The {kind} family '{name}' is not registered: no {kind} family was handed over (give the options' Families: Idrak.Text.Plugins' BuiltInFamilies.All, or a package's own list)."
+        : $"The {kind} family '{name}' is not registered: none of the {kind} families handed over states it ({string.Join(", ", families.SelectMany(names))}).");
 }
 
 /// <summary>

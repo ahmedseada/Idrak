@@ -43,26 +43,14 @@ public static class BuiltInAudioFamilies
 
     /// <summary>
     /// <paramref name="families"/> with <see cref="Decoders"/> after its own families, every other list of it as it is
-    /// (for example Idrak.Vision.Plugins' <c>BuiltInVisionFamilies.All</c>, whose text families come with it).
+    /// (for example Idrak.Vision.Plugins' <c>BuiltInVisionFamilies.All</c>, whose text families come with it): the two
+    /// joined in that order (<see cref="Idrak.Models.Abstractions.FamilyProviders.Join"/>).
     /// </summary>
     public static Idrak.Models.Abstractions.IFamilyProvider With(Idrak.Models.Abstractions.IFamilyProvider families)
     {
         ArgumentNullException.ThrowIfNull(families);
-        return new WithDecoders(families);
+        return Idrak.Models.Abstractions.FamilyProviders.Join([families, DecoderList]);
     }
 
-    private sealed class WithDecoders(Idrak.Models.Abstractions.IFamilyProvider inner) : Idrak.Models.Abstractions.IFamilyProvider
-    {
-        public IReadOnlyList<Idrak.Models.Abstractions.IPretrainedArchitecture> Families { get; } = Array.AsReadOnly([.. inner.Families, .. Decoders]);
-
-        public IReadOnlyList<Idrak.Models.Abstractions.IGgufArchitecture> GgufArchitectures => inner.GgufArchitectures;
-
-        public IReadOnlyList<Idrak.Models.Abstractions.IGgufPreTokenizer> GgufPreTokenizers => inner.GgufPreTokenizers;
-
-        public IReadOnlyList<Idrak.Models.Abstractions.IGgufChatTemplate> GgufChatTemplates => inner.GgufChatTemplates;
-
-        public IReadOnlyList<Idrak.Models.Abstractions.IVisionFamily> VisionFamilies => inner.VisionFamilies;
-
-        public IReadOnlyList<Idrak.Models.Abstractions.IPretrainedEncoderFamily> EncoderFamilies => inner.EncoderFamilies;
-    }
+    private static readonly Idrak.Models.Abstractions.IFamilyProvider DecoderList = Idrak.Models.Abstractions.FamilyProviders.Of(Decoders);
 }

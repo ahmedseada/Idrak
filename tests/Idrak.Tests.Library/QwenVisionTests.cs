@@ -321,7 +321,7 @@ internal abstract partial class Tests
         }
         catch (NotSupportedException e)
         {
-            Check(e.Message.Contains($"'{QwenVisionFamily.Qwen25VlArchitecture}'", StringComparison.Ordinal) && e.Message.Contains("none of the families handed over states that name", StringComparison.Ordinal),
+            Check(e.Message.Contains($"The family '{QwenVisionFamily.Qwen25VlArchitecture}' is not registered: none of the families handed over states it", StringComparison.Ordinal),
                 e.Message);
         }
     }

@@ -73,7 +73,7 @@ internal sealed class VerifyCommand : Command
 
         if (local.File is { } gguf)
         {
-            VerifyGguf(gguf, context.Flag("--read"), Add);
+            VerifyGguf(gguf, context.Flag("--read"), ToolFamilies.Of(context, ToolFamilies.Text), Add);
         }
         else
         {
@@ -149,7 +149,7 @@ internal sealed class VerifyCommand : Command
         }
     }
 
-    private static void VerifyGguf(string path, bool read, Action<string, bool, string> add)
+    private static void VerifyGguf(string path, bool read, Idrak.Models.Abstractions.IFamilyProvider families, Action<string, bool, string> add)
     {
         GgufFile file;
         try
@@ -166,11 +166,11 @@ internal sealed class VerifyCommand : Command
         {
             string arch = file.Get("general.architecture", "");
             add(Path.GetFileName(path), true, $"GGUF version {file.Version}, {file.Tensors.Count} tensors, {Units.Bytes(new FileInfo(path).Length)}");
-            // The GGUF architectures of the families the tool holds (Idrak.Text.Plugins' BuiltInFamilies), each one's own names
-            // compared with the file's as GgufModel.Prepare compares them.
-            var known = Idrak.Text.Plugins.BuiltInFamilies.All.GgufArchitectures;
+            // The GGUF architectures of the families handed over (the plug-ins', then Idrak.Text.Plugins' BuiltInFamilies), each
+            // one's own names compared with the file's as GgufModel.Prepare compares them.
+            var known = families.GgufArchitectures;
             bool found = known.Any(a => a.Names.Contains(arch, StringComparer.Ordinal));
-            add("architecture", found, found ? arch : $"'{arch}' is not registered (the tool's: {string.Join(", ", known.SelectMany(a => a.Names))})");
+            add("architecture", found, found ? arch : $"The GGUF family '{arch}' is not registered: none of the GGUF families handed over states it ({string.Join(", ", known.SelectMany(a => a.Names))})");
             if (read)
             {
                 bool ok = Read(file.Tensors.Keys, file.Read, out string detail);

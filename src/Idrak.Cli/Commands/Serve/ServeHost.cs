@@ -375,7 +375,7 @@ internal sealed class ServeHost
         var device = _context.Device;
         long before = ComputeResources.GetMemoryUsage(device).InUse;
         var watch = Stopwatch.StartNew();
-        var loaded = PretrainedSeq2SeqModel.Load(model.Folder, new PretrainedEncoderOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+        var loaded = PretrainedSeq2SeqModel.Load(model.Folder, new PretrainedEncoderOptions { Device = device, Families = ToolFamilies.Of(_context, ToolFamilies.Text) });
         Seq2SeqGenerator generator;
         try
         {

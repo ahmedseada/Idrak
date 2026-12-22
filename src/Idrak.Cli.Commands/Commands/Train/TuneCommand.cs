@@ -146,7 +146,7 @@ internal sealed class TuneCommand : Command
         var captured = context.Json ? new StringWriter() : null;
         var output = captured ?? (context.Quiet ? TextWriter.Null : context.Output);
         var console = ToolHost.Console(context, output);
-        var tool = new TuneTool(console) { Verbose = context.Verbose, FeatureFolder = Path.Combine(context.CacheFolder, "features") };
+        var tool = new TuneTool(console) { Verbose = context.Verbose, FeatureFolder = Path.Combine(context.CacheFolder, "features"), Families = ToolFamilies.Of(context) };
         try
         {
             if (!tool.Parse(args))
@@ -325,7 +325,7 @@ internal sealed class TuneInitCommand : Command
         string baseConfig = Path.Combine(model, "config.json");
         if (File.Exists(baseConfig) && JsonNode.Parse(File.ReadAllText(baseConfig)) is JsonObject config && config["vision_config"] is JsonObject
             && config["architectures"] is JsonArray { Count: > 0 } names && (string?)names[0] is { } architecture
-            && ModelChoices.VisionFamilyOf(architecture) is { } family)
+            && ModelChoices.VisionFamilyOf(context, architecture) is { } family)
         {
             families.Add(family.Name);
         }

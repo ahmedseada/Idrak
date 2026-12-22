@@ -53,4 +53,10 @@ public sealed class BuiltInVisionFamilies : IFamilyProvider
 
     /// <inheritdoc />
     public IReadOnlyList<IPretrainedSeq2SeqFamily> Seq2SeqFamilies => Text.Seq2SeqFamilies;
+
+    /// <inheritdoc />
+    public IReadOnlyList<IGgufChatTemplate> GgufChatTemplates => Text.GgufChatTemplates;
+
+    /// <inheritdoc />
+    public IReadOnlyList<IToolCallFormat> ToolCallFormats => Text.ToolCallFormats;
 }

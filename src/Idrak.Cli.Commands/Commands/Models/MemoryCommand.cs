@@ -49,7 +49,7 @@ internal sealed class MemoryCommand : Command
     {
         string name = context.Argument(0, "MODEL");
         var local = ModelCache.Locate(context, name);
-        var facts = ModelFacts.Read(local);
+        var facts = ModelFacts.Read(local, context);
         var spec = facts.Spec ?? throw new InvalidOperationException($"{name}: {facts.Problem}");
         var alias = Shared.ModelChoices.Choose(context, name);
         int contextLength = context.Option("--context") is null ? spec.MaxPositions : context.IntOption("--context", 0);

@@ -69,9 +69,10 @@ internal sealed class SearchCommand : Command
         bool all = context.Flag("--all");
         var found = Shared.Hub.SearchAsync(query, Math.Min(1000, all ? limit : Math.Max(50, limit * 5)), Shared.Hub.Token(context), ModelCache.Downloader(context))
             .GetAwaiter().GetResult();
-        // The families and GGUF architectures this tool reads: the built-in ones (Idrak.Text.Plugins' BuiltInFamilies, the
-        // families the model cache reads GGUF files through), each asked whether it states the checkpoint's name.
-        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        // The families and GGUF architectures this tool reads: the plug-ins' (-P), then the built-in ones (Idrak.Text.Plugins'
+        // BuiltInFamilies, the families the model cache reads GGUF files through), each asked whether it states the
+        // checkpoint's name.
+        var families = ToolFamilies.Of(context, ToolFamilies.Text);
         var rows = new List<Result>();
         foreach (var item in found.OfType<JsonObject>())
         {

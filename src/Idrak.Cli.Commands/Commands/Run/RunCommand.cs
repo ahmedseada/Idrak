@@ -86,7 +86,7 @@ internal sealed class RunCommand : Command
         // An encoder-decoder answers its source text (its family the one stating its name); anything else is a chat model.
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
-        if (Seq2SeqRun.Architecture(folder) is { } architecture)
+        if (Seq2SeqRun.Architecture(context, folder) is { } architecture)
         {
             return Seq2SeqRun.Run(context, choice, folder, architecture, prompt, settings, outFile);
         }

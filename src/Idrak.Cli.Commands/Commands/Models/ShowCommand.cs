@@ -42,7 +42,7 @@ internal sealed class ShowCommand : Command
     {
         string name = context.Argument(0, "MODEL");
         var local = ModelCache.Locate(context, name);
-        var info = ModelFacts.Read(local);
+        var info = ModelFacts.Read(local, context);
 
         var fields = new List<(string, string)>
         {
@@ -71,7 +71,7 @@ internal sealed class ShowCommand : Command
         if (info.Config["vision_config"] is JsonObject visionConfig)
         {
             string? architecture = info.Config["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : null;
-            bool known = architecture is not null && Shared.ModelChoices.VisionFamilyOf(architecture) is not null;
+            bool known = architecture is not null && Shared.ModelChoices.VisionFamilyOf(context, architecture) is not null;
             vision = new JsonObject
             {
                 ["modelType"] = (string?)visionConfig["model_type"], ["family"] = architecture, ["registered"] = known,
@@ -81,7 +81,7 @@ internal sealed class ShowCommand : Command
             string Part(string key, string label) => vision[key] is { } value ? $" · {label} {value}" : "";
             fields.Add(("Vision", $"{(string?)visionConfig["model_type"] ?? "vision encoder"}{Part("layers", "layers")}{Part("width", "width")}{Part("heads", "heads")}"
                 + $"{Part("imageSize", "image px")}{Part("patchSize", "patch px")} · "
-                + (known ? $"vision family {architecture}" : $"vision family '{architecture}' not registered (the tool's: {string.Join(", ", Shared.ModelChoices.Families.VisionFamilies.Select(f => f.Name))})")));
+                + (known ? $"vision family {architecture}" : $"vision family '{architecture}' not registered (handed over: {string.Join(", ", Shared.ModelChoices.Families(context).VisionFamilies.Select(f => f.Name))})")));
         }
 
         fields.Add(("Weights", $"{info.Format} · {Units.Bytes(info.WeightBytes)}"));

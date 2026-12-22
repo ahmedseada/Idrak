@@ -149,7 +149,7 @@ internal sealed class PretrainCommand : Command
         string model = context.Argument(0, "MODEL (a model folder; idrak create writes one)");
         string modelFolder = ModelChoices.Resolve(context, model);                 // a folder as it is; a Hugging Face id from the cache
         string run = context.Option("--out") ?? NewRunFolder(context, Path.GetFileName(Path.TrimEndingDirectorySeparator(Directory.Exists(model) ? Path.GetFullPath(model) : model)));
-        if (SpeechPretraining.Holds(modelFolder))
+        if (SpeechPretraining.Holds(context, modelFolder))
         {
             return SpeechPretraining.Run(context, modelFolder, run, context.IntOption("--log-every", 10));   // a recognizer or synthesizer
         }
@@ -249,7 +249,7 @@ internal sealed class PretrainCommand : Command
         PretrainedModel model;
         // A rank holding part of the model (a pipeline stage, a parameters shard) reads only its own tensors (plan 23, C8b).
         bool part = rank?.Context.Options is { OwnTensorsOnly: true } cluster && (cluster.Pipelined || cluster.Shard == ShardMode.Parameters);
-        model = PretrainedModel.Load(modelFolder, new PretrainedOptions { Device = device, Deferred = part, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader });
+        model = PretrainedModel.Load(modelFolder, new PretrainedOptions { Device = device, Deferred = part, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = ToolFamilies.Of(context), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader });
 
         using (model)
         {
@@ -261,7 +261,7 @@ internal sealed class PretrainCommand : Command
 
             // A teacher (not kept in checkpoints: given again on resume).
             using var teacherModel = context.Option("--teacher") is { } teacherPath
-                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : device, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
+                ? PretrainedModel.Load(teacherPath, new PretrainedOptions { Device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : device, ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart], Families = ToolFamilies.Of(context), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader })
                 : null;
             using var teacher = teacherModel is null ? null : DistillationTeachers.FromModel(teacherModel, context.IntOption("--top-k", 0), options.BatchTokens, options.Images);
             if (teacher is not null)

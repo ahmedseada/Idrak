@@ -344,7 +344,7 @@ internal static partial class MauiTests
             var other = new ChatViewModel(new ListedStore(Stored(unknown, "lab/unknown")), service, new IdrakMauiOptions { Device = "cpu" });
             other.RefreshAsync().GetAwaiter().GetResult();
             Check(!other.LoadAsync(other.Models[0]).GetAwaiter().GetResult()
-                  && other.Error.Contains("'NoSuchFamilyForCausalLM'; none of the families handed over states that name", StringComparison.Ordinal)
+                  && other.Error.Contains("The family 'NoSuchFamilyForCausalLM' is not registered: none of the families handed over states it", StringComparison.Ordinal)
                   && other.Error.Contains(QwenPlugin.Qwen3ForCausalLM, StringComparison.Ordinal), other.Error);
 
             // An app that hands over no family: the model is refused naming that.

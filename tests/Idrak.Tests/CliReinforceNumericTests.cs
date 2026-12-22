@@ -12,10 +12,36 @@ internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CliReinforceNumericGroup =
     [
+        ("cli plugins: an environment kind an outside assembly provides (-P) is listed first and found by its name, a run trains in it; without it the name is not registered", CliPluginEnvironment),
         ("cli reinforce: an environment of numbers: --list names the classic kinds and dqn (off-policy, QLosses); the help shows the path; usage errors exit with 2 before anything trains (an --env-option key the kind does not take, also with IDRAK_RL_ENV; dqn on the pendulum naming its box; a model given; a language model's option; the other trainer's options; an algorithm in neither registry; nothing to resume; a bad --hidden, --activation or IDRAK_RL_HIDDEN)", d => { CpuOnly(d); CliReinforceNumericUsage(); }),
         ("cli reinforce: a seeded ppo run on cartpole (no model; a categorical policy with a value head built from --hidden over IDRAK_RL_HIDDEN, the command line over IDRAK_RL_ITERATIONS) writes the policy, idrak-reinforce.json, its checkpoints and a log line per iteration; --resume from the iteration-2 checkpoint continues bit for bit (iterations 3 and 4's returns and losses, the policy's files)", CliReinforceNumericPpo),
         ("cli reinforce: a seeded dqn run on the bandit (a linear Q-network from --hidden none, IDRAK_RL_DQN_REPLAY underneath, --steps over IDRAK_RL_DQN_STEPS) finds the best arm and writes network.ikw, idrak-reinforce.json, its checkpoints and the log; --resume from the step-1500 checkpoint continues bit for bit (the later reports, the network, the replay buffer)", CliReinforceNumericDqn),
     ];
+
+    private static void CliPluginEnvironment(Device device)
+    {
+        CpuOnly(device);
+        string plugin = typeof(OutsideFamiliesPlugin).Assembly.Location, kind = OutsideFamiliesPlugin.Kind;
+        var listed = TrainCliJson("reinforce", "--list", "-P", plugin);
+        string?[] names = [.. listed["environments"]!.AsArray().Select(e => (string?)e!["name"])];
+        Check(names is [var first, ..] && first == kind && names.Contains("bandit"), $"the plug-in's kind first, then the tool's: {string.Join(", ", names)}");
+        string folder = TempFolder();
+        try
+        {
+            string[] run = ["reinforce", "--env", kind, "--env-option", "means=0.2,1.0", "--env-option", "spreads=1", "--algorithm", "dqn", "--steps", "200",
+                "--hidden", "none", "--lr", "0.01", "--batch", "8", "--learning-starts", "50", "--train-every", "1", "--target-every", "50", "--epsilon-fraction", "0.5",
+                "--report-every", "100", "--save-every", "200", "--evaluate-every", "200", "--evaluation-episodes", "10", "--seed", "3", "-d", device.ToString(),
+                "-o", Path.Combine(folder, "run")];
+            var refused = TrainCli(run);
+            Check(refused.Code == 2 && refused.Err.Contains($"The environment kind '{kind}' is not registered", StringComparison.Ordinal), $"without the plug-in: exit {refused.Code}, {refused.Err}");
+            var trained = TrainCliJson([.. run, "-P", plugin]);
+            Check((int?)trained["exitCode"] == 0 && (string?)trained["environment"] == kind && (long?)trained["steps"] == 200, $"a run in the plug-in's kind: {trained}");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
 
     private static void CliReinforceNumericUsage()
     {

@@ -207,6 +207,9 @@ internal sealed class TuneTool(ToolConsole console)
     /// <summary>Where the "disk" feature cache keeps image features (null: the library's default folder).</summary>
     public string? FeatureFolder { get; set; }
 
+    /// <summary>The families the base model is read with: the command's plug-ins' first, then the tool's (<see cref="ToolFamilies.Of"/>).</summary>
+    public Idrak.Models.Abstractions.IFamilyProvider Families { get; set; } = ToolFamilies.Models;
+
     /// <summary>The chat part kinds beside the library's the data's records may hold, handed over to the reading: Idrak.Audio's audio kind (for --audio).</summary>
     public IReadOnlyList<IChatPartKind> PartKinds { get; set; } = [new Idrak.Audio.Abstractions.AudioPartKind()];
 
@@ -1466,7 +1469,7 @@ internal sealed class TuneTool(ToolConsole console)
                 : moeExperts?.Trim() is not { } experts ? null                       // the library's list walked here, each placement's own name compared
                 : Idrak.Models.Abstractions.ExpertPlacements.All.FirstOrDefault(p => p.Name.Equals(experts, StringComparison.OrdinalIgnoreCase))
                     ?? throw new ArgumentException($"--moe-experts {moeExperts}: no expert placement has that name ({string.Join(", ", Idrak.Models.Abstractions.ExpertPlacements.All.Select(p => p.Name))})."),
-            Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All),
+            Families = Families,
             ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
         });
         _out.WriteLine($"loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}");

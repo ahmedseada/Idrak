@@ -65,8 +65,8 @@ public static class GgufModel
         string arch = file.Get("general.architecture", "");
         // The GGUF mappings handed over walked here, where the file's general.architecture comes in, each one's own names compared.
         var architecture = families?.GgufArchitectures.FirstOrDefault(a => a.Names.Contains(arch, StringComparer.Ordinal)) ?? throw new NotSupportedException(families is null
-            ? $"{path} is a '{arch}' file; no GGUF families were handed over to read it (give the families, such as Idrak.Text.Plugins' BuiltInFamilies.All)."
-            : $"{path} is a '{arch}' file; none of the GGUF families handed over states that name ({string.Join(", ", families.GgufArchitectures.SelectMany(a => a.Names))}).");
+            ? $"The GGUF family '{arch}' is not registered: no GGUF family was handed over to read {path} (give the families, such as Idrak.Text.Plugins' BuiltInFamilies.All)."
+            : $"The GGUF family '{arch}' is not registered: none of the GGUF families handed over states it ({string.Join(", ", families.GgufArchitectures.SelectMany(a => a.Names))}); {path} names it.");
 
         string temp = folder + ".tmp";
         if (Directory.Exists(temp))

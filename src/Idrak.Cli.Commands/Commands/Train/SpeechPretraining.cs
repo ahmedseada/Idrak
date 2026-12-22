@@ -43,7 +43,7 @@ internal static class SpeechPretraining
     /// synthesizer's family among the tool's (Idrak.Audio.Plugins' <c>BuiltInAudioFamilies</c>), not a decoder's, which
     /// <c>PretrainedModel</c> reads.
     /// </summary>
-    public static bool Holds(string folder)
+    public static bool Holds(CommandContext context, string folder)
     {
         string config = Path.Combine(folder, "config.json");
         if (!File.Exists(config))
@@ -56,7 +56,7 @@ internal static class SpeechPretraining
             var json = JsonNode.Parse(File.ReadAllText(config)) as JsonObject;
             string? architecture = json?["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : (string?)json?["architecture"];
             return architecture is not null
-                && (SpeechModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech) is not null || SpeechSynthesisModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis) is not null);
+                && (SpeechModels.FamilyOf(architecture, ToolFamilies.Speech(context)) is not null || SpeechSynthesisModels.FamilyOf(architecture, ToolFamilies.Synthesis(context)) is not null);
         }
         catch (JsonException)
         {
@@ -136,8 +136,8 @@ internal static class SpeechPretraining
         try
         {
             return Execute(context, run, options.Steps, (int?)settings["log_every"] ?? 10, !synthesizer, (progress, token, trace) => synthesizer
-                ? SpeechSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis)
-                : SpeechTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech));
+                ? SpeechSynthesisTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, ToolFamilies.Synthesis(context))
+                : SpeechTrainer.Resume(checkpoint, options, context.Device, progress, token, trace, ToolFamilies.Speech(context)));
         }
         finally
         {
@@ -260,7 +260,7 @@ internal static class SpeechPretraining
     {
         string path = context.Option("--teacher")!;
         var device = context.Option("--teacher-device") is { } td ? Health.Machine.Named(td) : context.Device;
-        var recognizer = SpeechModels.Load(path, new SpeechModelOptions { Device = device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech });
+        var recognizer = SpeechModels.Load(path, new SpeechModelOptions { Device = device, Families = ToolFamilies.Speech(context) });
         if (recognizer is ICtcSpeechModel ctc)
         {
             return ctc;
@@ -300,8 +300,8 @@ internal static class SpeechPretraining
     {
         string architecture = (string?)(JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "config.json")))?["architectures"]?[0]) ?? "";
         // The architecture's families among the tool's (Idrak.Audio.Plugins'): a recognizer's, a synthesizer's, or both.
-        bool recognizerFamily = SpeechModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech) is not null;
-        bool synthesizerFamily = SpeechSynthesisModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis) is not null;
+        bool recognizerFamily = SpeechModels.FamilyOf(architecture, ToolFamilies.Speech(context)) is not null;
+        bool synthesizerFamily = SpeechSynthesisModels.FamilyOf(architecture, ToolFamilies.Synthesis(context)) is not null;
         Exception? refused = null;
         if (recognizerFamily)
         {
@@ -310,7 +310,7 @@ internal static class SpeechPretraining
                 // The language and task are those the labels name (Whisper's prompt).
                 var recognizer = SpeechModels.Load(folder, new SpeechModelOptions
                 {
-                    Device = context.Device, Language = context.Option("--language"), Task = context.Option("--task"), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech,
+                    Device = context.Device, Language = context.Option("--language"), Task = context.Option("--task"), Families = ToolFamilies.Speech(context),
                     Trainable = true,                                        // float32 master copies: a bfloat16 checkpoint trains too
                 });
                 if (recognizer is ITrainableSpeechModel trainable)
@@ -339,7 +339,7 @@ internal static class SpeechPretraining
 
         try
         {
-            var synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = context.Device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis });
+            var synthesizer = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = context.Device, Families = ToolFamilies.Synthesis(context) });
             if (synthesizer is ITrainableSpeechSynthesizer trainable)
             {
                 return new LoadedSpeechModel(null, trainable, synthesizer);

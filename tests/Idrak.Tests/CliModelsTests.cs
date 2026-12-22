@@ -9,6 +9,9 @@ using System.Text.Json.Nodes;
 using Idrak;
 using Idrak.Models;
 
+// The test's outside model family and environment kind as a plug-in of this assembly, for the command line's -P.
+[assembly: Idrak.Abstraction.Plugins.IdrakPlugin(typeof(DesktopTests.OutsideFamiliesPlugin))]
+
 // The idrak model commands (pull, list, rm, show, search, alias, memory, merge, inspect, verify, convert, diff), run
 // in-process through CommandLine.Run with captured output. No network: the hub is a local HTTP server
 // (HF_ENDPOINT) serving the tiny fixtures of tests/Idrak.Tests/data/gguf, and every cache is a temporary folder.
@@ -25,7 +28,71 @@ internal abstract partial class DesktopTests : Tests
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
         ("cli models: every model command has help with examples, distinct short forms, no provider names", CliModelsHelp),
+        ("cli plugins: a model family an outside assembly provides (-P) is found by its checkpoint's name before the tool's; without it the name is not registered", CliPluginFamily),
     ];
+
+    /// <summary>
+    /// An outside package's families as the command line's -P loads them: a decoder family under a name of its own (the
+    /// library's common decoder, which reads the tiny Llama folder) and an environment kind (the classic bandit under a
+    /// name of its own).
+    /// </summary>
+    internal sealed class OutsideFamiliesPlugin : Idrak.Abstraction.Plugins.IIdrakPlugin
+    {
+        /// <summary>The architecture name the outside family states.</summary>
+        public const string Architecture = "OutsidePluginForCausalLM";
+
+        /// <summary>The outside environment kind's name.</summary>
+        public const string Kind = "outside-plugin-bandit";
+
+        /// <inheritdoc/>
+        public IReadOnlyList<object> Provided { get; } =
+        [
+            Idrak.Models.Abstractions.FamilyProviders.Of([Idrak.Models.PretrainedFamilies.CommonArchitecture((config, spec, _) => spec, [Architecture])]),
+            new RenamedKind(Kind, Idrak.Reinforcement.Plugins.Classic.ClassicControlPlugin.BanditKind),
+        ];
+
+        // An environment kind under another name, its environments the inner kind's.
+        private sealed class RenamedKind(string name, Idrak.Abstraction.Reinforcement.IEnvironmentKind inner) : Idrak.Abstraction.Reinforcement.IEnvironmentKind
+        {
+            public string Name => name;
+
+            public Type ObservationType => inner.ObservationType;
+
+            public Type ActionType => inner.ActionType;
+
+            public Idrak.Abstraction.Reinforcement.IEnvironment Create(Idrak.Abstraction.Reinforcement.EnvironmentRequest request) => inner.Create(request);
+        }
+    }
+
+    private static string OutsidePluginPath => typeof(OutsideFamiliesPlugin).Assembly.Location;
+
+    private static void CliPluginFamily(Device device)
+    {
+        CpuOnly(device);
+        string folder = TempFolder("cli-plugin-family");
+        try
+        {
+            string model = Path.Combine(folder, "outside");
+            Directory.CreateDirectory(model);
+            foreach (string file in Directory.EnumerateFiles(PretrainData("tiny-llama")))
+            {
+                File.Copy(file, Path.Combine(model, Path.GetFileName(file)));
+            }
+
+            string config = Path.Combine(model, "config.json");
+            File.WriteAllText(config, File.ReadAllText(config).Replace("\"LlamaForCausalLM\"", $"\"{OutsideFamiliesPlugin.Architecture}\"", StringComparison.Ordinal));
+            string[] complete = ["complete", model, "The report says", "--max-tokens", "2", "--temperature", "0", "-d", "cpu"];
+            var refused = ModelsCli(complete);
+            Check(refused.Code != 0 && refused.Err.Contains($"The family '{OutsideFamiliesPlugin.Architecture}' is not registered: none of the families handed over states it", StringComparison.Ordinal),
+                $"without the plug-in: exit {refused.Code}, {refused.Err}");
+            var found = ModelsCli([.. complete, "-P", OutsidePluginPath]);
+            Check(found.Code == 0 && found.Out.Length > 0, $"with -P: exit {found.Code}, {found.Out}{found.Err}");
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
 
     // Runs idrak with args; returns the exit code and the captured output and error.
     private static (int Code, string Out, string Err) ModelsCli(params string[] args)

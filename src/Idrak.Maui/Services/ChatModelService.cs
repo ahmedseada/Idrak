@@ -197,8 +197,8 @@ public sealed class ChatModelService : IChatModelService
         }
 
         throw new NotSupportedException(families is null
-            ? $"The checkpoint is a '{architecture}'; no family was handed over to read it (the app's IdrakMauiOptions.ModelFamilies)."
-            : $"The checkpoint is a '{architecture}'; none of the families handed over states that name ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
+            ? $"The family '{architecture}' is not registered: no family was handed over (the app's IdrakMauiOptions.ModelFamilies)."
+            : $"The family '{architecture}' is not registered: none of the families handed over states it ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
     }
 
     internal static Device DeviceOf(string device) => IdrakMauiSettings.IsAuto(device) ? Device.Default : DeviceInformation.Named(device);

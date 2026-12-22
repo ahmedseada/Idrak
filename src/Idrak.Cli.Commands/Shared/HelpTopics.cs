@@ -230,7 +230,10 @@ internal static class HelpTopics
         assembly names its plug-ins with [assembly: IdrakPlugin(typeof(X))] (X an IIdrakPlugin, Idrak.Abstraction.Plugins),
         and each lists what it provides: implementations of the contracts the commands use. A command walks what every
         plug-in provides in order (the -P assemblies in the order given, then Idrak's own optional packages) and takes the
-        first item of the contract it needs; nothing is registered or found by a name.
+        first item of the contract it needs. Model families (a family list, IFamilyProvider: text, vision-language,
+        encoder, encoder-decoder and GGUF families; speech, synthesis, voice converter, audio-language and image model
+        families) and environment kinds come before the tool's own: a checkpoint is read by the first family that states
+        its name, --env NAME takes the first kind of that name, and a name none states is not registered.
 
         Idrak's own optional packages, which the tool does not reference, are found where the host references them or
         they lie next to the tool: Idrak.Onnx.Runtime (ONNX Runtime, which idrak onnx check compares with).

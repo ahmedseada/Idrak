@@ -203,7 +203,7 @@ internal static class ModelCache
         if (System.IO.File.Exists(model))
         {
             return model.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-                ? new Local(model, GgufModel.Prepare(model, context.CacheFolder, Idrak.Text.Plugins.BuiltInFamilies.All), model)
+                ? new Local(model, GgufModel.Prepare(model, context.CacheFolder, ToolFamilies.Of(context, ToolFamilies.Text)), model)
                 : throw new UsageException($"{model} is a file but not a .gguf model; give the model's folder, a .gguf file or a Hugging Face id.");
         }
 
@@ -225,7 +225,7 @@ internal static class ModelCache
         if (found.FirstOrDefault() is { } entry)
         {
             Touch(context.CacheFolder, entry.Path);
-            return entry.Kind == "gguf" ? new Local(model, GgufModel.Prepare(entry.Path, context.CacheFolder, Idrak.Text.Plugins.BuiltInFamilies.All), entry.Path) : new Local(model, entry.Path, null);
+            return entry.Kind == "gguf" ? new Local(model, GgufModel.Prepare(entry.Path, context.CacheFolder, ToolFamilies.Of(context, ToolFamilies.Text)), entry.Path) : new Local(model, entry.Path, null);
         }
 
         if (ModelSource.IsModelId(model))
@@ -233,7 +233,7 @@ internal static class ModelCache
             try
             {
                 // Hugging Face's own cache too (models fetched with other tools), as loading does.
-                string folder = ModelSource.Resolve(model, downloader: Downloader(context), download: false, sources: Sources(context.CacheFolder));
+                string folder = ModelSource.Resolve(model, downloader: Downloader(context), download: false, sources: Sources(context.CacheFolder, context));
                 return new Local(model, folder, null);
             }
             catch (DirectoryNotFoundException)
@@ -246,27 +246,31 @@ internal static class ModelCache
 
     /// <summary>
     /// The sources a model name resolves through in this tool, asked in order: a .gguf file and the local model store's names
-    /// (prepared under <paramref name="cacheFolder"/>, null for the library's cache folder, read through the built-in
-    /// families), then Hugging Face ids.
+    /// (prepared under <paramref name="cacheFolder"/>, null for the library's cache folder, read through the plug-ins' text
+    /// families of <paramref name="context"/>, then the built-in ones), then Hugging Face ids.
     /// </summary>
-    public static IReadOnlyList<IModelSource> Sources(string? cacheFolder) =>
-        [ModelSource.Gguf(Idrak.Text.Plugins.BuiltInFamilies.All, cacheFolder), ModelSource.Store(Idrak.Text.Plugins.BuiltInFamilies.All, cacheFolder), HuggingFaceModels.Source];
+    public static IReadOnlyList<IModelSource> Sources(string? cacheFolder, CommandContext? context = null)
+    {
+        var families = ToolFamilies.Of(context, ToolFamilies.Text);
+        return [ModelSource.Gguf(families, cacheFolder), ModelSource.Store(families, cacheFolder), HuggingFaceModels.Source];
+    }
 
     /// <summary>The checkpoint's tensors by Hugging Face name (safetensors or GGUF), through the format that opens the path (<see cref="FormatOf"/>).</summary>
-    public static ITensorStore OpenTensors(string path)
+    public static ITensorStore OpenTensors(string path, CommandContext? context = null)
     {
-        var format = FormatOf(path);
+        var format = FormatOf(path, context);
         return format.Open(format.Prepare(path));
     }
 
     /// <summary>
     /// The library's checkpoint format that opens <paramref name="path"/>, each asked in turn (its own test of the path): a
-    /// .gguf file or the folder prepared from one (read through the built-in families' GGUF mappings), a PyTorch checkpoint
-    /// or a folder holding one and no safetensors, else a model folder.
+    /// .gguf file or the folder prepared from one (read through the GGUF mappings of the plug-ins' text families of
+    /// <paramref name="context"/>, then the built-in ones), a PyTorch checkpoint or a folder holding one and no safetensors,
+    /// else a model folder.
     /// </summary>
-    public static ICheckpointFormat FormatOf(string path)
+    public static ICheckpointFormat FormatOf(string path, CommandContext? context = null)
     {
-        foreach (var format in (ReadOnlySpan<ICheckpointFormat>)[new GgufCheckpointFormat(Idrak.Text.Plugins.BuiltInFamilies.All), new PyTorchCheckpointFormat(), SafeTensorsCheckpointFormat.Format])
+        foreach (var format in (ReadOnlySpan<ICheckpointFormat>)[new GgufCheckpointFormat(ToolFamilies.Of(context, ToolFamilies.Text)), new PyTorchCheckpointFormat(), SafeTensorsCheckpointFormat.Format])
         {
             if (format.CanOpen(path))
             {

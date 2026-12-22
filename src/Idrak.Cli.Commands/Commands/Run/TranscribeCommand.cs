@@ -167,7 +167,7 @@ internal sealed partial class TranscribeCommand : Command
         string format = Format(context, output, toFolder);
         var options = Options(context, format);
         var (clean, cleanSource) = AudioFiles.AudioClean(context, AudioFiles.AudioCleanVariable);
-        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech };
+        var modelOptions = new SpeechModelOptions { Device = context.Device, Cache = Cache(context.Option("--kv")), Families = ToolFamilies.Speech(context) };
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
         ISpeechRecognizer recognizer;

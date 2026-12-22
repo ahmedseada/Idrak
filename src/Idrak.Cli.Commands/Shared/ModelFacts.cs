@@ -51,9 +51,10 @@ internal sealed class ModelFacts
 
     public required IReadOnlyList<string> Notes { get; init; }
 
-    /// <summary>Reads what <paramref name="local"/> holds.</summary>
-    public static ModelFacts Read(ModelCache.Local local)
+    /// <summary>Reads what <paramref name="local"/> holds, its family among <paramref name="context"/>'s (the plug-ins', then the tool's: <see cref="ToolFamilies.Of"/>).</summary>
+    public static ModelFacts Read(ModelCache.Local local, CommandContext? context = null)
     {
+        var families = ToolFamilies.Of(context);
         string folder = local.Folder;
         string configPath = Path.Combine(folder, "config.json");
         if (!File.Exists(configPath))
@@ -68,9 +69,10 @@ internal sealed class ModelFacts
         string? problem = null;
         try
         {
-            // The family that states the checkpoint's own name: the built-in families walked, each one's names compared.
-            var family = Idrak.Vision.Plugins.BuiltInVisionFamilies.All.Families.FirstOrDefault(f => f.Names.Contains(architecture, StringComparer.Ordinal))
-                ?? throw new NotSupportedException($"No built-in family states the name '{architecture}'.");
+            // The family that states the checkpoint's own name: the plug-ins' families, then the tool's, walked, each one's
+            // names compared.
+            var family = families.Families.FirstOrDefault(f => f.Names.Contains(architecture, StringComparer.Ordinal))
+                ?? throw new NotSupportedException($"The family '{architecture}' is not registered: none of the families handed over states it ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
             spec = family.Spec(config, notes);
         }
         catch (Exception e) when (e is NotSupportedException or KeyNotFoundException or InvalidDataException or InvalidOperationException or NullReferenceException or FormatException)
@@ -94,7 +96,7 @@ internal sealed class ModelFacts
 
         try
         {
-            using var store = ModelCache.OpenTensors(local.File is null ? folder : local.Folder);
+            using var store = ModelCache.OpenTensors(local.File is null ? folder : local.Folder, context);
             tensors.AddRange(store.Names.Select(n => (n, store.ShapeOf(n))));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or NotSupportedException or KeyNotFoundException)
@@ -106,7 +108,7 @@ internal sealed class ModelFacts
         try
         {
             var tokenizer = PretrainedTokenizers.TryLoad(folder);
-            if (JinjaChatTemplate.Load(folder, tokenizer, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats) is { } chat)
+            if (JinjaChatTemplate.Load(folder, tokenizer, families.ToolCallFormats) is { } chat)
             {
                 template = chat.Source;
                 templateSource = File.Exists(Path.Combine(folder, "chat_template.jinja")) ? "chat_template.jinja"

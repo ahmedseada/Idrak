@@ -32,9 +32,10 @@ internal static class Seq2SeqRun
 
     /// <summary>
     /// The architecture of <paramref name="folder"/> when its config.json names an encoder-decoder family's
-    /// (<see cref="PretrainedSeq2Seq"/>), else null (a decoder, a GGUF file, a folder without config.json).
+    /// (<see cref="PretrainedSeq2Seq"/>) among <paramref name="context"/>'s (the plug-ins', then the tool's), else null (a
+    /// decoder, a GGUF file, a folder without config.json).
     /// </summary>
-    public static string? Architecture(string folder)
+    public static string? Architecture(CommandContext context, string folder)
     {
         string file = Path.Combine(folder, "config.json");
         if (!Directory.Exists(folder) || !File.Exists(file))
@@ -43,9 +44,10 @@ internal static class Seq2SeqRun
         }
 
         // Whether the architecture is an encoder-decoder family's: its own name (config.json's "architectures") among the names
-        // the families handed over state (Idrak.Text.Plugins' encoder-decoder families), walked where the folder comes in.
+        // the families handed over state (the plug-ins', then Idrak.Text.Plugins' encoder-decoder families), walked where the
+        // folder comes in.
         string? name = (System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))?["architectures"] as System.Text.Json.Nodes.JsonArray)?.FirstOrDefault()?.GetValue<string>();
-        return name is not null && Idrak.Text.Plugins.BuiltInFamilies.All.Seq2SeqFamilies.Any(f => f.Names.Contains(name, StringComparer.Ordinal)) ? name : null;
+        return name is not null && ToolFamilies.Of(context, ToolFamilies.Text).Seq2SeqFamilies.Any(f => f.Names.Contains(name, StringComparer.Ordinal)) ? name : null;
     }
 
     /// <summary>The beam settings of the command line: the beams (1 when not given) and the length penalty.</summary>
@@ -115,7 +117,7 @@ internal static class Seq2SeqRun
         PretrainedSeq2SeqModel loaded;
         using (var progress = new ProgressLine(context, $"loading {model} on {device}", unit: ProgressUnit.Elapsed))
         {
-            loaded = PretrainedSeq2SeqModel.Load(folder, new PretrainedEncoderOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+            loaded = PretrainedSeq2SeqModel.Load(folder, new PretrainedEncoderOptions { Device = device, Families = ToolFamilies.Of(context, ToolFamilies.Text) });
             progress.Clear();
         }
 

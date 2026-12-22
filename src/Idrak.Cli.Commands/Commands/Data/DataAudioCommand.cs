@@ -390,7 +390,7 @@ internal sealed class DataAudioCommand : Command
     // Aligns `source` with the CTC model at `model` into DIR/alignments.jsonl: progress per batch, the notes, the count.
     private static string Align(CommandContext context, string model, SpeechSource source, string output)
     {
-        using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = context.Device, Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech });
+        using var recognizer = SpeechModels.Load(model, new SpeechModelOptions { Device = context.Device, Families = ToolFamilies.Speech(context) });
         var ctc = recognizer as ICtcSpeechModel
             ?? throw new UsageException($"--align {model} is a {recognizer.GetType().Name}: alignments come from a CTC speech model's best paths (an ICtcSpeechModel).");
         Directory.CreateDirectory(output);

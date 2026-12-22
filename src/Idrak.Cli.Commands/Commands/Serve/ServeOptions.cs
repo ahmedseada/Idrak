@@ -29,13 +29,17 @@ namespace Idrak.Cli.Commands.Serve;
 /// </summary>
 internal sealed record ServedModel(string Name, string Source, ModelChoices.ModelChoice Choice, string Path, string Folder, IChatTemplate? Template, JsonObject? Config)
 {
+    /// <summary>The vision family that reads its vision part (the plug-ins' or the tool's, found at startup), or null.</summary>
+    public Idrak.Models.Abstractions.IVisionFamily? VisionFamily { get; init; }
+
+    /// <summary>Whether an audio-language family (the plug-ins' or the tool's, found at startup) reads its audio part.</summary>
+    public bool AudioFamilyFound { get; init; }
+
     /// <summary>Whether its chat takes images.</summary>
-    public bool ReadsImages => Config is { } config && config["vision_config"] is JsonObject && Architecture(config) is { } architecture
-        && ModelChoices.VisionFamilyOf(architecture) is not null && Template?.PartKinds.Contains(ChatParts.Image) == true;
+    public bool ReadsImages => Config is { } config && config["vision_config"] is JsonObject && VisionFamily is not null && Template?.PartKinds.Contains(ChatParts.Image) == true;
 
     /// <summary>Whether its chat takes sounds.</summary>
-    public bool ReadsAudio => Config is { } config && Idrak.Audio.Abstractions.AudioFamilies.HasAudio(config) && Architecture(config) is { } architecture
-        && Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage.Any(f => string.Equals(f.Name, architecture, StringComparison.Ordinal));   // an audio part its family (the tool's) reads
+    public bool ReadsAudio => Config is { } config && Idrak.Audio.Abstractions.AudioFamilies.HasAudio(config) && AudioFamilyFound;
 
     /// <summary>The architecture name config.json gives (its first "architectures" entry), or null.</summary>
     public static string? Architecture(JsonObject config) => config["architectures"] is JsonArray { Count: > 0 } names ? (string?)names[0] : null;
@@ -387,18 +391,19 @@ internal static class ServeOptions
             }
 
             string path = ModelChoices.Resolve(context, choice.Model);
-            string folder = ModelCache.FormatOf(path).Prepare(path);
+            string folder = ModelCache.FormatOf(path, context).Prepare(path);
             var tokenizer = PretrainedTokenizers.TryLoad(folder);
-            var template = JinjaChatTemplate.Load(folder, tokenizer, Idrak.Text.Plugins.BuiltInFamilies.All.ToolCallFormats);
+            var template = JinjaChatTemplate.Load(folder, tokenizer, ToolFamilies.Of(context).ToolCallFormats);
             string configFile = System.IO.Path.Combine(folder, "config.json");
             var config = File.Exists(configFile) ? JsonNode.Parse(File.ReadAllText(configFile)) as JsonObject : null;
             try
             {
-                // A vision-language model is read by its own vision family, one of the tool's: none fails now, not on the first request.
-                if (config?["vision_config"] is JsonObject && ServedModel.Architecture(config) is { } architecture && ModelChoices.VisionFamilyOf(architecture) is null)
+                // A vision-language model is read by its own vision family, the plug-ins' or the tool's: none fails now, not on
+                // the first request.
+                if (config?["vision_config"] is JsonObject && ServedModel.Architecture(config) is { } architecture && ModelChoices.VisionFamilyOf(context, architecture) is null)
                 {
-                    throw new NotSupportedException($"The vision family '{architecture}' is not registered (the tool's: "
-                                                    + $"{string.Join(", ", ModelChoices.Families.VisionFamilies.SelectMany(f => f.Names))}).");
+                    throw new NotSupportedException($"The vision family '{architecture}' is not registered: none of the vision families handed over states it ("
+                                                    + $"{string.Join(", ", ModelChoices.Families(context).VisionFamilies.SelectMany(f => f.Names))}).");
                 }
             }
             catch (NotSupportedException e)
@@ -407,7 +412,7 @@ internal static class ServeOptions
             }
 
             // An encoder-decoder: served as one (weight choices it does not take refused now, as run does).
-            string? encoderDecoder = Seq2SeqRun.Architecture(folder);
+            string? encoderDecoder = Seq2SeqRun.Architecture(context, folder);
             if (encoderDecoder is not null)
             {
                 Seq2SeqRun.CheckChoice(choice, name, encoderDecoder);
@@ -417,7 +422,12 @@ internal static class ServeOptions
                 }
             }
 
-            models.Add(new ServedModel(name, source, choice, path, folder, template, config) { EncoderDecoder = encoderDecoder });
+            // The families that read its parts, the plug-ins' first: walked once here, each one's names compared.
+            string? named = config is null ? null : ServedModel.Architecture(config);
+            var vision = named is not null && config?["vision_config"] is JsonObject ? ModelChoices.VisionFamilyOf(context, named) : null;
+            bool audio = named is not null && context.Plugins.OfType<Idrak.Audio.Abstractions.IAudioFamily>().Concat(Idrak.Audio.Plugins.BuiltInAudioFamilies.AudioLanguage)
+                .Any(f => string.Equals(f.Name, named, StringComparison.Ordinal));
+            models.Add(new ServedModel(name, source, choice, path, folder, template, config) { EncoderDecoder = encoderDecoder, VisionFamily = vision, AudioFamilyFound = audio });
         }
 
         foreach (string option in new[] { Seq2SeqRun.BeamsOption, Seq2SeqRun.LengthPenaltyOption })

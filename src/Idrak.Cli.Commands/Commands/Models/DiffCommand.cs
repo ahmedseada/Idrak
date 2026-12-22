@@ -125,5 +125,5 @@ internal sealed class DiffCommand : Command
     private static ITensorStore Open(CommandContext context, string name) =>
         File.Exists(name) && name.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase)
             ? SafeTensorsReader.Open(name)
-            : ModelCache.OpenTensors(ModelCache.Locate(context, name).Folder);
+            : ModelCache.OpenTensors(ModelCache.Locate(context, name).Folder, context);
 }

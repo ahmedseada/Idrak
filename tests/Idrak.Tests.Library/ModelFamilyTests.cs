@@ -23,7 +23,35 @@ internal abstract partial class Tests
         ("pretrained: Mistral, Qwen2, Gemma 2 and Gemma 3 configs read windows, soft-capping and scales; a Gemma 2 checkpoint loads", ModelFamilyConfigs),
         ("gguf: YaRN scaling keys are read and match the Hugging Face config with the same rope_scaling", GgufYarn),
         ("pretrained: Gemma3ForConditionalGeneration loads in its three tensor layouts and both config formats; a text prompt gives transformers' logits; the vision part is read as data", Gemma3VisionLanguageLoads),
+        ("families: FamilyProviders.Join puts providers' lists one after another (every list, the first provider's first; one provider as it is) and Of makes a provider of loose families; the tool's joined lists keep the text families' tool-call formats, chat templates and encoder-decoders; a name none states is not registered", FamilyProvidersJoin),
     ];
+
+    internal static void FamilyProvidersJoin(Device device)
+    {
+        CpuOnly(device);
+        IFamilyProvider text = Idrak.Text.Plugins.BuiltInFamilies.All;
+        var extra = PretrainedFamilies.CommonArchitecture((config, spec, _) => spec, ["JoinTestForCausalLM"]);
+        var loose = FamilyProviders.Of([extra]);
+        var joined = FamilyProviders.Join([loose, text]);
+        Check(ReferenceEquals(FamilyProviders.Join([text]), text) && loose.Families.SequenceEqual([extra]) && loose.GgufArchitectures.Count == 0 && FamilyProviders.Join([]).Families.Count == 0,
+            "one provider as it is; loose families alone; none: empty");
+        Check(joined.Families.SequenceEqual([extra, .. text.Families]) && joined.GgufArchitectures.SequenceEqual(text.GgufArchitectures)
+              && joined.GgufPreTokenizers.SequenceEqual(text.GgufPreTokenizers) && joined.GgufChatTemplates.SequenceEqual(text.GgufChatTemplates)
+              && joined.ToolCallFormats.SequenceEqual(text.ToolCallFormats) && joined.VisionFamilies.SequenceEqual(text.VisionFamilies)
+              && joined.EncoderFamilies.SequenceEqual(text.EncoderFamilies) && joined.Seq2SeqFamilies.SequenceEqual(text.Seq2SeqFamilies),
+            $"every list joined in order: {string.Join(", ", joined.Families.SelectMany(f => f.Names))}");
+        var tool = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All);
+        Check(tool.ToolCallFormats.SequenceEqual(text.ToolCallFormats) && tool.GgufChatTemplates.SequenceEqual(text.GgufChatTemplates)
+              && tool.Seq2SeqFamilies.SequenceEqual(text.Seq2SeqFamilies) && ReferenceEquals(tool.Families[^1], Idrak.Audio.Plugins.BuiltInAudioFamilies.Decoders[^1]),
+            "the vision families with the audio decoders keep the text families' tool-call formats, chat templates and encoder-decoders");
+        string folder = PretrainData("tiny-llama");
+        ThrowsNaming<NotSupportedException>(() => PretrainedModel.Load(folder, new PretrainedOptions { Device = Device.Cpu, Families = loose }).Dispose(),
+            "a family none of those handed over states", "The family 'LlamaForCausalLM' is not registered: none of the families handed over states it (JoinTestForCausalLM)");
+        ThrowsNaming<NotSupportedException>(() => PretrainedModel.Load(folder, new PretrainedOptions { Device = Device.Cpu }).Dispose(),
+            "no families handed over", "The family 'LlamaForCausalLM' is not registered: no family was handed over");
+        using var read = PretrainedModel.Load(folder, new PretrainedOptions { Device = Device.Cpu, Families = FamilyProviders.Join([loose, text]) });
+        Check(read.Architecture.Names.Contains("LlamaForCausalLM"), "found by its name in the joined lists");
+    }
 
     internal static void RopeScalingMethods(Device device)
     {

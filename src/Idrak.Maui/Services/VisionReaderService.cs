@@ -106,8 +106,8 @@ public sealed class VisionReaderService : IVisionReaderService
         if (VisionFamilyOf(_families, architecture) is null)
         {
             throw new NotSupportedException(_families is null
-                ? $"The checkpoint is a '{architecture}'; no vision family was handed over to read it (the app's IdrakMauiOptions.ModelFamilies)."
-                : $"The checkpoint is a '{architecture}'; none of the vision families handed over states that name ({string.Join(", ", _families.VisionFamilies.SelectMany(f => f.Names))}).");
+                ? $"The vision family '{architecture}' is not registered: no vision family was handed over (the app's IdrakMauiOptions.ModelFamilies)."
+                : $"The vision family '{architecture}' is not registered: none of the vision families handed over states it ({string.Join(", ", _families.VisionFamilies.SelectMany(f => f.Names))}).");
         }
 
         var spec = ChatModelService.FamilyOf(_families, architecture).Spec(config, []);

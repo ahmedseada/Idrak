@@ -29,7 +29,7 @@ internal sealed record BaseModelInfo(string Name, string? Folder, long? Paramete
                 return unknown;
             }
 
-            facts = ModelFacts.Read(local);
+            facts = ModelFacts.Read(local, context);
         }
         catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException or InvalidOperationException or InvalidDataException
                                       or NotSupportedException or UsageException or System.Text.Json.JsonException)

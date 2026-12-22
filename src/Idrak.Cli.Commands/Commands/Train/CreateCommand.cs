@@ -149,7 +149,7 @@ internal sealed class CreateCommand : Command
             model = PretrainedModel.Create(output, spec, architecture, files, new CreateOptions
             {
                 Device = Idrak.Abstraction.Device.Cpu, Seed = seed, InitStd = initStd > 0 ? initStd : null, Overwrite = context.Flag("--overwrite"),
-                Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.With(Idrak.Vision.Plugins.BuiltInVisionFamilies.All), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
+                Families = ToolFamilies.Of(context), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
                 ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
                 Vision = (JsonObject?)vision?.DeepClone(),
                 Parts = audio is null ? null : new Dictionary<string, JsonObject> { [Idrak.Abstraction.Generation.ChatParts.Audio] = (JsonObject)audio.DeepClone() },
@@ -196,13 +196,13 @@ internal sealed class CreateCommand : Command
         IDisposable model;
         var options = new Idrak.Audio.SpeechCreateOptions
         {
-            Device = Idrak.Abstraction.Device.Cpu, Seed = seed, Overwrite = context.Flag("--overwrite"), Families = Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech, SynthesisFamilies = Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis,
+            Device = Idrak.Abstraction.Device.Cpu, Seed = seed, Overwrite = context.Flag("--overwrite"), Families = ToolFamilies.Speech(context), SynthesisFamilies = ToolFamilies.Synthesis(context),
         };
-        bool synthesizer = Idrak.Audio.Abstractions.SpeechSynthesisModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Synthesis) is not null;
+        bool synthesizer = Idrak.Audio.Abstractions.SpeechSynthesisModels.FamilyOf(architecture, ToolFamilies.Synthesis(context)) is not null;
         try
         {
             // A recognizer when its family makes one from this description (ICreatableSpeechFamily.Creates), else a synthesizer's task.
-            if (Idrak.Audio.SpeechModels.FamilyOf(architecture, Idrak.Audio.Plugins.BuiltInAudioFamilies.Speech) is not Idrak.Audio.Abstractions.ICreatableSpeechFamily recognizer
+            if (Idrak.Audio.SpeechModels.FamilyOf(architecture, ToolFamilies.Speech(context)) is not Idrak.Audio.Abstractions.ICreatableSpeechFamily recognizer
                 ? synthesizer
                 : synthesizer && !recognizer.Creates(spec))
             {

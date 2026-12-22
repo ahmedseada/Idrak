@@ -442,10 +442,11 @@ public sealed class PretrainedModel : IDisposable
     /// </summary>
     public IPretrainedVision? Vision { get; }
 
-    // The refusal where none of `families` states `name` (the name a checkpoint calls itself by), naming the names they state.
+    // The refusal where none of `families` states `name` (the name a checkpoint calls itself by): not registered, naming
+    // the names they state.
     private static NotSupportedException Unstated(IFamilyProvider? families, string name) => new(families is null
-        ? $"The checkpoint is a '{name}'; no family was handed over to read it (give PretrainedOptions.Family, or PretrainedOptions.Families to match its name against)."
-        : $"The checkpoint is a '{name}'; none of the families handed over states that name ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
+        ? $"The family '{name}' is not registered: no family was handed over (give PretrainedOptions.Family, or PretrainedOptions.Families to match its name against)."
+        : $"The family '{name}' is not registered: none of the families handed over states it ({string.Join(", ", families.Families.SelectMany(f => f.Names))}).");
 
     /// <summary>
     /// The library's checkpoint format that opens <paramref name="path"/>, each asked in turn (its own test of the path):

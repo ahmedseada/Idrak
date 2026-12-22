@@ -250,7 +250,7 @@ internal abstract partial class Tests
         }
         catch (NotSupportedException e)
         {
-            Check(e.Message.Contains("'Gemma3ForConditionalGeneration'", StringComparison.Ordinal) && e.Message.Contains("none of the families handed over states that name", StringComparison.Ordinal),
+            Check(e.Message.Contains("The family 'Gemma3ForConditionalGeneration' is not registered: none of the families handed over states it", StringComparison.Ordinal),
                 $"the error names the architecture: {e.Message}");
         }
     }
