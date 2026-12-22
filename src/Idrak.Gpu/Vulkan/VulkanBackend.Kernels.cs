@@ -278,7 +278,9 @@ internal sealed partial class VulkanBackend : IKernelAvailability
                 });
             }
 
-            chosen = Tune(key, candidateList, formula, c => run(c, bound), replay, inPass, partsOf?.Invoke(bound));
+            // Weights rotated for a replay: a decoding step's product, whose tie (where no replay could be made) is re-timed by
+            // its uses' segments, never over whole prompt passes.
+            chosen = Tune(key, candidateList, formula, c => run(c, bound), replay, inPass, partsOf?.Invoke(bound), stepSized: rotated != 0);
         });
         return chosen;
     }

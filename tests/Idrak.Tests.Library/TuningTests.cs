@@ -17,6 +17,7 @@ internal abstract partial class Tests
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
+        ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart: a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
@@ -939,6 +940,79 @@ internal abstract partial class Tests
 
         Check(passes.Decided(p) && passes.Value(p) == 4 && passLanes.SequenceEqual([3, 4, 4, 3, 3, 4, 4, 3]),
             $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
+    }
+
+    // Pure (no device): the share test and the first round's give-up of a prompt's whole-pass sets (PassSpread,
+    // StepRetimes.GaveUp), and HipRetimes' passes on made-up times (as HIP's, CUDA's and Vulkan's PassBegins and PassEnds).
+    internal static void WholePassesTellApart(Device device)
+    {
+        CpuOnly(device);
+
+        // The first round's give-up: lanes 3 and 4, a lane's two passes 10.0 and 10.4 against 10.2 and 10.1 (medians 0.05 ms
+        // apart, a lane's own passes 0.4 ms apart): the passes cannot tell them; the head to head's winner, 3, stands.
+        var noisy = new StepRetimes(StepRetimes.PassChunks);
+        int n = noisy.Open([3, 4]);
+        float[] noisyTimes = [10.0f, 10.2f, 10.1f, 10.4f];                // the round's order: 3 4 4 3
+        int gave = -1;
+        for (long pass = 1; pass <= 4 && gave < 0; pass++)
+        {
+            noisy.Asked(n, pass);
+            if (noisy.Next(pass, out _) == n)
+            {
+                gave = noisy.Sample(noisyTimes[pass - 1]);
+            }
+        }
+
+        Check(gave == n && noisy.GaveUp(n) && noisy.Decided(n) && noisy.Value(n) == 3 && noisy.Active < 0,
+            $"a round whose lanes are closer than their own passes gives up, the head to head's winner standing ({gave}, gave up {gave >= 0 && noisy.GaveUp(n)}, {noisy.Value(n)})");
+        Check(StepRetimes.Indistinct([10.0f, 10.4f, 0, 0, 10.2f, 10.1f], 2, 2, 4) && !StepRetimes.Indistinct([10.0f, 10.05f, 0, 0, 9.7f, 9.72f], 2, 2, 4),
+            "lanes 0.05 ms apart with 0.4 ms between a lane's own passes: indistinct; 0.3 ms apart with 0.05 ms: told apart");
+
+        // The share test: clean passes of 512 positions at 1000 and 1002 ms (a 0.2 % spread); a set opened in pass 5.
+        var spread = new PassSpread();
+        Check(float.IsNaN(spread.Spread(512)) && !spread.TooSmall(0, 5, 512, out _, out _), "no clean pass yet: no spread, no test");
+        spread.Passed(512, 1000f);
+        Check(float.IsNaN(spread.Spread(512)), "one clean pass: no spread yet");
+        spread.Passed(512, 1002f);
+        Check(Math.Abs(spread.Spread(512) - 0.002f) < 1e-4f && float.IsNaN(spread.Spread(256)), $"two clean passes: their spread {spread.Spread(512)}; none at other positions");
+        spread.Opened(0, 5, 2f);                                             // a one-row head: 2 ms a use, once a pass
+        spread.Opened(1, 5, 2f);                                             // a layer's product: 2 ms a use, 28 uses a pass
+        spread.Opened(2, 5, 10f);                                            // a large product: 10 ms a use, 28 uses
+        spread.Opened(3, 5, float.NaN);                                      // no use time known
+        for (int i = 0; i < 27; i++)
+        {
+            spread.Used(1, 5);
+            spread.Used(2, 5);
+            spread.Used(2, 6);                                               // a later pass's uses count for none
+        }
+
+        bool headSmall = spread.TooSmall(0, 5, 512, out float headShare, out _), layerSmall = spread.TooSmall(1, 5, 512, out float layerShare, out _);
+        bool largeSmall = spread.TooSmall(2, 5, 512, out float largeShare, out _);
+        Check(headSmall && layerSmall && !largeSmall && !spread.TooSmall(3, 5, 512, out _, out _) && !spread.TooSmall(2, 6, 512, out _, out _),
+            $"shares {headShare:P3} and {layerShare:P3} too small for a 0.2 % spread, {largeShare:P3} not; no use time or another pass: no test");
+
+        // HipRetimes over made-up passes: two clean passes give the spread; the third measures two ties inside it.
+        var retimes = new Idrak.Gpu.Hip.HipRetimes();
+        var decided = new List<Idrak.Gpu.Hip.HipRetimes.Decided>();
+        foreach (float ms in new[] { 1000f, 1002f })
+        {
+            retimes.PassBegins(512, decided);
+            retimes.PassEnds(ms, decided);
+        }
+
+        var head = new TuneKey(TuneOp.ProductRoute, 7000, 1, 151936, 2048);
+        var large = new TuneKey(TuneOp.ProductRoute, 7000, 520, 2048, 2048);
+        retimes.PassBegins(512, decided);
+        int headCode = retimes.Open(head, [216, 233, 232], wholePasses: true, runMs: 2f);
+        int largeCode = retimes.Open(large, [16, 12], wholePasses: true, runMs: 100f);
+        retimes.Measured();                                                  // they were measured inside this pass: not clean
+        retimes.PassEnds(1300f, decided);
+        Check(StepRetimes.IsPassCode(headCode, out _) && StepRetimes.IsPassCode(largeCode, out _), "both opened over whole passes");
+        Check(decided.Count == 1 && decided[0].Key == head && PassRetimes.IsCode(decided[0].Value, out _) && retimes.Standing(decided[0].Value) == 216
+              && decided[0].How.Contains("whole passes could not tell its lanes apart", StringComparison.Ordinal)
+              && decided[0].How.Contains("segments from here", StringComparison.Ordinal),
+            $"the head's set goes to its uses' segments at its pass's end, the head to head's winner standing: {string.Join("; ", decided.Select(d => $"{d.Key.B} -> {d.Value}: {d.How}"))}");
+        Check(retimes.Undecided == 2, $"the large product's whole-pass set goes on, the head's segment set open ({retimes.Undecided} undecided)");
     }
 
     // Pure (no device): PassRetimes with a played device, as CudaBackend.Retime.cs drives it.

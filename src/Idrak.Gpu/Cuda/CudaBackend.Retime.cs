@@ -389,10 +389,15 @@ internal sealed unsafe partial class CudaBackend
     private bool _passOpen, _passMeasured, _passesMarked;
     private IntPtr _passStart, _passEnd;
 
+    // The clean passes' spread (every marked pass timed) and each whole-pass set's share of a pass: whether whole passes
+    // could tell its lanes apart (PassSpread; a set they could not goes to its uses' segments).
+    private PassSpread _passSpread = new();
+
     // Opens the re-time of a prompt's tie `lanes` (the head to head's winner first) for `key` over whole prompt passes: its
     // code for the record, or null where passes are not marked (no text generator's yet), IDRAK_CUDA_HIDE's retime.passes
-    // asks for segments, this backend follows another, or no place is free. Under the _tuned lock.
-    private int? OpenPassLocked(TuneKey key, int[] lanes)
+    // asks for segments, this backend follows another, or no place is free. `runMs`: one use's time from the measurement
+    // (NaN: not known), for the share test at the end of the pass it opens in. Under the _tuned lock.
+    private int? OpenPassLocked(TuneKey key, int[] lanes, float runMs = float.NaN)
     {
         if (!_passesMarked || _limits.PassTiesInSegments || _leader is not null)
         {
@@ -413,6 +418,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         (_passKeys[index], _passPositions[index]) = (key, 0);
+        _passSpread.Opened(index, _passes, runMs > 0 ? runMs : float.NaN);
         return StepRetimes.PassCode(index);
     }
 
@@ -423,6 +429,7 @@ internal sealed unsafe partial class CudaBackend
         if (_passOpen && _passThread == Environment.CurrentManagedThreadId)
         {
             _passSets.Asked(index, _passes);
+            _passSpread.Used(index, _passes);
         }
 
         return _passSets.Value(index);
@@ -458,19 +465,18 @@ internal sealed unsafe partial class CudaBackend
             SaveTuningAside();
         }
 
-        if (_passActive >= 0)
+        // Every marked pass is timed: the clean ones give the passes' spread the share test reads, the active set's turn its
+        // sample.
+        MakeCurrent();
+        if (_passStart == IntPtr.Zero)
         {
-            MakeCurrent();
-            if (_passStart == IntPtr.Zero)
-            {
-                Check(cuEventCreate(out _passStart, 0), nameof(cuEventCreate));
-                Check(cuEventCreate(out _passEnd, 0), nameof(cuEventCreate));
-            }
+            Check(cuEventCreate(out _passStart, 0), nameof(cuEventCreate));
+            Check(cuEventCreate(out _passEnd, 0), nameof(cuEventCreate));
+        }
 
-            using (UseStream())
-            {
-                Check(cuEventRecord(_passStart, _stream), nameof(cuEventRecord));
-            }
+        using (UseStream())
+        {
+            Check(cuEventRecord(_passStart, _stream), nameof(cuEventRecord));
         }
     }
 
@@ -488,11 +494,6 @@ internal sealed unsafe partial class CudaBackend
 
         _passOpen = false;
         int index = _passActive;
-        if (index < 0)
-        {
-            return;
-        }
-
         MakeCurrent();
         using (UseStream())
         {
@@ -504,14 +505,37 @@ internal sealed unsafe partial class CudaBackend
         bool save = false;
         lock (_tuned)
         {
-            if (!_passMeasured && _profile is null && _passSets.Holds(index) && !_passSets.Decided(index) && _passSets.AskedIn(index, _passes)
+            bool clean = !_passMeasured && _profile is null;
+            if (clean)
+            {
+                _passSpread.Passed(_passAt, ms);                            // the passes' own spread
+            }
+
+            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now.
+            for (int place = 0; place < StepRetimes.Capacity; place++)
+            {
+                if (_passSets.Holds(place) && !_passSets.Decided(place) && _passSpread.TooSmall(place, _passes, _passAt, out float share, out float spread))
+                {
+                    save |= ToSegmentsLocked(place, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"));
+                }
+            }
+
+            if (index >= 0 && clean && _passSets.Holds(index) && !_passSets.Decided(index) && _passSets.AskedIn(index, _passes)
                 && (_passPositions[index] == 0 || _passPositions[index] == _passAt))
             {
                 _passPositions[index] = _passAt;
                 int decided = _passSets.Sample(ms);
-                if (decided >= 0)
+                if (decided >= 0 && _passSets.GaveUp(decided))
                 {
-                    save = KeepPassLocked(decided);
+                    var lanes = _passSets.Lanes(decided);
+                    var medians = _passSets.Medians(decided);
+                    save |= ToSegmentsLocked(decided, "after a round, its lanes' passes closer than each lane's own: "
+                        + string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))));
+                }
+                else if (decided >= 0)
+                {
+                    save |= KeepPassLocked(decided);
                 }
             }
         }
@@ -520,6 +544,31 @@ internal sealed unsafe partial class CudaBackend
         {
             SaveTuningAside();
         }
+    }
+
+    // Whole-pass set `index` handed to its uses' segments for the uses still to come (whole passes could not tell its lanes
+    // apart, `why`): the segment set's code in the record (where its key still holds the pass set's), or the head to head's
+    // winner where no segment set can open; logged; the whole-pass set released. True where the record changed. Under the
+    // _tuned lock.
+    private bool ToSegmentsLocked(int index, string why)
+    {
+        var key = _passKeys[index];
+        var lanes = _passSets.Lanes(index);
+        int code = OpenRetimeLocked(key, lanes);
+        bool kept = _tuned.TryGetValue(key, out int held) && StepRetimes.IsPassCode(held, out int at) && at == index;
+        if (kept)
+        {
+            _tuned[key] = code;
+        }
+
+        if (LogTuning)
+        {
+            Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (whole passes could not tell its lanes apart ({why}): "
+                + (PassRetimes.IsCode(code, out _) ? "its uses' segments from here" : "the head to head's winner, no segment set free") + $") -> {lanes[0]}");
+        }
+
+        _passSets.Release(index);
+        return kept;
     }
 
     // Keeps whole-pass set `index`'s decision in the record (where its key still holds its code), logs it and releases the

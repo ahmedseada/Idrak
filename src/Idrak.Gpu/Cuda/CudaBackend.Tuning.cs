@@ -1118,6 +1118,7 @@ internal sealed unsafe partial class CudaBackend
         // that still changes nor one lucky or unlucky timing decides. Cold (flush != 0): each run is timed alone, after
         // the read that empties the L2 cache.
         var repeats = new int[list.Length];
+        float[]? runMs = null;                                             // each candidate's latest run time (whole runs only)
         var medians = LogTuning ? new float[list.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
 
@@ -1176,7 +1177,8 @@ internal sealed unsafe partial class CudaBackend
                     repeats[c] = TimingRepeats(TimeRuns(list[c], 1, run, flush, flushFloats, before), flush != 0);
                 }
 
-                chosen = list[TuneTiming.Choose(list, formula, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
+                runMs = new float[list.Length];
+                chosen = list[TuneTiming.Choose(list, formula, c => runMs[c] = TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
                     confirmation: confirmation, tied: tied)];
             }
         }
@@ -1185,9 +1187,11 @@ internal sealed unsafe partial class CudaBackend
             t_timing = false;
         }
 
+        // The winner's latest run time (a whole run, not a part's): a whole-pass set's share test reads it (PassSpread).
+        float chosenMs = runMs is null ? float.NaN : runMs[Array.IndexOf(list, chosen)];
         KeepMeasured(key, list, formula, chosen, medians, confirmation,
             $"{(flush != 0 ? "cold L2" : "warm")}{(flush != 0 && before is not null ? ", each run after a norm" : "")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}",
-            tied, inPass, tiedOut: tiedOut);
+            tied, inPass, tiedOut: tiedOut, runMs: chosenMs);
         return chosen;
     }
 
@@ -1197,8 +1201,9 @@ internal sealed unsafe partial class CudaBackend
     // the set's code until the pass decides; `chosen` runs and is saved until then, and stands where the pass cannot).
     // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is refused: its choice used in this process only
     // (lent: never saved), and BusyRetried measures it again.
+    // `runMs`: the winner's run time from the measurement (NaN: not known), which a whole-pass set's share test reads.
     private void KeepMeasured(TuneKey key, int[] list, int formula, int chosen, float[]? medians, float[]? confirmation, string how, List<int>? tied = null,
-        bool inPass = false, bool step = false, List<int>? tiedOut = null)
+        bool inPass = false, bool step = false, List<int>? tiedOut = null, float runMs = float.NaN)
     {
         string? busy = CalibrateAfter();
         bool retimed = false, wholePasses = false;
@@ -1215,7 +1220,7 @@ internal sealed unsafe partial class CudaBackend
                 else if (inPass && tied is { Count: > 1 })
                 {
                     // Over whole prompt passes where a text generator marks them, else by its uses' segments in the pass.
-                    value = OpenPassLocked(key, [.. tied.Select(i => list[i])]) ?? OpenRetimeLocked(key, [.. tied.Select(i => list[i])]);
+                    value = OpenPassLocked(key, [.. tied.Select(i => list[i])], runMs) ?? OpenRetimeLocked(key, [.. tied.Select(i => list[i])]);
                     retimed = value != chosen;
                     wholePasses = StepRetimes.IsPassCode(value, out _);
                 }

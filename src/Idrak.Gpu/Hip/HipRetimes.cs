@@ -13,7 +13,11 @@ namespace Idrak.Gpu.Hip;
 /// prompt passes where a text generator marks them and the tie was measured inside one (Backend.PassBegins and PassEnds:
 /// StepRetimes' pass codes, one lane a pass, the pass timed on the device), else by its uses' segments in the pass
 /// (PassRetimes, each use a point on the device's work stream). The choice's record holds the set's code until the pass
-/// decides; the decision replaces it (<see cref="Decided"/>: the caller keeps it in its table and saves it). Pure: the
+/// decides; the decision replaces it (<see cref="Decided"/>: the caller keeps it in its table and saves it). Whole passes
+/// are kept only where they can tell the lanes apart: every marked pass is timed, the clean ones give the passes' spread
+/// (PassSpread), and a set whose share of a pass is too small for it at the end of the pass it opened in, or whose first
+/// round's lanes are closer than their own passes (StepRetimes.GaveUp), is re-timed by its uses' segments from then on.
+/// Pure: the
 /// device's clock and the passes' device times are handed in, so tests play passes on made-up clocks. Thread-safe; one per
 /// HIP device's table, shared by a cluster's followers (which read the lanes the sets stand for, unmarked).
 /// </summary>
@@ -34,6 +38,9 @@ internal sealed class HipRetimes
     private long _passes;
     private int _passActive = -1, _passAt, _passThread;
     private bool _passOpen, _passMeasured, _passesMarked;
+
+    // The clean passes' spread and each whole-pass set's share of a pass (whether whole passes could tell its lanes apart).
+    private readonly PassSpread _spread = new();
 
     /// <summary>A set's decision for the caller to keep: its choice's key, the lane decided and how (CUDA's log's words, IDRAK_TUNE_LOG).</summary>
     internal readonly record struct Decided(TuneKey Key, int Value, string How);
@@ -60,9 +67,10 @@ internal sealed class HipRetimes
     /// Opens the re-time of <paramref name="lanes"/> (the tie's lanes, its head to head's winner first) for
     /// <paramref name="key"/>: over whole prompt passes where <paramref name="wholePasses"/> and the tie was measured inside
     /// a marked prompt pass, else by its uses' segments. The code its record holds until decided, or the winner itself where
-    /// no place is free.
+    /// no place is free. <paramref name="runMs"/>: one use's device time from the measurement (NaN or 0: not known), which
+    /// a whole-pass set's share test reads.
     /// </summary>
-    internal int Open(TuneKey key, int[] lanes, bool wholePasses)
+    internal int Open(TuneKey key, int[] lanes, bool wholePasses, float runMs = float.NaN)
     {
         ArgumentNullException.ThrowIfNull(lanes);
         if (lanes.Length < 2)
@@ -84,6 +92,7 @@ internal sealed class HipRetimes
                 if (place >= 0)
                 {
                     (_passKeys[place], _passPositions[place]) = (key, 0);
+                    _spread.Opened(place, _passes, runMs > 0 ? runMs : float.NaN);
                     return StepRetimes.PassCode(place);
                 }
             }
@@ -135,6 +144,7 @@ internal sealed class HipRetimes
                 if (_passOpen && _passThread == Environment.CurrentManagedThreadId)
                 {
                     _passSets.Asked(pass, _passes);
+                    _spread.Used(pass, _passes);
                 }
 
                 return _passSets.Value(pass);
@@ -217,6 +227,21 @@ internal sealed class HipRetimes
             }
 
             _passOpen = false;
+            if (!_passMeasured)
+            {
+                _spread.Passed(_passAt, ms);                                // a clean pass: the passes' own spread
+            }
+
+            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now.
+            for (int place = 0; place < StepRetimes.Capacity; place++)
+            {
+                if (_passSets.Holds(place) && !_passSets.Decided(place) && _spread.TooSmall(place, _passes, _passAt, out float share, out float spread))
+                {
+                    ToSegments(place, string.Create(CultureInfo.InvariantCulture,
+                        $"its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"), decided);
+                }
+            }
+
             int index = _passActive;
             if (index < 0 || float.IsNaN(ms) || _passMeasured || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
                 || _passPositions[index] != 0 && _passPositions[index] != _passAt)
@@ -226,7 +251,13 @@ internal sealed class HipRetimes
 
             _passPositions[index] = _passAt;
             int done = _passSets.Sample(ms);
-            if (done >= 0)
+            if (done >= 0 && _passSets.GaveUp(done))
+            {
+                var medians = _passSets.Medians(done);
+                ToSegments(done, "after a round, its lanes' passes closer than each lane's own: "
+                    + string.Join(", ", _passSets.Lanes(done).Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))), decided);
+            }
+            else if (done >= 0)
             {
                 KeepPass(done, decided);
             }
@@ -296,6 +327,24 @@ internal sealed class HipRetimes
         string how = "tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time "
                      + string.Join(", ", lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")));
         decided.Add(new Decided(_passKeys[index], _passSets.Value(index), how));
+        _passSets.Release(index);
+    }
+
+    // Whole-pass set `index` handed to its uses' segments for the uses still to come (whole passes could not tell its lanes
+    // apart, `why`): the segment set's code as its record's value, or the head to head's winner where no segment place is
+    // free; the whole-pass set released. Under the gate.
+    private void ToSegments(int index, string why, List<Decided> decided)
+    {
+        var key = _passKeys[index];
+        var lanes = _passSets.Lanes(index);
+        int slot = _sets.Open(lanes);
+        if (slot >= 0)
+        {
+            _keys[slot] = key;
+        }
+
+        decided.Add(new Decided(key, slot >= 0 ? PassRetimes.Code(slot) : lanes[0],
+            $"whole passes could not tell its lanes apart ({why}): {(slot >= 0 ? "its uses' segments from here" : "the head to head's winner, no segment place free")}"));
         _passSets.Release(index);
     }
 

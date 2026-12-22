@@ -279,10 +279,15 @@ internal sealed partial class VulkanBackend
     private int _passActive = -1, _passAt, _passThread;
     private bool _passOpen, _passMeasured, _passesMarked;
 
+    // The clean passes' spread (every marked pass timed) and each whole-pass set's share of a pass: whether whole passes
+    // could tell its lanes apart (PassSpread; a set they could not goes to its uses' segments).
+    private PassSpread _passSpread = new();
+
     // Opens the re-time of a prompt's tie `lanes` (the head to head's winner first) for `key` over whole prompt passes: its
     // code, or null where passes are not marked, the device has no timestamps, IDRAK_VULKAN_HIDE's retime.passes asks for
-    // segments, this backend follows another or no place is free.
-    private int? OpenPass(VulkanTuneKey key, int[] lanes)
+    // segments, this backend follows another or no place is free. `runMs`: one use's time from the measurement (NaN: not
+    // known), for the share test at the end of the pass it opens in.
+    private int? OpenPass(VulkanTuneKey key, int[] lanes, float runMs = float.NaN)
     {
         if (!_passesMarked || VulkanHide.Process.PassTiesInSegments || _leader is not null || !DeviceTimestamps)
         {
@@ -305,6 +310,7 @@ internal sealed partial class VulkanBackend
             }
 
             (_passKeys[index], _passPositions[index]) = (key, 0);
+            _passSpread.Opened(index, _passes, runMs > 0 ? runMs : float.NaN);
             return StepRetimes.PassCode(index);
         }
     }
@@ -316,6 +322,7 @@ internal sealed partial class VulkanBackend
         if (_passOpen && _passThread == Environment.CurrentManagedThreadId)
         {
             _passSets.Asked(index, _passes);
+            _passSpread.Used(index, _passes);
         }
 
         return _passSets.Value(index);
@@ -342,10 +349,7 @@ internal sealed partial class VulkanBackend
             (_passActive, _passAt, _passThread, _passMeasured, _passOpen) = (active, positions, Environment.CurrentManagedThreadId, false, true);
         }
 
-        if (_passActive >= 0)
-        {
-            WriteTimestamp(PassStart, serial: true);
-        }
+        WriteTimestamp(PassStart, serial: true);                         // every marked pass: the passes' spread, the active set's sample
     }
 
     /// <summary>
@@ -361,11 +365,6 @@ internal sealed partial class VulkanBackend
 
         _passOpen = false;
         int index = _passActive;
-        if (index < 0)
-        {
-            return;
-        }
-
         WriteTimestamp(PassEnd, serial: false);
         lock (_gate)
         {
@@ -375,17 +374,61 @@ internal sealed partial class VulkanBackend
         float ms = (float)Elapsed(PassStart, PassEnd);
         lock (_tuned)
         {
-            if (!_passMeasured && _passSets.Holds(index) && !_passSets.Decided(index) && _passSets.AskedIn(index, _passes)
+            if (!_passMeasured)
+            {
+                _passSpread.Passed(_passAt, ms);                            // a clean pass: the passes' own spread
+            }
+
+            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now.
+            for (int place = 0; place < StepRetimes.Capacity; place++)
+            {
+                if (_passSets.Holds(place) && !_passSets.Decided(place) && _passSpread.TooSmall(place, _passes, _passAt, out float share, out float spread))
+                {
+                    ToSegmentsLocked(place, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"));
+                }
+            }
+
+            if (index >= 0 && !_passMeasured && _passSets.Holds(index) && !_passSets.Decided(index) && _passSets.AskedIn(index, _passes)
                 && (_passPositions[index] == 0 || _passPositions[index] == _passAt))
             {
                 _passPositions[index] = _passAt;
                 int decided = _passSets.Sample(ms);
-                if (decided >= 0)
+                if (decided >= 0 && _passSets.GaveUp(decided))
+                {
+                    var lanes = _passSets.Lanes(decided);
+                    var medians = _passSets.Medians(decided);
+                    ToSegmentsLocked(decided, "after a round, its lanes' passes closer than each lane's own: "
+                        + string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))));
+                }
+                else if (decided >= 0)
                 {
                     KeepPassLocked(decided);
                 }
             }
         }
+    }
+
+    // Whole-pass set `index` handed to its uses' segments for the uses still to come (whole passes could not tell its lanes
+    // apart, `why`): the segment set's code in the record (where its key still holds the pass set's), or the head to head's
+    // winner where no segment set can open; logged; the whole-pass set released. Under the _tuned lock.
+    private void ToSegmentsLocked(int index, string why)
+    {
+        var key = _passKeys[index];
+        var lanes = _passSets.Lanes(index);
+        int code = OpenRetime(key, lanes) ?? lanes[0];
+        if (_tuned.TryGetValue(key, out int held) && StepRetimes.IsPassCode(held, out int at) && at == index)
+        {
+            _tuned[key] = code;
+        }
+
+        if (LogTuning)
+        {
+            Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (whole passes could not tell its lanes apart ({why}): "
+                + (PassRetimes.IsCode(code, out _) ? "its uses' segments from here" : "the head to head's winner, no segment set free") + $") -> {lanes[0]}");
+        }
+
+        _passSets.Release(index);
     }
 
     // Keeps whole-pass set `index`'s decision (where its key still holds its code), logs it, stores it and releases the set.

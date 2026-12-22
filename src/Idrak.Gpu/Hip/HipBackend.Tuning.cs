@@ -88,8 +88,11 @@ internal sealed unsafe partial class HipBackend
     // the default (at `formula` among the candidates as their maker placed it; −1: the first) while it cannot be measured.
     // `inPass`: a stored product's choice asked once a product, whose tie is re-timed again in the real pass
     // (HipBackend.Retime.cs); a use of such a tie runs its turn's lane. `widen`: a very large stored product's (RowsLending)
-    // rows classes lent this many times as far (HipTuningTable.TryKnown); 0 for every other choice.
-    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false, double widen = 0)
+    // rows classes lent this many times as far (HipTuningTable.TryKnown); 0 for every other choice. `rows`: the product's
+    // rows (0: not a product's): one of a decoding step's size (at most the few-row lanes' GemvRows, such as a prompt's last
+    // position's head, which every decoding step runs too) has its tie re-timed by its uses' segments, in the decoding
+    // steps as in the passes, never over whole prompt passes, where its share of a pass is lost in the pass's own spread.
+    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false, double widen = 0, int rows = 0)
     {
         if (TryChosen(key, candidates, formula, out int fallback, widen))
         {
@@ -113,10 +116,15 @@ internal sealed unsafe partial class HipBackend
                 var tied = inPass && CanRetime ? new List<int>() : null;
                 var medians = LogTuning ? new float[candidates.Length] : null;
                 var confirmation = LogTuning ? new float[1] : null;
-                int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation);
+                var runMs = tied is null ? null : new float[candidates.Length];
+                int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs);
                 // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the
-                // set's code until the pass decides, the winner running until then.
-                int value = tied is { Count: > 1 } ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden) : chosen;
+                // set's code until the pass decides, the winner running until then; whole passes carry the winner's run
+                // time, which their share test reads (PassSpread).
+                bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
+                int value = tied is { Count: > 1 }
+                    ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)])
+                    : chosen;
                 table.Record(key, value);
                 table.Retimes.Measured();                                  // inside a prompt's pass: that pass is no sample
                 if (medians is not null)
@@ -173,7 +181,9 @@ internal sealed unsafe partial class HipBackend
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
     // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices;
     // `medians` and `confirmation` (where given) each candidate's median time to the formula's and the confirmation (the log's).
-    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null)
+    // `runMs` (where given): each candidate's latest timing's milliseconds a run.
+    private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null,
+        float[]? runMs = null)
     {
         using var use = UseStream();                                             // its events and runs: no recording begins among them
         MakeCurrent();
@@ -205,6 +215,11 @@ internal sealed unsafe partial class HipBackend
                 Check(hipEventSynchronize(_tuneEvents.End), nameof(hipEventSynchronize));
                 float ms;
                 Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
+                if (runMs is not null && Array.IndexOf(candidates, candidate) is int at and >= 0)
+                {
+                    runMs[at] = ms / Math.Max(count, 1);
+                }
+
                 return ms;
             }, tied, medians, confirmation);
         }

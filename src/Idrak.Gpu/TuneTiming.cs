@@ -406,6 +406,9 @@ internal static class TuneTiming
 /// at another epoch is recorded again before its chunks are timed. Fixed arrays, by place: no lookup.
 /// A second instance times a prompt's ties over whole prompt passes (<see cref="IsPassCode"/>: the backend's
 /// Backend.PassBegins and PassEnds): a pass is a chunk of one sample, each lane taking <see cref="PassChunks"/> passes.
+/// After a whole-pass set's first round (each lane's two passes, forwards then backwards) it gives up where its lanes'
+/// medians differ by less than their own pass-to-pass spread (<see cref="GaveUp"/>): the passes cannot tell them apart,
+/// and the backend re-times its uses by their segments from then on.
 /// </summary>
 internal sealed class StepRetimes
 {
@@ -430,6 +433,7 @@ internal sealed class StepRetimes
         public readonly int Chunks = chunks;
         public int Turn, Decided = -1;
         public long Asked = -1;
+        public bool GaveUp;
 
         public int OrderOf(int turn)
         {
@@ -522,6 +526,38 @@ internal sealed class StepRetimes
 
     /// <summary>Whether set <paramref name="index"/> is decided.</summary>
     internal bool Decided(int index) => _sets[index]!.Decided >= 0;
+
+    /// <summary>
+    /// Whether whole-pass set <paramref name="index"/> gave up after its first round (decided as the head to head's winner,
+    /// which it stands for): its lanes' passes could not tell them apart.
+    /// </summary>
+    internal bool GaveUp(int index) => _sets[index]!.GaveUp;
+
+    /// <summary>
+    /// Whether a round of passes cannot tell its lanes apart: <paramref name="samples"/> holds each of
+    /// <paramref name="lanes"/> lanes' <paramref name="perLane"/> pass times (a lane's at its place times
+    /// <paramref name="stride"/>); the lanes' medians differ by less than the largest spread between one lane's own passes.
+    /// </summary>
+    internal static bool Indistinct(ReadOnlySpan<float> samples, int lanes, int perLane, int stride)
+    {
+        float spread = 0, least = float.PositiveInfinity, most = float.NegativeInfinity;
+        Span<float> own = stackalloc float[perLane];
+        for (int i = 0; i < lanes; i++)
+        {
+            var passes = samples.Slice(i * stride, perLane);
+            float low = float.PositiveInfinity, high = float.NegativeInfinity;
+            foreach (float ms in passes)
+            {
+                (low, high) = (Math.Min(low, ms), Math.Max(high, ms));
+            }
+
+            passes.CopyTo(own);
+            float median = TuneTiming.Median(own);
+            (spread, least, most) = (Math.Max(spread, high - low), Math.Min(least, median), Math.Max(most, median));
+        }
+
+        return most - least < spread;
+    }
 
     /// <summary>The lane set <paramref name="index"/> stands for now: decided, its turn's while active, else the replay's winner.</summary>
     internal int Value(int index)
@@ -616,6 +652,22 @@ internal sealed class StepRetimes
 
         int was = set.Lanes[lane];
         set.Turn++;
+        int round = 2 * set.Lanes.Length;
+        if (set.Chunks > Halves && set.Turn == round && Indistinct(set.Samples, set.Lanes.Length, round / set.Lanes.Length, set.Chunks * Halves))
+        {
+            // Whole passes, after their first round (each lane's two passes): the lanes' medians closer than their own
+            // passes are to each other, so more passes would decide by the passes' noise. The head to head's winner stands.
+            (set.GaveUp, set.Decided) = (true, 0);
+            int gave = _active;
+            _active = -1;
+            if (set.Lanes[0] != was)
+            {
+                Epoch++;
+            }
+
+            return gave;
+        }
+
         if (!set.Done)
         {
             if (set.Lanes[set.OrderOf(set.Turn)] != was)
@@ -693,5 +745,118 @@ internal sealed class StepRetimes
         Array.Clear(_sets);
         _active = -1;
         Epoch++;
+    }
+}
+
+/// <summary>
+/// What tells, before a prompt's tie takes whole passes, whether they could tell its lanes apart (the owner's rule,
+/// 2026-12-22). A backend times every marked prompt pass; those no measurement ran inside, at one count of positions
+/// (the latest <see cref="Kept"/>), give the passes' own spread, (slowest − quickest) / median. A whole-pass set opened
+/// in a pass carries its use's device time from its measurement and counts its uses in that pass; at that pass's end its
+/// share of a pass is those uses' time over the passes' median, and where the tie bound's part of that share
+/// (1 − <see cref="TuneTiming.Margin"/>, 3 %) stays below the spread, the passes could not tell its lanes apart: the
+/// backend re-times it by its uses' segments instead. No spread yet (fewer than two passes), or no use time: no test,
+/// the set's first round tells (<see cref="StepRetimes.GaveUp"/>). Pure: times are handed in. Fixed arrays by place.
+/// </summary>
+internal sealed class PassSpread
+{
+    /// <summary>The latest clean passes kept, at one count of positions.</summary>
+    internal const int Kept = 8;
+
+    private readonly float[] _ms = new float[Kept];
+    private int _count, _next, _positions = -1;
+
+    // Each whole-pass set's pass it was opened in, its use's device time (NaN: not known) and its uses in that pass, by place.
+    private readonly long[] _openedIn = new long[StepRetimes.Capacity];
+    private readonly float[] _useMs = new float[StepRetimes.Capacity];
+    private readonly int[] _uses = new int[StepRetimes.Capacity];
+
+    /// <summary>Whole-pass set <paramref name="place"/> opened in pass <paramref name="pass"/>, one use of it taking <paramref name="useMs"/> (NaN: not known).</summary>
+    internal void Opened(int place, long pass, float useMs) => (_openedIn[place], _useMs[place], _uses[place]) = (pass, useMs, 1);
+
+    /// <summary>A use of whole-pass set <paramref name="place"/> in pass <paramref name="pass"/> (counted in the pass it was opened in).</summary>
+    internal void Used(int place, long pass)
+    {
+        if (_openedIn[place] == pass)
+        {
+            _uses[place]++;
+        }
+    }
+
+    /// <summary>A clean prompt pass of <paramref name="positions"/> positions took <paramref name="ms"/> on the device.</summary>
+    internal void Passed(int positions, float ms)
+    {
+        if (float.IsNaN(ms) || ms <= 0)
+        {
+            return;
+        }
+
+        if (positions != _positions)
+        {
+            (_positions, _count, _next) = (positions, 0, 0);
+        }
+
+        _ms[_next] = ms;
+        _next = (_next + 1) % Kept;
+        _count = Math.Min(_count + 1, Kept);
+    }
+
+    /// <summary>The clean passes' spread at <paramref name="positions"/> positions, (slowest − quickest) / median: NaN with fewer than two.</summary>
+    internal float Spread(int positions) => positions != _positions || _count < 2 ? float.NaN : (Max() - Min()) / Median();
+
+    /// <summary>The clean passes' median device time at <paramref name="positions"/> positions (ms), NaN with none.</summary>
+    internal float MedianMs(int positions) => positions != _positions || _count == 0 ? float.NaN : Median();
+
+    /// <summary>
+    /// At the end of pass <paramref name="pass"/> of <paramref name="positions"/> positions: whether whole-pass set
+    /// <paramref name="place"/>, opened in it, has too small a share of a pass for whole passes to tell its lanes apart.
+    /// <paramref name="share"/> and <paramref name="spread"/> say why (NaN where no test could be made: false).
+    /// </summary>
+    internal bool TooSmall(int place, long pass, int positions, out float share, out float spread)
+    {
+        (share, spread) = (float.NaN, float.NaN);
+        if (_openedIn[place] != pass || float.IsNaN(_useMs[place]))
+        {
+            return false;
+        }
+
+        spread = Spread(positions);
+        float median = MedianMs(positions);
+        if (float.IsNaN(spread) || !(median > 0))
+        {
+            return false;
+        }
+
+        share = _uses[place] * _useMs[place] / median;
+        return (1f - TuneTiming.Margin) * share < spread;
+    }
+
+    private float Min()
+    {
+        float least = float.PositiveInfinity;
+        for (int i = 0; i < _count; i++)
+        {
+            least = Math.Min(least, _ms[i]);
+        }
+
+        return least;
+    }
+
+    private float Max()
+    {
+        float most = float.NegativeInfinity;
+        for (int i = 0; i < _count; i++)
+        {
+            most = Math.Max(most, _ms[i]);
+        }
+
+        return most;
+    }
+
+    private float Median()
+    {
+        Span<float> held = stackalloc float[Kept];
+        _ms.AsSpan(0, _count).CopyTo(held);
+        return TuneTiming.Median(held[.._count]);
     }
 }

@@ -425,7 +425,7 @@ internal sealed unsafe partial class HipBackend
         int rowBytes, double widen)
     {
         int rows = MeasuredRows(LastCache, n, rowBytes);
-        return Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, rows, k, units, rowBytes), inPass: true, widen);
+        return Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, rows, k, units, rowBytes), inPass: true, widen, rows: m);
     }
 
     // A product whose weight reaches past SliceCaches times the device's last cache (its L2, as the device reports it) is
@@ -718,7 +718,7 @@ internal sealed unsafe partial class HipBackend
 
     // The experts' way measured at `key` (Tune's), apart from DescribedExperts so that its calls make no closure.
     private int MeasureExperts(TuneKey key, int[] runnable, DescribedState state, HipTypePlan plan, ExpertsCall call, Storage[] single, (Storage Gate, Storage Up)[] pairs) =>
-        Tune(key, runnable, 0, way => RunExperts(way, state, plan, call, single, pairs), inPass: true);
+        Tune(key, runnable, 0, way => RunExperts(way, state, plan, call, single, pairs), inPass: true, rows: call.Rows);
 
     // The experts' launches by way `way` (FormWays'); false where a grid passes the device's.
     private bool RunExperts(int way, DescribedState state, HipTypePlan plan, in ExpertsCall c, ReadOnlySpan<Storage> single, ReadOnlySpan<(Storage Gate, Storage Up)> pairs)
@@ -882,7 +882,7 @@ internal sealed unsafe partial class HipBackend
     private int MeasureAddNorm(TuneKey key, int[] runnable, DescribedState state, HipTypePlan plan, AddNormCall call)
     {
         DescribedProduct(-1, call.X, call.Weight, call.Y, call.M, call.N, call.K);
-        return Tune(key, runnable, 0, lane => RunAddNorm(lane, state, plan, call), inPass: true);
+        return Tune(key, runnable, 0, lane => RunAddNorm(lane, state, plan, call), inPass: true, rows: call.M);
     }
 
     // The pass by lane `lane` (Split: the product by its own lane then add_rms_norm_affine_f32; else 1 + a way of the pass's
@@ -1032,7 +1032,7 @@ internal sealed unsafe partial class HipBackend
             DescribedProduct(-1, x, values, output, m, columns, k);
         }
 
-        return Tune(key, runnable, 0, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, activation, hidden), inPass: true);
+        return Tune(key, runnable, 0, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, activation, hidden), inPass: true, rows: m);
     }
 
     // A grouped kernel's slot at way `way`: the grouped kernels' of `products` weights (activation −1) or the gate/up pair's.

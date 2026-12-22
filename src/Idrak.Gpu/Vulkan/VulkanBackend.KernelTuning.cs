@@ -402,9 +402,11 @@ internal sealed unsafe partial class VulkanBackend
     // (recorded and replayed over its weights rotated past the L2); else timed cold (each run after a read of twice the
     // L2), as a prompt's pass runs its products one after another, or warm where no L2 is measured. `inPass`: a tie of a
     // cold timing is re-timed inside the real pass (VulkanBackend.Retime.cs), where the caller asks the choice once a use
-    // (a product's lane at its dispatch); elsewhere head to head where it is timed.
+    // (a product's lane at its dispatch); elsewhere head to head where it is timed. `stepSized`: a decoding step's product
+    // (at most DecodeRows rows, such as a prompt's last position's head), whose tie is never re-timed over whole prompt
+    // passes, where its share of a pass is lost in the pass's own spread.
     private int Tune(VulkanTuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, VulkanReplay? replay = null, bool inPass = false,
-        VulkanParts? parts = null)
+        VulkanParts? parts = null, bool stepSized = false)
     {
         int fallback = candidates.IsEmpty ? 0 : candidates[Math.Max(formula, 0)];
         if (candidates.Length <= 1)
@@ -420,7 +422,7 @@ internal sealed unsafe partial class VulkanBackend
         long began = TuningBegan();
         try
         {
-            return TuneTimed(key, candidates, formula, run, replay, inPass, parts);
+            return TuneTimed(key, candidates, formula, run, replay, inPass, parts, stepSized);
         }
         finally
         {
@@ -444,7 +446,8 @@ internal sealed unsafe partial class VulkanBackend
     // every one whole, as before), so no submission holds the device much longer than the formula's choice's own run
     // (which the operation runs whole wherever nothing is measured): no candidate runs past the driver's time limit where
     // the formula does not, on any device, whatever the rows' count or length.
-    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, VulkanReplay? replay, bool inPass, VulkanParts? parts)
+    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, VulkanReplay? replay, bool inPass, VulkanParts? parts,
+        bool stepSized = false)
     {
         Interlocked.Increment(ref _measurements);
         var all = candidates.ToArray();
@@ -564,7 +567,7 @@ internal sealed unsafe partial class VulkanBackend
             {
                 CalibrateBefore();
                 chosen = (replay is not null ? MeasureReplayed(key, timed, counts, timedFormula, fallback, replay, phases) : null)
-                         ?? MeasureCold(key, timed, counts, timedFormula, fallback, run, inPass, phases);
+                         ?? MeasureCold(key, timed, counts, timedFormula, fallback, run, inPass, phases, stepSized);
                 return !_refusedNow;
             }, BusyCheck ? TuneTiming.BusyAttempts : 1);
             return chosen;
@@ -674,7 +677,7 @@ internal sealed unsafe partial class VulkanBackend
     // the read) and keeps the choice; a tie of a cold timing is re-timed inside the real pass. `formula`: the formula's
     // choice `fallback`'s position in `list`, −1 where it is not there (TuneTimed). `phases`: the measurement's phases so far
     // for the log (empty without IDRAK_TUNE_LOG), its settling and timing added.
-    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, Action<int> run, bool pass, string phases = "")
+    private int MeasureCold(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, Action<int> run, bool pass, string phases = "", bool stepSized = false)
     {
         var phase = LogTuning ? Stopwatch.StartNew() : null;
         Storage? flush = null;
@@ -710,10 +713,11 @@ internal sealed unsafe partial class VulkanBackend
             bool inPass = pass && flush is not null;
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
-            int chosen = list[TuneTiming.Choose(list, formula, i => (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
+            var runMs = new float[list.Length];                            // each candidate's latest run time: the share test's
+            int chosen = list[TuneTiming.Choose(list, formula, i => runMs[i] = (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
                 tied: tied)];
             return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, inPass, (flush is not null ? "cold L2" : "warm")
-                + Phases(phases, settledMs, warmedMs, phase));
+                + Phases(phases, settledMs, warmedMs, phase), runMs: runMs[Array.IndexOf(list, chosen)], stepSized: stepSized);
         }
         finally
         {
@@ -922,8 +926,10 @@ internal sealed unsafe partial class VulkanBackend
     // cannot). A measurement made while the device was busy (IDRAK_TUNE_BUSY) is used in this process only and measured
     // again. `formula`: the formula's choice `fallback`'s position in `list` (−1: not there), the pairs' reference (else the
     // first is), carried from where `list` was made (TuneTimed), for the log.
+    // `runMs`: the winner's run time from the measurement (NaN: not known), which a whole-pass set's share test reads;
+    // `stepSized`: a decoding step's product, its tie in a prompt's pass re-timed by segments, never over whole passes.
     private int KeepMeasured(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, int chosen, float[]? medians, List<int> tied,
-        bool inPass, string how, bool step = false)
+        bool inPass, string how, bool step = false, float runMs = float.NaN, bool stepSized = false)
     {
         string? busy = CalibrateAfter();
         _refusedNow = busy is not null;
@@ -947,7 +953,7 @@ internal sealed unsafe partial class VulkanBackend
             SaveTuning(key, chosen);
             retimed = true;
         }
-        else if (inPass && tied.Count > 1 && (OpenPass(key, [.. tied.Select(i => list[i])]) ?? OpenRetime(key, [.. tied.Select(i => list[i])])) is int code)
+        else if (inPass && tied.Count > 1 && ((stepSized ? null : OpenPass(key, [.. tied.Select(i => list[i])], runMs)) ?? OpenRetime(key, [.. tied.Select(i => list[i])])) is int code)
         {
             wholePasses = StepRetimes.IsPassCode(code, out _);              // over whole prompt passes where they are marked
             lock (_tuned)

@@ -201,8 +201,10 @@ internal sealed unsafe partial class HipBackend
         {
             if (Tuning.Keep(key, value) && LogTuning)
             {
+                // A set handed to segments holds their code: the lane it stands for until they decide.
+                int lane = HipRetimes.IsCode(value) ? Tuning.Retimes.Standing(value) : value;
                 Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}) -> {value}"));
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}) -> {lane}"));
             }
         }
 
@@ -229,14 +231,15 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        bool timed;
         lock (_retimeLock)
         {
-            timed = Tuning.Retimes.PassBegins(positions, _decided);
+            _ = Tuning.Retimes.PassBegins(positions, _decided);
             KeepDecided();
         }
 
-        _passTimed = timed && CanMeasure && CanRetime;
+        // Every marked pass is timed (two events): the clean ones give the passes' spread the share test reads, the active
+        // set's turn its sample.
+        _passTimed = CanMeasure && CanRetime;
         if (_passTimed)
         {
             MakeCurrent();

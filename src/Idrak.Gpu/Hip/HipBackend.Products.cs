@@ -186,7 +186,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     scratch ??= Allocate((int)(timed * mn), zeroed: true);
                     LaunchFloat(candidate, a, b, scratch, timed, m, n, k, transA, transB, beta, bias);
-                }, inPass: true);
+                }, inPass: true, rows: batch == 1 ? m : 0);
             }
             finally
             {
