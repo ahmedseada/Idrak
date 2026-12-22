@@ -28,6 +28,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: sharded optimizer state equals the unsharded weights after 3 steps: optimizer, gradients and parameters shards bit for bit with naive (3 ranks, Adam, buckets sent during the backward pass), within float rounding with ring and clipping; each rank's optimizer holds its own parameters' moments only", ClusterShardedEqualsUnsharded),
         ("cluster: a model whose training state is over the cap of one carved device trains across four with Shard = parameters, each rank holding its share (InUse per rank against the share, not growing over steps), the weights as the unsharded run's", ClusterShardedOverCap),
         ("cluster: a sharded Trainer's Checkpoint callback writes the whole weights (Shard = parameters, 3 ranks: every rank gathers them alike, rank 0 writes): last.ikw and best.ikw load as the unsharded run's weights bit for bit", ClusterShardedCheckpointCallback),
+        ("cluster: a parameters-sharded pretraining run that rebalances (after its first step, at any measured difference) keeps every rank's share even, and its loss gathers the head once a batch however many chunks it takes (5 rows a chunk): every rank gathers alike, the losses and checkpoint the unsharded run's bit for bit", ClusterShardedEvenShares),
         ("cluster: a sharded run resumes at the same world size: the pretrainer's checkpoint holds every rank's share of the optimizer state, and the resumed run's losses and weights are the uninterrupted run's", ClusterShardedResume),
         ("cluster: a late joiner in a sharded run takes its share (the weights and momentum moved from the ranks that held them): the run equals the run without the fault", ClusterShardedLateJoin),
         ("cluster: a bucket finished during the backward pass is staged to the host in the background, waited for by the reducing thread: the gradients bit-identical to the synchronous copy, the training thread not waiting for the copies", ClusterAsyncStaging),
@@ -326,6 +327,43 @@ internal abstract partial class DesktopTests : Tests
 
                 Check(moments == trained && state.ContainsKey("step"), $"Shard = {mode}: the checkpoint holds {moments} parameters' moments of {trained}, and the step count");
             }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // A rank of a parameters-sharded run gathers every module's weights in its forward and backward passes, a collective
+    // each: a share rebalanced by speed (more rows, more batches) or a loss in more chunks on one rank than another would
+    // call different collectives on different ranks. The run takes even shares, and the head's loss gathers it once.
+    private static void ClusterShardedEvenShares(Device device)
+    {
+        string folder = TempFolder("cluster-sharded-even");
+        try
+        {
+            string corpus = PretrainData("tokens.bin");
+            var even = DpOptions() with { Collective = "naive" };
+            var rebalancing = even with { RebalanceSteps = 1, RebalanceTolerance = 0 };
+            var sharded = rebalancing with { Shard = ShardMode.Parameters };
+            PretrainingOptions Options(ICollectives cluster, ClusterOptions options) => DpPretraining(corpus, 4, cluster, options) with { LossChunkRows = 5 };
+            List<string> Shares((float[] Losses, float[] Weights)[] _, List<string> traced) => [.. traced.Where(l => l.StartsWith("rows split by the ranks' measured speeds", StringComparison.Ordinal))];
+            var plainTrace = new List<string>();
+            var unshardedTrace = new List<string>();
+            var shardedTrace = new List<string>();
+            var plain = DpRun(DpTopology(device, 3), even, rank => DpPretrain(rank.Device, Options(rank.Collectives, even), Path.Combine(folder, $"plain-{rank.Rank}"),
+                rank.Rank == 0 ? plainTrace.Add : null));
+            var moved = DpRun(DpTopology(device, 3), rebalancing, rank => DpPretrain(rank.Device, Options(rank.Collectives, rebalancing), Path.Combine(folder, $"moved-{rank.Rank}"),
+                rank.Rank == 0 ? unshardedTrace.Add : null));
+            var split = DpRun(DpTopology(device, 3), sharded, rank => DpPretrain(rank.Device, Options(rank.Collectives, sharded), Path.Combine(folder, $"sharded-{rank.Rank}"),
+                rank.Rank == 0 ? shardedTrace.Add : null));
+            Console.WriteLine($"    losses: unsharded {string.Join(", ", plain[0].Losses)}; sharded {string.Join(", ", split[0].Losses)}");
+            Console.WriteLine($"    unsharded with the same rebalancing: {string.Join(" | ", Shares(moved, unshardedTrace).DefaultIfEmpty("no share moved"))}");
+            Check(Shares(moved, unshardedTrace).Count > 0, "unsharded, the same rebalancing moves the shares (the case the sharded run must not take)");
+            Check(Shares(split, shardedTrace).Count == 0, $"the sharded run's shares stay even: {string.Join(" | ", Shares(split, shardedTrace))}");
+            Check(split[0].Losses.SequenceEqual(plain[0].Losses), "the sharded run's losses are the unsharded run's bit for bit");
+            Check(split[0].Weights.Length > 0 && split[0].Weights.SequenceEqual(plain[0].Weights),
+                $"the sharded run's checkpoint is the unsharded run's bit for bit (largest gap {Gap(split[0].Weights, plain[0].Weights):G3})");
         }
         finally
         {

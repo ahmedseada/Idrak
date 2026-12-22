@@ -160,6 +160,11 @@ internal partial class GradientReduction : SyncCore
 
     public override string Name => _mode == ShardMode.None ? "all-reduce" : "sharded";
 
+    // A parameters-sharded rank gathers every module's weights in its forward and backward passes, a collective each, so
+    // every rank must run the same passes: the same share of each step's rows (more rows could be more batches, and more
+    // gathers on one rank than on the others).
+    protected override bool EvenShares => _mode == ShardMode.Parameters;
+
     /// <summary>The training thread's time queuing finished buckets during the backward pass (gathering or staging them).</summary>
     internal TimeSpan LaunchTime => TimeSpan.FromSeconds(_launchTicks / (double)Stopwatch.Frequency);
 

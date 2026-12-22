@@ -2926,7 +2926,17 @@ public static class FineTuner
         }
 
         var flat = hidden.Reshape(tokens.Size, hidden.Shape[^1]);
-        var result = loss(flat, head);
+        T result;
+
+        // The loss runs the head on its rows a chunk at a time, forward and backward, and a rank's chunks follow its trained
+        // tokens: the head's forward entered once around them all (and the module whose weights a tied head reads), so a
+        // parameters-sharded run gathers them once on every rank (the chunks find them whole) and gives them back after.
+        using (ForwardHooks.Enter(head.Module))
+        using ((head.Module as ITiedWeights)?.WeightsOf is { } tied ? ForwardHooks.Enter(tied) : null)
+        {
+            result = loss(flat, head);
+        }
+
         if (!checkpointing)
         {
             ActivationMemory.Release(flat);                                  // the loss read its rows; its backward scatters only

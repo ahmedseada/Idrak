@@ -327,10 +327,22 @@ internal abstract class SyncCore : IGradientSync
         }
     }
 
+    // Whether every rank keeps an even share of each step's rows whatever its speed: a run whose ranks must do the same
+    // work, each forward and backward a collective of its own (parameters sharded: every module's weights gathered).
+    protected virtual bool EvenShares => false;
+
     // Each rank's tokens per second over the steps since the last exchange, summed into one list every rank holds; the
     // shares follow them unless the ranks are within the tolerance of each other (then equal, so noise moves no rows).
+    // With even shares (EvenShares, alike on every rank) the shares stay even and nothing is exchanged.
     private void Rebalance()
     {
+        if (EvenShares)
+        {
+            _shares = [.. DrawShares.Even(World)];
+            _nextExchange = long.MaxValue;
+            return;
+        }
+
         var rates = new float[World];
         rates[Collectives.Rank] = _measuredTokens > 0 && _measuredSeconds > 0 ? (float)(_measuredTokens / _measuredSeconds) : 0f;
         Values.AllReduce(rates);
