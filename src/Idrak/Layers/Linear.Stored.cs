@@ -62,14 +62,56 @@ public sealed partial class Linear
         old?.Dispose();
     }
 
+    // Whether the float32 weight is a master made only so its device can compute (a float32 weight kept as stored where
+    // the device's products read no float32 rows: CheckpointWeights.ComputesAsMaster, Linear.MoveTo): it takes no gradient
+    // until a trainer makes it (TrainStored), as a weight kept as stored takes none.
+    private bool _computeMaster;
+
+    /// <summary>Whether the layer's float32 weight is a master made only so its device can compute, untrainable until a trainer converts it.</summary>
+    internal bool ComputeMaster => _computeMaster;
+
+    // The layer's weight marked a master made only so its device can compute, taking no gradient (a direct load onto a
+    // device whose products read no float32 rows).
+    internal Linear AsComputeMaster()
+    {
+        if (_weight is { } w)
+        {
+            w.RequiresGrad = false;
+            _computeMaster = true;
+        }
+
+        return this;
+    }
+
     /// <inheritdoc />
-    bool IStoredWeights.HoldsStored => _stored is not null || !FloatBias(this);
+    bool IStoredWeights.HoldsStored => _stored is not null || _computeMaster || !FloatBias(this);
 
     /// <inheritdoc />
     /// <remarks>The weight's float32 master [in, out] from the stored [out, in] values, and a bias kept as stored made float32 too.</remarks>
     void IStoredWeights.TrainStored()
     {
-        if (_stored is { } stored)
+        if (_stored is { Storage: { Evicted: true, Recompute: { } restore } } evicted)
+        {
+            // Unread on its device (a parameters shard's deferred model, DeferredTensors.StayDeferred): its master unread as
+            // well, made from the stored rows on its first restore, so a rank reads only the weights it holds.
+            var device = evicted.Device;
+            var type = evicted.Type;
+            int outputs = OutFeatures, inputs = InFeatures;
+            _weight = Tensor.Evicted([inputs, outputs], device, requiresGrad: true, storage =>
+            {
+                using var rows = Tensor.Empty([outputs, inputs], type, device, track: false);
+                restore(rows.Storage);
+                storage.Backend.Upload(HostParallel.Transpose(rows.ToArray(), outputs, inputs), storage);
+            });
+            _stored = null;
+            evicted.Dispose();
+        }
+        else if (_computeMaster && _weight is { } master)
+        {
+            master.RequiresGrad = true;                                    // trained now: the master takes gradients
+            _computeMaster = false;
+        }
+        else if (_stored is { } stored)
         {
             _weight = Tensor.Persistent(WeightValues(), [InFeatures, OutFeatures], stored.Device, requiresGrad: true);
             _stored = null;

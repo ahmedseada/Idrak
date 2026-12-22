@@ -210,6 +210,13 @@ internal abstract partial class Tests
         KeepCheckpoints = 0, Seed = 3, Cluster = cluster, ClusterOptions = options,
     };
 
+    // A pipeline stage's own tensors' bytes: its parameters and the weights its modules keep as stored (typed buffers: a
+    // float32 product weight a deferred or CPU load keeps [out, in]), each once.
+    internal static long StageOwnBytes(Idrak.Training.PipelineStage pipe) =>
+        pipe.Parameters.Concat(pipe.Modules.SelectMany(m => Idrak.Layers.ModuleExtensions.Descendants(m)).SelectMany(m => m.Buffers()).Where(b => b.Storage.Typed))
+            .Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>()
+            .Sum(t => t.Storage.Typed ? t.Type.ByteCount(t.Size) : (long)t.Size * sizeof(float));
+
     // A pretraining run's losses and its last checkpoint's weights (concatenated in name order).
     internal static (float[] Losses, float[] Weights) DpPretrain(Device device, PretrainingOptions options, string folder, Action<string>? trace = null, PretrainingCheckpoint? resume = null,
         string? model = null)

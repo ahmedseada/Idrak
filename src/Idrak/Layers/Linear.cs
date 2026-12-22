@@ -345,6 +345,21 @@ public sealed partial class Linear : Module, IAdaptableLinear, ITiedWeights, INa
     /// <inheritdoc />
     protected override void MoveTo(Device device)
     {
+        if (_stored is { } kept && kept.Type.Native == NativeKind.Float32 && !device.Backend.StoredFloat32 && kept.Device != device)
+        {
+            // A float32 weight kept as stored ([out, in]: a CPU load's, a deferred build's) going to a device whose products
+            // read no float32 rows (Backend.StoredFloat32 false: CUDA, Vulkan): its float32 master [in, out] there, as a
+            // direct load onto that device makes it; inside DeferredTensors.StayDeferred still unread, read on its first
+            // restore.
+            // A master made only so the device can compute takes no gradient (a move never changes what trains): a trainer
+            // turns it on (TrainStored).
+            _weight = DeferredTensors.TryMoveAsValues(kept, device, transposed: true, requiresGrad: false)
+                ?? Tensor.Persistent(HostParallel.Transpose(kept.ToArray(), OutFeatures, InFeatures), [InFeatures, OutFeatures], device, requiresGrad: false);
+            _stored = null;
+            _computeMaster = true;
+            kept.Dispose();
+        }
+
         _weight = _weight is null ? null : MoveTensor(_weight, device);
         _stored = _stored is null ? null : MoveTensor(_stored, device);
         Bias = Bias is null ? null : MoveTensor(Bias, device);

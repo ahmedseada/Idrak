@@ -449,10 +449,11 @@ public sealed partial class Tensor : IDisposable
     }
 
     // A tensor no scope captures whose memory is given back at once, its values made by `recompute` on its first restore
-    // (Backend.Restore): a deferred tensor moved inside DeferredTensors.StayDeferred.
-    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, bool requiresGrad, Action<Storage> recompute)
+    // (Backend.Restore): a deferred tensor moved inside DeferredTensors.StayDeferred, of `type` when given (a weight kept
+    // as stored keeps its type), else float32 values.
+    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, bool requiresGrad, Action<Storage> recompute, IElementType? type = null)
     {
-        var t = Empty(shape, device, track: false);
+        var t = type is null ? Empty(shape, device, track: false) : Empty(shape, type, device, track: false);
         device.Backend.Evict(t.Storage, recompute);
         t.RequiresGrad = requiresGrad;
         return t;

@@ -122,7 +122,11 @@ public static class DecoderBuilder
                     return Linear.FromStored(stored, b);
                 }
 
-                return Linear.FromWeights(Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
+                // A float32 weight a CPU would keep as stored, made a master only so this device can compute it: no gradient
+                // until a trainer makes it (a load for inference keeps a checkpoint's type).
+                var projection = Linear.FromWeights(Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
+                return tiedTable is null && weights is Idrak.Models.CheckpointWeights computed && computed.ComputesAsMaster($"{name}.weight", [outputs, inputs], runsOn ?? device)
+                    ? projection.AsComputeMaster() : projection;
             }
 
             Module Normalization(string name, int features)
@@ -142,8 +146,12 @@ public static class DecoderBuilder
                 ?? throw new InvalidDataException($"The weights have no 'embed.weight' [{spec.Vocabulary}, {spec.Dim}].");
 
             // A table its checkpoint stores in a type of its own stays as stored (a tied head then multiplies by it as stored).
-            var embedding = Embedding.FromWeights(weights?.ReadStored("embed.weight", [spec.Vocabulary, spec.Dim], device)
-                ?? Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
+            var keptTable = weights?.ReadStored("embed.weight", [spec.Vocabulary, spec.Dim], device);
+            var embedding = Embedding.FromWeights(keptTable ?? Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
+            if (keptTable is null && weights is Idrak.Models.CheckpointWeights tableWeights && tableWeights.ComputesAsMaster("embed.weight", [spec.Vocabulary, spec.Dim], device))
+            {
+                embedding.AsComputeTable();                                    // float32 values only so this device can compute: untrained as stored
+            }
             embedding.Name = "embed";
             created.Add(embedding);
 

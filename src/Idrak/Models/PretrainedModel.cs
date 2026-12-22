@@ -1229,9 +1229,11 @@ public sealed class PretrainedModel : IDisposable
             DeferredTensors.SetSource(stored.Tensor, name, values => (transposed ? store.ReadTransposed(name) : store.Read(name)).AsSpan(0, values.Length).CopyTo(values));
         }
 
-        if (Network.Parameters().FirstOrDefault(p => DeferredTensors.IsDeferred(p) && DeferredTensors.SourceOf(p) is null) is { } unread)
+        // A weight kept as stored is a buffer, not a parameter (Linear.Buffers): every typed one still deferred must have its
+        // source too, never read as zeros.
+        if (Network.Parameters().Concat(Network.Buffers().Where(b => b.Storage.Typed)).FirstOrDefault(p => DeferredTensors.IsDeferred(p) && DeferredTensors.SourceOf(p) is null) is { } unread)
         {
-            var owner = NamedModules().FirstOrDefault(m => m.Module.Parameters().Any(q => ReferenceEquals(q, unread)));
+            var owner = NamedModules().FirstOrDefault(m => m.Module.Parameters().Concat(m.Module.Buffers()).Any(q => ReferenceEquals(q, unread)));
             throw new InvalidDataException($"A deferred load cannot place the parameter {Tensor.FormatShape(unread.Shape)} of '{owner.Path}' ({owner.Module?.GetType().Name}): "
                 + "the architecture names no checkpoint tensor for it (PretrainedModel.StoredTensors). Load the model whole (PretrainedOptions.Deferred off, IDRAK_CLUSTER_OWN_TENSORS=0).");
         }

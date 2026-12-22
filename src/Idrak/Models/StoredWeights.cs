@@ -79,9 +79,9 @@ public static class StoredWeights
         ArgumentNullException.ThrowIfNull(module);
         foreach (var layer in module.Descendants().Prepend(module))
         {
-            if (layer is Linear { Stored: not null })
+            if (layer is Linear { Stored: not null } or Linear { ComputeMaster: true } or Embedding { ComputeTable: true })
             {
-                return true;
+                return true;                                               // (a master made only so the device can compute: untrained as stored)
             }
         }
 

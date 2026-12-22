@@ -410,7 +410,7 @@ internal abstract partial class Tests
             using var pipe = PipelineStage.Place(model.Network, rank.Collectives, options);
             long read = model.BytesRead ?? -1;
             long inUse = rank.Device.Backend.GetMemoryUsage().InUse - before;
-            long own = pipe.Parameters.Sum(p => (long)p.Size * sizeof(float));
+            long own = StageOwnBytes(pipe);
             foreach (var p in pipe.Parameters)
             {
                 p.RequiresGrad = true;

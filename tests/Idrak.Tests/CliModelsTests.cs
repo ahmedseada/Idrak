@@ -18,7 +18,9 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cli models: pull (transformers and GGUF, resume, dry run, offline), list, rm with --yes and --dry-run, against a local hub", CliModelsPullListRm),
         ("cli models: search keeps loadable models (the families and GGUF architectures it finds)", CliModelsSearch),
-        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: its logits those of the model loaded directly, within float32's rounding (its float32 weights multiplied as float32 masters, the direct load's as stored by the lane measured for their shape)", DeferredLoad),
+        ("pretrained: a model loaded deferred (PretrainedOptions.Deferred) builds on the deferred device, which holds no memory, and reads its tensors as it moves to the CPU: each weight in the direct load's form (its float32 product weights and table kept as stored, [out, in]) and its logits the direct load's, bit for bit", DeferredLoad),
+        ("pretrained: a model loaded deferred and moved to the device under test holds each weight in the form a direct load onto that device makes (float32 masters where its products read no float32 rows, Backend.StoredFloat32 false; kept as stored where they read them), with the direct load's logits", DeferredLoadOnDevice),
+        ("pretrained: a load for inference trains nothing until a trainer says so: a CPU load frozen and moved to the device under test stays untrainable (a master made there only so its products can compute takes no gradient), a direct load onto it holds no trainable product weight or table where its products read no float32 rows, and after Unfreeze one step gives every projection and the table a gradient", LoadedTrainability),
         ("model sources: a folder resolves as itself; another name goes to the first of the sources handed over that takes it (a .gguf file to ModelSource.Gguf's prepared folder, read through the families given); one none takes is refused naming them, a Hugging Face id naming Idrak.Data's source", ModelSources),
         ("cli models: show, inspect, verify, diff and memory read fixtures without loading", CliModelsReadOnly),
         ("cli models: alias set/list/rm in the config, read by every model argument", CliModelsAliases),
@@ -123,38 +125,110 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    // Each weight's form in `model`, by module path: a Linear's weight kept as stored (its type and shape) or its float32
+    // master, an Embedding's table typed (its type) or plain values.
+    private static string[] WeightForms(PretrainedModel model) =>
+    [
+        .. model.NamedModules().Select(m => m.Module switch
+        {
+            Idrak.Layers.Linear { Stored: { } kept } => $"{m.Path}: stored {kept.Type.Name} {Tensor.FormatShape(kept.Shape)} on {kept.Device}",
+            Idrak.Layers.Linear linear when linear.Parameters().FirstOrDefault() is { } w => $"{m.Path}: master {Tensor.FormatShape(w.Shape)} on {w.Device}",
+            Idrak.Layers.Embedding e when e.Parameters().FirstOrDefault() is { } t => $"{m.Path}: table {(t.Storage.Typed ? t.Type.Name : "values")} {Tensor.FormatShape(t.Shape)} on {t.Device}",
+            _ => null,
+        }).Where(f => f is not null).Cast<string>(),
+    ];
+
+    private static float[] DeferredLogits(PretrainedModel m, Device device)
+    {
+        using var noGrad = Autograd.NoGrad();
+        m.Network.Eval();
+        using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], device);
+        using var logits = m.Network.Forward(input);
+        return logits.ToArray();
+    }
+
     private static void DeferredLoad(Device device)
     {
         _ = device;
         string tiny = TestData("gguf/tiny-llama-hf");
         var families = Idrak.Text.Plugins.BuiltInFamilies.All;
-        float[] Logits(PretrainedModel m)
-        {
-            using var noGrad = Autograd.NoGrad();
-            m.Network.Eval();
-            using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], Device.Cpu);
-            using var logits = m.Network.Forward(input);
-            return logits.ToArray();
-        }
-
         using var direct = PretrainedModel.Load(tiny, new PretrainedOptions { Device = Device.Cpu, Families = families });
         using var deferred = PretrainedModel.Load(tiny, new PretrainedOptions { Deferred = true, Families = families });
-        var parameters = deferred.Network.Parameters().ToList();
+        var parameters = deferred.Network.Parameters().Concat(deferred.Network.Buffers().Where(b => b.Storage.Typed)).ToList();
         var on = Idrak.Abstraction.Devices.DeferredTensors.Device;
         Check(parameters.Count > 0 && parameters.All(Idrak.Abstraction.Devices.DeferredTensors.IsDeferred) && parameters.All(t => t.Device == on),
             $"built on the deferred device: {parameters.Count(Idrak.Abstraction.Devices.DeferredTensors.IsDeferred)} of {parameters.Count} deferred");
         Check(on.Type == DeviceType.Other && on.Ordinal == 0, $"the deferred device: {on.Type} {on.Ordinal}");
         deferred.Network.To(Device.Cpu);
-        Check(deferred.Network.Parameters().All(t => !Idrak.Abstraction.Devices.DeferredTensors.IsDeferred(t) && t.Device == Device.Cpu), "moved to the CPU, every tensor read");
-        // The deferred load binds each float32 weight as a float32 master [in, out] (MatMul's sums), the direct load keeps it
-        // as its checkpoint stores it, rows [out, in], multiplied by the lane measured for its shape (the float32 product's
-        // sums, or the described lane's in an order of their own): each within float32's rounding of the float64 sum, so the
-        // logits agree within 1e-5 of their largest magnitude, not bit for bit.
-        float[] got = Logits(deferred), expected = Logits(direct);
+        Check(deferred.Network.Parameters().Concat(deferred.Network.Buffers()).All(t => !Idrak.Abstraction.Devices.DeferredTensors.IsDeferred(t) && t.Device == Device.Cpu), "moved to the CPU, every tensor read");
+        // The deferred build keeps each float32 product weight as stored ([out, in] of float32), exactly as the direct CPU
+        // load does: the same forms, so the same products and the same bits.
+        string[] forms = WeightForms(deferred), expectedForms = WeightForms(direct);
+        Check(forms.Length > 0 && forms.SequenceEqual(expectedForms),
+            $"each weight in the direct load's form: {string.Join("; ", forms.Zip(expectedForms).Where(p => p.First != p.Second).Take(3).Select(p => p.First + " against " + p.Second))}");
+        Check(forms.Any(f => f.Contains(": stored float32 ", StringComparison.Ordinal)), $"its float32 product weights kept as stored: {string.Join("; ", forms.Take(3))}");
+        float[] got = DeferredLogits(deferred, Device.Cpu), expected = DeferredLogits(direct, Device.Cpu);
+        int differing = got.Zip(expected).Count(p => BitConverter.SingleToInt32Bits(p.First) != BitConverter.SingleToInt32Bits(p.Second));
+        Check(got.Length == expected.Length && differing == 0, $"the deferred model's logits are the direct one's bit for bit ({differing} of {got.Length} differ)");
+    }
+
+    // A deferred model moved to the device under test against a direct load onto it: the same forms (masters on a device
+    // whose products read no float32 rows), and the same logits (within float32's rounding across lanes a tuner may pick).
+    private static void DeferredLoadOnDevice(Device device)
+    {
+        string tiny = TestData("gguf/tiny-llama-hf");
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        using var direct = PretrainedModel.Load(tiny, new PretrainedOptions { Device = device, Families = families });
+        using var deferred = PretrainedModel.Load(tiny, new PretrainedOptions { Deferred = true, Families = families });
+        deferred.Network.To(device);
+        string[] forms = WeightForms(deferred), expectedForms = WeightForms(direct);
+        Check(forms.Length > 0 && forms.SequenceEqual(expectedForms),
+            $"{device}: each weight in the form a direct load onto it makes: {string.Join("; ", forms.Zip(expectedForms).Where(p => p.First != p.Second).Take(3).Select(p => p.First + " against " + p.Second))}");
+        bool rows = device.Backend.StoredFloat32;
+        Check(forms.Any(f => f.Contains(rows ? ": stored float32 " : ": master ", StringComparison.Ordinal)),
+            $"{device}: its float32 product weights {(rows ? "kept as stored" : "float32 masters")} (StoredFloat32 {rows}): {string.Join("; ", forms.Take(3))}");
+        float[] got = DeferredLogits(deferred, device), expected = DeferredLogits(direct, device);
         double scale = expected.Max(v => Math.Abs((double)v)), worst = got.Zip(expected).Max(p => Math.Abs((double)p.First - p.Second));
-        Check(got.Length == expected.Length && worst <= 1e-5 * scale,
-            $"the deferred model's logits are the direct one's within float32's rounding (largest difference {worst:G3}, logits up to {scale:G3})");
-        Console.WriteLine($"    the deferred model's logits within {worst:G3} of the direct load's (logits up to {scale:G3})");
+        Check(got.Length == expected.Length && worst <= 1e-5 * scale, $"{device}: the logits the direct load's (largest difference {worst:G3}, logits up to {scale:G3})");
+        Console.WriteLine($"    {device}: {forms.Length} weights in the direct load's forms; logits within {worst:G3}");
+    }
+
+    // A load for inference keeps a checkpoint's type and trains nothing until a trainer says so, on every device: a move
+    // never makes a weight trainable, a master made only so a device can compute takes no gradient, and the conversion
+    // every trainer calls (TrainStoredWeights through Unfreeze) makes what it trains take gradients.
+    private static void LoadedTrainability(Device device)
+    {
+        string tiny = TestData("gguf/tiny-llama-hf");
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        static IEnumerable<Tensor> ProductsAndTable(PretrainedModel m) => m.NamedModules().Select(x => x.Module).SelectMany(module => module switch
+        {
+            Idrak.Layers.Linear { Stored: { } kept } => [kept],
+            Idrak.Layers.Linear linear => linear.Parameters().Take(1),
+            Idrak.Layers.Embedding e => e.Parameters(),
+            _ => [],
+        });
+
+        using var moved = PretrainedModel.Load(tiny, new PretrainedOptions { Device = Device.Cpu, Families = families });
+        Idrak.Layers.ModuleExtensions.Freeze(moved.Network);
+        moved.Network.To(device);
+        Check(moved.Network.Parameters().All(p => !p.RequiresGrad), $"{device}: a frozen CPU load moved here stays untrainable ({moved.Network.Parameters().Count(p => p.RequiresGrad)} trainable)");
+
+        using var direct = PretrainedModel.Load(tiny, new PretrainedOptions { Device = device, Families = families });
+        var weights = ProductsAndTable(direct).ToList();
+        Check(weights.Count > 0 && weights.All(t => !t.RequiresGrad), $"{device}: a direct load holds no trainable product weight or table ({weights.Count(t => t.RequiresGrad)} of {weights.Count} trainable)");
+
+        // The trainer's conversion: every projection and the table take gradients, and one step gives each one.
+        Idrak.Layers.ModuleExtensions.Unfreeze(moved.Network);
+        var trained = ProductsAndTable(moved).ToList();
+        Check(trained.Count > 0 && trained.All(t => t.RequiresGrad), $"{device}: after Unfreeze every projection and the table train ({trained.Count(t => !t.RequiresGrad)} of {trained.Count} do not)");
+        moved.Network.Train();
+        using (var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], device))
+        {
+            var logits = moved.Network.Forward(input);
+            (logits * logits).Mean().Backward();
+        }
+
+        Check(trained.All(t => t.Grad is not null), $"{device}: one step gives every projection and the table a gradient ({trained.Count(t => t.Grad is null)} of {trained.Count} without)");
     }
 
     private static void ModelSources(Device device)

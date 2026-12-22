@@ -129,7 +129,24 @@ public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloada
     internal float[] WeightValues() => Weight.ToArray();
 
     /// <inheritdoc />
-    protected override void MoveTo(Device device) => _weight = _weight is null ? null : MoveTensor(_weight, device);
+    protected override void MoveTo(Device device)
+    {
+        if (_weight is { } table && table.Storage.Typed && table.Type.Native == NativeKind.Float32 && !device.Backend.StoredFloat32 && table.Device != device)
+        {
+            // A float32 table kept as stored (a CPU load's, a deferred build's) going to a device whose products read no
+            // float32 rows (Backend.StoredFloat32 false): plain float32 values there, as a direct load onto that device makes
+            // it; inside DeferredTensors.StayDeferred still unread, read on its first restore.
+            // Values made only so the device can compute take no gradient (a move never changes what trains): a trainer
+            // turns it on (TrainStored).
+            _weight = DeferredTensors.TryMoveAsValues(table, device, transposed: false, requiresGrad: false)
+                ?? Tensor.Persistent(table.ToArray(), [.. table.Shape], device, requiresGrad: false);
+            _computeTable = true;
+            table.Dispose();
+            return;
+        }
+
+        _weight = _weight is null ? null : MoveTensor(_weight, device);
+    }
 
     /// <inheritdoc />
     /// <remarks>"weight", the [vocabulary, dim] table.</remarks>
@@ -149,13 +166,40 @@ public sealed class Embedding : Module, INamedWeights, IStoredWeights, IOffloada
         old?.Dispose();
     }
 
+    // Whether the table is float32 values made only so its device can compute (a float32 table kept as stored where the
+    // device's products read no float32 rows): it takes no gradient until a trainer makes it (TrainStored).
+    private bool _computeTable;
+
+    /// <summary>Whether the table is float32 values made only so its device can compute, untrainable until a trainer converts it.</summary>
+    internal bool ComputeTable => _computeTable;
+
+    // The table marked float32 values made only so its device can compute, taking no gradient (a direct load onto a device
+    // whose products read no float32 rows).
+    internal Embedding AsComputeTable()
+    {
+        if (_weight is { } table)
+        {
+            table.RequiresGrad = false;
+            _computeTable = true;
+        }
+
+        return this;
+    }
+
     /// <inheritdoc />
-    bool IStoredWeights.HoldsStored => Stored;
+    bool IStoredWeights.HoldsStored => Stored || _computeTable;
 
     /// <inheritdoc />
     /// <remarks>The table's float32 master [vocabulary, dim] from its stored values.</remarks>
     void IStoredWeights.TrainStored()
     {
+        if (_computeTable && _weight is { } values)
+        {
+            values.RequiresGrad = true;                                    // trained now: the table takes gradients
+            _computeTable = false;
+            return;
+        }
+
         if (Stored && _weight is { } table)
         {
             _weight = Tensor.Persistent(table.ToArray(), [.. table.Shape], table.Device, requiresGrad: true);

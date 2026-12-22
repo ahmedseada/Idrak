@@ -443,7 +443,12 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     // (Backend.StoredFloat32).
     private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight, Device runsOn)
     {
-        if (Deferred || architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName) || !reader.ShapeOf(storedName).SequenceEqual(stored)
+        if (Deferred)
+        {
+            return DeferredKept(name, stored, writes, weight);
+        }
+
+        if (architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName) || !reader.ShapeOf(storedName).SequenceEqual(stored)
             || Adapter is not null && storedName.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(storedName[..^".weight".Length]))
         {
             return null;                                                    // read as float32 values (an adapter merges into those)
@@ -553,6 +558,48 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
         _readTicks += Stopwatch.GetTimestamp() - start;
         return kept;
+    }
+
+    // Whether the weight matrix `name` [stored] becomes a float32 master only so `runsOn` can compute it: kept as float32
+    // (its checkpoint's float32, or float32 asked), which a device whose products read no float32 rows
+    // (Backend.StoredFloat32 false) takes as a master [in, out] where the CPU keeps it as stored. A load for inference keeps
+    // a checkpoint's type, so such a master takes no gradient until a trainer makes it (TrainStoredWeights, Unfreeze,
+    // the pretrainers' trained parts).
+    internal bool ComputesAsMaster(string name, IReadOnlyList<int> stored, Device runsOn)
+    {
+        if (Deferred || stored.Count != 2 || runsOn.Backend.StoredFloat32 || architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName)
+            || !reader.ShapeOf(storedName).SequenceEqual(stored) || reader.AddedOffset(storedName) != 0
+            || Adapter is not null && storedName.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(storedName[..^".weight".Length]))
+        {
+            return false;
+        }
+
+        var type = reader.TypeOf(storedName);
+        int columns = stored[^1];
+        var target = Writes?.ForRow(columns) is { } asked && asked.ByteCount(2L * columns) == 2 * asked.ByteCount(columns) ? asked : type;
+        return target.Native == NativeKind.Float32;
+    }
+
+    // A deferred build's weight matrix its checkpoint stores as float32 (no offset, no adapter adding to it, no other type
+    // asked): kept as stored, [out, in] of float32, exactly as a direct load keeps one, a placeholder of no memory its
+    // source fills when it moves (PretrainedModel.BindDeferred). The build does not know its device, so the layer gives
+    // the weight that device's form when it lands (Linear.MoveTo, Embedding.MoveTo: float32 values where the device's
+    // products read no float32 rows, Backend.StoredFloat32). Anything else null: read as float32 values.
+    private Tensor? DeferredKept(string name, IReadOnlyList<int> stored, IElementType? writes, bool weight)
+    {
+        if (!weight || stored.Count != 2 || writes is not null || architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName)
+            || !reader.ShapeOf(storedName).SequenceEqual(stored) || reader.TypeOf(storedName).Native != NativeKind.Float32 || reader.AddedOffset(storedName) != 0
+            || Adapter is not null && storedName.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(storedName[..^".weight".Length]))
+        {
+            return null;
+        }
+
+        if (Used.Add(storedName))
+        {
+            Progress?.Read(storedName);
+        }
+
+        return Tensor.Empty([.. stored], Idrak.Abstraction.Types.F32.Type, DeferredTensors.Device, track: false);
     }
 
     // A tensor read as stored (no transposition, no adapter adding to it): its rows are the store's rows.

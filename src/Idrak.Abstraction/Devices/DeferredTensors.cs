@@ -112,6 +112,7 @@ public static class DeferredTensors
             return null;
         }
 
+        // A typed tensor (a float32 weight kept as stored: its words are its values) stays of its type.
         return Tensor.Evicted(tensor.Shape, device, tensor.RequiresGrad, storage =>
         {
             var values = ArrayPool<float>.Shared.Rent(Math.Max(1, deferred.Length));
@@ -123,6 +124,78 @@ public static class DeferredTensors
             finally
             {
                 ArrayPool<float>.Shared.Return(values);
+            }
+        }, tensor.Storage.Typed ? tensor.Type : null);
+    }
+
+    // A move of a deferred typed tensor (a float32 weight kept as stored: its words are its values) read now: its source read
+    // once whole, the tensor on `device` made of its type from those words a piece of rows at a time (a read a piece would
+    // read the whole source each time). Null for any other tensor (the caller moves it as any).
+    internal static Tensor? TryMoveTyped(Tensor tensor, Device device)
+    {
+        // Only a type whose words are its values (float32's: a value a word), whose rows are whole words at a row's offset.
+        if (tensor.Storage is not DeferredStorage { Typed: true } deferred || tensor.Rank == 0 || deferred.Length != tensor.Size
+            || tensor.Type.ByteCount(tensor.Size) != 4L * tensor.Size)
+        {
+            return null;
+        }
+
+        int n = deferred.Length, columns = n / Math.Max(1, tensor.Shape[0]);
+        var words = ArrayPool<float>.Shared.Rent(Math.Max(1, n));
+        try
+        {
+            deferred.Read(words.AsSpan(0, n));
+            // Each piece's words sliced first (a piece's bytes fit a span; the whole tensor's may pass 2 GiB).
+            return Tensor.Stored(tensor.Type, tensor.Shape, (first, count, destination) =>
+                MemoryMarshal.AsBytes(words.AsSpan(checked(first * columns), destination.Length / sizeof(float))).CopyTo(destination), device);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(words);
+        }
+    }
+
+    // A move of a deferred float32 tensor inside StayDeferred as float32 values (untyped), its [rows, cols] transposed to
+    // [cols, rows] when `transposed`: a weight kept as stored becoming its master, or a table becoming plain values, on a
+    // device whose products read no float32 rows (Linear.MoveTo, Embedding.MoveTo), still unread until its first restore.
+    // Null outside StayDeferred (the caller reads the values now).
+    internal static Tensor? TryMoveAsValues(Tensor tensor, Device device, bool transposed, bool requiresGrad)
+    {
+        if (_staying == 0 || tensor.Storage is not DeferredStorage { Source: not null } deferred || transposed && tensor.Rank != 2)
+        {
+            return null;
+        }
+
+        int rows = transposed ? tensor.Shape[0] : 0, cols = transposed ? tensor.Shape[1] : 0;
+        int[] shape = transposed ? [cols, rows] : [.. tensor.Shape];
+        return Tensor.Evicted(shape, device, requiresGrad, storage =>
+        {
+            int n = deferred.Length;
+            var values = ArrayPool<float>.Shared.Rent(Math.Max(1, n));
+            var turned = transposed ? ArrayPool<float>.Shared.Rent(Math.Max(1, n)) : null;
+            try
+            {
+                deferred.Read(values.AsSpan(0, n));
+                if (turned is not null)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        for (int c = 0; c < cols; c++)
+                        {
+                            turned[(long)c * rows + r] = values[(long)r * cols + c];
+                        }
+                    }
+                }
+
+                storage.Backend.Upload((turned ?? values).AsSpan(0, n), storage);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(values);
+                if (turned is not null)
+                {
+                    ArrayPool<float>.Shared.Return(turned);
+                }
             }
         });
     }
