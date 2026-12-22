@@ -12,8 +12,8 @@ namespace Idrak.Gpu.Hip;
 /// </summary>
 internal sealed class HipStorageSet(int which) : IEnumerable<HipStorage>
 {
-    /// <summary>The cold storages in device memory (candidates to move out), and those away in system memory.</summary>
-    public const int Cold = 0, Away = 1;
+    /// <summary>The cold storages in device memory (candidates to move out), those away in system memory, and those with a background copy under way.</summary>
+    public const int Cold = 0, Away = 1, Prefetched = 2;
 
     private readonly List<HipStorage> _members = [];
 
@@ -24,7 +24,15 @@ internal sealed class HipStorageSet(int which) : IEnumerable<HipStorage>
     public int Members => _members.Count;
 
     // The storage's own place in this set (−1: not a member).
-    private ref int Place(HipStorage storage) => ref Which == Cold ? ref storage.ColdPlace : ref storage.AwayPlace;
+    private ref int Place(HipStorage storage)
+    {
+        if (Which == Cold)
+        {
+            return ref storage.ColdPlace;
+        }
+
+        return ref Which == Away ? ref storage.AwayPlace : ref storage.PrefetchPlace;
+    }
 
     /// <summary>Whether <paramref name="storage"/> is a member (its own place read).</summary>
     public bool Holds(HipStorage storage) => Place(storage) >= 0;
@@ -59,6 +67,17 @@ internal sealed class HipStorageSet(int which) : IEnumerable<HipStorage>
         _members.RemoveAt(_members.Count - 1);
         place = -1;
         return true;
+    }
+
+    /// <summary>Empties the set.</summary>
+    public void Clear()
+    {
+        foreach (var storage in _members)
+        {
+            Place(storage) = -1;
+        }
+
+        _members.Clear();
     }
 
     public IEnumerator<HipStorage> GetEnumerator() => _members.GetEnumerator();

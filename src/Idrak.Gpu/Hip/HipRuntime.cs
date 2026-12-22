@@ -155,6 +155,10 @@ internal static unsafe class HipRuntime
         hipEventSynchronize = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventSynchronize));
         hipEventElapsedTime = (delegate* unmanaged<float*, IntPtr, IntPtr, int>)Optional(nameof(hipEventElapsedTime));
         hipEventQuery = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventQuery));   // a pass's points passed (HipBackend.Retime.cs)
+        // A stream waiting for another's event, and events without timing (HipBackend.Staging.cs's background copies; none:
+        // no prefetch, each layer's copies on the work stream).
+        hipStreamWaitEvent = (delegate* unmanaged<IntPtr, IntPtr, uint, int>)Optional(nameof(hipStreamWaitEvent));
+        hipEventCreateWithFlags = (delegate* unmanaged<IntPtr*, uint, int>)Optional(nameof(hipEventCreateWithFlags));
         hipGetErrorName = (delegate* unmanaged<int, byte*>)Optional(nameof(hipGetErrorName));
         hipStreamQuery = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipStreamQuery));   // polled waits (HipBackend.WaitStream)
         hipModuleUnload = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipModuleUnload));   // GCN modules given back (HipBackend.GcnFunction)
@@ -271,5 +275,7 @@ internal static unsafe class HipRuntime
     public static delegate* unmanaged<IntPtr, int> hipEventSynchronize;
     public static delegate* unmanaged<float*, IntPtr, IntPtr, int> hipEventElapsedTime;
     public static delegate* unmanaged<IntPtr, int> hipEventQuery;
+    public static delegate* unmanaged<IntPtr, IntPtr, uint, int> hipStreamWaitEvent;
+    public static delegate* unmanaged<IntPtr*, uint, int> hipEventCreateWithFlags;
     public static delegate* unmanaged<int, byte*> hipGetErrorName;
 }

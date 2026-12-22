@@ -268,6 +268,8 @@ internal abstract partial class Tests
             "a use on the group's thread takes the group's launch; another thread's, and any with no group open, the launches so far");
         Check(HipBackend.HideNames("retime.group", "retime.group") && !HipBackend.HideNames("retime.pass", "retime.group"), "IDRAK_HIP_HIDE names retime.group");
         Check(HipBackend.HideNames("retime.pass, offload", "offload") && !HipBackend.HideNames("retime.group", "offload"), "IDRAK_HIP_HIDE names offload");
+        Check(HipBackend.HideNames("stage, prefetch", "stage") && HipBackend.HideNames("stage, prefetch", "prefetch") && !HipBackend.HideNames("offload", "stage"),
+            "IDRAK_HIP_HIDE names stage and prefetch");
     }
 
     internal static void HipKernelPaths(Device device)

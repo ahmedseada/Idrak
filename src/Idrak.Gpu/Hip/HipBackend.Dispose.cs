@@ -27,6 +27,10 @@ internal sealed unsafe partial class HipBackend
 
         Bind();
         Note(hipStreamSynchronize(_stream), nameof(hipStreamSynchronize));    // queued work may still use its memory and kernels
+        if (_copyStream != IntPtr.Zero)
+        {
+            Note(hipStreamSynchronize(_copyStream), nameof(hipStreamSynchronize));   // background copies too (HipBackend.Staging.cs)
+        }
 
         // The kernels' modules: the set's, the plug-ins' and the kernels loaded alone.
         var modules = new List<IDisposable>();
@@ -78,6 +82,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         DestroyRetimeEvents();
+        Note(DestroyStaging(), "the background copies' stream and events");   // HipBackend.Staging.cs
         if (hipEventDestroy != null)
         {
             foreach (var (start, end) in new[] { _profileEvents, _tuneEvents })

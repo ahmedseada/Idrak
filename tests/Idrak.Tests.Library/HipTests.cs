@@ -33,7 +33,8 @@ internal abstract partial class Tests
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: offload: with ComputeResources.OffloadToHostMemory on and the device at its limit (ComputeResources.GpuMemoryLimit), new storages go to pinned system memory the device reads and writes in place: uploads, downloads, copies, fills, element-wise, row and product kernels over them give the CPU's values; the completion counters and the grid barrier never go there (device memory, or a failure naming them); IDRAK_HIP_HIDE's offload keeps the hard cap (an allocation past the limit fails); on HIP devices", HipOffloadSpills),
         ("hip device: offload moves (IMemoryOffload, HipBackend.Moves.cs): a storage moved to pinned system memory and back keeps its values and kernels read it in place there; one moved with keep stays at a Rebalance; after an allocation spilled past the limit, a cold storage (optimizer state) moves out first at the next Rebalance, its values kept; device-only storages never move; on HIP devices", HipOffloadMoves),
-        ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test and the moves run; on HIP devices", HipAddressReads),
+        ("hip device: offload staging (HipBackend.Staging.cs): offloaded storages staged get device copies a kernel reads, still offloaded, and go back to their pinned blocks when the token is disposed, the copies given back; prefetched ones are staged from the background copies; a prefetch never staged is dropped at the next Rebalance; IDRAK_HIP_HIDE's stage stages nothing; a storage released while staged gives both blocks back; on HIP devices", HipOffloadStaging),
+        ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test, the moves and the staging run; on HIP devices", HipAddressReads),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
         ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
         ("hip attention lanes: a prompt's lane (the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel, with and without the log-sum-exp) and the split over a table of ranges measured once a shape on the device (TuneOp.AttentionPath 200, TuneOp.DecodeSplits over tables), then read without measuring; every lane and count forced and the measured ones within float32 arithmetic of the float64 reference; on HIP devices", HipAttentionLanesMeasured),
@@ -664,6 +665,93 @@ internal abstract partial class Tests
             ComputeResources.GpuMemoryLimit = limit;
             ComputeResources.OffloadToHostMemory = offloading;
             HipBackend.OffloadHidden = hidden;
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+        }
+    }
+
+    // Staging and prefetch on HIP (HipBackend.Staging.cs): device copies for a layer's offloaded storages, the background
+    // copies, the drops, the hide switch and a release while staged.
+    internal static void HipOffloadStaging(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        var offload = device.Backend.Offload!;
+        bool stageHidden = HipBackend.StageHidden, prefetchHidden = HipBackend.PrefetchHidden, prefetching = ComputeResources.PrefetchOffloadedWeights;
+        var owned = new List<Storage>();
+        var random = new Random(31);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        float[] Down(Storage s, int n)
+        {
+            var values = new float[n];
+            hip.Download(s, values);
+            return values;
+        }
+
+        Storage Up(float[] values)
+        {
+            var s = hip.Allocate(values.Length, zeroed: false);
+            owned.Add(s);
+            hip.Upload(values, s);
+            return s;
+        }
+
+        try
+        {
+            (HipBackend.StageHidden, HipBackend.PrefetchHidden, ComputeResources.PrefetchOffloadedWeights) = (false, false, true);
+            const int N = 4099;
+            float[] a = Values(N), b = Values(N);
+            float[] sum = [.. a.Zip(b, (x, z) => x + z)];
+            Storage s = Up(a), t = Up(b), y = Up(new float[N]);
+            Check(offload.MoveToHost(s, keep: true) && offload.MoveToHost(t, keep: true), $"{device}: two storages moved to system memory");
+            long inUse = ComputeResources.GetMemoryUsage(device).InUse, staged0 = hip.StagedStorages;
+            using (var token = offload.Stage([s, t]))
+            {
+                Check(token is not null && !HipBackend.OnHost(s) && !HipBackend.OnHost(t) && offload.IsOffloaded(s) && hip.StagedStorages == staged0 + 2,
+                    $"{device}: staged, each on a device copy and still offloaded");
+                hip.Binary(BinaryOp.Add, s, t, y, N);
+                AssertClose(sum, Down(y, N), 0f, $"{device}: a kernel over the staged copies");
+            }
+
+            Check(HipBackend.OnHost(s) && HipBackend.OnHost(t), $"{device}: unstaged, back on their pinned blocks");
+            Check(ComputeResources.GetMemoryUsage(device).InUse <= inUse, $"{device}: the staged copies given back");
+            AssertClose(a, Down(s, N), 0f, $"{device}: the values kept through staging");
+
+            if (HipBackend.CanPrefetch)
+            {
+                long prefetched0 = hip.PrefetchedStorages;
+                offload.Prefetch([s, t]);
+                Check(hip.PrefetchedStorages == prefetched0 + 2, $"{device}: both copied in the background ({hip.PrefetchedStorages - prefetched0})");
+                using (var token = offload.Stage([s, t]))
+                {
+                    hip.Binary(BinaryOp.Add, s, t, y, N);
+                    AssertClose(sum, Down(y, N), 0f, $"{device}: a kernel over the prefetched copies, staged");
+                }
+
+                offload.Prefetch([s]);
+                offload.Rebalance(makeRoom: false);
+                Check(HipBackend.OnHost(s) && ComputeResources.GetMemoryUsage(device).InUse <= inUse, $"{device}: a prefetch never staged dropped at the next Rebalance, its copy given back");
+            }
+
+            HipBackend.StageHidden = true;
+            Check(offload.Stage([s]) is null && HipBackend.OnHost(s), $"{device}: IDRAK_HIP_HIDE's stage makes no device copies");
+            HipBackend.StageHidden = false;
+
+            var held = offload.Stage([t]);
+            owned.Remove(t);
+            t.Release();
+            held?.Dispose();
+            Check(ComputeResources.GetMemoryUsage(device).InUse <= inUse, $"{device}: a storage released while staged gave its copy back");
+        }
+        finally
+        {
+            (HipBackend.StageHidden, HipBackend.PrefetchHidden, ComputeResources.PrefetchOffloadedWeights) = (stageHidden, prefetchHidden, prefetching);
             foreach (var s in owned)
             {
                 s.Release();

@@ -18,9 +18,13 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
     public HipHostBlock? Host;
 
     // Offloading (HipBackend.Moves.cs; Storage's OffloadPriority and KeepOnHost), under the pool lock: whether it never
-    // leaves device memory (AllocateDeviceOnly), and its places in the backend's cold and away sets (HipStorageSet; −1: none).
+    // leaves device memory (AllocateDeviceOnly); while staged, the pinned block it lives in (Pointer then on a device copy:
+    // HipBackend.Staging.cs); its background copy under way; and its places in the backend's cold, away and prefetched
+    // sets (HipStorageSet; −1: none).
     public bool DeviceOnly;
-    public int ColdPlace = -1, AwayPlace = -1;
+    public HipHostBlock? Home;
+    public (ulong Pointer, int Capacity, HipBackend.PrefetchBatch Batch)? PrefetchCopy;
+    public int ColdPlace = -1, AwayPlace = -1, PrefetchPlace = -1;
 }
 
 /// <summary>
@@ -426,24 +430,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     public override void Return(Storage storage)
     {
         var s = (HipStorage)storage;
-        long bytes = BlockBytes(s.Capacity);
-        if (s.Host is { } host)
-        {
-            lock (_pool)
-            {
-                if (IsDisposed)
-                {
-                    return;                                                // the dispose freed the block
-                }
-
-                ForgetLocked(s);                                           // offload bookkeeping (HipBackend.Moves.cs)
-                PushHostBlockLocked(host);                                 // reused in stream order, as a device block
-            }
-
-            _memory.Offloaded(-bytes);
-            return;
-        }
-
+        long bytes;
+        bool pinned;
         lock (_pool)
         {
             if (IsDisposed)
@@ -451,14 +439,29 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 return;                                                    // the dispose freed the block: nothing to keep
             }
 
-            ForgetLocked(s);                                               // offload bookkeeping (HipBackend.Moves.cs)
-            if (s.Pointer != 0)
+            // Offload bookkeeping first (HipBackend.Moves.cs): a staged storage gives back its device copy and points at
+            // its pinned block again, which is then the block to give back.
+            ForgetLocked(s);
+            bytes = BlockBytes(s.Capacity);
+            pinned = s.Host is not null;
+            if (s.Host is { } host)
+            {
+                PushHostBlockLocked(host);                                 // reused in stream order, as a device block
+            }
+            else if (s.Pointer != 0)
             {
                 PoolDeviceBlockLocked(s.Pointer, s.Capacity);
             }
         }
 
-        _memory.Returned(bytes);
+        if (pinned)
+        {
+            _memory.Offloaded(-bytes);
+        }
+        else
+        {
+            _memory.Returned(bytes);
+        }
     }
 
     // A device block back to the cache, or (freed while this thread records a graph) to the graph's blocks
@@ -480,7 +483,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         _poolSizes.Add(capacity);
     }
 
-    protected override void Detach(Storage storage) => (((HipStorage)storage).Pointer, ((HipStorage)storage).Host) = (0, null);
+    protected override void Detach(Storage storage) =>
+        (((HipStorage)storage).Pointer, ((HipStorage)storage).Host, ((HipStorage)storage).Home) = (0, null, null);
 
     protected override void Attach(Storage storage, Storage fresh)
     {

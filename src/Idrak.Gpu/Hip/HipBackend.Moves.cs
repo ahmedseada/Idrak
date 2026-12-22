@@ -17,7 +17,7 @@ namespace Idrak.Gpu.Hip;
 // - Before inference (KeepFree): cold storages move out until the device has its return headroom free.
 // - Returning: when the device has room again beyond the return headroom (ComputeResources.OffloadReturnHeadroom; the
 //   cache not counted, so a step's own activations are never pushed out), offloaded storages come back, hottest first.
-// - Staging and prefetching are not here yet: a layer's kernels read its offloaded weights in place over the bus.
+// - Staging and prefetching: HipBackend.Staging.cs (a staged storage counts as offloaded; it never moves while staged).
 internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOffload
 {
     IMemoryOffload IOffloadingBackend.MemoryOffload => this;
@@ -96,7 +96,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
         lock (_pool)
         {
-            return s.Pointer != 0 && s.Host is not null;
+            return s.Pointer != 0 && (s.Host is not null || s.Home is not null);
         }
     }
 
@@ -115,7 +115,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
                 return;
             }
 
-            if (s.Host is not null)
+            if (s.Host is not null || s.Home is not null)
             {
                 // Cold data that went to system memory when allocated is where it belongs: nothing to make room for.
                 if (priority > OffloadPriority.Hot && _away.Holds(s))
@@ -151,7 +151,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         using var use = UseStream();
         lock (_pool)
         {
-            if (s.Alive && !s.Evicted && s.Pointer != 0 && s.Host is not null)
+            if (s.Alive && !s.Evicted && s.Pointer != 0 && (s.Host is not null || s.Home is not null))
             {
                 s.KeepOnHost |= keep;
                 return true;
@@ -184,12 +184,13 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         using var use = UseStream();
         lock (_pool)
         {
-            if (s.Alive && !s.Evicted && s.Pointer != 0 && s.Host is null)
+            if (s.Alive && !s.Evicted && s.Pointer != 0 && s.Host is null && s.Home is null)
             {
                 return true;
             }
         }
 
+        DropPrefetches(all: true);
         return MoveIn(s, keepFree: 0, useCache: true, released: null);
     }
 
@@ -197,7 +198,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     {
         lock (_pool)
         {
-            if (_spilled == 0 && _awayCount == 0)
+            if (_spilled == 0 && _awayCount == 0 && _prefetched.Members == 0 && _stalePrefetches.Count == 0)
             {
                 return 0;                                                  // the usual case: nothing offloaded
             }
@@ -211,6 +212,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
         MakeCurrent();
         using var use = UseStream();
+        DropPrefetches(all: true);
         long spilled;
         lock (_pool)
         {
@@ -258,7 +260,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         long peak;
         lock (_pool)
         {
-            away = [.. _away.Where(a => !a.KeepOnHost).OrderBy(a => a.OffloadPriority).ThenByDescending(a => a.Length)];
+            away = [.. _away.Where(a => !a.KeepOnHost && a.Home is null).OrderBy(a => a.OffloadPriority).ThenByDescending(a => a.Length)];
             peak = _peakSpill;
         }
 
@@ -318,6 +320,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
             cold = [.. _cold.OrderByDescending(c => c.OffloadPriority).ThenByDescending(c => c.Length)];
         }
 
+        DropPrefetches(all: true);
         int moved = 0;
         long freed = 0;
         foreach (var c in cold)
@@ -347,20 +350,12 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         return usage.Limit is { } max ? Math.Min(room, max - usage.InUse) : room;
     }
 
-    /// <summary>Not yet on HIP (staging's piece): a layer's kernels read its offloaded weights in place.</summary>
-    public void Prefetch(IReadOnlyList<Storage> storages)
-    {
-    }
-
-    /// <summary>Not yet on HIP (staging's piece): no device copies; a layer's kernels read its offloaded weights in place.</summary>
-    public IDisposable? Stage(IReadOnlyList<Storage> storages) => null;
-
     // Moves a device storage to system memory (inside a move, the stream held); false when it cannot move now.
     private bool MoveOut(HipStorage s)
     {
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Host is not null || s.DeviceOnly || !MovableLocked)
+            if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Host is not null || s.Home is not null || s.DeviceOnly || !MovableLocked)
             {
                 return false;
             }
@@ -369,7 +364,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         var host = TakeHostBlock(s.Length);
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Host is not null || s.DeviceOnly || !MovableLocked)
+            if (!s.Alive || s.Evicted || s.Pointer == 0 || s.Host is not null || s.Home is not null || s.DeviceOnly || !MovableLocked)
             {
                 PushHostBlockLocked(host);
                 return false;
@@ -393,7 +388,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     {
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Host is null || !MovableLocked)
+            if (!s.Alive || s.Evicted || s.Host is null || s.Home is not null || !MovableLocked)
             {
                 return false;
             }
@@ -406,7 +401,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
 
         lock (_pool)
         {
-            if (!s.Alive || s.Evicted || s.Host is not { } old || !MovableLocked)
+            if (!s.Alive || s.Evicted || s.Host is not { } old || s.Home is not null || !MovableLocked)
             {
                 PoolDeviceBlockLocked(pointer, capacity);
                 _memory.Returned(BlockBytes(capacity));
@@ -483,9 +478,10 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
     }
 
     // Offload bookkeeping when a storage is released for good (from Return, under the pool lock; possibly on the finalizer
-    // thread, so no runtime calls).
+    // thread, so no runtime calls): a staged storage points at its pinned block again first (HipBackend.Staging.cs).
     private void ForgetLocked(HipStorage s)
     {
+        ForgetStagingLocked(s);
         _cold.Remove(s);
         if (_awayCount > 0 && _away.Holds(s))
         {
