@@ -951,9 +951,12 @@ internal abstract partial class Tests
                 float[] samplerLogits = Values(4 * vocabulary, -6f, 6f);
                 samplerLogits[vocabulary + 77] = float.PositiveInfinity;                               // a row of +∞: its +∞ tokens alone
                 string what = $"sampler over {vocabulary} tokens, top-k {topK}, top-p {topP}, min-p {minP}";
-                (float[] Ids, float[] Stats) Sample(Backend b)
+                // The ids int32 words (the device's index type, as TokenSampler's), read back as their words; float32 ids are
+                // not index words, so the kernels leave them to the host's path, which writes them as floats.
+                (float[] Ids, float[] Stats) Sample(Backend b, bool words = true)
                 {
-                    var (x, ids, stats) = (On(b, samplerLogits), On(b, new float[4]), On(b, new float[2 * 4 * 13]));
+                    var ids = words ? Keep(b.Allocate(Idrak.Abstraction.Types.I32.Type, 4, zeroed: true)) : On(b, new float[4]);
+                    var (x, stats) = (On(b, samplerLogits), On(b, new float[2 * 4 * 13]));
                     var steps = new[] { On(b, [0f]), On(b, [1f]) };
                     foreach (var step in steps)
                     {
@@ -966,7 +969,12 @@ internal abstract partial class Tests
                 var (cpuIds, cpuStats) = Sample(cpu);
                 (float[] Ids, float[] Stats) onHip = ([], []);
                 Wired(what, () => onHip = Sample(hip));
-                Check(onHip.Ids.SequenceEqual(cpuIds), $"{what}: tokens {string.Join(' ', onHip.Ids)}, the CPU's {string.Join(' ', cpuIds)}");
+                static string Tokens(float[] words) => string.Join(' ', words.Select(BitConverter.SingleToInt32Bits));
+                Check(onHip.Ids.Select(BitConverter.SingleToInt32Bits).SequenceEqual(cpuIds.Select(BitConverter.SingleToInt32Bits)),
+                    $"{what}: int32 tokens {Tokens(onHip.Ids)}, the CPU's {Tokens(cpuIds)}");
+                float[] cpuFloatIds = Sample(cpu, words: false).Ids, hipFloatIds = Sample(hip, words: false).Ids;
+                Check(hipFloatIds.SequenceEqual(cpuFloatIds) && cpuFloatIds.Select(v => (int)v).SequenceEqual(cpuIds.Select(BitConverter.SingleToInt32Bits)),
+                    $"{what}: float32 tokens (the host's path) {string.Join(' ', hipFloatIds)}, the CPU's {string.Join(' ', cpuFloatIds)}");
                 for (int i = 0; i < cpuStats.Length; i++)
                 {
                     bool id = i % 13 is 0 or 3 or 5 or 7 or 9 or 11;

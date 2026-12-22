@@ -388,7 +388,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         var settings = GcnKernels.SamplerSettings.Of(vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed, rows);
         bool candidates = topK > 0 && topK <= GcnKernels.CandidateSlots && vocabulary > 4 * GcnKernels.CandidateSlice;
         bool fits = vocabulary > 0 && rowStride >= 0 && rowOffset >= 0 && ShapeFits((long)(rows - 1) * rowStride + rowOffset + vocabulary);
-        if (!fits || !(candidates ? SampleCandidates(logits, ids, stats, step, rows, vocabulary, topK, minP, settings) : SampleWhole(logits, ids, stats, step, rows, vocabulary, settings)))
+        // The kernels write int32 tokens: ids that are not index words (float32, 64-bit) are the host's (Backend.IndexWords).
+        if (!fits || !IndexWords(ids) || !(candidates ? SampleCandidates(logits, ids, stats, step, rows, vocabulary, topK, minP, settings) : SampleWhole(logits, ids, stats, step, rows, vocabulary, settings)))
         {
             base.SampleRowsKernel(logits, ids, stats, step, rows, vocabulary, rowStride, rowOffset, temperature, topK, topP, minP, seed);
         }
