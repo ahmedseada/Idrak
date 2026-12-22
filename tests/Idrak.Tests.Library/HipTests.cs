@@ -31,6 +31,7 @@ internal abstract partial class Tests
         ("hip: no vendor ids or card names in the code of src/Idrak.Gpu/Hip, and GPU targets (gfx names) only in its instruction-set tables, GcnTargets*.cs (comments may name them)", HipNoVendorNames),
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
+        ("hip device: offload: with ComputeResources.OffloadToHostMemory on and the device at its limit (ComputeResources.GpuMemoryLimit), new storages go to pinned system memory the device reads and writes in place: uploads, downloads, copies, fills, element-wise, row and product kernels over them give the CPU's values; the completion counters and the grid barrier never go there (device memory, or a failure naming them); IDRAK_HIP_HIDE's offload keeps the hard cap (an allocation past the limit fails); on HIP devices", HipOffloadSpills),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
         ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
         ("hip attention lanes: a prompt's lane (the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel, with and without the log-sum-exp) and the split over a table of ranges measured once a shape on the device (TuneOp.AttentionPath 200, TuneOp.DecodeSplits over tables), then read without measuring; every lane and count forced and the measured ones within float32 arithmetic of the float64 reference; on HIP devices", HipAttentionLanesMeasured),
@@ -579,6 +580,124 @@ internal abstract partial class Tests
         float[] got = Shapes(device, out long calls);
         AssertClose(Shapes(Device.Cpu, out _), got, 0f, $"{device}: the permutation, the slice and the broadcast");
         Check(calls == 0, $"{device}: the permutation, the slice and the broadcast took the host fallback ({calls} host calls)");
+    }
+
+    // With offloading on and the HIP device at its limit, storages go to pinned system memory (HipBackend.Offload.cs) and
+    // every kind of work over them gives the CPU's values; device-only storages stay in device memory or fail naming themselves.
+    internal static void HipOffloadSpills(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        var cpu = CpuBackend.Instance;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool offloading = ComputeResources.OffloadToHostMemory, hidden = HipBackend.OffloadHidden;
+        var owned = new List<Storage>();
+        var random = new Random(23);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        try
+        {
+            ComputeResources.OffloadToHostMemory = true;
+            HipBackend.OffloadHidden = false;
+            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (64L << 10);
+            const int Rows = 37, Cols = 515, N = Rows * Cols;
+            Storage Spilled(float[] values)
+            {
+                var s = hip.Allocate(values.Length, zeroed: false);
+                owned.Add(s);
+                Check(HipBackend.OnHost(s), $"{device}: a storage past the limit lives in pinned system memory");
+                hip.Upload(values, s);
+                return s;
+            }
+
+            float[] a = Values(N), b = Values(N), w = Values(Cols * 9), gain = Values(Cols);
+            Storage ha = Spilled(a), hb = Spilled(b), hw = Spilled(w), hg = Spilled(gain), hy = Spilled(new float[N]), hp = Spilled(new float[Rows * 9]);
+            Check(ComputeResources.GetMemoryUsage(device).Offloaded > 0, $"{device}: the pinned blocks counted as offloaded");
+            float[] Down(Storage s, int n)
+            {
+                var values = new float[n];
+                hip.Download(s, values);
+                return values;
+            }
+
+            AssertClose(a, Down(ha, N), 0f, $"{device}: an upload and a download through pinned system memory");
+            hip.Binary(BinaryOp.Add, ha, hb, hy, N);
+            AssertClose([.. a.Zip(b, (x, y) => x + y)], Down(hy, N), 0f, $"{device}: an element-wise kernel over pinned system memory");
+            hip.RmsNormAffine(ha, hg, hy, Rows, Cols, 1e-6f, 1f);
+            var cy = cpu.Allocate(N, zeroed: false);
+            var ca = cpu.Allocate(N, zeroed: false);
+            var cg = cpu.Allocate(Cols, zeroed: false);
+            var cw = cpu.Allocate(Cols * 9, zeroed: false);
+            var cp = cpu.Allocate(Rows * 9, zeroed: false);
+            cpu.Upload(a, ca);
+            cpu.Upload(gain, cg);
+            cpu.Upload(w, cw);
+            cpu.RmsNormAffine(ca, cg, cy, Rows, Cols, 1e-6f, 1f);
+            var expected = new float[N];
+            cpu.Download(cy, expected);
+            AssertClose(expected, Down(hy, N), 1e-4f, $"{device}: a row kernel over pinned system memory");
+            hip.MatMul(ha, hw, hp, Rows, 9, Cols, false, false, 0f);
+            cpu.MatMul(ca, cw, cp, Rows, 9, Cols, false, false, 0f);
+            var product = new float[Rows * 9];
+            cpu.Download(cp, product);
+            AssertClose(product, Down(hp, Rows * 9), 1e-4f, $"{device}: the float32 product over pinned system memory");
+            hip.Copy(ha, hy, N);
+            AssertClose(a, Down(hy, N), 0f, $"{device}: a copy within pinned system memory");
+            hip.Fill(hy, N, 0.5f);
+            Check(Down(hy, N).All(v => v == 0.5f), $"{device}: a fill of pinned system memory");
+            foreach (var s in new[] { cy, ca, cg, cw, cp })
+            {
+                s.Release();
+            }
+
+            // Device-only storages (the kernels' atomics reach them): device memory while the limit has room for them, and
+            // a failure naming them once it has none, never pinned system memory.
+            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (64L << 10);
+            var counters = hip.AllocateDeviceOnly(4096, zeroed: true, "the completion counters");
+            owned.Add(counters);
+            Check(!HipBackend.OnHost(counters), $"{device}: the completion counters in device memory");
+            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse;
+            string? named = null;
+            try
+            {
+                owned.Add(hip.AllocateDeviceOnly(4096, zeroed: true, "the completion counters"));
+            }
+            catch (ResourceLimitExceededException e)
+            {
+                named = e.Message;
+            }
+
+            Check(named?.Contains("the completion counters", StringComparison.Ordinal) == true,
+                $"{device}: a full device fails the completion counters naming them, never system memory (got {named ?? "an allocation"})");
+
+            // IDRAK_HIP_HIDE's offload: the hard cap as before, an allocation past the limit fails, never system memory.
+            HipBackend.OffloadHidden = true;
+            string? capped = null;
+            try
+            {
+                var past = hip.Allocate(4096, zeroed: false);
+                owned.Add(past);
+                capped = HipBackend.OnHost(past) ? "pinned system memory" : "device memory past the limit";
+            }
+            catch (ResourceLimitExceededException)
+            {
+            }
+
+            Check(capped is null, $"{device}: with IDRAK_HIP_HIDE's offload an allocation past the limit fails (it went to {capped})");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.OffloadToHostMemory = offloading;
+            HipBackend.OffloadHidden = hidden;
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+        }
     }
 
     internal static void HipDeviceMatchesCpu(Device device)

@@ -74,6 +74,7 @@ internal sealed unsafe partial class HipBackend
             _deviceBlocks.Clear();
             _pool.Clear();
             _poolSizes.Clear();
+            Note(FreeHostBlocksLocked(), nameof(hipHostFree));             // and every pinned system block (HipBackend.Offload.cs)
         }
 
         DestroyRetimeEvents();

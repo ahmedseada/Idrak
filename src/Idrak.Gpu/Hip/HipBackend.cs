@@ -12,6 +12,10 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
 
     // The floats its block holds: the length, or more when a longer cached block served it (HipBackend.TakeCached).
     public int Capacity = capacity;
+
+    // The pinned system block it lives in, mapped into the device's address space (Pointer its device address); null:
+    // device memory (HipBackend.Offload.cs).
+    public HipHostBlock? Host;
 }
 
 /// <summary>
@@ -52,7 +56,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     internal sealed record HipDevice(int RuntimeOrdinal, HipDeviceLimits Limits, int RuntimeVersion, int DriverVersion);
 
     // A separate backend of the device (plan 23: a simulated cluster's devices carved from one HIP device): its own stream, pool
-    // and cap. HIP has no host offloading, so the cap is hard.
+    // and cap, and its own choice of offloading past it (SeparateBackendOptions.Offload, else the process's).
     internal static HipBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(Probe.Value.Devices[ordinal], options);
 
     // Whether this is a separate backend (CreateSeparate), which its caller disposes; the device's own lives for the process.
@@ -70,6 +74,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private HipBackend(HipDevice device, SeparateBackendOptions? separate = null)
     {
         _separate = separate is not null;
+        _offload = separate?.Offload;
         _device = device;
         MakeCurrent();
         IntPtr stream;
@@ -235,11 +240,24 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     /// <summary>Memory kept free on this HIP device (ComputeResources.GpuMemoryReserve, else a sixteenth of it, at least 256 MiB, as on CUDA).</summary>
     private long MemoryReserve => ComputeResources.GpuMemoryReserve ?? Math.Max(256L << 20, _device.Limits.TotalMemory / 16);
 
-    public override Storage Allocate(int length, bool zeroed)
+    public override Storage Allocate(int length, bool zeroed) => AllocateOn(length, zeroed, deviceOnly: false);
+
+    // A block of device memory, or (offloading, `deviceOnly` not set) pinned system memory when the device is at its limit
+    // or full (HipBackend.Offload.cs).
+    private Storage AllocateOn(int length, bool zeroed, bool deviceOnly)
     {
         MakeCurrent();
         long bytes = BlockBytes(length);
-        bool releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws when over the in-use limit
+        bool releaseCache;
+        try
+        {
+            releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws when over the in-use limit
+        }
+        catch (ResourceLimitExceededException) when (!deviceOnly && HostOffload)
+        {
+            return AllocateHost(length, zeroed);
+        }
+
         ulong pointer = 0;
         int capacity = length;
         lock (_pool)
@@ -263,7 +281,12 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 ReleaseCachedMemory();
             }
 
-            pointer = AllocateDevice(bytes);
+            pointer = AllocateDevice(bytes, spill: !deviceOnly && HostOffload);
+            if (pointer == 0)
+            {
+                return AllocateHost(length, zeroed);                        // the device is full: pinned system memory
+            }
+
             _memory.Allocated(bytes);
         }
 
@@ -339,8 +362,9 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     }
 
     // New device memory; a block fits when the HIP device keeps MemoryReserve free afterwards. Full: give back the cache and
-    // what unreachable tensors hold, and try once more.
-    private ulong AllocateDevice(long bytes)
+    // what unreachable tensors hold, and try once more; then 0 where the caller may `spill` to system memory, else the
+    // failure.
+    private ulong AllocateDevice(long bytes, bool spill = false)
     {
         bool Fits()
         {
@@ -371,11 +395,17 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
         if (result == ErrorOutOfMemory)
         {
+            if (spill)
+            {
+                return 0;
+            }
+
             nuint free = 0, total = 0;
             hipMemGetInfo(&free, &total);
             throw new ResourceLimitExceededException(
                 $"{Name} is out of memory: {bytes:N0} more bytes needed, {free:N0} of {total:N0} free with {MemoryReserve:N0} kept in reserve " +
-                $"({_memory.Usage}). Use smaller batches or shorter sequences.");
+                $"({_memory.Usage}). Use smaller batches or shorter sequences, or set ComputeResources.OffloadToHostMemory (IDRAK_OFFLOAD=1) " +
+                "to keep what does not fit in system memory (slower).");
         }
 
         Check(result, nameof(hipMalloc));
@@ -392,6 +422,22 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     {
         var s = (HipStorage)storage;
         long bytes = BlockBytes(s.Capacity);
+        if (s.Host is { } host)
+        {
+            lock (_pool)
+            {
+                if (IsDisposed)
+                {
+                    return;                                                // the dispose freed the block
+                }
+
+                PushHostBlockLocked(host);                                 // reused in stream order, as a device block
+            }
+
+            _memory.Offloaded(-bytes);
+            return;
+        }
+
         lock (_pool)
         {
             if (IsDisposed)
@@ -418,10 +464,11 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         _memory.Returned(bytes);
     }
 
-    protected override void Detach(Storage storage) => ((HipStorage)storage).Pointer = 0;
+    protected override void Detach(Storage storage) => (((HipStorage)storage).Pointer, ((HipStorage)storage).Host) = (0, null);
 
     protected override void Attach(Storage storage, Storage fresh) =>
-        (((HipStorage)storage).Pointer, ((HipStorage)storage).Capacity) = (((HipStorage)fresh).Pointer, ((HipStorage)fresh).Capacity);
+        (((HipStorage)storage).Pointer, ((HipStorage)storage).Capacity, ((HipStorage)storage).Host) =
+        (((HipStorage)fresh).Pointer, ((HipStorage)fresh).Capacity, ((HipStorage)fresh).Host);
 
     public override MemoryUsage GetMemoryUsage() => _memory.Usage;
 
@@ -456,6 +503,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             }
 
             _poolSizes.Clear();
+            FreeHostPoolLocked();                                          // the pooled pinned blocks too (HipBackend.Offload.cs)
         }
     }
 

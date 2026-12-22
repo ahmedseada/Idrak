@@ -40,13 +40,13 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     private Storage? _counters;
 
     // At least `count` zeroed completion counters (a larger buffer replaces a smaller one, which the pool takes back in
-    // stream order).
+    // stream order), in device memory only: the kernels' atomics reach them (HipBackend.Offload.cs).
     private Storage Counters(int count)
     {
         var current = _counters;
         if (current is null || current.Length < count)
         {
-            var larger = Allocate(Math.Max(count, 4096), zeroed: true);
+            var larger = AllocateDeviceOnly(Math.Max(count, 4096), zeroed: true, "the completion counters");
             current?.Release();
             _counters = current = larger;
         }

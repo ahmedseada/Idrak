@@ -161,6 +161,8 @@ internal static unsafe class HipRuntime
         // Pinned host memory for background copies (HipBackend.HostStaging.cs; none: CreateHostStaging gives null).
         hipHostMalloc = (delegate* unmanaged<void**, nuint, uint, int>)Optional(nameof(hipHostMalloc));
         hipHostFree = (delegate* unmanaged<void*, int>)Optional(nameof(hipHostFree));
+        // Mapped pinned memory's device address (HipBackend.Offload.cs; none: no offloading).
+        hipHostGetDevicePointer = (delegate* unmanaged<void**, void*, uint, int>)Optional(nameof(hipHostGetDevicePointer));
         hipEventDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipEventDestroy));
         hipStreamDestroy = (delegate* unmanaged<IntPtr, int>)Optional(nameof(hipStreamDestroy));   // a disposed separate backend's stream
 
@@ -251,6 +253,7 @@ internal static unsafe class HipRuntime
     public static delegate* unmanaged<IntPtr, int> hipModuleUnload;
     public static delegate* unmanaged<void**, nuint, uint, int> hipHostMalloc;
     public static delegate* unmanaged<void*, int> hipHostFree;
+    public static delegate* unmanaged<void**, void*, uint, int> hipHostGetDevicePointer;
     public static delegate* unmanaged<IntPtr, int> hipEventDestroy;
     public static delegate* unmanaged<IntPtr, int> hipStreamDestroy;
     public static delegate* unmanaged<IntPtr, int, int> hipStreamBeginCapture;

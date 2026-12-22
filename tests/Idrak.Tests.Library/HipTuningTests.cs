@@ -267,6 +267,7 @@ internal abstract partial class Tests
         Check(HipBackend.PointOf(500, 40, 7, 7) == 40 && HipBackend.PointOf(500, 40, 7, 8) == 500 && HipBackend.PointOf(500, 40, 0, 0) == 500,
             "a use on the group's thread takes the group's launch; another thread's, and any with no group open, the launches so far");
         Check(HipBackend.HideNames("retime.group", "retime.group") && !HipBackend.HideNames("retime.pass", "retime.group"), "IDRAK_HIP_HIDE names retime.group");
+        Check(HipBackend.HideNames("retime.pass, offload", "offload") && !HipBackend.HideNames("retime.group", "offload"), "IDRAK_HIP_HIDE names offload");
     }
 
     internal static void HipKernelPaths(Device device)
