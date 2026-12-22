@@ -184,6 +184,18 @@ public static class TestRunner
     // Whether each test's end reports the CPU tensors in use (IDRAK_TEST_MEMORY=1).
     private static readonly bool MemoryReport = Environment.GetEnvironmentVariable("IDRAK_TEST_MEMORY") is "1";
 
+    // The devices a test carved (SimulatedDevices.Carve), given back as it ends. Each is a separate backend of its
+    // physical device, a device of the driver's own on Vulkan, with its pools, pipelines and staging. An in-process
+    // cluster run releases its ranks' devices itself, but a test that carves directly would keep them for the rest of the
+    // run. A device released already is only forgotten.
+    private static void ReleaseCarved()
+    {
+        foreach (var carved in Idrak.Cluster.SimulatedDevices.DeviceKind.Devices)
+        {
+            Idrak.Cluster.SimulatedDevices.Release(carved);
+        }
+    }
+
     // The memory IDRAK_TEST_MEMORY's line shows beyond the counted CPU tensors, to tell managed memory from native: the
     // managed heap after a full collection that compacts the large-object heap too (its size and what it has committed),
     // the process's private bytes and working set, and each GPU device of the run opened by now (those before `current`
@@ -475,6 +487,8 @@ public static class TestRunner
                             Report("  (the fault is reported where the device is next used; IDRAK_CUDA_DEBUG=1 names the kernel that faulted)");
                         }
                     }
+
+                    ReleaseCarved();
 
                     // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, how much more than at its start (a test
                     // holding tensors past its scope leaves them counted as in use for every test after it) and what the CPU
