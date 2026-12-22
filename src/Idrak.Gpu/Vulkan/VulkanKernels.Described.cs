@@ -436,11 +436,11 @@ internal sealed class VulkanReader
     /// <summary>Values the product of the minimums repeats over (0: none).</summary>
     public int MinStep { get; }
 
-    /// <summary>Whether the 64-bit integers of a code or factor need shaderInt64.</summary>
-    public bool Longs => Code.Read == NumberRead.Long || Factors.Any(f => f.Read == NumberRead.Long);
-
-    /// <summary>The device features the values need: float64 for wide values, int64 for 64-bit integers.</summary>
-    public VulkanFeatures Needs => (Wide ? VulkanFeatures.Float64 : 0) | (Longs ? VulkanFeatures.Int64 : 0);
+    /// <summary>
+    /// The device features the values need: float64 for wide values. A 64-bit integer is read as two 32-bit words made
+    /// float64 (NumberRead.Long), so it needs no shaderInt64.
+    /// </summary>
+    public VulkanFeatures Needs => Wide ? VulkanFeatures.Float64 : 0;
 
     /// <summary>The scale or minimum <paramref name="q"/> of the description (scales first).</summary>
     public BlockScale Factor(int q) => q < ScaleCount ? Description.Scales![q] : Description.Mins![q - ScaleCount];
@@ -1428,7 +1428,15 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
             case NumberRead.WideInteger:
                 return k.Convert(n.Signed && n.Bits < 32 ? k.BitFieldSExtract(code.AsInt(), 0, n.Bits) : n.Signed ? code.AsInt() : code, ScalarKind.Double);
             case NumberRead.Long:
-                return k.Convert(k.FromWords(code, bits.High!.Value, n.Signed ? ScalarKind.Long : ScalarKind.ULong), ScalarKind.Double);
+            {
+                // high · 2^32 + low in float64, no 64-bit integer: the product is exact (|high| < 2^32), so the sum's one
+                // rounding is the direct conversion's, the same bits. One vendor's driver, reporting shaderInt64, turned a
+                // 64-bit integer made of the two words (bitcast, then converted) into wrong numbers, where the same words
+                // bitcast to a float64 read right.
+                var high = k.Convert(n.Signed ? bits.High!.Value.AsInt() : bits.High!.Value.AsUInt(), ScalarKind.Double);
+                var low = k.Convert(code.AsUInt(), ScalarKind.Double);
+                return high * k.Constant(ScalarKind.Double, 4294967296.0) + low;
+            }
             case NumberRead.Double:
                 return k.FromWords(code, bits.High!.Value, ScalarKind.Double);
             case NumberRead.Float32:

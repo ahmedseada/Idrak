@@ -13,6 +13,7 @@ internal abstract partial class Tests
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
+        ("vulkan described: every built-in type the device reads gives float64's stored product over the CPU's read of its rows (4 rows of x by 16 rows of the type, 256 values each or a whole pattern: each place of the rows lane within float32's rounding of the terms' magnitudes, the measured product within the proof's 0.04 of the outputs' rms; integer codes of 8 bits and more over values past ±1, so a 64-bit integer's high word and a code's every field count)", VulkanDescribedProducts),
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
@@ -473,6 +474,143 @@ internal abstract partial class Tests
             $"the types whose rows lane shares its small tables: {string.Join(", ", shared)}; keeps them beside a workgroup table: {string.Join(", ", kept)}");
         var iq1 = VulkanTypePlan.Of(BuiltInTypes.All.Types.Single(t => t.Name == "iq1_s").Description);
         Check(iq1.Reader is { RegisterTables: true, TableWords.Length: > 0 }, "iq1_s: a workgroup table (the codebook's places) and register tables");
+    }
+
+    // VulkanDescribedProducts: every built-in type the device reads, its stored product of the proof's shape against
+    // float64's product over the CPU's read of the same stored bytes. The rows lane reads x exactly at each place (bound: float32's rounding of the terms'
+    // magnitudes, Σ|x·w| over the CPU's read of the weight); the measured product may round x (bound: the proof's 0.04 of the
+    // outputs' rms). One driver read float8_e5m2's mantissa wrong and turned int64's two words into wrong numbers, which
+    // only the device proof caught before.
+    internal static void VulkanDescribedProducts(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var cpu = Device.Cpu.Backend;
+        var random = new Random(29);
+        int types = 0, places = 0;
+        var failures = new List<string>();
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var reader = backend.ReaderOf(type.Description);
+            if (type.Native == NativeKind.Float32 || reader is null)
+            {
+                continue;
+            }
+
+            const int M = 4, N = 16;
+            int k = reader.PatternValues * Math.Max(1, (256 + reader.PatternValues - 1) / reader.PatternValues);
+            var d = type.Description;
+            bool integers = d is { Values: 1, Scales: null or [], Mins: null or [] } && d.Code.Kind == NumberKind.Integer && d.Code.Bits >= 8;
+            long bytes = type.ByteCount((long)N * k);
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            if (type.Unwritable is null)
+            {
+                var values = new float[N * k];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = !integers ? (float)(random.NextDouble() * 2 - 1)
+                        : d.Code.Signed ? random.Next(-50, 51) : random.Next(0, 101);
+                }
+
+                type.Write(values, stored.AsSpan(0, (int)bytes));
+            }
+            else
+            {
+                random.NextBytes(stored.AsSpan(0, (int)bytes));
+            }
+
+            var x = Enumerable.Range(0, M * k).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan());
+            var rows = Enumerable.Range(0, N).ToArray();
+            Storage[] made = [backend.Allocate(type, (long)N * k, zeroed: false), backend.Allocate(M * k, zeroed: false), backend.Allocate(M * N, zeroed: true),
+                cpu.Allocate(type, (long)N * k, zeroed: false), cpu.Allocate(M * k, zeroed: false), cpu.Allocate(M * N, zeroed: true),
+                cpu.Allocate(Idrak.Abstraction.Types.I32.Type, N, zeroed: false), cpu.Allocate(N * k, zeroed: true)];
+            try
+            {
+                backend.Upload(words, made[0]);
+                backend.Upload(x, made[1]);
+                cpu.Upload(words, made[3]);
+                cpu.Upload(x, made[4]);
+                cpu.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(rows.AsSpan()), made[6]);
+                cpu.Gather(made[3], made[6], made[7], N, k, N);                // the weight's values as the CPU reads them
+                var w = new float[N * k];
+                cpu.Download(made[7], w);
+                // The reference: float64's Σ x·w over the CPU's read of the weight (the CPU's own product may round x).
+                var want = new float[M * N];
+                var magnitude = new double[M * N];
+                for (int r = 0; r < M; r++)
+                {
+                    for (int c = 0; c < N; c++)
+                    {
+                        double sum = 0, size = 0;
+                        for (int j = 0; j < k; j++)
+                        {
+                            double term = (double)x[r * k + j] * w[c * k + j];
+                            sum += term;
+                            size += Math.Abs(term);
+                        }
+
+                        (want[r * N + c], magnitude[r * N + c]) = ((float)sum, size);
+                    }
+                }
+
+                double rms = Math.Sqrt(want.Where(float.IsFinite).Select(v => (double)v * v).DefaultIfEmpty(0).Average());
+                string? Wrong(float[] values, Func<int, double> bound)
+                {
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        bool same = !float.IsFinite(want[i]) ? float.IsNaN(want[i]) ? float.IsNaN(values[i]) : values[i] == want[i]
+                            : Math.Abs((double)values[i] - want[i]) <= bound(i);
+                        if (!same)
+                        {
+                            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"element {i} is {values[i]:R}, the CPU's {want[i]:R} (bound {bound(i):G3})");
+                        }
+                    }
+
+                    return null;
+                }
+
+                var got = new float[M * N];
+                for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
+                {
+                    if (!backend.StoredRowsLane(g, made[1], made[0], made[2], M, N, k))
+                    {
+                        continue;
+                    }
+
+                    backend.Download(made[2], got);
+                    places++;
+                    if (Wrong(got, i => 3e-5 * magnitude[i] + 1e-30) is { } why)
+                    {
+                        failures.Add($"{type.Name} at place {g}: {why}");
+                    }
+                }
+
+                backend.StoredMatMul(made[1], made[0], made[2], M, N, k);
+                backend.Download(made[2], got);
+                if (Wrong(got, _ => 0.04 * rms) is { } measured)
+                {
+                    failures.Add($"{type.Name} measured: {measured}");
+                }
+
+                types++;
+            }
+            finally
+            {
+                foreach (var st in made)
+                {
+                    st.Release();
+                }
+            }
+        }
+
+        Check(failures.Count == 0, $"{failures.Count} stored products differ from float64's: {string.Join("; ", failures.Take(8))}");
+        Console.WriteLine($"    {device}: {types} types' stored products, {places} rows lane places, as float64's");
     }
 
     internal static void VulkanDescribedRows(Device device)

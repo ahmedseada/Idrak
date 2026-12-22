@@ -11,9 +11,9 @@ internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>
     /// The reader of <paramref name="description"/> on this backend (its type plan's: VulkanTypePlan.Reader), or null where
-    /// the Vulkan kernels do not decode it here: no description, one the reader does not read, one whose float64 or int64
-    /// numbers this device does not have (IDRAK_VULKAN_HIDE=float64 / int64 among them: never narrowed), or one this
-    /// device's proof refused.
+    /// the Vulkan kernels do not decode it here: no description, one the reader does not read, one whose float64 numbers
+    /// this device does not have (IDRAK_VULKAN_HIDE=float64 among them: never narrowed; a 64-bit integer is read through
+    /// float64, without shaderInt64), or one this device's proof refused.
     /// </summary>
     internal VulkanReader? ReaderOf(TypeDescription? description) =>
         description is not null && VulkanTypePlan.Of(description) is { Reader: { } reader } plan && !Kept(plan).Refused && Has(reader.Needs)
