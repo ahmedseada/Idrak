@@ -24,7 +24,7 @@ internal abstract partial class Tests
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
-        ("hip kernel layouts: the load's check (HipBackend.Layouts) passes every kernel of GcnKernels.All for gfx906, gfx90c, gfx1010, gfx1030 and gfx1100 (formats 5 and 4) within IDRAK_HIP_ARGUMENT_BYTES's default and a block of 1,024; a lower bound, a smaller block or a kernel missing from the metadata leaves out only those kernels, each named with its reason; a kernel the set does not hold refuses the object; IDRAK_HIP_ARGUMENT_BYTES reads a whole number of bytes", HipKernelLayouts),
+        ("hip kernel layouts: the load's check (HipBackend.Layouts) passes every kernel of GcnKernels.All for gfx906, gfx90c, gfx1010, gfx1030, gfx1100 and ISA 11.5's gfx1150 to gfx1153 (formats 5 and 4) within IDRAK_HIP_ARGUMENT_BYTES's default and a block of 1,024; a lower bound, a smaller block or a kernel missing from the metadata leaves out only those kernels, each named with its reason; a kernel the set does not hold refuses the object; IDRAK_HIP_ARGUMENT_BYTES reads a whole number of bytes", HipKernelLayouts),
         ("hip kernels: IDRAK_HIP_KERNELS=0 turns the kernels off with that reason; a target Idrak does not read or no family handles gives a reason naming it; every kernel has its profile cost; IDRAK_HIP_ATTENTION_SPLIT and attention's splits; the element-wise grid's blocks per compute unit come from IDRAK_HIP_POINTWISE_BLOCKS; IDRAK_HIP_FINISH chooses the last block's finish or a second launch; IDRAK_HIP_ATTENTION_ROWS and the device's LDS the tiled attention's rows a block", HipKernelSettings),
         ("hip measured choices: HIP's choice files under the cache folder's tuning/hip/ (CUDA's in tuning/cuda/); IDRAK_TUNING_CACHE=0 keeps none", HipMeasuredChoicesWithoutDevice),
         ("hip telemetry: KernelsLoaded (a device's kernel set, from the cache or assembled, its time, kernels and bytes) reaches the hooks at the Devices level, the console logger's line and the JSON lines' kernels_loaded", HipKernelsLoadedEvent),
@@ -335,7 +335,7 @@ internal abstract partial class Tests
 
         const int Block = 1024;                                                   // the most work-items a block HIP takes
         var all = GcnKernels.All;
-        foreach (string processor in new[] { "gfx906", "gfx90c", "gfx1010", "gfx1030", "gfx1100" })
+        foreach (string processor in new[] { "gfx906", "gfx90c", "gfx1010", "gfx1030", "gfx1100", "gfx1150", "gfx1151", "gfx1152", "gfx1153" })
         {
             var isa = GcnIsaVersion.Parse(processor);
             var target = GcnTargets.For(isa);

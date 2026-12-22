@@ -26,6 +26,12 @@ internal enum GcnCpu
     Gfx1030,
     Gfx1100,
     Gfx1102,
+
+    // ISA 11.5 (RDNA 3.5): gfx11's word layouts and gfx1100's opcodes (Build).
+    Gfx1150,
+    Gfx1151,
+    Gfx1152,
+    Gfx1153,
 }
 
 /// <summary>The gfx9 instruction formats the decoder reads.</summary>
@@ -196,6 +202,15 @@ internal static partial class GcnOpcodeTable
         Read(Text, [GcnCpu.Gfx900, GcnCpu.Gfx906, GcnCpu.Gfx908, GcnCpu.Gfx90c], result);
         Read(Gfx10Text, [GcnCpu.Gfx1010, GcnCpu.Gfx1030], result);
         Read(Gfx11Text, [GcnCpu.Gfx1100, GcnCpu.Gfx1102], result);
+
+        // ISA 11.5's processors decode gfx1100's opcodes: AMD's machine-readable RDNA 3.5 ISA names each of the table's
+        // opcodes at the number RDNA 3's does (1,223 of its 1,232 rows; the other 9 it does not list, none another name:
+        // tools/gcn/compare_isa_xml.py), with the same fields in every encoding the table holds.
+        foreach (var cpu in (ReadOnlySpan<GcnCpu>)[GcnCpu.Gfx1150, GcnCpu.Gfx1151, GcnCpu.Gfx1152, GcnCpu.Gfx1153])
+        {
+            result[(int)cpu] = result[(int)GcnCpu.Gfx1100];
+        }
+
         return result;
     }
 

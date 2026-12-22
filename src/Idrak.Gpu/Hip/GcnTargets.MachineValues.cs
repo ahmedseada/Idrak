@@ -18,7 +18,10 @@ public static partial class GcnTargets
     /// an xnack and an sramecc setting. Read on 2026-10-28 from LLVM 18.1.3 itself: for each processor
     /// <c>llvm-mc -triple=amdgcn-amd-amdhsa -mcpu=…</c> assembled <c>.amdgcn_target "amdgcn-amd-amdhsa--…"</c>, and
     /// <c>llvm-readelf -h</c> gave e_flags (the low byte the machine, 0x100 an xnack setting, 0x400 an sramecc one, both
-    /// "any" when the target names neither).
+    /// "any" when the target names neither). Then ISA 11.5's processors LLVM added later, gfx1152 and gfx1153, read on
+    /// 2026-12-22 from LLVM's own list (llvm/include/llvm/BinaryFormat/ELF.h, EF_AMDGPU_MACH_AMDGCN_GFX1152 0x55 and
+    /// GFX1153 0x58; neither has an xnack or sramecc setting, as every gfx11 processor). LLVM has no gfx1037: its ISA 10.3
+    /// processors are gfx1030 to gfx1036.
     /// </summary>
     private static readonly (string Processor, byte Machine, bool Xnack, bool Sramecc)[] Machines =
     [
@@ -64,6 +67,8 @@ public static partial class GcnTargets
         ("gfx1103", 0x44, false, false),
         ("gfx1150", 0x43, false, false),
         ("gfx1151", 0x4A, false, false),
+        ("gfx1152", 0x55, false, false),
+        ("gfx1153", 0x58, false, false),
         ("gfx1200", 0x48, false, false),
         ("gfx1201", 0x4E, false, false),
     ];

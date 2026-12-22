@@ -23,10 +23,11 @@ public static partial class GcnTargets
 
         public override bool Handles(GcnIsaVersion isa) => isa is { Major: 10, Minor: 1 or 3 } && TryMachine(isa, out _, out _, out _);
 
-        // RDNA 1 and 2: 1,024 vector registers a SIMD in wave32, 512 in wave64 (LLVM 18's getTotalNumVGPRs).
+        // RDNA 1 and 2: 1,024 vector registers a SIMD in wave32, 512 in wave64 (LLVM 18's getTotalNumVGPRs), allocated in
+        // fours in wave64 on ISA 10.1 and in eights on 10.3 (LLVM's getVGPRAllocGranule: 16 and 8 from ISA 10.3 on).
         protected override int VectorFile(GcnIsaVersion isa) => 512;
 
-        protected override int VectorAllocation(GcnIsaVersion isa) => 4;
+        protected override int VectorAllocation(GcnIsaVersion isa) => isa.Minor >= 3 ? 8 : 4;
 
         // ISA 10.1 (gfx1010-gfx1013) only, measured with llc 18 (gfx1030 has neither); an unknown version gets them.
         public override GcnHazardFixes HazardFixes(GcnIsaVersion? isa) => isa is { Minor: not 1 }
@@ -228,11 +229,13 @@ public static partial class GcnTargets
         // The hazards (LLVM 18's GCNHazardRecognizer, llc -run-pass=post-RA-hazard-rec on gfx1010, gfx1030, gfx1100 and
         // gfx1102 in wave64, 2026-11-01/02; tools/gcn/measure_hazards.py and measure_hazard_windows.py): none of gfx9's s_nop
         // cases on any of them, so every count here is 0. The fixes LLVM makes otherwise are instructions of their own, the
-        // four of GcnHazardFixes (each family's HazardFixes: ISA 10.1's two, ISA 11's two), which the hazard pass writes.
+        // four of GcnHazardFixes (each family's HazardFixes: ISA 10.1's two, ISA 11.0's two, 11.5's one of them), which the
+        // hazard pass writes.
         // KNOWN GAP, not inserted (measured for some shapes only, so no rule is guessed):
         // - ISA 10.1: LDS, a branch, then vector memory (or the reverse): s_waitcnt_vscnt null, 0 before the second;
-        // - ISA 11: a VALU reads VGPRs written on both sides of an EXEC write (partial forwarding): s_waitcnt_depctr 0x0fff,
-        //   measured for one shape only (5 VALUs between clear it, SALUs do not).
+        // - ISA 11 (11.0 and 11.5: LLVM gives it to every gfx11 processor): a VALU reads VGPRs written on both sides of an
+        //   EXEC write (partial forwarding): s_waitcnt_depctr 0x0fff, measured for one shape only (5 VALUs between clear it,
+        //   SALUs do not).
         // gfx1030 (ISA 10.3) needs none of them.
         public virtual int HazardWaitStates(GcnHazard hazard, GcnFeatureSetting xnack) => 0;
 

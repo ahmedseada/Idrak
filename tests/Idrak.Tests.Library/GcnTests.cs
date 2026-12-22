@@ -26,9 +26,9 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GcnGroup =
     [
         ("gcn targets: target strings parse from the span into major, minor and stepping (one hex digit each: gfx90c is 9.0.12, gfx1030 10.3.0) and the xnack and sramecc settings, with nothing allocated; generic targets, unknown or repeated features and malformed strings are refused", GcnTargetStrings),
-        ("gcn targets: gfx9 handles 9.0.x without a unified register file, gfx10 10.1.x and 10.3.x, gfx11 11.0.x; a target no family handles (9.0.10, 9.4.x, 12.x) is refused, naming the reported target and the families", GcnTargetFamilies),
-        ("gcn targets: ELF flags as LLVM 18 writes them for every processor (the machine value, then xnack and sramecc any, off or on); a feature the processor lacks and format 6 are refused", GcnTargetElfFlags),
-        ("gcn targets: gfx9's register files, reserved scalar registers, descriptor blocks and waves per SIMD as LLVM counts them; counts past the register file are refused", GcnTargetRegisters),
+        ("gcn targets: gfx9 handles 9.0.x without a unified register file, gfx10 10.1.x and 10.3.x, gfx11 11.0.x and 11.5.x (gfx1150 to gfx1153); a target no family handles (9.0.10, 9.4.x, 12.x, and versions with no processor: 9.0.5, 10.3.7, 11.5.9) is refused, naming the reported target and the families", GcnTargetFamilies),
+        ("gcn targets: ELF flags as LLVM 18 writes them for every processor, and gfx1152's and gfx1153's as LLVM's list gives them (the machine value, then xnack and sramecc any, off or on); a feature the processor lacks and format 6 are refused", GcnTargetElfFlags),
+        ("gcn targets: gfx9's register files, reserved scalar registers, descriptor blocks and waves per SIMD as LLVM counts them; counts past the register file are refused; the RDNA families' vector registers allocated in blocks of 4 on ISA 10.1, 8 from 10.3 on, 12 on the processors of 1,536 a SIMD (11.0.0, 11.0.1, 11.5.1), the waves a SIMD of 100 VGPRs so; gfx11's hazard fixes (11.0 both, 11.5 the lane mask's alone)", GcnTargetRegisters),
         ("gcn code object: fill_f32 for gfx90c read back: the ELF header and flags, segments, sections, symbols, the dynamic and hash tables, the metadata note; the same code, flags, note and descriptor as the golden (ld.lld's objects, formats 5 and 4)", GcnCodeObjectFill),
         ("gcn code object: several kernels: code 256-byte aligned with s_nop between, descriptors 64-byte aligned, each entry offset reaching its code, every name found through the hash table, a long name in the metadata", GcnCodeObjectKernels),
         ("gcn code object: formats 5 and 4 differ only in the ABI version and amdhsa.version; format 6, a target the family does not handle and kernels it cannot describe are refused with their reason", GcnCodeObjectFormats),
@@ -128,7 +128,7 @@ internal abstract partial class Tests
         foreach (var (handled, family) in (ReadOnlySpan<(string, string)>)[
                      ("gfx90c:xnack-", "gfx9"), ("gfx90c", "gfx9"), ("gfx900", "gfx9"), ("gfx902:xnack+", "gfx9"), ("gfx904", "gfx9"), ("gfx906:sramecc+:xnack-", "gfx9"), ("gfx908", "gfx9"),
                      ("gfx909", "gfx9"), ("gfx1010:xnack-", "gfx10"), ("gfx1012", "gfx10"), ("gfx1030", "gfx10"), ("gfx1031", "gfx10"), ("gfx1036", "gfx10"), ("gfx1100", "gfx11"),
-                     ("gfx1101", "gfx11"), ("gfx1102", "gfx11"), ("gfx1103", "gfx11")])
+                     ("gfx1101", "gfx11"), ("gfx1102", "gfx11"), ("gfx1103", "gfx11"), ("gfx1150", "gfx11"), ("gfx1151", "gfx11"), ("gfx1152", "gfx11"), ("gfx1153", "gfx11")])
         {
             Check(GcnTargets.For(handled).Family == family, $"{handled} is {family}'s, not {GcnTargets.For(handled).Family}'s");
         }
@@ -141,8 +141,10 @@ internal abstract partial class Tests
             ThrowsNaming<NotSupportedException>(() => GcnTargets.For(other), $"{other} on its own", other, "No GCN target family handles", "gfx9", "gfx10", "gfx11");
         }
 
-        Check(!GcnTargets.TryFor(new GcnIsaVersion(9, 0, 5), out _) && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 9), out _),
-            "a 9.0.x or 10.3.x version with no known processor is not handled");
+        // A version no processor of LLVM's has (gfx1037: LLVM's ISA 10.3 processors are gfx1030 to gfx1036) is no family's.
+        Check(!GcnTargets.TryFor(new GcnIsaVersion(9, 0, 5), out _) && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 9), out _)
+              && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 7), out _) && !GcnTargets.TryFor(new GcnIsaVersion(11, 5, 9), out _),
+            "a 9.0.x, 10.3.x or 11.5.x version with no known processor is not handled");
     }
 
     // A family of an app's own (a stand-in: it answers for 10.3.x and encodes nothing).
@@ -176,9 +178,11 @@ internal abstract partial class Tests
                             + "gfx805 0x3C gfx810 0x12B gfx900 0x12C gfx902 0x12D gfx904 0x12E gfx906 0x52F gfx908 0x530 gfx909 0x131 gfx90a 0x53F gfx90c 0x132 gfx940 0x540 "
                             + "gfx941 0x54B gfx942 0x54C gfx1010 0x133 gfx1011 0x134 gfx1012 0x135 gfx1013 0x142 gfx1030 0x36 gfx1031 0x37 gfx1032 0x38 gfx1033 0x39 "
                             + "gfx1034 0x3E gfx1035 0x3D gfx1036 0x45 gfx1100 0x41 gfx1101 0x46 gfx1102 0x47 gfx1103 0x44 gfx1150 0x43 gfx1151 0x4A gfx1200 0x48 gfx1201 0x4E";
-        string[] parts = Llvm.Split(' ');
+        // ISA 11.5's processors LLVM added after 18: their EF_AMDGPU_MACH_AMDGCN_* values in llvm/include/llvm/BinaryFormat/ELF.h.
+        const string Later = " gfx1152 0x55 gfx1153 0x58";
+        string[] parts = (Llvm + Later).Split(' ');
         var processors = GcnTargets.Processors.ToList();
-        Check(processors.Count == parts.Length / 2, $"every processor LLVM 18 assembles is known: {processors.Count} of {parts.Length / 2}");
+        Check(processors.Count == parts.Length / 2, $"every processor LLVM 18 assembles and ISA 11.5's later ones are known: {processors.Count} of {parts.Length / 2}");
         for (int i = 0; i < parts.Length; i += 2)
         {
             uint expected = uint.Parse(parts[i + 1].AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
@@ -235,6 +239,29 @@ internal abstract partial class Tests
             int found = gfx9.WavesPerSimd(off, vgprs, sgprs, 64);
             Check(found == waves, $"{vgprs} VGPRs, {sgprs} SGPRs: {found} waves a SIMD, LLVM says {waves}");
         }
+
+        // The RDNA families in wave64: their vector registers allocated in blocks of 4 on ISA 10.1, of 8 from 10.3 on, of 12
+        // where a SIMD holds 1,536 (LLVM's getVGPRAllocGranule and Feature1536VGPRs; AMD's RDNA 3 and 3.5 guides), so 100
+        // VGPRs take 100, 104 or 108 of a file of 512 (768), at most 20 waves a SIMD.
+        foreach (var (processor, granule, waves) in (ReadOnlySpan<(string, int, int)>)[("gfx1010", 4, 5), ("gfx1030", 8, 4), ("gfx1036", 8, 4), ("gfx1100", 12, 7),
+                     ("gfx1101", 12, 7), ("gfx1102", 8, 4), ("gfx1103", 8, 4), ("gfx1150", 8, 4), ("gfx1151", 12, 7), ("gfx1152", 8, 4), ("gfx1153", 8, 4)])
+        {
+            var isa = GcnIsaVersion.Parse(processor);
+            var family = GcnTargets.For(isa);
+            var file = family.Registers(isa, 64);
+            int found = family.WavesPerSimd(isa, 100, 0, 64);
+            Check(file.VgprGranule == granule && found == waves && family.WavesPerSimd(isa, 1, 0, 64) == 20,
+                $"{processor}: vector registers in blocks of {file.VgprGranule} (expected {granule}), 100 of them {found} waves a SIMD (expected {waves})");
+        }
+
+        // gfx11's hazard fixes: 11.0's both, 11.5's the lane mask's alone (LLVM's VALUTransUseHazard is 11.0's), a version not
+        // known both.
+        var gfx11 = (IGcnInstructionSet)GcnTargets.Gfx11Family;
+        var both = GcnHazardFixes.TransResultThenValu | GcnHazardFixes.LaneMaskThenSaluWrite;
+        Check(gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1100")) == both && gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1103")) == both
+              && gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1150")) == GcnHazardFixes.LaneMaskThenSaluWrite
+              && gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1153")) == GcnHazardFixes.LaneMaskThenSaluWrite && gfx11.HazardFixes(null) == both,
+            $"gfx11's hazard fixes: gfx1100 {gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1100"))}, gfx1150 {gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1150"))}");
     }
 
     internal static void GcnCodeObjectFill(Device device)

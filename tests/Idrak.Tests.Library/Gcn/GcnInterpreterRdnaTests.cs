@@ -28,7 +28,8 @@ internal abstract partial class Tests
     {
         _ = device;
         var all = GcnKernels.All;
-        foreach (var (processor, cpu) in (ReadOnlySpan<(string, GcnCpu)>)[("gfx1010", GcnCpu.Gfx1010), ("gfx1030", GcnCpu.Gfx1030), ("gfx1100", GcnCpu.Gfx1100), ("gfx1102", GcnCpu.Gfx1102)])
+        foreach (var (processor, cpu) in (ReadOnlySpan<(string, GcnCpu)>)[("gfx1010", GcnCpu.Gfx1010), ("gfx1030", GcnCpu.Gfx1030), ("gfx1100", GcnCpu.Gfx1100), ("gfx1102", GcnCpu.Gfx1102),
+                     ("gfx1150", GcnCpu.Gfx1150), ("gfx1151", GcnCpu.Gfx1151), ("gfx1152", GcnCpu.Gfx1152), ("gfx1153", GcnCpu.Gfx1153)])
         {
             var isa = GcnIsaVersion.Parse(processor);
             var target = KernelTarget(isa);

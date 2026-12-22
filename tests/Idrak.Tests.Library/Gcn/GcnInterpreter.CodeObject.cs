@@ -124,7 +124,11 @@ internal static class GcnCodeObjectReader
         0x36 => GcnCpu.Gfx1030,
         0x41 => GcnCpu.Gfx1100,
         0x47 => GcnCpu.Gfx1102,
-        var m => throw new InvalidDataException($"ELF flags 0x{flags:X}: machine 0x{m:X2} is not a processor the interpreter decodes for (gfx900, gfx906, gfx908, gfx90c, gfx1010, gfx1030, gfx1100, gfx1102)"),
+        0x43 => GcnCpu.Gfx1150,
+        0x4A => GcnCpu.Gfx1151,
+        0x55 => GcnCpu.Gfx1152,
+        0x58 => GcnCpu.Gfx1153,
+        var m => throw new InvalidDataException($"ELF flags 0x{flags:X}: machine 0x{m:X2} is not a processor the interpreter decodes for (gfx900, gfx906, gfx908, gfx90c, gfx1010, gfx1030, gfx1100, gfx1102, gfx1150 to gfx1153)"),
     };
 
     /// <summary>The kernel <paramref name="name"/> of a code object.</summary>

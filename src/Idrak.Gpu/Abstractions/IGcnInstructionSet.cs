@@ -1165,14 +1165,14 @@ internal enum GcnHazardFixes : byte
     SmemSgprThenValuWrite = 2,
 
     /// <summary>
-    /// ISA 11: a transcendental VALU writes a VGPR, then a VALU reads it with fewer than 6 VALUs and 2 transcendentals
+    /// ISA 11.0 (not 11.5): a transcendental VALU writes a VGPR, then a VALU reads it with fewer than 6 VALUs and 2 transcendentals
     /// between: <c>s_waitcnt_depctr 0x0fff</c> (va_vdst(0)) before the reader. Vector memory, DS or a depctr with va_vdst(0)
     /// between clears it; SALUs do not count.
     /// </summary>
     TransResultThenValu = 4,
 
     /// <summary>
-    /// ISA 11: a VALU reads an SGPR (or VCC) as its lane mask (v_cndmask, v_div_fmas), then an SALU writes it as its
+    /// ISA 11 (11.0 and 11.5): a VALU reads an SGPR (or VCC) as its lane mask (v_cndmask, v_div_fmas), then an SALU writes it as its
     /// destination: <c>s_waitcnt_depctr 0xfffe</c> (sa_sdst(0)) right after the write, at any distance. A VALU between
     /// that reads another SGPR or a literal, or a depctr with sa_sdst(0), clears it; EXEC and M0 writes are none.
     /// </summary>
