@@ -109,25 +109,20 @@ public sealed partial class JinjaTemplate
         ArgumentNullException.ThrowIfNull(variables);
         ArgumentNullException.ThrowIfNull(output);
         options ??= new JinjaOptions();
-        var previous = RenderRun.Current;
-        RenderRun.Current = new RenderRun(TemplateName, options.MaxSteps, options.MaxOutputChars, output);
         try
         {
-            Execute(variables, output);
+            Execute(variables, output, new RenderRun(TemplateName, options.MaxSteps, options.MaxOutputChars, output));
         }
         catch (InsufficientExecutionStackException)
         {
             throw new InvalidOperationException($"The template '{TemplateName}' stopped: its macros, calls or loops nest too deep for the stack (a macro that calls itself without end?).");
         }
-        finally
-        {
-            RenderRun.Current = previous;
-        }
     }
 
-    private void Execute(IReadOnlyDictionary<string, object?> variables, StringBuilder output)
+    // The render's top scope holds its limits (RenderRun), which every scope under it carries.
+    private void Execute(IReadOnlyDictionary<string, object?> variables, StringBuilder output, RenderRun run)
     {
-        var scope = new Scope(null);
+        var scope = new Scope(null, run);
         foreach (var (name, value) in variables)
         {
             scope.Set(name, value);
@@ -168,33 +163,44 @@ public sealed partial class JinjaTemplate
         public Dictionary<string, object?> Values { get; } = [];
     }
 
-    internal delegate object? Callable(List<object?> args, Dictionary<string, object?> kwargs);
+    // A function a template calls; `run`: the calling render's limits (a counting builtin, range, steps them), null outside one.
+    internal delegate object? Callable(List<object?> args, Dictionary<string, object?> kwargs, RenderRun? run);
 
     internal sealed class LoopBreak : Exception;
 
     internal sealed class LoopContinue : Exception;
 
-    // A loop's variables (loop.index, …); a recursive loop's is also callable: loop(items) renders the body for them, one level down.
-    internal sealed class LoopState : Dictionary<string, object?>
+    // A loop's variables (loop.index, …), each read by its name (Attribute: Jinja's fixed names, any other undefined); a
+    // recursive loop's is also callable: loop(items) renders the body for them, one level down. `index0`: the item's place,
+    // `length` the items', `previous` and `next` the items beside it (undefined at the ends), `depth` the loop's (1 at the top).
+    internal sealed class LoopState(long index0, long length, object? previous, object? next, long depth)
     {
         public Callable? Recurse { get; init; }
+
+        public object? Attribute(string name) => name switch
+        {
+            "index" => index0 + 1,
+            "index0" => index0,
+            "revindex" => length - index0,
+            "revindex0" => length - index0 - 1,
+            "first" => index0 == 0,
+            "last" => index0 == length - 1,
+            "length" => length,
+            "previtem" => previous,
+            "nextitem" => next,
+            "depth" => depth,
+            "depth0" => depth - 1,
+            _ => Undefined.Value,
+        };
     }
 
-    // The limits of the render on this thread (JinjaOptions): its steps, and the length of what it writes and builds.
+    // The limits of one render (JinjaOptions): its steps, and the length of what it writes and builds; carried by its scopes
+    // (Scope.Run) and handed to the functions it calls.
     internal sealed class RenderRun(string name, long maxSteps, long maxOutput, StringBuilder top)
     {
         private readonly int _start = top.Length;              // the caller's text already in the output is not counted
 
-        [ThreadStatic]
-        private static RenderRun? t_current;
-
         private long _steps;
-
-        public static RenderRun? Current
-        {
-            get => t_current;
-            set => t_current = value;
-        }
 
         // One step (a statement run, an expression evaluated, an item made); past the budget, the render stops.
         public void Step(long count = 1)
@@ -1170,11 +1176,14 @@ public sealed partial class JinjaTemplate
 
     // ------------------------------------------------------------------ evaluation
 
-    private sealed class Scope(Scope? parent)
+    private sealed class Scope(Scope? parent, RenderRun? run = null)
     {
         private readonly Dictionary<string, object?> _values = [];
 
         public Scope? Parent => parent;
+
+        // The render's limits: the top scope's, which each scope under it takes from its parent.
+        public RenderRun? Run { get; } = run ?? parent?.Run;
 
         public bool Has(string name) => _values.ContainsKey(name) || (parent?.Has(name) ?? false);
 
@@ -1195,22 +1204,22 @@ public sealed partial class JinjaTemplate
         }
 
         // Appends text, then checks the output's length against the render's cap.
-        private static void Append(StringBuilder output, string text)
+        private static void Append(StringBuilder output, string text, Scope scope)
         {
             output.Append(text);
-            RenderRun.Current?.Wrote(output);
+            scope.Run?.Wrote(output);
         }
 
         private static void Execute(Node node, Scope scope, StringBuilder output)
         {
-            RenderRun.Current?.Step();
+            scope.Run?.Step();
             switch (node)
             {
                 case TextNode t:
-                    Append(output, t.Text);
+                    Append(output, t.Text, scope);
                     break;
                 case OutputNode o:
-                    Append(output, Builtins.Str(Evaluate(o.Value, scope)));
+                    Append(output, Builtins.Str(Evaluate(o.Value, scope)), scope);
                     break;
                 case IfNode f:
                     foreach (var (condition, body) in f.Branches)
@@ -1259,7 +1268,7 @@ public sealed partial class JinjaTemplate
                 {
                     // caller() renders the block where it stands (its parameters bound to caller's arguments); it reaches the
                     // macro as its caller keyword, which the macro binds in its own scope (as Jinja does).
-                    Callable caller = (args, kwargs) =>
+                    Callable caller = (args, kwargs, _) =>
                     {
                         var body = new Scope(scope);
                         Bind(c.Parameters, args, kwargs, body, scope);
@@ -1271,22 +1280,22 @@ public sealed partial class JinjaTemplate
                     var args = call.Args.Select(a => Evaluate(a, scope)).ToList();
                     var kwargs = call.Kwargs.ToDictionary(k => k.Name, k => Evaluate(k.Value, scope));
                     kwargs["caller"] = caller;
-                    Append(output, Builtins.Str(Evaluate(call.Target, scope) is Callable callable ? callable(args, kwargs)
-                        : throw new InvalidOperationException($"'{Describe(call.Target)}' is not callable.")));
+                    Append(output, Builtins.Str(Evaluate(call.Target, scope) is Callable callable ? callable(args, kwargs, scope.Run)
+                        : throw new InvalidOperationException($"'{Describe(call.Target)}' is not callable.")), scope);
                     break;
                 }
 
                 case FilterBlockNode fb:
                     var inner = new StringBuilder();
                     Execute(fb.Body, scope, inner);
-                    Append(output, Builtins.Str(Builtins.ApplyFilter(fb.Filter, inner.ToString(), [.. fb.Args.Select(a => Evaluate(a, scope))], [], scope)));
+                    Append(output, Builtins.Str(Builtins.ApplyFilter(fb.Filter, inner.ToString(), [.. fb.Args.Select(a => Evaluate(a, scope))], [], scope)), scope);
                     break;
                 case ControlNode c:
                     throw c.Break ? new LoopBreak() : new LoopContinue();
             }
         }
 
-        private static Callable MakeMacro(MacroNode m, Scope definition) => (args, kwargs) =>
+        private static Callable MakeMacro(MacroNode m, Scope definition) => (args, kwargs, _) =>
         {
             var local = new Scope(definition);
             if (kwargs.Remove("caller", out var caller) && m.Parameters.All(p => p.Name != "caller"))
@@ -1322,7 +1331,7 @@ public sealed partial class JinjaTemplate
         private static void RunFor(ForNode f, Scope scope, StringBuilder output, object? iterable, int depth)
         {
             var items = Builtins.Iterate(iterable).ToList();
-            RenderRun.Current?.Step(items.Count);
+            scope.Run?.Step(items.Count);
             if (f.Filter is not null)
             {
                 items = [.. items.Where(item =>
@@ -1348,13 +1357,9 @@ public sealed partial class JinjaTemplate
             {
                 var local = new Scope(scope);
                 Bind(f.Targets, items[i], local);
-                local.Set("loop", new LoopState
+                local.Set("loop", new LoopState(i, items.Count, i > 0 ? items[i - 1] : Undefined.Value, i < items.Count - 1 ? items[i + 1] : Undefined.Value, depth)
                 {
-                    ["index"] = (long)i + 1, ["index0"] = (long)i, ["revindex"] = (long)(items.Count - i), ["revindex0"] = (long)(items.Count - i - 1),
-                    ["first"] = i == 0, ["last"] = i == items.Count - 1, ["length"] = (long)items.Count,
-                    ["previtem"] = i > 0 ? items[i - 1] : Undefined.Value, ["nextitem"] = i < items.Count - 1 ? items[i + 1] : Undefined.Value,
-                    ["depth"] = (long)depth, ["depth0"] = (long)depth - 1,
-                    Recurse = f.Recursive ? (args, _) =>
+                    Recurse = f.Recursive ? (args, _, _) =>
                     {
                         var text = new StringBuilder();
                         RunFor(f, scope, text, args.Count > 0 ? args[0] : Undefined.Value, depth + 1);
@@ -1392,7 +1397,7 @@ public sealed partial class JinjaTemplate
 
         public static object? Evaluate(Expr expr, Scope scope)
         {
-            if (RenderRun.Current is { } run)
+            if (scope.Run is { } run)
             {
                 run.Step();
                 var value = Compute(expr, scope);
@@ -1447,8 +1452,8 @@ public sealed partial class JinjaTemplate
 
                     return Evaluate(c.Target, scope) switch
                     {
-                        Callable callable => callable(args, kwargs),
-                        LoopState { Recurse: { } recurse } => recurse(args, kwargs),
+                        Callable callable => callable(args, kwargs, scope.Run),
+                        LoopState { Recurse: { } recurse } => recurse(args, kwargs, scope.Run),
                         LoopState => throw new InvalidOperationException("loop(...) needs a recursive loop: {% for x in items recursive %}."),
                         _ => throw new InvalidOperationException($"'{Describe(c.Target)}' is not callable."),
                     };
@@ -1468,7 +1473,7 @@ public sealed partial class JinjaTemplate
                     var first = Evaluate(b.Left, scope);
                     return Builtins.Truthy(first) ? first : Evaluate(b.Right, scope);
                 case Binary b:
-                    return Builtins.Operate(b.Op, Evaluate(b.Left, scope), Evaluate(b.Right, scope));
+                    return Builtins.Operate(b.Op, Evaluate(b.Left, scope), Evaluate(b.Right, scope), scope.Run);
                 case Conditional c:
                     return Builtins.Truthy(Evaluate(c.Condition, scope)) ? Evaluate(c.Then, scope) : c.Else is null ? Undefined.Value : Evaluate(c.Else, scope);
                 default:

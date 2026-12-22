@@ -18,7 +18,7 @@ public sealed partial class JinjaTemplate
 
         public static readonly IReadOnlyList<(string Name, object? Value)> Globals =
         [
-            ("namespace", (Callable)((args, kwargs) =>
+            ("namespace", (Callable)((args, kwargs, _) =>
             {
                 var ns = new Namespace();
                 foreach (var arg in args)
@@ -39,8 +39,8 @@ public sealed partial class JinjaTemplate
 
                 return ns;
             })),
-            ("dict", (Callable)((_, kwargs) => new Dictionary<string, object?>(kwargs))),
-            ("range", (Callable)((args, _) =>
+            ("dict", (Callable)((_, kwargs, _) => new Dictionary<string, object?>(kwargs))),
+            ("range", (Callable)((args, _, run) =>
             {
                 long start = args.Count > 1 ? ToLong(args[0]) : 0, stop = ToLong(args.Count > 1 ? args[1] : args[0]), step = args.Count > 2 ? ToLong(args[2]) : 1;
                 if (step == 0)
@@ -49,7 +49,7 @@ public sealed partial class JinjaTemplate
                 }
 
                 // Its length first: each number is a step of the render, so a huge range stops before it is made.
-                RenderRun.Current?.Step(Product(Math.Max(0, Math.Ceiling(((double)stop - start) / step)), 1));
+                run?.Step(Product(Math.Max(0, Math.Ceiling(((double)stop - start) / step)), 1));
                 var list = new List<object?>();
                 for (long i = start; step > 0 ? i < stop : i > stop; i += step)
                 {
@@ -58,8 +58,8 @@ public sealed partial class JinjaTemplate
 
                 return list;
             })),
-            ("raise_exception", (Callable)((args, _) => throw new InvalidOperationException("Chat template error: " + (args.Count > 0 ? Str(args[0]) : "")))),
-            ("strftime_now", (Callable)((args, _) => StrFTime(DateTime.Now, args.Count > 0 ? Str(args[0]) : "%Y-%m-%d"))),
+            ("raise_exception", (Callable)((args, _, _) => throw new InvalidOperationException("Chat template error: " + (args.Count > 0 ? Str(args[0]) : "")))),
+            ("strftime_now", (Callable)((args, _, _) => StrFTime(DateTime.Now, args.Count > 0 ? Str(args[0]) : "%Y-%m-%d"))),
         ];
 
         // ------------------------------------------------------------------ conversions
@@ -178,6 +178,8 @@ public sealed partial class JinjaTemplate
             {
                 case Namespace ns:
                     return ns.Values.TryGetValue(name, out var nv) ? nv : Undefined.Value;
+                case LoopState loop:
+                    return loop.Attribute(name);
                 case IDictionary d:
                     return d.Contains(name) ? d[name] : Undefined.Value;
                 default:
@@ -535,7 +537,8 @@ public sealed partial class JinjaTemplate
             _ => Iterate(container).Any(x => Equal(x, item)),
         };
 
-        public static object? Operate(string op, object? a, object? b)
+        // `run`: the render's limits, which a repeated string or list is checked against before it is made (null: none).
+        public static object? Operate(string op, object? a, object? b, RenderRun? run = null)
         {
             switch (op)
             {
@@ -564,14 +567,14 @@ public sealed partial class JinjaTemplate
                     if (a is string rs && IsNumber(b))
                     {
                         long times = Math.Max(0, ToLong(b));
-                        RenderRun.Current?.Builds(Product(rs.Length, times), "a repeated string");   // checked before it is built
+                        run?.Builds(Product(rs.Length, times), "a repeated string");   // checked before it is built
                         return string.Concat(Enumerable.Repeat(rs, (int)times));
                     }
 
                     if (a is IList rl && IsNumber(b))
                     {
                         long times = Math.Max(0, ToLong(b));
-                        RenderRun.Current?.Step(Product(rl.Count, times));
+                        run?.Step(Product(rl.Count, times));
                         return Enumerable.Repeat(rl.Cast<object?>(), (int)times).SelectMany(x => x).ToList();
                     }
 
