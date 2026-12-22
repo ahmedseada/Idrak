@@ -42,7 +42,7 @@ internal sealed partial class VulkanBackend
     {
         lock (_tuned)
         {
-            if (_tuned.TryGetValue(key, out int stored) && stored != chosen && candidates.Contains(stored))
+            if (OwnLocked(key, out int stored) && stored != chosen && candidates.Contains(stored))
             {
                 return stored;
             }
@@ -72,12 +72,18 @@ internal sealed partial class VulkanBackend
 
             foreach (var (key, value) in _tuned)
             {
-                entries.Add(new MeasuredChoice(Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
+                if (!IsLent(value))
+                {
+                    entries.Add(new MeasuredChoice(Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
+                }
             }
 
-            foreach (var (key, value) in _lent)
+            foreach (var (key, value) in _tuned)
             {
-                entries.Add(new MeasuredChoice("lent " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
+                if (IsLent(value))
+                {
+                    entries.Add(new MeasuredChoice("lent " + Format(key), (value & ~LentFlag).ToString(CultureInfo.InvariantCulture)));
+                }
             }
         }
 
@@ -119,7 +125,6 @@ internal sealed partial class VulkanBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             foreach (var (key, value) in tuned)
             {
                 _tuned[key] = value;
@@ -127,7 +132,7 @@ internal sealed partial class VulkanBackend
 
             foreach (var (key, value) in lent)
             {
-                _lent[key] = value;
+                LendLocked(key, value);                            // beside the measured ones, which a lookup reads first
             }
 
             _tuningLoaded = true;                                          // rank 0's, not this cache's
@@ -169,7 +174,6 @@ internal sealed partial class VulkanBackend
         lock (leader._tuned)
         {
             _tuned = leader._tuned;
-            _lent = leader._lent;
             (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
             (_steps, _stepKeys) = (leader._steps, leader._stepKeys);
             (_passSets, _passKeys, _passPositions) = (leader._passSets, leader._passKeys, leader._passPositions);
@@ -192,7 +196,6 @@ internal sealed partial class VulkanBackend
         lock (_tuned)
         {
             _tuned = [];
-            _lent = [];
             (_retimes, _retimeKeys) = (new PassRetimes(), new VulkanTuneKey[PassRetimes.Capacity]);
             (_steps, _stepKeys) = (new StepRetimes(), new VulkanTuneKey[StepRetimes.Capacity]);
             (_passSets, _passKeys, _passPositions) = (new StepRetimes(StepRetimes.PassChunks), new VulkanTuneKey[StepRetimes.Capacity], new int[StepRetimes.Capacity]);
@@ -204,7 +207,6 @@ internal sealed partial class VulkanBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             _tuningLoaded = false;
         }
     }
@@ -272,8 +274,7 @@ internal sealed partial class VulkanBackend
     {
         lock (_tuned)
         {
-            _tuned.Remove(key);
-            _lent.Remove(key);
+            _tuned.Remove(key);                                            // own or lent
         }
     }
 
@@ -284,7 +285,6 @@ internal sealed partial class VulkanBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             _tuningLoaded = false;
         }
     }

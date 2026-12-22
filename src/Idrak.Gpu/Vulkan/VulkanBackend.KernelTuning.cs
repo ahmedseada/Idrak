@@ -107,15 +107,15 @@ internal sealed unsafe partial class VulkanBackend
     private const int TuningVersion = 7;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: device timestamps, cold and replayed timings, ties re-timed head to head; 7: the budget leaves out only clearly slower candidates, never decides
 
     // Not readonly: a cluster rank shares rank 0's table (VulkanBackend.SharedTuning.cs).
+    // The record: each key's choice, measured here, or lent (LentFlag set: a choice lent by the nearest measured class of
+    // the same shape, ComputeResources.TuningNeighbourOctaves, known for its key, never saved and never lent on, so a choice
+    // reaches one neighbourhood and no further).
     private Dictionary<VulkanTuneKey, int> _tuned = [];
-
-    // Convolution choices lent by the nearest measured class of the same shape (ComputeResources.TuningNeighbourOctaves):
-    // known for their keys, never saved and never lent on, so a choice reaches one neighbourhood and no further.
-    private Dictionary<VulkanTuneKey, int> _lent = [];
     private bool _tuningLoaded;
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
-    // measurement never starts another inside its timed region (their first runs, before it, measured them).
+    // measurement never starts another inside its timed region (their first runs, before it, measured them). Per thread:
+    // nothing serializes measurements on a Vulkan backend (two threads may each be measuring a choice of their own).
     [ThreadStatic]
     private static bool t_timing;
 
@@ -123,6 +123,47 @@ internal sealed unsafe partial class VulkanBackend
     // inside them says so.
     [ThreadStatic]
     private static VulkanTuneKey? t_firstRunsOf;
+
+    // A lent choice's mark in the record: lent values are candidates (from 0 to below the flag), apart from the re-time
+    // codes, whose sign bit is set.
+    private const int LentFlag = 1 << 30;
+
+    private static bool IsLent(int value) => value >= 0 && (value & LentFlag) != 0;
+
+    // `key`'s own choice (measured here, a lent one apart). Under the _tuned lock.
+    private bool OwnLocked(VulkanTuneKey key, out int value) => _tuned.TryGetValue(key, out value) && !IsLent(value);
+
+    // `key`'s lent choice (its mark taken off). Under the _tuned lock.
+    private bool LentLocked(VulkanTuneKey key, out int value)
+    {
+        if (_tuned.TryGetValue(key, out value) && IsLent(value))
+        {
+            value &= ~LentFlag;
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    // Lends `value` to `key`, unless it holds an own choice (which a lookup reads first, as before). A value the flag cannot
+    // mark (not a candidate's) is used, not kept. Under the _tuned lock.
+    private void LendLocked(VulkanTuneKey key, int value)
+    {
+        if (value >= 0 && value < LentFlag && !OwnLocked(key, out _))
+        {
+            _tuned[key] = value | LentFlag;
+        }
+    }
+
+    // Forgets the own choices, the lent ones kept. Under the _tuned lock.
+    private void ForgetOwnLocked()
+    {
+        foreach (var key in _tuned.Where(e => !IsLent(e.Value)).Select(e => e.Key).ToList())
+        {
+            _tuned.Remove(key);
+        }
+    }
 
     private long _measurements;
 
@@ -194,7 +235,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             lock (_tuned)
             {
-                return _tuned.Count;
+                return _tuned.Values.Count(v => !IsLent(v));
             }
         }
     }
@@ -205,7 +246,6 @@ internal sealed unsafe partial class VulkanBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             _retimes.Clear();
             _steps.Clear();
             _passSets.Clear();
@@ -218,7 +258,7 @@ internal sealed unsafe partial class VulkanBackend
     {
         lock (_tuned)
         {
-            return _lent.TryGetValue(key, out value);
+            return LentLocked(key, out value);
         }
     }
 
@@ -230,7 +270,7 @@ internal sealed unsafe partial class VulkanBackend
     {
         lock (_tuned)
         {
-            if (_lent.TryGetValue(key, out value))
+            if (LentLocked(key, out value))
             {
                 return candidates.Contains(value);
             }
@@ -262,7 +302,7 @@ internal sealed unsafe partial class VulkanBackend
                     {
                         var near = key with { A = a, D = h << 16 | w };
                         double distance = ConvolutionShapes.Octaves(positions, ConvolutionShapes.Positions(a, near.D));
-                        if (near == key || distance > reach || distance >= best || !_tuned.TryGetValue(near, out int stored))
+                        if (near == key || distance > reach || distance >= best || !OwnLocked(near, out int stored))
                         {
                             continue;
                         }
@@ -278,7 +318,7 @@ internal sealed unsafe partial class VulkanBackend
 
             if (best <= reach)
             {
-                _lent[key] = value;
+                LendLocked(key, value);
                 return true;
             }
 
@@ -316,7 +356,7 @@ internal sealed unsafe partial class VulkanBackend
                 {
                     var near = key with { A = a, B = m, D = k };
                     double distance = ConvolutionShapes.Octaves(extent, a * (product ? (long)m * k : 1));
-                    if (near == key || distance > reach || distance >= best || !_tuned.TryGetValue(near, out int stored))
+                    if (near == key || distance > reach || distance >= best || !OwnLocked(near, out int stored))
                     {
                         continue;
                     }
@@ -332,7 +372,7 @@ internal sealed unsafe partial class VulkanBackend
 
         if (best <= reach)
         {
-            _lent[key] = value;
+            LendLocked(key, value);
             return true;
         }
 
@@ -350,7 +390,7 @@ internal sealed unsafe partial class VulkanBackend
                 LoadTuning();
             }
 
-            if (!_tuned.TryGetValue(key, out value))
+            if (!OwnLocked(key, out value))
             {
                 return false;
             }
@@ -1071,7 +1111,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             lock (_tuned)
             {
-                _lent[key] = chosen;
+                LendLocked(key, chosen);
             }
         }
         else if (step && tied.Count > 1 && OpenStep(key, [.. tied.Select(i => list[i])]) is int stepCode)
@@ -1273,7 +1313,7 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 var key = new VulkanTuneKey(op, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6]);
-                if (ok && !(keepKnown && _tuned.ContainsKey(key)))
+                if (ok && !(keepKnown && OwnLocked(key, out _)))
                 {
                     _tuned[key] = value;
                 }

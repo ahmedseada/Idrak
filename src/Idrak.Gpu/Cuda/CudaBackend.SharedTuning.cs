@@ -70,12 +70,18 @@ internal sealed unsafe partial class CudaBackend
 
             foreach (var (key, value) in _tuned)
             {
-                entries.Add(new MeasuredChoice("t " + Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
+                if (!IsLent(value))
+                {
+                    entries.Add(new MeasuredChoice("t " + Format(key), RecordValue(value).ToString(CultureInfo.InvariantCulture)));
+                }
             }
 
-            foreach (var (key, value) in _lent)
+            foreach (var (key, value) in _tuned)
             {
-                entries.Add(new MeasuredChoice("l " + Format(key), value.ToString(CultureInfo.InvariantCulture)));
+                if (IsLent(value))
+                {
+                    entries.Add(new MeasuredChoice("l " + Format(key), (value & ~LentFlag).ToString(CultureInfo.InvariantCulture)));
+                }
             }
         }
 
@@ -107,7 +113,6 @@ internal sealed unsafe partial class CudaBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             foreach (var (key, value) in tuned)
             {
                 _tuned[key] = value;
@@ -115,7 +120,7 @@ internal sealed unsafe partial class CudaBackend
 
             foreach (var (key, value) in lent)
             {
-                _lent[key] = value;
+                LendLocked(key, value);                            // beside the taken ones, which a lookup reads first
             }
 
             _persisted = persisted;
@@ -161,7 +166,6 @@ internal sealed unsafe partial class CudaBackend
         lock (leader._tuned)
         {
             _tuned = leader._tuned;
-            _lent = leader._lent;
             _persisted = leader._persisted ??= [];
             _measuring = leader._measuring;
             (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
@@ -186,7 +190,6 @@ internal sealed unsafe partial class CudaBackend
         lock (_tuned)
         {
             _tuned = [];
-            _lent = [];
             _persisted = null;
             _measuring = new Lock();
             (_retimes, _retimeKeys) = (new PassRetimes(), new TuneKey[PassRetimes.Capacity]);
@@ -204,7 +207,11 @@ internal sealed unsafe partial class CudaBackend
         var own = new Dictionary<TuneKey, int>(_tuned);
         foreach (var (key, value) in _tuned)
         {
-            if (PassRetimes.IsCode(value, out _) || StepRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _))
+            if (IsLent(value))
+            {
+                own.Remove(key);                                           // a lent choice is never saved
+            }
+            else if (PassRetimes.IsCode(value, out _) || StepRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _))
             {
                 own[key] = RecordValue(value);                             // a tie the pass re-times: its value now
             }

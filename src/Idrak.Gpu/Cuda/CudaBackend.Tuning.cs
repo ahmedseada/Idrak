@@ -90,11 +90,10 @@ internal sealed unsafe partial class CudaBackend
     internal static bool PersistTuning = TuningCache.Folder() is not null;
 
     // Not readonly: a cluster rank shares rank 0's tables and measuring lock (CudaBackend.SharedTuning.cs).
+    // The record: each key's choice, measured or taken here, or lent (LentFlag set: a choice lent by the nearest measured
+    // class of the same shape, ComputeResources.TuningNeighbourOctaves, known for its key, never saved and never lent on,
+    // so a choice reaches one neighbourhood and no further).
     private Dictionary<TuneKey, int> _tuned = [];
-
-    // Choices lent by the nearest measured class of the same shape (ComputeResources.TuningNeighbourOctaves): known for
-    // their keys, never saved and never lent on, so a choice reaches one neighbourhood and no further.
-    private Dictionary<TuneKey, int> _lent = [];
 
     // Choices read from the cache file (null until first needed); each is used only when it is still one of the
     // candidates the shape offers, so a file from a build with other candidates cannot pick an invalid one.
@@ -104,8 +103,66 @@ internal sealed unsafe partial class CudaBackend
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
     // measurement never starts another inside its timed region.
-    [ThreadStatic]
-    private static bool t_timing;
+    // The managed id of the thread timing candidates on this device (0: none; one measurement at a time, under _measuring).
+    private int _timingThread;
+
+    // Whether this thread is inside a timed region of this device's measurement.
+    private bool Timing => Volatile.Read(ref _timingThread) == Environment.CurrentManagedThreadId;
+
+    // This thread starts timing candidates. Measurements run one at a time on a device: Tune reaches Measure and
+    // MeasureReplayed only through TuneMeasured, under _measuring, and no measurement starts inside a timed region
+    // (CanMeasure). A timing begun outside that lock, or while another is marked, fails here: the mark is one field.
+    private void BeginTiming()
+    {
+        int other = Volatile.Read(ref _timingThread);
+        if (!_measuring.IsHeldByCurrentThread || other != 0)
+        {
+            throw new InvalidOperationException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"CUDA tuning: thread {Environment.CurrentManagedThreadId} began timing candidates {(other != 0 ? $"while thread {other} was timing them" : "outside the measurement lock")}; measurements on a device run one at a time."));
+        }
+
+        Volatile.Write(ref _timingThread, Environment.CurrentManagedThreadId);
+    }
+
+    // A lent choice's mark in the record: lent values are candidates (from 0 to below the flag), apart from the re-time
+    // codes, whose sign bit is set.
+    private const int LentFlag = 1 << 30;
+
+    private static bool IsLent(int value) => value >= 0 && (value & LentFlag) != 0;
+
+    // `key`'s own choice (measured or taken here, a lent one apart). Under the _tuned lock.
+    private bool OwnLocked(TuneKey key, out int value) => _tuned.TryGetValue(key, out value) && !IsLent(value);
+
+    // `key`'s choice, own or lent (its mark taken off). Under the _tuned lock.
+    private bool KnownLocked(TuneKey key, out int value)
+    {
+        if (!_tuned.TryGetValue(key, out value))
+        {
+            return false;
+        }
+
+        value = IsLent(value) ? value & ~LentFlag : value;
+        return true;
+    }
+
+    // Lends `value` to `key`, unless it holds an own choice (which a lookup reads first, as before). A value the flag cannot
+    // mark (not a candidate's) is used, not kept. Under the _tuned lock.
+    private void LendLocked(TuneKey key, int value)
+    {
+        if (value >= 0 && value < LentFlag && !OwnLocked(key, out _))
+        {
+            _tuned[key] = value | LentFlag;
+        }
+    }
+
+    // Forgets `key`'s lent choice, not an own one. Under the _tuned lock.
+    private void UnlendLocked(TuneKey key)
+    {
+        if (_tuned.TryGetValue(key, out int value) && IsLent(value))
+        {
+            _tuned.Remove(key);
+        }
+    }
 
     /// <summary>Choices measured on this device so far (for tests and diagnostics).</summary>
     internal int TunedCount
@@ -114,7 +171,7 @@ internal sealed unsafe partial class CudaBackend
         {
             lock (_tuned)
             {
-                return _tuned.Count;
+                return _tuned.Values.Count(v => !IsLent(v));
             }
         }
     }
@@ -125,7 +182,6 @@ internal sealed unsafe partial class CudaBackend
         lock (_tuned)
         {
             _tuned.Clear();
-            _lent.Clear();
             _persisted = null;
             _tuningFile = null;
             _retimes.Clear();
@@ -146,7 +202,7 @@ internal sealed unsafe partial class CudaBackend
         lock (_tuned)
         {
             _persisted ??= TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity) : [];
-            foreach (var table in (Dictionary<TuneKey, int>[])[_tuned, _persisted, _lent])
+            foreach (var table in (Dictionary<TuneKey, int>[])[_tuned, _persisted])
             {
                 foreach (var key in table.Keys.Where(k => op is null || k.Op == op).ToList())
                 {
@@ -305,7 +361,7 @@ internal sealed unsafe partial class CudaBackend
                     };
                     double distance = ConvolutionShapes.Octaves(extent, Extent(key.Op, f, packed));
                     if (near == key || distance > reach || distance >= best
-                        || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
+                        || !(OwnLocked(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
                     {
                         continue;
                     }
@@ -343,7 +399,7 @@ internal sealed unsafe partial class CudaBackend
             var near = key with { A = rows };
             double distance = ConvolutionShapes.Octaves(key.A, rows);
             if (rows <= PtxKernels.TypedGemvRows[^1] || near == key || distance > reach || distance >= best
-                || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
+                || !(OwnLocked(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
             {
                 continue;
             }
@@ -376,7 +432,7 @@ internal sealed unsafe partial class CudaBackend
     {
         lock (_tuned)
         {
-            return _tuned.ContainsKey(key) || _lent.ContainsKey(key);
+            return _tuned.ContainsKey(key);                                // own or lent
         }
     }
 
@@ -410,7 +466,7 @@ internal sealed unsafe partial class CudaBackend
         var key = InPlaceReadings.Key(0, description, probeBytes, rows, inPlace);
         lock (_tuned)
         {
-            if (_tuned.TryGetValue(key, out int kept) && kept > 0)
+            if (OwnLocked(key, out int kept) && kept > 0)
             {
                 return InPlaceReadings.Rate(kept);
             }
@@ -438,8 +494,7 @@ internal sealed unsafe partial class CudaBackend
     {
         lock (_tuned)
         {
-            _tuned[key] = value;
-            _lent.Remove(key);
+            _tuned[key] = value;                                           // in place of a lent choice
             _imported?.Remove(key);
         }
 
@@ -669,7 +724,7 @@ internal sealed unsafe partial class CudaBackend
                 _refusedNow = false;
                 lock (_tuned)
                 {
-                    _lent.Remove(key);                                     // a refused attempt's lent choice: measured again
+                    UnlendLocked(key);                                     // a refused attempt's lent choice: measured again
                 }
 
                 measure();
@@ -769,7 +824,7 @@ internal sealed unsafe partial class CudaBackend
                 Check(cuGraphLaunch(graphs[index].Executable, _stream), nameof(cuGraphLaunch));
             }
 
-            t_timing = true;
+            BeginTiming();
             // A measurement right after another finds the device at its clocks: a short warm-up (the clocks drop only
             // after a pause).
             bool busy = Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds < BusyMs;
@@ -819,7 +874,7 @@ internal sealed unsafe partial class CudaBackend
         }
         finally
         {
-            t_timing = false;
+            Volatile.Write(ref _timingThread, 0);                   // the timing ends
             Volatile.Write(ref _measuredAt, Stopwatch.GetTimestamp());
             foreach (var g in graphs)
             {
@@ -1112,7 +1167,7 @@ internal sealed unsafe partial class CudaBackend
 
         lock (_tuned)
         {
-            if (_tuned.TryGetValue(key, out int known) || _lent.TryGetValue(key, out known))
+            if (KnownLocked(key, out int known))
             {
                 bool saved = false;
                 if (PassRetimes.IsCode(known, out int index))
@@ -1146,7 +1201,7 @@ internal sealed unsafe partial class CudaBackend
 
             if (candidates.Length > 1 && NearestTunedLocked(key, candidates, widen, out int lent))
             {
-                _lent[key] = lent;
+                LendLocked(key, lent);
                 choice = lent;
                 return true;
             }
@@ -1184,7 +1239,7 @@ internal sealed unsafe partial class CudaBackend
         var tied = new List<int>();
         bool inPass = pass && flush != 0 && (part is null || parts <= 0);
         int chosen;
-        t_timing = true;
+        BeginTiming();
         try
         {
             TuneTiming.Warm(() =>
@@ -1240,7 +1295,7 @@ internal sealed unsafe partial class CudaBackend
         }
         finally
         {
-            t_timing = false;
+            Volatile.Write(ref _timingThread, 0);                   // the timing ends
         }
 
         // The winner's latest run time (a whole run, not a part's): a whole-pass set's share test reads it (PassSpread).
@@ -1286,7 +1341,7 @@ internal sealed unsafe partial class CudaBackend
             }
             else
             {
-                _lent[key] = chosen;
+                LendLocked(key, chosen);
             }
 
             MeasuredCount++;
@@ -1440,7 +1495,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Whether candidates can be timed now: not inside another measurement, not while the profiler runs or a graph is
     // being recorded, nor while a hold is on measuring (the device's proof: Backend.HoldMeasurements).
-    private bool CanMeasure => Autotune && !t_timing && _profile is null && _captureFree is null && Volatile.Read(ref _captureThread) == 0 && !MeasurementsHeld;
+    private bool CanMeasure => Autotune && !Timing && _profile is null && _captureFree is null && Volatile.Read(ref _captureThread) == 0 && !MeasurementsHeld;
 
     // Milliseconds of `count` runs of one candidate, measured with events on the work stream: back to back, or with
     // `flush` (cold), each run alone after a read of `flushFloats` floats there (the read not timed).

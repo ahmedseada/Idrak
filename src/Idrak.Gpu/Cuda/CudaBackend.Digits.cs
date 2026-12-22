@@ -134,7 +134,7 @@ internal sealed unsafe partial class CudaBackend
 
         lock (_tuned)
         {
-            if (_tuned.TryGetValue(key, out int known) || _lent.TryGetValue(key, out known))
+            if (KnownLocked(key, out int known))
             {
                 if (PassRetimes.IsCode(known, out int index) && _retimes.At(index) is { Decided: < 0 })
                 {

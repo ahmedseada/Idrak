@@ -434,7 +434,7 @@ internal sealed unsafe partial class CudaBackend
 
         lock (_tuned)
         {
-            if (_tuned.TryGetValue(key, out int known))
+            if (OwnLocked(key, out int known))
             {
                 known = RecordValue(known);                                // a tie the pass re-times: its value now
                 return candidates.Contains(known) ? known : null;

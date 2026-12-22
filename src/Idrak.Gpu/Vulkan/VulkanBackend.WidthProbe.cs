@@ -103,7 +103,7 @@ internal sealed partial class VulkanBackend
             _candidateWidths = null;
             lock (_tuned)
             {
-                _tuned.Clear();                                            // stored choices are per width: read again
+                ForgetOwnLocked();                                         // stored choices are per width: read again (the lent ones stay)
                 _tuningLoaded = false;
             }
         }
