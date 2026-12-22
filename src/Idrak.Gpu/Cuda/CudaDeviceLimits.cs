@@ -116,6 +116,13 @@ internal sealed record CudaDeviceLimits
     public bool SizeTiesAlone { get; init; }
 
     /// <summary>
+    /// IDRAK_CUDA_HIDE's "sizes.each": every few row count measures a rows product's first two size places for itself (as
+    /// before), where otherwise the counts that run one kernel (3 rows the kernel of 4, 5 to 7 the kernel of 8) share
+    /// them (CudaBackend.Typed.cs: SizeRows).
+    /// </summary>
+    public bool SizesEachRows { get; init; }
+
+    /// <summary>
     /// IDRAK_CUDA_HIDE's "retime.replay": a replayed measurement's tie keeps the replay's head to head's winner (as before
     /// VK3L), where otherwise a decoding step's is re-timed in the real decoding step (StepRetimes, CudaBackend.Retime.cs)
     /// and a prompt's in the real pass (PassRetimes).
@@ -135,7 +142,7 @@ internal sealed record CudaDeviceLimits
     /// (<see cref="FeatureNames"/>), compute=7.5 (a lower compute capability: its features only) and ptx=7.8 (a lower PTX
     /// ISA, as an older driver JIT-compiles: the features it has, the targets it takes) and plain (only the plain texts
     /// load, as written: every fallback runs); and the tuner's ways that have a fallback: loop.first (<see cref="LoopFromFirst"/>),
-    /// retime.alone (<see cref="RetimeTogether"/>), group.each (<see cref="GroupRefusesMixed"/>), sizes.whole (<see cref="SizeTiesAlone"/>), retime.replay (<see cref="ReplayTiesAlone"/>) and retime.passes (<see cref="PassTiesInSegments"/>).
+    /// retime.alone (<see cref="RetimeTogether"/>), group.each (<see cref="GroupRefusesMixed"/>), sizes.whole (<see cref="SizeTiesAlone"/>), sizes.each (<see cref="SizesEachRows"/>), retime.replay (<see cref="ReplayTiesAlone"/>) and retime.passes (<see cref="PassTiesInSegments"/>).
     /// </summary>
     public const string HideVariable = "IDRAK_CUDA_HIDE";
 
@@ -277,7 +284,7 @@ internal sealed record CudaDeviceLimits
     /// capability (a lower one's would not load here) and where the lower ISA loads them (<paramref name="specific"/>, as
     /// <see cref="PtxProbe.Specific"/>); without <see cref="CudaFeatures.SharedOptin"/> a block's shared memory the static
     /// limit. So the paths a lower card or driver takes run, and are proven, on this one. The tuner's ways with a fallback
-    /// (loop.first, retime.alone, group.each, sizes.whole, retime.replay, retime.passes) change no feature. An unknown name or number throws.
+    /// (loop.first, retime.alone, group.each, sizes.whole, sizes.each, retime.replay, retime.passes) change no feature. An unknown name or number throws.
     /// </summary>
     public CudaDeviceLimits Lower(string? hide, Func<int, int, int>? target = null, Func<int, int, char, bool>? specific = null)
     {
@@ -287,7 +294,7 @@ internal sealed record CudaDeviceLimits
         }
 
         int capability = ComputeCapability, ptx = PtxVersion;
-        bool plainOnly = false, loopFirst = false, retimeTogether = false, groupRefuses = false, sizesAlone = false, replayAlone = false, passSegments = false;
+        bool plainOnly = false, loopFirst = false, retimeTogether = false, groupRefuses = false, sizesAlone = false, sizesEach = false, replayAlone = false, passSegments = false;
         var features = Features;
         var said = new List<string>();
         foreach (var name in hide.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
@@ -326,17 +333,18 @@ internal sealed record CudaDeviceLimits
                 continue;
             }
 
-            // The tuner's ways with a fallback: no kernel, feature or choice's key changes.
-            if (string.Equals(name, "loop.first", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "retime.alone", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, "group.each", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "sizes.whole", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, "retime.replay", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "retime.passes", StringComparison.OrdinalIgnoreCase))
+            // The tuner's ways with a fallback: no kernel or feature changes (sizes.each keys the sizes each few row count
+            // measures by the count itself, as they were keyed before).
+            bool Is(string way) => string.Equals(name, way, StringComparison.OrdinalIgnoreCase);
+            if (Is("loop.first") || Is("retime.alone") || Is("group.each") || Is("sizes.whole") || Is("sizes.each") || Is("retime.replay") || Is("retime.passes"))
             {
-                loopFirst |= name[0] is 'l' or 'L';
-                retimeTogether |= string.Equals(name, "retime.alone", StringComparison.OrdinalIgnoreCase);
-                replayAlone |= string.Equals(name, "retime.replay", StringComparison.OrdinalIgnoreCase);
-                passSegments |= string.Equals(name, "retime.passes", StringComparison.OrdinalIgnoreCase);
-                groupRefuses |= name[0] is 'g' or 'G';
-                sizesAlone |= name[0] is 's' or 'S';
+                loopFirst |= Is("loop.first");
+                retimeTogether |= Is("retime.alone");
+                replayAlone |= Is("retime.replay");
+                passSegments |= Is("retime.passes");
+                groupRefuses |= Is("group.each");
+                sizesAlone |= Is("sizes.whole");
+                sizesEach |= Is("sizes.each");
                 said.Add("no " + name.ToLowerInvariant());
                 continue;
             }
@@ -352,7 +360,7 @@ internal sealed record CudaDeviceLimits
 
             if (at < 0)
             {
-                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))}, loop.first, retime.alone, group.each, sizes.whole, retime.replay, retime.passes)");
+                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))}, loop.first, retime.alone, group.each, sizes.whole, sizes.each, retime.replay, retime.passes)");
             }
 
             features &= ~FeatureNames[at].Feature;
@@ -368,7 +376,7 @@ internal sealed record CudaDeviceLimits
         {
             // Only the tuner's ways: the device as it is.
             return this with { Lowered = string.Join(", ", said), LoopFromFirst = loopFirst, RetimeTogether = retimeTogether, GroupRefusesMixed = groupRefuses,
-                SizeTiesAlone = sizesAlone, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments };
+                SizeTiesAlone = sizesAlone, SizesEachRows = sizesEach, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments };
         }
 
         features &= FeaturesOf(capability, ptx, true);
@@ -392,6 +400,7 @@ internal sealed record CudaDeviceLimits
             RetimeTogether = retimeTogether,
             GroupRefusesMixed = groupRefuses,
             SizeTiesAlone = sizesAlone,
+            SizesEachRows = sizesEach,
             ReplayTiesAlone = replayAlone,
             PassTiesInSegments = passSegments,
         };

@@ -30,6 +30,7 @@ internal abstract partial class Tests
         ("tuning: a very large stored product (its weight past four times the last cache, the cache here taken as 256 KiB) is measured on a slice of its weight's rows and its choices kept for the whole product (asked again, nothing measured); a rows class nobody measured takes the nearest measured class's choice within four times the neighbour reach (nothing measured), a few rows' class measures its own, and with a reach of 0 every class is measured; each result the CPU's", SlicedLending),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
         ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
+        ("tuning: a few rows' rows product keys its first two size places by the rows its kernel holds (3 rows with 4, 5 to 7 with 8), its lanes and warps and every prompt by their own; IDRAK_CUDA_HIDE's sizes.each keeps every count's own, and each tuner's way is read by its own name", SizeRowsKeys),
     ];
 
     // SizeClasses, a lane site's and a weight's settled lanes, TuneSizes.ClassIndex (no device).
@@ -527,6 +528,31 @@ internal abstract partial class Tests
     }
 
     // Pure (no device): the tie set, the busy device's retries and a lane's split around its launches.
+    internal static void SizeRowsKeys(Device device)
+    {
+        _ = device;
+        foreach (int place in new[] { 0, 1 })
+        {
+            Check(CudaBackend.SizeRows(3, 4, place, each: false) == 4 && CudaBackend.SizeRows(4, 4, place, each: false) == 4, $"place {place}: 3 rows keyed with 4 (one kernel)");
+            Check(new[] { 5, 6, 7, 8 }.All(m => CudaBackend.SizeRows(m, 8, place, each: false) == 8), $"place {place}: 5 to 8 rows keyed with 8");
+            Check(CudaBackend.SizeRows(1, 1, place, each: false) == 1 && CudaBackend.SizeRows(2, 2, place, each: false) == 2, $"place {place}: a kernel's own count as it is");
+            Check(CudaBackend.SizeRows(12, 16, place, each: false) == 12, $"place {place}: a prompt's class as it is");
+            Check(CudaBackend.SizeRows(3, 4, place, each: true) == 3 && CudaBackend.SizeRows(7, 8, place, each: true) == 7, $"place {place}: sizes.each keeps every count's own");
+        }
+
+        Check(CudaBackend.SizeRows(3, 4, 2, each: false) == 3 && CudaBackend.SizeRows(7, 8, 2, each: false) == 7, "place 2 (the lanes and warps): every count its own");
+
+        var limits = CudaLimitFixtures.Documented(8, 6, 30);
+        var each = limits.Lower("sizes.each");
+        Check(each.SizesEachRows && !each.SizeTiesAlone && !each.GroupRefusesMixed && each.Lowered == "no sizes.each", $"sizes.each read by its name alone: {each.Lowered}");
+        var whole = limits.Lower("Sizes.Whole");
+        Check(whole.SizeTiesAlone && !whole.SizesEachRows, "sizes.whole read by its name alone, any case");
+        var group = limits.Lower("group.each, retime.passes");
+        Check(group.GroupRefusesMixed && group.PassTiesInSegments && !group.SizesEachRows && !group.SizeTiesAlone && !group.ReplayTiesAlone,
+            "group.each and retime.passes, nothing else");
+        Check(!limits.SizesEachRows, "no name: the counts sharing a kernel share their first two places");
+    }
+
     internal static void TuneTies(Device device)
     {
         if (device.Type != DeviceType.Cpu)

@@ -781,8 +781,9 @@ internal sealed unsafe partial class CudaBackend
     // threads fit what a block may take here, and whose block holds the lane's group of warps) on the real operands (cold,
     // as the lanes are), the sizes before it as measured; the module's own (RowsSizes.First) before a measurement can be
     // made. `key` is the lane's choice's key, its variant made the size's own (with the lane, the size's place and the size
-    // before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured). False where
-    // `run` is null and a size would be measured (`sizes` then as far as they are known).
+    // before it) and its rows as SizeRows keys them; `run(state, sizes)` the lane's launch in those sizes (no closure
+    // unless a size is measured). False where `run` is null and a size would be measured (`sizes` then as far as they are
+    // known).
     private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
         (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null,
         double widen = 0)
@@ -811,7 +812,7 @@ internal sealed unsafe partial class CudaBackend
             // first of a kind's two stays, so does the second, measured in its terms).
             bool stays = count <= 1 || firstAt < 0;
             int chosen = first;
-            var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before) };
+            var sizeKey = SizeKey(key, lane, rows, place, before);
             if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen, widen))
             {
                 // The candidates whose kernels load here (each loaded once a type and device: its first measurement), the
@@ -869,7 +870,7 @@ internal sealed unsafe partial class CudaBackend
         {
             if (tiedAt[place] is { } tie)
             {
-                sizes = WholeSizes(key, lane, place, tie, keyed[place + 1], sizes, direct, spacer, state, run!, rotated ?? []);
+                sizes = WholeSizes(key, lane, rows, place, tie, keyed[place + 1], sizes, direct, spacer, state, run!, rotated ?? []);
             }
         }
 
@@ -885,7 +886,7 @@ internal sealed unsafe partial class CudaBackend
     // lanes and warps then fell clearly behind 1's, and the lane, timed so, tied with the one-warp lane, which the step
     // ran clearly slower (VK3L). IDRAK_CUDA_HIDE's sizes.whole: each place's tie settled at its place alone, as before.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private PtxKernels.RowsSizes WholeSizes<TState>(TuneKey key, int lane, int place, int[] tie, bool nextKeyed, PtxKernels.RowsSizes sizes, bool direct,
+    private PtxKernels.RowsSizes WholeSizes<TState>(TuneKey key, int lane, int rows, int place, int[] tie, bool nextKeyed, PtxKernels.RowsSizes sizes, bool direct,
         (Storage X, int M, int K) before, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool> run, Storage[] rotated)
     {
         var whole = new PtxKernels.RowsSizes[tie.Length];
@@ -896,8 +897,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         // The size keys a place's value is read by: the place's own (keyed by the size before it, 0 for the first place).
-        TuneKey SizeKey(int at, PtxKernels.RowsSizes of) =>
-            key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(at, at == 0 ? 0 : SizeOf(of, direct, at - 1)) };
+        TuneKey PlaceKey(int at, PtxKernels.RowsSizes of) => SizeKey(key, lane, rows, at, at == 0 ? 0 : SizeOf(of, direct, at - 1));
 
         var spacer = Spacer(before.X, before.M, before.K);
         var wholeKey = key with { Variant = key.Variant * 100000 + lane * 100 + 90 + place };
@@ -905,10 +905,10 @@ internal sealed unsafe partial class CudaBackend
             replay: rotated.Length == 0 ? null : ProductReplay(rotated, (i, ops) => run(state, whole[i], ops), spacer, before.M));
         if (won > 0 && won < tie.Length)
         {
-            KeepChoice(SizeKey(place, whole[won]), tie[won]);
+            KeepChoice(PlaceKey(place, whole[won]), tie[won]);
             if (nextKeyed)
             {
-                KeepChoice(SizeKey(place + 1, whole[won]), SizeOf(whole[won], direct, place + 1));
+                KeepChoice(PlaceKey(place + 1, whole[won]), SizeOf(whole[won], direct, place + 1));
             }
 
             return whole[won];
@@ -940,6 +940,25 @@ internal sealed unsafe partial class CudaBackend
         < 2 => place * 10 + before,
         _ => 50 + before,
     };
+
+    // The key of a size `place` of the lane chosen at `key` (the lane's key's variant made the size's own: the lane, the
+    // place and the size before it), its rows as SizeRows keys them (`rows`: the rows the lane's kernel holds,
+    // DescribedRowsOf).
+    private TuneKey SizeKey(TuneKey key, int lane, int rows, int place, int before) =>
+        key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before), A = SizeRows(key.A, rows, place, _limits.SizesEachRows) };
+
+    /// <summary>
+    /// The rows a size place's choice is keyed by. A few rows' product (its key's <paramref name="keyRows"/> the rows
+    /// themselves, at most TypedGemvRows' last) runs the kernel of the rows count holding them (<paramref name="kernelRows"/>:
+    /// 3 rows the kernel of 4, 5 to 7 the kernel of 8); its places 0 and 1 (the stages and the span, the turn and the pattern
+    /// blocks ahead) are keyed by that count, so the row counts sharing a kernel share them, measured by whichever comes
+    /// first: in the experts' cold run, a neighbour's choice at those places came within 3 % of a count's own fastest at
+    /// 93 to 100 % of its keys (place 2, the lanes and warps, much less: it stays keyed by the rows themselves). Prompts
+    /// (keyed by their size class) and the kernel's own count are keyed as they are; <paramref name="each"/>
+    /// (IDRAK_CUDA_HIDE's sizes.each) keeps every count's own.
+    /// </summary>
+    internal static int SizeRows(int keyRows, int kernelRows, int place, bool each) =>
+        !each && place < 2 && keyRows < kernelRows && kernelRows <= PtxKernels.TypedGemvRows[^1] ? kernelRows : keyRows;
 
     // The split of a rows lane (log2 of the warps a group of rows takes): each kind's lanes count it from their first.
     private static int LaneSplit(int lane) => lane switch
