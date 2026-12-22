@@ -17,12 +17,9 @@ internal sealed class PdfFile : IDisposable
 {
     private const int FirstWindow = 4096;
 
-    // The objects this thread is reading (to find an object that needs itself), across documents.
-    [ThreadStatic]
-    private static List<(PdfFile File, int Number)>? t_reading;
-
     private readonly PdfCache _cache;
     private readonly Lock _repairGate = new();
+    private List<int>? _spareReading;                                          // a read's chain kept for the next (Get)
     private volatile PdfXref _xref;
     private PdfSecurity? _security;
     private string? _password;                                                 // until the security is settled: a repair at open may need the key
@@ -118,10 +115,8 @@ internal sealed class PdfFile : IDisposable
         }
 
         // The repair reads the file afresh: the object whose read started it (the encryption dictionary itself, when it
-        // was not where the cross-reference said) is not a cycle when the key is looked for.
+        // was not where the cross-reference said) is not a cycle when the key is looked for (its reads start their own chain).
         var previous = _xref;
-        var reading = t_reading;
-        t_reading = null;
         _xref = partial;
         try
         {
@@ -136,10 +131,6 @@ internal sealed class PdfFile : IDisposable
             }
 
             throw;
-        }
-        finally
-        {
-            t_reading = reading;
         }
     }
 
@@ -184,9 +175,46 @@ internal sealed class PdfFile : IDisposable
 
     /// <summary>Object <paramref name="number"/> (null when the file has none, or freed it).</summary>
     /// <exception cref="InvalidDataException">The object is damaged, or needs itself to be read (a cycle).</exception>
-    public PdfValue Get(int number)
+    public PdfValue Get(int number) => Get(number, null);
+
+    // Object `number` read as part of `reading` (the objects being read, outermost first: the read of an object reads
+    // others, a stream's indirect /Length, an object stream and its /N, /First and filters' parameters, through this
+    // chain; null: a read of its own). Asking for one of them again before its read is done is a cycle.
+    private PdfValue Get(int number, List<int>? reading)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var entry = _xref[number];
+        if (entry.Kind is PdfEntryKind.Missing or PdfEntryKind.Free)
+        {
+            return PdfValue.Null;
+        }
+
+        if (_cache.TryGet(number, out var kept, out _))
+        {
+            return kept;
+        }
+
+        if (reading is not null)
+        {
+            return Read(number, reading);
+        }
+
+        // A read of its own: the file's spare chain when no other thread holds it (given back empty), else one of its own.
+        var own = Interlocked.Exchange(ref _spareReading, null) ?? new List<int>(4);
+        try
+        {
+            return Read(number, own);
+        }
+        finally
+        {
+            own.Clear();
+            Volatile.Write(ref _spareReading, own);
+        }
+    }
+
+    // Object `number` read from the file as part of `reading` (Get), and kept; read again after a repair the read needed.
+    private PdfValue Read(int number, List<int> reading)
+    {
         while (true)
         {
             var xref = _xref;
@@ -202,18 +230,18 @@ internal sealed class PdfFile : IDisposable
             }
 
             bool retry;
-            Enter(number);
+            Enter(reading, number);
             try
             {
                 PdfValue value;
                 int bytes;
                 if (entry.Kind == PdfEntryKind.InUse)
                 {
-                    value = ReadIndirect(xref, number, entry, out retry, out bytes);
+                    value = ReadIndirect(xref, number, entry, reading, out retry, out bytes);
                 }
                 else
                 {
-                    (value, retry) = (ReadCompressed(number, entry, out bytes), false);
+                    (value, retry) = (ReadCompressed(number, entry, reading, out bytes), false);
                 }
 
                 if (!retry)
@@ -228,14 +256,17 @@ internal sealed class PdfFile : IDisposable
             }
             finally
             {
-                Exit();
+                reading.RemoveAt(reading.Count - 1);
             }
         }
     }
 
     /// <summary><paramref name="value"/>, or the object its reference names (through a chain of references).</summary>
     /// <exception cref="InvalidDataException">The chain comes back to an object it passed (a cycle), or an object is damaged.</exception>
-    public PdfValue Resolve(PdfValue value)
+    public PdfValue Resolve(PdfValue value) => Resolve(value, null);
+
+    // Resolve, as part of `reading` (Get).
+    private PdfValue Resolve(PdfValue value, List<int>? reading)
     {
         if (!value.IsReference)
         {
@@ -243,7 +274,7 @@ internal sealed class PdfFile : IDisposable
         }
 
         int first = value.AsReference.Number;
-        var resolved = Get(first);
+        var resolved = Get(first, reading);
         if (!resolved.IsReference)
         {
             return resolved;
@@ -265,7 +296,7 @@ internal sealed class PdfFile : IDisposable
                 throw PdfLimit.Error($"{Name}: a chain of {chain.Count} references, longer than the limit {nameof(DocumentOptions.MaxDepth)} allows (DocumentOptions.MaxDepth, {MaxDepth}).");
             }
 
-            resolved = Get(next);
+            resolved = Get(next, reading);
         }
 
         return resolved;
@@ -296,7 +327,10 @@ internal sealed class PdfFile : IDisposable
     /// It stores or decodes to more than <see cref="DocumentOptions.MaxStreamBytes"/> (a <see cref="PdfLimit"/> error), a
     /// filter is unknown, or its data is damaged from the start.
     /// </exception>
-    public PdfDecoded Decode(PdfStream stream)
+    public PdfDecoded Decode(PdfStream stream) => Decode(stream, null);
+
+    // Decode, as part of `reading` (Get).
+    private PdfDecoded Decode(PdfStream stream, List<int>? reading)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (stream.Length > MaxStreamBytes)
@@ -312,7 +346,7 @@ internal sealed class PdfFile : IDisposable
                 throw new InvalidDataException("its data is in an outside file, which a reader never fetches");
             }
 
-            var filters = Filters(stream.Dictionary);
+            var filters = Filters(stream.Dictionary, reading);
             var window = PdfWindow.Read(Source, stream.Offset, stream.Length);
             if (_security is { } security)
             {
@@ -328,15 +362,18 @@ internal sealed class PdfFile : IDisposable
         }
     }
 
-    /// <summary>What <see cref="Decode"/> throws when stream <paramref name="number"/> decodes past <see cref="MaxStreamBytes"/> (made only then).</summary>
+    /// <summary>What <see cref="Decode(PdfStream)"/> throws when stream <paramref name="number"/> decodes past <see cref="MaxStreamBytes"/> (made only then).</summary>
     internal string StreamOverLimit(int number) => string.Create(CultureInfo.InvariantCulture,
         $"{Name}: object {number}: a stream decodes to more than the limit {nameof(DocumentOptions.MaxStreamBytes)} allows (DocumentOptions.MaxStreamBytes, or {DocumentOptions.MaxStreamBytesVariable}); raise it to read this file.");
 
     /// <summary>A stream's (or an inline image's) filters and their parameters, every reference resolved.</summary>
-    internal PdfFilter[] Filters(PdfDictionary dictionary)
+    internal PdfFilter[] Filters(PdfDictionary dictionary) => Filters(dictionary, null);
+
+    // Filters, as part of `reading` (Get).
+    private PdfFilter[] Filters(PdfDictionary dictionary, List<int>? reading)
     {
-        var filter = Resolve(dictionary["Filter"u8]);
-        var parameters = Resolve(dictionary.TryGet("DecodeParms"u8, out var parms) ? parms : dictionary["DP"u8]);
+        var filter = Resolve(dictionary["Filter"u8], reading);
+        var parameters = Resolve(dictionary.TryGet("DecodeParms"u8, out var parms) ? parms : dictionary["DP"u8], reading);
         if (filter.IsNull)
         {
             return [];
@@ -344,7 +381,7 @@ internal sealed class PdfFile : IDisposable
 
         if (filter.AsName is { } single)
         {
-            return [new PdfFilter(single, Shallow(parameters.AsArray is { Count: > 0 } list ? Resolve(list[0]).AsDictionary : parameters.AsDictionary))];
+            return [new PdfFilter(single, Shallow(parameters.AsArray is { Count: > 0 } list ? Resolve(list[0], reading).AsDictionary : parameters.AsDictionary, reading))];
         }
 
         var names = filter.AsArray ?? throw new InvalidDataException($"a /Filter that is {filter}");
@@ -357,16 +394,16 @@ internal sealed class PdfFile : IDisposable
         var parameterList = parameters.AsArray;
         for (int i = 0; i < filters.Length; i++)
         {
-            var name = Resolve(names[i]).AsName ?? throw new InvalidDataException($"a /Filter entry that is {names[i]}");
-            var own = parameterList is not null && i < parameterList.Count ? Resolve(parameterList[i]).AsDictionary : i == 0 ? parameters.AsDictionary : null;
-            filters[i] = new PdfFilter(name, Shallow(own));
+            var name = Resolve(names[i], reading).AsName ?? throw new InvalidDataException($"a /Filter entry that is {names[i]}");
+            var own = parameterList is not null && i < parameterList.Count ? Resolve(parameterList[i], reading).AsDictionary : i == 0 ? parameters.AsDictionary : null;
+            filters[i] = new PdfFilter(name, Shallow(own, reading));
         }
 
         return filters;
     }
 
     // A parameters dictionary with its values resolved (most hold numbers directly; a reference is read once here).
-    private PdfDictionary? Shallow(PdfDictionary? dictionary)
+    private PdfDictionary? Shallow(PdfDictionary? dictionary, List<int>? reading)
     {
         if (dictionary is null)
         {
@@ -389,20 +426,20 @@ internal sealed class PdfFile : IDisposable
         for (int i = 0; i < keys.Length; i++)
         {
             keys[i] = dictionary.KeyAt(i);
-            values[i] = Resolve(dictionary.ValueAt(i));
+            values[i] = Resolve(dictionary.ValueAt(i), reading);
         }
 
         return new PdfDictionary(keys, values);
     }
 
     // An object at its offset; another object there (or none) means the cross-reference is wrong: repaired once, then read again.
-    private PdfValue ReadIndirect(PdfXref xref, int number, PdfEntry entry, out bool retry, out int bytes)
+    private PdfValue ReadIndirect(PdfXref xref, int number, PdfEntry entry, List<int> reading, out bool retry, out int bytes)
     {
         retry = false;
         bytes = 0;
         try
         {
-            var value = ParseAt(entry.Offset + xref.Shift, header: true, StreamMode.Resolved, out int found, out _, out _, out bytes);
+            var value = ParseAt(entry.Offset + xref.Shift, header: true, StreamMode.Resolved, reading, out int found, out _, out _, out bytes);
             if (found == number)
             {
                 return _security is { } security ? security.DecryptStrings(value, number, entry.Generation) : value;
@@ -425,10 +462,10 @@ internal sealed class PdfFile : IDisposable
     }
 
     // An object inside an object stream.
-    private PdfValue ReadCompressed(int number, PdfEntry entry, out int bytes)
+    private PdfValue ReadCompressed(int number, PdfEntry entry, List<int> reading, out int bytes)
     {
-        var stream = ObjectStream((int)Math.Min(entry.Offset, int.MaxValue));
-        return stream.Read(this, number, entry.Generation, 0, out bytes);
+        var stream = ObjectStream((int)Math.Min(entry.Offset, int.MaxValue), reading);
+        return stream.Read(this, number, entry.Generation, 0, reading, out bytes);
     }
 
     /// <summary>The cache key of the font read from object <paramref name="number"/> (apart from objects' and object streams' keys).</summary>
@@ -441,15 +478,18 @@ internal sealed class PdfFile : IDisposable
     public void KeepPart(long key, object part, long bytes) => _cache.Add(key, PdfValue.Null, part, bytes);
 
     /// <summary>The object stream <paramref name="number"/>, decoded once and kept while the cache has room.</summary>
-    public PdfObjectStream ObjectStream(int number)
+    public PdfObjectStream ObjectStream(int number) => ObjectStream(number, null);
+
+    // ObjectStream, as part of `reading` (Get).
+    internal PdfObjectStream ObjectStream(int number, List<int>? reading)
     {
         if (_cache.TryGet(-1L - number, out _, out object? kept) && kept is PdfObjectStream cached)
         {
             return cached;
         }
 
-        var stream = Get(number).AsStream ?? throw new InvalidDataException($"{Name}: object {number}, named as an object stream, is not a stream.");
-        var parsed = ParseObjectStream(stream);
+        var stream = Get(number, reading).AsStream ?? throw new InvalidDataException($"{Name}: object {number}, named as an object stream, is not a stream.");
+        var parsed = ParseObjectStream(stream, reading);
         _cache.Add(-1L - number, PdfValue.Null, parsed, parsed.Data.Length + parsed.Numbers.Length * 8L + 64);
         return parsed;
     }
@@ -457,15 +497,15 @@ internal sealed class PdfFile : IDisposable
     /// <summary>The object numbers of the object stream at <paramref name="offset"/> (a repair lists them).</summary>
     public int[] ObjectStreamNumbersAt(long offset)
     {
-        var value = ParseAt(offset, header: true, StreamMode.Direct, out _, out _, out _, out _);
+        var value = ParseAt(offset, header: true, StreamMode.Direct, null, out _, out _, out _, out _);
         var stream = value.AsStream ?? throw new InvalidDataException($"{Name}: no object stream at offset {offset}.");
-        return ParseObjectStream(stream).Numbers;
+        return ParseObjectStream(stream, null).Numbers;
     }
 
-    private PdfObjectStream ParseObjectStream(PdfStream stream)
+    private PdfObjectStream ParseObjectStream(PdfStream stream, List<int>? reading)
     {
         var dictionary = stream.Dictionary;
-        if (!Resolve(dictionary["N"u8]).TryInteger(out long count) || !Resolve(dictionary["First"u8]).TryInteger(out long first) || count < 0 || first < 0)
+        if (!Resolve(dictionary["N"u8], reading).TryInteger(out long count) || !Resolve(dictionary["First"u8], reading).TryInteger(out long first) || count < 0 || first < 0)
         {
             throw new InvalidDataException($"{Name}: object {stream.Number}: an object stream without its /N and /First.");
         }
@@ -477,7 +517,7 @@ internal sealed class PdfFile : IDisposable
 
         count = Math.Min(count, first / 4 + 1);   // each object takes four bytes of the header at least: a larger /N lies
 
-        using var decoded = Decode(stream);
+        using var decoded = Decode(stream, reading);
         if (first > decoded.Length)
         {
             throw new InvalidDataException($"{Name}: object {stream.Number}: an object stream whose /First {first} is past its {decoded.Length} bytes.");
@@ -504,10 +544,10 @@ internal sealed class PdfFile : IDisposable
     }
 
     /// <summary>The value at <paramref name="offset"/> with no object header (a trailer's dictionary).</summary>
-    public PdfValue ReadValueAt(long offset) => ParseAt(offset, header: false, StreamMode.None, out _, out _, out _, out _);
+    public PdfValue ReadValueAt(long offset) => ParseAt(offset, header: false, StreamMode.None, null, out _, out _, out _, out _);
 
     /// <summary>The object at <paramref name="offset"/> with its stream's dictionary alone (<paramref name="isStream"/> says it is one): what a repair classifies objects by.</summary>
-    public PdfValue ReadHeaderAt(long offset, out bool isStream) => ParseAt(offset, header: true, StreamMode.Header, out _, out _, out isStream, out _);
+    public PdfValue ReadHeaderAt(long offset, out bool isStream) => ParseAt(offset, header: true, StreamMode.Header, null, out _, out _, out isStream, out _);
 
     private enum StreamMode
     {
@@ -518,7 +558,7 @@ internal sealed class PdfFile : IDisposable
     }
 
     // Parses at `offset`, reading a window that grows (by four) while the object runs past it.
-    private PdfValue ParseAt(long offset, bool header, StreamMode streams, out int number, out int generation, out bool isStream, out int bytes)
+    private PdfValue ParseAt(long offset, bool header, StreamMode streams, List<int>? reading, out int number, out int generation, out bool isStream, out int bytes)
     {
         long available = Source.Length - offset;
         if (offset < 0 || available <= 0)
@@ -548,7 +588,7 @@ internal sealed class PdfFile : IDisposable
                     if (streams != StreamMode.Header)
                     {
                         long dataStart = offset + parser.StreamStart();
-                        value = PdfValue.Of(StreamAt(value.AsDictionary!, number, generation, dataStart, streams == StreamMode.Resolved));
+                        value = PdfValue.Of(StreamAt(value.AsDictionary!, number, generation, dataStart, streams == StreamMode.Resolved, reading));
                     }
                 }
 
@@ -571,7 +611,11 @@ internal sealed class PdfFile : IDisposable
     /// A stream whose data starts at <paramref name="dataStart"/>: its length from <c>/Length</c> (direct, or resolved
     /// when <paramref name="resolveLength"/>) when <c>endstream</c> follows it, else found by looking for <c>endstream</c>.
     /// </summary>
-    public PdfStream StreamAt(PdfDictionary dictionary, int number, int generation, long dataStart, bool resolveLength)
+    public PdfStream StreamAt(PdfDictionary dictionary, int number, int generation, long dataStart, bool resolveLength) =>
+        StreamAt(dictionary, number, generation, dataStart, resolveLength, null);
+
+    // StreamAt, its indirect /Length read as part of `reading` (Get).
+    private PdfStream StreamAt(PdfDictionary dictionary, int number, int generation, long dataStart, bool resolveLength, List<int>? reading)
     {
         long length = -1;
         var written = dictionary["Length"u8];
@@ -583,7 +627,7 @@ internal sealed class PdfFile : IDisposable
         {
             try
             {
-                if (Resolve(written).TryInteger(out long indirect))
+                if (Resolve(written, reading).TryInteger(out long indirect))
                 {
                     length = indirect;
                 }
@@ -726,15 +770,14 @@ internal sealed class PdfFile : IDisposable
         _security?.Dispose();   // the file key is held only while the document is open
     }
 
-    // Marks `number` as being read by this thread: reading it again before it is done is a cycle.
-    private void Enter(int number)
+    // Marks `number` as being read as part of `reading`: reading it again before it is done is a cycle.
+    private void Enter(List<int> reading, int number)
     {
-        var reading = t_reading ??= [];
-        foreach (var (file, n) in reading)
+        foreach (int n in reading)
         {
-            if (file == this && n == number)
+            if (n == number)
             {
-                var chain = reading.Where(r => r.File == this).Select(r => r.Number.ToString(CultureInfo.InvariantCulture));
+                var chain = reading.Select(r => r.ToString(CultureInfo.InvariantCulture));
                 throw PdfLimit.Error($"{Name}: a cycle of references: object {number} is needed to read itself (through objects {string.Join(", ", chain)}); the file is damaged or hostile.");
             }
         }
@@ -744,13 +787,7 @@ internal sealed class PdfFile : IDisposable
             throw PdfLimit.Error($"{Name}: objects that need {reading.Count} others to be read, nested deeper than the limit {nameof(DocumentOptions.MaxDepth)} allows (DocumentOptions.MaxDepth, {MaxDepth}).");
         }
 
-        reading.Add((this, number));
-    }
-
-    private static void Exit()
-    {
-        var reading = t_reading!;
-        reading.RemoveAt(reading.Count - 1);
+        reading.Add(number);
     }
 }
 
@@ -765,7 +802,7 @@ internal sealed class PdfObjectStream(int streamNumber, byte[] data, int[] numbe
     public int[] Numbers { get; } = numbers;
 
     /// <summary>Object <paramref name="number"/>, at <paramref name="index"/> or wherever this stream (or one it extends) lists it; null when none does.</summary>
-    public PdfValue Read(PdfFile file, int number, int index, int hops, out int bytes)
+    public PdfValue Read(PdfFile file, int number, int index, int hops, List<int>? reading, out int bytes)
     {
         bytes = 0;
         int i = (uint)index < (uint)Numbers.Length && Numbers[index] == number ? index : Array.IndexOf(Numbers, number);
@@ -774,7 +811,7 @@ internal sealed class PdfObjectStream(int streamNumber, byte[] data, int[] numbe
             // Not here: a stream this one extends may hold it (7.5.7, /Extends), followed no further than nesting allows.
             if (extends.IsReference && hops < file.MaxDepth && extends.AsReference.Number != Number)
             {
-                return file.ObjectStream(extends.AsReference.Number).Read(file, number, -1, hops + 1, out bytes);
+                return file.ObjectStream(extends.AsReference.Number, reading).Read(file, number, -1, hops + 1, reading, out bytes);
             }
 
             return PdfValue.Null;
