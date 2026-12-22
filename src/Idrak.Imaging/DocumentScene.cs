@@ -255,8 +255,8 @@ internal sealed class DocumentScene
         float[] coverage = ArrayPool<float>.Shared.Rent(size);
         float[] colour = ArrayPool<float>.Shared.Rent(4 * size);
         var work = new SceneWork(w, top, rows, coverage, colour, _context.Rasterizer, _flatness);
-        var covers = new Dictionary<int, ClipCover>();
-        var softMasks = new Dictionary<int, float[]>();
+        var covers = new BandCovers(_clips.Length);                          // the band's clip coverages by clip index, as made
+        var softMasks = new BandMasks(_masks.Length);                        // the band's soft masks' values by mask index, as made
         var open = new List<Layer>();
         try
         {
@@ -303,10 +303,7 @@ internal sealed class DocumentScene
 
                 for (int r = _releaseStart[index]; r < _releaseStart[index + 1]; r++)
                 {
-                    if (covers.Remove(_releases[r], out var done))
-                    {
-                        done.Return();
-                    }
+                    covers.Release(_releases[r]);
                 }
             }
 
@@ -330,15 +327,8 @@ internal sealed class DocumentScene
                 }
             }
 
-            foreach (var cover in covers.Values)
-            {
-                cover.Return();
-            }
-
-            foreach (var mask in softMasks.Values)
-            {
-                ArrayPool<float>.Shared.Return(mask);
-            }
+            covers.Dispose();
+            softMasks.Dispose();
 
             ArrayPool<float>.Shared.Return(coverage);
             ArrayPool<float>.Shared.Return(colour);
@@ -422,7 +412,7 @@ internal sealed class DocumentScene
     // The innermost open layer composed onto the one under it with its group's opacity, blend mode and soft mask. A group
     // that is not isolated gives its backdrop back out first (11.4.8: C = Cn + (Cn - C0)(a0 / ag - a0), its alpha its own
     // ag), so what is under it is composed once.
-    private void Close(List<Layer> open, Span<float> target, Dictionary<int, float[]> softMasks, SceneWork work)
+    private void Close(List<Layer> open, Span<float> target, BandMasks softMasks, SceneWork work)
     {
         var layer = open[^1];
         open.RemoveAt(open.Count - 1);
@@ -499,28 +489,117 @@ internal sealed class DocumentScene
 
     // A clip's coverage over the band, intersected with the clips it was made under; none for one that clips nothing. A
     // clip of text whose runs were not read is never asked: the scene put what was made under it under its parent (Unread).
-    private ClipCover Cover(int index, Dictionary<int, ClipCover> cache, SceneWork work)
+    private ClipCover Cover(int index, BandCovers cache, SceneWork work)
     {
-        if (cache.TryGetValue(index, out var known))
+        if (index >= _clips.Length)
+        {
+            return default;                                                  // no such clip: it clips nothing
+        }
+
+        if (cache.Made(index, out var known))
         {
             return known;
         }
 
         ClipCover cover = default;
-        if (index < _clips.Length && _clips[index] is { } clip)
+        if (_clips[index] is { } clip)
         {
             var parent = clip.Parent >= 0 && clip.Parent < index ? Cover(clip.Parent, cache, work) : default;
             cover = _bounded ? ClipCover.Bounded(clip, parent, work) : ClipCover.Banded(clip, parent, work);
         }
 
-        cache[index] = cover;
+        cache.Keep(index, cover);
         return cover;
     }
 
-    // A soft mask's values over the band: its content drawn on its backdrop (luminosity) or on nothing (opacity).
-    private float[] SoftMask(int index, Dictionary<int, float[]> cache, SceneWork work)
+    // A band's clip coverages by clip index (pooled, the arrays given back cleared): each made once, given back when no later
+    // item needs it (Release) or when the band is done (Dispose).
+    private sealed class BandCovers : IDisposable
     {
-        if (cache.TryGetValue(index, out var known))
+        private readonly ClipCover[] _covers;
+        private readonly bool[] _made;
+        private readonly int _count;
+
+        public BandCovers(int count)
+        {
+            _count = count;
+            _covers = count > 0 ? ArrayPool<ClipCover>.Shared.Rent(count) : [];
+            _made = count > 0 ? ArrayPool<bool>.Shared.Rent(count) : [];
+            Array.Clear(_made, 0, count);
+        }
+
+        public bool Made(int index, out ClipCover cover)
+        {
+            cover = _made[index] ? _covers[index] : default;
+            return _made[index];
+        }
+
+        public void Keep(int index, ClipCover cover) => (_covers[index], _made[index]) = (cover, true);
+
+        public void Release(int index)
+        {
+            if ((uint)index < (uint)_count && _made[index])
+            {
+                _covers[index].Return();
+                (_covers[index], _made[index]) = (default, false);
+            }
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _count; i++)
+            {
+                Release(i);
+            }
+
+            if (_count > 0)
+            {
+                ArrayPool<ClipCover>.Shared.Return(_covers, clearArray: true);
+                ArrayPool<bool>.Shared.Return(_made);
+            }
+        }
+    }
+
+    // A band's soft masks' values by mask index (pooled; each mask's values a pooled array, given back when the band is done).
+    private sealed class BandMasks : IDisposable
+    {
+        private readonly float[]?[] _values;
+        private readonly int _count;
+
+        public BandMasks(int count)
+        {
+            _count = count;
+            _values = count > 0 ? ArrayPool<float[]?>.Shared.Rent(count) : [];
+            Array.Clear(_values, 0, count);
+        }
+
+        public float[]? this[int index]
+        {
+            get => _values[index];
+            set => _values[index] = value;
+        }
+
+        public void Dispose()
+        {
+            for (int i = 0; i < _count; i++)
+            {
+                if (_values[i] is { } values)
+                {
+                    ArrayPool<float>.Shared.Return(values);
+                }
+            }
+
+            if (_count > 0)
+            {
+                ArrayPool<float[]?>.Shared.Return(_values, clearArray: true);
+            }
+        }
+    }
+
+    // A soft mask's values over the band: its content drawn on its backdrop (luminosity) or on nothing (opacity).
+    private float[] SoftMask(int index, BandMasks cache, SceneWork work)
+    {
+        if (cache[index] is { } known)
         {
             return known;
         }
@@ -707,7 +786,7 @@ internal sealed class DocumentScene
 
     private sealed class Builder(DocumentPage page, Affine map, int width, int height, DrawContext context, bool drawings)
     {
-        private readonly Dictionary<string, int> _missing = new(StringComparer.Ordinal);
+        private readonly List<(string Font, int Runs)> _missing = [];       // each missing font's runs, in the order first met
         private readonly float _scale = (float)map.Scale;
 
         // The options' numbers, read once a scene: a stroke's flatness (pixels), a shading's steps, the largest tile, and a
@@ -1302,7 +1381,15 @@ internal sealed class DocumentScene
                 if (face is null)
                 {
                     string name = run.Font ?? "(no name)";
-                    _missing[name] = _missing.TryGetValue(name, out int seen) ? seen + 1 : 1;
+                    int at = _missing.FindIndex(m => m.Font == name);
+                    if (at >= 0)
+                    {
+                        _missing[at] = (name, _missing[at].Runs + 1);
+                    }
+                    else
+                    {
+                        _missing.Add((name, 1));
+                    }
                     return null;
                 }
             }

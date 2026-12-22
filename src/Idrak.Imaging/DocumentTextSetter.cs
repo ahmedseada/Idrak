@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Idrak.Imaging;
@@ -97,23 +99,30 @@ public sealed class ShapedTextSetter : IDocumentTextSetter
         var face = line.Glyphs[first].Font;
         float scale = line.Glyphs[first].Scale;
         var glyphs = new DocumentGlyph[last - first + 1];
-        var own = new SortedSet<int>();
-        for (int k = first; k <= last; k++)
-        {
-            var g = line.Glyphs[k];
-            glyphs[k - first] = new DocumentGlyph(g.Glyph, g.X - left, g.Y - line.Baseline, face.Advance(g.Glyph) * scale);
-            own.Add(g.Cluster);
-        }
-
         var characters = new StringBuilder();
-        foreach (int start in own)
+        int[] own = ArrayPool<int>.Shared.Rent(glyphs.Length);                  // the run's clusters (each once, ascending: Sorted.Distinct)
+        try
         {
-            int next = clusters.BinarySearch(start) + 1;
-            int stop = next < clusters.Count ? clusters[next] : end;
-            if (stop > start && start < paragraph.Length)
+            for (int k = first; k <= last; k++)
             {
-                characters.Append(paragraph, start, Math.Min(stop, paragraph.Length) - start);
+                var g = line.Glyphs[k];
+                glyphs[k - first] = new DocumentGlyph(g.Glyph, g.X - left, g.Y - line.Baseline, face.Advance(g.Glyph) * scale);
+                own[k - first] = g.Cluster;
             }
+
+            foreach (int start in own.AsSpan(0, Sorted.Distinct(own.AsSpan(0, glyphs.Length))))
+            {
+                int next = Sorted.Find(CollectionsMarshal.AsSpan(clusters), start) + 1;
+                int stop = next < clusters.Count ? clusters[next] : end;
+                if (stop > start && start < paragraph.Length)
+                {
+                    characters.Append(paragraph, start, Math.Min(stop, paragraph.Length) - start);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(own);
         }
 
         return new DocumentSetRun(face, face.Metrics.UnitsPerEm * scale, glyphs, characters.ToString());

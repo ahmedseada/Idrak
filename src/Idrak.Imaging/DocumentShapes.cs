@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Runtime.InteropServices;
+
 namespace Idrak.Imaging;
 
 /// <summary>
@@ -161,21 +164,30 @@ public static class DocumentShapes
             var face = lead.Font;
             var run = new DocumentGlyph[last - first + 1];
             var matrices = new DocumentMatrix[run.Length];
-            var own = new SortedSet<int>();
-            for (int k = first; k <= last; k++)
+            int[] own = ArrayPool<int>.Shared.Rent(run.Length);                 // the run's clusters (each once, ascending: Sorted.Distinct)
+            try
             {
-                var on = glyphs[order[k]];
-                var g = on.Glyph;
-                // The glyph's origin on the path, and its em turned onto it: along the path t, up from it n = (ty, -tx).
-                float u = (g.X - on.Middle) * on.K, v = on.Lift * on.K;
-                float x = on.Px + u * on.Tx + v * on.Ty, y = on.Py + u * on.Ty - v * on.Tx;
-                float em = face.Metrics.UnitsPerEm * g.Scale * on.K * scale;
-                run[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left) * scale, (y - style.Top) * scale, face.Advance(g.Glyph) * g.Scale * on.K * scale);
-                matrices[k - first] = new DocumentMatrix(em * on.Tx, em * on.Ty, em * on.Ty, -em * on.Tx, 0f, 0f);
-                own.Add(g.Cluster);
+                for (int k = first; k <= last; k++)
+                {
+                    var on = glyphs[order[k]];
+                    var g = on.Glyph;
+                    // The glyph's origin on the path, and its em turned onto it: along the path t, up from it n = (ty, -tx).
+                    float u = (g.X - on.Middle) * on.K, v = on.Lift * on.K;
+                    float x = on.Px + u * on.Tx + v * on.Ty, y = on.Py + u * on.Ty - v * on.Tx;
+                    float em = face.Metrics.UnitsPerEm * g.Scale * on.K * scale;
+                    run[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left) * scale, (y - style.Top) * scale, face.Advance(g.Glyph) * g.Scale * on.K * scale);
+                    matrices[k - first] = new DocumentMatrix(em * on.Tx, em * on.Ty, em * on.Ty, -em * on.Tx, 0f, 0f);
+                    own[k - first] = g.Cluster;
+                }
+
+                var owned = own.AsSpan(0, Sorted.Distinct(own.AsSpan(0, run.Length)));
+                page.Glyphs(face, run, matrices, Characters(owned, clusters, said, 0, end), DocumentTextMode.Fill, colour);
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(own);
             }
 
-            page.Glyphs(face, run, matrices, Characters(own, clusters, said, 0, end), DocumentTextMode.Fill, colour);
             first = last + 1;
         }
     }
@@ -322,29 +334,38 @@ public static class DocumentShapes
 
         var glyphs = new DocumentGlyph[last - first + 1];
         var matrices = posed ? new DocumentMatrix[glyphs.Length] : null;
-        var own = new SortedSet<int>();
         float em = font.Metrics.UnitsPerEm * toPoints;
-        for (int k = first; k <= last; k++)
+        int[] own = ArrayPool<int>.Shared.Rent(glyphs.Length);                  // the run's clusters (each once, ascending: Sorted.Distinct)
+        string characters;
+        try
         {
-            var g = line.Glyphs[k];
-            if (matrices is null)
+            for (int k = first; k <= last; k++)
             {
-                glyphs[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left + g.X) * style.Scale, (y - style.Top + g.Y) * style.Scale, font.Advance(g.Glyph) * toPoints);
-            }
-            else
-            {
-                // A posed glyph (GlyphPainter.Transform): its height scaled, slanted, turned about its origin, moved.
-                var pose = poses[k - first];
-                float cos = (float)PortableMath.Cos(pose.Rotation), sin = (float)PortableMath.Sin(pose.Rotation), tall = em * pose.Scale;
-                glyphs[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left + g.X + pose.Dx) * style.Scale, (y - style.Top + g.Y + pose.Dy) * style.Scale,
-                    font.Advance(g.Glyph) * toPoints);
-                matrices[k - first] = new DocumentMatrix(em * cos, -em * sin, tall * (pose.Shear * cos - sin), -tall * (pose.Shear * sin + cos), 0f, 0f);
+                var g = line.Glyphs[k];
+                if (matrices is null)
+                {
+                    glyphs[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left + g.X) * style.Scale, (y - style.Top + g.Y) * style.Scale, font.Advance(g.Glyph) * toPoints);
+                }
+                else
+                {
+                    // A posed glyph (GlyphPainter.Transform): its height scaled, slanted, turned about its origin, moved.
+                    var pose = poses[k - first];
+                    float cos = (float)PortableMath.Cos(pose.Rotation), sin = (float)PortableMath.Sin(pose.Rotation), tall = em * pose.Scale;
+                    glyphs[k - first] = new DocumentGlyph(g.Glyph, (x - style.Left + g.X + pose.Dx) * style.Scale, (y - style.Top + g.Y + pose.Dy) * style.Scale,
+                        font.Advance(g.Glyph) * toPoints);
+                    matrices[k - first] = new DocumentMatrix(em * cos, -em * sin, tall * (pose.Shear * cos - sin), -tall * (pose.Shear * sin + cos), 0f, 0f);
+                }
+
+                own[k - first] = paragraph + g.Cluster;
             }
 
-            own.Add(paragraph + g.Cluster);
+            characters = Characters(own.AsSpan(0, Sorted.Distinct(own.AsSpan(0, glyphs.Length))), clusters, text, 0, end);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(own);
         }
 
-        string characters = Characters(own, clusters, text, 0, end);
         var colour = style.Tone(poses.IsEmpty ? 1f : poses[0].Ink);
         if (matrices is null)
         {
@@ -371,13 +392,13 @@ public static class DocumentShapes
     }
 
     // The characters of a stretch's clusters (`own`), each from its start to the next cluster of the line (the last to `end`).
-    private static string Characters(SortedSet<int> own, List<int> clusters, string text, int paragraph, int end)
+    private static string Characters(ReadOnlySpan<int> own, List<int> clusters, string text, int paragraph, int end)
     {
         var characters = new System.Text.StringBuilder();
         foreach (int start in own)
         {
             int at = paragraph + start;
-            int next = clusters.BinarySearch(start) + 1;
+            int next = Sorted.Find(CollectionsMarshal.AsSpan(clusters), start) + 1;
             int stop = next < clusters.Count ? paragraph + clusters[next] : end;
             if (stop > at && at < text.Length)
             {

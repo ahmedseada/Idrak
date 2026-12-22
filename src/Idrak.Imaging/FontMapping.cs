@@ -121,36 +121,6 @@ internal sealed class LetterForms
     }
 }
 
-/// <summary>A search of ascending ints (no comparer: the values compared as they are).</summary>
-internal static class Sorted
-{
-    /// <summary>The index of <paramref name="value"/> in <paramref name="ascending"/>, else the complement of where it would go.</summary>
-    public static int Find(ReadOnlySpan<int> ascending, int value)
-    {
-        int lo = 0, hi = ascending.Length - 1;
-        while (lo <= hi)
-        {
-            int mid = (lo + hi) >>> 1;
-            int at = ascending[mid];
-            if (at == value)
-            {
-                return mid;
-            }
-
-            if (at < value)
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-
-        return ~lo;
-    }
-}
-
 /// <summary>Finds a map's glyph references in a face: by code point, glyph id or post table name, with the map's fallbacks.</summary>
 internal sealed class GlyphResolver(IFontFace face, FontMap map)
 {

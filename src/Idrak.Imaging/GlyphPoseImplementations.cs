@@ -165,7 +165,7 @@ public sealed class GlyphPainter
     private readonly IGlyphPose _pose;
     private readonly GlyphPoseSettings _settings;
     private readonly int _seed;
-    private readonly Dictionary<int, float[]> _points = [];       // transformed points, one array per length, reused
+    private float[]?[] _points = [];                              // transformed points, one array per length (by length), reused
     private int _line;
 
     /// <summary>A painter that draws with <paramref name="pose"/> (named <paramref name="name"/>) at <paramref name="settings"/>, its poses drawn from <paramref name="seed"/>.</summary>
@@ -284,10 +284,12 @@ public sealed class GlyphPainter
     public GlyphOutline Transform(GlyphOutline outline, float scale, GlyphPose pose, float cos, float sin)
     {
         var source = outline.Points.Span;
-        if (!_points.TryGetValue(source.Length, out var points))
+        if (source.Length >= _points.Length)
         {
-            _points[source.Length] = points = new float[source.Length];
+            Array.Resize(ref _points, Math.Max(source.Length + 1, 2 * _points.Length));
         }
+
+        var points = _points[source.Length] ??= new float[source.Length];
 
         // The size scales the glyph's height only: its width stays, so a joining stroke meets its neighbour's.
         float k = pose.Scale * scale;

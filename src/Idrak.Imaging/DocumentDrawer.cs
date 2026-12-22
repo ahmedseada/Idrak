@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Text;
 
 namespace Idrak.Imaging;
@@ -201,9 +200,8 @@ internal readonly record struct Affine(double A, double B, double C, double D, d
 internal sealed class DrawContext(DocumentDrawOptions options)
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<(string Kind, string Detail), int> _issues = [];
-    private readonly List<(string Kind, string Detail)> _order = [];
-    private readonly Dictionary<string, IFontFace?> _substitutes = new(StringComparer.Ordinal);
+    private readonly List<(string Kind, string Detail, int Count)> _issues = [];          // in the order first met, walked (a few kinds)
+    private readonly List<(string Font, IFontFace? Face)> _byName = [];                   // each font name's face found by name, walked
 
     public DocumentDrawOptions Options { get; } = options;
 
@@ -238,15 +236,14 @@ internal sealed class DrawContext(DocumentDrawOptions options)
     {
         lock (_gate)
         {
-            var key = (kind, detail);
-            if (_issues.TryGetValue(key, out int seen))
+            int at = _issues.FindIndex(i => i.Kind == kind && i.Detail == detail);
+            if (at >= 0)
             {
-                _issues[key] = seen + count;
+                _issues[at] = (kind, detail, _issues[at].Count + count);
                 return;
             }
 
-            _issues[key] = count;
-            _order.Add(key);
+            _issues.Add((kind, detail, count));
         }
     }
 
@@ -254,7 +251,7 @@ internal sealed class DrawContext(DocumentDrawOptions options)
     {
         lock (_gate)
         {
-            return [.. _order.Select(k => new DocumentIssue(k.Kind, k.Detail, _issues[k]))];
+            return [.. _issues.Select(i => new DocumentIssue(i.Kind, i.Detail, i.Count))];
         }
     }
 
@@ -266,67 +263,105 @@ internal sealed class DrawContext(DocumentDrawOptions options)
             return null;
         }
 
-        string key = (run.Font ?? "") + "\u0001" + run.Text;
-        lock (_gate)
+        // By name, once a font name (kept, walked in order); else by the characters the run's text has, asked per run.
+        if (run.Font is { Length: > 0 } font)
         {
-            if (_substitutes.TryGetValue(key, out var known))
+            IFontFace? byName = null;
+            bool known = false;
+            lock (_gate)
             {
-                return known;
+                int at = _byName.FindIndex(n => n.Font == font);
+                if (at >= 0)
+                {
+                    (byName, known) = (_byName[at].Face, true);
+                }
+            }
+
+            if (!known)
+            {
+                byName = FontFolder.ByName(folder, font);
+                lock (_gate)
+                {
+                    if (!_byName.Exists(n => n.Font == font))
+                    {
+                        _byName.Add((font, byName));
+                    }
+                }
+            }
+
+            if (byName is not null)
+            {
+                return byName;
             }
         }
 
-        var face = FontFolder.Match(folder, run.Font, run.Text);
-        lock (_gate)
-        {
-            _substitutes[key] = face;
-        }
-
-        return face;
+        return FontFolder.ByCoverage(folder, run.Text);
     }
 }
 
 /// <summary>The faces of a folder of fonts, read once a process (rule 75), and a run's match among them.</summary>
 internal static class FontFolder
 {
-    private static readonly ConcurrentDictionary<string, Lazy<IReadOnlyList<IFontFace>>> Folders = new(StringComparer.Ordinal);
+    // The folders read, each with its faces read once (Lazy), walked under the lock (a few folders a process).
+    private static readonly List<(string Folder, Lazy<IReadOnlyList<IFontFace>> Faces)> Folders = [];
+    private static readonly Lock FoldersGate = new();
 
     // A fonts folder's faces, read through Idrak.Imaging's own font formats (FontFiles).
     private static IReadOnlyList<IFontFace> FontsIn(string folder) => FontFiles.ReadFolder(folder);
 
-    public static IFontFace? Match(string folder, string? font, string text)
+    // The faces of a folder (its full path's), read once a process; empty when it cannot be read.
+    private static IReadOnlyList<IFontFace> Faces(string folder)
     {
-        IReadOnlyList<IFontFace> faces;
         try
         {
-            faces = Folders.GetOrAdd(Path.GetFullPath(folder), f => new Lazy<IReadOnlyList<IFontFace>>(() => Directory.Exists(f) ? FontsIn(f) : [])).Value;
+            string path = Path.GetFullPath(folder);
+            Lazy<IReadOnlyList<IFontFace>> faces;
+            lock (FoldersGate)
+            {
+                int at = Folders.FindIndex(f => f.Folder == path);
+                if (at >= 0)
+                {
+                    faces = Folders[at].Faces;
+                }
+                else
+                {
+                    faces = new Lazy<IReadOnlyList<IFontFace>>(() => Directory.Exists(path) ? FontsIn(path) : []);
+                    Folders.Add((path, faces));
+                }
+            }
+
+            return faces.Value;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException)
         {
-            return null;
+            return [];
         }
+    }
 
-        if (faces.Count == 0)
+    /// <summary>
+    /// The face of the folder named <paramref name="font"/>: its name without a subset's tag, letters and digits only, against
+    /// each face's family and style, then its family; null when none has the name.
+    /// </summary>
+    public static IFontFace? ByName(string folder, string font)
+    {
+        string name = Key(font.Length > 7 && font[6] == '+' ? font[7..] : font);
+        foreach (var face in Faces(folder))
         {
-            return null;
-        }
-
-        // By name: the font's name without a subset's tag, letters and digits only, against each face's family and style.
-        if (font is { Length: > 0 })
-        {
-            string name = Key(font.Length > 7 && font[6] == '+' ? font[7..] : font);
-            foreach (var face in faces)
+            if (Key(face.Family + face.Style) == name || Key(face.Family) == name)
             {
-                if (Key(face.Family + face.Style) == name || Key(face.Family) == name)
-                {
-                    return face;
-                }
+                return face;
             }
         }
 
-        // By coverage: the face that has the most of the run's characters (the first, in path order, of those that tie).
+        return null;
+    }
+
+    /// <summary>The face of the folder that has the most of <paramref name="text"/>'s characters (the first, in path order, of those that tie); null when none has any.</summary>
+    public static IFontFace? ByCoverage(string folder, string text)
+    {
         IFontFace? best = null;
         int bestCount = -1;
-        foreach (var face in faces)
+        foreach (var face in Faces(folder))
         {
             int count = 0;
             foreach (var rune in text.EnumerateRunes())
