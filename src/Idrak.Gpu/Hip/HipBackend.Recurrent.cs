@@ -13,6 +13,12 @@ namespace Idrak.Gpu.Hip;
 // device's, or unavailable kernels return false, and the callers compose the step (the cell kernels after a product, or
 // products and element-wise operations). The sequence kernels (G6c) run every step in one launch with a grid barrier
 // between steps. Each launch is labelled for --profile (RecurrentCost; a sequence's per step).
+//
+// Operands kept as stored in a per-element type (HipBackend.StoredOperands.cs): a GRU cell's candidate bias, the step and
+// sequence kernels' weights (and a GRU's candidate bias of the weights' type: StoredHiddenBiasFlag) run their type's
+// copies of the forward kernels, each value read through the type in registers. A GRU step's candidate bias over float32
+// weights, or of a type other than the weights', and a type of blocks (as on CUDA) decline: the cell kernels compose the
+// step then, after the product, which reads stored weights through their type (HipBackend.Products.cs).
 internal sealed unsafe partial class HipBackend : IRecurrentKernels
 {
     /// <summary>The cost of a recurrent kernel per (row, unit) of a step, for hidden size <paramref name="hidden"/> (the step kernels' products).</summary>
@@ -109,14 +115,15 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        if (StoredOperand(hiddenBias) || CellKernel("gru_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
+        var stored = StoredOperand(hiddenBias) ? StoredOperandKernel(hiddenBias!, GcnKernels.StoredGruCell) : null;
+        if (StoredOperand(hiddenBias) && stored is null || CellKernel("gru_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
 
         int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2);
-        LaunchCell(f, batch, hiddenSize, P(projected), P(recurrent), P(hiddenBias ?? recurrent), P(hidden), P(output), P(gates ?? output), U(step), U(steps),
-            U(hiddenSize), U(flags), U(batch * hiddenSize));
+        LaunchCell(stored?.Function ?? f, batch, hiddenSize, WithTables([P(projected), P(recurrent), P(hiddenBias ?? recurrent), P(hidden), P(output),
+            P(gates ?? output), U(step), U(steps), U(hiddenSize), U(flags), U(batch * hiddenSize)], 6, stored?.Tables));
         return true;
     }
 
@@ -142,7 +149,8 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryLstmStep(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int step,
         int previous, int steps, int batch, int hiddenSize)
     {
-        if (StoredOperand(weights) || StepKernel("lstm_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        var stored = StoredOperand(weights) ? StoredOperandKernel(weights, GcnKernels.StoredLstmStep) : null;
+        if (StoredOperand(weights) && stored is null || StepKernel("lstm_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -153,8 +161,8 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         }
 
         int flags = (gates is null ? 0 : 1) | (cells is null ? 0 : 2) | (previous >= 0 ? 4 : 0);
-        LaunchStep(f, batch, hiddenSize, P(projected), P(weights), P(cell), P(output), P(gates ?? output), P(cells ?? output), U(step), U(Math.Max(previous, 0)),
-            U(steps), U(hiddenSize), U(flags));
+        LaunchStep(stored?.Function ?? f, batch, hiddenSize, WithTables([P(projected), P(weights), P(cell), P(output), P(gates ?? output), P(cells ?? output),
+            U(step), U(Math.Max(previous, 0)), U(steps), U(hiddenSize), U(flags)], 6, stored?.Tables));
         return true;
     }
 
@@ -180,7 +188,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
-        if (StoredOperand(weights) || StoredOperand(hiddenBias) || StepKernel("gru_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruStep) is not { } stored || StepKernel("gru_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -190,10 +198,28 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2) | (previous >= 0 ? 4 : 0);
-        LaunchStep(f, batch, hiddenSize, P(projected), P(weights), P(hiddenBias ?? weights), P(output), P(gates ?? output), U(step), U(Math.Max(previous, 0)),
-            U(steps), U(hiddenSize), U(flags));
+        int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2) | (previous >= 0 ? 4 : 0) | (StoredOperand(hiddenBias) ? GcnKernels.StoredHiddenBiasFlag : 0);
+        LaunchStep(stored.Function ?? f, batch, hiddenSize, WithTables([P(projected), P(weights), P(hiddenBias ?? weights), P(output), P(gates ?? output), U(step),
+            U(Math.Max(previous, 0)), U(steps), U(hiddenSize), U(flags)], 5, stored.Tables));
         return true;
+    }
+
+    // A GRU step's or sequence's kernel over its weights and candidate bias: float32's (Function null) where neither is
+    // stored; the weights' type's copy (`which`) where the weights are stored and the bias is float32, absent or of their
+    // description; else null (the step declines: the cell kernels compose it).
+    private (GcnFunction? Function, Storage? Tables)? StoredGru(Storage weights, Storage? hiddenBias, int which)
+    {
+        if (!StoredOperand(weights))
+        {
+            return StoredOperand(hiddenBias) ? null : (null, null);
+        }
+
+        if (StoredOperand(hiddenBias) && !Equals(hiddenBias!.Description, weights.Description))
+        {
+            return null;
+        }
+
+        return StoredOperandKernel(weights, which) is ({ } function, var tables) ? (function, tables) : null;
     }
 
     bool IRecurrentKernels.TryGruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
@@ -246,7 +272,8 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryLstmSequence(Storage projected, Storage weights, Storage cell, Storage output, Storage? gates, Storage? cells, int steps,
         int batch, int hiddenSize, bool reverse)
     {
-        if (StoredOperand(weights) || SequenceKernel("lstm_seq_f32", batch, steps, hiddenSize) is not { } f)
+        var stored = StoredOperand(weights) ? StoredOperandKernel(weights, GcnKernels.StoredLstmSequence) : null;
+        if (StoredOperand(weights) && stored is null || SequenceKernel("lstm_seq_f32", batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -257,8 +284,8 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         }
 
         int flags = (gates is null ? 0 : 1) | (cells is null ? 0 : 2) | (reverse ? GcnKernels.SequenceReverse : 0);
-        LaunchSequence(f, batch, steps, hiddenSize, P(projected), P(weights), P(cell), P(output), P(gates ?? output), P(cells ?? output), P(GridBarrier()),
-            U(steps), U(hiddenSize), U(flags), U(batch));
+        LaunchSequence(stored?.Function ?? f, batch, steps, hiddenSize, WithTables([P(projected), P(weights), P(cell), P(output), P(gates ?? output),
+            P(cells ?? output), P(GridBarrier()), U(steps), U(hiddenSize), U(flags), U(batch)], 6, stored?.Tables));
         return true;
     }
 
@@ -284,7 +311,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
-        if (StoredOperand(weights) || StoredOperand(hiddenBias) || SequenceKernel("gru_seq_f32", batch, steps, hiddenSize) is not { } f)
+        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruSequence) is not { } stored || SequenceKernel("gru_seq_f32", batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -294,9 +321,10 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2) | (reverse ? GcnKernels.SequenceReverse : 0);
-        LaunchSequence(f, batch, steps, hiddenSize, P(projected), P(weights), P(hiddenBias ?? weights), P(output), P(gates ?? output), P(GridBarrier()),
-            U(steps), U(hiddenSize), U(flags), U(batch));
+        int flags = (hiddenBias is null ? 0 : 1) | (gates is null ? 0 : 2) | (reverse ? GcnKernels.SequenceReverse : 0)
+            | (StoredOperand(hiddenBias) ? GcnKernels.StoredHiddenBiasFlag : 0);
+        LaunchSequence(stored.Function ?? f, batch, steps, hiddenSize, WithTables([P(projected), P(weights), P(hiddenBias ?? weights), P(output), P(gates ?? output),
+            P(GridBarrier()), U(steps), U(hiddenSize), U(flags), U(batch)], 5, stored.Tables));
         return true;
     }
 

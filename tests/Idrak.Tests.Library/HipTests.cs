@@ -740,6 +740,29 @@ internal abstract partial class Tests
             cpu.Convolution(On(cpu, image), cpuFilters, cpuConvBias, cpuConvolved, convolution, ConvFilters, 1, Idrak.Abstraction.Devices.ConvActivation.Relu);
             AssertClose(Read(cpu, cpuConvolved, convOutputs), Read(hip, hipConvolved, convOutputs), 1e-3f, "a convolution over bf16 filters and bias");
 
+            // An LSTM step over bf16 weights: their type's step kernel on the device, the weights read through the type in
+            // registers where the recurrent product uses them.
+            const int Units = 70, Sequences = 2, Steps = 3;
+            int recurrentWeights = Units * 4 * Units;
+            var cpuRecurrent = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, recurrentWeights, zeroed: true));
+            cpu.Copy(On(cpu, Values(recurrentWeights, -0.2f, 0.2f)), cpuRecurrent, recurrentWeights);
+            var hipRecurrent = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, recurrentWeights, zeroed: true));
+            hip.Upload(Read(cpu, cpuRecurrent, cpuRecurrent.Length), hipRecurrent);
+            float[] stepInput = Values(Sequences * Steps * 4 * Units), stepCell = Values(Sequences * Units), stepRows = Values(Sequences * Steps * Units);
+            Storage hipCell = On(hip, stepCell), cpuCell = On(cpu, stepCell), hipRows = On(hip, stepRows), cpuRows = On(cpu, stepRows);
+            Wired("an LSTM step over bf16 weights", () => Check(hip.LstmStep(On(hip, stepInput), hipRecurrent, hipCell, hipRows, null, null, 1, 0, Steps, Sequences, Units),
+                "an LSTM step over bf16 weights: the device's step kernel runs"));
+            cpu.LstmStep(On(cpu, stepInput), cpuRecurrent, cpuCell, cpuRows, null, null, 1, 0, Steps, Sequences, Units);
+            AssertClose(Read(cpu, cpuRows, Sequences * Steps * Units), Read(hip, hipRows, Sequences * Steps * Units), 1e-4f, "an LSTM step over bf16 weights");
+            AssertClose(Read(cpu, cpuCell, Sequences * Units), Read(hip, hipCell, Sequences * Units), 1e-4f, "an LSTM step over bf16 weights, its cell");
+
+            // Those weights permuted into float32's Uᵀ (a recorded sequence's gradient): read through their type, the CPU's values.
+            var hipTransposed = Keep(hip.Allocate(recurrentWeights, zeroed: true));
+            var cpuTransposed = Keep(cpu.Allocate(recurrentWeights, zeroed: true));
+            hip.Permute(hipRecurrent, hipTransposed, [4 * Units, Units], [1, 4 * Units], accumulate: false);
+            cpu.Permute(cpuRecurrent, cpuTransposed, [4 * Units, Units], [1, 4 * Units], accumulate: false);
+            AssertClose(Read(cpu, cpuTransposed, recurrentWeights), Read(hip, hipTransposed, recurrentWeights), 0f, "bf16 weights permuted into float32");
+
             // Every other kernel against the CPU: the same inputs on both, the outputs starting from the same values (for the
             // products' beta and the accumulating copies), every output compared.
             void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false)

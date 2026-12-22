@@ -140,8 +140,17 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    // A permutation on permute_f32 over float32 storages; an operand kept as stored (a recurrent layer's weights permuted
+    // into the float32 Uᵀ its gradient's step kernels read) the host's, which reads it through its type, never its words
+    // as floats.
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
+        if (StoredOperand(x) || StoredOperand(y))
+        {
+            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
+            return;
+        }
+
         const int R = GcnKernels.ShapePermuteRank;
         Span<long> strides = stackalloc long[R];
         bool ranked = outShape.Length <= R && outShape.Length == inStrides.Length;

@@ -17,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
     [
-        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) and group_scale_shift over a stored scale and shift give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) group_scale_shift over a stored scale and shift, and the recurrent kernels (a GRU cell's stored candidate bias; the LSTM and GRU step and sequence kernels over stored weights, a GRU's candidate bias of their type or float32) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
     ];
 
     internal static void GcnStoredOperands(Device device)
@@ -60,6 +60,12 @@ internal abstract partial class Tests
         if (which >= GcnKernels.StoredDepthwise && which < GcnKernels.StoredGroupScaleShift)
         {
             StoredConvolutionCase(isa, type, read, which, low, high, random);
+            return;
+        }
+
+        if (which >= GcnKernels.StoredGruCell)
+        {
+            StoredRecurrentCase(isa, type, read, which, low, high, random);
             return;
         }
 
@@ -340,6 +346,112 @@ internal abstract partial class Tests
             using var shifts = storedShift ? Tensor.Stored(type, hStored.AsSpan(0, (int)type.ByteCount(Groups)), [Groups], Device.Cpu) : Tensor.From(floatShift, [Groups], Device.Cpu);
             cpu.GroupScaleShift(xs.Storage, scaled ? scales.Storage : null, shifts.Storage, ys.Storage, N, Groups, Inner, accumulate);
             OperandNear(what, OperandFloats(typed[3]), ys.ToArray());
+        }
+    }
+
+    // A recurrent kernel over a stored operand (`which`: a GRU cell's candidate bias; the LSTM or GRU step or sequence
+    // kernel's weights, a GRU's candidate bias of their type and of float32) on `isa`: against the float32 kernel over the
+    // values they hold as the type reads them (its bits, every storage it writes), and against the CPU's over the stored
+    // operands (within the row kernels' tolerance). Values small enough that the gates do not saturate: an integer type's
+    // codes -1, 0 and 1 (or 0 and 1).
+    private static void StoredRecurrentCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
+    {
+        const int Batch = 2, Steps = 3, H = 70, Step = 1, Previous = 0;
+        (low, high) = high > 10 ? (low < 0 ? -1.4f : 0f, 1.4f) : (-0.2f, 0.2f);
+        bool gru = which is GcnKernels.StoredGruCell or GcnKernels.StoredGruStep or GcnKernels.StoredGruSequence;
+        bool cell = which == GcnKernels.StoredGruCell, sequence = which is GcnKernels.StoredLstmSequence or GcnKernels.StoredGruSequence;
+        int gates = gru ? 3 : 4, blocks = Batch * ((H + GcnKernels.StepUnits - 1) / GcnKernels.StepUnits);
+        string name = GcnKernels.StoredOperandNames[which];
+        var plan = HipTypePlan.Of(type.Description!);
+        var (wStored, wValues) = StoredValues(type, H * gates * H, low, high, random);
+        var (bStored, bValues) = StoredValues(type, H, low, high, random);
+        float[] projected = TrainingRandom(random, Batch * Steps * gates * H, -1, 1), recurrent = TrainingRandom(random, Batch * gates * H, -1, 1);
+        float[] state = TrainingRandom(random, Batch * H, -1, 1), output = TrainingRandom(random, Batch * Steps * H, -1, 1);
+        float[] floatBias = TrainingRandom(random, H, -0.2f, 0.2f);
+        var typedSource = GcnKernels.StoredOperandKernel(read, which);
+        var floatSource = GcnKernels.Recurrent.Single(k => k.Name == name);
+        var cpu = CpuBackend.Instance;
+        bool[] storedBiases = !gru ? [false] : cell ? [true] : [true, false];
+        foreach (bool storedBias in storedBiases)
+        {
+            string what = $"{name} over {type.Name} ({isa}, {Batch} x {H}, {Steps} steps{(gru ? storedBias ? ", a candidate bias of the type" : ", a float32 candidate bias" : "")})";
+            byte[] typedBias = storedBias ? bStored : OperandBytes(floatBias), plainBias = OperandBytes(storedBias ? bValues : floatBias);
+            byte[] typedWeights = cell ? OperandBytes(wValues) : wStored, plainWeights = OperandBytes(wValues);
+            int biasFlag = storedBias && !cell ? GcnKernels.StoredHiddenBiasFlag : 0;
+            byte[] Gates() => new byte[4 * Batch * Steps * 4 * H];
+            byte[] Rows() => new byte[4 * Batch * Steps * H];
+
+            // Each kernel's storages (typed run's, float32 run's), the written ones, its values and grid.
+            (byte[] Typed, byte[] Float)[] buffers;
+            int[] written;
+            Func<int, ulong[]> values;
+            (int, int) grid;
+            switch (which)
+            {
+                case GcnKernels.StoredGruCell:
+                    buffers = [(OperandBytes(projected), OperandBytes(projected)), (OperandBytes(recurrent), OperandBytes(recurrent)), (typedBias, plainBias),
+                        (OperandBytes(state), OperandBytes(state)), (OperandBytes(output), OperandBytes(output)), (Gates(), Gates())];
+                    (written, values, grid) = ([3, 4, 5], flags => [Step, Steps, H, (ulong)(3 | flags), Batch * H], (2, 1));
+                    break;
+                case GcnKernels.StoredLstmStep:
+                    buffers = [(OperandBytes(projected), OperandBytes(projected)), (typedWeights, plainWeights), (OperandBytes(state), OperandBytes(state)),
+                        (OperandBytes(output), OperandBytes(output)), (Gates(), Gates()), (Rows(), Rows())];
+                    (written, values, grid) = ([2, 3, 4, 5], flags => [Step, Previous, Steps, H, (ulong)(7 | flags)], (blocks, 1));
+                    break;
+                case GcnKernels.StoredGruStep:
+                    buffers = [(OperandBytes(projected), OperandBytes(projected)), (typedWeights, plainWeights), (typedBias, plainBias),
+                        (OperandBytes(output), OperandBytes(output)), (Gates(), Gates())];
+                    (written, values, grid) = ([3, 4], flags => [Step, Previous, Steps, H, (ulong)(7 | flags)], (blocks, 1));
+                    break;
+                case GcnKernels.StoredLstmSequence:
+                    buffers = [(OperandBytes(projected), OperandBytes(projected)), (typedWeights, plainWeights), (OperandBytes(state), OperandBytes(state)),
+                        (OperandBytes(output), OperandBytes(output)), (Gates(), Gates()), (Rows(), Rows())];
+                    (written, values, grid) = ([2, 3, 4, 5], flags => [Steps, H, (ulong)(3 | flags), Batch], (1, 1));
+                    break;
+                default:
+                    buffers = [(OperandBytes(projected), OperandBytes(projected)), (typedWeights, plainWeights), (typedBias, plainBias),
+                        (OperandBytes(output), OperandBytes(output)), (Gates(), Gates())];
+                    (written, values, grid) = ([3, 4], flags => [Steps, H, (ulong)(3 | flags), Batch], (1, 1));
+                    break;
+            }
+
+            // A sequence kernel's grid barrier (two zero words) after its storages and the table buffer.
+            byte[][] barrier = sequence ? [new byte[8]] : [];
+            byte[][] typedBuffers = [.. buffers.Select(b => b.Typed), .. read.Table ? [OperandBytes(plan.Tables)] : Array.Empty<byte[]>(), .. barrier];
+            byte[][] floatBuffers = [.. buffers.Select(b => b.Float), .. barrier];
+            var typed = OperandDispatch(typedSource, isa, typedBuffers, at => [.. at, .. values(biasFlag)], grid, GcnKernels.RowThreads, what);
+            var plain = OperandDispatch(floatSource, isa, floatBuffers, at => [.. at, .. values(0)], grid, GcnKernels.RowThreads, what + ", the float32 kernel");
+            foreach (int o in written)
+            {
+                Check(typed[o].AsSpan().SequenceEqual(plain[o]), $"{what}: storage {o} is not the float32 kernel's bits over the values the type reads");
+            }
+
+            // The CPU's over the stored operands: the same storages, its result in each written one.
+            using var ws = Tensor.Stored(type, wStored.AsSpan(0, (int)type.ByteCount(H * gates * H)), [H * gates * H], Device.Cpu);
+            using var bs = storedBias ? Tensor.Stored(type, bStored.AsSpan(0, (int)type.ByteCount(H)), [H], Device.Cpu) : Tensor.From(floatBias, [H], Device.Cpu);
+            var held = buffers.Select((b, i) => i == 1 && !cell ? ws : i == 2 && gru ? bs : Tensor.From(OperandFloats(b.Float), [b.Float.Length / 4], Device.Cpu)).ToArray();
+            Storage S(int i) => held[i].Storage;
+            bool ran = which switch
+            {
+                GcnKernels.StoredGruCell => cpu.GruCell(S(0), S(1), S(2), S(3), S(4), S(5), Step, Steps, Batch, H),
+                GcnKernels.StoredLstmStep => cpu.LstmStep(S(0), S(1), S(2), S(3), S(4), S(5), Step, Previous, Steps, Batch, H),
+                GcnKernels.StoredGruStep => cpu.GruStep(S(0), S(1), S(2), S(3), S(4), Step, Previous, Steps, Batch, H),
+                GcnKernels.StoredLstmSequence => cpu.LstmSequence(S(0), S(1), S(2), S(3), S(4), S(5), Steps, Batch, H, reverse: false),
+                _ => cpu.GruSequence(S(0), S(1), S(2), S(3), S(4), Steps, Batch, H, reverse: false),
+            };
+            Check(ran, $"{what}: the CPU runs it");
+            foreach (int o in written)
+            {
+                OperandNear($"{what}, storage {o}", OperandFloats(typed[o]), held[o].ToArray());
+            }
+
+            foreach (var t in held)
+            {
+                if (!ReferenceEquals(t, ws) && !ReferenceEquals(t, bs))
+                {
+                    t.Dispose();
+                }
+            }
         }
     }
 

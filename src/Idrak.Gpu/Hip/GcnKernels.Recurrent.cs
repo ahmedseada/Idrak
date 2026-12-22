@@ -60,12 +60,10 @@ internal static partial class GcnKernels
     // The sequence kernels: each step kernel's storages, product and body, every step in one launch (RecurrentSequence).
     private static GcnKernelSource[] RecurrentSequences() =>
     [
-        RecurrentSequence("lstm_seq_f32", ["projected", "weights", "cell", "output", "gates", "cells"], 4,
-            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 4, Terms: 4), false, (w, c, sums) => LstmForward(w, c, recurrentOf: g => sums[g])),
+        LstmSequenceKernel(),
         RecurrentSequence("lstm_seq_bwd_f32", ["gates", "cells", "doutput", "weightst", "dcell", "dgates"], 4,
             new("dgates", "next", Gates: 4, Weights: "weightst", WeightGates: 1, Terms: 1), true, (w, c, sums) => LstmBackward(w, c, sums[0])),
-        RecurrentSequence("gru_seq_f32", ["projected", "weights", "hbias", "output", "gates"], 3,
-            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 3, Terms: 3), false, (w, c, sums) => GruForward(w, c, recurrentOf: g => sums[g])),
+        GruSequenceKernel(),
         RecurrentSequence("gru_seq_bwd_f32", ["gates", "output", "doutput", "weightst", "dhidden", "dgates", "drecurrent"], 3,
             new("drecurrent", "next", Gates: 3, Weights: "weightst", WeightGates: 1, Terms: 1), true, (w, c, sums) =>
             {
@@ -81,16 +79,13 @@ internal static partial class GcnKernels
             LstmForward(w, c, recurrentOf: g => c.Load(c.Pointer("recurrent"), c.StateGate, g))),
         RecurrentCell("lstm_cell_bwd_f32", ["gates", "cells", "doutput", "dhidden", "dcell", "dgates", "dstep"], ["step", "previous", "steps", "h", "flags"], 4, (w, c) =>
             LstmBackward(w, c, c.Load(c.Pointer("dhidden"), c.State, 0))),
-        RecurrentCell("gru_cell_f32", ["projected", "recurrent", "hbias", "hidden", "output", "gates"], ["step", "steps", "h", "flags"], 3, (w, c) =>
-            GruForward(w, c, recurrentOf: g => c.Load(c.Pointer("recurrent"), c.StateGate, g))),
+        GruCellKernel(),
         RecurrentCell("gru_cell_bwd_f32", ["gates", "output", "doutput", "dhidden", "dgates", "drecurrent", "dstep"], ["step", "previous", "steps", "h", "flags"], 3, (w, c) =>
             GruBackward(w, c, c.Load(c.Pointer("dhidden"), c.State, 0))),
-        RecurrentStep("lstm_step_f32", ["projected", "weights", "cell", "output", "gates", "cells"], ["step", "previous", "steps", "h", "flags"], 4,
-            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 4, Terms: 4), (w, c, sums) => LstmForward(w, c, recurrentOf: g => sums[g])),
+        LstmStepKernel(),
         RecurrentStep("lstm_step_bwd_f32", ["gates", "cells", "doutput", "weightst", "dcell", "dgates"], ["step", "next", "previous", "steps", "h", "flags"], 4,
             new("dgates", "next", Gates: 4, Weights: "weightst", WeightGates: 1, Terms: 1), (w, c, sums) => LstmBackward(w, c, sums[0])),
-        RecurrentStep("gru_step_f32", ["projected", "weights", "hbias", "output", "gates"], ["step", "previous", "steps", "h", "flags"], 3,
-            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 3, Terms: 3), (w, c, sums) => GruForward(w, c, recurrentOf: g => sums[g])),
+        GruStepKernel(),
         RecurrentStep("gru_step_bwd_f32", ["gates", "output", "doutput", "weightst", "dhidden", "dgates", "drecurrent"], ["step", "next", "previous", "steps", "h", "flags"], 3,
             new("drecurrent", "next", Gates: 3, Weights: "weightst", WeightGates: 1, Terms: 1), (w, c, sums) =>
             {
@@ -99,6 +94,30 @@ internal static partial class GcnKernels
                 GruBackward(w, c, incoming);
             }),
     ];
+
+    // The forward kernels a stored operand reaches (GcnKernels.StoredOperands.cs: `read`, its type's copy; a table type's
+    // takes the table buffer after its storages): a GRU cell's candidate bias read through the type; the step and sequence
+    // kernels' weights read through it where the product uses them, and a GRU's candidate bias where the flags say
+    // (StoredHiddenBiasFlag), else as float32's words.
+    private static GcnKernelSource GruCellKernel(ElementRead? read = null) =>
+        RecurrentCell("gru_cell_f32", ["projected", "recurrent", "hbias", "hidden", "output", "gates"], ["step", "steps", "h", "flags"], 3, (w, c) =>
+            GruForward(w, c, recurrentOf: g => c.Load(c.Pointer("recurrent"), c.StateGate, g)), read);
+
+    private static GcnKernelSource LstmStepKernel(ElementRead? read = null) =>
+        RecurrentStep("lstm_step_f32", ["projected", "weights", "cell", "output", "gates", "cells"], ["step", "previous", "steps", "h", "flags"], 4,
+            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 4, Terms: 4), (w, c, sums) => LstmForward(w, c, recurrentOf: g => sums[g]), read);
+
+    private static GcnKernelSource GruStepKernel(ElementRead? read = null) =>
+        RecurrentStep("gru_step_f32", ["projected", "weights", "hbias", "output", "gates"], ["step", "previous", "steps", "h", "flags"], 3,
+            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 3, Terms: 3), (w, c, sums) => GruForward(w, c, recurrentOf: g => sums[g]), read);
+
+    private static GcnKernelSource LstmSequenceKernel(ElementRead? read = null) =>
+        RecurrentSequence("lstm_seq_f32", ["projected", "weights", "cell", "output", "gates", "cells"], 4,
+            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 4, Terms: 4), false, (w, c, sums) => LstmForward(w, c, recurrentOf: g => sums[g]), read);
+
+    private static GcnKernelSource GruSequenceKernel(ElementRead? read = null) =>
+        RecurrentSequence("gru_seq_f32", ["projected", "weights", "hbias", "output", "gates"], 3,
+            new("output", "previous", Gates: 1, Weights: "weights", WeightGates: 3, Terms: 3), false, (w, c, sums) => GruForward(w, c, recurrentOf: g => sums[g]), read);
 
     /// <summary>
     /// One (row n, unit j) of a recurrent kernel as its body sees it: the arguments' registers, the byte offsets of the
@@ -136,7 +155,44 @@ internal static partial class GcnKernels
 
         public required PointwiseWriter W { get; init; }
 
+        /// <summary>The unit's index j (a vector register), for an element read.</summary>
+        public string J { get; init; } = "";
+
+        /// <summary>A stored candidate bias's element read (null: float32's words) and its table buffer's pointer.</summary>
+        public ElementRead? Read { get; init; }
+
+        public string Tables { get; init; } = "";
+
+        /// <summary>The flags' bit that says the candidate bias is read through <see cref="Read"/> (-1: always, where it is set).</summary>
+        public int ReadBit { get; init; } = -1;
+
         public string Pointer(string name) => Pointers[Array.IndexOf(Buffers, name)];
+
+        // A GRU's candidate bias of unit j when the flags' bit 0 is set, else 0: float32's word, or read through its type
+        // (Read: always, or where the flags' ReadBit is set).
+        public string HiddenBias()
+        {
+            if (Read is null)
+            {
+                return LoadIf(Pointer("hbias"), UnitIndex, 0);
+            }
+
+            string target = W.V(), shift = W.V(), address = W.V(), skip = TrainingText($"{Label}_load{_labels++}"), typed = TrainingText($"{Label}_typed{_labels++}");
+            W.I(TrainingText($"v_mov_b32_e32 {target}, 0"));
+            TrainingGate(W, Flags, 0, skip);
+            if (ReadBit >= 0)
+            {
+                W.I(TrainingText($"s_bitcmp1_b32 {Flags}, {ReadBit}"));
+                W.I(TrainingText($"s_cbranch_scc1 {typed}"));
+                W.I(TrainingText($"global_load_dword {target}, {UnitIndex}, {Pointer("hbias")}"));
+                W.I(TrainingText($"s_branch {skip}"));
+                W.I(TrainingText($"{typed}:"));
+            }
+
+            Each(W, Read.Load(target, shift, address, J, Pointer("hbias")) + Read.Make(target, shift, Tables));
+            W.I(TrainingText($"{skip}:"));
+            return target;
+        }
 
         public string Value(string name) => Values[Array.IndexOf(ValueNames, name)];
 
@@ -282,7 +338,7 @@ internal static partial class GcnKernels
     {
         string reset = RecurrentSigmoid(w, RcAdd(w, c.Load(c.Pointer("projected"), c.Gate, 0), recurrentOf(0)));
         string update = RecurrentSigmoid(w, RcAdd(w, c.Load(c.Pointer("projected"), c.Gate, 1), recurrentOf(1)));
-        string bias = c.LoadIf(c.Pointer("hbias"), c.UnitIndex, 0);
+        string bias = c.HiddenBias();
         string term = RcAdd(w, recurrentOf(2), bias);
         string candidate = RecurrentTanh(w, RcAdd(w, c.Load(c.Pointer("projected"), c.Gate, 2), RcMul(w, reset, term)));
         bool cell = c.Buffers.Contains("hidden");
@@ -324,8 +380,12 @@ internal static partial class GcnKernels
     }
 
     // A cell kernel: a work-item a (row n, unit j), i = n·H + j, grid-stride; the byte offsets of the context, then `body`.
-    private static GcnKernelSource RecurrentCell(string name, string[] buffers, string[] values, int gates, Action<PointwiseWriter, RecurrentContext> body) =>
-        TrainingElementwise(name, new(buffers, values, [], [])
+    // `read`: a candidate bias kept as stored, read through its type (the table buffer after the storages).
+    private static GcnKernelSource RecurrentCell(string name, string[] buffers, string[] values, int gates, Action<PointwiseWriter, RecurrentContext> body,
+        ElementRead? read = null)
+    {
+        string[] all = read is { Table: true } ? [.. buffers, "tables"] : buffers;
+        return TrainingElementwise(name, new(all, values, [], [])
         {
             Index = true,
             Single = true,
@@ -333,14 +393,15 @@ internal static partial class GcnKernels
         {
             var r = new Dictionary<string, string>();
             var (n, j) = CvDivMod(w, e.Index, e.Values[Array.IndexOf(values, "h")], r);
-            var context = Context(w, e.Label, buffers, e.Pointers, values, e.Values, gates, n, j);
+            var context = Context(w, e.Label, all, e.Pointers, values, e.Values, gates, n, j, read, read is { Table: true } ? e.Pointers[^1] : "", readBit: -1);
             body(w, context);
         });
+    }
 
     // The context of unit j of row n (both vector registers): the byte offsets (see
     // RecurrentContext), each gate's stride made once.
     private static RecurrentContext Context(PointwiseWriter w, string label, string[] buffers, string[] pointers, string[] valueNames, string[] values, int gates,
-        string n, string j)
+        string n, string j, ElementRead? read = null, string tables = "", int readBit = -1)
     {
         string Value(string v) => values[Array.IndexOf(valueNames, v)];
         string h = Value("h"), steps = Value("steps"), step = Value("step");
@@ -381,7 +442,7 @@ internal static partial class GcnKernels
         return new RecurrentContext
         {
             Buffers = buffers, Pointers = pointers, ValueNames = valueNames, Values = values, Gate = gate, StateGate = stateGate, Unit = unit, State = state,
-            Previous = before, Gates4 = gates4, Strides = strides, UnitIndex = jBytes, Label = label, W = w,
+            Previous = before, Gates4 = gates4, Strides = strides, UnitIndex = jBytes, Label = label, W = w, J = j, Read = read, Tables = tables, ReadBit = readBit,
         };
     }
 
@@ -396,8 +457,9 @@ internal static partial class GcnKernels
 
     // A step kernel (see the file's remarks): the frame, then one item (the block's row and units) as StepItem writes it.
     private static GcnKernelSource RecurrentStep(string name, string[] buffers, string[] values, int gates, StepProduct product,
-        Action<PointwiseWriter, RecurrentContext, string[]> body)
+        Action<PointwiseWriter, RecurrentContext, string[]> body, ElementRead? read = null)
     {
+        buffers = read is { Table: true } ? [.. buffers, "tables"] : buffers;
         var w = new PointwiseWriter();
         int dwords = 2 * buffers.Length + values.Length;
         string[] pointers = [.. Enumerable.Range(0, buffers.Length).Select(b => TrainingText($"%s[{2 * b}:{2 * b + 1}]"))];
@@ -405,7 +467,8 @@ internal static partial class GcnKernels
         string label = TrainingText($".L{name}");
         var body1 = new StringBuilder();
         w.Into(body1);
-        StepItem(w, label, "s2", TrainingText($"{label}_done"), buffers, pointers, values, registers, gates, product, body);
+        StepItem(w, label, "s2", TrainingText($"{label}_done"), buffers, pointers, values, registers, gates, product, body, read,
+            read is { Table: true } ? pointers[^1] : "");
         CvLines(w, $"""
             {label}_done:
               s_endpgm
@@ -453,8 +516,11 @@ internal static partial class GcnKernels
     // the product, the slices' sums in LDS, then `body` in the first wave's lanes below H with the sums in registers; every
     // path ends at `end` (the first wave's lanes past H, the other waves after the sums met, and the body's end), with EXEC
     // as it left it. `values` name the registers `registers` (step, previous or next, steps, h, flags).
+    // `read`: the weights kept as stored, each value read through its type where the product uses it (the pair's loads all
+    // issued, then made float32), and a GRU's candidate bias where the flags' StoredHiddenBiasFlag is set; `tables` the
+    // table buffer's pointer for a table type.
     private static void StepItem(PointwiseWriter w, string label, string block, string end, string[] buffers, string[] pointers, string[] values,
-        string[] registers, int gates, StepProduct product, Action<PointwiseWriter, RecurrentContext, string[]> body)
+        string[] registers, int gates, StepProduct product, Action<PointwiseWriter, RecurrentContext, string[]> body, ElementRead? read = null, string tables = "")
     {
         string Value(string v) => registers[Array.IndexOf(values, v)];
         string Pointer(string b) => pointers[Array.IndexOf(buffers, b)];
@@ -508,11 +574,14 @@ internal static partial class GcnKernels
         var termStrides = new string[terms];
         for (int g = 1; g < terms; g++)
         {
-            termStrides[g] = CvHeld(w, TrainingText($"s_mul_i32 {{0}}, {h}, {4 * g}"));
+            termStrides[g] = CvHeld(w, TrainingText($"s_mul_i32 {{0}}, {h}, {(read is null ? 4 * g : g)}"));
         }
+
+        // The weights' offsets: bytes of float32's words, else (a stored type) elements, which its element read places.
+        string weightBytes = read is null ? TrainingText($"v_lshlrev_b32_e32 {WeightAt}, 2, {WeightAt}") : "";
         CvLines(w, $"""
             s_mul_i32 {StepWw}, {h}, {product.WeightGates}
-            s_lshl_b32 {StepAhead}, {StepWw}, 4
+            s_lshl_b32 {StepAhead}, {StepWw}, {(read is null ? 4 : 2)}
             s_mul_i32 {StepT0}, {StepRow}, {steps}
             s_add_u32 {StepT0}, {StepT0}, {Value(product.Row)}
             s_mul_i32 {StepT1}, {StepT0}, {width}
@@ -538,16 +607,34 @@ internal static partial class GcnKernels
             s_load_dword {StepB}, {StepAddress}, 0x{4 * StepSlices:x}
             s_mul_i32 {StepMw}, {StepM}, {StepWw}
             v_add_u32_e32 {WeightAt}, {StepMw}, {Unit}
-            v_lshlrev_b32_e32 {WeightAt}, 2, {WeightAt}
+            {weightBytes}
             v_add_u32_e32 {WeightAhead}, {StepAhead}, {WeightAt}
             """);
         var first = new string[terms];
         var second = new string[terms];
+        var firstShift = new string[terms];
+        var secondShift = new string[terms];
         for (int g = 0; g < terms; g++)
         {
             first[g] = w.V();
             second[g] = w.V();
             string at = w.V(), ahead = w.V();
+            if (read is not null)
+            {
+                (firstShift[g], secondShift[g]) = (w.V(), w.V());
+                if (g > 0)
+                {
+                    CvLines(w, $"""
+                        v_add_u32_e32 {at}, {termStrides[g]}, {WeightAt}
+                        v_add_u32_e32 {ahead}, {termStrides[g]}, {WeightAhead}
+                        """);
+                }
+
+                Each(w, read.Load(first[g], firstShift[g], at, g == 0 ? WeightAt : at, Pointer(product.Weights))
+                    + read.Load(second[g], secondShift[g], ahead, g == 0 ? WeightAhead : ahead, Pointer(product.Weights)));
+                continue;
+            }
+
             CvLines(w, g == 0
                 ? (FormattableString)$"""
                     global_load_dword {first[g]}, {WeightAt}, {Pointer(product.Weights)}
@@ -559,6 +646,11 @@ internal static partial class GcnKernels
                     global_load_dword {first[g]}, {at}, {Pointer(product.Weights)}
                     global_load_dword {second[g]}, {ahead}, {Pointer(product.Weights)}
                     """);
+        }
+
+        for (int g = 0; read is not null && g < terms; g++)
+        {
+            Each(w, read.Make(first[g], firstShift[g], tables) + read.Make(second[g], secondShift[g], tables));
         }
 
         for (int g = 0; g < terms; g++)
@@ -581,17 +673,31 @@ internal static partial class GcnKernels
             s_load_dword {StepA}, {StepAddress}, 0x0
             s_mul_i32 {StepMw}, {StepM}, {StepWw}
             v_add_u32_e32 {WeightAt}, {StepMw}, {Unit}
-            v_lshlrev_b32_e32 {WeightAt}, 2, {WeightAt}
+            {weightBytes}
             """);
         for (int g = 0; g < terms; g++)
         {
             string value = w.V(), at = w.V();
-            CvLines(w, g == 0
-                ? (FormattableString)$"global_load_dword {value}, {WeightAt}, {Pointer(product.Weights)}"
-                : $"""
-                    v_add_u32_e32 {at}, {termStrides[g]}, {WeightAt}
-                    global_load_dword {value}, {at}, {Pointer(product.Weights)}
-                    """);
+            if (read is not null)
+            {
+                string shift = w.V();
+                if (g > 0)
+                {
+                    CvLines(w, $"v_add_u32_e32 {at}, {termStrides[g]}, {WeightAt}");
+                }
+
+                Each(w, read.Load(value, shift, at, g == 0 ? WeightAt : at, Pointer(product.Weights)) + read.Make(value, shift, tables));
+            }
+            else
+            {
+                CvLines(w, g == 0
+                    ? (FormattableString)$"global_load_dword {value}, {WeightAt}, {Pointer(product.Weights)}"
+                    : $"""
+                        v_add_u32_e32 {at}, {termStrides[g]}, {WeightAt}
+                        global_load_dword {value}, {at}, {Pointer(product.Weights)}
+                        """);
+            }
+
             CvLines(w, $"v_fma_f32 {sums[g]}, {StepA}, {value}, {sums[g]}");
         }
 
@@ -634,7 +740,8 @@ internal static partial class GcnKernels
 
         string n = w.V();
         CvLines(w, $"v_mov_b32_e32 {n}, {StepRow}");
-        var context = Context(w, label + "_b", buffers, pointers, values, registers, gates, n, Unit);
+        var context = Context(w, label + "_b", buffers, pointers, values, registers, gates, n, Unit, read, tables,
+            read is null ? -1 : System.Numerics.BitOperations.Log2((uint)StoredHiddenBiasFlag));
         body(w, context, totals);
     }
 
@@ -658,8 +765,9 @@ internal static partial class GcnKernels
     // cache is dropped at device scope (s_dcache_inv, and on ISA 10 and 11 buffer_gl1_inv, the L1 it reads through), so
     // the next step's product reads the rows other blocks wrote from the L2. The host keeps the grid within what the device holds at once (HipBackend.Recurrent.cs).
     private static GcnKernelSource RecurrentSequence(string name, string[] buffers, int gates, StepProduct product, bool backward,
-        Action<PointwiseWriter, RecurrentContext, string[]> body)
+        Action<PointwiseWriter, RecurrentContext, string[]> body, ElementRead? read = null)
     {
+        buffers = read is { Table: true } ? [.. buffers, "tables"] : buffers;
         var w = new PointwiseWriter();
         int dwords = 2 * buffers.Length + 2 + 4;
         string[] pointers = [.. Enumerable.Range(0, buffers.Length).Select(b => TrainingText($"%s[{2 * b}:{2 * b + 1}]"))];
@@ -717,7 +825,7 @@ internal static partial class GcnKernels
                 s_cmp_eq_u32 {SeqK}, 0
                 s_cselect_b32 {SeqPrevious}, 0, {SeqPrevious}
                 s_mov_b32 {SeqNext}, 0
-                s_and_b32 {SeqFlags}, {baseFlags}, 3
+                s_and_b32 {SeqFlags}, {baseFlags}, {(read is null ? 3 : 3 | StoredHiddenBiasFlag)}
                 s_or_b32 {SeqT}, {SeqFlags}, 4
                 s_cmp_eq_u32 {SeqK}, 0
                 s_cselect_b32 {SeqFlags}, {SeqFlags}, {SeqT}
@@ -731,7 +839,8 @@ internal static partial class GcnKernels
             s_cmp_ge_u32 {SeqItem}, {SeqItems}
             s_cbranch_scc1 {label}_step_end
             """);
-        StepItem(w, label, SeqItem, TrainingText($"{label}_item_end"), buffers, pointers, names, registers, gates, product, body);
+        StepItem(w, label, SeqItem, TrainingText($"{label}_item_end"), buffers, pointers, names, registers, gates, product, body, read,
+            read is { Table: true } ? pointers[^1] : "");
         string at = w.V(), one = w.V(), old = w.V(), seen = w.V(), zero = w.V();
         CvLines(w, $"""
             {label}_item_end:

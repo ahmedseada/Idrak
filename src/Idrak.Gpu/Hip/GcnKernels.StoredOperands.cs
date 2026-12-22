@@ -146,11 +146,19 @@ internal static partial class GcnKernels
     [
         "add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32", "matmul_stored_f32",
         "conv_dw_f32", "conv_dw_bwd_input_f32", "conv_fwd_tile_f32", "conv_bwd_input_tile_f32", "conv_fwd_f32", "conv_bwd_input_f32", "group_scale_shift_f32",
+        "gru_cell_f32", "lstm_step_f32", "gru_step_f32", "lstm_seq_f32", "gru_seq_f32",
     ];
 
     /// <summary>Places in <see cref="StoredOperandNames"/>.</summary>
     internal const int StoredAddRow = 0, StoredBiasGelu = 1, StoredRmsNormAffine = 2, StoredLayerNorm = 3, StoredLayerNormTrain = 4, StoredLayerNormBackward = 5,
-        StoredMatMul = 6, StoredDepthwise = 7, StoredDepthwiseInput = 8, StoredGroupScaleShift = 13;
+        StoredMatMul = 6, StoredDepthwise = 7, StoredDepthwiseInput = 8, StoredGroupScaleShift = 13, StoredGruCell = 14, StoredLstmStep = 15, StoredGruStep = 16,
+        StoredLstmSequence = 17, StoredGruSequence = 18;
+
+    /// <summary>
+    /// The flags' bit of a GRU step or sequence kernel over stored weights whose candidate bias is read through the
+    /// weights' type too (else as float32's words): past the sequence kernels' SequenceReverse.
+    /// </summary>
+    internal const int StoredHiddenBiasFlag = 512;
 
     /// <summary>The place in <see cref="StoredOperandNames"/> of an implicit product over stored filters: the forward pass's or the input gradient's, on 16 × 16 or 64 × 64 tiles.</summary>
     internal static int StoredImplicit(bool input, bool blocked) => 9 + (input ? 1 : 0) + (blocked ? 2 : 0);
@@ -188,6 +196,11 @@ internal static partial class GcnKernels
             StoredDepthwiseInput => DepthwiseInput(read),
             9 or 10 or 11 or 12 => ConvProduct(which % 2 == 0 ? ConvPass.Input : ConvPass.Forward, blocked: which >= 11, read),
             StoredGroupScaleShift => GroupScaleShift(read),
+            StoredGruCell => GruCellKernel(read),
+            StoredLstmStep => LstmStepKernel(read),
+            StoredGruStep => GruStepKernel(read),
+            StoredLstmSequence => LstmSequenceKernel(read),
+            StoredGruSequence => GruSequenceKernel(read),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, "not a stored operand's kernel"),
         };
     }
