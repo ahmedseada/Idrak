@@ -62,6 +62,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
     private int _alternate;
     private int _nesting;
 
+    // Each nesting level's matched positions (MatchInput), made when a level first matches and reused.
+    private readonly int[]?[] _positions = new int[]?[MaxNesting + 1];
+
     private List<ShapingGlyph> G => _c.Glyphs;
 
     private ReadOnlySpan<byte> T => _table.Data.Span;
@@ -184,10 +187,32 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         return Skip.No;
     }
 
-    // The next glyph after `from` that a match takes (forward or backward), testing it with `matches`; -1 when none.
-    private int Step(int from, bool forward, bool contextMatch, Func<ShapingGlyph, bool> matches)
+    // How a match tests the glyph at index k of a sequence, read from the table and held by value (no delegate, nothing
+    // made per try): the value at `values + 2 * k` is a glyph id (Glyphs), a class of the class definition at `at`
+    // (Classes), or the offset from `at` of a coverage the glyph is in (Coverages); Any takes every glyph.
+    private enum MatchKind : byte
+    {
+        Any, Glyphs, Classes, Coverages,
+    }
+
+    private readonly struct Matcher(MatchKind kind, int values, int at)
+    {
+        public static Matcher Any => default;
+
+        public bool Matches(ReadOnlySpan<byte> t, int k, int glyph) => kind switch
+        {
+            MatchKind.Glyphs => glyph == Bytes.U16(t, values + 2 * k),
+            MatchKind.Classes => Bytes.Class(t, at, glyph) == Bytes.U16(t, values + 2 * k),
+            MatchKind.Coverages => Bytes.Coverage(t, at + Bytes.U16(t, values + 2 * k), glyph) >= 0,
+            _ => true,
+        };
+    }
+
+    // The next glyph after `from` that a match takes (forward or backward), testing it as `matcher` tests index k; -1 when none.
+    private int Step(int from, bool forward, bool contextMatch, Matcher matcher, int k)
     {
         var lookup = _lookup;
+        var t = T;
         for (int j = forward ? from + 1 : from - 1; forward ? j < G.Count : j >= 0; j += forward ? 1 : -1)
         {
             var g = G[j];
@@ -198,7 +223,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             }
 
             bool maskOk = contextMatch || (g.Mask & _mask) != 0;
-            bool match = maskOk && matches(g);
+            bool match = maskOk && matcher.Matches(t, k, g.Glyph);
             if (match && skip != Skip.Yes)
             {
                 return j;
@@ -213,34 +238,40 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         return -1;
     }
 
-    // The input sequence after the first glyph (at `start`): positions of each matched glyph, or null.
-    private int[]? MatchInput(int start, int count, Func<int, ShapingGlyph, bool> matches)
+    // The input sequence after the first glyph (at `start`), index k tested as `matcher` tests it: true with the positions
+    // of each matched glyph, written to this nesting level's positions (a nested lookup's match, one level down, writes
+    // its own), so a try made and rejected allocates nothing.
+    private bool MatchInput(int start, int count, Matcher matcher, out Span<int> positions)
     {
-        var positions = new int[count];
+        ref int[]? held = ref _positions[_nesting];
+        if (held is null || held.Length < count)
+        {
+            held = new int[Math.Max(count, 16)];
+        }
+
+        positions = held.AsSpan(0, count);
         positions[0] = start;
         int at = start;
         for (int k = 1; k < count; k++)
         {
-            int kk = k;
-            at = Step(at, forward: true, contextMatch: false, g => matches(kk, g));
+            at = Step(at, forward: true, contextMatch: false, matcher, k);
             if (at < 0)
             {
-                return null;
+                return false;
             }
 
             positions[k] = at;
         }
 
-        return positions;
+        return true;
     }
 
-    private bool MatchBacktrack(int start, int count, Func<int, ShapingGlyph, bool> matches)
+    private bool MatchBacktrack(int start, int count, Matcher matcher)
     {
         int at = start;
         for (int k = 0; k < count; k++)
         {
-            int kk = k;
-            at = Step(at, forward: false, contextMatch: true, g => matches(kk, g));
+            at = Step(at, forward: false, contextMatch: true, matcher, k);
             if (at < 0)
             {
                 return false;
@@ -250,13 +281,12 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         return true;
     }
 
-    private bool MatchLookahead(int end, int count, Func<int, ShapingGlyph, bool> matches)
+    private bool MatchLookahead(int end, int count, Matcher matcher)
     {
         int at = end;
         for (int k = 0; k < count; k++)
         {
-            int kk = k;
-            at = Step(at, forward: true, contextMatch: true, g => matches(kk, g));
+            at = Step(at, forward: true, contextMatch: true, matcher, k);
             if (at < 0)
             {
                 return false;
@@ -268,7 +298,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
 
     // Nested lookups at the matched positions (sequence index, lookup index records at `records`), then the position
     // after the matched input as it stands.
-    private int ApplyRecords(int[] positions, int records, int count)
+    private int ApplyRecords(Span<int> positions, int records, int count)
     {
         var t = T;
         int end = positions[^1] + 1;
@@ -277,14 +307,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             return end;
         }
 
-        var recordList = new (int Sequence, int Lookup)[count];
         for (int r = 0; r < count; r++)
         {
-            recordList[r] = (Bytes.U16(t, records + 4 * r), Bytes.U16(t, records + 4 * r + 2));
-        }
-
-        foreach (var (sequence, lookupIndex) in recordList)
-        {
+            int sequence = Bytes.U16(t, records + 4 * r), lookupIndex = Bytes.U16(t, records + 4 * r + 2);
             if (sequence >= positions.Length || lookupIndex >= _table.Lookups.Length)
             {
                 continue;
@@ -450,9 +475,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         {
             int ligature = set + Bytes.U16(t, set + 2 + 2 * l);
             int components = Bytes.U16(t, ligature + 2);
-            int lig = ligature;
-            var positions = components == 1 ? [i] : MatchInput(i, components, (k, g) => g.Glyph == Bytes.U16(T, lig + 4 + 2 * (k - 1)));
-            if (positions is null)
+
+            // The components after the first: glyph ids from ligature + 4 (index k at ligature + 2 + 2 * k).
+            if (!MatchInput(i, components, new Matcher(MatchKind.Glyphs, ligature + 2, 0), out var positions))
             {
                 continue;
             }
@@ -464,11 +489,11 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         return -1;
     }
 
-    private static int CountBetween(int[] positions) => positions[^1] - positions[0] - (positions.Length - 1);
+    private static int CountBetween(ReadOnlySpan<int> positions) => positions[^1] - positions[0] - (positions.Length - 1);
 
     // The first component becomes the ligature; the other components go; marks between them stay after it, each told
     // which component it sat on; every glyph of the span takes the span's first cluster.
-    private void MakeLigature(int[] positions, int ligatureGlyph)
+    private void MakeLigature(ReadOnlySpan<int> positions, int ligatureGlyph)
     {
         var span = CollectionsMarshal.AsSpan(G);
         int first = positions[0], last = positions[^1];
@@ -560,9 +585,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                 {
                     int rule = set + Bytes.U16(t, set + 2 + 2 * r);
                     int count = Bytes.U16(t, rule), records = Bytes.U16(t, rule + 2);
-                    int ruleAt = rule;
-                    var positions = MatchInput(i, Math.Max(1, count), (k, g) => g.Glyph == Bytes.U16(T, ruleAt + 4 + 2 * (k - 1)));
-                    if (positions is not null)
+
+                    // The input after the first glyph: glyph ids from rule + 4 (index k at rule + 2 + 2 * k).
+                    if (MatchInput(i, Math.Max(1, count), new Matcher(MatchKind.Glyphs, rule + 2, 0), out var positions))
                     {
                         return ApplyRecords(positions, rule + 4 + 2 * (count - 1), records);
                     }
@@ -591,9 +616,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                 {
                     int rule = set + Bytes.U16(t, set + 2 + 2 * r);
                     int count = Bytes.U16(t, rule), records = Bytes.U16(t, rule + 2);
-                    int ruleAt = rule;
-                    var positions = MatchInput(i, Math.Max(1, count), (k, g) => Bytes.Class(T, classes, g.Glyph) == Bytes.U16(T, ruleAt + 4 + 2 * (k - 1)));
-                    if (positions is not null)
+
+                    // The input after the first glyph: classes from rule + 4 (index k at rule + 2 + 2 * k).
+                    if (MatchInput(i, Math.Max(1, count), new Matcher(MatchKind.Classes, rule + 2, classes), out var positions))
                     {
                         return ApplyRecords(positions, rule + 4 + 2 * (count - 1), records);
                     }
@@ -610,8 +635,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                     return -1;
                 }
 
-                var positions = MatchInput(i, count, (k, g) => Bytes.Coverage(T, sub + Bytes.U16(T, sub + 6 + 2 * k), g.Glyph) >= 0);
-                return positions is null ? -1 : ApplyRecords(positions, sub + 6 + 2 * count, records);
+                // Index k's coverage at the offset from the subtable at sub + 6 + 2 * k.
+                return MatchInput(i, count, new Matcher(MatchKind.Coverages, sub + 6, sub), out var positions)
+                    ? ApplyRecords(positions, sub + 6 + 2 * count, records) : -1;
             }
 
             default:
@@ -639,7 +665,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                 for (int r = 0; r < rules; r++)
                 {
                     int rule = set + Bytes.U16(t, set + 2 + 2 * r);
-                    int result = ChainRule(rule, i, (_, k, g) => g.Glyph == k);
+                    int result = ChainRule(rule, i, MatchKind.Glyphs, 0, 0, 0);
                     if (result >= 0)
                     {
                         return result;
@@ -670,8 +696,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                 for (int r = 0; r < rules; r++)
                 {
                     int rule = set + Bytes.U16(t, set + 2 + 2 * r);
-                    int result = ChainRule(rule, i, (part, value, g) =>
-                        Bytes.Class(T, part switch { 0 => backtrackClasses, 1 => inputClasses, _ => lookaheadClasses }, g.Glyph) == value);
+                    int result = ChainRule(rule, i, MatchKind.Classes, backtrackClasses, inputClasses, lookaheadClasses);
                     if (result >= 0)
                     {
                         return result;
@@ -696,10 +721,10 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                     return -1;
                 }
 
-                bool Covered(int list, int k, ShapingGlyph g) => Bytes.Coverage(T, sub + Bytes.U16(T, list + 2 * k), g.Glyph) >= 0;
-                var positions = MatchInput(i, input, (k, g) => Covered(inputAt, k, g));
-                if (positions is null || !MatchBacktrack(i, backtrack, (k, g) => Covered(backtrackAt, k, g))
-                    || !MatchLookahead(positions[^1], lookahead, (k, g) => Covered(lookaheadAt, k, g)))
+                // Each list's index k: a coverage at the offset from the subtable at list + 2 * k.
+                if (!MatchInput(i, input, new Matcher(MatchKind.Coverages, inputAt, sub), out var positions)
+                    || !MatchBacktrack(i, backtrack, new Matcher(MatchKind.Coverages, backtrackAt, sub))
+                    || !MatchLookahead(positions[^1], lookahead, new Matcher(MatchKind.Coverages, lookaheadAt, sub)))
                 {
                     return -1;
                 }
@@ -712,8 +737,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         }
     }
 
-    // A chain rule of format 1 or 2 (glyphs or classes): `matches(part, value, glyph)` with part 0 backtrack, 1 input, 2 lookahead.
-    private int ChainRule(int rule, int i, Func<int, int, ShapingGlyph, bool> matches)
+    // A chain rule of format 1 or 2: its backtrack, input and lookahead values are glyph ids (Glyphs) or classes (Classes) of
+    // the backtrack, input and lookahead class definitions.
+    private int ChainRule(int rule, int i, MatchKind kind, int backtrackClasses, int inputClasses, int lookaheadClasses)
     {
         var t = T;
         int at = rule;
@@ -724,9 +750,10 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         int lookahead = Bytes.U16(t, at), lookaheadAt = at + 2;
         at = lookaheadAt + 2 * lookahead;
         int records = Bytes.U16(t, at);
-        var positions = MatchInput(i, Math.Max(1, input), (k, g) => matches(1, Bytes.U16(T, inputAt + 2 * (k - 1)), g));
-        if (positions is null || !MatchBacktrack(i, backtrack, (k, g) => matches(0, Bytes.U16(T, backtrackAt + 2 * k), g))
-            || !MatchLookahead(positions[^1], lookahead, (k, g) => matches(2, Bytes.U16(T, lookaheadAt + 2 * k), g)))
+        // The input after the first glyph from inputAt (index k at inputAt - 2 + 2 * k); the backtrack and lookahead from index 0.
+        if (!MatchInput(i, Math.Max(1, input), new Matcher(kind, inputAt - 2, inputClasses), out var positions)
+            || !MatchBacktrack(i, backtrack, new Matcher(kind, backtrackAt, backtrackClasses))
+            || !MatchLookahead(positions[^1], lookahead, new Matcher(kind, lookaheadAt, lookaheadClasses)))
         {
             return -1;
         }
@@ -755,8 +782,8 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             return false;
         }
 
-        bool Covered(int list, int k, ShapingGlyph g) => Bytes.Coverage(T, sub + Bytes.U16(T, list + 2 * k), g.Glyph) >= 0;
-        if (!MatchBacktrack(i, backtrack, (k, g) => Covered(backtrackAt, k, g)) || !MatchLookahead(i, lookahead, (k, g) => Covered(lookaheadAt, k, g)))
+        if (!MatchBacktrack(i, backtrack, new Matcher(MatchKind.Coverages, backtrackAt, sub))
+            || !MatchLookahead(i, lookahead, new Matcher(MatchKind.Coverages, lookaheadAt, sub)))
         {
             return false;
         }
@@ -842,7 +869,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             return -1;
         }
 
-        int j = Step(i, forward: true, contextMatch: false, _ => true);
+        int j = Step(i, forward: true, contextMatch: false, Matcher.Any, 0);
         if (j < 0)
         {
             return -1;
@@ -930,7 +957,7 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
             return -1;
         }
 
-        int p = Step(i, forward: false, contextMatch: false, _ => true);
+        int p = Step(i, forward: false, contextMatch: false, Matcher.Any, 0);
         if (p < 0)
         {
             return -1;
