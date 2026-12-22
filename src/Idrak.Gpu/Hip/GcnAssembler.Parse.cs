@@ -139,7 +139,7 @@ internal sealed partial class GcnAssembler
         }
 
         _column = at + 1;
-        if (_encoding == GcnEncoding.Isa12 && Gfx12Spelling(line, at, end))
+        if (_encoding == GcnEncoding.Isa12 && Isa12Spelling(line, at, end))
         {
             return;
         }
@@ -194,7 +194,7 @@ internal sealed partial class GcnAssembler
     // counter it names (vmcnt s_wait_loadcnt, vscnt s_wait_storecnt, expcnt s_wait_expcnt, lgkmcnt both s_wait_dscnt and
     // s_wait_kmcnt: LDS and scalar memory are counted apart), and s_barrier, s_barrier_signal -1 then s_barrier_wait -1;
     // true where the line was one of them.
-    private bool Gfx12Spelling(ReadOnlySpan<byte> line, int at, int end)
+    private bool Isa12Spelling(ReadOnlySpan<byte> line, int at, int end)
     {
         ReadOnlySpan<byte> mnemonic = line[at..end];
         if (mnemonic.SequenceEqual("s_barrier"u8))
