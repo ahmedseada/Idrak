@@ -125,13 +125,19 @@ var timings = new List<string>();
         string reversed = string.Join("\n", text.Select(t => new string([.. t.Reverse()])));
         Check(TuningMetrics.Of("cer").Score(read, reversed).Value > 3 * cer + 0.2, "the reading is in visual (reversed) order");
         Check(lines.All(l => (double)l!["score"]! is > 0 and <= 1 && (int)l["box"]!["height"]! > 0), "boxes and scores");
-        // The text output: the same lines, and -o writes them as UTF-8 without a BOM, lines ending as the console's.
+        // The text output: the lines the decoder reads, and -o writes them as UTF-8 without a BOM, lines ending as the
+        // console's. Beam's reading of the page (its JSON) against its own file: a decoder other than greedy's may read a
+        // tiny model's lines apart from greedy's, so the file is checked against the reading it writes.
+        (code, output, error) = App("read", png, "--reader", "lines", "--model", model, "--decoder", "beam", "-j");
+        Check(code == 0, error);
+        string beamRead = (string)JsonNode.Parse(output)!["pages"]!.AsArray()[0]!["text"]!;
         string outFile = Path.Combine(folder, "page.txt");
         (code, output, error) = App("read", png, "--reader", "lines", "--model", model, "--decoder", "beam", "-o", outFile);
         Check(code == 0, error);
         byte[] bytes = File.ReadAllBytes(outFile);
         Check(bytes.Length > 3 && !(bytes[0] == 0xEF && bytes[1] == 0xBB), "a BOM");
-        Check(File.ReadAllText(outFile) == OcrText.EndLines(read + "\n") || TuningMetrics.Of("cer").Score(File.ReadAllText(outFile).Trim(), read).Value <= 0.1, "beam's file");
+        string beam = File.ReadAllText(outFile);
+        Check(beam == OcrText.EndLines(beamRead + "\n"), $"beam's file '{beam.Trim()}' is its reading '{beamRead}' (greedy's '{read}')");
     }),
     ("ocr eval: per line and total CER/WER are TuningMetrics' over the same texts; unknown characters reported", () =>
     {
