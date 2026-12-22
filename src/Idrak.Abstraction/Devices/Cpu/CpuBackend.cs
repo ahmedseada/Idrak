@@ -35,12 +35,16 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     private readonly PoolBucket?[] _pool = new PoolBucket?[SizeClasses.Count];
     private long _poolClock;
 
-    // A class's arrays given back, and when the class was last taken or given back (a count of pool events): the least
-    // recently used classes go first when a miss frees cached blocks (ReleaseCachedFor).
+    // A class's arrays given back; when one was last taken from it or given back (a count of pool events: the least
+    // recently used classes go first when a miss frees cached blocks, ReleaseCachedFor); how many of the class's blocks are
+    // out (taken and not given back: a class nobody holds goes when a model is released, ReleaseUnheld); and when the class
+    // was last taken or given back (Environment.TickCount64: a class untouched for the idle time goes, TrimIdle).
     private sealed class PoolBucket
     {
         public readonly Stack<float[]> Blocks = new();
         public long Used;
+        public int Held;
+        public long Touched;
     }
     private readonly MemoryAccountant _memory;
     private readonly string? _name;
@@ -63,11 +67,14 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     // The CPU's own backend (Instance) lives for the process; a separate one (it has a name) is disposed by its caller.
     protected override bool LivesForProcess => _name is null;
 
-    // A separate backend's pool goes: the arrays are the garbage collector's once nothing holds them.
+    // A separate backend's pool goes: the arrays are the garbage collector's once nothing holds them; its timer stops.
     protected override void Dispose(bool disposing)
     {
         lock (_pool)
         {
+            _timer?.Dispose();
+            _timer = null;
+            _timerDue = long.MaxValue;
             foreach (var bucket in _pool)
             {
                 if (bucket is null)
@@ -147,12 +154,16 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
         long bytes = (long)capacity * sizeof(float);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes); // throws when over the in-use limit
         float[]? data = null;
+        long now = Environment.TickCount64;
         lock (_pool)
         {
-            if (_pool[cls] is { Blocks.Count: > 0 } bucket)
+            var bucket = _pool[cls] ??= new PoolBucket();
+            bucket.Touched = now;
+            if (bucket.Blocks.Count > 0)
             {
                 data = bucket.Blocks.Pop();
                 bucket.Used = ++_poolClock;
+                bucket.Held++;
                 _memory.Reused((long)data.Length * sizeof(float));
             }
         }
@@ -178,6 +189,10 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
 
             data = zeroed ? new float[capacity] : GC.AllocateUninitializedArray<float>(capacity);
             _memory.Allocated(bytes);
+            lock (_pool)
+            {
+                (_pool[cls] ??= new PoolBucket()).Held++;
+            }
         }
         else if (zeroed)
         {
@@ -199,7 +214,18 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
             return;
         }
 
-        var data = ((CpuStorage)storage).Data;
+        // The storage holds no memory once given back: a released tensor still reachable (a disposed model a caller keeps)
+        // keeps no array alive once the pool frees it.
+        var cpu = (CpuStorage)storage;
+        var data = cpu.Data;
+        cpu.Data = null!;
+        cpu.Lanes = null;
+        if (data is null)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
         lock (_pool)
         {
             if (IsDisposed)
@@ -207,12 +233,230 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
                 return;                                                    // a tensor that outlived its backend: nothing to keep
             }
 
+            if (_pool[SizeClasses.Of(data.Length)] is { Held: > 0 } holder)
+            {
+                holder.Held--;                                             // (the class it was taken from)
+                holder.Touched = now;
+            }
+
             int cls = SizeClasses.Below(data.Length);                     // (the class's length, or a longer one)
             var bucket = _pool[cls] ??= new PoolBucket();
             bucket.Blocks.Push(data);
             bucket.Used = ++_poolClock;
+            bucket.Touched = now;
             _memory.Returned((long)data.Length * sizeof(float));
+            if (IdleMilliseconds is > 0 and var idle && now + idle < _timerDue)
+            {
+                Arm(now + idle, now);                                      // the idle trim looks at it then
+            }
         }
+    }
+
+    // ------------------------------------------------------------------ trims: a released model, the idle time, the give-back
+
+    // The milliseconds a class's cached blocks stay untouched before the idle trim frees them (ComputeResources.CpuPoolIdle:
+    // 30 seconds by default); 0: no idle trim.
+    internal static long IdleMilliseconds => ComputeResources.CpuPoolIdle is not { } set ? DefaultIdleMilliseconds
+        : set > TimeSpan.Zero ? (long)Math.Min(set.TotalMilliseconds, MostWaitMilliseconds) : 0;
+
+    // The idle time where none is set: long against a running model's steps and a person's pause between requests (a
+    // size it cycles is taken and given back each step), short against a model released and never loaded again.
+    private const long DefaultIdleMilliseconds = 30_000;
+
+    // The longest wait the pool's timer takes at once (a timer's limit is just under 2^32 ms).
+    private const long MostWaitMilliseconds = uint.MaxValue - 1L;
+
+    // How long after a trim the runtime's heap is compacted (CompactHeap): a command that releases its model and ends is gone
+    // by then, and a release followed at once by another gives its blocks back once.
+    private const long SettleMilliseconds = 1_000;
+
+    // The pool's timer: one shot, armed only while something is due (a cached class turning idle, freed bytes to give
+    // back); `_timerDue` when it fires (Environment.TickCount64), long.MaxValue while it is not armed.
+    private Timer? _timer;
+    private long _timerDue = long.MaxValue;
+
+    // Bytes the trims freed since the runtime's heap was last compacted (CompactHeap), and when the compaction is due.
+    private long _unreturned;
+    private long _giveBackDue = long.MaxValue;
+
+    // What the trims did in this process: bytes freed by each (a released model's, the idle time's, an explicit release),
+    // and the compactions run (CompactHeap).
+    private long _trimmedOnRelease, _trimmedIdle, _trimmedReleased, _givenBack;
+
+    /// <summary>The bytes the pool freed for a released model (<see cref="ReleaseUnheld"/>), on its idle time (<see cref="TrimIdle"/>) and on an explicit release (<see cref="ReleaseCachedMemory"/>), and the compactions that gave them back (<see cref="CompactHeap"/>).</summary>
+    internal (long OnRelease, long Idle, long Released, long GivenBack) Trims
+    {
+        get
+        {
+            lock (_pool)
+            {
+                return (_trimmedOnRelease, _trimmedIdle, _trimmedReleased, _givenBack);
+            }
+        }
+    }
+
+    // Arms the timer for `due` (it fires once then); under the pool's lock.
+    private void Arm(long due, long now)
+    {
+        _timerDue = due;
+        _timer ??= new Timer(static state => ((CpuBackend)state!).Tick(), this, Timeout.Infinite, Timeout.Infinite);
+        _timer.Change(Math.Clamp(due - now, 0, MostWaitMilliseconds), Timeout.Infinite);
+    }
+
+    // The timer fired: the classes untouched for the idle time freed (TrimIdle), the heap compacted where it is due
+    // (CompactHeap), and the timer armed again for what is due next.
+    private void Tick()
+    {
+        bool giveBack;
+        lock (_pool)
+        {
+            _timerDue = long.MaxValue;
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            long now = Environment.TickCount64;
+            long next = TrimIdleLocked(now, IdleMilliseconds);
+            giveBack = _giveBackDue <= now;
+            if (giveBack)
+            {
+                _giveBackDue = long.MaxValue;
+                _unreturned = 0;
+            }
+
+            next = Math.Min(next, _giveBackDue);
+            if (next != long.MaxValue)
+            {
+                Arm(next, now);
+            }
+        }
+
+        if (giveBack)
+        {
+            CompactHeap();
+        }
+    }
+
+    /// <summary>
+    /// Frees the cached blocks of every class untouched (none of its blocks taken or given back) for <paramref name="idle"/>
+    /// milliseconds by <paramref name="now"/> (<see cref="Environment.TickCount64"/>): a released model's sizes, and sizes
+    /// never taken again; a running model's, taken and given back every step, stay. Returns the bytes freed (tests: the
+    /// timer runs it on its own, <see cref="ComputeResources.CpuPoolIdle"/>).
+    /// </summary>
+    internal long TrimIdle(long now, long idle)
+    {
+        lock (_pool)
+        {
+            long before = _trimmedIdle;
+            TrimIdleLocked(now, idle);
+            return _trimmedIdle - before;
+        }
+    }
+
+    // TrimIdle under the pool's lock: returns when the next cached class turns idle (long.MaxValue: none cached, or no idle time).
+    private long TrimIdleLocked(long now, long idle)
+    {
+        if (idle <= 0)
+        {
+            return long.MaxValue;
+        }
+
+        long freed = 0, next = long.MaxValue;
+        foreach (var bucket in _pool)
+        {
+            if (bucket is not { Blocks.Count: > 0 })
+            {
+                continue;
+            }
+
+            if (now - bucket.Touched >= idle)
+            {
+                freed += Drop(bucket);
+            }
+            else
+            {
+                next = Math.Min(next, bucket.Touched + idle);
+            }
+        }
+
+        _trimmedIdle += freed;
+        Trimmed(freed, now);
+        return next;
+    }
+
+    /// <summary>
+    /// Frees the cached blocks of every class nobody holds a block of now (a released model's weights and activations,
+    /// sizes no live tensor has), the classes still held keeping theirs (a running model's sizes hit as before), and gives
+    /// them back to the system where they are many (<see cref="CompactHeap"/>, a second after). Returns the bytes freed.
+    /// </summary>
+    internal override long ReleaseUnheld()
+    {
+        lock (_pool)
+        {
+            long freed = 0;
+            foreach (var bucket in _pool)
+            {
+                if (bucket is { Held: 0, Blocks.Count: > 0 })
+                {
+                    freed += Drop(bucket);
+                }
+            }
+
+            _trimmedOnRelease += freed;
+            Trimmed(freed, Environment.TickCount64);
+            return freed;
+        }
+    }
+
+    // Frees a class's cached blocks (the runtime's once nothing else holds them); under the pool's lock.
+    private long Drop(PoolBucket bucket)
+    {
+        long freed = 0;
+        while (bucket.Blocks.Count > 0)
+        {
+            long each = (long)bucket.Blocks.Pop().Length * sizeof(float);
+            _memory.Freed(each);
+            freed += each;
+        }
+
+        return freed;
+    }
+
+    // Counts bytes a trim freed toward the next compaction, due a second after the trim that makes them enough (GivesBack);
+    // under the pool's lock.
+    private void Trimmed(long freed, long now)
+    {
+        if (freed <= 0)
+        {
+            return;
+        }
+
+        _unreturned += freed;
+        if (_giveBackDue == long.MaxValue && GivesBack(_unreturned, ComputeResources.CpuPoolGiveBack, Memory.Total))
+        {
+            _giveBackDue = now + SettleMilliseconds;
+            if (_giveBackDue < _timerDue)
+            {
+                Arm(_giveBackDue, now);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="freed"/> bytes the trims freed are enough for the runtime's heap to be compacted
+    /// (<paramref name="setting"/>: <see cref="ComputeResources.CpuPoolGiveBack"/>, null for a sixty-fourth of the CPU's
+    /// memory, <paramref name="total"/>; negative: never).
+    /// </summary>
+    internal static bool GivesBack(long freed, long? setting, long total) =>
+        freed > 0 && (setting ?? Math.Max(1, total / 64)) is var least && least >= 0 && freed >= least;
+
+    // The arrays the pool freed are the runtime's: its heap compacted at once, so the memory goes back to the system rather
+    // than staying with the runtime for later arrays (a full collection that leaves the freed regions mapped gives none back).
+    private void CompactHeap()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        Interlocked.Increment(ref _givenBack);
     }
 
     // Frees cached blocks, the sizes least recently taken or given back first, until at least `bytes` are freed (or the
@@ -265,13 +509,17 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     {
         lock (_pool)
         {
+            long freed = 0;
             foreach (var bucket in _pool)
             {
-                while (bucket is { Blocks.Count: > 0 })
+                if (bucket is { Blocks.Count: > 0 })
                 {
-                    _memory.Freed((long)bucket.Blocks.Pop().Length * sizeof(float));
+                    freed += Drop(bucket);
                 }
             }
+
+            _trimmedReleased += freed;
+            Trimmed(freed, Environment.TickCount64);
         }
     }
 

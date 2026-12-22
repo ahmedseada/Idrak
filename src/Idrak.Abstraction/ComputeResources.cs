@@ -66,6 +66,23 @@ public static class ComputeResources
     /// <summary>Maximum bytes of tensor memory on the CPU (null = unlimited). IDRAK_CPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? CpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_CPU_MEMORY_LIMIT_MB");
 
+    /// <summary>
+    /// How long a size of the CPU pool's blocks stays cached with none of its blocks taken or given back before they are
+    /// freed: a running model takes and gives back its sizes every step, so they stay; a released model's, and sizes never
+    /// taken again (shapes that change), go. Null (the default): 30 seconds; zero or less: kept until a miss frees them or
+    /// <see cref="ReleaseCachedMemory"/>. IDRAK_CPU_POOL_IDLE_MS sets it in milliseconds (0: kept).
+    /// </summary>
+    public static TimeSpan? CpuPoolIdle { get; set; } = EnvironmentInt("IDRAK_CPU_POOL_IDLE_MS") is { } idle ? TimeSpan.FromMilliseconds(idle) : null;
+
+    /// <summary>
+    /// The bytes the CPU pool's frees (a released model's sizes nobody holds, the sizes idle for <see cref="CpuPoolIdle"/>,
+    /// <see cref="ReleaseCachedMemory"/>) add up to before the runtime's heap is compacted, a second after, so the memory goes
+    /// back to the system (a full, compacting collection: every thread waits while it runs) rather than staying with the
+    /// runtime for later arrays. Null (the default): a sixty-fourth of the CPU's memory as the system reports it; 0: every
+    /// free; negative: never. IDRAK_CPU_POOL_GIVE_BACK_MB sets it in MiB (negative: never).
+    /// </summary>
+    public static long? CpuPoolGiveBack { get; set; } = EnvironmentInt("IDRAK_CPU_POOL_GIVE_BACK_MB") is { } giveBack ? (long)giveBack << 20 : null;
+
     /// <summary>Maximum bytes of tensor memory on each CUDA, Vulkan and HIP device (null = unlimited, up to what the card has). IDRAK_GPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? GpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_LIMIT_MB");
 

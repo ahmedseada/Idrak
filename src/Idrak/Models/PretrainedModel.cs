@@ -1625,6 +1625,12 @@ public sealed class PretrainedModel : IDisposable
         _source = null;
         _lazyReader?.Dispose();
         _lazyReader = null;
+        // The sizes nobody holds now (this model's weights and activations) freed from the devices' pools, and given back to
+        // the system where they are many (Backend.ReleaseUnheld: the CPU's pool).
+        foreach (var device in Idrak.Abstraction.Device.InUse())
+        {
+            device.Backend.ReleaseUnheld();
+        }
     }
 
     // The checkpoint a lazy load's layers are read from on first use (PretrainedOptions.LazyLayers), open until disposed.

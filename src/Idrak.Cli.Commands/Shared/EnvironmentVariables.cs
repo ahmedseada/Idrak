@@ -167,6 +167,8 @@ internal static class EnvironmentVariables
         new("IDRAK_KV_PAGE_TOKENS", Memory, "64", "The positions a page of the shared key/value cache holds (IDRAK_KV_SHARE_PREFIX; TextGenerator.PageTokens): prompts share whole pages", ["chat", "run", "complete", "agent", "serve", "ui"]),
         new("IDRAK_CPU_THREADS", Memory, "every core", "The most CPU threads the library's kernels, loaders and parsers use (ComputeResources.MaxCpuThreads; --threads wins for a command)", [Every]),
         new("IDRAK_CPU_MEMORY_LIMIT_MB", Memory, "unlimited", "The most MiB of tensor memory on the CPU (ComputeResources.CpuMemoryLimit)", [Every]),
+        new("IDRAK_CPU_POOL_IDLE_MS", Memory, "30000", "How long, in ms, a size of the CPU pool stays cached with none of its blocks taken or given back before they are freed; 0: kept until a miss (ComputeResources.CpuPoolIdle)", [Every]),
+        new("IDRAK_CPU_POOL_GIVE_BACK_MB", Memory, "a sixty-fourth of the CPU's memory", "The MiB the CPU pool's frees (a released model, the idle sizes) add up to before the runtime's heap is compacted and the memory goes back to the system; negative: never (ComputeResources.CpuPoolGiveBack)", [Every]),
         new("IDRAK_GPU_MEMORY_LIMIT_MB", Memory, "the card's memory", "The most MiB of tensor memory on each GPU (ComputeResources.GpuMemoryLimit)", OnDevice),
         new("IDRAK_GPU_MEMORY_RESERVE_MB", Memory, "a sixteenth of the card, at least 256", "MiB kept free on each GPU for the display and other programs (ComputeResources.GpuMemoryReserve); 0: none", OnDevice),
         new("IDRAK_OFFLOAD_RETURN_HEADROOM_MB", Memory, "an eighth of the card, at least 256", "MiB kept free when offloaded tensors come back to the GPU (ComputeResources.OffloadReturnHeadroom)", OnDevice),

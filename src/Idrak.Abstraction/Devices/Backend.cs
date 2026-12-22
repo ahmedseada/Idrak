@@ -1225,6 +1225,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>Frees pooled blocks that no tensor is using.</summary>
     public abstract void ReleaseCachedMemory();
 
+    /// <summary>
+    /// A model was released: frees the pooled blocks of every size no tensor holds a block of now, the sizes still held
+    /// keeping theirs (the CPU's pool: CpuBackend; a device whose pool does not count its sizes frees nothing here).
+    /// Returns the bytes freed.
+    /// </summary>
+    internal virtual long ReleaseUnheld() => 0;
+
     /// <summary>Copies <paramref name="source"/> into the first source.Length floats of <paramref name="destination"/>.</summary>
     public abstract void Upload(ReadOnlySpan<float> source, Storage destination);
 

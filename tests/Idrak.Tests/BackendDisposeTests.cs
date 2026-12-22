@@ -18,6 +18,8 @@ internal abstract partial class DesktopTests : Tests
     [
         ("backend dispose: a separate CPU backend gives its pool back; Allocate, Upload, Download and an operation after it throw ObjectDisposedException naming the backend; Return is a no-op and a second Dispose does nothing; the device's own backend ignores Dispose", d => { CpuOnly(d); SeparateCpuBackendDisposes(); }),
         ("backend dispose: a miss in the CPU pool while it caches more than is in use frees only as much as it needs, the least recently used sizes first (rule 77: in use plus cached does not grow past twice what is in use), so the sizes still in use stay cached and hit; while it caches no more than is in use, a miss frees nothing and every cached size hits again (a cycle of sizes, such as a prompt pass's layers between decoding steps, keeps its blocks)", d => { CpuOnly(d); CpuPoolFreesOnlyWhatAMissNeeds(); }),
+        ("backend dispose: the CPU pool frees the sizes nobody holds when a model is released (ReleaseUnheld), a size still held keeping its block; a size untouched for the idle time goes (TrimIdle) while one taken or given back within it stays, and the pool's timer trims on its own (ComputeResources.CpuPoolIdle); a storage given back holds no array; the give-back's threshold (a sixty-fourth of the CPU's memory, 0 every free, negative never)", d => { CpuOnly(d); CpuPoolTrims(); }),
+        ("backend dispose: a model released on the CPU frees the pool's sizes its tensors held (PretrainedModel.Dispose), and a load again gives the same logits", d => { CpuOnly(d); CpuPoolReleasedModel(); }),
         ("backend dispose: creating, using and disposing a separate backend of the GPU again and again leaves the driver's free memory where it started (within its granularity; not measured where the driver reports a CPU device, whose free memory is the host's), and each disposed one refuses calls", SeparateGpuBackendReturnsMemory),
     ];
 
@@ -102,6 +104,124 @@ internal abstract partial class DesktopTests : Tests
         finally
         {
             backend.Dispose();
+        }
+    }
+
+    private static void CpuPoolTrims()
+    {
+        var backend = Device.Cpu.CreateSeparateBackend(new SeparateBackendOptions("pool trims test", 16L << 20));
+        var cpu = (Idrak.Abstraction.Devices.Cpu.CpuBackend)backend;
+        var idleBefore = ComputeResources.CpuPoolIdle;
+        static long Bytes(int length) => Idrak.Abstraction.Devices.SizeClasses.Rounded(length) * sizeof(float);
+        try
+        {
+            // A released model: its sizes nobody holds go; a size another tensor still holds keeps its cached block, a hit.
+            var weight = backend.Allocate(2000, zeroed: false);
+            var activation = backend.Allocate(300, zeroed: false);
+            var live = backend.Allocate(300, zeroed: false);
+            backend.Return(weight);
+            backend.Return(activation);
+            Check(((Idrak.Abstraction.Devices.Cpu.CpuStorage)weight).Data is null && ((Idrak.Abstraction.Devices.Cpu.CpuStorage)activation).Data is null,
+                "a storage given back holds no array (a released tensor still reachable keeps none alive)");
+            long freed = backend.ReleaseUnheld();
+            var usage = backend.GetMemoryUsage();
+            Check(freed == Bytes(2000) && usage.Cached == Bytes(300), $"the size nobody holds freed ({freed} bytes), the size still held keeps its cached block: {usage}");
+            var hit = backend.Allocate(300, zeroed: false);
+            Check(backend.GetMemoryUsage().Cached == 0, $"the held size's block is a hit: {backend.GetMemoryUsage()}");
+            backend.Return(hit);
+            backend.Return(live);
+            freed = backend.ReleaseUnheld();
+            Check(freed == 2 * Bytes(300) && backend.GetMemoryUsage() is { Cached: 0, InUse: 0 }, $"once nobody holds it, its blocks go too ({freed} bytes): {backend.GetMemoryUsage()}");
+
+            // The idle time: a size untouched for it goes; one taken or given back within it stays.
+            const long Idle = 60_000;
+            var stale = backend.Allocate(500, zeroed: false);
+            var cycled = backend.Allocate(700, zeroed: false);
+            backend.Return(stale);
+            long staleAt = Environment.TickCount64;
+            backend.Return(cycled);
+            Check(cpu.TrimIdle(staleAt + Idle - 1_000, Idle) == 0 && backend.GetMemoryUsage().Cached == Bytes(500) + Bytes(700),
+                $"nothing freed before the idle time: {backend.GetMemoryUsage()}");
+            Thread.Sleep(200);
+            backend.Return(backend.Allocate(700, zeroed: false));                // the size taken and given back within the idle time
+            freed = cpu.TrimIdle(staleAt + Idle + 100, Idle);
+            Check(freed == Bytes(500) && backend.GetMemoryUsage().Cached == Bytes(700),
+                $"the size untouched for the idle time freed ({freed} bytes), the one taken and given back since stays: {backend.GetMemoryUsage()}");
+
+            // The pool's timer, on its own: the idle time set short, a block given back is freed once it passes (the 700-float
+            // block goes with the miss that makes this one: the pool caches more than is in use, ReleaseCachedFor).
+            ComputeResources.CpuPoolIdle = TimeSpan.FromMilliseconds(100);
+            var trimmedBefore = cpu.Trims;
+            backend.Return(backend.Allocate(900, zeroed: false));
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while (backend.GetMemoryUsage().Cached > 0 && waited.Elapsed < TimeSpan.FromSeconds(20))
+            {
+                Thread.Sleep(20);
+            }
+
+            var trimmed = cpu.Trims;
+            Check(backend.GetMemoryUsage().Cached == 0 && trimmed.Idle - trimmedBefore.Idle == Bytes(900),
+                $"the timer freed every size idle for 100 ms ({trimmed.Idle - trimmedBefore.Idle} bytes) within {waited.ElapsedMilliseconds} ms: {backend.GetMemoryUsage()}");
+            Check(trimmed.GivenBack == 0, $"frees this small never compact the runtime's heap: {trimmed.GivenBack} compactions");
+
+            // The give-back's threshold: a sixty-fourth of the CPU's memory by default; 0 every free; negative never.
+            const long Total = 64L << 30;
+            Check(!Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(0, null, Total) && !Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack((1L << 30) - 1, null, Total)
+                  && Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(1L << 30, null, Total) && Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(1, 0, Total)
+                  && !Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(1L << 40, -1, Total) && Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(5L << 20, 4L << 20, Total)
+                  && !Idrak.Abstraction.Devices.Cpu.CpuBackend.GivesBack(3L << 20, 4L << 20, Total),
+                "the frees that compact the heap: from a sixty-fourth of the CPU's memory by default, any with 0, none when negative, from the bytes set");
+        }
+        finally
+        {
+            ComputeResources.CpuPoolIdle = idleBefore;
+            backend.Dispose();
+        }
+    }
+
+    // tiny-llama loaded and run on the CPU, released, loaded again: the release frees the pool's sizes nobody holds (its
+    // weights' and activations'), the bytes its matrices held among them; the second load's logits are the first's.
+    private static void CpuPoolReleasedModel()
+    {
+        string cache = Path.Combine(Path.GetTempPath(), "idrak-pool-release-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string folder = Idrak.Models.GgufModel.Prepare(Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf"), cache, families);
+            var cpu = (Idrak.Abstraction.Devices.Cpu.CpuBackend)Device.Cpu.Backend;
+            float[] LoadRunRelease(out long held, out long freed)
+            {
+                var model = Idrak.Models.PretrainedModel.Load(folder, new Idrak.Models.PretrainedOptions { Device = Device.Cpu, Families = families });
+                float[] logits;
+                using (Autograd.NoGrad())
+                {
+                    model.Network.Eval();
+                    using var input = Tensor.From([1f, 17f, 42f, 5f, 200f], [1, 5], Device.Cpu);
+                    using var output = model.Network.Forward(input);
+                    logits = output.ToArray();
+                }
+
+                // Its matrices' storages, each once (a tied head shares the table's): sizes no other live tensor of the process
+                // is likely to hold (a small vector's may be).
+                held = model.Network.Parameters().Concat(model.Network.Buffers()).Where(t => t.Rank == 2).Select(t => t.Storage).Distinct().Sum(s => s.ByteLength);
+                long before = cpu.Trims.OnRelease;
+                model.Dispose();
+                freed = cpu.Trims.OnRelease - before;
+                return logits;
+            }
+
+            var first = LoadRunRelease(out long held, out long freed);
+            Check(held > 0 && freed >= held, $"the release freed the pool's sizes nobody holds: {freed} bytes, the model's matrices held {held}");
+            var second = LoadRunRelease(out _, out long freedAgain);
+            Check(second.AsSpan().SequenceEqual(first) && freedAgain >= held, $"a load again gives the same logits, and its release frees as much ({freedAgain} bytes)");
+            Console.WriteLine($"    tiny-llama released twice on the CPU: {freed} and {freedAgain} bytes of sizes nobody held freed (its matrices held {held})");
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, recursive: true);
+            }
         }
     }
 
