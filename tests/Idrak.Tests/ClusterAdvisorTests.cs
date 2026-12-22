@@ -185,7 +185,9 @@ internal abstract partial class DesktopTests : Tests
         var topology = NodesOf([1, 1], device.ToString(), "ethernet-1g");
         var (on, onRanks) = AdvisorRun(topology, AdvisorOptions());
         var (off, offRanks) = AdvisorRun(topology, AdvisorOptions() with { Suggest = false });
-        Check(on.Measures.Count == 1 && on.Cluster.Count > 0 && off.Measures.Count == 0 && off.Suggestions.Count == 0, "measured with a listener, nothing with IDRAK_CLUSTER_SUGGEST=0");
+        Check(on.Measures.Count == 1 && on.Cluster.Count > 0 && off.Measures.Count == 0 && off.Suggestions.Count == 0,
+            $"measured with a listener ({on.Measures.Count} measurement(s), {on.Cluster.Count} cluster suggestion(s)), nothing with IDRAK_CLUSTER_SUGGEST=0 "
+            + $"({off.Measures.Count} measurement(s), suggestions: {string.Join(" | ", off.Suggestions.Select(s => $"{s.Source}: {s.Setting} = {s.Value} ({s.Reason})"))})");
         for (int r = 0; r < onRanks.Length; r++)
         {
             Check(onRanks[r].Weights.SequenceEqual(offRanks[r].Weights) && onRanks[r].Losses.SequenceEqual(offRanks[r].Losses),
