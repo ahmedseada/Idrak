@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Runtime.CompilerServices;
 using Idrak.Networking.Compression;
 
 namespace Idrak.Networking.Training;
@@ -37,8 +36,9 @@ namespace Idrak.Networking.Training;
 internal partial class GradientReduction
 {
     // A run's decision and what it published, shared by its ranks in one process (and by its synchronisations: a pretraining
-    // run's stages each start one), held as long as the run's options are.
-    private static readonly ConditionalWeakTable<ClusterOptions, RunAdvice> Runs = new();
+    // run's stages each start one), held as long as the run's options are: each run's options (by reference, held weakly)
+    // and its advice, walked in order under the list's lock, the entries of runs whose options are gone dropped as it is.
+    private static readonly List<(WeakReference<ClusterOptions> Options, RunAdvice Advice)> Runs = [];
 
     private AdviceMeter? _meter;
     private RunAdvice? _own;
@@ -46,7 +46,7 @@ internal partial class GradientReduction
     private sealed class RunAdvice
     {
         public bool? Wanted;
-        public readonly HashSet<(string Setting, string Value)> Published = [];
+        public readonly List<(string Setting, string Value)> Published = [];        // each suggestion once, in the order published
     }
 
     private sealed class AdviceMeter
@@ -75,7 +75,35 @@ internal partial class GradientReduction
     // decision and its warm steps; else the synchronisation's own options.
     private ClusterOptions? RunSetting => Collectives.Context?.Options is { Suggest: not null } run ? run : null;
 
-    private RunAdvice Run => Collectives.Context?.Options is { } run ? Runs.GetValue(run, static _ => new RunAdvice()) : _own ??= new RunAdvice();
+    private RunAdvice Run => Collectives.Context?.Options is { } run ? AdviceOf(run) : _own ??= new RunAdvice();
+
+    // The advice of the run with these options: the one kept, else a new one kept from now on.
+    private static RunAdvice AdviceOf(ClusterOptions options)
+    {
+        lock (Runs)
+        {
+            RunAdvice? found = null;
+            for (int i = Runs.Count - 1; i >= 0; i--)
+            {
+                if (!Runs[i].Options.TryGetTarget(out var kept))
+                {
+                    Runs.RemoveAt(i);
+                }
+                else if (ReferenceEquals(kept, options))
+                {
+                    found = Runs[i].Advice;
+                }
+            }
+
+            if (found is null)
+            {
+                found = new RunAdvice();
+                Runs.Add((new WeakReference<ClusterOptions>(options), found));
+            }
+
+            return found;
+        }
+    }
 
     // The run's decision for ranks of one process: the first rank's, every other's the same.
     private bool DecideInProcess()
@@ -217,8 +245,9 @@ internal partial class GradientReduction
             {
                 foreach (var suggestion in advisor.Suggest(situation))
                 {
-                    if (published.Add((suggestion.Setting, suggestion.Value)))
+                    if (!published.Contains((suggestion.Setting, suggestion.Value)))
                     {
+                        published.Add((suggestion.Setting, suggestion.Value));
                         Telemetry.Suggestion(in suggestion);
                     }
                 }

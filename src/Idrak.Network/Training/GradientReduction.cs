@@ -70,8 +70,9 @@ internal partial class GradientReduction : SyncCore
     /// </summary>
     internal static Func<Backend, int, int, IHostStaging?> CreateStaging = static (backend, slots, floats) => backend.CreateHostStaging(slots, floats);
 
-    // The per-message cost measured on the simulator, per collective, world size and device kind, kept for the process.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, float> MessageCosts = new(StringComparer.Ordinal);
+    // The per-message cost measured on the simulator, per collective, world size and device kind, kept for the process: a
+    // few entries (one per shape a process runs), walked in order under their lock.
+    private static readonly List<(string Key, float Cost)> MessageCosts = [];
 
     private const int HeaderFloats = 2;                       // tokens, loss; then a presence flag per parameter, a changed flag per bucket, the stop flag
 
@@ -80,7 +81,7 @@ internal partial class GradientReduction : SyncCore
     private readonly ICarriedStopAgreement? _stop;
 
     private readonly IGradientCompressor _compressor;
-    private readonly Dictionary<Tensor, int> _index = new(ReferenceEqualityComparer.Instance);
+    private readonly ParameterPlaces _places;                 // a finished gradient's parameter, by reference
     private readonly bool[] _present;
     private readonly List<(double ReadyAt, TimeSpan Simulated, TimeSpan Wall)> _sent = [];
     private BucketLayout _layout;
@@ -122,10 +123,7 @@ internal partial class GradientReduction : SyncCore
         : base(collectives, optimizer, options)
     {
         _present = new bool[Parameters.Count];
-        for (int i = 0; i < Parameters.Count; i++)
-        {
-            _index.TryAdd(Parameters[i], i);
-        }
+        _places = new ParameterPlaces(Parameters);
 
         _mode = sharded ? (options.Shard == ShardMode.None ? ShardMode.Optimizer : options.Shard) : ShardMode.None;
         if (_mode != ShardMode.None)
@@ -514,7 +512,7 @@ internal partial class GradientReduction : SyncCore
     // a pass nested in another's (a checkpointed block's) is not final until the outer pass ends.
     private void Finished(Tensor leaf, bool outermost)
     {
-        if (!_overlapping || !_index.TryGetValue(leaf, out int p))
+        if (!_overlapping || _places.Of(leaf) is not (>= 0 and var p))
         {
             return;
         }
@@ -745,13 +743,13 @@ internal partial class GradientReduction : SyncCore
         // here (the transport's own work per message on this machine), agreed over the ranks and kept for the process, so a
         // seed's runs choose alike; a real transport's timed latency holds it already.
         string key = $"{Collectives.Name}/{World}/{Collectives.Device.Type}";
-        bool known = MessageCosts.TryGetValue(key, out float kept);
+        bool known = KeptMessageCost(key, out float kept);
         float messageCost = Options.MessageCost is { } cost ? (float)cost.TotalSeconds : !onClock ? 0f : known ? kept : (float)probeWall.TotalSeconds;
         Span<float> figures = [onClock ? -1f : (float)backward, (float)latency, (float)bucketSeconds, messageCost];
         Values.AllReduce(figures, ReduceOp.Max);
         if (onClock && Options.MessageCost is null && !known)
         {
-            MessageCosts.TryAdd(key, figures[3]);
+            KeepMessageCost(key, figures[3]);
         }
 
         long headerValues = 2L * (World - 1) * WireFormat.HeaderBytes / sizeof(float);   // a ring's messages each carry a header
@@ -778,6 +776,42 @@ internal partial class GradientReduction : SyncCore
         if (values != _layout.BucketValues)
         {
             _layout = NewLayout(values);
+        }
+    }
+
+    // The message cost kept for the process under `key`, if one is.
+    private static bool KeptMessageCost(string key, out float cost)
+    {
+        lock (MessageCosts)
+        {
+            foreach (var (kept, value) in MessageCosts)
+            {
+                if (string.Equals(kept, key, StringComparison.Ordinal))
+                {
+                    cost = value;
+                    return true;
+                }
+            }
+        }
+
+        cost = 0f;
+        return false;
+    }
+
+    // Keeps `cost` under `key` for the process, unless a rank kept one first (the first stays).
+    private static void KeepMessageCost(string key, float cost)
+    {
+        lock (MessageCosts)
+        {
+            foreach (var (kept, _) in MessageCosts)
+            {
+                if (string.Equals(kept, key, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+
+            MessageCosts.Add((key, cost));
         }
     }
 

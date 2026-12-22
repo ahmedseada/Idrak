@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Runtime.CompilerServices;
 using Idrak.Networking.Abstractions;
 using Idrak.Networking.Compression;
 
@@ -483,19 +482,33 @@ internal partial class GradientReduction
         var info = new float[2 * World];
         (info[2 * Collectives.Rank], info[(2 * Collectives.Rank) + 1]) = was ? (_ownedRank, _ownedWorld) : (-1f, 0f);
         Values.AllGather(info, 2);
-        var newOf = new Dictionary<int, int>();
-        int oldWorld = 0;
+
+        // Each old rank's new rank, by old rank (-1: none of this group trained as it); the last rank to name one stays.
+        int oldWorld = 0, top = -1;
         for (int r = 0; r < World; r++)
         {
             if (info[2 * r] >= 0)
             {
-                newOf[(int)info[2 * r]] = r;
+                top = Math.Max(top, (int)info[2 * r]);
                 oldWorld = (int)info[(2 * r) + 1];
             }
         }
 
+        var newOf = new int[top + 1];
+        Array.Fill(newOf, -1);
+        int trained = 0;
+        for (int r = 0; r < World; r++)
+        {
+            if (info[2 * r] >= 0)
+            {
+                ref int slot = ref newOf[(int)info[2 * r]];
+                trained += slot < 0 ? 1 : 0;
+                slot = r;
+            }
+        }
+
         var newOwners = ShardOwners.Assign(Parameters, World);
-        if (newOf.Count == 0)
+        if (trained == 0)
         {
             DropShares();
             base.ShareTrainedState(holder);                        // nobody trained yet: the start, then this group's owners
@@ -503,14 +516,15 @@ internal partial class GradientReduction
             return;
         }
 
-        if (newOf.Count != oldWorld)
+        if (trained != oldWorld)
         {
-            var missing = Enumerable.Range(0, oldWorld).Where(r => !newOf.ContainsKey(r));
+            var missing = Enumerable.Range(0, oldWorld).Where(r => r >= newOf.Length || newOf[r] < 0);
             throw new InvalidOperationException($"Rank(s) {string.Join(", ", missing)} of the step before (of {oldWorld}) are not in step {CurrentStep}'s group: "
                                                 + "their share of the trained state is gone (a sharded run keeps each share on one rank).");
         }
 
-        var from = ShardOwners.Assign(Parameters, oldWorld).Select(old => newOf[old]).ToArray();
+        var from = ShardOwners.Assign(Parameters, oldWorld).Select(old => old < newOf.Length && newOf[old] >= 0 ? newOf[old]
+            : throw new InvalidOperationException($"Rank {old} of the step before owns a share, but no rank of step {CurrentStep}'s group trained as it.")).ToArray();
         int rank = Collectives.Rank;
 
         // The weights: whole on every rank of the old group unless only the owners hold them.
@@ -591,8 +605,12 @@ internal partial class GradientReduction
         private readonly int[] _owners;
         private readonly int _rank;
         private readonly Tensor?[] _masters;
-        private readonly Dictionary<Tensor, int> _index = new(ReferenceEqualityComparer.Instance);
-        private readonly ConditionalWeakTable<Module, int[]> _units = new();
+        private readonly ParameterPlaces _places;
+
+        // Each module's unit, in the order the modules first began a forward. A step begins them in the same order, so a
+        // module is looked for by reference from the entry after the one found last: one look a module.
+        private readonly List<(Module Module, int[] Unit)> _units = [];
+        private int _nextUnit;
         private readonly long _budget;
         private IDisposable? _listener;
         private bool _local;
@@ -605,10 +623,10 @@ internal partial class GradientReduction
             _rank = sync.Collectives.Rank;
             var parameters = sync.Parameters;
             _masters = new Tensor?[parameters.Count];
+            _places = new ParameterPlaces(parameters);
             long total = 0;
             for (int i = 0; i < parameters.Count; i++)
             {
-                _index.TryAdd(parameters[i], i);
                 total += parameters[i].Size;
             }
 
@@ -778,7 +796,7 @@ internal partial class GradientReduction
                 return null;
             }
 
-            var unit = _units.GetValue(module, Unit);
+            var unit = UnitOf(module);
             List<int>? restored = null;
             foreach (int i in unit)
             {
@@ -797,6 +815,25 @@ internal partial class GradientReduction
             });
         }
 
+        // The unit kept for a module, or made now and kept.
+        private int[] UnitOf(Module module)
+        {
+            int count = _units.Count;
+            for (int k = 0, at = _nextUnit; k < count; k++, at = at + 1 == count ? 0 : at + 1)
+            {
+                if (ReferenceEquals(_units[at].Module, module))
+                {
+                    _nextUnit = at + 1 == count ? 0 : at + 1;
+                    return _units[at].Unit;
+                }
+            }
+
+            var unit = Unit(module);
+            _units.Add((module, unit));
+            _nextUnit = 0;                                         // after the last entry: the first
+            return unit;
+        }
+
         // The trained parameters a module's forward gathers: all of its subtree's when they fit the budget or it has no
         // children, else its own (those under no child).
         private int[] Unit(Module module)
@@ -809,17 +846,29 @@ internal partial class GradientReduction
                 return subtree;
             }
 
-            var below = new HashSet<int>(children.SelectMany(c => Indices(c.Parameters())));
-            return [.. subtree.Where(i => !below.Contains(i))];
+            var below = new bool[Parameters.Count];               // by parameter: under a child
+            foreach (var child in children)
+            {
+                foreach (int i in Indices(child.Parameters()))
+                {
+                    below[i] = true;
+                }
+            }
+
+            return [.. subtree.Where(i => !below[i])];
         }
 
+        // The places of these tensors among the trained parameters, each once, in the order first met (one not trained: none).
         private int[] Indices(IEnumerable<Tensor> tensors)
         {
             var seen = new List<int>();
+            var met = new bool[Parameters.Count];
             foreach (var t in tensors)
             {
-                if (_index.TryGetValue(t, out int i) && !seen.Contains(i))
+                int i = _places.Of(t);
+                if (i >= 0 && !met[i])
                 {
+                    met[i] = true;
                     seen.Add(i);
                 }
             }

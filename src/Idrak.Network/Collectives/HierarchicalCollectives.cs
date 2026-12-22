@@ -225,7 +225,7 @@ internal sealed class HierarchicalCollectives : HostCollectives
         }
 
         int nodes = Nodes;
-        var bounds = new SortedSet<int> { 0, length };
+        var bounds = new List<int> { 0, length };
         foreach (var ranks in _nodeRanks)
         {
             for (int s = 0; s <= ranks.Length; s++)
@@ -242,6 +242,18 @@ internal sealed class HierarchicalCollectives : HostCollectives
             }
         }
 
+        // Ascending, each bound once.
+        bounds.Sort();
+        int distinct = 0;
+        for (int i = 0; i < bounds.Count; i++)
+        {
+            if (distinct == 0 || bounds[i] != bounds[distinct - 1])
+            {
+                bounds[distinct++] = bounds[i];
+            }
+        }
+
+        bounds.RemoveRange(distinct, bounds.Count - distinct);
         var columns = new List<Column>();
         int previous = -1;
         int[]? owners = null;
