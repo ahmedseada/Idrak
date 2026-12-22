@@ -114,6 +114,8 @@ internal sealed class HipTypePlan
         {
             _splitSteps[i] = StepsOf(2 << i);
         }
+
+        DigitsReason = Readable ? DigitsReading(d) : Reason;
     }
 
     /// <summary>The plan <paramref name="description"/> holds, made the first time.</summary>
@@ -293,6 +295,83 @@ internal sealed class HipTypePlan
 
     /// <summary>Whether the minimums' product is added (rather than taken from the value).</summary>
     public bool MinsAdded { get; private set; }
+
+    /// <summary>
+    /// Why the digits lane (x as int8 digits a block of 32 against each value's code as an int8, by the dot products of four
+    /// bytes: GcnKernels.Digits.cs) does not read the plan, or null where it does.
+    /// </summary>
+    public string? DigitsReason { get; private set; }
+
+    /// <summary>Whether the digits lane reads the plan.</summary>
+    public bool DigitsReadable => DigitsReason is null;
+
+    /// <summary>
+    /// The values a chunk of the digits lane takes (16 or 32): each factor's number the same over a chunk, so a chunk's
+    /// integer sum is scaled once; 0 where the lane does not read the plan.
+    /// </summary>
+    public int DigitsChunk { get; private set; }
+
+    /// <summary>The int8 digits the digits lane carries x in: the fewest that pass the type's gate (ProductPrecision.Terms of XForm.Int8Blocks).</summary>
+    public int XDigits { get; private set; }
+
+    /// <summary>The integer added to a code's number to make its int8 (the code offset, whole).</summary>
+    public int DigitsAdd { get; private set; }
+
+    // The digits lane's reading of the plan (DigitsChunk, XDigits, DigitsAdd), or why it does not read it: codes read as
+    // integers whose number plus the code offset (whole) lies within int8 for every code, no codebook or digits' plane, a
+    // pattern not periodic and of whole blocks of 32 values, factors of one number a chunk, each covering a whole number of
+    // chunks of 16 or 32 values, and x's int8 digits passing the type's gate within two.
+    private string? DigitsReading(TypeDescription d)
+    {
+        if (Periodic || Code.Width != 1 || Code.Read is not (HipRead.Unsigned or HipRead.Signed) || Code.Bits > 16)
+        {
+            return "the codes are not integers read one a value (a float, a table, a codebook, a unit too long to decode at once)";
+        }
+
+        if (Fields.Any(v => v.Any(f => f.Radix != 0)))
+        {
+            return "the codes are digits of a radix";
+        }
+
+        if (Code.Add != MathF.Round(Code.Add))
+        {
+            return "the code offset is not a whole number";
+        }
+
+        int add = (int)Code.Add;
+        long lowest = (Code.Read == HipRead.Signed ? -(1L << (Code.Bits - 1)) : 0) + add;
+        long highest = (Code.Read == HipRead.Signed ? (1L << (Code.Bits - 1)) - 1 : (1L << Code.Bits) - 1) + add;
+        if (lowest < sbyte.MinValue || highest > sbyte.MaxValue)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"its codes' integers ({lowest} to {highest}) are not within int8");
+        }
+
+        if (PatternValues % 32 != 0)
+        {
+            return "a pattern is not whole blocks of 32 values";
+        }
+
+        var factors = Scales.Concat(Mins).ToArray();
+        if (factors.Any(f => f.Number.Width != 1))
+        {
+            return "a factor is a vector of numbers";
+        }
+
+        int chunk = factors.Length == 0 ? 32 : Math.Min(32, factors.Min(f => f.Values));
+        if (chunk is not (16 or 32) || factors.Any(f => f.Values % chunk != 0))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"its factors' values ({string.Join(", ", factors.Select(f => f.Values))}) are not whole chunks of 16 or 32");
+        }
+
+        int digits = ProductPrecision.Terms(d, XForm.Int8Blocks);
+        if (digits is < 1 or > 2)
+        {
+            return "x's int8 digits that pass the type's gate are more than two";
+        }
+
+        (DigitsChunk, XDigits, DigitsAdd) = (chunk, digits, add);
+        return null;
+    }
 
     /// <summary>The type's tables (every table read: a code's numbers, a factor's), in one buffer a device holds.</summary>
     public float[] Tables { get; }

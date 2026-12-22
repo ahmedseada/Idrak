@@ -705,6 +705,12 @@ internal enum GcnInstructionFlags : uint
 
     /// <summary>An atomic without the returning form (glc).</summary>
     NoReturn = 1u << 17,
+
+    /// <summary>
+    /// gfx11's and gfx12's v_dot4_i32_i8: their v_dot4_i32_iu8 with both sources' bytes signed (neg_lo's first two bits set,
+    /// as LLVM writes it), so one kernel text spells the signed product on every family.
+    /// </summary>
+    SignedSources = 1u << 18,
 }
 
 /// <summary>What an operand of an instruction is, in the order the instruction is written.</summary>

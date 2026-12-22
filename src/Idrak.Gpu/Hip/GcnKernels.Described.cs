@@ -1196,6 +1196,11 @@ internal static partial class GcnKernels
         : string.Create(CultureInfo.InvariantCulture, $"0x{(uint)value:x}");
 
     // A float's bits as a literal operand.
+    // An int32 constant: inline where it is one (-16 to 64), else its 32 bits as a literal.
+    private static string IntegerLiteral(int value) => value is >= -16 and <= 64
+        ? value.ToString(CultureInfo.InvariantCulture)
+        : string.Create(CultureInfo.InvariantCulture, $"0x{(uint)value:x}");
+
     private static string FloatLiteral(float value) => string.Create(CultureInfo.InvariantCulture, $"0x{BitConverter.SingleToUInt32Bits(value):x}");
 
     // A register holding `offset` plus the part of `bytes` past what an instruction's immediate offset takes (below 2048
@@ -1666,6 +1671,56 @@ internal static partial class GcnKernels
             }
 
             return _numbers[f][0]!;
+        }
+
+        /// <summary>
+        /// Value <paramref name="v"/>'s code as an int32, in a fresh register: its number plus the code offset (the digits
+        /// lane's int8, HipTypePlan.DigitsAdd), a signed code sign-extended.
+        /// </summary>
+        public string Integer(int v)
+        {
+            var code = _plan.Code;
+            string integer = Joined(_plan.Fields[v], code: true);
+            if (code.Read == HipRead.Signed && code.Bits < 32)
+            {
+                string extended = _t.Alu();
+                _w.L($"v_bfe_i32 {extended}, {integer}, 0, {code.Bits}");
+                integer = extended;
+            }
+
+            if (_plan.DigitsAdd != 0)
+            {
+                string added = _t.Alu();
+                _w.L($"v_add_u32_e32 {added}, {IntegerLiteral(_plan.DigitsAdd)}, {integer}");
+                integer = added;
+            }
+
+            return integer;
+        }
+
+        /// <summary>The scales' product of value <paramref name="v"/>'s chunk (each scale's number read once a chunk), in a kept register; null where the plan has none.</summary>
+        public string? ScaleProduct(int v) => Product(0, _plan.Scales, v);
+
+        /// <summary>The minimums' product of value <paramref name="v"/>'s chunk, in a kept register; null where the plan has none.</summary>
+        public string? MinProduct(int v) => Product(_plan.Scales.Length, _plan.Mins, v);
+
+        // The product of `factors`' numbers (the reader's factors `first` on) of value v's chunk, or null where there are none.
+        private string? Product(int first, HipFactor[] factors, int v)
+        {
+            if (factors.Length == 0)
+            {
+                return null;
+            }
+
+            string product = FactorNumber(first, factors[0], v);
+            for (int f = 1; f < factors.Length; f++)
+            {
+                string next = _w.V();
+                _w.L($"v_mul_f32_e32 {next}, {product}, {FactorNumber(first + f, factors[f], v)}");
+                product = next;
+            }
+
+            return product;
         }
 
         /// <summary>Value <paramref name="v"/> of the pattern, in a fresh register.</summary>

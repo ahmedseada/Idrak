@@ -1135,6 +1135,11 @@ internal sealed partial class GcnAssembler : IDisposable
             negHi |= SourceBits(p, _absMask);
         }
 
+        if (_ins.Has(GcnInstructionFlags.SignedSources))
+        {
+            negLo |= 3;                                                    // v_dot4_i32_i8 on gfx11 and gfx12: both sources' bytes signed
+        }
+
         int opSelHi = (mix ? 0 : 7) & ~_m.OpSelHiGiven | _m.OpSelHi;
         Word((_encoding == GcnEncoding.Isa9 ? 0xD3800000u : 0xCC000000u) | (uint)_ins.Code << 16 | (_m.Clamp ? 1u << 15 : 0) | (uint)(opSelHi >> 2 & 1) << 14 | (uint)(_m.OpSel & 7) << 11 | (uint)negHi << 8 | (uint)vdst);
         Word((uint)negLo << 29 | (uint)(opSelHi & 3) << 27 | (uint)src2 << 18 | (uint)src1 << 9 | (uint)src0);

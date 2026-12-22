@@ -271,6 +271,9 @@ internal abstract partial class Tests
             ("gfx1100", "v_dot4_i32_iu8 v5, v1, v2, s3 neg_lo:[1,1,0]", "054016cc01050e78"),
             ("gfx1201", "v_dot4_i32_iu8 v5, v1, v2, s3", "054016cc01050e18"),
             ("gfx1201", "v_dot4_i32_iu8 v5, v1, v2, s3 neg_lo:[1,1,0]", "054016cc01050e78"),
+            // LLVM's v_dot4_i32_i8 on gfx11 and gfx12: v_dot4_i32_iu8 with both sources signed.
+            ("gfx1100", "v_dot4_i32_i8 v5, v1, v2, s3", "054016cc01050e78"),
+            ("gfx1201", "v_dot4_i32_i8 v5, v1, v2, s3", "054016cc01050e78"),
         ];
         foreach (var (cpu, text, bytes) in encoded)
         {
