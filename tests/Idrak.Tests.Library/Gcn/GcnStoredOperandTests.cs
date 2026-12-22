@@ -17,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
     [
-        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) group_scale_shift over a stored scale and shift, the recurrent kernels (a GRU cell's stored candidate bias; the LSTM and GRU step and sequence kernels over stored weights, a GRU's candidate bias of their type or float32), and the decoding norms' stored gains (add_rms_norm_affine, rms_norm_rope, rms_norm_rope2, norm_rope_heads into float32 rows and into a float16, bfloat16 or int8 cache) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) group_scale_shift over a stored scale and shift, the recurrent kernels (a GRU cell's stored candidate bias; the LSTM and GRU step and sequence kernels over stored weights, a GRU's candidate bias of their type or float32), the decoding norms' stored gains (add_rms_norm_affine, rms_norm_rope, rms_norm_rope2, norm_rope_heads into float32 rows and into a float16, bfloat16 or int8 cache), and permute_f32 from a stored source into float32 (written and added) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
     ];
 
     internal static void GcnStoredOperands(Device device)
@@ -60,6 +60,12 @@ internal abstract partial class Tests
         if (which >= GcnKernels.StoredDepthwise && which < GcnKernels.StoredGroupScaleShift)
         {
             StoredConvolutionCase(isa, type, read, which, low, high, random);
+            return;
+        }
+
+        if (which == GcnKernels.StoredPermute)
+        {
+            StoredPermuteCase(isa, type, read, low, high, random);
             return;
         }
 
@@ -560,6 +566,51 @@ internal abstract partial class Tests
         foreach (var t in held)
         {
             t.Dispose();
+        }
+    }
+
+    // permute_f32 from a source kept as stored into float32 (a recurrent layer's weights [70, 280] into the Uᵀ [280, 70] its
+    // gradient reads, and a permutation of three dimensions), written and added, on `isa`: the float32 kernel's bits over the
+    // values the type reads, and the CPU's permutation over the stored source bit for bit.
+    private static void StoredPermuteCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, float low, float high, Random random)
+    {
+        const int R = GcnKernels.ShapePermuteRank;
+        var plan = HipTypePlan.Of(type.Description!);
+        var floatSource = GcnKernels.Shapes.Single(k => k.Name == "permute_f32");
+        var typedSource = GcnKernels.StoredOperandKernel(read, GcnKernels.StoredPermute);
+        var cpu = CpuBackend.Instance;
+        foreach (var (shape, strides) in new (int[], int[])[] { ([280, 70], [1, 280]), ([6, 5, 4], [1, 6, 30]) })
+        {
+            int n = shape.Aggregate(1, (a, b) => a * b);
+            var (stored, values) = StoredValues(type, n, low, high, random);
+            float[] start = TrainingRandom(random, n, -1, 1);
+            ulong[] Scalars(bool accumulate)
+            {
+                var s = new ulong[2 * R + 2];
+                int pad = R - shape.Length;
+                for (int d = 0; d < R; d++)
+                {
+                    s[d] = d < pad ? 1UL : (ulong)shape[d - pad];
+                    s[R + d] = d < pad ? 0UL : (ulong)strides[d - pad];
+                }
+
+                (s[2 * R], s[2 * R + 1]) = (accumulate ? 1UL : 0UL, (ulong)n);
+                return s;
+            }
+
+            foreach (bool accumulate in new[] { false, true })
+            {
+                string what = $"permute_f32 from {type.Name} ({isa}, [{string.Join(", ", shape)}]{(accumulate ? ", added" : "")})";
+                byte[][] typedBuffers = [stored, OperandBytes(start), .. read.Table ? [OperandBytes(plan.Tables)] : Array.Empty<byte[]>()];
+                var typed = OperandDispatch(typedSource, isa, typedBuffers, at => [.. at, .. Scalars(accumulate)], (2, 1), GcnKernels.ShapeBlock, what);
+                var plain = OperandDispatch(floatSource, isa, [OperandBytes(values), OperandBytes(start)], at => [.. at, .. Scalars(accumulate)], (2, 1), GcnKernels.ShapeBlock,
+                    what + ", the float32 kernel");
+                Check(typed[1].AsSpan().SequenceEqual(plain[1]), $"{what}: not the float32 kernel's bits over the values the type reads (a -0 read as +0 among them)");
+                using var xs = Tensor.Stored(type, stored.AsSpan(0, (int)type.ByteCount(n)), [n], Device.Cpu);
+                using var ys = Tensor.From(start, [n], Device.Cpu);
+                cpu.Permute(xs.Storage, ys.Storage, shape, strides, accumulate);
+                Check(typed[1].AsSpan().SequenceEqual(OperandBytes(ys.ToArray())), $"{what}: not the CPU's permutation's bits");
+            }
         }
     }
 

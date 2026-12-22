@@ -765,10 +765,11 @@ internal abstract partial class Tests
             AssertClose(Read(cpu, cpuRows, Sequences * Steps * Units), Read(hip, hipRows, Sequences * Steps * Units), 1e-4f, "an LSTM step over bf16 weights");
             AssertClose(Read(cpu, cpuCell, Sequences * Units), Read(hip, hipCell, Sequences * Units), 1e-4f, "an LSTM step over bf16 weights, its cell");
 
-            // Those weights permuted into float32's Uᵀ (a recorded sequence's gradient): read through their type, the CPU's values.
+            // Those weights permuted into float32's Uᵀ (a recorded sequence's gradient): permute_f32's copy of their type on the
+            // device, each read through the type, the CPU's values.
             var hipTransposed = Keep(hip.Allocate(recurrentWeights, zeroed: true));
             var cpuTransposed = Keep(cpu.Allocate(recurrentWeights, zeroed: true));
-            hip.Permute(hipRecurrent, hipTransposed, [4 * Units, Units], [1, 4 * Units], accumulate: false);
+            Wired("bf16 weights permuted into float32", () => hip.Permute(hipRecurrent, hipTransposed, [4 * Units, Units], [1, 4 * Units], accumulate: false));
             cpu.Permute(cpuRecurrent, cpuTransposed, [4 * Units, Units], [1, 4 * Units], accumulate: false);
             AssertClose(Read(cpu, cpuTransposed, recurrentWeights), Read(hip, hipTransposed, recurrentWeights), 0f, "bf16 weights permuted into float32");
 

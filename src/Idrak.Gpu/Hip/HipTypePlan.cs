@@ -414,7 +414,8 @@ internal sealed class HipTypePlan
         {
             for (int within = 0; within < t.Width; within++)
             {
-                tables.Add((float)(t.Value((ulong)code, within) + add));
+                double value = t.Value((ulong)code, within);
+                tables.Add((float)(add == 0 ? value : value + add));                // −0 kept (−0 + 0 is +0), as the type reads it
             }
         }
 

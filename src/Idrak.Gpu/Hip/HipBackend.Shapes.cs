@@ -143,20 +143,29 @@ internal sealed unsafe partial class HipBackend
     // A permutation on permute_f32; an operand kept as stored that its words would not give (CpuBackend.PermutesWords: a
     // recurrent layer's weights permuted into the float32 Uᵀ its gradient's step kernels read) the host's, which reads it
     // through its type, never its words as floats.
+    // x kept as a per-element type into float32's y (a recurrent layer's weights into the float32 Uᵀ its gradient's step
+    // kernels read): permute_f32's copy of its type (HipBackend.StoredOperands.cs), each element read through the type.
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
-        if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.PermutesWords(x, y, accumulate))
-        {
-            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
-            return;
-        }
-
         const int R = GcnKernels.ShapePermuteRank;
         Span<long> strides = stackalloc long[R];
         bool ranked = outShape.Length <= R && outShape.Length == inStrides.Length;
         for (int d = 0; ranked && d < inStrides.Length; d++)
         {
             strides[d] = inStrides[d];
+        }
+
+        if (ranked && StoredOperand(x) && Idrak.Abstraction.Devices.Cpu.CpuBackend.NativeFloats(y)
+            && StoredOperandKernel(x, GcnKernels.StoredPermute) is ({ } typed, var tables)
+            && Permuted(x, 0, y, outShape, strides[..inStrides.Length], accumulate, typed, tables))
+        {
+            return;
+        }
+
+        if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.PermutesWords(x, y, accumulate))
+        {
+            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
+            return;
         }
 
         if (!ranked || !Permuted(x, 0, y, outShape, strides[..inStrides.Length], accumulate))
@@ -179,7 +188,9 @@ internal sealed unsafe partial class HipBackend
     // y[i] (+)= x[offset + Σ_k c_k · inStrides[k]] for each output element i at coordinates c of outShape, on permute_f32
     // (the source address moved to x's element `offset`): false when it cannot run here (more than six dimensions, a
     // negative size or stride, an element read past x or past the kernel's 32-bit offsets; the host's).
-    private bool Permuted(Storage x, long offset, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<long> inStrides, bool accumulate)
+    // `typed`: x's type's copy (offset 0), its table buffer after y where it reads through one.
+    private bool Permuted(Storage x, long offset, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<long> inStrides, bool accumulate, GcnFunction? typed = null,
+        Storage? tables = null)
     {
         const int R = GcnKernels.ShapePermuteRank;
         long n = 1, last = 0;
@@ -192,7 +203,7 @@ internal sealed unsafe partial class HipBackend
             fits &= ShapeFits(n, last);
         }
 
-        if (!fits || n > 0 && offset + last >= x.Length || ShapeKernel("permute_f32") is not { } f)
+        if (!fits || n > 0 && offset + last >= x.Length || typed is not null && offset != 0 || (typed ?? ShapeKernel("permute_f32")) is not { } f)
         {
             return false;
         }
@@ -203,18 +214,24 @@ internal sealed unsafe partial class HipBackend
         }
 
         // Right-aligned to six dimensions; the unused leading ones of size 1 and stride 0 (CUDA's arguments).
-        Span<ulong> arguments = stackalloc ulong[2 + 2 * R + 2];
+        int p = tables is null ? 2 : 3;
+        Span<ulong> arguments = stackalloc ulong[p + 2 * R + 2];
         int pad = R - outShape.Length;
         arguments[0] = P(x) + (ulong)offset * sizeof(float);
         arguments[1] = P(y);
-        for (int d = 0; d < R; d++)
+        if (tables is not null)
         {
-            arguments[2 + d] = d < pad ? 1UL : (uint)outShape[d - pad];
-            arguments[2 + R + d] = d < pad ? 0UL : (ulong)inStrides[d - pad];
+            arguments[2] = P(tables);
         }
 
-        arguments[2 + 2 * R] = accumulate ? 1UL : 0UL;
-        arguments[3 + 2 * R] = (uint)n;
+        for (int d = 0; d < R; d++)
+        {
+            arguments[p + d] = d < pad ? 1UL : (uint)outShape[d - pad];
+            arguments[p + R + d] = d < pad ? 0UL : (ulong)inStrides[d - pad];
+        }
+
+        arguments[p + 2 * R] = accumulate ? 1UL : 0UL;
+        arguments[p + 1 + 2 * R] = (uint)n;
         LaunchShape(f, (int)n, Cost(f.Name, variant: accumulate).Flops * n, arguments);
         return true;
     }

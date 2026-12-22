@@ -152,11 +152,12 @@ internal static partial class GcnKernels
     }
 
     // y[i] (+)= x[Σ_k c_k · t_k] for output element i at coordinates c of the shape s (six dimensions, right-aligned):
-    // the coordinates taken off right to left, each by its own reciprocal made once.
-    private static GcnKernelSource ShapePermute()
+    // the coordinates taken off right to left, each by its own reciprocal made once. `read`: x kept as stored, its element
+    // read through its type into float32's y (GcnKernels.StoredOperands.cs; a table type's table buffer after y).
+    private static GcnKernelSource ShapePermute(ElementRead? read = null)
     {
         string[] scalars = [.. Enumerable.Range(0, ShapePermuteRank).Select(d => $"s{d}"), .. Enumerable.Range(0, ShapePermuteRank).Select(d => $"t{d}"), "accumulate", "n"];
-        var w = new ElementWriter("permute_f32", ["x", "y"], scalars);
+        var w = new ElementWriter("permute_f32", read is { Table: true } ? ["x", "y", "tables"] : ["x", "y"], scalars);
         var reciprocals = new string[ShapePermuteRank];
         for (int d = 0; d < ShapePermuteRank; d++)
         {
@@ -175,9 +176,15 @@ internal static partial class GcnKernels
         }
 
         string from = w.V(), value = w.V(), at = w.V(), old = w.V();
+        if (read is not null)
+        {
+            string shift = w.V();
+            w.L($"{read.Load(value, shift, from, offset, w.Pointer("x"))}{read.Make(value, shift, read.Table ? w.Pointer("tables") : null)}");
+        }
+
         w.L($"""
-            v_lshlrev_b32_e32 {from}, 2, {offset}
-            global_load_dword {value}, {from}, {w.Pointer("x")}
+            {(read is null ? TrainingText($"v_lshlrev_b32_e32 {from}, 2, {offset}") : "")}
+            {(read is null ? TrainingText($"global_load_dword {value}, {from}, {w.Pointer("x")}") : "")}
             v_lshlrev_b32_e32 {at}, 2, {w.Item}
             s_cmp_eq_u32 {w.Scalar("accumulate")}, 0
             s_cbranch_scc1 .Lstore
