@@ -2373,7 +2373,11 @@ internal sealed unsafe partial class CudaBackend
     // Each lane at its own measured sizes (a rows lane's sizes measured in its first run), as a pass runs it (ProductReplay):
     // at the module's sizes the lanes' order is not theirs (Q5_0's 1x6144->2048: the direct lane of one warp a group of 8
     // rows far slower than the staged lane at the module's sizes, at 32 lanes a row and 32 warps a block the faster of
-    // the two in the step).
+    // the two in the step). The route's size cascade (each rows lane's sizes measured in turn) runs for the lanes within
+    // the tie band of the route's winner alone, not for every rows lane: where more than one rows lane is a candidate, the
+    // route is screened first at the module's sizes (its own key, ScreenVariant), and its winner and tie (every lane
+    // within 3 % of the fastest, re-timed head to head) are measured again at their measured sizes, the tie rule kept;
+    // a screen that leaves one lane keeps it (its sizes measured in its first sized run).
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureRouted(TuneKey key, int[] candidates, Storage x, Storage weight, Storage y, int m, int n, int k)
     {
@@ -2384,7 +2388,22 @@ internal sealed unsafe partial class CudaBackend
         var (w, o, rows) = MeasuredSlice(plan, weight, y, m, n, k);
         try
         {
-            return Tune(key, candidates, 0, c => RunRouted(c, plan, x, w, o, m, rows, k, sized: true, keyN: n), cold: true, before: spacer,
+            int[] measured = candidates;
+            if (key.Variant == RouteVariant && candidates.Count(SizedLane) > 1)
+            {
+                var tie = new List<int>();
+                var screen = ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k), spacer, m);
+                int winner = Tune(key with { Variant = ScreenVariant }, candidates, 0, c => RunRouted(c, plan, x, w, o, m, rows, k), cold: true, before: spacer,
+                    replay: screen is null ? null : screen with { Step = false }, tied: tie);
+                measured = tie.Count > 1 ? [.. tie] : [winner];
+                if (measured.Length == 1)
+                {
+                    KeepChosen(key, winner);                                // the route's choice: its screen's lone lane
+                    return winner;
+                }
+            }
+
+            return Tune(key, measured, 0, c => RunRouted(c, plan, x, w, o, m, rows, k, sized: true, keyN: n), cold: true, before: spacer,
                 replay: ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k, sized: true, keyN: n), spacer, m), inPass: true);
         }
         finally
@@ -2392,6 +2411,13 @@ internal sealed unsafe partial class CudaBackend
             ReleaseSlice(w, o, weight);
         }
     }
+
+    // The stored product's route key's variant, and its screen's at the module's sizes (MeasureRouted).
+    private const int RouteVariant = 6000, ScreenVariant = 6002;
+
+    // Whether a lane runs in sizes measured for it at the shape (RunRouted's sized lanes: the rows lanes, staged, direct
+    // and the generation lanes), whose route measurement measures its sizes first.
+    private static bool SizedLane(int lane) => IsGenerationLane(lane) || lane is >= DescribedRowsLane and < DescribedRowsLane + 4 or >= DescribedDirectLane and < DescribedDirectLane + 4;
 
     // One variant of the described lane's product (StoredRouted's candidates); `sized`: a rows lane in the sizes measured
     // for it at the shape (RoutedSizes), else the module's own.

@@ -337,6 +337,19 @@ internal sealed unsafe partial class CudaBackend
         return best <= reach;
     }
 
+    // Keeps `chosen` for `key` as this backend's own choice without a measurement of its key (another measurement made it: a
+    // route whose screen left one lane, MeasureRouted), and saves it as a measured choice is saved.
+    private void KeepChosen(TuneKey key, int chosen)
+    {
+        lock (_tuned)
+        {
+            _tuned[key] = chosen;
+            _imported?.Remove(key);
+        }
+
+        SaveTuning();
+    }
+
     // Whether `key` was measured already, or has a lent choice (callers skip preparing candidates then).
     private bool TunedKnown(TuneKey key)
     {
