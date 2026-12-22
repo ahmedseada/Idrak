@@ -31,6 +31,7 @@ internal abstract partial class Tests
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
         ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
         ("tuning: a few rows' rows product keys its first two size places by the rows its kernel holds (3 rows with 4, 5 to 7 with 8), its lanes and warps and every prompt by their own; IDRAK_CUDA_HIDE's sizes.each keeps every count's own, and each tuner's way is read by its own name", SizeRowsKeys),
+        ("tuning: a rows product's lanes a row and warps a block are measured in two steps where more than one of each is offered: the lanes at the middle of the warps offered (the lower of two middles, 8 of 4 to 32), then the warps at the lanes chosen; weights past the device's last cache and IDRAK_CUDA_HIDE's sizes.joint time every pair", SizesInTwoSteps),
     ];
 
     // SizeClasses, a lane site's and a weight's settled lanes, TuneSizes.ClassIndex (no device).
@@ -528,6 +529,28 @@ internal abstract partial class Tests
     }
 
     // Pure (no device): the tie set, the busy device's retries and a lane's split around its launches.
+    internal static void SizesInTwoSteps(Device device)
+    {
+        _ = device;
+        int[] all = [4004, 4008, 4016, 4032, 8004, 8008, 8016, 8032, 16004, 16008, 16016, 16032, 32004, 32008, 32016, 32032];
+        Check(CudaBackend.TwoSteps(all, out int start) && start == 8, $"every pair offered: two steps from 8 warps, not {start}");
+        Check(CudaBackend.TwoSteps([4004, 4008, 4016, 8004, 8008, 8016], out start) && start == 8, $"4 to 16 warps (a device's threads a block bound them): from 8, not {start}");
+        Check(CudaBackend.TwoSteps([4004, 4008, 8004, 8008], out start) && start == 4, $"4 and 8 warps: from 4 (the lower middle), not {start}");
+        Check(!CudaBackend.TwoSteps([4004, 4008, 4016], out _), "one lanes value: the warps alone, every pair (one step)");
+        Check(!CudaBackend.TwoSteps([4008, 8008, 16008], out _), "one warps value: the lanes alone (one step)");
+        Check(!CudaBackend.TwoSteps([4008], out _), "one pair: nothing to measure in two steps");
+
+        // A weight past the device's last cache (read from memory every decoding step) keeps every pair: a vocabulary's head
+        // of 151936 rows at 1152 bytes a row past a last cache of 48 MiB, a 6144-row projection not; no cache reported, two steps.
+        Check(CudaBackend.StreamedPast(151936L * 1152, 48L << 20) && !CudaBackend.StreamedPast(6144L * 1152, 48L << 20), "past the last cache: every pair; within it: two steps");
+        Check(!CudaBackend.StreamedPast(151936L * 1152, 0) && !CudaBackend.StreamedPast(48L << 20, 48L << 20), "no last cache reported, or a weight just filling it: two steps");
+
+        var limits = CudaLimitFixtures.Documented(8, 6, 30);
+        var joint = limits.Lower("sizes.joint");
+        Check(joint.SizesJoint && !joint.SizesEachRows && !joint.SizeTiesAlone && joint.Lowered == "no sizes.joint", $"sizes.joint read by its name alone: {joint.Lowered}");
+        Check(!limits.SizesJoint && !limits.Lower("sizes.each").SizesJoint, "no sizes.joint: two steps");
+    }
+
     internal static void SizeRowsKeys(Device device)
     {
         _ = device;

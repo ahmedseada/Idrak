@@ -307,23 +307,30 @@ internal sealed unsafe partial class CudaBackend
     private PtxKernels.RowsSizes? GroupSizes(int lane, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         var description = products[0].Values.Description!;
-        if (DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out _, out int align))
+        if (DescribedOf(description) is not { } plan || !RowsRow(plan, description, k, out int rowBytes, out int align))
         {
             return null;
         }
 
+        long columns = 0;
+        foreach (var product in products)
+        {
+            columns += product.Columns;
+        }
+
+        bool streamed = Streamed(columns * rowBytes);                      // the group's weights, all its one launch reads
         bool direct = lane >= DescribedFusedDirectLane;
         int split = lane - (direct ? DescribedFusedDirectLane : DescribedFusedLane), rows = DescribedRowsOf(m);
         var key = GroupKey(description, m, k, products);
         var kind = direct ? PtxKernels.RowsKind.ManyDirect : PtxKernels.RowsKind.Many;
-        if (RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var sizes))
+        if (RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var sizes, streamed: streamed))
         {
             return sizes;
         }
 
         var array = products.ToArray();                                    // measured once a shape
         RowsSizesFor(key, lane, plan, align, k % 2 == 0, rows, kind, PtxKernels.Epilogue.None, direct, (x, m, k), (Backend: this, x, m, k, array, split, direct),
-            static (st, z, w) => st.Backend.RunDescribedMany(st.x, st.m, st.k, WithWeights(st.array, w), st.split, st.direct, z), out sizes, Weights(array));
+            static (st, z, w) => st.Backend.RunDescribedMany(st.x, st.m, st.k, WithWeights(st.array, w), st.split, st.direct, z), out sizes, Weights(array), streamed: streamed);
         return sizes;
     }
 
@@ -606,12 +613,13 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = products[0].Values.Description!;
-            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
+            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out int rowBytes, out int align))
             {
+                bool streamed = Streamed((long)(products[0].Columns + products[1].Columns) * rowBytes);   // the gate's and the up's weights
                 RowsSizesFor(EpilogueKey(0, activation, description, m, products[0].Columns, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.RowsKind.Gated, PtxKernels.Epilogue.Gated, false, (x, m, k), (Backend: this, activation, x, m, k, products, hidden, split: lane - DescribedFusedLane),
                     static (st, z, w) => st.Backend.RunDescribedGated(st.activation, st.x, st.m, st.k, WithWeights(st.products, w), st.hidden, st.split, z), out var measured,
-                    Weights(products));
+                    Weights(products), streamed: streamed);
                 sizes = measured;
             }
 
@@ -685,13 +693,14 @@ internal sealed unsafe partial class CudaBackend
         {
             PtxKernels.RowsSizes? sizes = null;
             var description = weight.Description!;
-            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out _, out int align))
+            if (sized && DescribedOf(description) is { } plan && RowsRow(plan, description, k, out int rowBytes, out int align))
             {
+                bool streamed = Streamed((long)n * rowBytes);
                 RowsSizesFor(EpilogueKey(1, 0, description, m, n, k), lane, plan, align, k % 2 == 0, DescribedRowsOf(m),
                     PtxKernels.RowsKind.AddNorm, PtxKernels.Epilogue.AddNorm, false, (x, m, k),
                     (Backend: this, x, weight, m, n, k, residual, sum, gain, normalized, eps, offset, split: lane - DescribedFusedLane),
                     static (st, z, w) => st.Backend.RunDescribedAddNorm(st.x, w?[0] ?? st.weight, st.m, st.n, st.k, st.residual, st.sum, st.gain, st.normalized, st.eps, st.offset,
-                        st.split, z), out var measured, [weight]);
+                        st.split, z), out var measured, [weight], streamed: streamed);
                 sizes = measured;
             }
 

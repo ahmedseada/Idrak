@@ -783,13 +783,14 @@ internal sealed unsafe partial class CudaBackend
     // made. `key` is the lane's choice's key, its variant made the size's own (with the lane, the size's place and the size
     // before it) and its rows as SizeRows keys them; `run(state, sizes)` the lane's launch in those sizes (no closure
     // unless a size is measured). False where `run` is null and a size would be measured (`sizes` then as far as they are
-    // known).
+    // known). `streamed`: the weights the lane's launch reads lie past the device's last cache (Streamed), its lanes and
+    // warps then timed every pair.
     private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
         (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null,
-        double widen = 0)
+        double widen = 0, bool streamed = false)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
-        Span<int> candidates = stackalloc int[16], values = stackalloc int[16];
+        Span<int> candidates = stackalloc int[16], values = stackalloc int[16], step = stackalloc int[16];
         Span<bool> keyed = stackalloc bool[SizePlaces];
         int[]?[]? tiedAt = null;                                           // a measured place's tie (its values, the winner first)
         int before = 0, split = LaneSplit(lane);
@@ -813,30 +814,68 @@ internal sealed unsafe partial class CudaBackend
             bool stays = count <= 1 || firstAt < 0;
             int chosen = first;
             var sizeKey = SizeKey(key, lane, rows, place, before);
-            if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen, widen))
+            bool known = stays || TryTuned(sizeKey, values[..count], first, out chosen, widen);
+            if (!known && place == SizePlaces - 1 && !_limits.SizesJoint && !streamed && TwoSteps(values[..count], out int startWarps))
             {
-                // The candidates whose kernels load here (each loaded once a type and device: its first measurement), the
-                // driver compiling those not loaded yet side by side.
-                var compiled = new PtxKernels.RowsSizes[count];
-                for (int i = 0; i < count; i++)
+                // The lanes and warps in two steps (TwoSteps): the lanes a row at the start's warps (a key of its own), then
+                // the warps a block at the lanes chosen (the place's key), each step's candidates compiled and timed alone.
+                int stepCount = 0, stepAt = -1;
+                foreach (int value in values[..count])
                 {
-                    compiled[i] = WithSize(sizes, direct, place, values[i]);
-                }
-
-                PreloadRowsVariants(plan, align, pairs, rows, kind, epilogue, direct, compiled);
-                int loads = 0;
-                for (int i = 0; i < count; i++)
-                {
-                    var candidate = WithSize(sizes, direct, place, values[i]);
-                    bool module = i == firstAt;                                   // the module's own size, always kept
-                    if (module || RowsVariant(plan, align, pairs, rows, kind, candidate,
-                        PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate)) is not null)
+                    if (value % 1000 == startWarps)
                     {
-                        firstAt = module ? loads : firstAt;
-                        values[loads++] = values[i];
+                        stepAt = value == first ? stepCount : stepAt;      // the module's own size, always kept
+                        step[stepCount++] = value;
                     }
                 }
 
+                int lanesPick = step[0];
+                var lanesKey = sizeKey with { Variant = sizeKey.Variant + LanesStepKey };
+                if (stepCount > 1 && !TryTuned(lanesKey, step[..stepCount], stepAt >= 0 ? step[stepAt] : step[0], out lanesPick, widen))
+                {
+                    int loaded = LoadedSizes(step[..stepCount], ref stepAt, sizes, plan, align, pairs, rows, kind, epilogue, direct, place);
+                    lanesPick = loaded > 0 ? step[0] : first;
+                    if (loaded > 1)
+                    {
+                        if (run is null)
+                        {
+                            return false;
+                        }
+
+                        lanesPick = MeasureSize(lanesKey, step[..loaded].ToArray(), Math.Max(0, stepAt), sizes, direct, place, spacer, state, run, rotated ?? [], []);
+                    }
+                }
+
+                stepCount = 0;
+                stepAt = -1;
+                foreach (int value in values[..count])
+                {
+                    if (value / 1000 == lanesPick / 1000)
+                    {
+                        stepAt = value == first ? stepCount : stepAt;
+                        step[stepCount++] = value;
+                    }
+                }
+
+                int warpsLoaded = LoadedSizes(step[..stepCount], ref stepAt, sizes, plan, align, pairs, rows, kind, epilogue, direct, place);
+                int pickAt = step[..warpsLoaded].IndexOf(lanesPick);            // the first step's choice: the timing's reference
+                chosen = warpsLoaded == 0 ? first : pickAt >= 0 ? lanesPick : step[0];
+                if (warpsLoaded > 1)
+                {
+                    if (run is null)
+                    {
+                        return false;
+                    }
+
+                    chosen = MeasureSize(sizeKey, step[..warpsLoaded].ToArray(), pickAt >= 0 ? pickAt : Math.Max(0, stepAt), sizes, direct, place, spacer, state, run,
+                        rotated ?? [], []);
+                }
+
+                stays = false;
+            }
+            else if (!known)
+            {
+                int loads = LoadedSizes(values[..count], ref firstAt, sizes, plan, align, pairs, rows, kind, epilogue, direct, place);
                 stays = loads <= 1;
                 if (!stays)
                 {
@@ -917,6 +956,72 @@ internal sealed unsafe partial class CudaBackend
         return sizes;
     }
 
+    // The candidates of `set` (a size place's values) whose kernels load here, kept first in `set` in their order, and how
+    // many: each loaded once a type and device (its first measurement), the driver compiling those not loaded yet side by
+    // side (PreloadRowsVariants). The one at `keptAt` (the module's own size: its kernel is the module's) is kept
+    // whatever happens and its position moved with it; -1 where none is (each loads or is left).
+    private int LoadedSizes(Span<int> set, ref int keptAt, PtxKernels.RowsSizes sizes, DescribedPlan plan, int align, bool pairs, int rows,
+        PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct, int place)
+    {
+        var compiled = new PtxKernels.RowsSizes[set.Length];
+        for (int i = 0; i < set.Length; i++)
+        {
+            compiled[i] = WithSize(sizes, direct, place, set[i]);
+        }
+
+        PreloadRowsVariants(plan, align, pairs, rows, kind, epilogue, direct, compiled);
+        int loads = 0, kept = keptAt;
+        for (int i = 0; i < set.Length; i++)
+        {
+            var candidate = WithSize(sizes, direct, place, set[i]);
+            bool always = i == kept;
+            if (always || RowsVariant(plan, align, pairs, rows, kind, candidate, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate)) is not null)
+            {
+                keptAt = always ? loads : keptAt;
+                set[loads++] = set[i];
+            }
+        }
+
+        return loads;
+    }
+
+    /// <summary>
+    /// Whether a rows product's last size place (the lanes a weight row takes and the warps a block, its
+    /// <paramref name="values"/> lanes · 1000 + warps, those the device's limits let through) is measured in two steps:
+    /// where it offers more than one of each, the lanes at <paramref name="startWarps"/> first, then the warps at the lanes
+    /// chosen, about half its pairs compiled and timed. The start is the middle of the warps offered (the lower of the two
+    /// middle ones): the device's threads a block, shared memory and the lane's group of warps bound them, and its middle
+    /// (8 of 4 to 32 here) found the joint search's fastest pair, within 3 %, at 96 % of a dense Q4_K model's first-run
+    /// measurements, 97 % of MXFP4's and 95 % of the experts' few-row shapes, and gave every lane in its route's tie band
+    /// at MXFP4's 1x6144->2048 its joint fastest pair (8 lanes x 32 warps among them, the pair a sequential search from
+    /// the module's lanes once missed); from the fewest warps, 91 % and MXFP4's lane 86 7 % slower; from 16, 93 % and 94 %.
+    /// Weights past the device's last cache (Streamed: read from memory every decoding step, a vocabulary's head) keep
+    /// every pair. IDRAK_CUDA_HIDE's sizes.joint times every pair everywhere (as before).
+    /// </summary>
+    internal static bool TwoSteps(ReadOnlySpan<int> values, out int startWarps)
+    {
+        Span<int> warps = stackalloc int[16];
+        int count = 0, lanes = 0, firstLanes = -1;
+        foreach (int value in values)
+        {
+            int w = value % 1000, l = value / 1000;
+            if (!warps[..count].Contains(w))
+            {
+                warps[count++] = w;
+            }
+
+            lanes += l != firstLanes && firstLanes >= 0 ? 1 : 0;
+            firstLanes = firstLanes < 0 ? l : firstLanes;
+        }
+
+        warps[..count].Sort();
+        startWarps = count > 0 ? warps[(count - 1) / 2] : 0;
+        return count > 1 && lanes > 0;
+    }
+
+    // The first step's key of the two (TwoSteps): the place's own key's variant past every size, whole and lane key.
+    private const int LanesStepKey = 50000;
+
     // One size's measurement (RowsSizesFor), its closure here.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int MeasureSize<TState>(TuneKey key, int[] values, int firstAt, PtxKernels.RowsSizes sizes, bool direct, int place, (Storage X, int M, int K) before,
@@ -928,9 +1033,10 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The rows product's sizes measured in turn: two of the staged or direct kernels' own, then the lanes a row takes and
-    // the warps a block together (both kinds'): measured one after the other, the first's choice at the module's warps
-    // decided where the second went, and the step's best pair was never timed (MXFP4's 1x6144->2048: 16 lanes then its
-    // warps, where 8 lanes x 32 warps ran faster in the step).
+    // the warps a block. The last were once measured one after the other from the module's warps and missed the step's
+    // best pair (MXFP4's 1x6144->2048: 16 lanes then its warps, where 8 lanes x 32 warps ran faster in the step), then
+    // together, every pair (IDRAK_CUDA_HIDE's sizes.joint); they are measured in two steps from the middle of the warps
+    // offered (TwoSteps), which the full tables of the joint search found the pair from.
     private const int SizePlaces = 3;
 
     // A size's place in its choice's key (and the size before it, the place's own measurement): places 0 and 1 as they
@@ -1028,17 +1134,19 @@ internal sealed unsafe partial class CudaBackend
     private PtxKernels.RowsSizes? RoutedSizes(int lane, DescribedPlan plan, Storage x, Storage weight, Storage y, int m, int n, int k, int keyN = 0)
     {
         bool generation = IsGenerationLane(lane), direct = generation ? DirectOf(lane) : lane >= DescribedDirectLane;
-        if (!RowsRow(plan, weight.Description!, k, out _, out int align))
+        if (!RowsRow(plan, weight.Description!, k, out int rowBytes, out int align))
         {
             return null;
         }
+
+        bool streamed = Streamed((long)(keyN > 0 ? keyN : n) * rowBytes);  // the whole product's weight, a slice measured or not
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), keyN > 0 ? keyN : n, k, 0, 0, plan.Owner!.KeyNumber);
         var kind = generation ? PtxKernels.FormKind(FormOf(lane), direct) : direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain;
         double widen = RowsLending(plan, weight.Description!, m, keyN > 0 ? keyN : n, k);
         if (keyN <= 0 && RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var known,
-            widen: widen))
+            widen: widen, streamed: streamed))
         {
             return known;                                                  // every size known (or none to measure): no slice made
         }
@@ -1048,7 +1156,7 @@ internal sealed unsafe partial class CudaBackend
         {
             RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
                 (Backend: this, plan, x, w, o, m, rows, k, lane),
-                static (st, z, ws) => st.Backend.RunSized(st.lane, st.plan, st.x, ws?[0] ?? st.w, st.o, st.m, st.rows, st.k, z), out var sizes, [w], widen);
+                static (st, z, ws) => st.Backend.RunSized(st.lane, st.plan, st.x, ws?[0] ?? st.w, st.o, st.m, st.rows, st.k, z), out var sizes, [w], widen, streamed);
             return sizes;
         }
         finally
@@ -1070,6 +1178,15 @@ internal sealed unsafe partial class CudaBackend
 
     // The device's last cache (its L2) as the slice and the lending reckon with it; 0 where it reports none.
     private long LastCache => LastCacheForTests ?? Math.Max(0, _limits.L2Bytes);
+
+    // Whether weights of `bytes` (all a lane's launch reads) lie past the device's last cache as it reports it: read from
+    // memory on every decoding step, where a rows lane's lanes and warps are timed every pair (RowsSizesFor), not in two
+    // steps (TwoSteps). Two steps once set the vocabulary's head of Q4_K's 151936x2048 (past this device's L2, under four
+    // times it) at a pair clearly slower in the decoding step than every pair's fastest.
+    private bool Streamed(long bytes) => StreamedPast(bytes, LastCache);
+
+    /// <summary>Whether <paramref name="bytes"/> of weights lie past a last cache of <paramref name="cache"/> bytes (none reported: never).</summary>
+    internal static bool StreamedPast(long bytes, long cache) => cache > 0 && bytes > cache;
 
     // The operands a measurement of x · Wᵀ (W n rows of k) runs on: the product's own, or a slice of its weight's rows
     // (views over their memory, released by ReleaseSlice) and their count.
