@@ -33,6 +33,8 @@
 //   … -- --failures-file test-output/fails.txt (IDRAK_TEST_FAILURES_FILE)  the runner also writes those lines to the file as they
 //                                                   happen (its folder made; test-output/ is where runs write, CLAUDE.md):
 //                                                   … -- --progress --failures-only --failures-file test-output/fails.txt
+//   IDRAK_TEST_MEMORY=1 …  after each test a line with the CPU tensors in use and how much more than at its start (a test that
+//                                                   holds tensors past its scope leaves them counted in use for the tests after it)
 //   IDRAK_TEST_REPOSITORY=folder (default: the checkout above this program)  where the tests read the repository's files (api/,
 //                                                   plans/, src/); IDRAK_TEST_DATA=folder (default: its tests/Idrak.Tests/data) the test data.
 //                                                   Where there is no repository, a test that needs it is a NOT RUN line ("not run here: needs the

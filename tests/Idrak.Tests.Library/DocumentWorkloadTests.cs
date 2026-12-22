@@ -33,6 +33,11 @@ internal abstract partial class Tests
         return path;
     }
 
+    // The bands a drawing keeps in work, a band on each thread it takes (about 40 bytes a pixel of BandPixels): each is made
+    // once on a thread and then reused, held by the shared pool between pages, so they grow with the machine's threads (and
+    // with how many joined a drawing so far), never with the pages drawn.
+    private static long BandsInWork(DocumentDrawOptions options) => (long)ComputeResources.MaxCpuThreads * 40 * options.BandPixels;
+
     private static JsonObject WorkloadChecks(string name) =>
         (JsonNode.Parse(File.ReadAllText(Path.ChangeExtension(WorkloadLarge(name), ".json")))!["checks"] as JsonObject)!;
 
@@ -50,13 +55,21 @@ internal abstract partial class Tests
         long? before = ComputeResources.CpuMemoryLimit;
         try
         {
-            // Within a memory limit (less than this machine has free), each size limit is its share of it: measured, not fixed.
+            // Within a memory limit (less than this machine has free), each size limit is its share of the room the document
+            // measures when it opens: the limit less the CPU tensors in use then (a test before this one may still hold some),
+            // read on both sides of the options' reading. Measured, not fixed.
             foreach (long limit in new[] { 64L << 20, 192L << 20 })
             {
                 ComputeResources.CpuMemoryLimit = limit;
+                long first = DocumentSettings.FreeMemory();
                 var measured = new DocumentOptions();
-                Check(measured.MaxStreamBytes == limit / 4 && measured.CacheBytes == limit / 8 && measured.MaxObjects == limit / 1024 && measured.MaxDepth == DocumentOptions.DefaultMaxDepth,
-                    $"within {limit:N0} bytes: a stream {measured.MaxStreamBytes:N0}, the cache {measured.CacheBytes:N0}, {measured.MaxObjects:N0} objects, nesting {measured.MaxDepth}");
+                long second = DocumentSettings.FreeMemory();
+                var (least, most) = (Math.Min(first, second), Math.Max(first, second));
+                Check(least <= limit && measured.MaxStreamBytes >= least / 4 && measured.MaxStreamBytes <= most / 4 && measured.CacheBytes >= least / 8
+                      && measured.CacheBytes <= most / 8 && measured.MaxObjects >= least / 1024 && measured.MaxObjects <= most / 1024
+                      && measured.MaxDepth == DocumentOptions.DefaultMaxDepth,
+                    $"within {limit:N0} bytes ({least:N0} to {most:N0} free in it): a stream {measured.MaxStreamBytes:N0}, the cache {measured.CacheBytes:N0}, "
+                    + $"{measured.MaxObjects:N0} objects, nesting {measured.MaxDepth}");
             }
 
             // Without one, from what the machine reports free when the limits are read (between two readings around them).
@@ -275,10 +288,12 @@ internal abstract partial class Tests
             }
 
             double drawMs = Stopwatch.GetElapsedTime(drawStart).TotalMilliseconds;
-            long drawGrowth = GC.GetTotalMemory(forceFullCollection: true) - drawSettled;
+            long drawGrowth = GC.GetTotalMemory(forceFullCollection: true) - drawSettled, drawAllowed = (4L << 20) + BandsInWork(options);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"    {drawn} pages drawn at 72 dpi: {drawMs:F0} ms ({drawMs / drawn:F1} ms a page); the heap with its garbage at most {drawHeap / 1048576.0:F1} MiB, {drawGrowth / 1048576.0:F2} MiB more after the last page than after page 20's"));
-            Check(drawGrowth < 4L << 20, $"drawing: the managed memory grew {drawGrowth:N0} bytes from the 20th page drawn to the last");
+                $"    {drawn} pages drawn at 72 dpi: {drawMs:F0} ms ({drawMs / drawn:F1} ms a page); the heap with its garbage at most {drawHeap / 1048576.0:F1} MiB, {drawGrowth / 1048576.0:F2} MiB more after the last page than after page 20's, "
+                + $"of {drawAllowed / 1048576.0:F1} MiB allowed (4 MiB and the bands of {ComputeResources.MaxCpuThreads} threads)"));
+            Check(drawGrowth < drawAllowed,
+                $"drawing: the managed memory grew {drawGrowth:N0} bytes from the 20th page drawn to the last, of {drawAllowed:N0} allowed (4 MiB and the bands of {ComputeResources.MaxCpuThreads} threads)");
         }
 
         // The huge image's page: the image decoded once (its 8-bit planes) and the page's pixels, nothing more than bands besides.
@@ -296,10 +311,18 @@ internal abstract partial class Tests
             double ms = Stopwatch.GetElapsedTime(at).TotalMilliseconds;
             long used = GC.GetTotalAllocatedBytes(precise: true) - before;
             long pixels = (long)drawing.Image.Width * drawing.Image.Height * drawing.Image.Channels;
+
+            // Besides the image and the page's pixels: the decoder's strips (a share of the image), and the bands in work (a
+            // band on each thread the drawing takes): the bands grow with the machine's threads, not with the image.
+            long bands = BandsInWork(options);
+            long allowed = Math.Max(64L << 20, decoded / 4) + bands;
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"    the huge image's page (an A0 page over a {(int)expectedImage["pixelWidth"]!} x {(int)expectedImage["pixelHeight"]!} JPEG, {decoded / 1048576.0:F0} MiB decoded) drawn at 36 dpi ({drawing.Image.Width} x {drawing.Image.Height}): {ms:F0} ms, "
-                + $"{used / 1048576.0:F0} MiB allocated: {(used - decoded - pixels) / 1048576.0:F1} MiB besides the decoded image and the page's pixels"));
-            Check(used < decoded + pixels + Math.Max(64L << 20, decoded / 4), $"the huge page allocated {used:N0} bytes: the image ({decoded:N0} bytes) twice?");
+                + $"{used / 1048576.0:F0} MiB allocated: {(used - decoded - pixels) / 1048576.0:F1} MiB besides the decoded image and the page's pixels, "
+                + $"of {allowed / 1048576.0:F1} MiB allowed ({bands / 1048576.0:F1} MiB of them the bands of {ComputeResources.MaxCpuThreads} threads)"));
+            Check(used < decoded + pixels + allowed,
+                $"the huge page allocated {used:N0} bytes, {used - decoded - pixels:N0} besides the image ({decoded:N0} bytes) and the page's pixels, of {allowed:N0} allowed "
+                + $"({bands:N0} of them the bands of {ComputeResources.MaxCpuThreads} threads): the image twice?");
         }
     }
 

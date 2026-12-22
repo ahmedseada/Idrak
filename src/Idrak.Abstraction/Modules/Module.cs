@@ -279,9 +279,19 @@ public abstract class Module : ITensorOwner
 
     void ITensorOwner.MoveTo(Device device) => MoveTo(device);
 
-    /// <summary>Releases the device memory held by the parameters.</summary>
+    /// <summary>
+    /// Releases the device memory the module holds: each child through its own <see cref="Dispose"/> (a child that holds
+    /// more than its parameters releases it there: an attention layer its masks and the rotary tables it shares), then the
+    /// parameters and buffers (a tensor disposed twice is disposed once). A container that only listed its children's
+    /// parameters left those layers' own tables held after it was disposed.
+    /// </summary>
     public virtual void Dispose()
     {
+        foreach (var child in Children())
+        {
+            child.Dispose();
+        }
+
         foreach (var p in Parameters().Concat(Buffers()))
         {
             p.Dispose();

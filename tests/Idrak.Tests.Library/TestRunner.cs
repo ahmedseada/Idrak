@@ -181,6 +181,9 @@ public static class TestRunner
     /// (from its start, or from the last step it reported done: <see cref="Progressed"/>) is reported as HANG. A CUDA
     /// context lost in a test (an illegal address, a launch failure) counts that device's later tests as failed.
     /// </summary>
+    // Whether each test's end reports the CPU tensors in use (IDRAK_TEST_MEMORY=1).
+    private static readonly bool MemoryReport = Environment.GetEnvironmentVariable("IDRAK_TEST_MEMORY") is "1";
+
     public static TestRunSummary Run(IEnumerable<(string Name, Action<Device> Run)> tests, TestRunOptions options)
     {
         var outer = t_progressed;                                          // (a run inside a test: its own watchdog, then the outer one again)
@@ -367,6 +370,7 @@ public static class TestRunner
                     }
 
                     var sw = Stopwatch.StartNew();
+                    long cpuBefore = MemoryReport ? Device.Cpu.Backend.GetMemoryUsage().InUse : 0;
                     current = device;
                     currentName = name;
                     runningSince.Restart();
@@ -424,6 +428,15 @@ public static class TestRunner
                             Report($"  the CUDA context was lost in this test: the remaining {device} tests are skipped and counted as failed.");
                             Report("  (the fault is reported where the device is next used; IDRAK_CUDA_DEBUG=1 names the kernel that faulted)");
                         }
+                    }
+
+                    // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, and how much more than at its start (a test
+                    // holding tensors past its scope leaves them counted as in use for every test after it).
+                    if (MemoryReport)
+                    {
+                        long inUse = Device.Cpu.Backend.GetMemoryUsage().InUse;
+                        Report(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                            $"  memory: {inUse:N0} bytes of CPU tensors in use after the test, {inUse - cpuBefore:N0} more than at its start: {name}"));
                     }
 
                     watch?.End().Write(runnerLines);

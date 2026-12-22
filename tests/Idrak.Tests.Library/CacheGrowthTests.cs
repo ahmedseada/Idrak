@@ -13,6 +13,7 @@ internal abstract partial class Tests
     [
         ("kv cache growth: a recorded step is current until the caches grow; then it is recorded again (a replay of a stale one is refused naming the cause), a step re-run on a device without graphs grows them itself; GrowCaches false reserves the whole window and cannot change once caches are made", RecordedStepsFollowGrowth),
         ("kv cache growth: a short prompt on a 32768-position window of a 28-layer model holds its slots, not the window (before and after measured), a long reply grows the caches about log2 times, and each growth reaches telemetry", ShortPromptOnALongWindow),
+        ("kv cache growth: a decoder model disposed releases every layer's own tables (the rotary cos and sin its attention layers share, their masks), not only the parameters: the CPU's tensors in use come back to what they were before it was built", DisposedModelReleasesTables),
     ];
 
     // Runs `run` with new contexts' caches growing (from `start` positions) or reserved whole.
@@ -101,6 +102,36 @@ internal abstract partial class Tests
         ThrowsNaming<InvalidOperationException>(() => grown.GrowCaches = false, "turning growth off once caches are made", "before the first step");
         using var fresh = new DecodingContext(device, 1, 64) { GrowCaches = false };
         Check(fresh.SlotsFor(3) == 64 && !fresh.Reserve(70) && fresh.CacheSlots == 64, "reserved whole: every slot from the first step");
+    }
+
+    // A built decoder (its attention layers acquiring the shared rotary tables, a step making their masks) disposed: what it
+    // held is released, the tables too (a container's Dispose reaches each layer's own: Module.Dispose).
+    internal static void DisposedModelReleasesTables(Device device)
+    {
+        CpuOnly(device);
+        long before = device.Backend.GetMemoryUsage().InUse;
+        var spec = new DecoderSpec
+        {
+            Vocabulary = 40, Dim = 32, Layers = 4, Heads = 2, KvHeads = 2, HeadDim = 128, FfDim = 32, MaxPositions = 8192,
+            Rope = new RopeSettings(1_000_000f, null, false),
+        };
+        using (var model = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 2 }))
+        {
+            model.Eval();
+            using var context = new DecodingContext(device, 1, 64);
+            using (Autograd.NoGrad())
+            using (new TensorScope())
+            using (var input = Tensor.From([1f, 2f, 3f], [1, 3], device))
+            {
+                model.ForwardCached(input, context);
+            }
+
+            long held = device.Backend.GetMemoryUsage().InUse - before;
+            Check(held >= 2L * 8192 * 64 * sizeof(float), $"the model holds its weights and its rotary tables: {held:N0} bytes");
+        }
+
+        long after = device.Backend.GetMemoryUsage().InUse;
+        Check(after == before, $"after the model's Dispose, {after - before:N0} bytes of its tensors are still in use (a layer's own tables not released?)");
     }
 
     internal static void ShortPromptOnALongWindow(Device device)
