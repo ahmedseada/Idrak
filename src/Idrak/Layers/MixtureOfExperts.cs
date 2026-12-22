@@ -22,12 +22,13 @@ namespace Idrak.Layers;
 /// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). Gated experts
 /// whose layers are kept as stored (a checkpoint's stack of experts of a type of its own, every expert's gate of one
 /// description, its up of one and its down of one, no bias) do the same on a device that runs the operations over stored
-/// weights (<see cref="Backend.RoutesStoredExperts"/>: the CPU and CUDA): <see cref="Backend.ExpertStoredGatedPair"/> and
-/// <see cref="Backend.ExpertStoredMatMul"/> read each expert's weights as stored, never widened. With
-/// <see cref="RoutesOnDevice"/> off on such a device, the routing is read back and computed on the host, then uploaded and
-/// run through the same expert operations, so both give the same values bit for bit. Otherwise (training, packed or
-/// adapted experts, or a device without those kernels) the routing is read back to the host on every call (a few values
-/// per token) and each expert's own layers run on its rows, on a device without the kernels counted as a host fallback of
+/// weights (<see cref="Backend.RoutesStoredExperts"/>: the CPU, CUDA, Vulkan and HIP):
+/// <see cref="Backend.ExpertStoredGatedPair"/> and <see cref="Backend.ExpertStoredMatMul"/> read each expert's weights as
+/// stored, never widened. With <see cref="RoutesOnDevice"/> off on such a device, the routing is read back and computed on
+/// the host, then uploaded and run through the same expert operations, so both give the same values bit for bit by the
+/// same lanes. Otherwise (training, packed or adapted experts, or a device without those kernels) the routing is read back
+/// to the host on every call (a few values per token) and each expert's own layers run on its rows, on a device without
+/// the kernels counted as a host fallback of
 /// <see cref="Backend.RouteTopK"/>. A recorded graph (<see cref="ComputeGraph"/>) cannot read results back: recording a
 /// step through the host routing fails cleanly and the step runs as it is on every replay.
 /// </para>

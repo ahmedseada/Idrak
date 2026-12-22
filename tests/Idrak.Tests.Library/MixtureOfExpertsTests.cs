@@ -26,7 +26,7 @@ internal abstract partial class Tests
         ("mixture of experts: CUDA's routing and expert kernels (PtxKernels.Routing.cs), read on the host: each declares the parameters its launch passes and only the registers it declares, every branch reaches a label of its own kernel, indices are read as int32, the weights divided by div.rn, each product one fma.rn chain from zero with its bias added by add.rn, the gated pair's activation is gated_act_f32's, and an expert launch walks its experts' slots grid-stride", ExpertPtx),
         ("mixture of experts: gradients of router, experts, shared expert and input match finite differences; load-balancing loss; LoRA on attention fine-tunes a model with experts", ExpertTraining),
         ("pretrained: Mixtral, Qwen2-MoE and Qwen3-MoE configs and checkpoints (their tensor names) load and match the reference; GGUF files with experts (qwen2moe, qwen3moe, llama as Mixtral) too", ExpertCheckpoints),
-        ("mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts; a stored router): the routing where the tensors are (RouteTopK, ExpertStoredGatedPair, ExpertStoredMatMul) on the CPU, CUDA and Vulkan, nothing read back for a decoding step; the CPU's the host routing's values bit for bit, a device's within the products' rounding", ExpertsStoredRouting),
+        ("mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts; a stored router): the routing where the tensors are (RouteTopK, ExpertStoredGatedPair, ExpertStoredMatMul) on the CPU, CUDA, Vulkan and HIP, nothing read back for a decoding step; the device routing the host routing's values bit for bit (the device's choices held), each token's experts by their own layers within the products' rounding", ExpertsStoredRouting),
         ("mixture of experts kept as stored, CUDA: the experts' rows product of every lane (rows a block, staged and direct, split) gives each expert's rows the bits of the rows product over just those rows, plain and gate/up pairs", ExpertsStoredLanes),
     ];
 
@@ -56,8 +56,11 @@ internal abstract partial class Tests
     {
         var backend = device.Backend;
         bool own = backend.RoutesStoredExperts;
-        bool expected = device.Type == DeviceType.Cpu || device.Kind is "cuda" or "vulkan";
-        Check(own == expected, $"{backend.Name}: RoutesStoredExperts {own}, expected {expected} (the CPU, CUDA and Vulkan run the experts kept as stored)");
+        bool expected = device.Type == DeviceType.Cpu || device.Kind is "cuda" or "vulkan" or "hip";
+        Check(own == expected, $"{backend.Name}: RoutesStoredExperts {own}, expected {expected} (the CPU, CUDA, Vulkan and HIP run the experts kept as stored)");
+        // The two routings are compared bit for bit, which asks the same lanes of both: a tie re-timed in the pass would
+        // give the second run its turn's lane (HIP's experts' ways each sum in the order of its own split), allowed in use.
+        using var held = new HeldChoices(device);
         var random = new Random(23);
         bool before = MixtureOfExperts.RoutesOnDevice;
         try
@@ -91,11 +94,12 @@ internal abstract partial class Tests
                         }
                     }
 
+                    held.WarmUp(() => Run(true, out _, out _, out _));
                     var onDevice = Run(true, out long deviceRoutes, out long devicePairs, out long deviceFallbacks);
                     var onHost = Run(false, out long hostRoutes, out long hostPairs, out long hostFallbacks);
                     string what = $"{type.Name}, {tokens} tokens, {activation}";
                     // Both routings run the experts through the same operations (where the device has none, each expert's own
-                    // layers): the same values bit for bit.
+                    // layers) by the same lanes (the choices held): the same values bit for bit.
                     Check(onDevice.Zip(onHost).All(p => BitConverter.SingleToInt32Bits(p.First) == BitConverter.SingleToInt32Bits(p.Second)),
                         $"{what}: the device routing gives the host routing's values bit for bit (largest difference {onDevice.Zip(onHost, (a, b) => MathF.Abs(a - b)).Max()})");
                     Check(own ? deviceRoutes == 1 && devicePairs == 1 && hostPairs == 1 && deviceFallbacks == 0 && hostRoutes == 0 && hostFallbacks == 0
