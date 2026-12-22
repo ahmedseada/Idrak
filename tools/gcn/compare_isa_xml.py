@@ -10,6 +10,10 @@ On 2026-12-22 (the files released 2026-02-20): the gfx11 family's 145 rows the s
 encodings laid out alike; the gfx10 family's 144 rows the same in RDNA 2's and RDNA 1's, its 14 encodings alike; the
 interpreter's gfx11 table 1,223 of 1,232 rows the same name in RDNA 3.5's, the other 9 not listed there (s_setreg_imm32_b32,
 v_fmamk_f32 and others the files list under encodings of their own, and s_nop), none another name.
+The gfx12 family's 148 rows (python3 -I tools/gcn/compare_isa_xml.py family src/Idrak.Gpu/Hip/GcnTargets.Gfx12.Instructions.cs
+amdgpu_isa_rdna4.xml): every one at its number in RDNA 4's; gfx11's table there 130 of 145, the others the ones gfx12 renames,
+renumbers or drops (the scalar adds' s_add_co_*, v_max_num_f32, v_min_num_f32, v_med3_num_f32, v_add_f64 at 0x102, s_waitcnt,
+s_waitcnt_vscnt, s_barrier, the buffer_gl*_inv).
 """
 import re
 import sys

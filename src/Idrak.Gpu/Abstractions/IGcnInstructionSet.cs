@@ -148,7 +148,28 @@ internal enum GcnOp : ushort
     /// vm_vsrc at 4:2, sa_sdst at 0, among others); the hazards ISA 10.1 and 11 fix with it (<see cref="GcnHazardFixes"/>).
     /// </summary>
     SWaitcntDepctr,
+
+    /// <summary>s_wait_loadcnt (gfx12): waits on the vector loads' counter (loadcnt: loads, atomics with a return, global_inv).</summary>
+    SWaitLoadcnt,
+
+    /// <summary>s_wait_storecnt (gfx12): waits on the vector stores' counter (storecnt: stores, atomics without a return).</summary>
+    SWaitStorecnt,
+
+    /// <summary>s_wait_dscnt (gfx12): waits on the LDS counter (dscnt: LDS, and FLAT's LDS part).</summary>
+    SWaitDscnt,
+
+    /// <summary>s_wait_kmcnt (gfx12): waits on the scalar memory and messages' counter (kmcnt).</summary>
+    SWaitKmcnt,
+
+    /// <summary>s_wait_expcnt (gfx12): waits on the exports' counter.</summary>
+    SWaitExpcnt,
     SBarrier,
+
+    /// <summary>s_barrier_signal (gfx12, SOP1): signals the workgroup's barrier (-1); gfx12 splits s_barrier into it and s_barrier_wait.</summary>
+    SBarrierSignal,
+
+    /// <summary>s_barrier_wait (gfx12): waits until every wave of the workgroup signalled its barrier (-1).</summary>
+    SBarrierWait,
     SSleep,
     SSetprio,
     SSethalt,
@@ -500,6 +521,9 @@ internal enum GcnOp : ushort
 
     /// <summary>buffer_gl1_inv: invalidates the shader array's L1 cache.</summary>
     BufferGl1Inv,
+
+    /// <summary>global_inv (gfx12): invalidates the vector caches up to its scope (counted on loadcnt).</summary>
+    GlobalInv,
 }
 
 /// <summary>The instruction formats: how an instruction's word (or words) is laid out.</summary>
@@ -572,6 +596,15 @@ internal enum GcnEncoding : byte
     /// 15 and 17:16 and 13-bit signed offsets, and the renumbered scalar, vector and memory opcodes of the family's table.
     /// </summary>
     Isa11,
+
+    /// <summary>
+    /// ISA version 12's (RDNA 4): ISA 11's vector and scalar ALU words; SMEM's opcode at 18:13 with SCOPE at 22:21 and TH at
+    /// 24:23 and a 24-bit offset; the global instructions three dwords (VGLOBAL: SADDR and the opcode in the first; VDST,
+    /// SCOPE, TH and the data in the second; the address and a 24-bit signed offset in the third), cache policy by scope
+    /// and temporal hint instead of GLC, SLC and DLC; DS without GDS; a wait instruction a counter (s_wait_loadcnt,
+    /// storecnt, dscnt, kmcnt, expcnt) in place of s_waitcnt; and the workgroup's ids in ttmp9 and ttmp7.
+    /// </summary>
+    Isa12,
 }
 
 /// <summary>
@@ -1087,6 +1120,12 @@ internal enum GcnCounter : byte
 
     /// <summary>The vector stores' counter (vscnt, gfx10 and later): global stores and atomics without a return.</summary>
     Vs = 8,
+
+    /// <summary>
+    /// The scalar memory and messages' counter apart from LDS (kmcnt, gfx12): where a family has it, <see cref="Lgkm"/>
+    /// counts LDS alone (gfx12's dscnt).
+    /// </summary>
+    Km = 16,
 }
 
 /// <summary>
@@ -1177,6 +1216,15 @@ internal enum GcnHazardFixes : byte
     /// that reads another SGPR or a literal, or a depctr with sa_sdst(0), clears it; EXEC and M0 writes are none.
     /// </summary>
     LaneMaskThenSaluWrite = 8,
+
+    /// <summary>
+    /// ISA 12.0: once a VALU has read an SGPR pair, a value an SALU or a VALU later writes to it is read only after
+    /// <c>s_wait_alu</c> (s_waitcnt_depctr's word): sa_sdst(0) (0xfffe) after an SALU write, va_sdst(0) (0xf1ff) after a VALU
+    /// write to an SGPR read by a VALU, va_vcc(0) (0xfffd) after a VALU write to VCC read by a VALU; vector memory (not
+    /// FLAT) or SMEM between clears the writes (AMD's RDNA 4 guide, 5.7; LLVM's AMDGPUWaitSGPRHazards). EXEC, M0, null
+    /// and SCC are none.
+    /// </summary>
+    SgprReadThenWrite = 16,
 }
 
 /// <summary>

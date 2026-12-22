@@ -26,9 +26,9 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GcnGroup =
     [
         ("gcn targets: target strings parse from the span into major, minor and stepping (one hex digit each: gfx90c is 9.0.12, gfx1030 10.3.0) and the xnack and sramecc settings, with nothing allocated; generic targets, unknown or repeated features and malformed strings are refused", GcnTargetStrings),
-        ("gcn targets: gfx9 handles 9.0.x without a unified register file, gfx10 10.1.x and 10.3.x, gfx11 11.0.x and 11.5.x (gfx1150 to gfx1153); a target no family handles (9.0.10, 9.4.x, 12.x, and versions with no processor: 9.0.5, 10.3.7, 11.5.9) is refused, naming the reported target and the families", GcnTargetFamilies),
+        ("gcn targets: gfx9 handles 9.0.x without a unified register file, gfx10 10.1.x and 10.3.x, gfx11 11.0.x and 11.5.x (gfx1150 to gfx1153), gfx12 12.0.x (gfx1200, gfx1201); a target no family handles (9.0.10, 9.4.x, and versions with no processor: 9.0.5, 10.3.7, 11.5.9, 12.0.9, 12.5.0) is refused, naming the reported target and the families", GcnTargetFamilies),
         ("gcn targets: ELF flags as LLVM 18 writes them for every processor, and gfx1152's and gfx1153's as LLVM's list gives them (the machine value, then xnack and sramecc any, off or on); a feature the processor lacks and format 6 are refused", GcnTargetElfFlags),
-        ("gcn targets: gfx9's register files, reserved scalar registers, descriptor blocks and waves per SIMD as LLVM counts them; counts past the register file are refused; the RDNA families' vector registers allocated in blocks of 4 on ISA 10.1, 8 from 10.3 on, 12 on the processors of 1,536 a SIMD (11.0.0, 11.0.1, 11.5.1), the waves a SIMD of 100 VGPRs so; gfx11's hazard fixes (11.0 both, 11.5 the lane mask's alone)", GcnTargetRegisters),
+        ("gcn targets: gfx9's register files, reserved scalar registers, descriptor blocks and waves per SIMD as LLVM counts them; counts past the register file are refused; the RDNA families' vector registers allocated in blocks of 4 on ISA 10.1, 8 from 10.3 on, 12 on the processors of 1,536 a SIMD (11.0.0, 11.0.1, 11.5.1), the waves a SIMD of 100 VGPRs so (gfx1200 and gfx1201 in twelves); gfx11's hazard fixes (11.0 both, 11.5 the lane mask's alone) and gfx12's (the SGPRs a VALU read); gfx12's COMPUTE_PGM_RSRC1 without DX10_CLAMP and IEEE_MODE", GcnTargetRegisters),
         ("gcn code object: fill_f32 for gfx90c read back: the ELF header and flags, segments, sections, symbols, the dynamic and hash tables, the metadata note; the same code, flags, note and descriptor as the golden (ld.lld's objects, formats 5 and 4)", GcnCodeObjectFill),
         ("gcn code object: several kernels: code 256-byte aligned with s_nop between, descriptors 64-byte aligned, each entry offset reaching its code, every name found through the hash table, a long name in the metadata", GcnCodeObjectKernels),
         ("gcn code object: formats 5 and 4 differ only in the ABI version and amdhsa.version; format 6, a target the family does not handle and kernels it cannot describe are refused with their reason", GcnCodeObjectFormats),
@@ -39,6 +39,7 @@ internal abstract partial class Tests
         ("gcn interpreter: gfx10 and gfx11 opcode sets (the interpreter's own, probed from LLVM's disassembler in wave64): every wave64 forms.golden record of gfx1010, gfx1030, gfx1100 and gfx1102 is located by its family's word layout (ISA 10's and 11's SMEM, VOP3, VOP3P, DS, FLAT and MUBUF) to an opcode whose mnemonic is the one llvm-mc printed", GcnInterpreterRdnaOpcodes),
         ("gcn assembler: gfx10 and gfx11 waits: the stores count apart on vscnt (two loads around a store: vmcnt(1) for the first load's use, where gfx9 waits vmcnt(2)); s_barrier after an LDS write and a store gets lgkmcnt(0) and s_waitcnt_vscnt null, 0x0; lgkmcnt and vmcnt to 63; the printed text, in each family's names, reads back to the same bytes", GcnAssemblerRdnaWaits),
         ("gcn assembler: gfx10 and gfx11 hazards fixed with instructions, where llc 18 puts them: ISA 10.1 (gfx1010, not gfx1030): SMEM read an SGPR a VALU then writes (s_mov_b32 null, 0 before; an SALU between clears it), vector memory read an SGPR an SALU then writes (s_waitcnt_depctr 0xffe3 before; a VALU between clears it); ISA 11 (gfx1100, gfx1102): a transcendental's result read within 5 VALUs (s_waitcnt_depctr 0xfff before; 6 VALUs or 2 transcendentals clear it), an SALU writes a lane mask a VALU read (s_waitcnt_depctr 0xfffe right after; a VALU reading another SGPR clears it); gfx9 none; the printed text reads back to the same bytes", GcnAssemblerRdnaHazards),
+        ("gcn assembler: gfx12 (RDNA 4), with no llvm-mc bytes to compare: each form's words as AMD's machine-readable RDNA 4 ISA lays out its encoding (SMEM's opcode at 18:13 and 24-bit offset, VGLOBAL's three dwords with SCOPE and TH, VDS, the waits a counter each, s_barrier_signal and s_barrier_wait, s_wait_alu, the renamed s_add_co_u32, v_max_num_f32, v_med3_num_f32 and the renumbered v_add_f64); the kernels' gfx9 spellings in gfx12's words (s_waitcnt a wait a counter, lgkmcnt both dscnt and kmcnt; s_barrier in two; s_dcache_inv at device scope with global_inv; an atomic's glc as TH_ATOMIC_RETURN at device scope; scope:SCOPE_DEV a scope field), glc on a load, dlc and s_waitcnt's 16 bits refused; a kernel's waits placed a counter at a time (vmcnt(1) as s_wait_loadcnt 0x1, the barrier's storecnt and dscnt, scalar memory's kmcnt), its workgroup ids moved from ttmp9 and ttmp7, the SGPR hazard fixed by s_wait_alu (0xfffe after an SALU's write, 0xf1ff after a VALU's), the printed text reading back to the same bytes", GcnAssemblerGfx12),
         ("gcn assembler: every line forms.golden lists as rejected for a registered CPU is refused for that CPU's version, naming the instruction, feature or operand (features decided by the reported version: v_fmac_f32 on 9.0.6, not 9.0.0 or 9.0.12; without a version, none)", GcnAssemblerRejected),
         ("gcn assembler: malformed or impossible text (unknown mnemonics, operands and modifiers, missing operands, bad ranges, virtual registers, directives, literals in VOP3, two scalar reads, labels defined twice or never) is refused with its line and column", GcnAssemblerMalformed),
         ("gcn assembler: assembling a whole forms block (gfx90c's 759 forms, labels and branches) allocates nothing once warm, and its code array alone after; fill_f32 written as text equals the typed fill_f32", GcnAssemblerAllocations),
@@ -128,23 +129,25 @@ internal abstract partial class Tests
         foreach (var (handled, family) in (ReadOnlySpan<(string, string)>)[
                      ("gfx90c:xnack-", "gfx9"), ("gfx90c", "gfx9"), ("gfx900", "gfx9"), ("gfx902:xnack+", "gfx9"), ("gfx904", "gfx9"), ("gfx906:sramecc+:xnack-", "gfx9"), ("gfx908", "gfx9"),
                      ("gfx909", "gfx9"), ("gfx1010:xnack-", "gfx10"), ("gfx1012", "gfx10"), ("gfx1030", "gfx10"), ("gfx1031", "gfx10"), ("gfx1036", "gfx10"), ("gfx1100", "gfx11"),
-                     ("gfx1101", "gfx11"), ("gfx1102", "gfx11"), ("gfx1103", "gfx11"), ("gfx1150", "gfx11"), ("gfx1151", "gfx11"), ("gfx1152", "gfx11"), ("gfx1153", "gfx11")])
+                     ("gfx1101", "gfx11"), ("gfx1102", "gfx11"), ("gfx1103", "gfx11"), ("gfx1150", "gfx11"), ("gfx1151", "gfx11"), ("gfx1152", "gfx11"), ("gfx1153", "gfx11"),
+                     ("gfx1200", "gfx12"), ("gfx1201", "gfx12")])
         {
             Check(GcnTargets.For(handled).Family == family, $"{handled} is {family}'s, not {GcnTargets.For(handled).Family}'s");
         }
 
-        // 9.0.10 and 9.4.x (one file of vector and accumulation registers) and 12.x (split wait counters, G8b) are
-        // families the library does not have yet.
-        foreach (string other in (string[])["gfx90a:xnack-", "gfx942:sramecc+:xnack-", "gfx1200", "gfx1201"])
+        // 9.0.10 and 9.4.x (one file of vector and accumulation registers) are families the library does not have yet.
+        foreach (string other in (string[])["gfx90a:xnack-", "gfx942:sramecc+:xnack-"])
         {
             Check(!GcnTargets.TryFor(GcnIsaVersion.Parse(other), out _), $"{other} is no family's");
-            ThrowsNaming<NotSupportedException>(() => GcnTargets.For(other), $"{other} on its own", other, "No GCN target family handles", "gfx9", "gfx10", "gfx11");
+            ThrowsNaming<NotSupportedException>(() => GcnTargets.For(other), $"{other} on its own", other, "No GCN target family handles", "gfx9", "gfx10", "gfx11", "gfx12");
         }
 
-        // A version no processor of LLVM's has (gfx1037: LLVM's ISA 10.3 processors are gfx1030 to gfx1036) is no family's.
+        // A version no processor of LLVM's has (gfx1037: LLVM's ISA 10.3 processors are gfx1030 to gfx1036; ISA 12.5 is not
+        // ISA 12.0's) is no family's.
         Check(!GcnTargets.TryFor(new GcnIsaVersion(9, 0, 5), out _) && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 9), out _)
-              && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 7), out _) && !GcnTargets.TryFor(new GcnIsaVersion(11, 5, 9), out _),
-            "a 9.0.x, 10.3.x or 11.5.x version with no known processor is not handled");
+              && !GcnTargets.TryFor(new GcnIsaVersion(10, 3, 7), out _) && !GcnTargets.TryFor(new GcnIsaVersion(11, 5, 9), out _)
+              && !GcnTargets.TryFor(new GcnIsaVersion(12, 0, 9), out _) && !GcnTargets.TryFor(new GcnIsaVersion(12, 5, 0), out _),
+            "a 9.0.x, 10.3.x, 11.5.x or 12.x version with no known processor is not handled");
     }
 
     // A family of an app's own (a stand-in: it answers for 10.3.x and encodes nothing).
@@ -244,7 +247,8 @@ internal abstract partial class Tests
         // where a SIMD holds 1,536 (LLVM's getVGPRAllocGranule and Feature1536VGPRs; AMD's RDNA 3 and 3.5 guides), so 100
         // VGPRs take 100, 104 or 108 of a file of 512 (768), at most 20 waves a SIMD.
         foreach (var (processor, granule, waves) in (ReadOnlySpan<(string, int, int)>)[("gfx1010", 4, 5), ("gfx1030", 8, 4), ("gfx1036", 8, 4), ("gfx1100", 12, 7),
-                     ("gfx1101", 12, 7), ("gfx1102", 8, 4), ("gfx1103", 8, 4), ("gfx1150", 8, 4), ("gfx1151", 12, 7), ("gfx1152", 8, 4), ("gfx1153", 8, 4)])
+                     ("gfx1101", 12, 7), ("gfx1102", 8, 4), ("gfx1103", 8, 4), ("gfx1150", 8, 4), ("gfx1151", 12, 7), ("gfx1152", 8, 4), ("gfx1153", 8, 4), ("gfx1200", 12, 7),
+                     ("gfx1201", 12, 7)])
         {
             var isa = GcnIsaVersion.Parse(processor);
             var family = GcnTargets.For(isa);
@@ -262,6 +266,17 @@ internal abstract partial class Tests
               && gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1150")) == GcnHazardFixes.LaneMaskThenSaluWrite
               && gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1153")) == GcnHazardFixes.LaneMaskThenSaluWrite && gfx11.HazardFixes(null) == both,
             $"gfx11's hazard fixes: gfx1100 {gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1100"))}, gfx1150 {gfx11.HazardFixes(GcnIsaVersion.Parse("gfx1150"))}");
+
+        // gfx12's: the SGPRs a VALU read (AMDGPUWaitSGPRHazards), neither of gfx11's; its RSRC1 MEM_ORDERED alone beside the
+        // blocks (no DX10_CLAMP, no IEEE_MODE: WG_RR_EN and DISABLE_PERF clear), gfx11's with both.
+        var gfx1201 = GcnIsaVersion.Parse("gfx1201");
+        var gfx12 = GcnTargets.For(gfx1201);
+        Check(((IGcnInstructionSet)gfx12).HazardFixes(gfx1201) == GcnHazardFixes.SgprReadThenWrite && ((IGcnInstructionSet)gfx12).HazardFixes(null) == GcnHazardFixes.SgprReadThenWrite,
+            $"gfx12's hazard fixes: {((IGcnInstructionSet)gfx12).HazardFixes(gfx1201)}");
+        var rsrc12 = gfx12.Descriptor(gfx1201, 9, 9, 64);
+        var rsrc11 = GcnTargets.Gfx11Family.Descriptor(GcnIsaVersion.Parse("gfx1100"), 9, 9, 64);
+        Check(rsrc12 == new GcnDescriptorBits(0x40000001, 0, 0) && rsrc11.Rsrc1 == 0x40A00001,
+            $"RSRC1 for 9 VGPRs: gfx12 0x{rsrc12.Rsrc1:X8} (expected 0x40000001), gfx11 0x{rsrc11.Rsrc1:X8} (0x40A00001)");
     }
 
     internal static void GcnCodeObjectFill(Device device)
@@ -446,7 +461,7 @@ internal abstract partial class Tests
 
         ThrowsNaming<NotSupportedException>(() => GcnCodeObject.Write(isa, 6, FillKernel()), "format 6", "format 6", "IDRAK_HIP_CODE_OBJECT");
         ThrowsNaming<NotSupportedException>(() => GcnCodeObject.Write(isa, 3, FillKernel()), "format 3", "format 3");
-        ThrowsNaming<NotSupportedException>(() => GcnCodeObject.Write(GcnIsaVersion.Parse("gfx1201"), 5, FillKernel()), "a target no family handles", "gfx1201", "No GCN target family handles");
+        ThrowsNaming<NotSupportedException>(() => GcnCodeObject.Write(GcnIsaVersion.Parse("gfx942"), 5, FillKernel()), "a target no family handles", "gfx942", "No GCN target family handles");
         var gfx9 = GcnTargets.For(isa);
         ThrowsNaming<ArgumentException>(() => GcnCodeObject.Write(gfx9, GcnIsaVersion.Parse("gfx1030"), 5, [FillKernel()]), "gfx9 asked for 10.3.0", "gfx9", "gfx1030");
         ThrowsNaming<ArgumentException>(() => GcnCodeObject.Write(isa, 5), "no kernels", "at least one kernel");
@@ -797,6 +812,150 @@ internal abstract partial class Tests
             .Replace("GSTORE", "global_store_dword", StringComparison.Ordinal).Replace("DSTORE", "ds_write_b32", StringComparison.Ordinal).Replace("DLOAD", "ds_read_b32", StringComparison.Ordinal));
         Check(Before(gfx9Text, "v_mul_f32") == "s_waitcnt vmcnt(2)" && Before(gfx9Text, "s_barrier") == "s_waitcnt lgkmcnt(0)",
             $"gfx9: one counter for loads and stores (the store retired with the second load, before the barrier):\n{gfx9Text}");
+    }
+
+    // gfx12 (RDNA 4). No llvm-mc bytes here: each expected word is laid out by AMD's machine-readable RDNA 4 ISA's fields
+    // for its encoding (amdgpu_isa_rdna4.xml: the encoding's identifier bits, the opcode the file gives, the fields' bit
+    // ranges), and the table's every row is found at its number there (tools/gcn/compare_isa_xml.py family).
+    internal static void GcnAssemblerGfx12(Device device)
+    {
+        _ = device;
+        var isa = GcnIsaVersion.Parse("gfx1201");
+        var target = GcnTargets.For(isa);
+        Check(target.Family == "gfx12", $"gfx1201 is {target.Family}'s");
+        foreach (var (text, hex) in new[]
+                 {
+                     // SMEM: 0xF4000000, the opcode at 18:13, SDATA 12:6, SBASE 5:0 (a pair's half); the offset at 55:32, SOFFSET 63:57 null.
+                     ("s_load_b64 s[2:3], s[0:1], 0x10", "802000f4100000f8"),
+                     ("s_dcache_inv", "002004f400000000"),
+                     // VGLOBAL: 0xEE000000, the opcode at 21:14, SADDR 6:0; VDST 39:32, SCOPE 51:50, TH 54:52, VSRC 62:55; VADDR 71:64, the offset 95:72.
+                     ("global_load_b32 v1, v2, s[4:5] offset:-8 scope:SCOPE_DEV", "040005ee0100080002f8ffff"),
+                     ("global_load_b32 v1, v[2:3], off", "7c0005ee0100000002000000"),
+                     ("global_store_b32 v2, v3, s[4:5]", "048006ee0000800102000000"),
+                     ("global_atomic_add_u32 v1, v2, v3, s[4:5] th:TH_ATOMIC_RETURN scope:SCOPE_DEV", "04400dee0100980102000000"),
+                     ("global_atomic_add_u32 v2, v3, s[4:5] scope:SCOPE_DEV", "04400dee0000880102000000"),
+                     ("global_inv scope:SCOPE_DEV", "7cc00aee0000080000000000"),
+                     // VDS: 0xD8000000, the opcode at 25:18, the offset 15:0; ADDR 39:32, VDST 63:56.
+                     ("ds_load_b32 v1, v2 offset:16", "1000d8d802000001"),
+                     // SOPP (0xBF800000, the opcode at 22:16): the waits a counter each, s_wait_alu, s_barrier_wait; SOP1 s_barrier_signal -1.
+                     ("s_wait_loadcnt 0x3", "0300c0bf"),
+                     ("s_wait_storecnt 0x0", "0000c1bf"),
+                     ("s_wait_expcnt 0x0", "0000c4bf"),
+                     ("s_wait_dscnt 0x0", "0000c6bf"),
+                     ("s_wait_kmcnt 0x0", "0000c7bf"),
+                     ("s_wait_alu 0xfffe", "feff88bf"),
+                     ("s_barrier_signal -1", "c14e80be"),
+                     ("s_barrier_wait 0xffff", "ffff94bf"),
+                     // SOP2, VOP2 and VOP3: ISA 11's layouts with gfx12's names and numbers.
+                     ("s_add_co_u32 s1, s2, s3", "02030180"),
+                     ("v_max_num_f32_e32 v1, v2, v3", "0207022c"),
+                     ("v_add_f64 v[0:1], v[2:3], v[4:5]", "000002d502090200"),
+                     ("v_med3_num_f32 v1, v2, v3, v4", "010031d602071204"),
+                 })
+        {
+            string got = Convert.ToHexStringLower(AssembleGcn(target, isa, text));
+            Check(got == hex, $"gfx12: '{text}' is {got}, the RDNA 4 file's layout {hex}");
+        }
+
+        // The kernels' one text, in gfx9's spellings, written in gfx12's words.
+        foreach (var (written, spelled) in new[]
+                 {
+                     ("s_waitcnt vmcnt(0) vscnt(0)", "s_wait_loadcnt 0x0\ns_wait_storecnt 0x0"),
+                     ("s_waitcnt lgkmcnt(0)", "s_wait_dscnt 0x0\ns_wait_kmcnt 0x0"),
+                     ("s_waitcnt vmcnt(1) expcnt(2) lgkmcnt(40)", "s_wait_loadcnt 0x1\ns_wait_expcnt 0x2\ns_wait_dscnt 0x28\ns_wait_kmcnt 0x1f"),
+                     ("s_barrier", "s_barrier_signal -1\ns_barrier_wait 0xffff"),
+                     ("s_dcache_inv scope:SCOPE_DEV", "s_dcache_inv\nglobal_inv scope:SCOPE_DEV"),
+                     ("global_atomic_add v1, v2, v3, s[4:5] glc", "global_atomic_add_u32 v1, v2, v3, s[4:5] th:TH_ATOMIC_RETURN scope:SCOPE_DEV"),
+                     ("global_load_dword v1, v2, s[4:5] scope:SCOPE_DEV", "global_load_b32 v1, v2, s[4:5] scope:SCOPE_DEV"),
+                     ("s_add_u32 s1, s2, s3", "s_add_co_u32 s1, s2, s3"),
+                     ("v_max_f32_e32 v1, v2, v3", "v_max_num_f32_e32 v1, v2, v3"),
+                     ("v_med3_f32 v1, v2, v3, v4", "v_med3_num_f32 v1, v2, v3, v4"),
+                 })
+        {
+            byte[] a = AssembleGcn(target, isa, written), b = AssembleGcn(target, isa, spelled);
+            Check(a.AsSpan().SequenceEqual(b), $"gfx12: '{written}' is {Convert.ToHexStringLower(a)}, '{spelled}' {Convert.ToHexStringLower(b)}");
+        }
+
+        foreach (string refused in (string[])["s_waitcnt 0", "global_load_b32 v1, v2, s[4:5] glc", "global_load_b32 v1, v2, s[4:5] dlc", "buffer_gl1_inv", "s_waitcnt_vscnt null, 0x0"])
+        {
+            Check(Throws<GcnSyntaxException>(() => AssembleGcn(target, isa, refused)), $"gfx12 refuses '{refused}'");
+        }
+
+        // A kernel's waits a counter at a time: the scalar load's use kmcnt, the first load's vmcnt(1) as loadcnt, the barrier's
+        // store and LDS write storecnt and dscnt before s_barrier_signal; the workgroup ids from ttmp9 and ttmp7.
+        const string Kernel = """
+            .kernel stores
+            .arg x, 8, global
+            .arg out, 8, global
+            .lds 256
+            .reqd_workgroup_size 64, 1, 1
+            .user_sgpr kernarg_segment_ptr
+            .system_sgpr workgroup_id_y
+              s_load_dwordx4 %s[0:3], s[0:1], 0x0
+              v_lshlrev_b32_e32 %v0, 2, v0
+              v_add_u32_e32 %v0, s2, %v0
+              v_add_u32_e32 %v0, s3, %v0
+              global_load_dword %v1, %v0, %s[0:1]
+              global_store_dword %v0, %v0, %s[2:3]
+              global_load_dword %v2, %v0, %s[0:1] offset:256
+              v_mul_f32_e32 %v3, %v1, %v1
+              v_add_f32_e32 %v4, %v3, %v2
+              ds_write_b32 %v0, %v4
+              s_barrier
+              ds_read_b32 %v5, %v0
+              global_store_dword %v0, %v5, %s[2:3] offset:256
+              s_endpgm
+            """;
+        using (var asm = new GcnAssembler(target, isa))
+        {
+            var code = asm.AssembleKernel(Encoding.UTF8.GetBytes(Kernel), null);
+            string printed = asm.PrintedText;
+            var lines = PrintedLines(printed);
+            Check(lines.Length > 2 && lines[0] == "s_mov_b32 s2, ttmp9" && lines[1] == "s_and_b32 s3, 0xffff, ttmp7",
+                $"gfx12: the workgroup ids x and y moved from ttmp9 and ttmp7 first:\n{printed}");
+            Check(Before(printed, "global_load_b32") == "s_wait_kmcnt 0x0" && Before(printed, "v_mul_f32") == "s_wait_loadcnt 0x1" && Before(printed, "v_add_f32") == "s_wait_loadcnt 0x0",
+                $"gfx12: kmcnt for the scalar load, loadcnt(1) for the first global load (the store on storecnt), loadcnt(0) for the second:\n{printed}");
+            Check(Before(printed, "s_barrier_signal") == "s_wait_dscnt 0x0" && Before(printed, "s_wait_dscnt") == "s_wait_storecnt 0x0"
+                  && Before(printed, "s_barrier_wait") == "s_barrier_signal -1" && Before(printed, "ds_load_b32") == "s_barrier_wait 0xffff",
+                $"gfx12: the barrier after a store and an LDS write: storecnt and dscnt, then its two halves:\n{printed}");
+            Check(!printed.Contains("s_waitcnt", StringComparison.Ordinal), $"gfx12 has no s_waitcnt:\n{printed}");
+            byte[] again = AssembleGcn(target, isa, printed);
+            Check(again.AsSpan().SequenceEqual(code.Code.Span), $"gfx12: the printed text reads back to the same bytes:\n{printed}");
+        }
+
+        // The SGPR hazard: a pair a VALU read, then written and read again, waits for its writer (s_wait_alu: 0xfffe an SALU's,
+        // 0xf1ff a VALU's); a pair no VALU read yet, none (the first read of %s4; the compares' pair may be %s4's, read before).
+        const string Hazards = """
+            .kernel sgprs
+            .arg x, 8, global
+            .reqd_workgroup_size 64, 1, 1
+            .user_sgpr kernarg_segment_ptr
+              s_load_dwordx2 %s[2:3], s[0:1], 0x0
+              s_mov_b32 %s4, 5
+              v_mov_b32_e32 %v1, %s4
+              s_mov_b32 %s4, 6
+              v_mov_b32_e32 %v2, %s4
+              v_cmp_gt_f32_e64 %s[6:7], v0, 0
+              v_cndmask_b32_e64 %v3, 0, 1.0, %s[6:7]
+              v_cmp_gt_f32_e64 %s[6:7], v0, 1.0
+              v_cndmask_b32_e64 %v4, 0, 1.0, %s[6:7]
+              global_store_dword v0, %v1, %s[2:3]
+              global_store_dword v0, %v2, %s[2:3] offset:4
+              global_store_dword v0, %v3, %s[2:3] offset:8
+              global_store_dword v0, %v4, %s[2:3] offset:12
+              s_endpgm
+            """;
+        using (var asm = new GcnAssembler(target, isa))
+        {
+            var code = asm.AssembleKernel(Encoding.UTF8.GetBytes(Hazards), null);
+            string printed = asm.PrintedText;
+            Check(Before(printed, "v_mov_b32_e32", occurrence: 1) == "s_wait_alu 0xfffe" && !Before(printed, "v_mov_b32_e32").StartsWith("s_wait_alu", StringComparison.Ordinal),
+                $"gfx12: an SALU's write of a pair a VALU read is waited for (0xfffe), the first read not:\n{printed}");
+            Check(Before(printed, "v_cndmask_b32_e64", occurrence: 1) == "s_wait_alu 0xf1ff",
+                $"gfx12: a VALU's write of a pair a VALU read, read by a VALU, is waited for (0xf1ff):\n{printed}");
+            byte[] again = AssembleGcn(target, isa, printed);
+            Check(again.AsSpan().SequenceEqual(code.Code.Span), $"gfx12: the printed text reads back to the same bytes:\n{printed}");
+        }
     }
 
     // The hazards ISA 10.1 and 11 fix with instructions (GcnHazardFixes), each where llc 18's post-RA-hazard-rec puts its
@@ -1175,7 +1334,7 @@ internal abstract partial class Tests
         var xnackOff = GcnIsaVersion.Parse("gfx90c:xnack-");
         var off = new ElfReader(GcnKernels.FillCodeObject(xnackOff, 5));
         Check(off.U32(48) == 0x232 && off.SectionBytes(".text").SequenceEqual(goldenCode), $"gfx90c:xnack-: flags 0x{off.U32(48):X}, the same code");
-        ThrowsNaming<NotSupportedException>(() => GcnKernels.FillCodeObject(GcnIsaVersion.Parse("gfx1201"), 5), "a target no family handles", "gfx1201", "No GCN target family handles");
+        ThrowsNaming<NotSupportedException>(() => GcnKernels.FillCodeObject(GcnIsaVersion.Parse("gfx942"), 5), "a target no family handles", "gfx942", "No GCN target family handles");
     }
 
     internal static void GcnGateDevice(Device device)

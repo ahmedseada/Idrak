@@ -13,9 +13,10 @@ namespace Idrak.Gpu.Hip;
 // or consecutive vector memory, instructions) keeps what its members read and wrote. Before an instruction, each case
 // that applies asks for its count less the wait states since the write; the most asked for is inserted. Across blocks
 // the nearest write of every predecessor counts, so a hazard is covered on every path, as LLVM's recognizer does.
-// The hazards a family fixes with instructions of their own (IGcnInstructionSet.HazardFixes: ISA 10.1's and 11's) keep
-// their own state: the SGPRs vector memory read, those SMEM read and those VALUs read as lane masks since what clears
-// each, and for every VGPR the VALUs and transcendentals since a transcendental wrote it.
+// The hazards a family fixes with instructions of their own (IGcnInstructionSet.HazardFixes: ISA 10.1's, 11's and 12's)
+// keep their own state: the SGPRs vector memory read, those SMEM read and those VALUs read as lane masks since what clears
+// each, for every VGPR the VALUs and transcendentals since a transcendental wrote it, and (ISA 12) the SGPR pairs a VALU
+// ever read with the SGPRs an SALU or a VALU wrote since what clears them (LLVM's AMDGPUWaitSGPRHazards).
 internal sealed partial class GcnAssembler
 {
     // Where each kind of write is kept: VALU writes of scalar codes 0-127 and VGPRs, SALU writes of scalar codes, s_setreg
@@ -24,9 +25,17 @@ internal sealed partial class GcnAssembler
     private const int ValuSgpr = 0, ValuVgpr = 128, SaluSgpr = 384, Setreg = 512, StoreData = 576, HazardEntries = 832;
     private const int ClauseKindAt = HazardEntries, ClauseDefsAt = HazardEntries + 1, ClauseUsesAt = ClauseDefsAt + 48;
 
-    // Then the fixes' masks (vector memory's, SMEM's and the lane masks' reads of scalar codes 0-127, 16 bytes each), and
-    // per VGPR the VALUs (256 bytes), then the transcendentals (256), since a transcendental wrote it.
-    private const int FixMasksAt = 936, TransAt = FixMasksAt + 48, HazardBytes = TransAt + 512;
+    // Then the fixes' masks (vector memory's, SMEM's and the lane masks' reads of scalar codes 0-127, 16 bytes each; ISA
+    // 12's pairs and writes, 48 bytes), and per VGPR the VALUs (256 bytes), then the transcendentals (256), since a
+    // transcendental wrote it.
+    private const int FixMasks = 12, FixMasksAt = 936, TransAt = FixMasksAt + 8 * FixMasks, HazardBytes = TransAt + 512;
+
+    // ISA 12's SGPR hazard in the fixes' masks: the pairs a VALU ever read (64 bits), the SGPRs an SALU wrote since a pair
+    // was read (128 bits), those a VALU wrote (128 bits), VCC's last writer (bit 0 an SALU, bit 1 a VALU).
+    private const int SgprTracked = 6, SgprSalu = 7, SgprValu = 9, SgprVcc = 11;
+
+    // s_wait_alu's (s_waitcnt_depctr's word) fields for it: va_vcc(0) (bit 1), sa_sdst(0) (bit 0), va_sdst(0) (11:9).
+    private const ushort WaitAluVaVcc = 0xFFFD, WaitAluSaSdst = 0xFFFE, WaitAluVaSdst = 0xF1FF;
 
     // A transcendental's result is safe to read past 5 VALUs or 1 transcendental between (llc 18, gfx1100 and gfx1102).
     private const int TransValus = 6, TransTrans = 2;
@@ -48,7 +57,7 @@ internal sealed partial class GcnAssembler
     // The fixes this version needs; their masks (0-1 vector memory's reads, 2-3 SMEM's, 4-5 the lane masks'), the clocks
     // of VALUs and transcendentals and when a transcendental last wrote each VGPR; the family's null, EXEC, M0 and VCC.
     private GcnHazardFixes _fixes;
-    private readonly ulong[] _fixMasks = new ulong[6];
+    private readonly ulong[] _fixMasks = new ulong[FixMasks];
     private readonly int[] _transValu = new int[256], _transTrans = new int[256];
     private int _valuClock, _transClock, _nullCode = -1, _execCode = -1, _m0Code = -1, _vccCode = -1;
 
@@ -203,7 +212,89 @@ internal sealed partial class GcnAssembler
         {
             InsertDepctr(k, DepctrVaVdst, emit);
         }
+
+        // An SGPR of a pair a VALU read, written since and read now (ISA 12): s_wait_alu for its writers.
+        if ((_fixes & GcnHazardFixes.SgprReadThenWrite) != 0 && (valu || IsScalarAlu(format) || format == GcnFormat.Sopp) && SgprReadWait(valu) is var bits
+            && bits != ushort.MaxValue)
+        {
+            InsertDepctr(k, bits, emit);
+        }
     }
+
+    // ISA 12: the s_wait_alu word the instruction's SGPR reads need (0xffff: none), as LLVM's AMDGPUWaitSGPRHazards finds
+    // it: a pair no VALU read yet is safe (a VALU's read tracks it from now on); an SALU's read of an SGPR ends the VALUs'
+    // writes (of VCC, VCC's); a read waits for an SALU's write (sa_sdst) and, a VALU's, for a VALU's write (va_sdst, VCC's
+    // va_vcc). EXEC, M0 and null are none.
+    private ushort SgprReadWait(bool valu)
+    {
+        ushort bits = ushort.MaxValue;
+        for (int n = 0; n < _readCount; n++)
+        {
+            int r = _reads[n];
+            if (!SgprHazardRegister(r))
+            {
+                continue;
+            }
+
+            if ((_fixMasks[SgprTracked] >> (r >> 1) & 1) == 0)
+            {
+                _fixMasks[SgprTracked] |= valu ? 1UL << (r >> 1) : 0;
+                continue;
+            }
+
+            bool vcc = r == _vccCode || r == _vccCode + 1;
+            if (!valu && vcc && (_fixMasks[SgprVcc] & 2) != 0)
+            {
+                _fixMasks[SgprVcc] = 0;
+            }
+            else if (!valu && !vcc)
+            {
+                _fixMasks[SgprValu] = _fixMasks[SgprValu + 1] = 0;
+            }
+
+            if ((_fixMasks[SgprSalu + (r >> 6)] >> (r & 63) & 1) != 0 || vcc && (_fixMasks[SgprVcc] & 1) != 0)
+            {
+                bits &= WaitAluSaSdst;
+            }
+
+            if (valu && (_fixMasks[SgprValu + (r >> 6)] >> (r & 63) & 1) != 0)
+            {
+                bits &= WaitAluVaSdst;
+            }
+
+            if (vcc && (_fixMasks[SgprVcc] & 2) != 0)
+            {
+                bits &= WaitAluVaVcc;
+            }
+        }
+
+        return bits;
+    }
+
+    // ISA 12: an SALU's or a VALU's writes to SGPRs of tracked pairs (VCC: its last writer), which later reads wait for.
+    private void SgprWrites(bool valu)
+    {
+        for (int n = 0; n < _writeCount; n++)
+        {
+            int r = _writes[n];
+            if (!SgprHazardRegister(r) || (_fixMasks[SgprTracked] >> (r >> 1) & 1) == 0)
+            {
+                continue;
+            }
+
+            if (r == _vccCode || r == _vccCode + 1)
+            {
+                _fixMasks[SgprVcc] = valu ? 2UL : 1UL;
+            }
+            else
+            {
+                _fixMasks[(valu ? SgprValu : SgprSalu) + (r >> 6)] |= 1UL << (r & 63);
+            }
+        }
+    }
+
+    // A scalar code ISA 12's SGPR hazard follows: below 128, not EXEC, M0 or null.
+    private bool SgprHazardRegister(int r) => r < 128 && r != _nullCode && r != _m0Code && r != _execCode && r != _execCode + 1;
 
     // After item k ran (and was recorded): what it does to the fixes' state, and the fix that goes right after it (an SALU
     // writing an SGPR a VALU read as its lane mask, ISA 11).
@@ -217,6 +308,21 @@ internal sealed partial class GcnAssembler
         ref var item = ref _items[k];
         var ins = item.Ins;
         var format = ins.Format;
+
+        // ISA 12's SGPR hazard: SMEM ends the writes (vector memory other than FLAT would; Idrak writes none); an SALU's or
+        // a VALU's writes join them.
+        if ((_fixes & GcnHazardFixes.SgprReadThenWrite) != 0)
+        {
+            if (format == GcnFormat.Smem)
+            {
+                _fixMasks.AsSpan(SgprSalu, 5).Clear();
+            }
+            else if (IsVector(format) || IsScalarAlu(format))
+            {
+                SgprWrites(IsVector(format));
+            }
+        }
+
         if (ins.Op == GcnOp.SWaitcnt)
         {
             var (vm, exp, lgkm) = _set.WaitCounts((ushort)_itemOps[item.First].Value);
@@ -322,6 +428,18 @@ internal sealed partial class GcnAssembler
         if ((bits & 1) == 0)
         {
             _fixMasks[4] = _fixMasks[5] = 0;
+            _fixMasks[SgprSalu] = _fixMasks[SgprSalu + 1] = 0;
+            _fixMasks[SgprVcc] &= ~1UL;
+        }
+
+        if ((bits >> 1 & 1) == 0)
+        {
+            _fixMasks[SgprVcc] &= ~2UL;
+        }
+
+        if ((bits >> 9 & 7) == 0)
+        {
+            _fixMasks[SgprValu] = _fixMasks[SgprValu + 1] = 0;
         }
     }
 
@@ -564,7 +682,7 @@ internal sealed partial class GcnAssembler
         state[ClauseKindAt] = (byte)_clauseKind;
         MemoryMarshal.AsBytes(_clauseDefs.AsSpan()).CopyTo(state[ClauseDefsAt..]);
         MemoryMarshal.AsBytes(_clauseUses.AsSpan()).CopyTo(state[ClauseUsesAt..]);
-        MemoryMarshal.AsBytes(_fixMasks.AsSpan()).CopyTo(state[FixMasksAt..]);
+        MemoryMarshal.AsBytes(_fixMasks.AsSpan()).CopyTo(state[FixMasksAt..]);   // 8 · FixMasks bytes
         for (int v = 0; v < 256; v++)
         {
             state[TransAt + v] = (byte)Math.Min(_valuClock - _transValu[v], TransValus);
@@ -583,7 +701,7 @@ internal sealed partial class GcnAssembler
         _clauseKind = state[ClauseKindAt];
         state.Slice(ClauseDefsAt, 48).CopyTo(MemoryMarshal.AsBytes(_clauseDefs.AsSpan()));
         state.Slice(ClauseUsesAt, 48).CopyTo(MemoryMarshal.AsBytes(_clauseUses.AsSpan()));
-        state.Slice(FixMasksAt, 48).CopyTo(MemoryMarshal.AsBytes(_fixMasks.AsSpan()));
+        state.Slice(FixMasksAt, 8 * FixMasks).CopyTo(MemoryMarshal.AsBytes(_fixMasks.AsSpan()));
         _valuClock = _transClock = 2 * Far;
         for (int v = 0; v < 256; v++)
         {

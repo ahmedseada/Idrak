@@ -344,7 +344,7 @@ internal sealed partial class GcnAssembler : IDisposable
         _set = target as IGcnInstructionSet
                ?? throw new NotSupportedException($"The GCN family {target.Family} has no instruction encodings (IGcnInstructionSet): Idrak's assembler cannot write code for it.");
         _encoding = _set.Encoding;
-        if (_encoding is not (GcnEncoding.Isa9 or GcnEncoding.Isa10 or GcnEncoding.Isa11))
+        if (_encoding is not (GcnEncoding.Isa9 or GcnEncoding.Isa10 or GcnEncoding.Isa11 or GcnEncoding.Isa12))
         {
             throw new NotSupportedException($"The GCN family {target.Family} uses the {_set.Encoding} layouts, which Idrak's assembler does not write yet.");
         }
@@ -558,6 +558,9 @@ internal sealed partial class GcnAssembler : IDisposable
     private struct Modifiers
     {
         public bool Clamp, Glc, Slc, Dlc, Gds, BoundCtrl, Swizzle;
+
+        // ISA 12's scope field (0 SCOPE_CU, 2 SCOPE_DEV).
+        public int Scope;
         public int Omod;
         public int OpSel, OpSelCount, OpSelHi, OpSelHiGiven, NegLo, NegHi;
         public int Offset, Offset0, Offset1;
@@ -830,6 +833,16 @@ internal sealed partial class GcnAssembler : IDisposable
         {
             Word(0xC0000000 | (uint)_ins.Code << 18 | (imm ? 1u << 17 : 0) | (_m.Glc ? 1u << 16 : 0) | (uint)data << 6 | (uint)sbase);
             Word(offsetWord);
+            return;
+        }
+
+        if (_encoding == GcnEncoding.Isa12)
+        {
+            // ISA 12: 0xF4000000, the opcode at 18:13, SCOPE at 22:21 (TH at 24:23 left 0), SDATA at 12:6, SBASE at 5:0; then
+            // the immediate offset at 23:0 (24 bits) and SOFFSET at 31:25 (null where the offset is immediate, the offset 0
+            // where it is a register).
+            Word(0xF4000000 | (uint)_m.Scope << 21 | (uint)_ins.Code << 13 | (uint)data << 6 | (uint)sbase);
+            Word(imm ? (uint)_set.Special(GcnSpecial.Off) << 25 | offsetWord : offsetWord << 25);
             return;
         }
 
@@ -1521,7 +1534,7 @@ internal sealed partial class GcnAssembler : IDisposable
         var ins = _ins;
         var sig = ins.Operands;
         bool global = ins.Format == GcnFormat.Global;
-        int vdst = 0, addr = 0, data = 0, saddr = global ? _set.Special(GcnSpecial.Off) : 0;
+        int vdst = 0, addr = 0, data = 0, saddr = global || _encoding == GcnEncoding.Isa12 ? _set.Special(GcnSpecial.Off) : 0;
         bool off = true, returns = false;
         int addressAt = -1;
         for (int i = 0; i < _count; i++)
@@ -1581,15 +1594,29 @@ internal sealed partial class GcnAssembler : IDisposable
             }
         }
 
-        // The offset: 13 bits on ISA 9 and 11, 12 on ISA 10; signed for global, flat's unsigned in one bit less.
+        // The offset: 13 bits on ISA 9 and 11, 12 on ISA 10, 24 on ISA 12; signed for global, flat's unsigned in one bit less.
         int offset = _m.Offset;
-        int bits = _encoding == GcnEncoding.Isa10 ? 12 : 13, half = 1 << (bits - 1);
+        int bits = _encoding switch { GcnEncoding.Isa10 => 12, GcnEncoding.Isa12 => 24, _ => 13 }, half = 1 << (bits - 1);
         if (global ? offset < -half || offset >= half : offset < 0 || offset >= half)
         {
             throw OutOfRange(-1, "offset", offset, global ? $"the offset is {-half} to {half - 1}" : $"the offset is 0 to {half - 1} bytes");
         }
 
         uint field = (uint)offset & ((1u << bits) - 1);
+        if (_encoding == GcnEncoding.Isa12)
+        {
+            // ISA 12 (VGLOBAL, VFLAT), three dwords: SADDR at 6:0 (null: off), the opcode at 21:14, 0xEE000000 (global) or
+            // 0xEC000000 (flat); VDST at 7:0, SCOPE at 19:18, TH at 22:20, VSRC (the data) at 30:23; VADDR at 7:0 and the
+            // offset at 31:8. An atomic is performed at the device's scope (LLVM's agent-scope atomics, all Idrak's are) and
+            // returns the old value with TH_ATOMIC_RETURN (TH bit 0: glc's meaning on the other families).
+            bool atomic = ins.Has(GcnInstructionFlags.Atomic);
+            uint scope = (uint)(atomic ? DeviceScope : _m.Scope), th = atomic && returns ? 1u : 0;
+            Word((global ? 0xEE000000u : 0xEC000000u) | (uint)ins.Code << 14 | (uint)saddr);
+            Word((uint)vdst | scope << 18 | th << 20 | (uint)data << 23);
+            Word((uint)addr | field << 8);
+            return;
+        }
+
         Word(_encoding == GcnEncoding.Isa11
             // ISA 11: OFFSET at 12:0, DLC 13, GLC 14, SLC 15, SEG at 17:16.
             ? 0xDC000000 | (uint)ins.Code << 18 | (global ? 2u << 16 : 0) | (_m.Slc ? 1u << 15 : 0) | (_m.Glc ? 1u << 14 : 0) | (_m.Dlc ? 1u << 13 : 0) | field

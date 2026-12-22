@@ -80,8 +80,9 @@ public static partial class GcnTargets
     {
         // COMPUTE_PGM_RSRC1: DX10_CLAMP (21) and IEEE_MODE (23), as on gfx9, and MEM_ORDERED (30). WGP_MODE (29) is off:
         // a workgroup runs on one compute unit (LLVM's cumode), so its waves share one L0 cache and LDS as on gfx9, and the
-        // kernels' workgroup-scope memory needs no L0 invalidation between waves.
-        private const uint ModeBits = (1u << 21) | (1u << 23) | (1u << 30);
+        // kernels' workgroup-scope memory needs no L0 invalidation between waves. A later family's own (ISA 12 has neither
+        // DX10_CLAMP nor IEEE_MODE).
+        protected virtual uint ModeBits => (1u << 21) | (1u << 23) | (1u << 30);
 
         public abstract string Family { get; }
 
@@ -198,7 +199,7 @@ public static partial class GcnTargets
         // The wait counters (ISA 10 and 11): vmcnt counts the vector loads (and atomics with a return) in order, vscnt the
         // stores and atomics without one, in order (LLVM 18's SIInsertWaitcnts: s_waitcnt_vscnt null, n for them); lgkmcnt
         // LDS in order and scalar memory out of order, as on gfx9.
-        public GcnCounting Counting(GcnMemoryClass memory) => memory switch
+        public virtual GcnCounting Counting(GcnMemoryClass memory) => memory switch
         {
             GcnMemoryClass.Vector => new(GcnCounter.Vm, InOrder: true),
             GcnMemoryClass.VectorStore => new(GcnCounter.Vs, InOrder: true),
@@ -209,7 +210,7 @@ public static partial class GcnTargets
             _ => default,
         };
 
-        public int CounterLimit(GcnCounter counter) => counter switch
+        public virtual int CounterLimit(GcnCounter counter) => counter switch
         {
             GcnCounter.Vm => 63,
             GcnCounter.Lgkm => 63,

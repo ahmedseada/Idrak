@@ -53,7 +53,7 @@ internal sealed partial class GcnAssembler
     // What the line's scope expands to after its instruction (Statement): the stores' wait (-1: none), ISA 10 and 11's
     // GL1 invalidation, and whether the instruction written is left out (an s_waitcnt naming vscnt alone, on RDNA).
     private int _followStores = -1;
-    private bool _followGl1, _dropWritten;
+    private bool _followGl1, _followInv, _dropWritten;
     private Columns _columns;
 
     // Each operand's column, for the refusals.
@@ -139,6 +139,11 @@ internal sealed partial class GcnAssembler
         }
 
         _column = at + 1;
+        if (_encoding == GcnEncoding.Isa12 && Gfx12Spelling(line, at, end))
+        {
+            return;
+        }
+
         var ins = Lookup(line[at..end], at, out var variant);
         Begin(ins, variant, typed: false);
         if ((ins.Needs & ~_features) != 0)
@@ -147,7 +152,7 @@ internal sealed partial class GcnAssembler
         }
 
         _followStores = -1;
-        _followGl1 = _dropWritten = false;
+        _followGl1 = _followInv = _dropWritten = false;
         at = ParseOperands(line, end);
         ParseModifiers(line, at);
         if (!_dropWritten)
@@ -171,6 +176,116 @@ internal sealed partial class GcnAssembler
             Begin(_set.Find(GcnOp.BufferGl1Inv) ?? throw Syntax(at, $"the {_family} family has no buffer_gl1_inv"), GcnVariant.Auto, typed: false);
             EmitStatement();
         }
+
+        // ISA 12: the vector caches dropped up to the device's scope (global_inv scope:SCOPE_DEV, LLVM's acquire at agent
+        // scope), after the scalar cache.
+        if (_followInv)
+        {
+            Begin(_set.Find(GcnOp.GlobalInv) ?? throw Syntax(at, $"the {_family} family has no global_inv"), GcnVariant.Auto, typed: false);
+            _m.Scope = DeviceScope;
+            EmitStatement();
+        }
+    }
+
+    // gfx12's scope field's device scope (SCOPE_DEV).
+    private const int DeviceScope = 2;
+
+    // ISA 12's own words for what the kernels' one text writes in gfx9's (as ptxas expands PTX's): s_waitcnt, a wait for each
+    // counter it names (vmcnt s_wait_loadcnt, vscnt s_wait_storecnt, expcnt s_wait_expcnt, lgkmcnt both s_wait_dscnt and
+    // s_wait_kmcnt: LDS and scalar memory are counted apart), and s_barrier, s_barrier_signal -1 then s_barrier_wait -1;
+    // true where the line was one of them.
+    private bool Gfx12Spelling(ReadOnlySpan<byte> line, int at, int end)
+    {
+        ReadOnlySpan<byte> mnemonic = line[at..end];
+        if (mnemonic.SequenceEqual("s_barrier"u8))
+        {
+            if (SkipSpaces(line, end) < line.Length)
+            {
+                throw Syntax(SkipSpaces(line, end), "s_barrier takes no operands");
+            }
+
+            EmitWait(GcnOp.SBarrierSignal, -1, at);
+            EmitWait(GcnOp.SBarrierWait, -1, at);
+            return true;
+        }
+
+        if (!mnemonic.SequenceEqual("s_waitcnt"u8))
+        {
+            return false;
+        }
+
+        Span<int> counts = stackalloc int[4];
+        counts.Fill(-1);
+        int next = SkipSpaces(line, end);
+        while (true)
+        {
+            if (next < line.Length && line[next] is (byte)'&' or (byte)',')
+            {
+                next = SkipSpaces(line, next + 1);
+            }
+
+            int name = NameEnd(line, next);
+            if (name == next || name >= line.Length || line[name] != (byte)'(')
+            {
+                break;
+            }
+
+            ReadOnlySpan<byte> counter = line[next..name];
+            int which = counter.SequenceEqual("vmcnt"u8) ? 0 : counter.SequenceEqual("expcnt"u8) ? 1 : counter.SequenceEqual("lgkmcnt"u8) ? 2
+                : counter.SequenceEqual("vscnt"u8) ? 3 : -1;
+            if (which < 0 || counts[which] >= 0)
+            {
+                throw Syntax(next, which < 0 ? $"'{Text(counter)}' is not a counter (vmcnt, expcnt, lgkmcnt, vscnt)" : $"{Text(counter)} is named twice");
+            }
+
+            int most = _set.CounterLimit(which switch { 0 => GcnCounter.Vm, 1 => GcnCounter.Exp, 2 => GcnCounter.Lgkm, _ => GcnCounter.Vs });
+            int close = ParseNumber(line, SkipSpaces(line, name + 1), out bool isFloat, out long count, out _);
+            if (isFloat || count < 0 || count > most)
+            {
+                throw Syntax(name + 1, $"{Text(counter)} is 0 to {most}");
+            }
+
+            counts[which] = (int)count;
+            next = SkipSpaces(line, Expect(line, SkipSpaces(line, close), (byte)')'));
+        }
+
+        if (next < line.Length || counts.IndexOfAnyExcept(-1) < 0)
+        {
+            throw Syntax(next, $"s_waitcnt on {_family} names its counters (vmcnt(n), expcnt(n), lgkmcnt(n), vscnt(n)): its 16 bits have no meaning there");
+        }
+
+        if (counts[0] >= 0)
+        {
+            EmitWait(GcnOp.SWaitLoadcnt, counts[0], at);
+        }
+
+        if (counts[3] >= 0)
+        {
+            EmitWait(GcnOp.SWaitStorecnt, counts[3], at);
+        }
+
+        if (counts[1] >= 0)
+        {
+            EmitWait(GcnOp.SWaitExpcnt, counts[1], at);
+        }
+
+        if (counts[2] >= 0)
+        {
+            EmitWait(GcnOp.SWaitDscnt, counts[2], at);
+            EmitWait(GcnOp.SWaitKmcnt, Math.Min(counts[2], _set.CounterLimit(GcnCounter.Km)), at);
+        }
+
+        return true;
+    }
+
+    // One of ISA 12's waits (or the barrier's halves) with its 16-bit operand, as if written on the line.
+    private void EmitWait(GcnOp op, int value, int at)
+    {
+        var ins = _set.Find(op) ?? throw Syntax(at, $"the {_family} family has no {op}");
+        Begin(ins, GcnVariant.Auto, typed: false);
+        Add(ins.Format == GcnFormat.Sop1 ? GcnOperand.Int(value) : GcnOperand.Immediate(value));
+        _columns[0] = _column;
+        EmitStatement();
     }
 
     // The instruction begun and parsed: kept for the kernel's passes, or encoded (and printed) at once.
@@ -1140,11 +1255,12 @@ internal sealed partial class GcnAssembler
             bool sdwa = key is "dst_sel" or "dst_unused" or "src0_sel" or "src1_sel";
             bool allowed = key switch
             {
-                "glc" => format is GcnFormat.Smem or GcnFormat.Flat or GcnFormat.Global,
-                "dlc" => format is GcnFormat.Smem or GcnFormat.Flat or GcnFormat.Global && _encoding != GcnEncoding.Isa9,
-                "slc" => format is GcnFormat.Flat or GcnFormat.Global,
+                "glc" => _encoding == GcnEncoding.Isa12 ? _ins.Has(GcnInstructionFlags.Atomic) : format is GcnFormat.Smem or GcnFormat.Flat or GcnFormat.Global,
+                "dlc" => format is GcnFormat.Smem or GcnFormat.Flat or GcnFormat.Global && _encoding is GcnEncoding.Isa10 or GcnEncoding.Isa11,
+                "slc" => format is GcnFormat.Flat or GcnFormat.Global && _encoding != GcnEncoding.Isa12,
+                "th" => _encoding == GcnEncoding.Isa12 && _ins.Has(GcnInstructionFlags.Atomic),
                 "scope" => format is GcnFormat.Flat or GcnFormat.Global && _ins.Operands.IndexOf(GcnRole.VectorDestination) >= 0 && !_ins.Has(GcnInstructionFlags.Atomic)
-                    || _ins.Op == GcnOp.SDcacheInv,
+                    || _ins.Op == GcnOp.SDcacheInv || _encoding == GcnEncoding.Isa12 && (_ins.Has(GcnInstructionFlags.Atomic) || _ins.Op == GcnOp.GlobalInv),
                 "gds" or "offset0" or "offset1" => format == GcnFormat.Ds,
                 "offset" => memory,
                 "clamp" or "mul" or "div" => vector,
@@ -1179,6 +1295,20 @@ internal sealed partial class GcnAssembler
                 case "scope":
                     ParseScope(line, ref at, start);
                     break;
+                case "th":
+                    {
+                        // ISA 12's atomic returning the old value (glc's meaning there), as llvm-mc prints it.
+                        int thEnd = NameEnd(line, at);
+                        if (!line[at..thEnd].SequenceEqual("TH_ATOMIC_RETURN"u8))
+                        {
+                            throw Syntax(start, $"'{Text(line[at..thEnd])}' is not a temporal hint Idrak writes (TH_ATOMIC_RETURN)");
+                        }
+
+                        _m.Glc = true;
+                        at = thEnd;
+                        break;
+                    }
+
                 case "gds":
                     _m.Gds = true;
                     break;
@@ -1302,6 +1432,22 @@ internal sealed partial class GcnAssembler
         }
 
         at = end;
+        if (_encoding == GcnEncoding.Isa12)
+        {
+            // ISA 12 spells it: the instruction's own scope field (an atomic is at the device's whatever it says); s_dcache_inv
+            // at device scope also drops the vector caches (global_inv scope:SCOPE_DEV).
+            if (_ins.Op == GcnOp.SDcacheInv)
+            {
+                _followInv = device;
+            }
+            else
+            {
+                _m.Scope = device ? DeviceScope : 0;
+            }
+
+            return;
+        }
+
         if (!device)
         {
             return;

@@ -32,6 +32,10 @@ internal enum GcnCpu
     Gfx1151,
     Gfx1152,
     Gfx1153,
+
+    // ISA 12 (RDNA 4): read back from a code object; their words (ISA 12's SMEM, VGLOBAL and waits) are not decoded yet.
+    Gfx1200,
+    Gfx1201,
 }
 
 /// <summary>The gfx9 instruction formats the decoder reads.</summary>
@@ -458,6 +462,11 @@ internal sealed partial class GcnDecoder(GcnCpu cpu)
     /// <exception cref="GcnDecodeException">The words are not an instruction of this processor the decoder knows, or are cut short.</exception>
     public GcnInstruction Decode(ReadOnlySpan<byte> code, int offset)
     {
+        if (cpu >= GcnCpu.Gfx1200)
+        {
+            throw new GcnDecodeException($"{cpu}: ISA 12's words (its SMEM, VGLOBAL and wait instructions) are not decoded by the interpreter");
+        }
+
         if (offset < 0 || offset % 4 != 0 || offset + 4 > code.Length)
         {
             throw new GcnDecodeException($"0x{offset:X4}: no instruction there (the code is {code.Length} bytes, instructions are 4-byte aligned)");

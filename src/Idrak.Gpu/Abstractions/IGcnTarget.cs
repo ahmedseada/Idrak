@@ -141,8 +141,8 @@ public sealed record GcnRegisterFile(int Vgprs, int VgprGranule, int Sgprs, int 
 public readonly record struct GcnDescriptorBits(uint Rsrc1, uint Rsrc3, ushort CodeProperties);
 
 /// <summary>
-/// One family of GCN instruction sets (gfx9: GCN 5 and CDNA's first targets; gfx10: RDNA 1 and 2; gfx11: RDNA 3; later
-/// gfx12), chosen by the version the device reports (<see cref="GcnIsaVersion"/>), never by its name: its wave sizes,
+/// One family of GCN instruction sets (gfx9: GCN 5 and CDNA's first targets; gfx10: RDNA 1 and 2; gfx11: RDNA 3; gfx12:
+/// RDNA 4), chosen by the version the device reports (<see cref="GcnIsaVersion"/>), never by its name: its wave sizes,
 /// register files, kernel descriptor encoding and the code object's ELF flags. The assembler and the code object writer
 /// take a device's family from <see cref="GcnTargets"/>.
 /// </summary>
@@ -193,14 +193,14 @@ public interface IGcnTarget
 
 /// <summary>
 /// The GCN target families: "gfx9" (GCN 5 and CDNA's gfx9 targets without a unified register file), "gfx10" (RDNA 1 and
-/// 2) and "gfx11" (RDNA 3), the RDNA families in waves of 64. HIP picks the family of a device by its ISA, through each
+/// 2), "gfx11" (RDNA 3 and 3.5) and "gfx12" (RDNA 4), the RDNA families in waves of 64. HIP picks the family of a device by its ISA, through each
 /// family's own <see cref="IGcnTarget.Handles"/>, from this fixed list. A device whose version no family handles is
 /// refused, naming the target it reported.
 /// </summary>
 public static partial class GcnTargets
 {
     // The families, in the order they are asked (the newest first): a fixed list, built once.
-    private static readonly IGcnTarget[] Fixed = [Families.Gfx11, Families.Gfx10, new Gfx9()];
+    private static readonly IGcnTarget[] Fixed = [Families.Gfx12, Families.Gfx11, Families.Gfx10, new Gfx9()];
 
     /// <summary>The families, in the order they are asked.</summary>
     public static IReadOnlyList<IGcnTarget> All => Fixed;

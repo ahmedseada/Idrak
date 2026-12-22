@@ -18,6 +18,8 @@ public static partial class GcnTargets
         public static readonly IGcnTarget Gfx10 = new Gfx10();
 
         public static readonly IGcnTarget Gfx11 = new Gfx11();
+
+        public static readonly IGcnTarget Gfx12 = new Gfx12();
     }
 
     /// <summary>The processors whose machine values the library knows, by name.</summary>

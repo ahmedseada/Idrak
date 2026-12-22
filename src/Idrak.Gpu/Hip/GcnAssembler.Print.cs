@@ -139,8 +139,9 @@ internal sealed partial class GcnAssembler
             case GcnRole.Literal32 or GcnRole.Constant32:
                 PrintHex(operand.Value);
                 return;
-            case GcnRole.Immediate16 when _ins.Op is GcnOp.SWaitcntDepctr or GcnOp.SWaitcntVscnt:
-                PrintHex(operand.Value);   // llvm-mc prints its 16 bits in hex
+            case GcnRole.Immediate16 when _ins.Op is GcnOp.SWaitcntDepctr or GcnOp.SWaitcntVscnt or GcnOp.SWaitLoadcnt or GcnOp.SWaitStorecnt or GcnOp.SWaitDscnt
+                or GcnOp.SWaitKmcnt or GcnOp.SWaitExpcnt or GcnOp.SBarrierWait:
+                PrintHex(operand.Value & 0xFFFF);   // llvm-mc prints its 16 bits in hex
                 return;
             case GcnRole.MemoryOffset when operand.Kind is GcnOperandKind.Immediate or GcnOperandKind.Constant or GcnOperandKind.Literal:
                 PrintHex(operand.Value);
@@ -254,6 +255,7 @@ internal sealed partial class GcnAssembler
             case GcnFormat.Smem:
                 PrintFlag(_m.Glc, " glc"u8);
                 PrintFlag(_m.Dlc, " dlc"u8);
+                PrintFlag(_m.Scope == DeviceScope, " scope:SCOPE_DEV"u8);
                 return;
             case GcnFormat.Ds:
                 if (_ins.Has(GcnInstructionFlags.TwoOffsets))
@@ -267,6 +269,13 @@ internal sealed partial class GcnAssembler
                 }
 
                 PrintFlag(_m.Gds, " gds"u8);
+                return;
+            case GcnFormat.Flat or GcnFormat.Global when _encoding == GcnEncoding.Isa12:
+                // ISA 12's spelling, as llvm-mc prints it: an atomic's return as its temporal hint, its device scope.
+                PrintNumber(_m.Offset != 0, " offset:"u8, _m.Offset);
+                bool atomic = _ins.Has(GcnInstructionFlags.Atomic);
+                PrintFlag(atomic && _m.Glc, " th:TH_ATOMIC_RETURN"u8);
+                PrintFlag(atomic || _m.Scope == DeviceScope, " scope:SCOPE_DEV"u8);
                 return;
             case GcnFormat.Flat or GcnFormat.Global:
                 PrintNumber(_m.Offset != 0, " offset:"u8, _m.Offset);

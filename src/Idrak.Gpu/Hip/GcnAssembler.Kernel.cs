@@ -79,8 +79,9 @@ internal sealed partial class GcnAssembler
         public byte Kind;
     }
 
-    // RowDepctr: s_waitcnt_depctr with the row's bits; RowNullMov: s_mov_b32 null, 0 (the hazards' fixes, ISA 10.1 and 11).
-    private const byte RowItem = 0, RowWait = 1, RowNop = 2, RowWaitStores = 3, RowDepctr = 4, RowNullMov = 5;
+    // RowDepctr: s_waitcnt_depctr with the row's bits; RowNullMov: s_mov_b32 null, 0 (the hazards' fixes, ISA 10.1, 11 and
+    // 12); RowWaitCounter: ISA 12's wait on one counter (the scoreboard's index at 15:8, the count at 7:0).
+    private const byte RowItem = 0, RowWait = 1, RowNop = 2, RowWaitStores = 3, RowDepctr = 4, RowNullMov = 5, RowWaitCounter = 6;
 
     // How an instruction touches one of its operands.
     [Flags]
@@ -121,7 +122,10 @@ internal sealed partial class GcnAssembler
     private bool _standIns;
     private Operands _written;
 
-    private GcnInstruction _waitIns = null!, _nopIns = null!;
+    // s_waitcnt (null on ISA 12, which waits by an instruction a counter: _counterWaits, by the scoreboard's index).
+    private GcnInstruction? _waitIns;
+    private GcnInstruction _nopIns = null!;
+    private GcnInstruction?[] _counterWaits = [];
 
     // s_waitcnt_depctr and s_mov_b32, where the version's hazards are fixed with them; null elsewhere.
     private GcnInstruction? _depctrIns, _nullMovIns;
@@ -269,9 +273,13 @@ internal sealed partial class GcnAssembler
         _print = ArrayPool<byte>.Shared.Rent(1024);
         RentRegisterBuffers();
         RentWaitBuffers();
-        _waitIns = _set.Find(GcnOp.SWaitcnt) ?? throw new NotSupportedException($"The GCN family {_family} has no s_waitcnt.");
+        bool isa12 = _encoding == GcnEncoding.Isa12;
+        _waitIns = isa12 ? null : _set.Find(GcnOp.SWaitcnt) ?? throw new NotSupportedException($"The GCN family {_family} has no s_waitcnt.");
+        _counterWaits = isa12
+            ? [Wait(GcnOp.SWaitLoadcnt), Wait(GcnOp.SWaitDscnt), Wait(GcnOp.SWaitExpcnt), Wait(GcnOp.SWaitStorecnt), Wait(GcnOp.SWaitKmcnt)]
+            : [];
         _nopIns = _set.Find(GcnOp.SNop) ?? throw new NotSupportedException($"The GCN family {_family} has no s_nop.");
-        _storeWaitIns = _countsStores
+        _storeWaitIns = _countsStores && !isa12
             ? _set.Find(GcnOp.SWaitcntVscnt) ?? throw new NotSupportedException($"The GCN family {_family} counts stores apart but has no s_waitcnt_vscnt.")
             : null;
         _depctrIns = (_fixes & ~GcnHazardFixes.SmemSgprThenValuWrite) != 0
@@ -281,6 +289,9 @@ internal sealed partial class GcnAssembler
             ? _set.Find(GcnOp.SMovB32) ?? throw new NotSupportedException($"The GCN family {_family} fixes a hazard with s_mov_b32 but has none.")
             : null;
     }
+
+    // An ISA 12 wait instruction the family must have.
+    private GcnInstruction Wait(GcnOp op) => _set.Find(op) ?? throw new NotSupportedException($"The GCN family {_family} waits an instruction a counter but has no {op}.");
 
     private void ReturnKernelBuffers()
     {
@@ -792,6 +803,7 @@ internal sealed partial class GcnAssembler
     {
         GcnFormat.Smem => GcnMemoryClass.Scalar,
         GcnFormat.Ds => m.Gds ? GcnMemoryClass.Gds : GcnMemoryClass.Lds,
+        GcnFormat.Global when ins.Op == GcnOp.GlobalInv => GcnMemoryClass.Vector,   // ISA 12 counts it on loadcnt, in order with the loads
         GcnFormat.Global => ins.Operands.IndexOf(GcnRole.VectorDestination) < 0 || ins.Has(GcnInstructionFlags.Atomic) && !m.Glc
             ? GcnMemoryClass.VectorStore
             : GcnMemoryClass.Vector,
@@ -801,7 +813,7 @@ internal sealed partial class GcnAssembler
 
     // A memory instruction that writes memory: stores, atomics, SMEM's stores and write-back.
     private static bool IsStore(GcnInstruction ins) =>
-        (ins.Format is GcnFormat.Global or GcnFormat.Flat && (ins.Operands.IndexOf(GcnRole.VectorDestination) < 0 || ins.Has(GcnInstructionFlags.Atomic)))
+        (ins.Format is GcnFormat.Global or GcnFormat.Flat && ins.Op != GcnOp.GlobalInv && (ins.Operands.IndexOf(GcnRole.VectorDestination) < 0 || ins.Has(GcnInstructionFlags.Atomic)))
         || ins.Op is GcnOp.SStoreDword or GcnOp.SStoreDwordx2 or GcnOp.SDcacheWb;
 
     private static bool IsBranch(GcnOp op) => op is GcnOp.SBranch or GcnOp.SCbranchScc0 or GcnOp.SCbranchScc1 or GcnOp.SCbranchVccz or GcnOp.SCbranchVccnz
@@ -835,6 +847,35 @@ internal sealed partial class GcnAssembler
         }
     }
 
+    // ISA 12 loads no workgroup id after the user SGPRs: they come in ttmp9 (x) and ttmp7 (y at 15:0, z at 31:16; AMD's RDNA
+    // 4 guide, 3.5.3.4), moved first into the SGPRs the kernel's text reads them from, where gfx9 to gfx11 load them
+    // (s_mov_b32, s_and_b32, s_lshr_b32: SALU writes of pairs no VALU has read, so no SGPR hazard of ISA 12's).
+    private void EmitWorkgroupIds()
+    {
+        int first = 2 * BitOperations.PopCount((uint)_userSgprs);
+        for (int axis = 0; axis < _workgroupIds; axis++)
+        {
+            var op = axis switch { 0 => GcnOp.SMovB32, 1 => GcnOp.SAndB32, _ => GcnOp.SLshrB32 };
+            Begin(_set.Find(op) ?? throw new NotSupportedException($"The GCN family {_family} has no {op}."), GcnVariant.Auto, typed: false);
+            Add(GcnOperand.S(first + axis));
+            if (axis == 1)
+            {
+                Add(GcnOperand.Int(0xFFFF));
+            }
+
+            Add(GcnOperand.Ttmp(axis == 0 ? 9 : 7));
+            if (axis == 2)
+            {
+                Add(GcnOperand.Int(16));
+            }
+
+            _line = 0;
+            _column = 1;
+            Encode();
+            PrintInstruction();
+        }
+    }
+
     private void AddRow(int item, byte kind, ushort value)
     {
         Grow(ref _rows, _rowCount + 1);
@@ -847,6 +888,11 @@ internal sealed partial class GcnAssembler
         _length = 0;
         _branchCount = 0;
         _printLength = 0;
+        if (_encoding == GcnEncoding.Isa12)
+        {
+            EmitWorkgroupIds();
+        }
+
         int label = 0, current = -1;
         for (int r = 0; r < _rowCount; r++)
         {
@@ -864,8 +910,13 @@ internal sealed partial class GcnAssembler
 
             switch (row.Kind)
             {
+                case RowWaitCounter:
+                    Begin(_counterWaits[row.Value >> 8]!, GcnVariant.Auto, typed: false);
+                    Add(GcnOperand.Immediate(row.Value & 0xFF));
+                    _line = _items[row.Item].Line;
+                    break;
                 case RowWait:
-                    Begin(_waitIns, GcnVariant.Auto, typed: false);
+                    Begin(_waitIns!, GcnVariant.Auto, typed: false);
                     Add(GcnOperand.Immediate(row.Value));
                     _line = _items[row.Item].Line;
                     break;

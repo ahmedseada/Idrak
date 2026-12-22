@@ -14,17 +14,20 @@ namespace Idrak.Gpu.Hip;
 // one (vmcnt(1) when one newer is in flight); a counter with an operation that completes out of order in flight (SMEM,
 // FLAT), or two classes mixed, waits to 0. s_barrier waits for every counter first where the family's barrier does not.
 // Where the family counts stores apart (gfx10 and later: vscnt), they wait by s_waitcnt_vscnt null, n: their data
-// registers are read at issue, so only a barrier (or the text's own wait) waits for them.
+// registers are read at issue, so only a barrier (or the text's own wait) waits for them. ISA 12 counts scalar memory
+// apart from LDS (kmcnt, a fifth counter) and waits on each counter by an instruction of its own (s_wait_loadcnt,
+// s_wait_storecnt, s_wait_dscnt, s_wait_kmcnt, s_wait_expcnt), one for each counter a wait needs.
 // Across blocks the state at a block's start merges its predecessors' (the most in flight, each register's newest
 // pending write), to a fixed point over loops; the hazards (GcnAssembler.Hazards.cs) are walked alongside, so the
 // wait states count the waits placed.
 internal sealed partial class GcnAssembler
 {
-    private const int Counters = 4, Classes = 8;
+    private const int Counters = 5, Classes = 8;
     private const int CounterBytes = 400, WaitBytes = Counters * CounterBytes, StateBytes = WaitBytes + HazardBytes;
     private const byte Seen = 1, Dirty = 2;
 
-    // Counter 0 vmcnt, 1 lgkmcnt, 2 expcnt, 3 vscnt (the stores' counter, where the family has one).
+    // Counter 0 vmcnt, 1 lgkmcnt, 2 expcnt, 3 vscnt (the stores' counter, where the family has one), 4 kmcnt (ISA 12's
+    // scalar memory, where lgkmcnt's place counts LDS alone: dscnt; vmcnt's is loadcnt, vscnt's storecnt).
     private readonly int[] _score = new int[Counters * RegisterSpace];
     private readonly int[] _classScore = new int[Counters * Classes];
     private readonly int[] _ub = new int[Counters], _lb = new int[Counters], _limit = new int[Counters], _need = new int[Counters];
@@ -58,6 +61,7 @@ internal sealed partial class GcnAssembler
         }
 
         _limit[3] = _countsStores ? _set.CounterLimit(GcnCounter.Vs) : 1;
+        _limit[4] = _encoding == GcnEncoding.Isa12 ? _set.CounterLimit(GcnCounter.Km) : 1;
 
         for (int h = 0; h < _hazardStates.Length; h++)
         {
@@ -157,15 +161,42 @@ internal sealed partial class GcnAssembler
                 _need[0] = vm < _limit[0] ? vm : -1;
                 _need[1] = lgkm < _limit[1] ? lgkm : -1;
                 _need[2] = exp < _limit[2] ? exp : -1;
-                _need[3] = -1;
+                _need[3] = _need[4] = -1;
                 ApplyWait();
             }
             else if (item.Ins.Op == GcnOp.SWaitcntVscnt)
             {
                 int vs = (int)_itemOps[item.First + 1].Value;
-                _need[0] = _need[1] = _need[2] = -1;
+                _need[0] = _need[1] = _need[2] = _need[4] = -1;
                 _need[3] = vs < _limit[3] ? vs : -1;
                 ApplyWait();
+            }
+            else if (CounterOf(item.Ins.Op) is int waited and >= 0)
+            {
+                // An ISA 12 wait of the text: its counter alone.
+                int count = (int)_itemOps[item.First].Value;
+                _need.AsSpan().Fill(-1);
+                _need[waited] = count < _limit[waited] ? count : -1;
+                ApplyWait();
+            }
+            else if (_encoding == GcnEncoding.Isa12 && WaitNeeded(item))
+            {
+                // A wait an instruction a counter: loads, stores, LDS, scalar memory, exports.
+                int waits = 0;
+                foreach (int c in (ReadOnlySpan<int>)[0, 3, 1, 4, 2])
+                {
+                    if (_need[c] >= 0)
+                    {
+                        waits++;
+                        if (emit)
+                        {
+                            AddRow(k, RowWaitCounter, (ushort)(c << 8 | _need[c]));
+                        }
+                    }
+                }
+
+                ApplyWait();
+                HazardAdvance(waits);
             }
             else if (WaitNeeded(item))
             {
@@ -296,10 +327,21 @@ internal sealed partial class GcnAssembler
     // The scoreboard.
     // ---------------------------------------------------------------------------------------------------------------
 
+    // The counter an ISA 12 wait instruction waits on (the scoreboard's index), or -1 for any other instruction.
+    private static int CounterOf(GcnOp op) => op switch
+    {
+        GcnOp.SWaitLoadcnt => 0,
+        GcnOp.SWaitDscnt => 1,
+        GcnOp.SWaitExpcnt => 2,
+        GcnOp.SWaitStorecnt => 3,
+        GcnOp.SWaitKmcnt => 4,
+        _ => -1,
+    };
+
     // The counts a wait before the instruction needs, in _need (-1: not waited on); false when it needs none.
     private bool WaitNeeded(in Item item)
     {
-        _need[0] = _need[1] = _need[2] = _need[3] = 0;
+        _need[0] = _need[1] = _need[2] = _need[3] = _need[4] = 0;
         for (int n = 0; n < _readCount; n++)
         {
             Pending(_reads[n], counters: 2);
@@ -310,7 +352,7 @@ internal sealed partial class GcnAssembler
             Pending(_writes[n], counters: 3);
         }
 
-        bool barrier = item.Ins.Op == GcnOp.SBarrier && !_set.BarrierWaitsForMemory;
+        bool barrier = item.Ins.Op is GcnOp.SBarrier or GcnOp.SBarrierSignal && !_set.BarrierWaitsForMemory;
         bool any = false;
         for (int c = 0; c < Counters; c++)
         {
@@ -334,7 +376,7 @@ internal sealed partial class GcnAssembler
     }
 
     // Notes the newest pending write of register r on the first `counters` counters (expcnt's data locks are waited
-    // for by writes only).
+    // for by writes only), and on kmcnt (ISA 12's scalar memory).
     private void Pending(int r, int counters)
     {
         for (int c = 0; c < counters; c++)
@@ -344,6 +386,12 @@ internal sealed partial class GcnAssembler
             {
                 _need[c] = score;
             }
+        }
+
+        int km = _score[4 * RegisterSpace + r];
+        if (km > _lb[4] && km > _need[4])
+        {
+            _need[4] = km;
         }
     }
 
@@ -395,9 +443,9 @@ internal sealed partial class GcnAssembler
         }
 
         var counting = _counting[(int)cls];
-        foreach (int c in (ReadOnlySpan<int>)[0, 1, 3])
+        foreach (int c in (ReadOnlySpan<int>)[0, 1, 3, 4])
         {
-            if ((counting.Counters & (c switch { 0 => GcnCounter.Vm, 1 => GcnCounter.Lgkm, _ => GcnCounter.Vs })) == 0)
+            if ((counting.Counters & (c switch { 0 => GcnCounter.Vm, 1 => GcnCounter.Lgkm, 3 => GcnCounter.Vs, _ => GcnCounter.Km })) == 0)
             {
                 continue;
             }
