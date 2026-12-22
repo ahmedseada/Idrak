@@ -90,23 +90,13 @@ internal sealed unsafe partial class HipBackend
     // (HipBackend.Retime.cs); a use of such a tie runs its turn's lane.
     private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false)
     {
-        int fallback = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
-        var table = Tuning;
-        if (!Autotune || candidates.Length <= 1)
-        {
-            return candidates.Length == 1 ? candidates[0] : fallback;
-        }
-
-        if (table.TryKnown(key, candidates, out int known, Turn))
-        {
-            return known;
-        }
-
-        if (!CanMeasure)
+        if (TryChosen(key, candidates, formula, out int fallback))
         {
             return fallback;
         }
 
+        var table = Tuning;
+        int known;
         lock (table.Measuring)
         {
             if (table.TryKnown(key, candidates, out known, Turn))
@@ -140,6 +130,28 @@ internal sealed unsafe partial class HipBackend
                 TuningMeasured(key.Op.ToString(), candidates.Length, began);
             }
         }
+    }
+
+    /// <summary>
+    /// Tune's choice where it measures nothing (tuning off, one candidate, the choice known, or nothing measurable: the
+    /// formula's), with no closure to make: a hot path asks it first and makes Tune's run only where this is false.
+    /// </summary>
+    private bool TryChosen(TuneKey key, int[] candidates, int formula, out int chosen)
+    {
+        chosen = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
+        if (!Autotune || candidates.Length <= 1)
+        {
+            chosen = candidates.Length == 1 ? candidates[0] : chosen;
+            return true;
+        }
+
+        if (Tuning.TryKnown(key, candidates, out int known, Turn))
+        {
+            chosen = known;
+            return true;
+        }
+
+        return !CanMeasure;
     }
 
     // A measured choice in CUDA's log's words (IDRAK_TUNE_LOG): each candidate's median time to the formula's choice, the
