@@ -13,6 +13,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] HipTuningGroup =
     [
         ("hip tuning: a size class none measured takes the nearest measured class's choice of its shape within ComputeResources.TuningNeighbourOctaves (a float32 product's rows, a described stored product's rows exact up to 8, attention's rows and key rows, a convolution's images): lent, never saved, exported, counted or lent on; none past the reach, none not among the candidates, none at 0 octaves", HipLending),
+        ("hip tuning: a very large stored product (its weight past 4 times the device's last cache, HipBackend.MeasuredRows and RowsLending) is measured on its weight's first rows, whole groups of 256 and at least 4 caches' bytes, a weight within that, 256 rows or fewer or no cache reported measured whole; its rows classes past 8 nobody measured take the nearest measured class's lane past 8 within 4 times ComputeResources.TuningNeighbourOctaves, the classes of 8 rows or fewer within the reach alone (lending and asking), a product measured whole within the reach, a reach of 0 lending none", HipSliceLending),
         ("hip tuning: a stored product's tie re-timed in the real pass: by its uses' segments on the device's points (the record holds the set's code, saved and exported as its winner, each use its turn's lane, the faster wins and replaces the code) and over whole prompt passes between PassBegins and PassEnds (one lane a pass, the least median pass wins, a pass a measurement ran inside is no sample); the measured tie handed back with its winner first; IDRAK_HIP_HIDE names retime.pass and retime.passes, an unknown name refused", HipPassRetimes),
         ("hip tuning: a grouped product's choice (the split against one launch of the group) and the asks its split's products make as it runs share one point of the pass (HipBackend.GroupPoint: one launch for them all): the group's samples hold its whole work whichever candidate runs, a part's tie sampling there only while the group's holds, and each decides by its own cost; the group's launch on its thread alone (HipBackend.PointOf); IDRAK_HIP_HIDE names retime.group", HipGroupRetimes),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
@@ -79,6 +80,57 @@ internal abstract partial class Tests
         {
             ComputeResources.TuningNeighbourOctaves = octaves;
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    internal static void HipSliceLending(Device device)
+    {
+        if (!FirstRun(nameof(HipSliceLending)))
+        {
+            return;
+        }
+
+        _ = device;
+
+        // A last cache of 256 KiB and rows of 864 bytes (q4_k's of 1,536 values): 4 caches' bytes are 1,214 rows, 1,280 in
+        // whole groups of 256.
+        const long Cache = 256 << 10;
+        Check(HipBackend.MeasuredRows(Cache, 151_936, 864) == 1280, $"151,936 rows measured on 1,280 ({HipBackend.MeasuredRows(Cache, 151_936, 864)})");
+        Check(HipBackend.MeasuredRows(Cache, 1280, 864) == 1280 && HipBackend.MeasuredRows(Cache, 1200, 864) == 1200, "a weight within the slice: measured whole");
+        Check(HipBackend.MeasuredRows(Cache, 256, 1 << 20) == 256 && HipBackend.MeasuredRows(0, 151_936, 864) == 151_936,
+            "256 rows or fewer, or no cache reported: measured whole");
+        Check(HipBackend.RowsLending(Cache, 512, 151_936, 864) == 4 && HipBackend.RowsLending(Cache, 8, 151_936, 864) == 0
+              && HipBackend.RowsLending(Cache, 512, 1000, 864) == 0 && HipBackend.RowsLending(0, 512, 151_936, 864) == 0,
+            "lent over 4 reaches: a very large weight's products of more than 8 rows alone");
+
+        double octaves = ComputeResources.TuningNeighbourOctaves;
+        try
+        {
+            ComputeResources.TuningNeighbourOctaves = 1;
+            var identity = new TuningIdentity("test device", "test runtime", "test build");
+            var table = new HipTuningTable(identity, null);
+            static int Rows(int m) => m <= 8 ? m : 8 + TuneSizes.Class(m);
+            var at512 = new TuneKey(TuneOp.ProductRoute, 7000, Rows(512), 151_936, 1536, 0, 0, 3);
+            table.Record(at512, 9);
+            Check(table.TryKnown(at512 with { A = Rows(64) }, [5, 9], out int lent, widen: 4) && lent == 9, $"64 rows, 3 octaves: lent 512's lane ({lent})");
+            Check(!table.TryKnown(at512 with { A = Rows(16) }, [5, 9], out _, widen: 4), "16 rows, 5 octaves: past 4 reaches, measured");
+            Check(!table.TryKnown(at512 with { A = Rows(128) }, [5, 9], out _), "128 rows of a product measured whole, 2 octaves: past the reach, measured");
+
+            // 8 rows' class lends within the reach alone, and a decoding step's class asks within it alone.
+            table.Record(at512 with { A = 8 }, 5);
+            Check(table.TryKnown(at512 with { A = Rows(12) }, [5, 9], out int near, widen: 4) && near == 5, $"12 rows: 8 rows' lane, 0.6 octaves ({near})");
+            Check(table.TryKnown(at512 with { A = Rows(48) }, [5, 9], out int far, widen: 4) && far == 9,
+                $"48 rows: 512's lane, 3.4 octaves, not 8 rows' 2.6 octaves away ({far})");
+            Check(!table.TryKnown(at512 with { A = 2 }, [5, 9], out _, widen: 4), "2 rows: 8 rows' class 2 octaves away, past the reach");
+
+            ComputeResources.TuningNeighbourOctaves = 0;
+            var none = new HipTuningTable(identity, null);
+            none.Record(at512, 9);
+            Check(!none.TryKnown(at512 with { A = Rows(384) }, [5, 9], out _, widen: 4), "0 octaves: nothing lent");
+        }
+        finally
+        {
+            ComputeResources.TuningNeighbourOctaves = octaves;
         }
     }
 

@@ -408,19 +408,65 @@ internal sealed unsafe partial class HipBackend
             return null;
         }
 
-        if (!TryChosen(key, runnable, 0, out int chosen))
+        double widen = RowsLending(LastCache, m, n, rowBytes);
+        if (!TryChosen(key, runnable, 0, out int chosen, widen))
         {
-            chosen = MeasureDescribed(key, runnable, state, plan, x, weight, y, m, n, k, (int)units, (int)rowBytes);
+            chosen = MeasureDescribed(key, runnable, state, plan, x, weight, y, m, n, k, (int)units, (int)rowBytes, widen);
         }
 
         return RunDescribed(state, plan, chosen, x, weight, y, m, n, k, (int)units, (int)rowBytes)
                ?? RunDescribed(state, plan, runnable[0], x, weight, y, m, n, k, (int)units, (int)rowBytes);
     }
 
-    // The stored product's lane measured at `key` (Tune's), apart from DescribedProduct so that its calls make no closure.
+    // The stored product's lane measured at `key` (Tune's), apart from DescribedProduct so that its calls make no closure:
+    // a very large weight on a slice of its rows (MeasuredRows: each run the launch over W's first rows, writing y's first
+    // m · rows floats, which the caller's run writes again), the choice the whole product's (its key holds n).
     private int MeasureDescribed(TuneKey key, int[] runnable, DescribedState state, HipTypePlan plan, Storage x, Storage weight, Storage y, int m, int n, int k, int units,
-        int rowBytes) =>
-        Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, n, k, units, rowBytes), inPass: true);
+        int rowBytes, double widen)
+    {
+        int rows = MeasuredRows(LastCache, n, rowBytes);
+        return Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, rows, k, units, rowBytes), inPass: true, widen);
+    }
+
+    // A product whose weight reaches past SliceCaches times the device's last cache (its L2, as the device reports it) is
+    // measured on a slice of it (CUDA's MeasuredSlice): its weight's first rows, whole SliceGrain rows at a time, at least
+    // that many bytes. Every run still reads its weight from memory as the real call does (more than the cache holds, as
+    // the whole weight is). The head of a large vocabulary measured whole cost a cold start far more than its own runs.
+    private const int SliceCaches = 4, SliceGrain = 256;
+
+    // A stored product whose measurement costs more than the work it tunes (CUDA's RowsLending): one of more than 8 rows
+    // whose weight reaches past SliceCaches times the device's last cache, which every run streams from memory. Its rows
+    // classes nobody measured take the nearest measured class's choice within RowsLendWidening times ComputeResources.
+    // TuningNeighbourOctaves (HipTuningTable.TryKnown: lent; 0 there: every class measured); the classes measured keep the
+    // tie rule. 0 for every other.
+    private const double RowsLendWidening = 4;
+
+    // The device's last cache (its L2) as the slice and the lending reckon with it; 0 where it reports none.
+    private long LastCache => Math.Max(0, DeviceLimits.L2CacheBytes);
+
+    /// <summary>
+    /// The rows of W (n rows of <paramref name="rowBytes"/>) a measurement of the stored product runs on: n, or the first
+    /// SliceCaches times <paramref name="cache"/> bytes of them in whole SliceGrain rows where that is fewer.
+    /// </summary>
+    internal static int MeasuredRows(long cache, int n, long rowBytes)
+    {
+        if (cache <= 0 || rowBytes <= 0 || n <= SliceGrain)
+        {
+            return n;
+        }
+
+        long rows = (SliceCaches * cache + rowBytes - 1) / rowBytes;
+        rows = (rows + SliceGrain - 1) / SliceGrain * SliceGrain;
+        return rows < n ? (int)rows : n;
+    }
+
+    /// <summary>
+    /// How many times the neighbour reach a stored product's rows classes are lent over (RowsLendWidening for one of more
+    /// than 8 rows whose weight, n rows of <paramref name="rowBytes"/>, reaches past SliceCaches times <paramref name="cache"/>;
+    /// else 0).
+    /// </summary>
+    internal static double RowsLending(long cache, int m, int n, long rowBytes) =>
+        m > GcnKernels.DescribedRows[^1] && cache > 0 && n * rowBytes > SliceCaches * cache ? RowsLendWidening : 0;
 
     // Lane `lane` of the stored product, launched; its kernel's name, or null where it does not run here (its kernel not
     // loaded, a grid past the device's).

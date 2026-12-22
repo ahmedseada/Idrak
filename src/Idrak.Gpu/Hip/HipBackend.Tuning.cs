@@ -87,10 +87,11 @@ internal sealed unsafe partial class HipBackend
     // The fastest of `candidates` for `key`, measured once (or kept, or lent by the nearest measured class of its shape);
     // the default (at `formula` among the candidates as their maker placed it; −1: the first) while it cannot be measured.
     // `inPass`: a stored product's choice asked once a product, whose tie is re-timed again in the real pass
-    // (HipBackend.Retime.cs); a use of such a tie runs its turn's lane.
-    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false)
+    // (HipBackend.Retime.cs); a use of such a tie runs its turn's lane. `widen`: a very large stored product's (RowsLending)
+    // rows classes lent this many times as far (HipTuningTable.TryKnown); 0 for every other choice.
+    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false, double widen = 0)
     {
-        if (TryChosen(key, candidates, formula, out int fallback))
+        if (TryChosen(key, candidates, formula, out int fallback, widen))
         {
             return fallback;
         }
@@ -99,7 +100,7 @@ internal sealed unsafe partial class HipBackend
         int known;
         lock (table.Measuring)
         {
-            if (table.TryKnown(key, candidates, out known, Turn))
+            if (table.TryKnown(key, candidates, out known, Turn, widen))
             {
                 return known;                                              // another thread measured it meanwhile
             }
@@ -135,8 +136,9 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// Tune's choice where it measures nothing (tuning off, one candidate, the choice known, or nothing measurable: the
     /// formula's), with no closure to make: a hot path asks it first and makes Tune's run only where this is false.
+    /// `widen`: Tune's.
     /// </summary>
-    private bool TryChosen(TuneKey key, int[] candidates, int formula, out int chosen)
+    private bool TryChosen(TuneKey key, int[] candidates, int formula, out int chosen, double widen = 0)
     {
         chosen = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
         if (!Autotune || candidates.Length <= 1)
@@ -145,7 +147,7 @@ internal sealed unsafe partial class HipBackend
             return true;
         }
 
-        if (Tuning.TryKnown(key, candidates, out int known, Turn))
+        if (Tuning.TryKnown(key, candidates, out int known, Turn, widen))
         {
             chosen = known;
             return true;
@@ -379,8 +381,10 @@ internal sealed class HipTuningTable
     /// The choice known for <paramref name="key"/> (measured, taken, kept in the file, or lent by the nearest measured class
     /// of its shape) when it is one of <paramref name="candidates"/>; a tie the pass re-times gives the lane its use runs
     /// (<paramref name="turn"/>: the set's code to its turn's lane, marking the pass; null: the lane it stands for).
+    /// <paramref name="widen"/>: over 0 for a very large stored product (HipBackend.RowsLending), whose rows classes past
+    /// 8 are lent from classes past 8 within this many times the reach; 0 for every other key.
     /// </summary>
-    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null)
+    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null, double widen = 0)
     {
         int code = 0;
         bool lent = false;
@@ -405,7 +409,7 @@ internal sealed class HipTuningTable
                     return true;
                 }
 
-                if (candidates.Length > 1 && NearestLocked(key, candidates, out value))
+                if (candidates.Length > 1 && NearestLocked(key, candidates, widen, out value))
                 {
                     _tuned[key] = value | Lent;
                     lent = true;
@@ -508,8 +512,10 @@ internal sealed class HipTuningTable
     // and height and width, a float32 product's rows and count, attention's rows and key rows; and a described stored
     // product's rows, exact up to 8 and then their class); false where none is, the reach is 0 or the op has no
     // data-sized fields. The neighbours are the keys made from the classes within reach (TuneSizes.ClassesWithin), each
-    // read from the record by its key; a lent choice lends on to none, a tie's lends the lane it stands for. Under the gate.
-    private bool NearestLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    // read from the record by its key; a lent choice lends on to none, a tie's lends the lane it stands for. `widen` (over
+    // 0: a very large stored product's, HipBackend.RowsLending): its rows classes past 8 lent from classes past 8 within
+    // that many times the reach (the classes of 8 rows or fewer, a decoding step's, within the reach alone). Under the gate.
+    private bool NearestLocked(TuneKey key, ReadOnlySpan<int> candidates, double widen, out int value)
     {
         value = 0;
         double reach = ComputeResources.TuningNeighbourOctaves;
@@ -517,6 +523,8 @@ internal sealed class HipTuningTable
         {
             return false;
         }
+
+        double far = key.Op == TuneOp.ProductRoute && widen > 0 && key.A > 8 ? reach * widen : reach;
 
         var (first, second) = key.Op switch
         {
@@ -526,7 +534,7 @@ internal sealed class HipTuningTable
             _ => (key.B, key.C),
         };
         List<int> firsts = [], heights = [], seconds = [];
-        TuneSizes.ClassesWithin(first, reach, firsts);
+        TuneSizes.ClassesWithin(first, far, firsts);
         if (key.Op == TuneOp.Convolution)
         {
             TuneSizes.ClassesWithin(second >>> 16, reach, heights);
@@ -562,7 +570,7 @@ internal sealed class HipTuningTable
                         _ => key with { B = f, C = packed },
                     };
                     double distance = ConvolutionShapes.Octaves(extent, Extent(key.Op, f, packed));
-                    if (near == key || distance > reach || distance >= best
+                    if (near == key || distance > (key.Op == TuneOp.ProductRoute && f > 8 ? far : reach) || distance >= best
                         || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false))
                         || stored >= 0 && (stored & Lent) != 0)
                     {
@@ -578,7 +586,7 @@ internal sealed class HipTuningTable
             }
         }
 
-        return best <= reach;
+        return best <= far;
 
         static long Extent(TuneOp op, int first, int second) => op == TuneOp.Convolution ? ConvolutionShapes.Positions(first, second) : (long)first * second;
     }
