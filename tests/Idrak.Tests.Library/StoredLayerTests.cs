@@ -24,7 +24,7 @@ internal abstract partial class Tests
     [
         ("stored layers: the input's gradient through a frozen weight kept as stored (float16, bfloat16, float8 e4m3 and e5m2, float32's rows, and through the device's gradient product every GGUF block type, int8's rows and int8; on a GPU q4_0, q8_0, q4_k and q6_k on its own kernel) is float64's dy · W of its stored values, and a LoRA adapter's gradients on the layer before it are float64's; short LoRA runs over a float16 checkpoint and over q8_0 and q4_0 projections lower the loss", StoredInputGradient),
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
-        ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit, VITS and OpenVoice through their stored products", StoredModelsSpeak),
+        ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit where both run one lane (within float32's rounding on HIP, whose stored lane sums in its own order), VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
     ];
 
@@ -690,7 +690,14 @@ internal abstract partial class Tests
             CudaBackend.ConvolutionPath = device.Type == DeviceType.Cuda ? 1 : null;   // on CUDA, one implicit kernel for both
             var got = typedVocoder.Synthesize(logMel, device).Samples;
             var expected = twinVocoder.Synthesize(logMel, device).Samples;
-            Check(SameBits(got, expected), $"{dtype}: HiFi-GAN's samples differ from the float32 twin's by {Relative(expected, got):E3} of the peak");
+
+            // Bit for bit where both run the same lane: the CPU's, CUDA's one implicit kernel forced above, Vulkan's. HIP
+            // reads stored filters in their own lane, which sums in another order than its float32 one: there the samples
+            // agree within float32's rounding (this file's bound for a stored lane against the float32 product).
+            bool ownLane = device.Backend is Idrak.Gpu.Hip.HipBackend;
+            float apart = Relative(expected, got);
+            Check(ownLane ? apart <= 1e-5f : SameBits(got, expected),
+                $"{dtype}: HiFi-GAN's samples differ from the float32 twin's by {apart:E3} of the peak ({(ownLane ? "within 1E-5 asked: the stored lane's own order" : "bit for bit asked")})");
         }
         finally
         {
@@ -699,7 +706,7 @@ internal abstract partial class Tests
 
         var measured = typedVocoder.Synthesize(logMel, device).Samples;
         var measuredTwin = twinVocoder.Synthesize(logMel, device).Samples;
-        Console.WriteLine($"  {dtype} HiFi-GAN: bit for bit with one kernel forced; each measured choice: {Relative(measuredTwin, measured):E3} of the peak apart");
+        Console.WriteLine($"  {dtype} HiFi-GAN: {(device.Backend is Idrak.Gpu.Hip.HipBackend ? "within float32's rounding (HIP's stored lane)" : "bit for bit")} with one kernel forced; each measured choice: {Relative(measuredTwin, measured):E3} of the peak apart");
     }
 
     private static void StoredVits(Device device, string folder, string dtype, IElementType type)
