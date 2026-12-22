@@ -194,10 +194,11 @@ internal sealed class GlyphDefinitions
 }
 
 /// <summary>
-/// A lookup of GSUB or GPOS: its type (extensions unwrapped per subtable), flags and subtables (absolute offsets), and
-/// the glyphs it can start on (<see cref="Starts"/>, a bit a glyph id).
+/// A lookup of GSUB or GPOS: its type (an extension lookup's: its first subtable's inner type), flags, subtables
+/// (absolute offsets, an extension's each unwrapped to the subtable it holds) with each one's type (<see cref="Types"/>,
+/// an extension's each its own inner type), and the glyphs it can start on (<see cref="Starts"/>, a bit a glyph id).
 /// </summary>
-internal readonly record struct Lookup(int Index, int Type, int Flags, int MarkSet, int[] Subtables, ulong[] Starts)
+internal readonly record struct Lookup(int Index, int Type, int Flags, int MarkSet, int[] Subtables, int[] Types, ulong[] Starts)
 {
     public const int RightToLeft = 1, IgnoreBases = 2, IgnoreLigatures = 4, IgnoreMarks = 8, UseMarkSet = 0x10;
 
@@ -238,22 +239,26 @@ internal sealed class LayoutTable
         for (int i = 0; i < count; i++)
         {
             int at = lookups + Bytes.U16(t, lookups + 2 + 2 * i);
-            int type = Bytes.U16(t, at), flags = Bytes.U16(t, at + 2), subtables = Bytes.U16(t, at + 4);
+            int lookupType = Bytes.U16(t, at), flags = Bytes.U16(t, at + 2), subtables = Bytes.U16(t, at + 4);
             var offsets = new int[subtables];
+            var types = new int[subtables];
             for (int s = 0; s < subtables; s++)
             {
-                int sub = at + Bytes.U16(t, at + 6 + 2 * s);
-                if (type == extension && Bytes.U16(t, sub) == 1)
+                // Each subtable of an extension lookup unwrapped to the one it holds, of its own inner type (as HarfBuzz
+                // dispatches each); one of another format is left as it is, which no subtable type applies.
+                int sub = at + Bytes.U16(t, at + 6 + 2 * s), type = lookupType;
+                if (lookupType == extension && Bytes.U16(t, sub) == 1)
                 {
-                    type = Bytes.U16(t, sub + 2);                                // every subtable of an extension names the same type
+                    type = Bytes.U16(t, sub + 2);
                     sub += Bytes.U32(t, sub + 4);
                 }
 
                 offsets[s] = sub;
+                types[s] = type;
             }
 
             int markSet = (flags & Lookup.UseMarkSet) != 0 ? Bytes.U16(t, at + 6 + 2 * subtables) : 0;
-            Lookups[i] = new Lookup(i, type, flags, markSet, offsets, Starts(t, type, offsets, positioning, starts));
+            Lookups[i] = new Lookup(i, subtables > 0 ? types[0] : lookupType, flags, markSet, offsets, types, Starts(t, types, offsets, positioning, starts));
         }
     }
 
@@ -262,15 +267,15 @@ internal sealed class LayoutTable
     // otherwise), every glyph of its glyph list or ranges. That is every glyph the engine's first test can take (a
     // coverage out of order gives its binary search fewer, never more), so a glyph outside is turned away by every
     // subtable. A type or format the engine does not apply adds none. `bits` is scratch, cleared here.
-    private static ulong[] Starts(ReadOnlySpan<byte> t, int type, int[] subtables, bool positioning, ulong[] bits)
+    private static ulong[] Starts(ReadOnlySpan<byte> t, int[] types, int[] subtables, bool positioning, ulong[] bits)
     {
         Array.Clear(bits);
         int highest = -1;
         int context = positioning ? 7 : 5, chain = positioning ? 8 : 6;
-        bool covered = positioning ? type is >= 1 and <= 6 : type is >= 1 and <= 4 or 8;
-        foreach (int sub in subtables)
+        for (int n = 0; n < subtables.Length; n++)
         {
-            int coverage;
+            int sub = subtables[n], type = types[n], coverage;
+            bool covered = positioning ? type is >= 1 and <= 6 : type is >= 1 and <= 4 or 8;
             if (type == context || type == chain)
             {
                 int format = Bytes.U16(t, sub);

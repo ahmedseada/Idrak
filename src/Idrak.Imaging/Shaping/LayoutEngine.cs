@@ -83,9 +83,9 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
                 var g = G[i];
                 if (lookup.CanStart(g.Glyph) && (g.Mask & mask) != 0 && !Ignored(g, lookup))
                 {
-                    foreach (int sub in lookup.Subtables)
+                    for (int k = 0; k < lookup.Subtables.Length; k++)
                     {
-                        if (ReverseChain(sub, i))
+                        if (lookup.Types[k] == 8 && ReverseChain(lookup.Subtables[k], i))
                         {
                             break;
                         }
@@ -123,9 +123,10 @@ internal sealed class LayoutEngine(LayoutContext context, LayoutTable table, boo
         _lookup = lookup;
         try
         {
-            foreach (int sub in lookup.Subtables)
+            for (int k = 0; k < lookup.Subtables.Length; k++)
             {
-                int next = _positioning ? PositionAt(lookup.Type, sub, i) : SubstituteAt(lookup.Type, sub, i);
+                int sub = lookup.Subtables[k], type = lookup.Types[k];              // each subtable by its own type (an extension's inner one)
+                int next = _positioning ? PositionAt(type, sub, i) : SubstituteAt(type, sub, i);
                 if (next >= 0)
                 {
                     return next;
