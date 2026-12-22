@@ -892,8 +892,27 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         Grid(VulkanKernels.OneHotKernel, (long)count * classes, [indices, y], new Push(b).I(count).I(classes).Bytes);
     }
 
+    // dtable[indices[i], :] += dy[i, :] over int32 index words (an id outside the table adds nothing, as the CPU's); float32
+    // ids (a float tensor's) made words on the device first, as the CPU reads an index (index_words: truncated toward zero,
+    // NaN as -1). Ids of a 64-bit type, the host's.
     public override void ScatterAddKernel(Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
+        if (!IndexWords(indices) && FloatIds(indices) && count > 0 && Fit(dy, indices, dtable))
+        {
+            var words = Allocate(Idrak.Abstraction.Types.I32.Type, count, zeroed: false);
+            try
+            {
+                MakeIndexWords(indices, words, count);
+                ScatterAddKernel(dy, words, dtable, count, dim, vocabulary);
+            }
+            finally
+            {
+                words.Release();                                              // reused in queue order
+            }
+
+            return;
+        }
+
         if (!IndexWords(indices) || !Fit(dy, indices, dtable))
         {
             base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
