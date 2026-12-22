@@ -26,6 +26,7 @@ internal abstract partial class Tests
         ("stored layers: a bias (added, and under gelu), a layer norm's gain and shift, a group's scale and shift, a convolution's and a transposed convolution's filters and bias, and a GRU's weights and candidate bias kept as stored in every built-in type of one value a block give their float32 values' bits (each implicit product, the depthwise kernels and the composed path; a device's GRU within float32's sums), on every device", StoredOperandsInLayers),
         ("stored layers: tiny HiFi-GAN, VITS and OpenVoice models loaded from bfloat16 and float16 checkpoints keep their filters, biases, norms and linear weights as stored and speak as the same values in float32 do: HiFi-GAN bit for bit where both run one lane (within float32's rounding on HIP, whose stored lane sums in its own order), VITS and OpenVoice through their stored products", StoredModelsSpeak),
         ("stored layers: a decoding step's output projection and a feed-forward block's down projection (q4_k, q8_0; 1 and 3 rows) with their residual addition and the next RMS norm (Linear.StoredAddRmsNorm, FeedForward.DownAddNorm) run as one StoredMatMulAddRmsNorm call where the device offers it (CUDA; Vulkan with its memory model) and give the composition's sum and norm within the products' rounding, the norm that of its own sum; the CPU and a device without the pass leave the composition to the caller", StoredProjectionNorms),
+        ("stored layers: on CUDA, the register-blocked and register-tiled products over a B kept as stored (bfloat16, float16, float8 e4m3; each candidate forced, and the measured one): the input's gradient through a frozen weight gives the gradient kernel's bits, a product by a stored B (as stored and transposed) gives the thread-an-output kernel's bits, both within float64's products", StoredTilesOnCuda),
     ];
 
     internal static void StoredInputGradient(Device device)
@@ -787,5 +788,148 @@ internal abstract partial class Tests
         float embeddingApart = Relative(expectedEmbedding, gotEmbedding), apart = got.Length == expected.Length ? Relative(expected, got) : float.NaN;
         Check(embeddingApart <= 1e-3f && apart <= 1e-3f, $"{dtype}: OpenVoice's embedding {embeddingApart:E3} and converted samples {apart:E3} of the peak apart");
         Console.WriteLine($"  {dtype} OpenVoice: embedding {embeddingApart:E3}, converted samples {apart:E3} of the peak apart{(SameBits(got, expected) ? " (bit for bit)" : "")}");
+    }
+
+    // CUDA's register-blocked tiles over a stored B (CudaBackend.StoredTiles): the gradient dx += dy · W and the product
+    // a · B (B as stored, then transposed) on each tile forced, and on the measured one, against the kernels they replace
+    // (the gradient kernel, the thread-an-output product: StoredTilesOff), bit for bit, and float64's within 1e-5.
+    internal static void StoredTilesOnCuda(Device device)
+    {
+        if (device.Type != DeviceType.Cuda)
+        {
+            Skip($"{device} is not a CUDA device");
+            return;
+        }
+
+        const int M = 96, N = 80, K = 128;
+        var random = new Random(29);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+        var backend = device.Backend;
+        foreach (var type in new IElementType[] { BF16.Type, F16.Type, F8E4M3.Type })
+        {
+            // W [N, K] as stored; its values as the type reads them (the reference's).
+            var bytes = new byte[type.ByteCount(N * K)];
+            type.Write(Values(N * K), bytes);
+            var w = new double[N * K];
+            type.Read(bytes, w);
+            using var stored = Tensor.Stored(type, bytes, [N, K], device);
+            float[] dyValues = Values(M * N), dxValues = Values(M * K), aValues = Values(M * N), bValues = Values(M * K);
+
+            // dx += dy · W: dy [M, N], dx [M, K].
+            float[] Gradient(bool tilesOff, int? tile)
+            {
+                CudaBackend.StoredTilesOff = tilesOff;
+                CudaBackend.ForcedStoredTile = tile;
+                try
+                {
+                    using var dy = Tensor.From(dyValues, [M, N], device);
+                    using var dx = Tensor.From(dxValues, [M, K], device);
+                    Check(backend.StoredGradientTakes(stored.Storage, M, N, K), $"{type.Name}: CUDA's own kernels take the gradient ({(tilesOff ? "the gradient kernel" : "the tiles")})");
+                    backend.StoredGradient(dy.Storage, stored.Storage, dx.Storage, M, N, K);
+                    return dx.ToArray();
+                }
+                finally
+                {
+                    (CudaBackend.StoredTilesOff, CudaBackend.ForcedStoredTile) = (false, null);
+                }
+            }
+
+            // c = a · W ([M, N] · [N, K]) and c = b · Wᵀ ([M, K] · [K, N]), W as stored.
+            float[] Product(bool transposed, bool tilesOff, int? tile)
+            {
+                CudaBackend.StoredTilesOff = tilesOff;
+                CudaBackend.ForcedStoredTile = tile;
+                try
+                {
+                    using var a = transposed ? Tensor.From(bValues, [M, K], device) : Tensor.From(aValues, [M, N], device);
+                    using var c = Tensor.Empty(transposed ? [M, N] : [M, K], device);
+                    if (transposed)
+                    {
+                        backend.BatchedMatMul(a.Storage, stored.Storage, c.Storage, 1, M, N, K, false, true, 0f);
+                    }
+                    else
+                    {
+                        backend.BatchedMatMul(a.Storage, stored.Storage, c.Storage, 1, M, K, N, false, false, 0f);
+                    }
+
+                    return c.ToArray();
+                }
+                finally
+                {
+                    (CudaBackend.StoredTilesOff, CudaBackend.ForcedStoredTile) = (false, null);
+                }
+            }
+
+            static bool Same(float[] x, float[] y) => x.Length == y.Length && x.Zip(y).All(p => BitConverter.SingleToUInt32Bits(p.First) == BitConverter.SingleToUInt32Bits(p.Second));
+            double Apart(float[] got, Func<int, double> want)
+            {
+                double top = 0, worst = 0;
+                for (int i = 0; i < got.Length; i++)
+                {
+                    top = Math.Max(top, Math.Abs(want(i)));
+                }
+
+                for (int i = 0; i < got.Length; i++)
+                {
+                    worst = Math.Max(worst, Math.Abs(got[i] - want(i)) / Math.Max(1e-6, top));
+                }
+
+                return worst;
+            }
+
+            // The candidates forced in turn: the register-blocked tiles (64, 128), the register-tiled shapes (1000 + 100 · shape + 1,
+            // neither operand transposed), and the measured one.
+            int?[] all = [128, 64, .. Enumerable.Range(0, Idrak.Gpu.Cuda.PtxKernels.GemmTiles.Length).Select(shape => (int?)(1000 + 100 * shape + 1)), null];
+            float[] kernel = Gradient(tilesOff: true, null);
+            foreach (int? tile in all)
+            {
+                Check(Same(Gradient(false, tile), kernel), $"{type.Name}: the gradient on the tiles ({tile?.ToString() ?? "measured"}) gives the gradient kernel's bits");
+            }
+
+            double gradientApart = Apart(kernel, i =>
+            {
+                int row = i / K, column = i % K;
+                double sum = dxValues[i];
+                for (int j = 0; j < N; j++)
+                {
+                    sum += (double)dyValues[row * N + j] * w[j * K + column];
+                }
+
+                return sum;
+            });
+            Check(gradientApart < 1e-5, $"{type.Name}: the gradient against float64's dx + dy · W within 1e-5 ({gradientApart:G3})");
+            foreach (bool transposed in new[] { false, true })
+            {
+                float[] thread = Product(transposed, tilesOff: true, null);
+                foreach (int? tile in transposed ? new int?[] { 128, 64, null } : all)
+                {
+                    Check(Same(Product(transposed, false, tile), thread), $"{type.Name}: the product{(transposed ? " by Wᵀ" : "")} on the tiles ({tile?.ToString() ?? "measured"}) gives the thread-an-output kernel's bits");
+                }
+
+                double productApart = Apart(thread, i =>
+                {
+                    double sum = 0;
+                    if (transposed)
+                    {
+                        int row = i / N, column = i % N;
+                        for (int j = 0; j < K; j++)
+                        {
+                            sum += (double)bValues[row * K + j] * w[column * K + j];
+                        }
+                    }
+                    else
+                    {
+                        int row = i / K, column = i % K;
+                        for (int j = 0; j < N; j++)
+                        {
+                            sum += (double)aValues[row * N + j] * w[j * K + column];
+                        }
+                    }
+
+                    return sum;
+                });
+                Check(productApart < 1e-5, $"{type.Name}: the product{(transposed ? " by Wᵀ" : "")} against float64's within 1e-5 ({productApart:G3})");
+            }
+        }
     }
 }

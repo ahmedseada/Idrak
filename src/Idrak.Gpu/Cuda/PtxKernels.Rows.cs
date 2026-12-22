@@ -1756,10 +1756,17 @@ internal static partial class PtxKernels
     // fused multiply-adds, as the 16 × 16 kernel does, so results do not depend on which kernel ran.
     // Parameters as matmul_f32: a, b, c, m, n, k, transA, transB, beta, batch strides. Grid: x = ⌈n / tile⌉,
     // y = ⌈m / tile⌉, z = batch.
-    private static void Gemm(StringBuilder sb, string name, int tile, int per)
+    // With `storedB` (the stored operands' module, PtxKernels.StoredOperands): B kept as stored in a per-element type, each
+    // value loaded as stored at its type's bytes and made float32 by its element read as it is staged (B's batch stride in
+    // its values), never a wider copy; the sums the same terms in the same order (matmul_stored_f32's bits).
+    private static void Gemm(StringBuilder sb, string name, int tile, int per, ElementGain? storedB = null)
     {
         const int K = 8;
         int log = (int)Math.Log2(tile), loads = tile * K / GemmThreads, threadsPerRow = tile / per;
+        string storedRegisters = storedB is { } held ? "\n" + StoredRegisters(held) : "";
+        string bStride = storedB is { } strided ? string.Create(CultureInfo.InvariantCulture, $"mul.lo.u64 %rd8, %rd8, {strided.Bytes};") : "shl.b64 %rd8, %rd8, 2;";
+        string bScale = storedB is { } scaled ? string.Create(CultureInfo.InvariantCulture, $"mul.lo.u64 %rd14, %rd14, {scaled.Bytes};") : "shl.b64 %rd14, %rd14, 2;";
+        string bLoad = storedB is { } element ? StoredElement(element, "[%rd14]", "%f1", "@%p3 ").TrimEnd() : "@%p3 ld.global.f32 %f1, [%rd14];";
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry {{name}}(
@@ -1775,7 +1782,7 @@ internal static partial class PtxKernels
                 .reg .f32 %f<8>;
                 .reg .f32 %beta;
                 .reg .b32 %r<48>;
-                .reg .b64 %rd<32>;
+                .reg .b64 %rd<32>;{{storedRegisters}}
                 .shared .align 16 .f32 {{name}}_as[{{K * tile}}];
                 .shared .align 16 .f32 {{name}}_bs[{{K * tile}}];
                 ld.param.u64 %rd1, [p_a];
@@ -1799,7 +1806,7 @@ internal static partial class PtxKernels
                 shl.b64 %rd8, %rd8, 2;
                 add.u64 %rd1, %rd1, %rd8;
                 mul.lo.u64 %rd8, %rd7, %rd5;
-                shl.b64 %rd8, %rd8, 2;
+                {{bStride}}
                 add.u64 %rd2, %rd2, %rd8;
                 mul.lo.u64 %rd8, %rd7, %rd6;
                 shl.b64 %rd8, %rd8, 2;
@@ -1892,10 +1899,10 @@ internal static partial class PtxKernels
                     cvt.u64.u32 %rd13, %r28;
                     add.u64 %rd12, %rd12, %rd13;
                     selp.b64 %rd14, %rd12, %rd10, %p2;
-                    shl.b64 %rd14, %rd14, 2;
+                    {{bScale}}
                     add.u64 %rd14, %rd14, %rd2;
                     mov.f32 %f1, 0f00000000;
-                    @%p3 ld.global.f32 %f1, [%rd14];
+                    {{bLoad}}
                     shl.b32 %r29, %r26, {{log}};
                     add.u32 %r29, %r29, %r25;
                     shl.b32 %r29, %r29, 2;

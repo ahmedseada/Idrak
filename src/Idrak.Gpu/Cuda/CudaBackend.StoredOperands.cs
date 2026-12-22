@@ -33,14 +33,22 @@ internal sealed unsafe partial class CudaBackend
 
         public CudaFunction? MatMul => Functions[5];
 
+        // The register-blocked products by a stored B (the float32 product's tiles, B read through its type).
+        public CudaFunction? Gemm128 => Functions[6];
+
+        public CudaFunction? Gemm64 => Functions[7];
+
+        // The register-tiled products by a stored B, a tile shape each (PtxKernels.GemmTiles).
+        public CudaFunction? Tiled(int shape) => Functions[8 + shape];
+
         public bool Filters => Functions.Length > PtxKernels.StoredVectorKernels;
 
-        public CudaFunction? Depthwise => Functions[6];
+        public CudaFunction? Depthwise => Functions[12];
 
-        public CudaFunction? DepthwiseInput => Functions[7];
+        public CudaFunction? DepthwiseInput => Functions[13];
 
         // The implicit products: the forward pass's and the input gradient's, blocked or tiled.
-        public CudaFunction? Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 8 : 9) : (blocked ? 10 : 11)];
+        public CudaFunction? Product(int pass, bool blocked) => Functions[pass == ConvolutionShapes.Forward ? (blocked ? 14 : 15) : (blocked ? 16 : 17)];
     }
 
     // The stored operands' kernels of `s`'s type: null for float32's own words (the module's own kernels read them), else
@@ -122,13 +130,21 @@ internal sealed unsafe partial class CudaBackend
         (first is not null && first.Typed && first.Type.Native != NativeKind.Float32 ? PtxKernels.StoredFirst : 0)
         | (second is not null && second.Typed && second.Type.Native != NativeKind.Float32 ? PtxKernels.StoredSecond : 0);
 
-    // c = a · B (or a · Bᵀ) over a B kept as stored (a recurrent layer's weights): its type's kernel, a thread an output,
-    // else the host's (whose product reads it in registers). False where B is float32's own words.
+    // c = a · B (or a · Bᵀ) over a B kept as stored (a recurrent layer's weights; the input's gradient through a frozen
+    // weight of a type read a value at a time, Linear.Stored): the register-blocked product where it takes the shape
+    // (StoredTiles), else its type's kernel a thread an output, else the host's (whose product reads it in registers).
+    // Each adds an output's k terms in order from 0, one fused multiply-add a term: the same bits. False where B is
+    // float32's own words.
     private bool StoredProduct(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         if (StoredOperands(b) is not { } stored)
         {
             return false;
+        }
+
+        if (stored.Loaded && StoredTiles(stored, a, b, c, batch, m, n, k, transA, transB, beta))
+        {
+            return true;
         }
 
         long outputs = (long)batch * m * n;
@@ -141,6 +157,94 @@ internal sealed unsafe partial class CudaBackend
 
         Launch1D(stored.MatMul, (int)outputs, P(a), P(b), P(c), U(m), U(n), U(k), U(transB ? 1 : 0), U((int)outputs));
         return true;
+    }
+
+    /// <summary>Tests only: the stored B's tiles off (true: the thread-an-output kernel and the gradient kernel run).</summary>
+    internal static bool StoredTilesOff { get; set; }
+
+    /// <summary>Tests only: the stored B's candidate (64, 128, or a register-tiled shape's 1000 + 100 · shape + 1 where the shape takes it) instead of the measured one.</summary>
+    internal static int? ForcedStoredTile { get; set; }
+
+    // A product over a stored B by the register-blocked tiles (gemm128_f32, gemm64_f32 of the type's module: the float32
+    // tiles' generator, B read through its type as it is staged): the operands' addresses, the shape, the batch.
+    private readonly record struct StoredTileProduct(ulong A, ulong B, ulong C, int M, int N, int K, int Batch, bool TransA, bool TransB, float Beta);
+
+    // The register-blocked product over a stored B where it takes the shape (as the float32 product's tiles: rows and
+    // columns of 64 and more, a depth of 8 and more, within the device's grid). Its candidates, as the float32 product's:
+    // gemm64_f32 and gemm128_f32 (64, 128), and where neither operand is transposed, one batch entry, n and k whole fours on
+    // 16 bytes, the register-tiled shapes (1000 + 100 · shape + 1: k not split); the formula's tile from the
+    // multiprocessors (128 where every one gets a block, else 64), then measured once per shape (TuneOp.FloatTile, a variant
+    // of its own by the stored type's bytes), read without allocating once known. False where it does not take the shape.
+    private bool StoredTiles(StoredOperandFunctions stored, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
+    {
+        int maxGridY = _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535, maxGridZ = _limits.MaxGridZ > 0 ? _limits.MaxGridZ : 65535;
+        if (StoredTilesOff || stored.Gemm128 is null || stored.Gemm64 is null || m < 64 || n < 64 || k < 8 || batch <= 0 || batch > maxGridZ || (m + 63) / 64 > maxGridY)
+        {
+            return false;
+        }
+
+        long tiles128 = (long)((m + 127) / 128) * ((n + 127) / 128) * batch;
+        int formula = tiles128 >= Math.Max(1, _multiprocessors) ? 128 : 64;
+        var p = new StoredTileProduct(P(a), P(b), P(c), m, n, k, batch, transA, transB, beta);
+        bool tiled = !transA && !transB && batch == 1 && n % 4 == 0 && k % 4 == 0 && ((p.A | p.B | p.C) & 15) == 0;
+        Span<int> candidates = stackalloc int[2 + PtxKernels.GemmTiles.Length];
+        int count = 0;
+        candidates[count++] = 64;
+        candidates[count++] = 128;
+        for (int shape = 0; tiled && shape < PtxKernels.GemmTiles.Length; shape++)
+        {
+            if (stored.Tiled(shape) is not null)
+            {
+                candidates[count++] = 1000 + 100 * shape + 1;
+            }
+        }
+
+        var key = new TuneKey(TuneOp.FloatTile, 100 + 10 * (int)b.Type.ByteCount(1) + (transA ? 2 : 0) + (transB ? 1 : 0) + (tiled ? 4 : 0), TuneSizes.Class(m), n, k,
+            TuneSizes.Class(batch), beta == 0f ? 0 : 1);
+        int tile = ForcedStoredTile ?? 0;
+        if (tile == 0 && !TryTuned(key, candidates[..count], formula, out tile))
+        {
+            tile = MeasureStoredTile(stored, key, candidates[..count].ToArray(), formula, p);
+        }
+
+        if (_profile is not null)
+        {
+            _profileFlops = 2.0 * m * n * k * batch;                        // the profile's rate for the product's kernel
+        }
+
+        LaunchStoredTile(stored, p, tile, p.C);
+        return true;
+    }
+
+    // Measures the tile into c (written again by the launch after), or with beta != 0 into scratch memory (the formula's
+    // tile when there is no room for it), as the float32 product's.
+    private int MeasureStoredTile(StoredOperandFunctions stored, TuneKey key, int[] candidates, int formula, StoredTileProduct p)
+    {
+        if (p.Beta == 0f)
+        {
+            return Tune(key, candidates, GemmTileAt(formula), t => LaunchStoredTile(stored, p, t, p.C), cold: true);
+        }
+
+        int tile = formula;
+        WithScratch((long)p.Batch * p.M * p.N, scratch => tile = Tune(key, candidates, GemmTileAt(formula), t => LaunchStoredTile(stored, p, t, scratch), cold: true));
+        return tile;
+    }
+
+    // One candidate: gemm64_f32 or gemm128_f32 (64, 128), or a register-tiled shape (1000 + 100 · shape + 1, k whole).
+    private void LaunchStoredTile(StoredOperandFunctions stored, in StoredTileProduct p, int tile, ulong target)
+    {
+        if (tile >= 1000)
+        {
+            int shape = (tile - 1000) / 100;
+            var (rows, columns) = PtxKernels.GemmTiles[shape];
+            Launch(stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), 1, 256, 1,
+                p.A, p.B, target, U(p.M), U(p.N), U(p.K), F(p.Beta), U((p.K + 7) / 8 * 8), 0UL);
+            return;
+        }
+
+        Launch(tile == 128 ? stored.Gemm128 : stored.Gemm64, (uint)((p.N + tile - 1) / tile), (uint)((p.M + tile - 1) / tile), (uint)p.Batch, PtxKernels.GemmThreads, 1,
+            p.A, p.B, target, U(p.M), U(p.N), U(p.K), U(p.TransA ? 1 : 0), U(p.TransB ? 1 : 0), F(p.Beta), (ulong)p.M * (ulong)p.K, (ulong)p.K * (ulong)p.N,
+            (ulong)p.M * (ulong)p.N);
     }
 
     // y = x + v a row (or gelu of it) over a bias kept as stored: its type's kernel, else the host's. False where v is

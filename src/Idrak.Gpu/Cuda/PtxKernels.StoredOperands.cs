@@ -25,11 +25,12 @@ internal static partial class PtxKernels
     internal static readonly (string Name, int Parameters)[] StoredOperandKernels =
     [
         ("add_rowvec_f32", 5), ("bias_gelu_f32", 5), ("layernorm_fused_f32", 8), ("group_scale_shift_f32", 8), ("gru_cell_f32", 11), ("matmul_stored_f32", 8),
+        ("gemm128_f32", 12), ("gemm64_f32", 12), ("gemmt_128x128_f32", 9), ("gemmt_128x64_f32", 9), ("gemmt_64x128_f32", 9), ("gemmt_64x64_f32", 9),
         ("conv_dw_f32", 23), ("conv_dw_bwd_input_f32", 22), ("conv_fwd_f32", 22), ("conv_fwd_tile_f32", 22), ("conv_bwd_input_f32", 21), ("conv_bwd_input_tile_f32", 21),
     ];
 
     /// <summary>Kernels of <see cref="StoredOperandKernels"/> before the convolutions'.</summary>
-    internal const int StoredVectorKernels = 6;
+    internal const int StoredVectorKernels = 12;
 
     // The stored operands' flags: bit 1 (a layer norm's gain, a group's scale) and bit 2 (its shift) read as stored, else
     // float32's words; a convolution's bias read as stored (its flags' bit 8, past the activation's bits).
@@ -81,6 +82,13 @@ internal static partial class PtxKernels
             GroupScaleShift(sb, read);
             GruCell(sb, read);
             StoredProduct(sb, read);
+            Gemm(sb, "gemm128_f32", 128, 8, read);                          // a product by a stored B, register-blocked (the float32 tiles' generator)
+            Gemm(sb, "gemm64_f32", 64, 4, read);
+            for (int shape = 0; shape < GemmTiles.Length; shape++)
+            {
+                GemmTiled(sb, shape, read);                                 // and register-tiled, four stored values a load (PtxKernels.Gemm.cs)
+            }
+
             if (StoredFilters(read))
             {
                 var conv = ConvScalars.Select(c => ("u32", c)).ToArray();

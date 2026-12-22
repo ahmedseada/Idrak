@@ -18,6 +18,34 @@ namespace Idrak.Gpu.Cuda;
 // (with p_beta: y = y · beta + sum, as gemm128_f32).
 internal static partial class PtxKernels
 {
+    // Four consecutive values of a per-element type at `address` (a register, 4 · bytes aligned) into %lb0 .. %lb3: their
+    // codes loaded at once as stored (one, two or four words into %eq), each code's bits put in %eb as the type's element
+    // load gives them (a signed one's sign extended) and made float32 by its element read; every instruction under `guard`.
+    private static string StoredFours(ElementGain read, string address, string guard)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var b = new StringBuilder();
+        b.AppendLine(read.Bytes switch
+        {
+            1 => string.Create(inv, $"{guard}ld.global.nc.u32 %eq0, [{address}];"),
+            2 => string.Create(inv, $"{guard}ld.global.nc.v2.u32 {{%eq0, %eq1}}, [{address}];"),
+            _ => string.Create(inv, $"{guard}ld.global.nc.v4.u32 {{%eq0, %eq1, %eq2, %eq3}}, [{address}];"),
+        });
+        string extract = read.Read == DescribedPlan.Read.Signed ? "bfe.s32" : "bfe.u32";
+        for (int v = 0; v < 4; v++)
+        {
+            b.AppendLine(read.Bytes switch
+            {
+                1 => string.Create(inv, $"{guard}{extract} %eb, %eq0, {8 * v}, 8;"),
+                2 => string.Create(inv, $"{guard}{extract} %eb, %eq{v / 2}, {16 * (v % 2)}, 16;"),
+                _ => string.Create(inv, $"{guard}mov.b32 %eb, %eq{v};"),
+            });
+            b.Append(ElementValue(read, $"%lb{v}", guard));
+        }
+
+        return b.ToString().TrimEnd();
+    }
+
     /// <summary>The register-tiled float32 product's tile shapes (rows of x, columns of W a block of 256 threads), measured per shape.</summary>
     internal static readonly (int Rows, int Columns)[] GemmTiles = [(128, 128), (128, 64), (64, 128), (64, 64)];
 
@@ -38,12 +66,20 @@ internal static partial class PtxKernels
         return (names, sb.ToString());
     }
 
-    private static void GemmTiled(StringBuilder sb, int shape)
+    // With `storedW` (the stored operands' module, PtxKernels.StoredOperands): W kept as stored in a per-element type (rows of
+    // n values at its bytes, n whole fours), a thread's four values of a step loaded at once as stored (4, 8 or 16 bytes)
+    // and each made float32 by its element read before it is staged, never a wider copy; the sums the same terms in the same
+    // order (the gradient kernel's and matmul_stored_f32's bits where k is not split).
+    private static void GemmTiled(StringBuilder sb, int shape, ElementGain? storedW = null)
     {
         const int K = 8, Threads = 256;
         var (rows, columns) = GemmTiles[shape];
         int tm = rows / 16, tn = columns / 16, halvesM = tm / 4, halvesN = tn / 4, strideM = rows / halvesM, strideN = columns / halvesN;
         string name = GemmTiledName(shape);
+        string storedRegisters = storedW is { } held ? "\n    .reg .b32 %eq<4>;\n" + StoredRegisters(held) : "";
+        string wScale = storedW is { } scaled ? string.Create(CultureInfo.InvariantCulture, $"mul.lo.u64 %rd11, %rd11, {scaled.Bytes};") : "shl.b64 %rd11, %rd11, 2;";
+        string wRowScale = storedW is { } rowScaled ? string.Create(CultureInfo.InvariantCulture, $"mul.lo.u64 %rd13, %rd13, {rowScaled.Bytes};") : "shl.b64 %rd13, %rd13, 2;";
+        string wLoad = storedW is { } element ? StoredFours(element, "%rd13", "@%p6 ") : "@%p6 ld.global.nc.v4.f32 {%lb0, %lb1, %lb2, %lb3}, [%rd13];";
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry {{name}}(
@@ -61,7 +97,7 @@ internal static partial class PtxKernels
                 .reg .f32 %f<8>;
                 .reg .f32 %beta;
                 .reg .b32 %r<48>;
-                .reg .b64 %rd<32>;
+                .reg .b64 %rd<32>;{{storedRegisters}}
                 .shared .align 16 .f32 {{name}}_as[{{2 * K * rows}}];
                 .shared .align 16 .f32 {{name}}_bs[{{2 * K * columns}}];
                 ld.param.u64 %rd1, [p_a];
@@ -121,7 +157,7 @@ internal static partial class PtxKernels
                 setp.lt.u32 %p4, %r22, %r2;
                 and.pred %p3, %p3, %p4;
                 cvt.u64.u32 %rd11, %r22;
-                shl.b64 %rd11, %rd11, 2;
+                {{wScale}}
                 add.u64 %rd11, %rd11, %rd2;
                 // its shared offset: [k row][column]
                 mul.lo.u32 %r23, %r20, {{columns * 4}};
@@ -155,13 +191,13 @@ internal static partial class PtxKernels
                 setp.lt.u32 %p6, %r33, %r12;
                 and.pred %p6, %p6, %p3;
                 mul.wide.u32 %rd13, %r33, %r2;
-                shl.b64 %rd13, %rd13, 2;
+                {{wRowScale}}
                 add.u64 %rd13, %rd13, %rd11;
                 mov.f32 %lb0, 0f00000000;
                 mov.f32 %lb1, 0f00000000;
                 mov.f32 %lb2, 0f00000000;
                 mov.f32 %lb3, 0f00000000;
-                @%p6 ld.global.nc.v4.f32 {%lb0, %lb1, %lb2, %lb3}, [%rd13];
+                {{wLoad}}
             """;
 
         string Stores() => string.Create(CultureInfo.InvariantCulture, $$"""

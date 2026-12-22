@@ -3,22 +3,39 @@
 
 namespace Idrak.Gpu.Cuda;
 
-// The input's gradient through a weight kept as stored (Backend.StoredGradient) on CUDA: dx [m, k] += dy [m, n] · W, W read
-// through its plan by the gradient kernel (PtxKernels.DescribedGradient), its module loaded the first time a gradient asks.
-// A type the kernel does not read (no plan, a pattern block not a power of two from 16 to 512 values) or a module that does
-// not load goes to the host's.
+// The input's gradient through a weight kept as stored (Backend.StoredGradient) on CUDA: dx [m, k] += dy [m, n] · W.
+// - A type read a value at a time (bfloat16, float16, the float8s, the integers: the stored operands' element read) on a
+//   shape the register-blocked tiles take (m and k of 64 and more, n of 8 and more): the product of a B kept as stored on
+//   the tiles (StoredTiles, gemm128_f32 or gemm64_f32 of the type's module, its tile measured per shape) with beta 1, so
+//   dx + Σ: each output's n terms in W's row order from 0, one fused multiply-add a term, then added to dx once, the
+//   gradient kernel's bits. Its outputs held in registers (8 × 8 or 4 × 4 a thread), each staged value read from shared
+//   memory once for 8 or 4 terms, where the gradient kernel reads two values from shared memory for every term.
+// - Else W read through its plan by the gradient kernel (PtxKernels.DescribedGradient), its module loaded the first time a
+//   gradient asks: the block types, and the shapes the tiles do not take.
+// A type neither reads (no plan, a pattern block not a power of two from 16 to 512 values) or a module that does not load
+// goes to the host's.
 internal sealed partial class CudaBackend
 {
     public override void StoredGradientKernel(Storage dy, Storage weight, Storage dx, int m, int n, int k)
     {
-        if (!DescribedGradient(dy, weight, dx, m, n, k))
+        if (!GradientTiles(dy, weight, dx, m, n, k) && !DescribedGradient(dy, weight, dx, m, n, k))
         {
             base.StoredGradientKernel(dy, weight, dx, m, n, k);
         }
     }
 
-    /// <summary>Whether the gradient kernel takes W at m × n × k (<see cref="GradientLaunch"/>): a type its plan reads, whole pattern blocks a row, within the grid.</summary>
-    public override bool StoredGradientTakes(Storage weight, int m, int n, int k) => GradientLaunch(weight, m, n, k) is not null;
+    /// <summary>Whether this device's own kernels take the gradient through W at m × n × k: the tiles (<see cref="GradientTilesTake"/>) or the gradient kernel (<see cref="GradientLaunch"/>).</summary>
+    public override bool StoredGradientTakes(Storage weight, int m, int n, int k) => GradientTilesTake(weight, m, n, k) || GradientLaunch(weight, m, n, k) is not null;
+
+    // Whether the tiles take the gradient through W: a type the stored operands' module reads, its tiles loaded, a shape
+    // they take (dx [m, k] the product's output, n its depth).
+    private bool GradientTilesTake(Storage weight, int m, int n, int k) =>
+        !StoredTilesOff && m >= 64 && k >= 64 && n >= 8 && (m + 63) / 64 <= (_limits.MaxGridY > 0 ? _limits.MaxGridY : 65535)
+        && StoredOperands(weight) is { Loaded: true, Gemm128: not null, Gemm64: not null };
+
+    // dx += dy · W on the tiles: false where they do not take it.
+    private bool GradientTiles(Storage dy, Storage weight, Storage dx, int m, int n, int k) =>
+        GradientTilesTake(weight, m, n, k) && StoredTiles(StoredOperands(weight)!, dy, weight, dx, 1, m, k, n, transA: false, transB: false, beta: 1f);
 
     // dx += dy · W on this device: false where it does not read the type or the shapes do not fit.
     private bool DescribedGradient(Storage dy, Storage weight, Storage dx, int m, int n, int k)
