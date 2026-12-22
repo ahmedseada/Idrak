@@ -1727,9 +1727,11 @@ internal static partial class VulkanKernels
         // The count of finished workgroups (addNorm): the last to finish normalizes the pass's rows.
         void Counted()
         {
-            var counted = k.Shared("counted", 1);
+            // The count as an unsigned word: a small count's bits are a subnormal float, which a driver may flush (no
+            // DenormPreserve), so it never passes through a float.
+            var counted = k.SharedWords("counted", 1);
             k.DeviceBarrier();                                             // this workgroup's rows of y and sum available at device scope
-            k.If(k.LocalX.Eq(0), () => counted[k.Int(0)] = count!.AtomicAdd(k.Int(0), k.UInt(1)).AsFloat());
+            k.If(k.LocalX.Eq(0), () => counted[k.Int(0)] = count!.AtomicAdd(k.Int(0), k.UInt(1)));
             k.DeviceBarrier();                                             // the count, and the writes before it, seen by the whole workgroup
             k.If(counted[k.Int(0)].AsInt().Eq(k.GroupsX - 1), () =>
             {

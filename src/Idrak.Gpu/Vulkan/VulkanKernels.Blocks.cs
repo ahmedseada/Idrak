@@ -45,7 +45,7 @@ internal static partial class VulkanKernels
         var scores = k.Shared("scores", Math.Max(AttentionBlockPositions, lanes));
         var scratch = k.Shared("scratch", lanes);
         var totals = k.Shared("totals", 1);
-        var counted = k.Shared("counted", 1);
+        var counted = k.SharedWords("counted", 1);                     // an unsigned word: a count never passes through a float (a subnormal's bits)
         var lane = k.LocalX;
         var start = position[k.Int(0)].ToInt();
         var blocks = k.GroupsY;
@@ -168,7 +168,7 @@ internal static partial class VulkanKernels
 
             // 5. The count of the row's finished blocks: the last workgroup merges them.
             k.DeviceBarrier();                                                 // this block's state available at device scope
-            k.If(lane.Eq(0), () => counted[k.Int(0)] = count.AtomicAdd(row, k.UInt(1)).AsFloat());
+            k.If(lane.Eq(0), () => counted[k.Int(0)] = count.AtomicAdd(row, k.UInt(1)));
             k.DeviceBarrier();                                                 // the count, and the states before it, seen by the workgroup
             k.If(counted[k.Int(0)].AsInt().Eq(blocks - 1), () =>
             {
