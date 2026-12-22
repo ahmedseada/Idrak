@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 
 namespace Idrak.Data.Pdf;
@@ -30,8 +31,8 @@ internal sealed class PdfEditCopier : IDisposable
 
     private readonly PdfFileWriter _file;
     private readonly int _level;
-    private readonly Dictionary<PdfDocument, Source> _sources = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<ContentKey, int> _written = [];
+    private readonly List<Source> _sources = [];                               // by their documents, in the order first used
+    private readonly Written _written = new();
     private readonly Queue<(Source Source, int Number)> _later = new();
     private readonly Stack<PdfSyntax> _free = new();
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -55,22 +56,25 @@ internal sealed class PdfEditCopier : IDisposable
     /// </summary>
     public Source For(PdfDocument document, bool identity = false, bool reserve = false)
     {
-        if (!_sources.TryGetValue(document, out var source))
+        foreach (var known in _sources)
         {
-            var pages = new HashSet<int>();
-            for (int i = 0; i < (identity ? 0 : document.PageCount); i++)   // referred to as it is: its pages need no listing
+            if (ReferenceEquals(known.Document, document))
             {
-                var node = document.PageObject(i).Node;
-                if (node.IsReference)
-                {
-                    pages.Add(node.AsReference.Number);
-                }
+                return known;
             }
-
-            source = new Source(document, identity, reserve, pages);
-            _sources.Add(document, source);
         }
 
+        var source = new Source(document, identity, reserve);
+        for (int i = 0; i < (identity ? 0 : document.PageCount); i++)       // referred to as it is: its pages need no listing
+        {
+            var node = document.PageObject(i).Node;
+            if (node.IsReference)
+            {
+                source.Pages.Add(node.AsReference.Number);
+            }
+        }
+
+        _sources.Add(source);
         return source;
     }
 
@@ -328,7 +332,7 @@ internal sealed class PdfEditCopier : IDisposable
     public void Finish()
     {
         Drain();
-        foreach (var source in _sources.Values)
+        foreach (var source in _sources)
         {
             foreach (var (page, number) in source.PageNumbers)
             {
@@ -435,7 +439,7 @@ internal sealed class PdfEditCopier : IDisposable
             if (once)
             {
                 key = Key((byte)'O', scratch.Span, []);
-                if (_written.TryGetValue(key, out int same))
+                if (_written.TryGet(key, out int same))
                 {
                     source.Numbers[number] = same;
                     return same;
@@ -446,7 +450,7 @@ internal sealed class PdfEditCopier : IDisposable
             source.Numbers[number] = result;
             if (once)
             {
-                _written[key] = result;
+                _written.Add(key, result);                                    // not there: looked for just above
             }
 
             var target = _file.BeginSmall(result);
@@ -505,7 +509,7 @@ internal sealed class PdfEditCopier : IDisposable
             if (once)
             {
                 key = Key((byte)'S', scratch.Span, data);
-                if (_written.TryGetValue(key, out int same))
+                if (_written.TryGet(key, out int same))
                 {
                     source.Numbers[number] = same;
                     return same;
@@ -516,7 +520,7 @@ internal sealed class PdfEditCopier : IDisposable
             source.Numbers[number] = result;
             if (once)
             {
-                _written[key] = result;
+                _written.Add(key, result);                                    // not there: looked for just above
             }
 
             var target = _file.BeginStream(result);
@@ -730,7 +734,7 @@ internal sealed class PdfEditCopier : IDisposable
         _freeBuffers.TryPop(out var buffer) ? buffer : new PdfBuffer(64 * 1024, Array.MaxLength, "a stream deflated again passes the largest array .NET holds");
 
     /// <summary>A document objects are copied from: how its references are made the result's, and what was copied.</summary>
-    public sealed class Source(PdfDocument document, bool identity, bool reserve, HashSet<int> pages)
+    public sealed class Source(PdfDocument document, bool identity, bool reserve)
     {
         public PdfDocument Document { get; } = document;
 
@@ -743,7 +747,7 @@ internal sealed class PdfEditCopier : IDisposable
         public bool Reserve { get; } = reserve;
 
         /// <summary>Its page objects' numbers.</summary>
-        public HashSet<int> Pages { get; } = pages;
+        public PdfObjectSet Pages { get; } = new(document.File.Xref.Count);
 
         /// <summary>Each object copied: its number in the result (Pending while it is written and has none, -1 for null).</summary>
         public Dictionary<int, int> Numbers { get; } = [];
@@ -752,22 +756,146 @@ internal sealed class PdfEditCopier : IDisposable
         public Dictionary<int, int> PageNumbers { get; } = [];
 
         /// <summary>The page objects written (a builder's).</summary>
-        public HashSet<int> PagesWritten { get; } = [];
+        public PdfObjectSet PagesWritten { get; } = new(document.File.Xref.Count);
 
         /// <summary>Objects an edit writes anew instead of copying them (by number): each one's body, references made the result's through the copier.</summary>
         public Dictionary<int, Action<PdfSyntax>> Replaced { get; } = [];
 
         /// <summary>Objects an edit removes (by number): null where something still names them.</summary>
-        public HashSet<int> Dropped { get; } = [];
+        public PdfObjectSet Dropped { get; } = new(document.File.Xref.Count);
 
         /// <summary>
         /// Objects removed with every mention of them (by number; a redacted annotation, its popup and its replies): an
         /// entry naming one is left out, a list of them (/Annots, /Kids, /Fields, /K, /CO) loses the item, any other value
         /// is null; so a rewrite never reaches one.
         /// </summary>
-        public HashSet<int> Removed { get; } = [];
+        public PdfObjectSet Removed { get; } = new(document.File.Xref.Count);
     }
 
     // A SHA-256, as a key.
     private readonly record struct ContentKey(ulong A, ulong B, ulong C, ulong D);
+
+    // The objects written, by their content's digest: the latest in a batch walked in order, the others in runs of entries
+    // sorted by digest and searched by binary search (run r holds 2^r batches, or none). A full batch is sorted and merged,
+    // with the full runs below the first empty one, into that one: each entry is moved once for each run it climbs.
+    private sealed class Written
+    {
+        private const int Batch = 8;                                           // small: most files write few objects
+        private readonly ContentKey[] _batch = new ContentKey[Batch];
+        private readonly int[] _batchNumbers = new int[Batch];
+        private int _batched;
+        private ContentKey[]?[] _runs = [];
+        private int[]?[] _runNumbers = [];
+        private int _full;                                                     // bit r: run r holds its 2^r batches
+
+        public bool TryGet(in ContentKey key, out int number)
+        {
+            for (int i = 0; i < _batched; i++)
+            {
+                if (_batch[i] == key)
+                {
+                    number = _batchNumbers[i];
+                    return true;
+                }
+            }
+
+            for (int r = 0; r < _runs.Length; r++)
+            {
+                if ((_full & (1 << r)) == 0)
+                {
+                    continue;
+                }
+
+                var run = _runs[r]!;
+                int lo = 0, hi = run.Length - 1;
+                while (lo <= hi)
+                {
+                    int mid = (int)((uint)(lo + hi) >> 1);
+                    int order = Compare(run[mid], key);
+                    if (order == 0)
+                    {
+                        number = _runNumbers[r]![mid];
+                        return true;
+                    }
+
+                    if (order < 0)
+                    {
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+            }
+
+            number = 0;
+            return false;
+        }
+
+        // Adds `key` (not held) as `number`.
+        public void Add(in ContentKey key, int number)
+        {
+            _batch[_batched] = key;
+            _batchNumbers[_batched++] = number;
+            if (_batched < Batch)
+            {
+                return;
+            }
+
+            for (int i = 1; i < Batch; i++)                                    // sorted by insertion: a batch is small
+            {
+                var moved = _batch[i];
+                int movedNumber = _batchNumbers[i], j = i - 1;
+                for (; j >= 0 && Compare(_batch[j], moved) > 0; j--)
+                {
+                    _batch[j + 1] = _batch[j];
+                    _batchNumbers[j + 1] = _batchNumbers[j];
+                }
+
+                _batch[j + 1] = moved;
+                _batchNumbers[j + 1] = movedNumber;
+            }
+
+            int target = BitOperations.TrailingZeroCount(~_full);
+            if (target >= _runs.Length)
+            {
+                Array.Resize(ref _runs, target + 1);
+                Array.Resize(ref _runNumbers, target + 1);
+            }
+
+            var keys = _runs[target] ??= new ContentKey[Batch << target];
+            var numbers = _runNumbers[target] ??= new int[Batch << target];
+            _batch.CopyTo(keys, 0);
+            _batchNumbers.CopyTo(numbers, 0);
+            int length = Batch;
+            for (int r = 0; r < target; r++)                                   // merged from the back: the entries so far first, run r's after
+            {
+                var run = _runs[r]!;
+                var runNumbers = _runNumbers[r]!;
+                int a = length - 1, b = run.Length - 1, w = length + run.Length - 1;
+                for (; b >= 0; w--)
+                {
+                    if (a >= 0 && Compare(keys[a], run[b]) > 0)
+                    {
+                        keys[w] = keys[a];
+                        numbers[w] = numbers[a--];
+                    }
+                    else
+                    {
+                        keys[w] = run[b];
+                        numbers[w] = runNumbers[b--];
+                    }
+                }
+
+                length += run.Length;
+            }
+
+            _full = (_full & ~((1 << target) - 1)) | (1 << target);
+            _batched = 0;
+        }
+
+        private static int Compare(in ContentKey x, in ContentKey y) =>
+            x.A != y.A ? (x.A < y.A ? -1 : 1) : x.B != y.B ? (x.B < y.B ? -1 : 1) : x.C != y.C ? (x.C < y.C ? -1 : 1) : x.D == y.D ? 0 : x.D < y.D ? -1 : 1;
+    }
 }
