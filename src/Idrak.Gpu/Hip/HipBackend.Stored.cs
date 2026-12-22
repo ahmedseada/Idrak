@@ -17,10 +17,10 @@ namespace Idrak.Gpu.Hip;
 internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
 {
     // The kernels of rows read as `read` and their row's words for head size `dim`, or null for rows no kernel here reads.
-    private static (string Write, string Spans, int Words)? StoredForm(PtxKernels.StoredRead read, int dim) => read switch
+    private static (GcnKernelRef Write, GcnKernelRef Spans, int Words)? StoredForm(PtxKernels.StoredRead read, int dim) => read switch
     {
-        PtxKernels.StoredRead.Brain16 => ("kv_write_sb", "attention_spans_sb", dim / 2),
-        PtxKernels.StoredRead.Codes8 => ("kv_write_s8", "attention_spans_s8", 1 + dim / 4),
+        PtxKernels.StoredRead.Brain16 => (Kernel.KvWriteSb, Kernel.AttentionSpansSb, dim / 2),
+        PtxKernels.StoredRead.Codes8 => (Kernel.KvWriteS8, Kernel.AttentionSpansS8, 1 + dim / 4),
         _ => null,
     };
 
@@ -31,24 +31,24 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
     // types this backend's caches hold. Null where no kernel here writes the cache (another stored type, mixed types, a head
     // past AttentionMaxDim, a block without the staged kernels' LDS: the device's reported limit), so the caller rounds the
     // rows with the layout's write after the float32 pass.
-    private (string Kernel, int Words)? NormRopeCache(Storage yk, Storage yv, Storage? position, int cols, int stride)
+    private (GcnKernelRef Kernel, int Words)? NormRopeCache(Storage yk, Storage yv, Storage? position, int cols, int stride)
     {
         bool typed = yk.Typed || yv.Typed;
         if (!typed && (position is null || cols % 2 != 0 || 2L * stride != cols))
         {
-            return ("norm_rope_heads_f32", stride);
+            return (Kernel.NormRopeHeadsF32, stride);
         }
 
-        (string Kernel, int Words)? form = !typed ? ("norm_rope_heads_h", stride)
+        (GcnKernelRef Kernel, int Words)? form = !typed ? (Kernel.NormRopeHeadsH, stride)
             : position is null || !yk.Typed || !yv.Typed || !Equals(yk.Type.Description, yv.Type.Description) || stride != cols ? null
             : PtxKernels.StoredReadOf(yk.Type.Description) switch
             {
-                PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => ("norm_rope_heads_sb", cols / 2),
-                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => ("norm_rope_heads_s8", 1 + cols / 4),
+                PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => (Kernel.NormRopeHeadsSb, cols / 2),
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => (Kernel.NormRopeHeadsS8, 1 + cols / 4),
                 _ => null,
             };
         return form is { } f && cols <= GcnKernels.AttentionMaxDim
-                             && GcnKernels.NormRopeStagedLdsBytes(f.Kernel == "norm_rope_heads_s8") <= DeviceLimits.SharedMemoryPerBlock ? f : null;
+                             && GcnKernels.NormRopeStagedLdsBytes(f.Kernel == Kernel.NormRopeHeadsS8) <= DeviceLimits.SharedMemoryPerBlock ? f : null;
     }
 
     // Why rows of `row` (read as `read`) of head size `dim` would not be held here, or null where they would.
@@ -70,12 +70,12 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
             return $"{Name}'s blocks may have {DeviceLimits.SharedMemoryPerBlock:N0} bytes of LDS, fewer than its cache kernels of {row.Name} take ({GcnKernels.AttentionLdsBytes:N0})";
         }
 
-        return Gcn(write) is null || Gcn(spans) is null || Gcn("attention_merge_f32") is null
+        return Gcn(write) is null || Gcn(spans) is null || Gcn(Kernel.AttentionMergeF32) is null
             ? $"{Name} holds no cache of {row.Name}: its kernels are unavailable ({KernelsUnavailableReason})" : null;
     }
 
     // A stored cache's operation runs on the device only: its form and the kernels' refusal, or NotSupportedException naming why.
-    private (string Write, string Spans, int Words) StoredFits(IElementType row, int dim)
+    private (GcnKernelRef Write, GcnKernelRef Spans, int Words) StoredFits(IElementType row, int dim)
     {
         ArgumentNullException.ThrowIfNull(row);
         var read = PtxKernels.StoredReadOf(row.Description);
@@ -112,7 +112,7 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
                                             + $"the 32-bit offsets of {Name}'s kernels.");
         }
 
-        if (write == "kv_write_s8")
+        if (write == Kernel.KvWriteS8)
         {
             // A block a row: the keys' rows, then the values'.
             LaunchRows(f, (int)(2 * rows), dim, Cost(f.Name).Flops, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U((int)rows), U(steps), U(capacity),

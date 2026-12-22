@@ -113,7 +113,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     {
         using (EnterOperation())
         {
-            if (headsPerRow > 0 && CacheAttention("attention_rows_f32", q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale,
+            if (headsPerRow > 0 && CacheAttention(Kernel.AttentionRowsF32, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale,
                     variant, starts, headsPerRow))
             {
                 return true;
@@ -158,7 +158,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     {
         long count = heads > 0 && headsPerRow > 0 ? (long)heads / headsPerRow * rowsPerHead : 0;
         if (count <= 0 || heads % headsPerRow != 0 || steps <= 0 || !ShapeFits(count, (long)heads * rowsPerHead * dim, (long)heads * steps * dim)
-            || ShapeKernel("segment_spans_f32") is not { } spans || AttentionKernel("attention_spans_f32", dim) is null)
+            || ShapeKernel(Kernel.SegmentSpansF32) is not { } spans || AttentionKernel(Kernel.AttentionSpansF32, dim) is null)
         {
             return false;
         }
@@ -182,7 +182,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
     public override void ArgMaxKernel(Storage x, Storage y, int rows, int cols)
     {
-        if (RowKernel("argmax_f32", cols) is not { } f)
+        if (RowKernel(Kernel.ArgmaxF32, cols) is not { } f)
         {
             base.ArgMaxKernel(x, y, rows, cols);
             return;
@@ -193,7 +193,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
     public override void ClassMatchKernel(Storage predictions, Storage targets, Storage y, int rows, int cols, float threshold)
     {
-        if (RowKernel("class_match_f32", cols) is not { } f)
+        if (RowKernel(Kernel.ClassMatchF32, cols) is not { } f)
         {
             base.ClassMatchKernel(predictions, targets, y, rows, cols, threshold);
             return;
@@ -214,7 +214,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return;
         }
 
-        if (StoredOperand(gain) || RowKernel("add_rms_norm_affine_f32", cols) is not { } f)
+        if (StoredOperand(gain) || RowKernel(Kernel.AddRmsNormAffineF32, cols) is not { } f)
         {
             base.AddRmsNormAffineKernel(a, b, sum, gain, y, rows, cols, eps, offset);
             return;
@@ -235,7 +235,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return;
         }
 
-        if (StoredOperand(gain) || heads <= 0 || steps <= 0 || half < 0 || 2L * half > cols || RowKernel("rms_norm_rope_f32", cols) is not { } f)
+        if (StoredOperand(gain) || heads <= 0 || steps <= 0 || half < 0 || 2L * half > cols || RowKernel(Kernel.RmsNormRopeF32, cols) is not { } f)
         {
             base.RmsNormRopeKernel(x, gain, cos, sin, positions, y, rows, cols, eps, offset, heads, steps, half, interleaved);
             return;
@@ -251,7 +251,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         Storage cos, Storage sin, Storage positions, int cols, int steps, int half, bool interleaved)
     {
         if (StoredGains(gain, gain2, GcnKernels.StoredRmsNormRopePair) is not { } stored || rows1 < 0 || rows2 < 0 || heads <= 0 || heads2 <= 0 || steps <= 0
-            || half < 0 || 2L * half > cols || !ShapeFits((long)rows1 * cols, (long)rows2 * cols) || RowKernel("rms_norm_rope2_f32", cols) is not { } f)
+            || half < 0 || 2L * half > cols || !ShapeFits((long)rows1 * cols, (long)rows2 * cols) || RowKernel(Kernel.RmsNormRope2F32, cols) is not { } f)
         {
             base.RmsNormRopePairKernel(x, gain, y, rows1, eps, offset, heads, x2, gain2, y2, rows2, eps2, offset2, heads2, cos, sin, positions, cols, steps, half, interleaved);
             return;
@@ -297,7 +297,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
             return false;                           // a cache no kernel here writes: the layout's write rounds the rows (HipBackend.Stored.cs)
         }
 
-        if (StoredGains(gainQ, gainK, GcnKernels.StoredNormRopeHeads(kernel)) is not { } stored
+        if (StoredGains(gainQ, gainK, GcnKernels.StoredNormRopeHeads(kernel.Name)) is not { } stored
             || cols <= 0 || batch <= 0 || steps <= 0 || heads <= 0 || kvHeads <= 0 || capacity <= 0 || stride <= 0
             || (gainQ is null) != (gainK is null)
             || (cos is null) != (sin is null) || cos is not null && positions is null || rot < 0 || 2L * rot > cols
@@ -319,7 +319,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         float sign)
     {
         long n = (long)rows * half;
-        if (heads <= 0 || steps <= 0 || half <= 0 || 2L * half > dim || !ShapeFits(n, (long)rows * dim) || ShapeKernel("rope_f32") is not { } f)
+        if (heads <= 0 || steps <= 0 || half <= 0 || 2L * half > dim || !ShapeFits(n, (long)rows * dim) || ShapeKernel(Kernel.RopeF32) is not { } f)
         {
             base.RopeKernel(x, y, cos, sin, positions, rows, heads, steps, dim, half, interleaved, sign);
             return;
@@ -336,7 +336,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     public override void OneHotKernel(Storage indices, Storage y, int count, int classes)
     {
         long n = (long)count * classes;
-        if (classes <= 0 || !IndexWords(indices) && !FloatIds(indices) || !ShapeFits(n) || ShapeKernel("one_hot_f32") is not { } f)
+        if (classes <= 0 || !IndexWords(indices) && !FloatIds(indices) || !ShapeFits(n) || ShapeKernel(Kernel.OneHotF32) is not { } f)
         {
             base.OneHotKernel(indices, y, count, classes);
             return;
@@ -369,7 +369,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     {
         bool sameForm = IndexWords(ids) ? IndexWords(history) : FloatIds(ids) && FloatIds(history);
         bool otherForm = !sameForm && (IndexWords(ids) || FloatIds(ids)) && (IndexWords(history) || FloatIds(history));
-        if (capacity <= 0 || !sameForm && !otherForm || !ShapeFits((long)rows * capacity) || ShapeKernel("history_push_f32") is not { } f)
+        if (capacity <= 0 || !sameForm && !otherForm || !ShapeFits((long)rows * capacity) || ShapeKernel(Kernel.HistoryPushF32) is not { } f)
         {
             base.HistoryPushKernel(ids, history, length, rows, capacity);
             return;
@@ -410,7 +410,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         int rowStride, int rowOffset, int capacity, int lastN, float repeat, float presence, float frequency)
     {
         if (capacity <= 0 || lastN < 0 || !IndexWords(history) && !FloatIds(history)
-            || !ShapeFits((long)rows * vocabulary, (long)rows * rowStride + rowOffset, (long)rows * capacity) || RowKernel("penalize_rows_f32", vocabulary) is not { } f)
+            || !ShapeFits((long)rows * vocabulary, (long)rows * rowStride + rowOffset, (long)rows * capacity) || RowKernel(Kernel.PenalizeRowsF32, vocabulary) is not { } f)
         {
             base.PenalizeRowsKernel(logits, work, history, length, rows, vocabulary, rowStride, rowOffset, capacity, lastN, repeat, presence, frequency);
             return;
@@ -471,7 +471,7 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
 
     private bool SampleWhole(Storage logits, Storage ids, Storage stats, Storage step, int rows, int vocabulary, in GcnKernels.SamplerSettings settings)
     {
-        if (RowKernel(GcnKernels.SamplerKernel(GcnKernels.SamplerForm.Rows), vocabulary) is not { } f)
+        if (RowKernel(SamplerKernels[(int)GcnKernels.SamplerForm.Rows], vocabulary) is not { } f)
         {
             return false;
         }
@@ -493,8 +493,8 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
         int blocks = (vocabulary + GcnKernels.CandidateSlice - 1) / GcnKernels.CandidateSlice, slots = blocks * GcnKernels.CandidateSlots;
         bool greedy = GreedyRows && topK == 1 && minP <= 0.5f, lastBlock = greedy && FinishByLastBlock;
         var form = greedy ? GcnKernels.SamplerForm.Greedy : GcnKernels.SamplerForm.Candidates;
-        if (!ShapeFits((long)rows * slots, (long)rows * blocks * 3) || Gcn(greedy ? "topk_greedy_f32" : "topk_candidates_f32") is not { } stage
-            || Gcn(GcnKernels.SamplerKernel(form)) is not { } sampler)
+        if (!ShapeFits((long)rows * slots, (long)rows * blocks * 3) || Gcn(greedy ? Kernel.TopkGreedyF32 : Kernel.TopkCandidatesF32) is not { } stage
+            || Gcn(SamplerKernels[(int)form]) is not { } sampler)
         {
             return false;
         }

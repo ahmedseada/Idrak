@@ -41,7 +41,7 @@ internal sealed unsafe partial class HipBackend
     }
 
     // The element-wise kernel `name` for n elements, or null: the kernels unavailable, or n past what the kernels take.
-    private GcnFunction? PointwiseKernel(string? name, long n) => name is not null && n < GcnKernels.PointwiseMostElements ? Gcn(name) : null;
+    private GcnFunction? PointwiseKernel(GcnKernelRef? kernel, long n) => kernel is not null && n < GcnKernels.PointwiseMostElements ? Gcn(kernel) : null;
 
     // Launches an element-wise kernel over n > 0 elements, labelled for the profile.
     private void LaunchPointwise(GcnFunction function, int n, params ReadOnlySpan<ulong> values)
@@ -60,39 +60,45 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>The kernel of a unary operation, or null for one without (CUDA's set).</summary>
-    internal static string? UnaryKernelName(UnaryOp op) => op switch
+    internal static string? UnaryKernelName(UnaryOp op) => UnaryKernel(op)?.Name;
+
+    // The unary operation's kernel, or null where none here computes it.
+    private static GcnKernelRef? UnaryKernel(UnaryOp op) => op switch
     {
-        UnaryOp.Sigmoid => "sigmoid_f32",
-        UnaryOp.Tanh => "tanh_f32",
-        UnaryOp.Relu => "relu_f32",
-        UnaryOp.Square => "square_f32",
-        UnaryOp.Abs => "abs_f32",
-        UnaryOp.Exp => "exp_f32",
-        UnaryOp.Log => "log_f32",
-        UnaryOp.Gelu => "gelu_f32",
-        UnaryOp.Sqrt => "sqrt_f32",
-        UnaryOp.Sin => "sin_f32",
-        UnaryOp.Cos => "cos_f32",
-        UnaryOp.Silu => "silu_f32",
-        UnaryOp.Sign => "sign_f32",
-        UnaryOp.GeluErf => "gelu_erf_f32",
+        UnaryOp.Sigmoid => Kernel.SigmoidF32,
+        UnaryOp.Tanh => Kernel.TanhF32,
+        UnaryOp.Relu => Kernel.ReluF32,
+        UnaryOp.Square => Kernel.SquareF32,
+        UnaryOp.Abs => Kernel.AbsF32,
+        UnaryOp.Exp => Kernel.ExpF32,
+        UnaryOp.Log => Kernel.LogF32,
+        UnaryOp.Gelu => Kernel.GeluF32,
+        UnaryOp.Sqrt => Kernel.SqrtF32,
+        UnaryOp.Sin => Kernel.SinF32,
+        UnaryOp.Cos => Kernel.CosF32,
+        UnaryOp.Silu => Kernel.SiluF32,
+        UnaryOp.Sign => Kernel.SignF32,
+        UnaryOp.GeluErf => Kernel.GeluErfF32,
         _ => null,
     };
 
     /// <summary>The kernel of a binary operation, or null for one without.</summary>
-    internal static string? BinaryKernelName(BinaryOp op) => op switch
+    internal static string? BinaryKernelName(BinaryOp op) => BinaryKernel(op)?.Name;
+
+    // The binary operation's kernel, or null where none here computes it.
+    private static GcnKernelRef? BinaryKernel(BinaryOp op) => op switch
     {
-        BinaryOp.Add => "add_f32",
-        BinaryOp.Sub => "sub_f32",
-        BinaryOp.Mul => "mul_f32",
-        BinaryOp.Maximum => "max_f32",
-        BinaryOp.Minimum => "min_f32",
+        BinaryOp.Add => Kernel.AddF32,
+        BinaryOp.Sub => Kernel.SubF32,
+        BinaryOp.Mul => Kernel.MulF32,
+        BinaryOp.Maximum => Kernel.MaxF32,
+        BinaryOp.Minimum => Kernel.MinF32,
         _ => null,
     };
 
     public override void UnaryKernel(UnaryOp op, Storage x, Storage y, int n)
     {
-        if (PointwiseKernel(UnaryKernelName(op), n) is not { } f)
+        if (PointwiseKernel(UnaryKernel(op), n) is not { } f)
         {
             base.UnaryKernel(op, x, y, n);
             return;
@@ -103,7 +109,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void BinaryKernel(BinaryOp op, Storage a, Storage b, Storage c, int n)
     {
-        if (PointwiseKernel(BinaryKernelName(op), n) is not { } f)
+        if (PointwiseKernel(BinaryKernel(op), n) is not { } f)
         {
             base.BinaryKernel(op, a, b, c, n);
             return;
@@ -114,7 +120,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AffineKernel(Storage x, Storage y, int n, float alpha, float beta)
     {
-        if (PointwiseKernel("affine_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.AffineF32, n) is not { } f)
         {
             base.AffineKernel(x, y, n, alpha, beta);
             return;
@@ -125,7 +131,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AxpyKernel(Storage x, Storage y, int n, float alpha)
     {
-        if (PointwiseKernel("axpy_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.AxpyF32, n) is not { } f)
         {
             base.AxpyKernel(x, y, n, alpha);
             return;
@@ -136,7 +142,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void MulAddKernel(Storage a, Storage b, Storage c, int n)
     {
-        if (PointwiseKernel("muladd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.MuladdF32, n) is not { } f)
         {
             base.MulAddKernel(a, b, c, n);
             return;
@@ -160,7 +166,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (cols <= 0 || StoredOperand(v) || PointwiseKernel("add_rowvec_f32", n) is not { } f)
+        if (cols <= 0 || StoredOperand(v) || PointwiseKernel(Kernel.AddRowvecF32, n) is not { } f)
         {
             base.AddRowVectorKernel(a, v, c, rows, cols);
             return;
@@ -171,7 +177,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void PowKernel(Storage x, Storage y, int n, float exponent)
     {
-        if (PointwiseKernel("pow_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.PowF32, n) is not { } f)
         {
             base.PowKernel(x, y, n, exponent);
             return;
@@ -182,7 +188,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ClampKernel(Storage x, Storage y, int n, float min, float max)
     {
-        if (PointwiseKernel("clamp_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.ClampF32, n) is not { } f)
         {
             base.ClampKernel(x, y, n, min, max);
             return;
@@ -193,7 +199,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void LeakyReluKernel(Storage x, Storage y, int n, float slope)
     {
-        if (PointwiseKernel("leaky_relu_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.LeakyReluF32, n) is not { } f)
         {
             base.LeakyReluKernel(x, y, n, slope);
             return;
@@ -204,7 +210,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void WhereKernel(Storage condition, Storage a, Storage b, Storage y, int n)
     {
-        if (PointwiseKernel("where_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.WhereF32, n) is not { } f)
         {
             base.WhereKernel(condition, a, b, y, n);
             return;
@@ -215,7 +221,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void InvSqrtKernel(Storage x, Storage y, int n, float eps)
     {
-        if (PointwiseKernel("inv_sqrt_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.InvSqrtF32, n) is not { } f)
         {
             base.InvSqrtKernel(x, y, n, eps);
             return;
@@ -233,7 +239,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (cols <= 0 || StoredOperand(bias) || PointwiseKernel("bias_gelu_f32", n) is not { } f)
+        if (cols <= 0 || StoredOperand(bias) || PointwiseKernel(Kernel.BiasGeluF32, n) is not { } f)
         {
             base.BiasGeluKernel(x, bias, y, n, cols);
             return;
@@ -244,7 +250,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AddBroadcastScalarKernel(Storage s, Storage y, int n, float scale)
     {
-        if (PointwiseKernel("add_scalar_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.AddScalarF32, n) is not { } f)
         {
             base.AddBroadcastScalarKernel(s, y, n, scale);
             return;
@@ -256,7 +262,7 @@ internal sealed unsafe partial class HipBackend
     // y[offset] += alpha · x[0]: add_scalar_f32 over the one element (CUDA's).
     public override void AxpyAtKernel(Storage x, Storage y, int offset, float alpha)
     {
-        if (offset < 0 || PointwiseKernel("add_scalar_f32", 1) is not { } f)
+        if (offset < 0 || PointwiseKernel(Kernel.AddScalarF32, 1) is not { } f)
         {
             base.AxpyAtKernel(x, y, offset, alpha);
             return;
@@ -267,7 +273,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void GatedActivationKernel(Storage gate, Storage up, Storage y, int n, int kind)
     {
-        if (kind is < 0 or > 3 || PointwiseKernel(GcnKernels.GatedKinds[kind], n) is not { } f)
+        if (kind is < 0 or > 3 || PointwiseKernel(GatedKernels[kind], n) is not { } f)
         {
             base.GatedActivationKernel(gate, up, y, n, kind);
             return;

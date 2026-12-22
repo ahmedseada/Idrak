@@ -17,7 +17,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if ((long)rows * vocabulary >= GcnKernels.PointwiseMostElements || RowKernel("softmax_ce_rows_f32", vocabulary) is not { } f)
+        if ((long)rows * vocabulary >= GcnKernels.PointwiseMostElements || RowKernel(Kernel.SoftmaxCeRowsF32, vocabulary) is not { } f)
         {
             base.SoftmaxCrossEntropyRowsKernel(logits, targets, weights, losses, rows, vocabulary, scale);
             return;

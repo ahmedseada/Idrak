@@ -57,9 +57,10 @@ internal sealed unsafe partial class HipBackend
     private volatile bool _kernelsTried;
 
     /// <summary>
-    /// HIP's kernels loaded on a device: one module of every kernel in <see cref="GcnKernels.All"/>, its functions by name
-    /// (each with its metadata's arguments), the target and format the runtime took, and how the load went (from the
-    /// cache or assembled, its times and the code object's size). <see cref="Dispose"/> unloads the module.
+    /// HIP's kernels loaded on a device: one module of every kernel in <see cref="GcnKernels.All"/>, its functions at their
+    /// kernels' indices there (each with its metadata's arguments; null where the load's check left one out), the target
+    /// and format the runtime took, and how the load went (from the cache or assembled, its times and the code object's
+    /// size). A plugin kernel's set holds its one function. <see cref="Dispose"/> unloads the module.
     /// </summary>
     internal sealed class GcnKernelSet : IDisposable
     {
@@ -67,7 +68,7 @@ internal sealed unsafe partial class HipBackend
         private IntPtr _module;
         private GCHandle _image;
 
-        internal GcnKernelSet(HipBackend backend, IntPtr module, GCHandle image, Dictionary<string, GcnFunction> functions, GcnIsaVersion target, int format,
+        internal GcnKernelSet(HipBackend backend, IntPtr module, GCHandle image, GcnFunction?[] functions, GcnIsaVersion target, int format,
             int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, string refused, string withheld = "")
         {
             Withheld = withheld;
@@ -75,6 +76,11 @@ internal sealed unsafe partial class HipBackend
             _module = module;
             _image = image;
             Functions = functions;
+            foreach (var function in functions)
+            {
+                Loaded += function is null ? 0 : 1;
+            }
+
             Target = target;
             Format = format;
             Bytes = bytes;
@@ -84,8 +90,11 @@ internal sealed unsafe partial class HipBackend
             Refused = refused;
         }
 
-        /// <summary>The kernels by name.</summary>
-        public IReadOnlyDictionary<string, GcnFunction> Functions { get; }
+        /// <summary>The kernels at their indices in <see cref="GcnKernels.All"/> (a plugin's set: its one), null where one is not loaded.</summary>
+        public IReadOnlyList<GcnFunction?> Functions { get; }
+
+        /// <summary>How many of the kernels loaded.</summary>
+        public int Loaded { get; }
 
         /// <summary>The target the code object was written for (the device's reported one).</summary>
         public GcnIsaVersion Target { get; }
@@ -298,10 +307,11 @@ internal sealed unsafe partial class HipBackend
                     if (withheld.Length > 0)
                     {
                         ReportKernelsFailed(string.Create(CultureInfo.InvariantCulture,
-                            $"Idrak's GCN code object for {isa} keeps {functions.Count} of its {all.Count} kernels; the operations of the others take the host fallback: {withheld}"));
+                            $"Idrak's GCN code object for {isa} keeps {functions.Length} of its {all.Count} kernels; the operations of the others take the host fallback: {withheld}"));
                     }
 
-                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString(), withheld);
+                    return new GcnKernelSet(this, module, pinned, BySlot(all, layouts, functions), isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start),
+                        refused.ToString(), withheld);
                 }
 
                 if (cached)
@@ -406,11 +416,28 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    // The runtime's load of one code object and the lookup of each function; false with the runtime's error.
-    private bool TryLoadSet(byte[] image, IReadOnlyList<GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
-        out Dictionary<string, GcnFunction> functions, out string? error)
+    // The loaded functions at their kernels' indices in `all` (the layouts are a subsequence of it, in its order; one the
+    // load's check left out stays null).
+    private static GcnFunction?[] BySlot(IReadOnlyList<GcnKernelSource> all, IReadOnlyList<GcnKernelLayout> layouts, GcnFunction[] functions)
     {
-        functions = new Dictionary<string, GcnFunction>(layouts.Count, StringComparer.Ordinal);
+        var slots = new GcnFunction?[all.Count];
+        for (int k = 0, l = 0; k < all.Count && l < layouts.Count; k++)
+        {
+            if (string.Equals(all[k].Name, layouts[l].Name, StringComparison.Ordinal))
+            {
+                slots[k] = functions[l++];
+            }
+        }
+
+        return slots;
+    }
+
+    // The runtime's load of one code object and the lookup of each function (in the layouts' order); false with the
+    // runtime's error.
+    private bool TryLoadSet(byte[] image, IReadOnlyList<GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
+        out GcnFunction[] functions, out string? error)
+    {
+        functions = new GcnFunction[layouts.Count];
         pinned = GCHandle.Alloc(image, GCHandleType.Pinned);
         IntPtr loaded = IntPtr.Zero;
         int result = hipModuleLoadData(&loaded, (void*)pinned.AddrOfPinnedObject());
@@ -422,8 +449,9 @@ internal sealed unsafe partial class HipBackend
         }
         else
         {
-            foreach (var layout in layouts)
+            for (int l = 0; l < layouts.Count; l++)
             {
+                var layout = layouts[l];
                 byte[] name = Encoding.UTF8.GetBytes(layout.Name + "\0");
                 IntPtr function = IntPtr.Zero;
                 fixed (byte* p = name)
@@ -437,7 +465,7 @@ internal sealed unsafe partial class HipBackend
                     break;
                 }
 
-                functions[layout.Name] = new GcnFunction(this, function, layout, isa, format);
+                functions[l] = new GcnFunction(this, function, layout, isa, format);
             }
         }
 
@@ -453,12 +481,12 @@ internal sealed unsafe partial class HipBackend
 
         pinned.Free();
         module = IntPtr.Zero;
-        functions.Clear();
+        functions = [];
         return false;
     }
 
-    /// <summary>The kernel <paramref name="name"/> of the loaded set, or null when the kernels are unavailable.</summary>
-    private GcnFunction? Gcn(string name) => KernelSet is { } set && set.Functions.TryGetValue(name, out var function) ? function : null;
+    /// <summary>The kernel <paramref name="kernel"/> of the loaded set (its slot, by its index in GcnKernels.All), or null when the kernels are unavailable or it is not loaded.</summary>
+    private GcnFunction? Gcn(GcnKernelRef kernel) => KernelSet is { } set ? set.Functions[kernel.Index] : null;
 
     /// <summary>
     /// Launches <paramref name="function"/> over <paramref name="blocks"/> × <paramref name="blocksY"/> blocks of the block

@@ -32,7 +32,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
                    + $"({GcnKernels.AttentionLdsBytes:N0})";
         }
 
-        return Gcn("kv_write_h") is null || Gcn("attention_decode_h") is null || Gcn("attention_spans_h") is null || Gcn("attention_merge_f32") is null
+        return Gcn(Kernel.KvWriteH) is null || Gcn(Kernel.AttentionDecodeH) is null || Gcn(Kernel.AttentionSpansH) is null || Gcn(Kernel.AttentionMergeF32) is null
             ? $"{Name} holds no float16 key/value cache: its kernels are unavailable ({KernelsUnavailableReason})" : null;
     }
 
@@ -64,7 +64,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
             return;
         }
 
-        if (capacity <= 0 || !ShapeFits(2 * n, (long)heads * capacity * words) || Gcn("kv_write_h") is not { } f)
+        if (capacity <= 0 || !ShapeFits(2 * n, (long)heads * capacity * words) || Gcn(Kernel.KvWriteH) is not { } f)
         {
             throw new NotSupportedException($"A float16 cache write of {heads} heads x {steps} steps of head size {dim} into a capacity of {capacity} passes "
                                             + $"the 32-bit offsets of {Name}'s kernels.");
@@ -77,7 +77,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         HalfFits(dim);
-        if (!CacheAttention("attention_decode_h", q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, half: true))
+        if (!CacheAttention(Kernel.AttentionDecodeH, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, half: true))
         {
             throw new NotSupportedException($"Decoding over a float16 cache of {heads} heads x {rowsPerHead} rows ({steps} steps), capacity {capacity}, head size "
                                             + $"{dim}: no pass on {Name} (no steps or capacity, or past its kernels' 32-bit offsets or grid).");
@@ -93,7 +93,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         AttentionVariant variant)
     {
         HalfFits(dim);
-        CacheSpans("attention_spans_h", "float16", dim / 2, q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim,
+        CacheSpans(Kernel.AttentionSpansH, "float16", dim / 2, q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim,
             biasRows, biasColumns, scale, variant);
     }
 
@@ -101,7 +101,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
     // dim] and the cache [kvHeads, capacity] rows: from the tables (flags bit 0) or causal from the position, its split
     // measured either way (DecodeSplit); with the bias, flags bit 1. Absent pointers are 0 (never read).
     // Refused naming why where the kernel cannot take it (no host path holds such a cache).
-    private void CacheSpans(string kernel, string what, int words, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
+    private void CacheSpans(GcnKernelRef kernel, string what, int words, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
         Storage? bias, Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
         AttentionVariant variant)
     {
@@ -116,7 +116,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         }
 
         long all = (long)heads * rows;
-        if (AttentionKernel(kernel, dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || capacity <= 0 || all > int.MaxValue
+        if (AttentionKernel(kernel, dim) is not { } function || Gcn(Kernel.AttentionMergeF32) is not { } merge || capacity <= 0 || all > int.MaxValue
             || all * dim >= 1L << 31 || (long)capacity * words * sizeof(float) >= 1L << 32 || (long)kvHeads * capacity * words >= 1L << 31
             || SplitsFor((int)all, capacity, dim) is not { } split)
         {
@@ -138,7 +138,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         bool tables = starts is not null;
         var launch = new SplitLaunch(function, merge, (int)all, capacity, dim, Math.Max(1, steps), 9, tables ? -1 : 5, ChunkArgument, P(y), 0UL,
             (heads, rows, 0, rows * dim, dim));
-        split = DecodeSplit(DecodeSplitVariant(kernel, variant, capacity, logSumExp: false, tables, bias is not null), launch, arguments, split);
+        split = DecodeSplit(DecodeSplitVariant(kernel.Name, variant, capacity, logSumExp: false, tables, bias is not null), launch, arguments, split);
         arguments[ChunkArgument] = U(split.Chunk);
         arguments[ChunkArgument + 1] = U(split.Splits);
 

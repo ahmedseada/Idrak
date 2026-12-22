@@ -57,7 +57,7 @@ internal sealed unsafe partial class HipBackend
     };
 
     // A row kernel for `rows` × `cols`, or null: the kernels unavailable, or rows of no columns.
-    private GcnFunction? RowKernel(string name, int cols) => cols > 0 ? Gcn(name) : null;
+    private GcnFunction? RowKernel(GcnKernelRef kernel, int cols) => cols > 0 ? Gcn(kernel) : null;
 
     // Launches a row kernel over min(rows, the device's grid) blocks, labelled for the profile with its shape and work.
     private void LaunchRows(GcnFunction function, int rows, int cols, double flopsPerElement, params ReadOnlySpan<ulong> values)
@@ -77,7 +77,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void RmsNormKernel(Storage x, Storage y, Storage inv, int rows, int cols, float eps)
     {
-        if (RowKernel("rms_norm_f32", cols) is not { } f)
+        if (RowKernel(Kernel.RmsNormF32, cols) is not { } f)
         {
             base.RmsNormKernel(x, y, inv, rows, cols, eps);
             return;
@@ -98,7 +98,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (StoredOperand(gain) || RowKernel("rms_norm_affine_f32", cols) is not { } f)
+        if (StoredOperand(gain) || RowKernel(Kernel.RmsNormAffineF32, cols) is not { } f)
         {
             base.RmsNormAffineKernel(x, gain, y, rows, cols, eps, offset);
             return;
@@ -120,7 +120,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_fused_f32", cols) is not { } f)
+        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel(Kernel.LayernormFusedF32, cols) is not { } f)
         {
             base.LayerNormFusedKernel(x, gamma, beta, y, rows, cols, eps);
             return;
@@ -138,7 +138,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel("layernorm_train_f32", cols) is not { } f)
+        if (StoredOperand(gamma) || StoredOperand(beta) || RowKernel(Kernel.LayernormTrainF32, cols) is not { } f)
         {
             base.LayerNormTrainKernel(x, gamma, beta, y, stats, rows, cols, eps);
             return;
@@ -153,9 +153,9 @@ internal sealed unsafe partial class HipBackend
         int chunks = (int)(((long)Math.Max(rows, 0) + ParameterChunk - 1) / ParameterChunk);
         // A gamma stored as its type: its type's own backward kernel (gamma read through it); the parameters' kernels read no gamma.
         var stored = StoredOperand(gamma) && cols > 0 ? StoredOperandKernel(gamma, GcnKernels.StoredLayerNormBackward) : null;
-        var backward = stored is ({ } typedBackward, _) ? typedBackward : RowKernel("layernorm_bwd_f32", cols);
-        var parameters = RowKernel("layernorm_bwd_params_f32", cols);
-        var fold = RowKernel("fold_chunks_f32", cols);
+        var backward = stored is ({ } typedBackward, _) ? typedBackward : RowKernel(Kernel.LayernormBwdF32, cols);
+        var parameters = RowKernel(Kernel.LayernormBwdParamsF32, cols);
+        var fold = RowKernel(Kernel.FoldChunksF32, cols);
         if (StoredOperand(gamma) && stored is null || backward is null || parameters is null || fold is null || chunks > DeviceLimits.MaxGridDimY || 2L * chunks * cols > int.MaxValue)
         {
             // A gamma stored as its type (the kernels read float32 words), no kernels, rows of no columns, more chunks than
@@ -223,7 +223,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void SoftmaxKernel(Storage x, Storage y, int rows, int cols, bool log)
     {
-        if (RowKernel("softmax_f32", cols) is not { } f)
+        if (RowKernel(Kernel.SoftmaxF32, cols) is not { } f)
         {
             base.SoftmaxKernel(x, y, rows, cols, log);
             return;
@@ -234,7 +234,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ScaleMaskSoftmaxKernel(Storage x, Storage? mask, Storage y, int rows, int cols, int maskRows, float scale)
     {
-        if (RowKernel("scale_mask_softmax_f32", cols) is not { } f)
+        if (RowKernel(Kernel.ScaleMaskSoftmaxF32, cols) is not { } f)
         {
             base.ScaleMaskSoftmaxKernel(x, mask, y, rows, cols, maskRows, scale);
             return;
@@ -248,7 +248,7 @@ internal sealed unsafe partial class HipBackend
     [ReadsStored(nameof(indices))]
     public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
-        if (RowKernel("log_softmax_topk_f32", cols) is not { } f || k < 0 || !IndexWords(indices))
+        if (RowKernel(Kernel.LogSoftmaxTopkF32, cols) is not { } f || k < 0 || !IndexWords(indices))
         {
             // The kernel writes int32 columns: float32 or 64-bit ones are the host's (Backend.IndexWords).
             base.LogSoftmaxTopKKernel(x, values, indices, rows, cols, k);

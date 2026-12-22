@@ -326,7 +326,7 @@ internal abstract partial class DesktopTests
                     return false;
                 }
 
-                b.Row(pass == 0 ? $"the kernel set ({set.Functions.Count} kernels), assembled and loaded (cold)" : "the kernel set, read from the cache and loaded (warm)",
+                b.Row(pass == 0 ? $"the kernel set ({set.Loaded} kernels), assembled and loaded (cold)" : "the kernel set, read from the cache and loaded (warm)",
                     pass == 0 ? $"{ms:F1} ms (assembly {set.Assembly.TotalMilliseconds:F1} ms), {set.Bytes:N0} bytes, format {set.Format}, {set.Target}"
                         : $"{ms:F1} ms{(set.FromCache ? "" : " (NOT from the cache)")}");
             }

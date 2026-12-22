@@ -73,21 +73,24 @@ internal sealed unsafe partial class HipBackend
     };
 
     /// <summary>The backward kernel of a unary operation, or null for one without (CUDA's set; sign's gradient is zero).</summary>
-    internal static string? UnaryBackwardKernelName(UnaryOp op) => op switch
+    internal static string? UnaryBackwardKernelName(UnaryOp op) => UnaryBackwardKernel(op)?.Name;
+
+    // The unary operation's backward kernel, or null where none here computes it.
+    private static GcnKernelRef? UnaryBackwardKernel(UnaryOp op) => op switch
     {
-        UnaryOp.Sigmoid => "sigmoid_bwd_f32",
-        UnaryOp.Tanh => "tanh_bwd_f32",
-        UnaryOp.Relu => "relu_bwd_f32",
-        UnaryOp.Square => "square_bwd_f32",
-        UnaryOp.Abs => "abs_bwd_f32",
-        UnaryOp.Exp => "exp_bwd_f32",
-        UnaryOp.Log => "log_bwd_f32",
-        UnaryOp.Gelu => "gelu_bwd_f32",
-        UnaryOp.Sqrt => "sqrt_bwd_f32",
-        UnaryOp.Sin => "sin_bwd_f32",
-        UnaryOp.Cos => "cos_bwd_f32",
-        UnaryOp.Silu => "silu_bwd_f32",
-        UnaryOp.GeluErf => "gelu_erf_bwd_f32",
+        UnaryOp.Sigmoid => Kernel.SigmoidBwdF32,
+        UnaryOp.Tanh => Kernel.TanhBwdF32,
+        UnaryOp.Relu => Kernel.ReluBwdF32,
+        UnaryOp.Square => Kernel.SquareBwdF32,
+        UnaryOp.Abs => Kernel.AbsBwdF32,
+        UnaryOp.Exp => Kernel.ExpBwdF32,
+        UnaryOp.Log => Kernel.LogBwdF32,
+        UnaryOp.Gelu => Kernel.GeluBwdF32,
+        UnaryOp.Sqrt => Kernel.SqrtBwdF32,
+        UnaryOp.Sin => Kernel.SinBwdF32,
+        UnaryOp.Cos => Kernel.CosBwdF32,
+        UnaryOp.Silu => Kernel.SiluBwdF32,
+        UnaryOp.GeluErf => Kernel.GeluErfBwdF32,
         _ => null,
     };
 
@@ -114,7 +117,7 @@ internal sealed unsafe partial class HipBackend
             return;                                                                 // sign's gradient is zero: dx stays as it is
         }
 
-        if (PointwiseKernel(UnaryBackwardKernelName(op), n) is not { } f)
+        if (PointwiseKernel(UnaryBackwardKernel(op), n) is not { } f)
         {
             base.UnaryBackwardKernel(op, x, y, dy, dx, n);
             return;
@@ -125,7 +128,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ExtremumBackwardKernel(BinaryOp op, Storage a, Storage b, Storage dy, Storage? da, Storage? db, int n)
     {
-        if (op is not (BinaryOp.Maximum or BinaryOp.Minimum) || PointwiseKernel("extremum_bwd_f32", n) is not { } f)
+        if (op is not (BinaryOp.Maximum or BinaryOp.Minimum) || PointwiseKernel(Kernel.ExtremumBwdF32, n) is not { } f)
         {
             base.ExtremumBackwardKernel(op, a, b, dy, da, db, n);
             return;
@@ -145,7 +148,7 @@ internal sealed unsafe partial class HipBackend
             return;                                                                 // a constant: no gradient (not 0 · x^-1, NaN at 0)
         }
 
-        if (PointwiseKernel("pow_bwd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.PowBwdF32, n) is not { } f)
         {
             base.PowBackwardKernel(x, dy, dx, n, exponent);
             return;
@@ -157,7 +160,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ClampBackwardKernel(Storage x, Storage dy, Storage dx, int n, float min, float max)
     {
-        if (PointwiseKernel("clamp_bwd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.ClampBwdF32, n) is not { } f)
         {
             base.ClampBackwardKernel(x, dy, dx, n, min, max);
             return;
@@ -168,7 +171,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void LeakyReluBackwardKernel(Storage x, Storage dy, Storage dx, int n, float slope)
     {
-        if (PointwiseKernel("leaky_relu_bwd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.LeakyReluBwdF32, n) is not { } f)
         {
             base.LeakyReluBackwardKernel(x, dy, dx, n, slope);
             return;
@@ -179,7 +182,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void WhereBackwardKernel(Storage condition, Storage dy, Storage? da, Storage? db, int n)
     {
-        if (PointwiseKernel("where_bwd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.WhereBwdF32, n) is not { } f)
         {
             base.WhereBackwardKernel(condition, dy, da, db, n);
             return;
@@ -194,7 +197,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags)
     {
-        if (PointwiseKernel("gated_act_bwd_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.GatedActBwdF32, n) is not { } f)
         {
             base.GatedActivationBackwardKernel(gate, up, dy, dgate, dup, n, kind, flags);
             return;
@@ -208,7 +211,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void SoftmaxBackwardKernel(Storage y, Storage dy, Storage dx, int rows, int cols, bool log)
     {
-        if (RowKernel("softmax_bwd_f32", cols) is not { } f)
+        if (RowKernel(Kernel.SoftmaxBwdF32, cols) is not { } f)
         {
             base.SoftmaxBackwardKernel(y, dy, dx, rows, cols, log);
             return;
@@ -219,7 +222,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void RmsNormBackwardKernel(Storage dy, Storage y, Storage inv, Storage dx, int rows, int cols)
     {
-        if (RowKernel("rms_norm_backward_f32", cols) is not { } f)
+        if (RowKernel(Kernel.RmsNormBackwardF32, cols) is not { } f)
         {
             base.RmsNormBackwardKernel(dy, y, inv, dx, rows, cols);
             return;
@@ -231,7 +234,7 @@ internal sealed unsafe partial class HipBackend
     public override void NormBackwardKernel(Storage dxhat, Storage xhat, Storage sum1, Storage sum2, Storage invStd, Storage dx, int outer, int groups, int inner)
     {
         long n = (long)outer * groups * inner;
-        if (groups <= 0 || inner <= 0 || PointwiseKernel("norm_bwd_f32", n) is not { } f)
+        if (groups <= 0 || inner <= 0 || PointwiseKernel(Kernel.NormBwdF32, n) is not { } f)
         {
             base.NormBackwardKernel(dxhat, xhat, sum1, sum2, invStd, dx, outer, groups, inner);
             return;
@@ -250,7 +253,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (PointwiseKernel("sgd_momentum_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.SgdMomentumF32, n) is not { } f)
         {
             base.SgdStepKernel(p, g, v, n, lr, momentum);
             return;
@@ -261,7 +264,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AdamStepKernel(Storage p, Storage g, Storage m, Storage v, int n, float lr, float beta1, float beta2, float eps)
     {
-        if (PointwiseKernel("adam_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.AdamF32, n) is not { } f)
         {
             base.AdamStepKernel(p, g, m, v, n, lr, beta1, beta2, eps);
             return;
@@ -298,8 +301,8 @@ internal sealed unsafe partial class HipBackend
     public override bool FusedAdamWKernel(ReadOnlySpan<(Storage P, Storage G, Storage M, Storage V, int N)> tensors, ref IDisposable? cache, float maxNorm,
         float lr, float decay, float beta1, float beta2, float eps, bool zeroGradients)
     {
-        if (tensors.Length == 0 || Gcn("multi_adamw_f32") is not { } adam || Gcn("multi_sumsq_f32") is not { } sumSquares || Gcn("sum_blocks_f32") is not { } blocksSum
-            || Gcn("clip_factor_f32") is null)
+        if (tensors.Length == 0 || Gcn(Kernel.MultiAdamwF32) is not { } adam || Gcn(Kernel.MultiSumsqF32) is not { } sumSquares || Gcn(Kernel.SumBlocksF32) is not { } blocksSum
+            || Gcn(Kernel.ClipFactorF32) is null)
         {
             return false;
         }
@@ -404,7 +407,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ClipFactorKernel(Storage sumSquares, Storage factor, float maxNorm)
     {
-        if (Gcn("clip_factor_f32") is not { } f)
+        if (Gcn(Kernel.ClipFactorF32) is not { } f)
         {
             base.ClipFactorKernel(sumSquares, factor, maxNorm);
             return;
@@ -415,7 +418,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void DropoutKernel(Storage x, Storage y, int n, float p, uint seed)
     {
-        if (PointwiseKernel("dropout_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.DropoutF32, n) is not { } f)
         {
             base.DropoutKernel(x, y, n, p, seed);
             return;
@@ -426,7 +429,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AddDropoutKernel(Storage residual, Storage x, Storage output, int n, float p, uint seed)
     {
-        if (PointwiseKernel("add_dropout_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.AddDropoutF32, n) is not { } f)
         {
             base.AddDropoutKernel(residual, x, output, n, p, seed);
             return;
@@ -437,7 +440,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void DropoutBackwardKernel(Storage dy, Storage dx, int n, float p, uint seed)
     {
-        if (PointwiseKernel("dropout_f32", n) is not { } f)
+        if (PointwiseKernel(Kernel.DropoutF32, n) is not { } f)
         {
             base.DropoutBackwardKernel(dy, dx, n, p, seed);
             return;
@@ -456,7 +459,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (cols <= 0 || (long)rows * cols >= GcnKernels.PointwiseMostElements || Gcn("sum_rows_f32") is not { } f)
+        if (cols <= 0 || (long)rows * cols >= GcnKernels.PointwiseMostElements || Gcn(Kernel.SumRowsF32) is not { } f)
         {
             base.SumRowsKernel(x, y, rows, cols);
             return;
@@ -470,7 +473,7 @@ internal sealed unsafe partial class HipBackend
     {
         int chunks = (int)(((long)Math.Max(rows, 0) + ColumnChunk - 1) / ColumnChunk);
         if (cols <= 0 || rows <= 0 || offset < 0 || ld < cols || (long)chunks * cols >= GcnKernels.PointwiseMostElements || chunks > DeviceLimits.MaxGridDimY
-            || Gcn("sum_cols_strided_f32") is not { } f || Gcn("fold_chunks_f32") is not { } fold)
+            || Gcn(Kernel.SumColsStridedF32) is not { } f || Gcn(Kernel.FoldChunksF32) is not { } fold)
         {
             base.SumColumnsKernel(x, offset, ld, y, rows, cols);
             return;
@@ -496,7 +499,7 @@ internal sealed unsafe partial class HipBackend
     // block order (rule 86: the same bits on every run and card).
     public override void SumKernel(Storage x, Storage result, int n, float scale)
     {
-        if (n >= GcnKernels.PointwiseMostElements || Gcn("sum_f32") is not { } f || Gcn("sum_blocks_f32") is not { } blocksSum)
+        if (n >= GcnKernels.PointwiseMostElements || Gcn(Kernel.SumF32) is not { } f || Gcn(Kernel.SumBlocksF32) is not { } blocksSum)
         {
             base.SumKernel(x, result, n, scale);
             return;
@@ -536,7 +539,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (n >= GcnKernels.PointwiseMostElements || Gcn("sumsq_f32") is not { } f || Gcn("sum_blocks_f32") is not { } blocksSum)
+        if (n >= GcnKernels.PointwiseMostElements || Gcn(Kernel.SumsqF32) is not { } f || Gcn(Kernel.SumBlocksF32) is not { } blocksSum)
         {
             base.SumSquaresKernel(x, total, n);
             return;
@@ -571,7 +574,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (inner == 1 && dim >= GcnKernels.SumAxisRowLanes && Gcn("sum_axis_rows_f32") is { } rows)
+        if (inner == 1 && dim >= GcnKernels.SumAxisRowLanes && Gcn(Kernel.SumAxisRowsF32) is { } rows)
         {
             // A sum along the last axis, where CUDA takes it (dim of a warp or more): 32 work-items a row read it coalesced,
             // where the thread-per-output kernel reads each row serially with its neighbours a whole row apart; n = the
@@ -582,7 +585,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (PointwiseKernel("sum_axis_f32", (long)outer * inner) is not { } f)
+        if (PointwiseKernel(Kernel.SumAxisF32, (long)outer * inner) is not { } f)
         {
             base.SumAxisKernel(x, y, outer, dim, inner, scale, accumulate);
             return;
@@ -600,7 +603,7 @@ internal sealed unsafe partial class HipBackend
     public override void BroadcastAxisKernel(Storage dy, Storage dx, int outer, int dim, int inner, float scale)
     {
         long n = (long)outer * dim * inner;
-        if (dim <= 0 || inner <= 0 || PointwiseKernel("broadcast_axis_f32", n) is not { } f)
+        if (dim <= 0 || inner <= 0 || PointwiseKernel(Kernel.BroadcastAxisF32, n) is not { } f)
         {
             base.BroadcastAxisKernel(dy, dx, outer, dim, inner, scale);
             return;
@@ -635,7 +638,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!IndexWords(indices) || !ChainAndWalk("scatter_chain_u32", "scatter_walk_f32", dy, indices, dtable, count, dim, vocabulary))
+        if (!IndexWords(indices) || !ChainAndWalk(Kernel.ScatterChainU32, Kernel.ScatterWalkF32, dy, indices, dtable, count, dim, vocabulary))
         {
             base.ScatterAddKernel(dy, indices, dtable, count, dim, vocabulary);
         }
@@ -648,7 +651,7 @@ internal sealed unsafe partial class HipBackend
     // windows; this one is for parity with CUDA (its chain pass compares positions with each other: count² at worst).
     public override void MaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int count)
     {
-        if (count > 0 && !ChainAndWalk("maxpool_bwd_chain_u32", "maxpool_bwd_walk_f32", dy, argmax, dx, count, 1, dx.Length))
+        if (count > 0 && !ChainAndWalk(Kernel.MaxpoolBwdChainU32, Kernel.MaxpoolBwdWalkF32, dy, argmax, dx, count, 1, dx.Length))
         {
             base.MaxPoolBackwardKernel(dy, argmax, dx, count);
         }
@@ -656,7 +659,7 @@ internal sealed unsafe partial class HipBackend
 
     // dtable[indices[i]] += dy[i]'s rows of `dim` through the chain kernel `chainName` and the walk kernel `walkName`;
     // false when the kernels are unavailable or the sizes past them (the caller takes the host).
-    private bool ChainAndWalk(string chainName, string walkName, Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
+    private bool ChainAndWalk(GcnKernelRef chainName, GcnKernelRef walkName, Storage dy, Storage indices, Storage dtable, int count, int dim, int vocabulary)
     {
         long n = (long)count * dim;
         if (count < 0 || dim < 0 || vocabulary <= 0 || (long)vocabulary * dim >= GcnKernels.PointwiseMostElements || PointwiseKernel(walkName, n) is not { } walk
@@ -709,8 +712,8 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!GroupsFit(outer, groups, inner) || Gcn("norm_stats_f32") is not { } single || Gcn("norm_stats_part_f32") is not { } part
-            || Gcn("norm_stats_final_f32") is not { } final)
+        if (!GroupsFit(outer, groups, inner) || Gcn(Kernel.NormStatsF32) is not { } single || Gcn(Kernel.NormStatsPartF32) is not { } part
+            || Gcn(Kernel.NormStatsFinalF32) is not { } final)
         {
             base.NormStatsKernel(x, mean, variance, invStd, outer, groups, inner, eps);
             return;
@@ -745,8 +748,8 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!GroupsFit(outer, groups, inner) || Gcn("group_reduce_f32") is not { } single || Gcn("group_reduce_part_f32") is not { } part
-            || Gcn("group_reduce_final_f32") is not { } final)
+        if (!GroupsFit(outer, groups, inner) || Gcn(Kernel.GroupReduceF32) is not { } single || Gcn(Kernel.GroupReducePartF32) is not { } part
+            || Gcn(Kernel.GroupReduceFinalF32) is not { } final)
         {
             base.GroupReduceKernel(a, b, sumA, sumAB, outer, groups, inner);
             return;
@@ -779,7 +782,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void NormApplyKernel(Storage x, Storage mean, Storage invStd, Storage y, int outer, int groups, int inner)
     {
-        if (!GroupsFit(outer, groups, inner) || PointwiseKernel("norm_apply_f32", (long)outer * groups * inner) is not { } f)
+        if (!GroupsFit(outer, groups, inner) || PointwiseKernel(Kernel.NormApplyF32, (long)outer * groups * inner) is not { } f)
         {
             base.NormApplyKernel(x, mean, invStd, y, outer, groups, inner);
             return;
@@ -805,7 +808,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (groups <= 0 || inner <= 0 || StoredOperand(scale) || StoredOperand(shift) || PointwiseKernel("group_scale_shift_f32", n) is not { } f)
+        if (groups <= 0 || inner <= 0 || StoredOperand(scale) || StoredOperand(shift) || PointwiseKernel(Kernel.GroupScaleShiftF32, n) is not { } f)
         {
             base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);
             return;
@@ -817,7 +820,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void WeightNormKernel(Storage gain, Storage direction, Storage weight, int rows, int columns)
     {
-        if (RowKernel("weight_norm_f32", columns) is not { } f)
+        if (RowKernel(Kernel.WeightNormF32, columns) is not { } f)
         {
             base.WeightNormKernel(gain, direction, weight, rows, columns);
             return;
@@ -834,7 +837,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (RowKernel("weight_norm_bwd_f32", columns) is not { } f)
+        if (RowKernel(Kernel.WeightNormBwdF32, columns) is not { } f)
         {
             base.WeightNormBackwardKernel(gain, direction, dweight, dgain, ddirection, rows, columns);
             return;

@@ -101,7 +101,7 @@ internal sealed unsafe partial class HipBackend
     public override void Im2ColKernel(Storage x, Storage cols, in ConvGeometry g)
     {
         long n = (long)g.Positions * g.PatchSize;
-        if (!KernelSizes([n, InputCount(g)], [g.PatchSize, g.KW, g.OW, g.OH, g.KH]) || Gcn("im2col_f32") is not { } f)
+        if (!KernelSizes([n, InputCount(g)], [g.PatchSize, g.KW, g.OW, g.OH, g.KH]) || Gcn(Kernel.Im2colF32) is not { } f)
         {
             base.Im2ColKernel(x, cols, in g);
             return;
@@ -115,7 +115,7 @@ internal sealed unsafe partial class HipBackend
     public override void Col2ImKernel(Storage dcols, Storage dx, in ConvGeometry g)
     {
         long n = InputCount(g);
-        if (!KernelSizes([n, (long)g.Positions * g.PatchSize], [g.W, g.H, g.C, g.SH, g.SW]) || Gcn("col2im_f32") is not { } f)
+        if (!KernelSizes([n, (long)g.Positions * g.PatchSize], [g.W, g.H, g.C, g.SH, g.SW]) || Gcn(Kernel.Col2imF32) is not { } f)
         {
             base.Col2ImKernel(dcols, dx, in g);
             return;
@@ -130,7 +130,7 @@ internal sealed unsafe partial class HipBackend
     public override void MaxPoolKernel(Storage x, Storage y, Storage argmax, in ConvGeometry g)
     {
         long n = OutputCount(g, g.C);
-        if (!KernelSizes([n, InputCount(g)], [g.OW, g.OH]) || Gcn("maxpool_f32") is not { } f)
+        if (!KernelSizes([n, InputCount(g)], [g.OW, g.OH]) || Gcn(Kernel.MaxpoolF32) is not { } f)
         {
             base.MaxPoolKernel(x, y, argmax, in g);
             return;
@@ -144,7 +144,7 @@ internal sealed unsafe partial class HipBackend
     public override void MaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, in ConvGeometry g)
     {
         long n = InputCount(g);
-        if (!KernelSizes([n, OutputCount(g, g.C)], [g.W, g.H, g.SH, g.SW]) || Gcn("maxpool_bwd_gather_f32") is not { } f)
+        if (!KernelSizes([n, OutputCount(g, g.C)], [g.W, g.H, g.SH, g.SW]) || Gcn(Kernel.MaxpoolBwdGatherF32) is not { } f)
         {
             base.MaxPoolBackwardKernel(dy, argmax, dx, in g);
             return;
@@ -157,7 +157,7 @@ internal sealed unsafe partial class HipBackend
     public override void AvgPoolKernel(Storage x, Storage y, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
         long n = OutputCount(g, g.C);
-        if (!KernelSizes([n, InputCount(g)], [g.OW, g.OH]) || Gcn("avgpool_f32") is not { } f)
+        if (!KernelSizes([n, InputCount(g)], [g.OW, g.OH]) || Gcn(Kernel.AvgpoolF32) is not { } f)
         {
             base.AvgPoolKernel(x, y, in g, countIncludePad, padBottom, padRight);
             return;
@@ -170,7 +170,7 @@ internal sealed unsafe partial class HipBackend
     public override void AvgPoolBackwardKernel(Storage dy, Storage dx, in ConvGeometry g, bool countIncludePad, int padBottom, int padRight)
     {
         long n = InputCount(g);
-        if (!KernelSizes([n, OutputCount(g, g.C)], [g.W, g.H, g.SH, g.SW]) || Gcn("avgpool_bwd_f32") is not { } f)
+        if (!KernelSizes([n, OutputCount(g, g.C)], [g.W, g.H, g.SH, g.SW]) || Gcn(Kernel.AvgpoolBwdF32) is not { } f)
         {
             base.AvgPoolBackwardKernel(dy, dx, in g, countIncludePad, padBottom, padRight);
             return;
@@ -188,7 +188,7 @@ internal sealed unsafe partial class HipBackend
         long n = (long)planes * outHeight * outWidth;
         long taps = (long)outWidth * (xTaps + 2) + (long)outHeight * (yTaps + 2);
         if (!KernelSizes([n, (long)planes * height * width, taps], [outWidth, outHeight, height, width]) || xTaps < 0 || yTaps < 0
-            || Gcn("resize_normalize_f32") is not { } f)
+            || Gcn(Kernel.ResizeNormalizeF32) is not { } f)
         {
             base.ResizeNormalizeKernel(x, coefficients, values, y, planes, channels, height, width, outHeight, outWidth, xTaps, yTaps, bytes);
             return;
@@ -203,7 +203,7 @@ internal sealed unsafe partial class HipBackend
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
         long n = (long)planes * outHeight * outWidth;
-        if (!KernelSizes([n, (long)planes * height * width], [outWidth, outHeight, height, width]) || Gcn("interpolate_f32") is not { } f)
+        if (!KernelSizes([n, (long)planes * height * width], [outWidth, outHeight, height, width]) || Gcn(Kernel.InterpolateF32) is not { } f)
         {
             base.Interpolate2dKernel(x, y, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
             return;
@@ -217,7 +217,7 @@ internal sealed unsafe partial class HipBackend
         bool alignCorners, float scaleHeight, float scaleWidth)
     {
         long n = (long)planes * height * width;
-        if (!KernelSizes([n, (long)planes * outHeight * outWidth], [outWidth, outHeight, height, width]) || Gcn("interpolate_bwd_f32") is not { } f)
+        if (!KernelSizes([n, (long)planes * outHeight * outWidth], [outWidth, outHeight, height, width]) || Gcn(Kernel.InterpolateBwdF32) is not { } f)
         {
             base.Interpolate2dBackwardKernel(dy, dx, planes, height, width, outHeight, outWidth, mode, alignCorners, scaleHeight, scaleWidth);
             return;
@@ -237,7 +237,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AdaptiveAvgPoolKernel(Storage x, Storage y, int planes, int height, int width, int outHeight, int outWidth)
     {
-        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn("adaptive_avgpool_f32") is not { } f)
+        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn(Kernel.AdaptiveAvgpoolF32) is not { } f)
         {
             base.AdaptiveAvgPoolKernel(x, y, planes, height, width, outHeight, outWidth);
             return;
@@ -250,7 +250,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AdaptiveAvgPoolBackwardKernel(Storage dy, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
-        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn("adaptive_avgpool_bwd_f32") is not { } f)
+        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn(Kernel.AdaptiveAvgpoolBwdF32) is not { } f)
         {
             base.AdaptiveAvgPoolBackwardKernel(dy, dx, planes, height, width, outHeight, outWidth);
             return;
@@ -262,7 +262,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void AdaptiveMaxPoolKernel(Storage x, Storage y, Storage argmax, int planes, int height, int width, int outHeight, int outWidth)
     {
-        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn("adaptive_maxpool_f32") is not { } f)
+        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn(Kernel.AdaptiveMaxpoolF32) is not { } f)
         {
             base.AdaptiveMaxPoolKernel(x, y, argmax, planes, height, width, outHeight, outWidth);
             return;
@@ -276,7 +276,7 @@ internal sealed unsafe partial class HipBackend
     // A gather over dx's elements (each adds the gradients of the windows whose maximum it is, in window order: rule 86).
     public override void AdaptiveMaxPoolBackwardKernel(Storage dy, Storage argmax, Storage dx, int planes, int height, int width, int outHeight, int outWidth)
     {
-        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn("adaptive_maxpool_bwd_f32") is not { } f)
+        if (!AdaptiveSizes(planes, height, width, outHeight, outWidth) || Gcn(Kernel.AdaptiveMaxpoolBwdF32) is not { } f)
         {
             base.AdaptiveMaxPoolBackwardKernel(dy, argmax, dx, planes, height, width, outHeight, outWidth);
             return;
@@ -347,10 +347,18 @@ internal sealed unsafe partial class HipBackend
     // The kernel of an implicit variant for a pass: float32's, or (`stored`: filters kept as stored) their type's (null
     // where it is not loaded, or the device reads that type not so).
     private GcnFunction? ImplicitKernel(int pass, int variant, Storage? stored) => stored is null
-        ? Gcn(ImplicitName(pass, variant))
+        ? Gcn(ImplicitKernel(pass, variant))
         : StoredOperandKernel(stored, GcnKernels.StoredImplicit(pass == ConvolutionShapes.Input, variant == ConvBlocked))?.Function;
 
     // The kernel of an implicit variant for a pass.
+    // The implicit convolution's kernel of a pass and variant (ImplicitName's).
+    private static GcnKernelRef ImplicitKernel(int pass, int variant) => pass switch
+    {
+        ConvolutionShapes.Forward => variant == ConvBlocked ? Kernel.ConvFwdF32 : Kernel.ConvFwdTileF32,
+        ConvolutionShapes.Input => variant == ConvBlocked ? Kernel.ConvBwdInputF32 : Kernel.ConvBwdInputTileF32,
+        _ => variant == ConvBlocked ? Kernel.ConvBwdWeightF32 : Kernel.ConvBwdWeightTileF32,
+    };
+
     private static string ImplicitName(int pass, int variant) => (pass switch
     {
         ConvolutionShapes.Forward => "conv_fwd",
@@ -414,7 +422,7 @@ internal sealed unsafe partial class HipBackend
         Span<int> tileAt = [-1, -1, -1, -1];                                    // [preferred at the formula's splits, at one; the small tile so]
         if (ImplicitFits(in g, filters, groups) && DeviceLimits.MaxGridDimZ > 0)
         {
-            int[] splits = pass == ConvolutionShapes.Weight && PointwiseKernel("conv_split_reduce_f32", (long)filters * (g.PatchSize / groups)) is not null
+            int[] splits = pass == ConvolutionShapes.Weight && PointwiseKernel(Kernel.ConvSplitReduceF32, (long)filters * (g.PatchSize / groups)) is not null
                 ? weightSplits : [1];
             foreach (int variant in (ReadOnlySpan<int>)[ConvTile, ConvBlocked])
             {
@@ -504,7 +512,7 @@ internal sealed unsafe partial class HipBackend
     // Launches an implicit product: tiles along x (columns) and y (rows), the batch entries along z (the kernel loops over
     // those past the device's z), labelled for --profile with its shape and its operations.
     private void LaunchImplicit(int variant, int pass, in ConvGeometry g, int filters, int groups, int batch, params ReadOnlySpan<ulong> values) =>
-        LaunchImplicit(Gcn(ImplicitName(pass, variant)) ?? throw new InvalidOperationException($"{ImplicitName(pass, variant)} is not loaded."), variant, pass, in g,
+        LaunchImplicit(Gcn(ImplicitKernel(pass, variant)) ?? throw new InvalidOperationException($"{ImplicitName(pass, variant)} is not loaded."), variant, pass, in g,
             filters, groups, batch, values);
 
     // An implicit product by `f` (float32's kernel of the variant, or the stored filters' type's).
@@ -544,7 +552,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_f32") is not { } f)
+        if (!DepthwiseRuns(in g, filters, groups) || Gcn(Kernel.ConvDwF32) is not { } f)
         {
             var geometry = g;
             int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, y.Length,
@@ -580,7 +588,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_bwd_input_f32") is not { } f)
+        if (!DepthwiseRuns(in g, filters, groups) || Gcn(Kernel.ConvDwBwdInputF32) is not { } f)
         {
             var geometry = g;
             int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, dx.Length,
@@ -699,7 +707,7 @@ internal sealed unsafe partial class HipBackend
 
     public override void ConvolutionBackwardWeightKernel(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)
     {
-        if (!DepthwiseRuns(in g, filters, groups) || Gcn("conv_dw_bwd_weight_f32") is not { } f)
+        if (!DepthwiseRuns(in g, filters, groups) || Gcn(Kernel.ConvDwBwdWeightF32) is not { } f)
         {
             var geometry = g;
             int choice = ConvChoice(ConvolutionShapes.Weight, in g, filters, groups, ConvActivation.None, dweight.Length,
@@ -739,7 +747,7 @@ internal sealed unsafe partial class HipBackend
         try
         {
             LaunchImplicit(variant, ConvolutionShapes.Weight, in g, filters, groups, groups * splits, ImplicitValues(g, filters, groups, 0, splits, [P(x), P(dy), P(dweight), P(part)]));
-            var reduce = PointwiseKernel("conv_split_reduce_f32", count)!;
+            var reduce = PointwiseKernel(Kernel.ConvSplitReduceF32, count)!;
             if (Profiling)
             {
                 LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{reduce.Name} {count}x{splits}"), (double)count * splits);

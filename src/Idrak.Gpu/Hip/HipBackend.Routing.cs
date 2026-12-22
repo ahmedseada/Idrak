@@ -44,8 +44,8 @@ internal sealed unsafe partial class HipBackend
 
         long slots = (long)tokens * k;
         if (tokens < 0 || experts <= 0 || k <= 0 || k > experts || !ShapeFits((long)tokens * experts, slots, experts + 1L)
-            || Gcn("route_choose_f32") is not { } choose || Gcn("route_counts_f32") is not { } count || Gcn("route_offsets_f32") is not { } offset
-            || Gcn("route_place_f32") is not { } place)
+            || Gcn(Kernel.RouteChooseF32) is not { } choose || Gcn(Kernel.RouteCountsF32) is not { } count || Gcn(Kernel.RouteOffsetsF32) is not { } offset
+            || Gcn(Kernel.RoutePlaceF32) is not { } place)
         {
             base.RouteTopKKernel(probabilities, weights, offsets, tokenOfRow, slotRow, tokens, experts, k, normalize);
             return;
@@ -78,7 +78,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         if (k < 0 || activation is < 0 or > 3 || !ShapeFits(outputs, (long)rows * k, (long)k * n)
-            || Gcn(GcnKernels.ExpertGatedKinds[activation]) is not { } f)
+            || Gcn(ExpertGatedKernels[activation]) is not { } f)
         {
             base.ExpertGatedPairKernel(x, offsets, experts, hidden, rows, k, n, activation);
             return;
@@ -117,7 +117,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (k < 0 || !ShapeFits(outputs, (long)rows * k, (long)k * n) || Gcn("expert_matmul_f32") is not { } f)
+        if (k < 0 || !ShapeFits(outputs, (long)rows * k, (long)k * n) || Gcn(Kernel.ExpertMatmulF32) is not { } f)
         {
             base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
             return;

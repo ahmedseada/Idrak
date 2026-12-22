@@ -169,8 +169,8 @@ internal sealed unsafe partial class HipBackend
 
     // An attention kernel for head size dim, or null: the kernels unavailable, a head past the kernels' slots, or a block
     // that may not have their LDS (the device's reported limit, rule 84).
-    private GcnFunction? AttentionKernel(string name, int dim) =>
-        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionLdsBytes <= DeviceLimits.SharedMemoryPerBlock ? Gcn(name) : null;
+    private GcnFunction? AttentionKernel(GcnKernelRef kernel, int dim) =>
+        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionLdsBytes <= DeviceLimits.SharedMemoryPerBlock ? Gcn(kernel) : null;
 
     // The splits a launch of `rows` rows over `positions` keys takes here, or null when the device's grid has no room for them.
     private (int Splits, int Chunk)? SplitsFor(int rows, int positions, int dim)
@@ -347,13 +347,13 @@ internal sealed unsafe partial class HipBackend
     // when it cannot run here.
     // With `starts` (attention_rows_*, HipBackend.Decoding.cs), each row also from its sequence's start, headsPerRow heads a
     // packed row of the table. With `half` (attention_decode_h, HipBackend.Half.cs), a float16 cache's rows of dim / 2 words.
-    private bool CacheAttention(string kernel, Storage q, Storage keys, Storage values, Storage position, Storage y,
+    private bool CacheAttention(GcnKernelRef kernel, Storage q, Storage keys, Storage values, Storage position, Storage y,
         Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant, Storage? starts = null,
         int headsPerRow = 0, bool half = false)
     {
         long rows = (long)heads * rowsPerHead;
         int rowWords = half ? dim / 2 : dim;
-        if (!CacheAttentionFits(kernel, rows, steps, capacity, dim, rowWords) || AttentionKernel(kernel, dim) is not { } function || Gcn("attention_merge_f32") is not { } merge
+        if (!CacheAttentionFits(kernel, rows, steps, capacity, dim, rowWords) || AttentionKernel(kernel, dim) is not { } function || Gcn(Kernel.AttentionMergeF32) is not { } merge
             || SplitsFor((int)rows, capacity, dim) is not { } split)
         {
             return false;
@@ -399,7 +399,7 @@ internal sealed unsafe partial class HipBackend
         arguments[at++] = U((int)rows);
         var launch = new SplitLaunch(function, merge, (int)rows, capacity, dim, steps, partArgument, 3, chunkArgument, P(y), logSumExp is null ? 0UL : P(logSumExp),
             (1, (int)rows, 0, 0, dim));
-        split = DecodeSplit(DecodeSplitVariant(kernel, variant, capacity, logSumExp is not null), launch, arguments[..at], split);
+        split = DecodeSplit(DecodeSplitVariant(kernel.Name, variant, capacity, logSumExp is not null), launch, arguments[..at], split);
         arguments[chunkArgument] = U(split.Chunk);
         arguments[chunkArgument + 1] = U(split.Splits);
         LaunchAttention(function, merge, (int)rows, capacity, dim, split, arguments[..at], partArgument, launch.Y, launch.LogSumExp, launch.Layout);
@@ -409,8 +409,8 @@ internal sealed unsafe partial class HipBackend
     // Whether a cache kernel takes `rows` rows over a cache of `capacity` rows of `rowWords` words: its kernels there (the
     // head size and the LDS: AttentionKernel), the steps and capacity, the rows and the offsets within 32 bits, and a split
     // within the device's grid.
-    private bool CacheAttentionFits(string kernel, long rows, int steps, int capacity, int dim, int rowWords) =>
-        AttentionKernel(kernel, dim) is not null && Gcn("attention_merge_f32") is not null && steps > 0 && capacity > 0 && rows <= int.MaxValue
+    private bool CacheAttentionFits(GcnKernelRef kernel, long rows, int steps, int capacity, int dim, int rowWords) =>
+        AttentionKernel(kernel, dim) is not null && Gcn(Kernel.AttentionMergeF32) is not null && steps > 0 && capacity > 0 && rows <= int.MaxValue
         && (long)capacity * rowWords * sizeof(float) < 1L << 32 && SplitsFor((int)rows, capacity, dim) is not null;
 
     // The tiled kernel of `perBlock` rows a block for this shape, or null where it does not take it (rows a block past the
@@ -421,7 +421,7 @@ internal sealed unsafe partial class HipBackend
         return perBlock >= 2 && perBlock <= rowsPerHead && GcnKernels.AttentionTiledLdsBytes(perBlock) <= DeviceLimits.SharedMemoryPerBlock && dim >= 1
                && dim <= GcnKernels.AttentionTiledMaxDim && heads > 0 && steps > 0 && capacity > 0 && rows <= int.MaxValue && (long)capacity * dim * sizeof(float) < 1L << 32
                && rows * dim < 1L << 31
-            ? Gcn(GcnKernels.AttentionTiledKernel(perBlock))
+            ? Gcn(TiledKernels[perBlock switch { 2 => 0, 4 => 1, 8 => 2, _ => throw new ArgumentOutOfRangeException(nameof(perBlock), perBlock, "the tiled attention takes 2, 4 or 8 rows a block") }])
             : null;
     }
 
@@ -455,7 +455,7 @@ internal sealed unsafe partial class HipBackend
 
         Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
         int count = 0;
-        if (CacheAttentionFits("attention_decode_f32", rows, steps, capacity, dim, dim))
+        if (CacheAttentionFits(Kernel.AttentionDecodeF32, rows, steps, capacity, dim, dim))
         {
             lanes[count++] = 1;
         }
@@ -500,7 +500,7 @@ internal sealed unsafe partial class HipBackend
             }
             else
             {
-                CacheAttention("attention_decode_f32", q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                CacheAttention(Kernel.AttentionDecodeF32, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             }
         }, inPass: true);
 
@@ -526,7 +526,7 @@ internal sealed unsafe partial class HipBackend
         (int Batch, int Head, int Row) yLayout)
     {
         long all = (long)batch * heads * rows;
-        if (AttentionKernel("attention_spans_f32", dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || heads <= 0 || kvHeads <= 0
+        if (AttentionKernel(Kernel.AttentionSpansF32, dim) is not { } function || Gcn(Kernel.AttentionMergeF32) is not { } merge || heads <= 0 || kvHeads <= 0
             || heads % kvHeads != 0 || headsPerTable <= 0 || rows <= 0 || keyRows < 0 || all > int.MaxValue
             || (long)keyRows * kLayout.Row * sizeof(float) >= 1L << 32 || SplitsFor((int)all, keyRows, dim) is not { } split)
         {
@@ -558,7 +558,7 @@ internal sealed unsafe partial class HipBackend
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        if (!CacheAttention("attention_decode_f32", q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        if (!CacheAttention(Kernel.AttentionDecodeF32, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant))
         {
             base.AttentionDecodeKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
@@ -578,7 +578,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (CacheAttention("attention_decode_f32", q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        if (CacheAttention(Kernel.AttentionDecodeF32, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant))
         {
             return;
         }
@@ -624,8 +624,8 @@ internal sealed unsafe partial class HipBackend
 
     // An attention backward kernel for head size dim, or null: the kernels unavailable, a head past the kernels' slots, or
     // a block that may not have their LDS (the device's reported limit, rule 84).
-    private GcnFunction? AttentionBackwardKernel(string name, int dim) =>
-        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionBackwardLdsBytes <= DeviceLimits.SharedMemoryPerBlock ? Gcn(name) : null;
+    private GcnFunction? AttentionBackwardKernel(GcnKernelRef kernel, int dim) =>
+        dim >= 1 && dim <= GcnKernels.AttentionMaxDim && GcnKernels.AttentionBackwardLdsBytes <= DeviceLimits.SharedMemoryPerBlock ? Gcn(kernel) : null;
 
     // Δ = dout · output per row (attn_bwd_d_f32); the transposed copies the kernels' dot products read coalesced (q and
     // dout per query head as [dim, rows], keys and values per key/value head as [dim, positions]: permute_f32, one pass
@@ -683,8 +683,8 @@ internal sealed unsafe partial class HipBackend
         Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
         long rows = (long)heads * rowsPerHead, positions = (long)heads * capacity;
-        if (AttentionBackwardKernel("attn_bwd_q_f32", dim) is not { } queries || AttentionBackwardKernel("attn_bwd_kv_f32", dim) is not { } keyKernel
-            || Gcn("attn_bwd_d_f32") is not { } delta || heads <= 0 || rowsPerHead <= 0 || steps <= 0 || capacity <= 0 || rows > int.MaxValue || positions > int.MaxValue
+        if (AttentionBackwardKernel(Kernel.AttnBwdQF32, dim) is not { } queries || AttentionBackwardKernel(Kernel.AttnBwdKvF32, dim) is not { } keyKernel
+            || Gcn(Kernel.AttnBwdDF32) is not { } delta || heads <= 0 || rowsPerHead <= 0 || steps <= 0 || capacity <= 0 || rows > int.MaxValue || positions > int.MaxValue
             || rows * dim >= 1L << 30 || positions * dim >= 1L << 30)
         {
             base.AttentionTiledBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -705,8 +705,8 @@ internal sealed unsafe partial class HipBackend
         AttentionVariant variant = default)
     {
         long all = (long)heads * rows, positions = (long)kvHeads * keyRows;
-        if (AttentionBackwardKernel("attn_spans_bwd_q_f32", dim) is not { } queries || AttentionBackwardKernel("attn_spans_bwd_kv_f32", dim) is not { } keyKernel
-            || Gcn("attn_bwd_d_f32") is not { } delta || kvHeads <= 0 || headsPerTable <= 0 || heads <= 0 || heads % kvHeads != 0 || heads % headsPerTable != 0
+        if (AttentionBackwardKernel(Kernel.AttnSpansBwdQF32, dim) is not { } queries || AttentionBackwardKernel(Kernel.AttnSpansBwdKvF32, dim) is not { } keyKernel
+            || Gcn(Kernel.AttnBwdDF32) is not { } delta || kvHeads <= 0 || headsPerTable <= 0 || heads <= 0 || heads % kvHeads != 0 || heads % headsPerTable != 0
             || all > int.MaxValue || positions > int.MaxValue || all * dim >= 1L << 30 || positions * dim >= 1L << 30)
         {
             base.AttentionSpansBackwardKernel(q, keys, values, starts, ends, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, kvHeads, headsPerTable, rows,
@@ -744,7 +744,7 @@ internal sealed unsafe partial class HipBackend
 
         long count = headsPerRow > 0 ? (long)heads / headsPerRow * rowsPerHead : 0;
         if (count <= 0 || heads % headsPerRow != 0 || steps <= 0 || !ShapeFits(count, (long)heads * rowsPerHead * dim, (long)heads * steps * dim)
-            || ShapeKernel("segment_spans_f32") is not { } spans)
+            || ShapeKernel(Kernel.SegmentSpansF32) is not { } spans)
         {
             return false;
         }

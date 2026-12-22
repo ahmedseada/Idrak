@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
+        ("hip kernels: every kernel an operation launches is a reference resolved once to its index in GcnKernels.All (the set's slot an operation reads), each naming its kernel there, the computed ones (the gate/up pairs, the samplers, the tiled attention) too; a name GcnKernels.All does not hold fails as not registered", HipKernelRefs),
         ("hip kernel layouts: the load's check (HipBackend.Layouts) passes every kernel of GcnKernels.All for gfx906, gfx90c, gfx1010, gfx1030, gfx1100, ISA 11.5's gfx1150 to gfx1153 and ISA 12's gfx1200 and gfx1201 (formats 5 and 4) within IDRAK_HIP_ARGUMENT_BYTES's default and a block of 1,024; a lower bound, a smaller block or a kernel missing from the metadata leaves out only those kernels, each named with its reason; a kernel the set does not hold refuses the object; IDRAK_HIP_ARGUMENT_BYTES reads a whole number of bytes", HipKernelLayouts),
         ("hip kernels: IDRAK_HIP_KERNELS=0 turns the kernels off with that reason; a target Idrak does not read or no family handles gives a reason naming it; every kernel has its profile cost; IDRAK_HIP_ATTENTION_SPLIT and attention's splits; the element-wise grid's blocks per compute unit come from IDRAK_HIP_POINTWISE_BLOCKS; IDRAK_HIP_FINISH chooses the last block's finish or a second launch; IDRAK_HIP_ATTENTION_ROWS and the device's LDS the tiled attention's rows a block", HipKernelSettings),
         ("hip measured choices: HIP's choice files under the cache folder's tuning/hip/ (CUDA's in tuning/cuda/); IDRAK_TUNING_CACHE=0 keeps none", HipMeasuredChoicesWithoutDevice),
@@ -321,6 +322,29 @@ internal abstract partial class Tests
 
     // The check a device's load runs over the set's metadata, without a device: every kernel of every family passes it
     // as written, and one kernel out of bounds is left out alone (the check that once refused the whole set on a device).
+    internal static void HipKernelRefs(Device device)
+    {
+        _ = device;
+        var all = GcnKernels.All;
+        var refs = new List<(string Where, GcnKernelRef Ref)>();
+        var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var named = typeof(HipBackend).GetNestedType("Kernel", flags) ?? throw new InvalidOperationException("HipBackend.Kernel is gone");
+        foreach (var field in named.GetFields(flags).Where(f => f.FieldType == typeof(GcnKernelRef)))
+        {
+            refs.Add((field.Name, (GcnKernelRef)field.GetValue(null)!));
+        }
+
+        foreach (var field in typeof(HipBackend).GetFields(flags).Where(f => f.FieldType == typeof(GcnKernelRef[])))
+        {
+            var table = (GcnKernelRef[])field.GetValue(null)!;
+            refs.AddRange(table.Select((r, i) => ($"{field.Name}[{i}]", r)));
+        }
+
+        var wrong = refs.Where(r => r.Ref.Index < 0 || r.Ref.Index >= all.Count || all[r.Ref.Index].Name != r.Ref.Name).Select(r => r.Where).ToList();
+        Check(refs.Count > 150 && wrong.Count == 0, $"{refs.Count} kernel references, these not at their kernel: {string.Join(", ", wrong)}");
+        ThrowsNaming<InvalidOperationException>(() => _ = new GcnKernelRef("no_such_kernel_f32").Index, "an unknown kernel", "no_such_kernel_f32", "not registered");
+    }
+
     internal static void HipKernelLayouts(Device device)
     {
         _ = device;

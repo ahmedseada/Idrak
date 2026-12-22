@@ -38,11 +38,11 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
 
     // A cell kernel for `batch` rows of H units of a sequence of `steps` steps and rows `gates` · H wide, or null: the
     // kernels unavailable or an index past 32 bits (byte offsets).
-    private GcnFunction? CellKernel(string name, int batch, int steps, int hiddenSize, int gates) =>
+    private GcnFunction? CellKernel(GcnKernelRef name, int batch, int steps, int hiddenSize, int gates) =>
         KernelSizes([(long)batch * steps * gates * hiddenSize, (long)batch * hiddenSize * gates], [hiddenSize, steps]) && batch > 0 ? Gcn(name) : null;
 
     // A step kernel for these sizes, or null: also the weights within the byte offsets and the blocks within the grid.
-    private GcnFunction? StepKernel(string name, int batch, int steps, int hiddenSize) =>
+    private GcnFunction? StepKernel(GcnKernelRef name, int batch, int steps, int hiddenSize) =>
         batch > 0 && KernelSizes([(long)batch * steps * 4 * hiddenSize, (long)hiddenSize * 4 * hiddenSize], [hiddenSize, steps])
         && StepBlocks(batch, hiddenSize) <= DeviceLimits.MaxGridDimX ? Gcn(name) : null;
 
@@ -77,7 +77,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        if (CellKernel("lstm_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
+        if (CellKernel(Kernel.LstmCellF32, batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
@@ -96,7 +96,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        if (CellKernel("lstm_cell_bwd_f32", batch, steps, hiddenSize, 4) is not { } f)
+        if (CellKernel(Kernel.LstmCellBwdF32, batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
@@ -116,7 +116,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         }
 
         var stored = StoredOperand(hiddenBias) ? StoredOperandKernel(hiddenBias!, GcnKernels.StoredGruCell) : null;
-        if (StoredOperand(hiddenBias) && stored is null || CellKernel("gru_cell_f32", batch, steps, hiddenSize, 4) is not { } f)
+        if (StoredOperand(hiddenBias) && stored is null || CellKernel(Kernel.GruCellF32, batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
@@ -135,7 +135,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
             return true;
         }
 
-        if (CellKernel("gru_cell_bwd_f32", batch, steps, hiddenSize, 4) is not { } f)
+        if (CellKernel(Kernel.GruCellBwdF32, batch, steps, hiddenSize, 4) is not { } f)
         {
             return false;
         }
@@ -150,7 +150,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         int previous, int steps, int batch, int hiddenSize)
     {
         var stored = StoredOperand(weights) ? StoredOperandKernel(weights, GcnKernels.StoredLstmStep) : null;
-        if (StoredOperand(weights) && stored is null || StepKernel("lstm_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) && stored is null || StepKernel(Kernel.LstmStepF32, Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -169,7 +169,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryLstmStepBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int step,
         int next, int previous, int steps, int batch, int hiddenSize)
     {
-        if (StepKernel("lstm_step_bwd_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StepKernel(Kernel.LstmStepBwdF32, Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -188,7 +188,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruStep(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int step, int previous,
         int steps, int batch, int hiddenSize)
     {
-        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruStep) is not { } stored || StepKernel("gru_step_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruStep) is not { } stored || StepKernel(Kernel.GruStepF32, Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -225,7 +225,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruStepBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int step, int next, int previous, int steps, int batch, int hiddenSize)
     {
-        if (StepKernel("gru_step_bwd_f32", Math.Max(batch, 1), steps, hiddenSize) is not { } f)
+        if (StepKernel(Kernel.GruStepBwdF32, Math.Max(batch, 1), steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -267,9 +267,9 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         return made;
     }
 
-    // A sequence kernel for these sizes (the step kernel's sizes, and the kernel available), or null.
-    private GcnFunction? SequenceKernel(string name, int batch, int steps, int hiddenSize) =>
-        DeviceLimits.ComputeUnits > 0 && StepKernel(name.Replace("_seq", "_step", StringComparison.Ordinal), Math.Max(batch, 1), steps, hiddenSize) is not null
+    // A sequence kernel for these sizes (its step kernel's sizes, and the kernel available), or null.
+    private GcnFunction? SequenceKernel(GcnKernelRef name, GcnKernelRef step, int batch, int steps, int hiddenSize) =>
+        DeviceLimits.ComputeUnits > 0 && StepKernel(step, Math.Max(batch, 1), steps, hiddenSize) is not null
             ? Gcn(name) : null;
 
     // The blocks of a sequence launch: one an item of a step (batch · ⌈H / 64⌉), at most one a compute unit.
@@ -290,7 +290,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         int batch, int hiddenSize, bool reverse)
     {
         var stored = StoredOperand(weights) ? StoredOperandKernel(weights, GcnKernels.StoredLstmSequence) : null;
-        if (StoredOperand(weights) && stored is null || SequenceKernel("lstm_seq_f32", batch, steps, hiddenSize) is not { } f)
+        if (StoredOperand(weights) && stored is null || SequenceKernel(Kernel.LstmSeqF32, Kernel.LstmStepF32, batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -309,7 +309,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryLstmSequenceBackward(Storage gates, Storage cells, Storage? dOutput, Storage weightsT, Storage dCell, Storage dGates, int steps,
         int batch, int hiddenSize, bool reverse)
     {
-        if (SequenceKernel("lstm_seq_bwd_f32", batch, steps, hiddenSize) is not { } f)
+        if (SequenceKernel(Kernel.LstmSeqBwdF32, Kernel.LstmStepBwdF32, batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -328,7 +328,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruSequence(Storage projected, Storage weights, Storage? hiddenBias, Storage output, Storage? gates, int steps, int batch,
         int hiddenSize, bool reverse)
     {
-        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruSequence) is not { } stored || SequenceKernel("gru_seq_f32", batch, steps, hiddenSize) is not { } f)
+        if (StoredGru(weights, hiddenBias, GcnKernels.StoredGruSequence) is not { } stored || SequenceKernel(Kernel.GruSeqF32, Kernel.GruStepF32, batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }
@@ -348,7 +348,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     bool IRecurrentKernels.TryGruSequenceBackward(Storage gates, Storage output, Storage? dOutput, Storage weightsT, Storage dHidden, Storage dGates,
         Storage dRecurrent, int steps, int batch, int hiddenSize, bool reverse)
     {
-        if (SequenceKernel("gru_seq_bwd_f32", batch, steps, hiddenSize) is not { } f)
+        if (SequenceKernel(Kernel.GruSeqBwdF32, Kernel.GruStepBwdF32, batch, steps, hiddenSize) is not { } f)
         {
             return false;
         }

@@ -11,14 +11,17 @@ namespace Idrak.Gpu.Hip;
 internal sealed unsafe partial class HipBackend
 {
     // The kernel that writes x's values in y's type, or null where none here does.
-    internal static string? ConvertKernelName(NativeKind from, NativeKind to) => (from, to) switch
+    internal static string? ConvertKernelName(NativeKind from, NativeKind to) => ConvertKernel(from, to)?.Name;
+
+    // The copy's kernel from one native kind to another, or null where none here takes the pair.
+    private static GcnKernelRef? ConvertKernel(NativeKind from, NativeKind to) => (from, to) switch
     {
-        (NativeKind.Float32, NativeKind.Float16) => "convert_f32_f16",
-        (NativeKind.Float32, NativeKind.BFloat16) => "convert_f32_bf16",
-        (NativeKind.Float16, NativeKind.Float32) => "convert_f16_f32",
-        (NativeKind.BFloat16, NativeKind.Float32) => "convert_bf16_f32",
-        (NativeKind.Float32, NativeKind.Int32) => "convert_f32_i32",
-        (NativeKind.Int32, NativeKind.Float32) => "convert_i32_f32",
+        (NativeKind.Float32, NativeKind.Float16) => Kernel.ConvertF32F16,
+        (NativeKind.Float32, NativeKind.BFloat16) => Kernel.ConvertF32Bf16,
+        (NativeKind.Float16, NativeKind.Float32) => Kernel.ConvertF16F32,
+        (NativeKind.BFloat16, NativeKind.Float32) => Kernel.ConvertBf16F32,
+        (NativeKind.Float32, NativeKind.Int32) => Kernel.ConvertF32I32,
+        (NativeKind.Int32, NativeKind.Float32) => Kernel.ConvertI32F32,
         _ => null,
     };
 
@@ -30,7 +33,7 @@ internal sealed unsafe partial class HipBackend
     // Copies x's first n values into y in y's type where a kernel here takes the pair; false where none does (the host's).
     private bool ConvertCopy(Storage x, Storage y, int n)
     {
-        if (ConvertKernelName(ConvertSide(x), ConvertSide(y)) is not { } name || !ShapeFits(n) || ShapeKernel(name) is not { } f)
+        if (ConvertKernel(ConvertSide(x), ConvertSide(y)) is not { } name || !ShapeFits(n) || ShapeKernel(name) is not { } f)
         {
             return false;
         }

@@ -16,7 +16,7 @@ namespace Idrak.Gpu.Hip;
 internal sealed unsafe partial class HipBackend
 {
     // A shape kernel, or null when the kernels are unavailable.
-    private GcnFunction? ShapeKernel(string name) => Gcn(name);
+    private GcnFunction? ShapeKernel(GcnKernelRef kernel) => Gcn(kernel);
 
     /// <summary>The blocks a one-element-a-work-item launch over <paramref name="n"/> elements takes: an element-wise launch's grid for as many work-items.</summary>
     internal uint ShapeBlocks(long n) => PointwiseBlocks(4 * n);
@@ -44,7 +44,7 @@ internal sealed unsafe partial class HipBackend
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
         long n = (long)heads * steps * dim;
-        if (dim <= 0 || steps <= 0 || !ShapeFits(n, (long)heads * capacity * dim) || ShapeKernel("kv_write_f32") is not { } f)
+        if (dim <= 0 || steps <= 0 || !ShapeFits(n, (long)heads * capacity * dim) || ShapeKernel(Kernel.KvWriteF32) is not { } f)
         {
             base.KeyValueWriteKernel(source, cache, position, heads, steps, capacity, dim);
             return;
@@ -56,7 +56,7 @@ internal sealed unsafe partial class HipBackend
     public override void DecoderMaskKernel(Storage position, Storage mask, int rows, int capacity)
     {
         long n = (long)rows * capacity;
-        if (capacity <= 0 || !ShapeFits(n) || ShapeKernel("decoder_mask_f32") is not { } f)
+        if (capacity <= 0 || !ShapeFits(n) || ShapeKernel(Kernel.DecoderMaskF32) is not { } f)
         {
             base.DecoderMaskKernel(position, mask, rows, capacity);
             return;
@@ -77,7 +77,7 @@ internal sealed unsafe partial class HipBackend
         // gather_f32 reads float32 rows and int32 index words (an index outside the table gives a row of zeros, the CPU's):
         // a table stored as its type the described gather does not take, and ids of a 64-bit type, are read on the host.
         if (dim <= 0 || vocabulary <= 0 || table.Typed && table.Type.Native != NativeKind.Float32 || !IndexWords(indices) && !FloatIds(indices)
-            || !ShapeFits(n, (long)vocabulary * dim) || ShapeKernel("gather_f32") is not { } f)
+            || !ShapeFits(n, (long)vocabulary * dim) || ShapeKernel(Kernel.GatherF32) is not { } f)
         {
             base.GatherKernel(table, indices, y, count, dim, vocabulary);
             return;
@@ -115,7 +115,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        if (!FloatIds(values) || !IndexWords(words) || !ShapeFits(n) || ShapeKernel("index_words_f32") is not { } f)
+        if (!FloatIds(values) || !IndexWords(words) || !ShapeFits(n) || ShapeKernel(Kernel.IndexWordsF32) is not { } f)
         {
             base.MakeIndexWords(values, words, n);
             return;
@@ -207,7 +207,7 @@ internal sealed unsafe partial class HipBackend
 
         // The last element read is within x's values (ElementCount: a typed x holds more values than words, bfloat16 two a
         // word; float32's and int32's words are their values).
-        if (!fits || n > 0 && offset + last >= x.ElementCount || typed is not null && offset != 0 || (typed ?? ShapeKernel("permute_f32")) is not { } f)
+        if (!fits || n > 0 && offset + last >= x.ElementCount || typed is not null && offset != 0 || (typed ?? ShapeKernel(Kernel.PermuteF32)) is not { } f)
         {
             return false;
         }
@@ -252,7 +252,7 @@ internal sealed unsafe partial class HipBackend
         long n = (long)rows * cols;
         if (srcOffset < 0 || dstOffset < 0 || srcStride < 0 || dstStride < 0
             || !ShapeFits(n, srcOffset + (long)(rows - 1) * srcStride + cols, dstOffset + (long)(rows - 1) * dstStride + cols)
-            || ShapeKernel("copy2d_f32") is not { } f)
+            || ShapeKernel(Kernel.Copy2dF32) is not { } f)
         {
             return false;
         }

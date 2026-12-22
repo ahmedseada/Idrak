@@ -110,7 +110,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         int blocks = (widest + GcnKernels.GemvNnColumns - 1) / GcnKernels.GemvNnColumns;
-        if (!fits || widest == 0 || blocks > DeviceLimits.MaxGridDimX || products.Length > DeviceLimits.MaxGridDimY || Gcn("gemv_multi_f32") is not { } function)
+        if (!fits || widest == 0 || blocks > DeviceLimits.MaxGridDimX || products.Length > DeviceLimits.MaxGridDimY || Gcn(Kernel.GemvMultiF32) is not { } function)
         {
             base.MatMulManyKernel(a, m, k, products);
             return;
@@ -202,7 +202,7 @@ internal sealed unsafe partial class HipBackend
     private bool FloatFits(int candidate, int m, int n, bool transB)
     {
         bool few = candidate == FloatFewRows;
-        if (Gcn(few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32") is null)
+        if (Gcn(few ? (transB ? Kernel.GemvNtF32 : Kernel.GemvNnF32) : Kernel.MatmulF32) is null)
         {
             return false;
         }
@@ -217,7 +217,7 @@ internal sealed unsafe partial class HipBackend
     private void LaunchFloat(int candidate, Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta, Storage? bias)
     {
         bool few = candidate == FloatFewRows;
-        var function = Gcn(few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32")!;
+        var function = Gcn(few ? (transB ? Kernel.GemvNtF32 : Kernel.GemvNnF32) : Kernel.MatmulF32)!;
         long mk = (long)m * k, kn = (long)k * n, mn = (long)m * n;
         int columns = few ? (transB ? GcnKernels.GemvNtColumns : GcnKernels.GemvNnColumns) : GcnKernels.MatMulTile;
         int rowsPerBlock = few ? GcnKernels.GemvRows : GcnKernels.MatMulTile;

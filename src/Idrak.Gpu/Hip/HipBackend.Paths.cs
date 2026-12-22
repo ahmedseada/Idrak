@@ -37,7 +37,7 @@ internal sealed unsafe partial class HipBackend
         get
         {
             var set = KernelSet;
-            return PathLines(set is null ? null : (set.Target.ToString(), set.Format, set.FromCache, set.Functions.Count, set.Refused, set.Withheld),
+            return PathLines(set is null ? null : (set.Target.ToString(), set.Format, set.FromCache, set.Loaded, set.Refused, set.Withheld),
                 KernelsUnavailableReason, Environment.GetEnvironmentVariable(HideVariable));
         }
     }

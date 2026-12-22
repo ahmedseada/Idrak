@@ -239,10 +239,10 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
                         cache.Store(key, reported, image);
                     }
 
-                    var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString());
+                    var set = new GcnKernelSet(this, module, pinned, [.. functions], isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString());
                     _pluginModules.Add(set);
                     ReportPluginLoaded(kernel, set);
-                    return functions[kernel.Entry];
+                    return functions[0];
                 }
 
                 if (cached)

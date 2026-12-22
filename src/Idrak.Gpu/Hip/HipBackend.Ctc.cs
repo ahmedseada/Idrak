@@ -32,7 +32,7 @@ internal sealed unsafe partial class HipBackend
         int states = CtcStates(targetLengths);
         bool shared = CtcShared(backward: false, states);
         if (batch <= 0 || !KernelSizes([(long)steps * batch * classes, (long)batch * GcnKernels.CtcRows(false) * states], [classes])
-            || Gcn(shared ? "ctc_loss_f32" : "ctc_loss_global_f32") is not { } f)
+            || Gcn(shared ? Kernel.CtcLossF32 : Kernel.CtcLossGlobalF32) is not { } f)
         {
             base.CtcLossKernel(logProbs, targets, losses, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst, zeroInfinity);
             return;
@@ -64,7 +64,7 @@ internal sealed unsafe partial class HipBackend
         long alphaFloats = (long)batch * steps * (states + 1);
         bool shared = CtcShared(backward: true, states);
         if (batch <= 0 || !KernelSizes([(long)steps * batch * classes, (long)batch * GcnKernels.CtcRows(true) * states, (long)steps * states], [classes])
-            || alphaFloats > int.MaxValue || Gcn(shared ? "ctc_loss_bwd_f32" : "ctc_loss_bwd_global_f32") is not { } f)
+            || alphaFloats > int.MaxValue || Gcn(shared ? Kernel.CtcLossBwdF32 : Kernel.CtcLossBwdGlobalF32) is not { } f)
         {
             base.CtcLossBackwardKernel(logProbs, targets, lossGrads, dLogProbs, inputLengths, targetLengths, targetOffsets, steps, batch, classes, blank, batchFirst,
                 zeroInfinity);
