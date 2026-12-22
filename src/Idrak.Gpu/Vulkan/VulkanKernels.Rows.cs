@@ -407,12 +407,16 @@ internal static partial class VulkanKernels
     // the lanes then combine in KernelBuilder.Reduce's tree, pairing lane l with l + stride as the strides halve from
     // P / 2. A workgroup keeps an accumulator per lane it covers and folds the strides at or above its width in
     // registers before the reduction; one invocation takes the lanes in bit-reversed order and sums them pairwise (a
-    // stack of partial sums), which pairs them exactly as the tree does. The columns' own results round every product on
-    // its own too (MulRounded, AddRounded): the driver compiles each width apart and may fuse a product into the add it
-    // feeds at one width and not another (one driver's layer-norm gradient differed by one bit between widths 64 and 256).
+    // stack of partial sums), which pairs them exactly as the tree does. Every float operation of the kernel from its row
+    // work on is rounded as written (KernelBuilder.AsWritten): the driver compiles each width apart and may fuse, split or
+    // reorder an operation at one width and not another (one driver's layer-norm gradient differed by one bit between
+    // widths 64 and 256; another's RMS norm with a gain between 64 and 128, through its fma and division).
     private sealed class RowWork(KernelBuilder k, bool narrow)
     {
         private const int LaneBits = 10;                                 // log2 of MaxWidth: at most MaxWidth lanes
+
+        // The kernel's builder, every float operation rounded as written from here on.
+        private readonly KernelBuilder k = k.AsWritten();
 
         /// <summary>The columns an invocation holds in registers in <see cref="Held"/>.</summary>
         public const int HeldColumns = 16;

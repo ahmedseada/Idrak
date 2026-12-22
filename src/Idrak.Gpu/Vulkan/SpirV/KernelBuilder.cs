@@ -78,6 +78,17 @@ internal enum ScalarKind
 /// Values (<see cref="Val"/>) are SSA results valid in the block that made them and the blocks it dominates; a value
 /// needed after an If or a loop goes through a <see cref="Var"/>. Control flow is structured (each If and loop has
 /// its merge block), as Vulkan requires.
+/// <para>
+/// Where a driver may round a kernel its own way, the kernel decides (NoContraction): a driver compiles each kernel on
+/// its own and may fuse, split or reorder the same source differently in each (one width's kernel, its narrow twin, a
+/// composed path), so two kernels meant to give the same bits would not. Every <see cref="Fma"/> is decorated (one fused
+/// operation, never split into a product and a sum), and every float division (never combined with the operations
+/// around it, as a product by its reciprocal fused into a sum); a sum fed a product directly is too (the product never
+/// fused into it: the kernel writes <see cref="Fma"/> where it means one); and from <see cref="AsWritten"/> on, every
+/// float operation (a row kernel's: its row's bits fixed by its length alone). Other float operations are left to the
+/// driver, which may still fuse a product carried through a <see cref="Var"/> into a later sum: a kernel whose bits must
+/// not depend on it rounds that product itself (<see cref="MulRounded"/>, <see cref="AddRounded"/>).
+/// </para>
 /// </summary>
 internal sealed partial class KernelBuilder
 {
@@ -99,6 +110,7 @@ internal sealed partial class KernelBuilder
     private int _rowLength = -1;
     private uint _rowShares;
     private readonly int _butterfly = t_butterfly;
+    private bool _asWritten;                                       // every float operation decorated from AsWritten on
 
     /// <summary>
     /// The subgroup butterfly kernels built on this thread from now on finish their reductions with: a power of two no
@@ -407,17 +419,20 @@ internal sealed partial class KernelBuilder
     /// <summary>x rounded to the nearest integer value, ties to even.</summary>
     public Val RoundEven(Val x) => Ext(Glsl.RoundEven, x);
 
-    /// <summary>a · b + c (fused where the device fuses).</summary>
-    public Val Fma(Val a, Val b, Val c) => Ext(Glsl.Fma, a, b, c);
+    /// <summary>
+    /// a · b + c as one fused operation, rounded once, on every driver: decorated NoContraction, which GLSL.std.450 gives
+    /// fma's single-operation precision (undecorated, a driver may split it into a product and a sum, each rounded, in one
+    /// kernel and not in another).
+    /// </summary>
+    public Val Fma(Val a, Val b, Val c) => Rounded(Ext(Glsl.Fma, a, b, c));
 
     /// <summary>a + b rounded on its own: never contracted with the multiplication that made b (NoContraction), so every
     /// kernel that adds the same terms in the same order gets the same bits, whatever its driver fuses.</summary>
     public Val AddRounded(Val a, Val b)
     {
         ExpectFloat(a);
-        var sum = a + b;
-        _m.Decorate(sum.Id, Decoration.NoContraction);
-        return sum;
+        Same(a, b);
+        return Rounded(Op(SpirvOp.FAdd, a.Kind, a, b));
     }
 
     /// <summary>a · b rounded on its own: never fused into the addition it feeds (NoContraction), for sums whose every
@@ -425,9 +440,39 @@ internal sealed partial class KernelBuilder
     public Val MulRounded(Val a, Val b)
     {
         ExpectFloat(a);
-        var product = a * b;
-        _m.Decorate(product.Id, Decoration.NoContraction);
-        return product;
+        Same(a, b);
+        return Rounded(Op(SpirvOp.FMul, a.Kind, a, b));
+    }
+
+    /// <summary>
+    /// From here on every float operation of this kernel is rounded as written (NoContraction: never fused, split or
+    /// reordered by its driver): a row kernel's (VulkanKernels' RowWork), whose row's bits are fixed by its length alone at
+    /// every width and through every path. Returns this builder.
+    /// </summary>
+    public KernelBuilder AsWritten()
+    {
+        _asWritten = true;
+        return this;
+    }
+
+    // A float operation's result `value` (op of a and b) as the kernel rounds it (the class's rule): decorated NoContraction
+    // when the kernel is rounded as written, when it is a division, or when it is a sum fed a product directly; a product
+    // left undecorated is marked, so a sum it feeds is decorated.
+    internal Val RoundedFloat(SpirvOp op, Val a, Val b, Val value)
+    {
+        if (_asWritten || op == SpirvOp.FDiv || op is SpirvOp.FAdd or SpirvOp.FSub && (a.Product || b.Product))
+        {
+            return Rounded(value);
+        }
+
+        return op == SpirvOp.FMul ? new(this, value.Id, value.Kind, product: true) : value;
+    }
+
+    // `value` rounded as its own operation: decorated NoContraction. Returns it.
+    private Val Rounded(Val value)
+    {
+        _m.Decorate(value.Id, Decoration.NoContraction);
+        return value;
     }
 
     /// <summary>The index of the highest set bit of an integer (-1 for 0).</summary>
@@ -776,11 +821,12 @@ internal sealed partial class KernelBuilder
 /// <summary>A 32-bit value computed by a kernel (an SSA id with its type), with C# operators that emit SPIR-V.</summary>
 internal readonly struct Val
 {
-    internal Val(KernelBuilder builder, uint id, ScalarKind kind)
+    internal Val(KernelBuilder builder, uint id, ScalarKind kind, bool product = false)
     {
         Builder = builder;
         Id = id;
         Kind = kind;
+        Product = product;
     }
 
     /// <summary>The kernel this value belongs to.</summary>
@@ -791,6 +837,9 @@ internal readonly struct Val
 
     /// <summary>The value's type.</summary>
     public ScalarKind Kind { get; }
+
+    // A float product its driver may fuse (not decorated NoContraction): a sum it feeds directly is decorated, so it never is.
+    internal bool Product { get; }
 
     // A literal of this value's type (an int literal next to a float value is a float).
     private Val Literal(int v) => Kind switch
@@ -820,7 +869,8 @@ internal readonly struct Val
             : KernelBuilder.IsUnsigned(a.Kind) ? unsigned
             : KernelBuilder.IsSigned(a.Kind) ? signed
             : throw new InvalidOperationException("SPIR-V kernel: arithmetic on a boolean.");
-        return a.Builder.Op(op, a.Kind, a, b);
+        var value = a.Builder.Op(op, a.Kind, a, b);
+        return KernelBuilder.IsFloat(a.Kind) ? a.Builder.RoundedFloat(op, a, b, value) : value;
     }
 
     private static Val Compare(Val a, Val b, SpirvOp signed, SpirvOp unsigned, SpirvOp floating)

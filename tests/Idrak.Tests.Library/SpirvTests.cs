@@ -14,6 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] SpirvGroup =
     [
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
+        ("spirv: no driver rounds a kernel its own way: every fma and every float division decorated NoContraction, every sum fed a product directly too, and in every row kernel every float operation (its row's bits fixed by its length alone), at every width, with and without subgroup reductions; integer arithmetic never", SpirvKernelsRoundTheirOwn),
         ("spirv: the float32 product on cooperative_matrix2, the cooperative_matrix2 term lane of a float32 weight (the KHR term lane refusing it), the float32 cache's cooperative_matrix2 prompt attention, the float32 product's few-rows lane and its cooperative_matrix2 lane staged ahead, and the KHR term lane staged ahead, with their x-terms passes, at several invocation counts, depths and shapes, keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
     ];
 
@@ -185,16 +186,7 @@ internal abstract partial class Tests
             Check(VulkanKernels.SliceDepth(w) >= VulkanKernels.MinSliceCandidates, $"the sampler's slice depth at width {w}: {VulkanKernels.SliceDepth(w)}");
         }
 
-        // … each with its reductions through workgroup memory alone and finished by subgroup butterflies (a small
-        // subgroup's and a common one's).
-        var kernels = VulkanKernels.All.SelectMany(spec => widths.SelectMany(w => new[] { 0, 8, 32 }
-            .Select(butterfly => (Width: w, Kernel: spec.Built(w, butterfly), Butterfly: butterfly)))).ToList();
-        // … and the float16 key/value cache's kernels, each form likewise.
-        kernels.AddRange(Enumerable.Range(0, VulkanKernels.HalfForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
-            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Half((VulkanKernels.HalfForm)form, w, butterfly), Butterfly: butterfly)))));
-        // … and the stored rows' cache kernels (bfloat16 rows, int8 rows: their writes, spans and decoding), each form likewise.
-        kernels.AddRange(Enumerable.Range(0, VulkanKernels.StoredForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
-            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Stored((VulkanKernels.StoredForm)form, w, butterfly), Butterfly: butterfly)))));
+        var kernels = CatalogKernels(widths);
         Check(kernels.Count > 40 * widths.Length, $"only {kernels.Count} kernels");
         foreach (var (width, kernel, _) in kernels)
         {
@@ -244,6 +236,116 @@ internal abstract partial class Tests
         }
 
         ValidateWithSpirvVal(kernels.Select(e => (e.Kernel, $"{e.Kernel.Name}_w{e.Width}{(e.Butterfly > 0 ? $"_b{e.Butterfly}" : "")}.spv")).ToList());
+    }
+
+    // Every catalog kernel at every width: each with its reductions through workgroup memory alone and finished by subgroup
+    // butterflies (a small subgroup's and a common one's), the float16 key/value cache's kernels and the stored rows' cache
+    // kernels (bfloat16 rows, int8 rows: their writes, spans and decoding), each form likewise.
+    internal static List<(int Width, SpirvKernel Kernel, int Butterfly)> CatalogKernels(int[] widths)
+    {
+        var kernels = VulkanKernels.All.SelectMany(spec => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: spec.Built(w, butterfly), Butterfly: butterfly)))).ToList();
+        kernels.AddRange(Enumerable.Range(0, VulkanKernels.HalfForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Half((VulkanKernels.HalfForm)form, w, butterfly), Butterfly: butterfly)))));
+        kernels.AddRange(Enumerable.Range(0, VulkanKernels.StoredForms).SelectMany(form => widths.SelectMany(w => new[] { 0, 8, 32 }
+            .Select(butterfly => (Width: w, Kernel: VulkanKernels.Stored((VulkanKernels.StoredForm)form, w, butterfly), Butterfly: butterfly)))));
+        return kernels;
+    }
+
+    // Where a driver may round a kernel its own way, every catalog kernel decides (NoContraction, 42): every fma
+    // (GLSL.std.450's Fma: OpExtInst 12, instruction 50) and every float division (OpFDiv, 136) decorated; every sum or
+    // difference (OpFAdd 129, OpFSub 131) fed an undecorated product (OpFMul 133) directly decorated; and in every row
+    // kernel (one that pushes its row length: SpirvKernel.RowLengthWord) every float operation (those, OpFRem 140 and OpFMod
+    // 141). Integer arithmetic (OpIAdd 128, OpIMul 132) never. A driver compiles each kernel apart and may fuse, split or
+    // reorder an undecorated one in one kernel and not in another, so a row would round differently at another width or
+    // through another path.
+    internal static void SpirvKernelsRoundTheirOwn(Device device)
+    {
+        if (!FirstRun(nameof(SpirvKernelsRoundTheirOwn)))
+        {
+            return;
+        }
+
+        _ = device;
+        var widths = Enumerable.Range(0, 16).Select(i => 1 << i).Where(w => w >= VulkanKernels.MinWidth && w <= VulkanKernels.MaxWidth).ToArray();
+        var kernels = CatalogKernels(widths);
+        uint[] floats = [129, 131, 133, 136, 140, 141];
+        long fmas = 0, divisions = 0, fed = 0, rowOperations = 0, integers = 0, misses = 0;
+        int rowKernels = 0;
+        var missed = new List<string>();
+        foreach (var (width, kernel, butterfly) in kernels)
+        {
+            var words = kernel.Words;
+            var decorated = new HashSet<uint>();
+            var products = new HashSet<uint>();
+            for (int i = 5; i < words.Length; i += (int)Math.Max(1, words[i] >> 16))
+            {
+                uint opcode = words[i] & 0xFFFF, length = words[i] >> 16;
+                if (opcode == 71 && length >= 3 && words[i + 2] == 42)
+                {
+                    decorated.Add(words[i + 1]);
+                }
+                else if (opcode == 133 && length >= 5)
+                {
+                    products.Add(words[i + 2]);
+                }
+            }
+
+            bool row = kernel.RowLengthWord >= 0;
+            rowKernels += row ? 1 : 0;
+            for (int i = 5; i < words.Length; i += (int)Math.Max(1, words[i] >> 16))
+            {
+                uint opcode = words[i] & 0xFFFF, length = words[i] >> 16;
+                if (length < 3)
+                {
+                    continue;
+                }
+
+                uint result = words[i + 2];
+                bool rounded = decorated.Contains(result);
+                string? broken = null;
+                if (opcode == 12 && length >= 5 && words[i + 4] == 50)
+                {
+                    fmas++;
+                    broken = rounded ? null : "an fma";
+                }
+                else if (opcode == 136)
+                {
+                    divisions++;
+                    broken = rounded ? null : "a division";
+                }
+                else if (opcode is 129 or 131 && length >= 5 && words.AsSpan(i + 3, 2).ToArray().Any(o => products.Contains(o) && !decorated.Contains(o)))
+                {
+                    fed++;
+                    broken = rounded ? null : "a sum fed a product";
+                }
+                else if (opcode is 128 or 132)
+                {
+                    integers++;
+                    broken = rounded ? "integer arithmetic decorated" : null;
+                }
+
+                if (row && floats.Contains(opcode))
+                {
+                    rowOperations++;
+                    broken ??= rounded ? null : $"a row kernel's float operation (opcode {opcode})";
+                }
+
+                if (broken is not null)
+                {
+                    misses++;
+                    if (missed.Count < 10)
+                    {
+                        missed.Add($"{kernel.Name} at width {width}{(butterfly > 0 ? $", butterfly {butterfly}" : "")}: %{result}, {broken}");
+                    }
+                }
+            }
+        }
+
+        Check(misses == 0, $"{misses} float operations left to the driver: {string.Join("; ", missed)}");
+        Check(fmas > 100 && divisions > 100 && fed > 0 && rowKernels > 10 && rowOperations > 1_000 && integers > 1_000,
+            $"the walk read {fmas} fma, {divisions} divisions, {fed} sums fed a product, {rowOperations} float operations of {rowKernels} row kernels and {integers} integer ones over {kernels.Count} kernels");
+        Console.WriteLine($"    {kernels.Count} kernels: {fmas} fma, {divisions} divisions, {fed} sums fed a product and {rowOperations} float operations of {rowKernels} row kernels rounded as written; {integers} integer operations left as they are");
     }
 
     // Runs spirv-val --target-env vulkan1.1 on every kernel, and vulkan1.2 on it with SignedZeroInfNanPreserve (skipped
