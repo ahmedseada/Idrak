@@ -15,12 +15,12 @@ namespace Idrak.Data.Pdf;
 internal sealed class PdfFontProgram
 {
     private readonly int[] _codePoints;
-    private readonly Dictionary<int, int>? _symbol;
-    private readonly Dictionary<int, int>? _macintosh;
+    private readonly int[]? _symbol;                                 // a byte code's glyph by the (3,0) subtable (9.6.5.4's order), 0 for none
+    private readonly int[]? _macintosh;                              // a byte code's glyph by the (1,0) subtable, 0 for none
     private readonly Lazy<Dictionary<string, int>> _names;
     private string?[]? _glyphNames;   // each glyph's name (the first the names give it), made when first asked
 
-    private PdfFontProgram(IFontFace face, int[] codePoints, Dictionary<int, int>? symbol, Dictionary<int, int>? macintosh, Dictionary<string, int>? names = null)
+    private PdfFontProgram(IFontFace face, int[] codePoints, int[]? symbol, int[]? macintosh, Dictionary<string, int>? names = null)
     {
         (Face, _codePoints, _symbol, _macintosh) = (face, codePoints, symbol, macintosh);
         _names = names is not null ? new Lazy<Dictionary<string, int>>(() => names) : new Lazy<Dictionary<string, int>>(() => PostNames(face.Table("post").Span, face.GlyphCount));
@@ -56,7 +56,7 @@ internal sealed class PdfFontProgram
     /// </summary>
     public string? EncodedName(int code)
     {
-        if (_macintosh is not { } mac || !mac.TryGetValue(code, out int glyph) || glyph <= 0)
+        if (_macintosh is not { } mac || (uint)code >= (uint)mac.Length || mac[code] is not (> 0 and var glyph))
         {
             return null;
         }
@@ -215,24 +215,25 @@ internal sealed class PdfFontProgram
     /// </summary>
     public int SymbolGlyph(int code)
     {
-        if (_symbol is { } symbol)
+        if ((uint)code >= ByteCodes)
         {
-            ReadOnlySpan<int> candidates = [0xF000 + code, 0xF100 + code, 0xF200 + code, code];
-            foreach (int c in candidates)
-            {
-                if (symbol.TryGetValue(c, out int glyph) && glyph != 0)
-                {
-                    return glyph;
-                }
-            }
+            return -1;                                                   // a simple font's codes are bytes: no other is asked
         }
 
-        return _macintosh is { } mac && mac.TryGetValue(code, out int g) && g != 0 ? g : -1;
+        if (_symbol is { } symbol && symbol[code] != 0)
+        {
+            return symbol[code];
+        }
+
+        return _macintosh is { } mac && mac[code] != 0 ? mac[code] : -1;
     }
+
+    // The codes a simple font's (3,0) and (1,0) subtables are asked for: bytes.
+    private const int ByteCodes = 256;
 
     // The cmap's subtables: the best Unicode one ((3,10), (0,6), (0,4), (3,1), (0,3), (0,2), (0,1), (0,0), as font tools
     // pick it) reversed into each glyph's lowest code point; the (3,0) and (1,0) ones forwards.
-    private static (int[] CodePoints, Dictionary<int, int>? Symbol, Dictionary<int, int>? Macintosh) ReadCmap(ReadOnlySpan<byte> cmap, int glyphCount)
+    private static (int[] CodePoints, int[]? Symbol, int[]? Macintosh) ReadCmap(ReadOnlySpan<byte> cmap, int glyphCount)
     {
         var codePoints = new int[Math.Max(glyphCount, 0)];
         Array.Fill(codePoints, -1);
@@ -283,20 +284,68 @@ internal sealed class PdfFontProgram
             });
         }
 
-        return (codePoints, Forward(cmap, symbolAt, glyphCount), Forward(cmap, macAt, glyphCount));
+        return (codePoints, Symbol(cmap, symbolAt, glyphCount), Forward(cmap, macAt, glyphCount));
     }
 
-    // A subtable's codes to glyphs, or null when there is none.
-    private static Dictionary<int, int>? Forward(ReadOnlySpan<byte> cmap, int at, int glyphCount)
+    // The (3,0) subtable read for byte codes, or null when there is none: each code's glyph the first of F000, F100 and
+    // F200 plus the code, then the code itself, that maps to a glyph other than 0 (each code the subtable's first mapping
+    // of it); 0 where none does.
+    private static int[]? Symbol(ReadOnlySpan<byte> cmap, int at, int glyphCount)
     {
         if (at < 0)
         {
             return null;
         }
 
-        var map = new Dictionary<int, int>();
-        Mappings(cmap, at, glyphCount, (code, glyph) => map.TryAdd(code, glyph));
-        return map;
+        // The first glyph of each code of the four ranges asked (F000, F100 and F200 plus a byte, then the byte), -1 for none.
+        var first = new int[4 * ByteCodes];
+        Array.Fill(first, -1);
+        Mappings(cmap, at, glyphCount, (code, glyph) =>
+        {
+            int range = (code >> 8) switch { 0xF0 => 0, 0xF1 => 1, 0xF2 => 2, 0 => 3, _ => -1 };
+            if (range >= 0 && first[range * ByteCodes + (code & 0xFF)] < 0)
+            {
+                first[range * ByteCodes + (code & 0xFF)] = glyph;
+            }
+        });
+
+        var symbol = new int[ByteCodes];
+        for (int code = 0; code < ByteCodes; code++)
+        {
+            for (int range = 0; range < 4 && symbol[code] == 0; range++)
+            {
+                symbol[code] = Math.Max(first[range * ByteCodes + code], 0);
+            }
+        }
+
+        return symbol;
+    }
+
+    // The (1,0) subtable read for byte codes, or null when there is none: each code's glyph (the subtable's first mapping
+    // of it), 0 where none or the missing glyph.
+    private static int[]? Forward(ReadOnlySpan<byte> cmap, int at, int glyphCount)
+    {
+        if (at < 0)
+        {
+            return null;
+        }
+
+        var first = new int[ByteCodes];
+        Array.Fill(first, -1);
+        Mappings(cmap, at, glyphCount, (code, glyph) =>
+        {
+            if ((uint)code < ByteCodes && first[code] < 0)
+            {
+                first[code] = glyph;
+            }
+        });
+
+        for (int code = 0; code < ByteCodes; code++)
+        {
+            first[code] = Math.Max(first[code], 0);
+        }
+
+        return first;
     }
 
     // Every (code, glyph) of the subtable at `at` (formats 0, 4, 6 and 12), glyphs within the font only; a damaged
