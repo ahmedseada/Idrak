@@ -469,14 +469,16 @@ public static class TestRunner
                         }
                     }
 
-                    // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, and how much more than at its start (a test
-                    // holding tensors past its scope leaves them counted as in use for every test after it); then what the
-                    // counted tensors do not show (MemoryBeyondTensors).
+                    // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, how much more than at its start (a test
+                    // holding tensors past its scope leaves them counted as in use for every test after it) and what the CPU
+                    // pool keeps cached; then what the counted tensors do not show (MemoryBeyondTensors).
                     if (MemoryReport)
                     {
-                        long inUse = Device.Cpu.Backend.GetMemoryUsage().InUse;
+                        // The CPU pool's whole usage: what tensors hold, and what it keeps cached for reuse (freed storages,
+                        // given back after its idle time, ComputeResources.CpuPoolIdle), which counts in the heap too.
+                        var cpu = Device.Cpu.Backend.GetMemoryUsage();
                         Report(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                            $"  memory: {inUse:N0} bytes of CPU tensors in use after the test, {inUse - cpuBefore:N0} more than at its start; {MemoryBeyondTensors(devices, device)}: {name}"));
+                            $"  memory: {cpu.InUse:N0} bytes of CPU tensors in use after the test, {cpu.InUse - cpuBefore:N0} more than at its start, {cpu.Cached:N0} cached by the CPU pool; {MemoryBeyondTensors(devices, device)}: {name}"));
                     }
 
                     watch?.End().Write(runnerLines);

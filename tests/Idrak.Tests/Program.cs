@@ -35,6 +35,8 @@
 //                                                   … -- --progress --failures-only --failures-file test-output/fails.txt
 //   IDRAK_TEST_MEMORY=1 …  after each test a line with the CPU tensors in use and how much more than at its start (a test that
 //                                                   holds tensors past its scope leaves them counted in use for the tests after it),
+//                                                   what the CPU pool keeps cached for reuse (freed storages, given back after its idle
+//                                                   time, IDRAK_CPU_POOL_IDLE_MS),
 //                                                   then the managed heap after a full compacting collection (its size and committed
 //                                                   bytes), the process's private bytes and working set, and each GPU device of the run
 //                                                   opened by then as its backend reports it (in use, cached): native memory is the
