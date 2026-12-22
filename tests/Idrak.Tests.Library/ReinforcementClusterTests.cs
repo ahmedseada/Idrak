@@ -33,6 +33,12 @@ internal abstract partial class Tests
         using var model = PretrainedModel.Load(folder, new PretrainedOptions { Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader, Device = device });
         using var session = new FineTuningSession(model, SessionOptions(1e-2f) with { BatchTokens = 32 }, totalSteps: 10);
         var sequences = new[] { "Q", "P", "R" }.SelectMany(p => new[] { "yes", "no, not at all" }.Select(a => AnswerSequence(model, [new ChatMessage("user", p)], a))).ToList();
+        using var held = new HeldChoices(device);                         // the shared parts against the whole pass: the same lanes
+        held.WarmUp(() =>
+        {
+            session.LogProbabilities(sequences, true);
+            session.LogProbabilities(sequences, false);
+        });
         foreach (bool adapters in new[] { true, false })
         {
             var whole = session.LogProbabilities(sequences, adapters);

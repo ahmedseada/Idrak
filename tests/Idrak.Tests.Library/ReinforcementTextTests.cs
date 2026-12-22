@@ -61,6 +61,13 @@ internal abstract partial class Tests
                 Rank = 4, Alpha = 8, LearningRate = 3e-3f, BatchTokens = 200, Epochs = 3, GradientAccumulation = 64, Seed = 4, CudaGraphs = false,
                 Checkpointing = false, RecomputeFeedForward = false,
             };
+            // Train's run against the session stepped by hand bit for bit: every backend's choices held, a warm-up's run.
+            using var held = new HeldChoices(device);
+            held.WarmUp(() =>
+            {
+                using var warm = PretrainedModel.Load(folder, new PretrainedOptions { Families = Idrak.Text.Plugins.BuiltInFamilies.All, ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader, Device = device });
+                FineTuner.Train(warm, sequences, null, options);
+            });
             foreach (var (name, run, given) in new (string, FineTuningOptions, IFineTuningLoss?)[]
                      {
                          ("the fused token cross-entropy", options, null),

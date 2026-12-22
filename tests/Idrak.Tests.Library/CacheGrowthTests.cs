@@ -50,6 +50,14 @@ internal abstract partial class Tests
             return model.ForwardCached(input, context).ToArray()[^tokenizer.VocabularySize..];
         }
 
+        // The grown caches against the reserved ones bit for bit: every backend's choices held, a warm-up's prompt and step.
+        using var held = new HeldChoices(device);
+        held.WarmUp(() =>
+        {
+            using var warm = new DecodingContext(device, 1, 64) { GrowCaches = false, LastPositionOnly = true };
+            Logits(warm, prompt);
+            Logits(warm, [2f]);
+        });
         using var whole = new DecodingContext(device, 1, 64) { GrowCaches = false, LastPositionOnly = true };
         using var grown = new DecodingContext(device, 1, 64) { GrowCaches = true, GrowthStart = 4, LastPositionOnly = true };
         Check(Logits(whole, prompt).SequenceEqual(Logits(grown, prompt)), "the prompt's logits are the same");

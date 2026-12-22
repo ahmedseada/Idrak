@@ -138,6 +138,7 @@ internal abstract partial class DesktopTests : Tests
 
     private static void TrainerResumesBitForBit()
     {
+        using var held = new HeldChoices(Device.Cpu);                    // the resumed run against the uninterrupted one: the same lanes
         string folder = Path.Combine(Path.GetTempPath(), "idrak-trainer-resume-" + Guid.NewGuid().ToString("N"));
         try
         {

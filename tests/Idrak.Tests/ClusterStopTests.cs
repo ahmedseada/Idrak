@@ -220,6 +220,7 @@ internal abstract partial class DesktopTests : Tests
     private static void StopTrainer(Device device)
     {
         string folder = TempFolder("cluster-stop-trainer");
+        using var held = new HeldChoices(device);                          // the resumed runs against the straight ones: the same lanes
         try
         {
             // The Trainer: 4 epochs of the spirals, 5 steps an epoch over 2 ranks, Adam.
@@ -238,6 +239,7 @@ internal abstract partial class DesktopTests : Tests
             foreach (var (name, slow) in new[] { (StopAgreements.Automatic, false), ("all-reduce", true) })
             {
                 var options = StopOptions(name);
+                held.WarmUp(() => DpRun(DpTopology(device, 2), options, rank => Fit(rank, options, null, null)));
                 string stops = Path.Combine(folder, $"stops-{name}");
                 string what = $"Trainer, {name}{(slow ? ", rank 0 slow" : "")}";
                 long step = AgreedStop(StopRun(device, 2, options, rank => Fit(rank, options, stops, null, cancelAt: 7, slow), what), what);
@@ -282,6 +284,7 @@ internal abstract partial class DesktopTests : Tests
     private static void StopFineTuner(Device device)
     {
         string folder = TempFolder("cluster-stop-tune");
+        using var held = new HeldChoices(device);                          // the resumed runs against the straight ones: the same lanes
         try
         {
             // LoRA on the tiny model, 2 epochs of 16 windows: 4 steps an epoch on 2 ranks.
@@ -323,6 +326,7 @@ internal abstract partial class DesktopTests : Tests
             foreach (var (name, inside, after) in new[] { (StopAgreements.Automatic, "step 3/", 0), ("all-reduce", "step 3/", 0), (StopAgreements.Automatic, (string?)null, 4), ("all-reduce", null, 4) })
             {
                 var options = StopOptions(name);
+                held.WarmUp(() => DpRun(DpTopology(device, 2), options, rank => Tune(rank, options, Path.Combine(folder, $"warm-{name}", $"rank-{rank.Rank}"))));
                 string run = Path.Combine(folder, $"{name}-{inside?.Trim('/', ' ') ?? $"after-{after}"}");
                 string what = $"fine-tuner, {name}, cancelled {(inside is not null ? "inside step 3" : $"after step {after}")}";
                 long step = AgreedStop(StopRun(device, 2, options, rank => Tune(rank, options, Path.Combine(run, $"rank-{rank.Rank}"), inside: inside, after: after), what), what);

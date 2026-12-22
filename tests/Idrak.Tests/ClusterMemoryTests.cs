@@ -57,6 +57,7 @@ internal abstract partial class DesktopTests : Tests
     private static void ClusterMemoryTrainerStop(Device device)
     {
         string folder = TempFolder("cluster-trainer-stop");
+        using var held = new HeldChoices(device);                          // the resumed runs against the straight ones: the same lanes
         try
         {
             // The Trainer: 4 epochs of the spirals, 5 steps an epoch over 2 ranks, Adam.
@@ -73,6 +74,7 @@ internal abstract partial class DesktopTests : Tests
             foreach (var shard in new[] { ShardMode.None, ShardMode.Parameters })
             {
                 var options = DpOptions() with { Collective = "naive", Shard = shard };
+                held.WarmUp(() => DpRun(DpTopology(device, 2), options, rank => Fit(rank, options, null, null)));
                 string stops = Path.Combine(folder, $"train-{shard}");
                 int steps = StoppedRun(device, options, rank => Fit(rank, options, stops, null), $"Trainer, shard {shard}");
                 string checkpoint = Path.Combine(stops, $"checkpoint-{steps}");

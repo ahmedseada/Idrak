@@ -629,6 +629,9 @@ internal abstract partial class DesktopTests : Tests
                 Algorithm = ReinforcementNames.Ppo, EpisodesPerIteration = 8, Iterations = 6, MiniBatch = 4, Epochs = 2, Seed = 31, Environments = 1, ParallelSteps = false,
                 Schedule = LearningRateSchedules.Linear, SaveEvery = 3,
             };
+            // The resumed run against the uninterrupted one bit for bit: every backend's choices held, a warm-up's run.
+            using var held = new HeldChoices(device);
+            held.WarmUp(() => Recorded(kind, device, options with { CheckpointFolder = Path.Combine(root, "warm-up") }));
             var whole = Recorded(kind, device, options with { CheckpointFolder = Path.Combine(root, "whole") });
             var stopped = Recorded(kind, device, options with { CheckpointFolder = Path.Combine(root, "stopped") }, stopAfter: 3);
             Check(stopped.Result.Cancelled && stopped.Result.Iterations == 3, $"the run stopped after 3 of 6 iterations: {stopped.Result.Iterations}");

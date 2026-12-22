@@ -219,12 +219,14 @@ internal abstract partial class Tests
     {
         var target = PlacementDevice(device);
         var backend = target.Backend;
+        using var held = new HeldChoices(target);                         // the placements against the resident layer: the same lanes
         const int Dim = 24, Hidden = 40, Experts = 9, K = 2, Tokens = 30;
         var random = new Random(61);
         using var input = Tensor.From([.. Enumerable.Range(0, Tokens * Dim).Select(_ => random.NextSingle() * 2 - 1)], [1, Tokens, Dim], target);
         foreach (var (activation, bias) in new[] { (FeedForwardActivation.Silu, false), (FeedForwardActivation.Gelu, true) })
         {
             using var resident = PlacementLayer(target, Dim, Hidden, Experts, K, activation, bias, 62);
+            held.WarmUp(() => PlacementRun(resident, input, onDevice: true));
             var expected = PlacementRun(resident, input, onDevice: true);
             foreach (int capacity in (int[])[1, 2, Experts])
             {
@@ -337,6 +339,7 @@ internal abstract partial class Tests
     internal static void MoePlacementLoad(Device device)
     {
         var target = PlacementDevice(device);
+        using var held = new HeldChoices(target);                         // the placed loads against the whole load: the same lanes
         var spec = SmallSpec with { Experts = 12, ExpertsPerToken = 2 };
         int[] ids = [2, 9, 14];
         string folder = TempFolder();
@@ -356,6 +359,11 @@ internal abstract partial class Tests
                 }
             }
 
+            held.WarmUp(() =>
+            {
+                Predict(new PretrainedOptions(), out var warm);
+                warm.Dispose();
+            });
             var whole = Predict(new PretrainedOptions(), out var wholeModel);
             wholeModel.Dispose();
             long expertBytes = (long)spec.Dim * spec.ExpertHidden * 3 * sizeof(float);

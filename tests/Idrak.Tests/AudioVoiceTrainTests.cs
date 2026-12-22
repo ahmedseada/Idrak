@@ -311,6 +311,13 @@ internal abstract partial class DesktopTests : Tests
             var (transcripts, _) = ToneSpeech(Path.Combine(root, "data"), 8, 31, maxLetters: 4);
             var train = new SpeechSource(SpeechSources.Transcripts, [transcripts]);
             var options = VitsToneTraining(Path.Combine(root, "cache")) with { SaveEvery = 2 };
+            // The resumed run against the whole one bit for bit: every backend's choices held, a warm-up's run.
+            using var held = new HeldChoices(device);
+            held.WarmUp(() =>
+            {
+                using var warm = LoadVitsTrain(device);
+                AdversarialSynthesisTrainer.Train(warm, train, null, options, Path.Combine(root, "run-warm"));
+            });
             SpeechTrainingResult whole;
             using (var model = LoadVitsTrain(device))
             {

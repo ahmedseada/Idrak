@@ -257,6 +257,13 @@ internal abstract partial class DesktopTests : Tests
         try
         {
             var options = SmallDqn(11) with { Schedule = LearningRateSchedules.Linear, SaveEvery = 2_000, MaxEpisodeSteps = 300 };
+            // The resumed run against the uninterrupted one bit for bit: every backend's choices held, a warm-up's run.
+            using var held = new HeldChoices(device);
+            held.WarmUp(() =>
+            {
+                using var warm = SmallTrainer(device, options with { CheckpointFolder = Path.Combine(root, "warm-up") });
+                warm.Train();
+            });
             OffPolicyResult whole;
             float[] wholeWeights, wholeTarget;
             using (var trainer = SmallTrainer(device, options with { CheckpointFolder = Path.Combine(root, "whole") }))

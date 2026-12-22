@@ -165,6 +165,9 @@ internal abstract partial class DesktopTests : Tests
     private static void ControlReinforceRanks(Device device)
     {
         string folder = WriteChatModelWith(TinyChatSpec(), ChatMlTemplate);
+        // The steered runs are compared with the straight one bit for bit: every backend's choices held (the test is about
+        // the control, not the kernels' choice).
+        using var held = new HeldChoices(device);
         try
         {
             var kind = new PromptsEnvironmentKind([new PromptTask([new ChatMessage("user", "Q")], "yes"), new PromptTask([new ChatMessage("user", "P")], "no")], name: "cluster-control-prompts");
@@ -200,6 +203,7 @@ internal abstract partial class DesktopTests : Tests
             }
 
             var plain = StopOptions();
+            held.WarmUp(() => DpRun(DpTopology(device, 2), plain, rank => Run(rank, plain, Path.Combine(folder, "warm-up"))));
             var straight = DpRun(DpTopology(device, 2), plain, rank => Run(rank, plain, Path.Combine(folder, "straight")));
             Check(straight[0].Result.History.Any(h => h.RewardSpread > 0), "the rewards differ within the groups, so the updates move the adapters");
             foreach (var (file, stops) in new[] { (false, false), (false, true), (true, true) })
@@ -308,6 +312,8 @@ internal abstract partial class DesktopTests : Tests
     {
         string root = TempFolder("cluster-control-one");
         string model = WriteChatModelWith(TinyChatSpec(), ChatMlTemplate);
+        // The runs compared bit for bit take the same lanes: every backend's choices held (the test is about the control file).
+        using var choices = new HeldChoices(device);
         try
         {
             string file = Path.Combine(root, "control");
@@ -365,6 +371,7 @@ internal abstract partial class DesktopTests : Tests
                      { ("the language model", Text, false), ("ppo on cartpole", Numbers, true) })
             {
                 string Folder(string what) => Path.Combine(root, $"{name.Replace(' ', '-')}-{what}");
+                choices.WarmUp(() => run(Folder("warm-up"), false, false));
                 var straight = run(Folder("straight"), false, false);
                 ClusterControlFile.Write(file, ClusterControlCommand.Pause);
                 File.Delete(ClusterControlFile.StatePath(file));
@@ -395,6 +402,11 @@ internal abstract partial class DesktopTests : Tests
 
             // dqn on cartpole: a round's boundary is its step (the steps done); a report every 500 steps.
             var dqn = SmallDqn(11);
+            choices.WarmUp(() =>
+            {
+                using var warm = SmallTrainer(device, dqn with { CheckpointFolder = Path.Combine(root, "dqn-warm-up") });
+                warm.Train();
+            });
             float[] whole;
             using (var trainer = SmallTrainer(device, dqn with { CheckpointFolder = Path.Combine(root, "dqn-whole") }))
             {

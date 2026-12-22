@@ -658,7 +658,13 @@ internal abstract partial class Tests
             var train = new SpeechSource(SpeechSources.Transcripts, [transcripts]);
             var options = ToneTraining(Path.Combine(root, "cache")) with { Augmentations = ["speed", "noise", "spec-mask"], AugmentationOptions = new() { Probability = 0.5 }, SaveEvery = 2 };
 
-            // The whole run.
+            // The whole run, and the resumed one against it bit for bit: every backend's choices held, a warm-up's run.
+            using var held = new HeldChoices(device);
+            held.WarmUp(() =>
+            {
+                using var warm = CreateTone(Path.Combine(root, "start-warm"), tokenizer, device);
+                SpeechTrainer.Train(warm, train, null, options, Path.Combine(root, "run-warm"));
+            });
             SpeechTrainingResult whole;
             var reports = new List<SpeechTrainingProgress>();
             using (var model = CreateTone(Path.Combine(root, "start-a"), tokenizer, device))
