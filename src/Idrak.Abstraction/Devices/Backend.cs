@@ -2545,7 +2545,20 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// keeps for reuse, within <see cref="ComputeResources.GpuMemoryLimit"/>), or null when it reports none. Guards paths
     /// that need much memory at once (the composed attention's scores). Read from <see cref="IMemoryReport"/>.
     /// </summary>
-    public long? AvailableMemory() => _memoryReport?.ReportAvailableMemory();
+    public long? AvailableMemory()
+    {
+        // The device's report bounded by the user's limit here, for every device alike (the limit counts the bytes in use;
+        // the pool's cache is released when an allocation needs it): a placement or a batch sized by it never plans past
+        // the limit. A device that reports nothing still has the limit's room.
+        var reported = _memoryReport?.ReportAvailableMemory();
+        if (GetMemoryUsage() is not { Limit: { } max } usage)
+        {
+            return reported;
+        }
+
+        long room = Math.Max(0, max - usage.InUse);
+        return reported is { } r ? Math.Min(r, room) : room;
+    }
 
     /// <summary>
     /// Bytes of device memory the device's driver reports free now (outside every pool, before any reserve), or null when

@@ -14,6 +14,7 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] OffloadTelemetryGroup =
     [
+        ("devices: the memory a device reports available is bounded by the user's limit (ComputeResources.GpuMemoryLimit: the limit less the bytes in use), on any device, so a placement sized by it keeps every layer it plans within the limit (the stream placement's layers kept in system memory counted against it)", AvailableWithinLimit),
         ("offload telemetry: the counts add up, a snapshot's difference is what crossed since, the line and the JSON give per-token figures", OffloadTrafficCounts),
         ("offload telemetry: staging a layer's offloaded weights allocates nothing once warm (its storages found once, the forward's scope pooled), the weights staged on every pass and the next layer prefetched", StagingAllocatesNothing),
         ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement and a \"bus\" object", SplitTrafficCounted),
@@ -370,6 +371,67 @@ internal abstract partial class DesktopTests : Tests
         public Backend Open() => StagingBackend.Instance;
 
         public Backend? OpenSeparate(SeparateBackendOptions options) => null;
+    }
+
+    // A device that reports its memory (IMemoryReport) with a limit of its own (a separate backend's cap): what it reports
+    // available, against the limit less the bytes in use.
+    private sealed class ReportingBackend(long? reported, long inUse, long? limit) : Backend, IMemoryReport
+    {
+        public override BackendCapabilities Capabilities { get; } = Device.Cpu.Backend.Capabilities;
+
+        public override string Kind => "reporting";
+
+        public override string Name => "reporting test (its memory and its limit given)";
+
+        public override Storage Allocate(int length, bool zeroed) => new MinimalStorage(this, new float[length], length);
+
+        public override void Return(Storage storage)
+        {
+        }
+
+        protected override void Detach(Storage storage) => ((MinimalStorage)storage).Data = null!;
+
+        protected override void Attach(Storage storage, Storage fresh) => ((MinimalStorage)storage).Data = ((MinimalStorage)fresh).Data;
+
+        public override MemoryUsage GetMemoryUsage() => new(inUse, 0, limit);
+
+        public override void ReleaseCachedMemory()
+        {
+        }
+
+        public override void Upload(ReadOnlySpan<float> source, Storage destination) => source.CopyTo(((MinimalStorage)destination).Data);
+
+        public override void Download(Storage source, Span<float> destination) => ((MinimalStorage)source).Data.AsSpan(0, destination.Length).CopyTo(destination);
+
+        public override void DownloadRange(Storage source, int offset, Span<float> destination) =>
+            ((MinimalStorage)source).Data.AsSpan(offset, destination.Length).CopyTo(destination);
+
+        public override void Synchronize()
+        {
+        }
+
+        long? IMemoryReport.ReportAvailableMemory() => reported;
+
+        long? IMemoryReport.ReportFreeMemory() => reported;
+    }
+
+    private static void AvailableWithinLimit(Device device)
+    {
+        _ = device;
+        const long G = 1L << 30, M = 1L << 20;
+        Check(new ReportingBackend(12 * G, 100 * M, null).AvailableMemory() == 12 * G, "no limit: the device's report");
+        Check(new ReportingBackend(12 * G, 100 * M, 1536 * M).AvailableMemory() == 1436 * M, "a limit under the report: the limit less the bytes in use");
+        Check(new ReportingBackend(512 * M, 100 * M, 1536 * M).AvailableMemory() == 512 * M, "a report under the limit: the report");
+        Check(new ReportingBackend(null, 100 * M, 1536 * M).AvailableMemory() == 1436 * M, "a device reporting nothing: the limit's room");
+        Check(new ReportingBackend(12 * G, 2 * G, 1536 * M).AvailableMemory() == 0, "past its limit: no room");
+
+        // A placement sized by it: 28 layers of 100 MiB beside 300 MiB fixed and 200 MiB working memory, under a 1.5 GiB
+        // limit on a device reporting 12 GiB free, fits 10 layers, not all 28.
+        long available = new ReportingBackend(12 * G, 0, 1536 * M).AvailableMemory()!.Value;
+        var request = new WeightPlacementRequest(Device.Cpu, 28, 100 * M, 300 * M, 0, 200 * M, available, null, CanStream: true);
+        Check(request.LayersThatFit == 10 && !request.Fits, $"the layers that fit within the limit: {request.LayersThatFit} of 28");
+        var stream = WeightPlacements.All.First(p => p.Name == "stream").Place(request);
+        Check(stream.Reason.Contains("18 of them kept in system memory", StringComparison.Ordinal), $"the stream placement names the layers past the limit: {stream.Reason}");
     }
 
     // A device whose every storage counts as offloaded: Stage hands back one token, Prefetch counts (the staging hooks
