@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Idrak.Abstraction.Operations;
 using static Idrak.Gpu.Hip.HipRuntime;
 
@@ -134,7 +135,22 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         SubgroupSize = DeviceLimits.WarpSize,
         KernelWidth = DeviceLimits.BlockSize,
         HardwareKind = DeviceLimits.Integrated ? "integrated" : "discrete",
+        Facts = HardwareFacts(),
     };
+
+    // What else the device reports, for listings (idrak devices -v): its target, its compute units' peak clock (to set a
+    // profile's rates against), its L2 and its LDS a block.
+    private KeyValuePair<string, string>[] HardwareFacts()
+    {
+        var limits = DeviceLimits;
+        return
+        [
+            new("target", limits.Architecture.Length > 0 ? limits.Architecture : "not reported"),
+            new("clock", limits.ClockKhz > 0 ? string.Create(CultureInfo.InvariantCulture, $"{limits.ClockKhz / 1000.0:0.#} MHz") : "not reported"),
+            new("L2", string.Create(CultureInfo.InvariantCulture, $"{limits.L2CacheBytes / 1024} KiB")),
+            new("LDS a block", string.Create(CultureInfo.InvariantCulture, $"{limits.SharedMemoryPerBlock / 1024} KiB")),
+        ];
+    }
 
     /// <summary>What this device reports (tests and diagnostics).</summary>
     internal HipDeviceLimits DeviceLimits => _device.Limits;

@@ -44,6 +44,9 @@ internal sealed record HipDeviceLimits
 
     public required int L2CacheBytes { get; init; }
 
+    /// <summary>The compute units' peak clock the runtime reports (hipDeviceAttributeClockRate), in kHz; 0 when it reports none.</summary>
+    public int ClockKhz { get; init; }
+
     public required int MemoryBusWidth { get; init; }
 
     public required int Major { get; init; }
@@ -148,6 +151,7 @@ internal sealed record HipDeviceLimits
             MaxGridDimZ = Attribute(AttributeMaxGridDimZ),
             SharedMemoryPerBlock = Attribute(AttributeMaxSharedMemoryPerBlock),
             L2CacheBytes = Attribute(AttributeL2CacheSize),
+            ClockKhz = Math.Max(0, Attribute(AttributeClockRate)),
             MemoryBusWidth = Attribute(AttributeMemoryBusWidth),
             Major = Attribute(AttributeComputeCapabilityMajor),
             Minor = Attribute(AttributeComputeCapabilityMinor),

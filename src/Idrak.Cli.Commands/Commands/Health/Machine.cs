@@ -77,6 +77,7 @@ internal static class Machine
         ["types"] = d.Types,
         ["offload"] = d.Offloads,
         ["graphs"] = d.Graphs,
+        ["facts"] = d.Facts is { } facts ? new JsonObject([.. facts.Select(f => new KeyValuePair<string, JsonNode?>(f.Key, f.Value))]) : null,
     };
 
     /// <summary>"42 of 129", or "-" when unknown.</summary>

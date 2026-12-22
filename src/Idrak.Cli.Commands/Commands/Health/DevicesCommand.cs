@@ -73,6 +73,15 @@ internal sealed class DevicesCommand : Command
         context.Table([Messages.T("Device"), Messages.T("Backend"), Messages.T("Name"), Messages.T("Memory"), Messages.T("CUs"), Messages.T("Lanes"),
             Messages.T("Width"), Messages.T("In a plain run"), Messages.T("Proof"), Messages.T("Kernels"), Messages.T("Types read"), Messages.T("Offload"),
             Messages.T("Graphs"), Messages.T("Note")], rows);
+        if (context.Verbose)
+        {
+            // -v: what else each device reports (its clock, caches, instruction sets: BackendHardware.Facts), a line a device.
+            foreach (var d in devices.Where(d => d.Facts is { Count: > 0 }))
+            {
+                context.Write($"{d.Device}: {string.Join(", ", d.Facts!.Select(f => $"{f.Key} {f.Value}"))}");
+            }
+        }
+
         context.WriteJson(new JsonObject
         {
             ["default"] = Device.Default.ToString(),
