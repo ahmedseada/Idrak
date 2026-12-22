@@ -51,6 +51,10 @@ internal abstract partial class Tests
         Check(fresh.InPlaceRead(bf16, () => { readings++; return 5e9; }) == 5e9 && fresh.InPlaceRead(bf16, () => throw new InvalidOperationException("measured twice")) == 5e9
               && fresh.InPlaceRead(f16, () => { readings++; return null; }) is null && fresh.InPlaceRead(f16, () => throw new InvalidOperationException("measured twice")) is null && readings == 2,
             "a type's in-place reading measured once a device and type, a type it cannot read there (null) kept too");
+        Check(fresh.ReadAt(bf16, 256, inPlace: true, () => { readings++; return 2e9; }) == 2e9 && fresh.ReadAt(bf16, 256, inPlace: false, () => { readings++; return 4e9; }) == 4e9
+              && fresh.ReadAt(bf16, 256, inPlace: true, () => throw new InvalidOperationException("measured twice")) == 2e9 && fresh.InPlaceRead(bf16, () => throw new InvalidOperationException("measured twice")) == 5e9
+              && readings == 4,
+            "a prompt's pass's readings kept apart by rows and place (in place, in device memory), beside a decoding step's");
         Check(Idrak.Models.Abstractions.WeightPlacements.MeasureInPlace(minimal, Idrak.Abstraction.Types.F32.Type, 1 << 20) is null
               && Idrak.Models.Abstractions.WeightPlacements.MeasureInPlace(Device.Cpu, Idrak.Abstraction.Types.F32.Type, 1 << 20) is null,
             "no in-place reading where the device keeps no weights in system memory (no offload), nor on the CPU");

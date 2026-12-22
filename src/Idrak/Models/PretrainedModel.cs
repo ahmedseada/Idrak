@@ -281,12 +281,21 @@ public sealed record PretrainedOptions
 
     /// <summary>
     /// How a streaming placement (<see cref="WeightPlacement"/> stream, or auto when it streams) reads the layers it keeps
-    /// in system memory: true staged on the device before each layer computes, false read in place where they live by a
-    /// decoding step (a longer pass still stages them); null takes <see cref="WeightPlacements.DefaultStaging"/>
-    /// (IDRAK_WEIGHT_STAGING; unset: whichever the device's readings measure faster at load).
-    /// <see cref="PretrainedModel.Placement"/> says what was chosen (<see cref="WeightPlan.Staged"/>).
+    /// in system memory: true staged on the device before each layer computes, false read in place where they live by
+    /// every pass; null takes <see cref="WeightPlacements.DefaultStaging"/> (IDRAK_WEIGHT_STAGING; unset: whichever the
+    /// device's readings measure faster at load, for a decoding step and for a prompt's pass apart:
+    /// <see cref="PlacementPromptRows"/>). <see cref="PretrainedModel.Placement"/> says what was chosen
+    /// (<see cref="WeightPlan.Staged"/>, <see cref="WeightPlan.PromptStaged"/>).
     /// </summary>
     public bool? StageOffloadedWeights { get; init; }
+
+    /// <summary>
+    /// The rows of a prompt's pass a streaming placement measures its readings in device memory and in place at, deciding
+    /// whether a pass longer than a decoding step's reads the layers it keeps in system memory in place (0: none measured,
+    /// such a pass staged); null takes <see cref="WeightPlacements.DefaultPromptRows"/> (IDRAK_WEIGHT_PROMPT_ROWS; unset:
+    /// <see cref="WeightPlacements.DefaultPromptRowsCount"/>).
+    /// </summary>
+    public int? PlacementPromptRows { get; init; }
 
     /// <summary>
     /// Build each decoder layer on its first use (plan 37 W2): the load reads the token table, the final norm, the head and
@@ -567,7 +576,11 @@ public sealed class PretrainedModel : IDisposable
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
                 options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, reader, options.Weights);
-            request = request with { Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging };
+            request = request with
+            {
+                Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging,
+                PromptRows = options.PlacementPromptRows ?? WeightPlacements.DefaultPromptRows,
+            };
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory.
@@ -592,7 +605,7 @@ public sealed class PretrainedModel : IDisposable
                 ComputeResources.OffloadToHostMemory = true;                  // today's staging (IMemoryOffload) holds what does not fit
                 if (placementTarget.Backend.Offload is { } offload)
                 {
-                    Offloading.ReadInPlace(offload, !plan.Staged);            // staged, or read in place by a decoding step, as measured
+                    Offloading.ReadInPlace(offload, !plan.Staged, !plan.PromptStaged);   // staged, or read in place by a decoding step and a prompt's pass, as measured
                 }
             }
         }

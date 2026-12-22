@@ -17,7 +17,7 @@ internal abstract partial class DesktopTests : Tests
         ("devices: the memory a device reports available is bounded by the user's limit (ComputeResources.GpuMemoryLimit: the limit less the bytes in use), on any device, so a placement sized by it keeps every layer it plans within the limit (the stream placement's layers kept in system memory counted against it)", AvailableWithinLimit),
         ("offload telemetry: the counts add up, a snapshot's difference is what crossed since, the line and the JSON give per-token figures", OffloadTrafficCounts),
         ("offload telemetry: staging a layer's offloaded weights allocates nothing once warm (its storages found once, the forward's scope pooled), the weights staged on every pass and the next layer prefetched", StagingAllocatesNothing),
-        ("offload telemetry: a device whose placement chose to read its layers in system memory in place (WeightPlan.Staged false) reads them there in a pass of its few-row products' rows (no staging, counted as read over the bus) and still stages them in a longer pass; staged again once it chooses staging", InPlaceForFewRows),
+        ("offload telemetry: a device whose placement chose to read its layers in system memory in place for a decoding step (WeightPlan.Staged false) reads them there in a pass of its few-row products' rows (no staging, counted as read over the bus) and stages them in a longer pass, and one that chose it for a prompt's pass (PromptStaged false) the other way round; staged again once it chooses staging", InPlaceForFewRows),
         ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement and a \"bus\" object", SplitTrafficCounted),
     ];
 
@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); device layers parse", PlacementPlans),
         ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them", LayersFollowMemory),
         ("weight placement: a type's reading is measured on the model's own type as stored, once per device and type, kept in the type's plan of the device (the CPU's slot, CUDA's plan of each device); the request counts a checkpoint's layers as stored, a type at a time", PlacementReadsTypes),
-        ("weight placement: a type the device does not read sends every layer to the CPU as stored (the reason names it; following the memory keeps them there; a user's count kept); split or stream by the measured time a layer takes each way; a layer kept in system memory staged only where staging measures faster than reading it in place, or as asked (IDRAK_WEIGHT_STAGING)", PlacementByMeasurement),
+        ("weight placement: a type the device does not read sends every layer to the CPU as stored (the reason names it; following the memory keeps them there; a user's count kept); split or stream by the measured time a layer takes each way; a layer kept in system memory staged only where staging measures faster than reading it in place, a decoding step and a prompt's pass apart (IDRAK_WEIGHT_PROMPT_ROWS), or as asked (IDRAK_WEIGHT_STAGING)", PlacementByMeasurement),
     ];
 
     private static string PlacementModel => PretrainData("tiny-llama");
@@ -150,6 +150,27 @@ internal abstract partial class DesktopTests : Tests
               && faster.Measured == "a layer 2000 ms in device memory, 5000 ms staged, 4500 ms in place, 9000 ms on the CPU; bus 0 GB/s measured"
               && askedStaged.Measured.EndsWith("staged as asked", StringComparison.Ordinal),
             $"staged or in place: in place faster {faster}; staging faster {slower}; a tie {tie}; asked {askedStaged}; no in-place reading {none}");
+        // A prompt's pass decides apart, from its readings at PromptRows rows: in place where that beats staging (the layer's
+        // bytes over the bus, then the device's reading in device memory); the request's choice for both.
+        var prompted = mapped with
+        {
+            PromptRows = 256,
+            Stored =
+            [
+                new StoredLayerWeights(q4, 1000, DeviceRate: 1000, CpuRate: 250, InPlaceRate: 400, PromptDeviceRate: 4000, PromptInPlaceRate: 2000),
+                new StoredLayerWeights(Idrak.Types.Q6_K.Type, 500, DeviceRate: 500, CpuRate: 100, InPlaceRate: 250, PromptDeviceRate: 2000, PromptInPlaceRate: 1000),
+            ],
+        };
+        var (promptStagedSeconds, promptInPlaceSeconds) = WeightPlacements.PromptSecondsPerLayer(prompted, bus: 500);
+        var promptFaster = WeightPlacements.Offloaded(prompted, bus: 500);
+        var promptSlower = WeightPlacements.Offloaded(prompted, bus: 5000);
+        Check(promptStagedSeconds == 3.5 && promptInPlaceSeconds == 1 && promptFaster is { Staged: false, PromptStaged: false } && promptSlower is { Staged: true, PromptStaged: true }
+              && promptFaster.Measured.Contains("; a prompt's pass of 256 rows 3500 ms staged, 1000 ms in place; bus", StringComparison.Ordinal)
+              && WeightPlacements.Offloaded(prompted with { Staging = false }, bus: 5000) is { Staged: false, PromptStaged: false }
+              && WeightPlacements.Offloaded(prompted with { Staging = true }, bus: 500) is { Staged: true, PromptStaged: true }
+              && WeightPlacements.Offloaded(mapped, bus: 500) is { Staged: false, PromptStaged: true },
+            $"a prompt's pass: {promptStagedSeconds} s staged, {promptInPlaceSeconds} s in place; in place faster {promptFaster}; staging faster {promptSlower}");
+        Check(WeightPlacements.DefaultPromptRowsCount == GenerationOptions.DefaultPrefillMinChunk, "a prompt's pass priced at the least piece a measured prompt's pass takes");
         Check(WeightPlacements.ParseStaging(null, "x") is null && WeightPlacements.ParseStaging(" auto ", "x") is null && WeightPlacements.ParseStaging("on", "x") == true
               && WeightPlacements.ParseStaging("staged", "x") == true && WeightPlacements.ParseStaging("OFF", "x") == false && WeightPlacements.ParseStaging("inplace", "x") == false,
             "staging settings: on, staged; off, inplace; auto or nothing: measured");
@@ -618,11 +639,18 @@ internal abstract partial class DesktopTests : Tests
             long stepStages = backend.Stages - stages, stepMapped = OffloadTraffic.Read().Since(start).MappedBytes;
             hooks.EnterForward(layer, longer)?.Dispose();
             long longerStages = backend.Stages - stages - stepStages;
+            Idrak.Offloading.ReadInPlace(offload, step: false, longer: true);
+            long before = backend.Stages;
+            hooks.EnterForward(layer, step)?.Dispose();
+            hooks.EnterForward(layer, longer)?.Dispose();
+            long promptWay = backend.Stages - before;
+            bool promptListed = Idrak.Offloading.LongerPassesReadInPlace(offload) && !Idrak.Offloading.ReadsInPlace(offload);
             Idrak.Offloading.ReadInPlace(offload, false);
             hooks.EnterForward(layer, step)?.Dispose();
-            long againStages = backend.Stages - stages - stepStages - longerStages;
-            Check(stepStages == 0 && stepMapped >= 8 * 8 * sizeof(float) && longerStages == 1 && againStages == 1 && !Idrak.Offloading.ReadsInPlace(offload),
-                $"in place: a step of 1 row {stepStages} stagings, {stepMapped} bytes read over the bus; a pass of {few + 1} rows {longerStages} stagings; staging chosen again: {againStages} stagings");
+            long againStages = backend.Stages - before - promptWay;
+            Check(stepStages == 0 && stepMapped >= 8 * 8 * sizeof(float) && longerStages == 1 && promptWay == 1 && promptListed && againStages == 1
+                  && !Idrak.Offloading.ReadsInPlace(offload) && !Idrak.Offloading.LongerPassesReadInPlace(offload),
+                $"in place for a step: a step of 1 row {stepStages} stagings, {stepMapped} bytes read over the bus; a pass of {few + 1} rows {longerStages} stagings; in place for a longer pass: {promptWay} stagings over a step and a longer pass; staging chosen again: {againStages} stagings");
         }
         finally
         {

@@ -150,16 +150,20 @@ internal abstract partial class Tests
     {
         var bf16 = Idrak.Abstraction.Types.BF16.Type.Description;
         var key = Idrak.Gpu.InPlaceReadings.Key(1, bf16, 3L << 20);
-        Check(key.Op == TuneOp.InPlaceRead && key.Variant == 1 && key.A == bf16.KeyNumber && key.B == Idrak.Gpu.TuneSizes.Class(3)
-              && Idrak.Gpu.InPlaceReadings.Key(0, bf16, 100).B == Idrak.Gpu.TuneSizes.Class(1) && Enum.IsDefined(TuneOp.InPlaceRead),
-            "the record's key: the kind of block, the type's key number, the probe's size class in MiB");
+        var prompt = Idrak.Gpu.InPlaceReadings.Key(1, bf16, 3L << 20, 256, inPlace: true);
+        var device = Idrak.Gpu.InPlaceReadings.Key(1, bf16, 3L << 20, 256, inPlace: false);
+        Check(key.Op == TuneOp.InPlaceRead && key.Variant == 1 && key.A == bf16.KeyNumber && key.B == Idrak.Gpu.TuneSizes.Class(3) && key.C == 0
+              && Idrak.Gpu.InPlaceReadings.Key(0, bf16, 100).B == Idrak.Gpu.TuneSizes.Class(1) && Enum.IsDefined(TuneOp.InPlaceRead) && Enum.IsDefined(TuneOp.StoredRead)
+              && prompt is { Op: TuneOp.InPlaceRead, Variant: 1 } && prompt.C == Idrak.Gpu.TuneSizes.Class(256) && device is { Op: TuneOp.StoredRead, Variant: 0 } && device.C == prompt.C,
+            "the record's key: in place or in device memory, the kind of block (in place), the type's key number, the probe's size class in MiB, the rows' (0: one)");
         Check(Idrak.Gpu.InPlaceReadings.Record(5.4e9) == 5400 && Idrak.Gpu.InPlaceReadings.Rate(5400) == 5.4e9 && Idrak.Gpu.InPlaceReadings.Record(1) == 1
               && Idrak.Gpu.InPlaceReadings.Record(1e18) == (1 << 30) - 1,
             "its value: megabytes a second, at least 1 and below HIP's lent mark");
         int calls = 0;
         _ = Device.Cpu.Backend.InPlaceReadRate(bf16, 1 << 20, () => ++calls);
         _ = Device.Cpu.Backend.InPlaceReadRate(bf16, 1 << 20, () => ++calls);
-        Check(calls == 2, "a device keeping no tuning file measures each time it is asked");
+        _ = Device.Cpu.Backend.StoredReadRate(bf16, 1 << 20, 256, inPlace: false, () => ++calls);
+        Check(calls == 3, "a device keeping no tuning file measures each time it is asked");
     }
 
     // On CUDA, the in-place reading is kept with the device's measured choices (CudaBackend.InPlaceReadRate,
@@ -179,19 +183,24 @@ internal abstract partial class Tests
         try
         {
             cuda.ForgetMeasurements(TuneOp.InPlaceRead);                    // the file read first, as it stands
+            cuda.ForgetMeasurements(TuneOp.StoredRead);
             CudaBackend.PersistTuning = false;                              // nothing written while it runs
             int calls = 0;
             double? first = cuda.InPlaceReadRate(bf16, Probe, () => { calls++; return 7.5e9; });
             double? again = cuda.InPlaceReadRate(bf16, Probe, () => { calls++; return 1e9; });
             double? none = cuda.InPlaceReadRate(f16, Probe, () => { calls++; return null; });
             double? noneAgain = cuda.InPlaceReadRate(f16, Probe, () => { calls++; return null; });
-            Check(first == 7.5e9 && again == 7.5e9 && none is null && noneAgain is null && calls == 3,
-                $"{device}: a reading measured once and kept ({first}, then {again}); none kept nowhere ({calls} measurements)");
+            double? prompt = cuda.StoredReadRate(bf16, Probe, 256, inPlace: true, () => { calls++; return 3e9; });
+            double? promptDevice = cuda.StoredReadRate(bf16, Probe, 256, inPlace: false, () => { calls++; return 9e9; });
+            double? promptAgain = cuda.StoredReadRate(bf16, Probe, 250, inPlace: true, () => { calls++; return 1e9; });   // the same size class
+            Check(first == 7.5e9 && again == 7.5e9 && none is null && noneAgain is null && prompt == 3e9 && promptDevice == 9e9 && promptAgain == 3e9 && calls == 5,
+                $"{device}: a reading measured once and kept ({first}, then {again}); none kept nowhere; a prompt's pass's apart, in place ({prompt}, again {promptAgain}) and in device memory ({promptDevice}) ({calls} measurements)");
         }
         finally
         {
             CudaBackend.PersistTuning = persist;
             cuda.ForgetMeasurements(TuneOp.InPlaceRead);
+            cuda.ForgetMeasurements(TuneOp.StoredRead);
         }
     }
 

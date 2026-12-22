@@ -20,8 +20,8 @@ namespace Idrak.Gpu.Hip;
 // reads it instead of measuring. Blocks are pooled by kind (HostPoolIndex), so a block reused is of the kind chosen. Where
 // nothing can be measured at that moment (a graph recording, a measurement running, the proof's hold, a profile), that
 // block takes the coherent kind and a later block measures. IDRAK_HIP_HOST_MEMORY (auto, coherent, noncoherent)
-// overrides the measurement. The placements' in-place reading of a stored type (InPlaceReadRate) is kept with the same
-// tuning, by the kind of block it read from.
+// overrides the measurement. The placements' readings of a stored type (StoredReadRate) are kept with the same tuning,
+// an in-place one by the kind of block it read from.
 //
 // Why the non-coherent kind is safe for Idrak's use of these blocks (HIP's contract for coarse-grained memory: its
 // values are up to date at the stream's synchronization points and kernel boundaries, not while a kernel runs):
@@ -250,18 +250,19 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>
-    /// The placements' in-place reading of <paramref name="description"/> (Backend.InPlaceReadRate), kept with this device's
-    /// tuning (TuneOp.InPlaceRead: once per machine, device, driver, build, kind of block, type and probe size): the
-    /// record where one is held for the kind new blocks take (known without measuring: chosen, the setting's, or the
-    /// tuning's), else measured and recorded by the kind of block the measurement read (its first block chooses the kind
-    /// where none was chosen; the coherent kind where it could not).
+    /// The placements' reading of <paramref name="description"/> (Backend.StoredReadRate), kept with this device's tuning
+    /// (TuneOp.InPlaceRead or StoredRead: once per machine, device, driver, build, type, probe size and rows' size class;
+    /// in place also by kind of block): the record where one is held (in place: for the kind new blocks take, known without
+    /// measuring: chosen, the setting's, or the tuning's), else measured and recorded (in place: by the kind of block the
+    /// measurement read; its first block chooses the kind where none was chosen, the coherent kind where it could not).
     /// </summary>
-    public override double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure)
+    public override double? StoredReadRate(TypeDescription description, long probeBytes, int rows, bool inPlace, Func<double?> measure)
     {
         ArgumentNullException.ThrowIfNull(description);
         ArgumentNullException.ThrowIfNull(measure);
         var table = Tuning;
-        if (KnownHostKind() is { } kind && table.TryMeasured(InPlaceReadings.Key(kind, description, probeBytes), out int kept))
+        int? known = inPlace ? KnownHostKind() : 0;
+        if (known is { } kind && table.TryMeasured(InPlaceReadings.Key(kind, description, probeBytes, rows, inPlace), out int kept))
         {
             return InPlaceReadings.Rate(kept);
         }
@@ -269,8 +270,8 @@ internal sealed unsafe partial class HipBackend
         double? rate = measure();
         if (rate is { } r && r > 0)
         {
-            int read = Volatile.Read(ref _hostKind) is var chosen && chosen >= 0 ? chosen : CoherentHostBlocks;
-            table.Record(InPlaceReadings.Key(read, description, probeBytes), InPlaceReadings.Record(r));
+            int read = !inPlace ? 0 : Volatile.Read(ref _hostKind) is var chosen && chosen >= 0 ? chosen : CoherentHostBlocks;
+            table.Record(InPlaceReadings.Key(read, description, probeBytes, rows, inPlace), InPlaceReadings.Record(r));
         }
 
         return rate;

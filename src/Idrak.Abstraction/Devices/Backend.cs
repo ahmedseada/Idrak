@@ -954,13 +954,22 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// The bytes a second this device's own stored product reads a weight of <paramref name="description"/> in place where
-    /// it lives in system memory, on a probe of about <paramref name="probeBytes"/> (a decoding step's product; the
-    /// placements' in-place reading): measured by <paramref name="measure"/> the first time and kept with the device's
-    /// measured choices where it keeps them in a file (CUDA's and HIP's tuning: once per machine, device, driver, build,
-    /// type and probe size, read there by later processes); measured each time it is asked where it keeps none (the
-    /// default). Null: no reading, kept nowhere (a later ask measures again).
+    /// it lives in system memory, on a probe of about <paramref name="probeBytes"/> in a decoding step's product (one row):
+    /// <see cref="StoredReadRate"/> in place at one row.
     /// </summary>
-    public virtual double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure)
+    public double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure) =>
+        StoredReadRate(description, probeBytes, rows: 1, inPlace: true, measure);
+
+    /// <summary>
+    /// The bytes of a weight of <paramref name="description"/> a second this device's own stored product reads in a product
+    /// of <paramref name="rows"/> rows (one: a decoding step's; more: a prompt's pass), on a probe of about
+    /// <paramref name="probeBytes"/>, the weight in place where it lives in system memory (<paramref name="inPlace"/>) or in
+    /// device memory (the placements' readings): measured by <paramref name="measure"/> the first time and kept with the
+    /// device's measured choices where it keeps them in a file (CUDA's and HIP's tuning: once per machine, device, driver,
+    /// build, type, probe size, rows' size class and place, read there by later processes); measured each time it is asked
+    /// where it keeps none (the default). Null: no reading, kept nowhere (a later ask measures again).
+    /// </summary>
+    public virtual double? StoredReadRate(TypeDescription description, long probeBytes, int rows, bool inPlace, Func<double?> measure)
     {
         ArgumentNullException.ThrowIfNull(description);
         ArgumentNullException.ThrowIfNull(measure);

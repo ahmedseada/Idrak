@@ -60,11 +60,19 @@ internal enum TuneOp : byte
     HostMemory,
 
     /// <summary>
-    /// A stored type's in-place reading (Backend.InPlaceReadRate), not a choice: the bytes a second the device's stored
-    /// product reads a weight of the type where it lives in system memory, kept as megabytes a second (variant: the kind
-    /// of the blocks it was read from, HIP's HostMemory; A the type's key number; B the probe's size class in MiB).
+    /// A stored type's in-place reading (Backend.StoredReadRate in place), not a choice: the bytes a second the device's
+    /// stored product reads a weight of the type where it lives in system memory, kept as megabytes a second (variant: the
+    /// kind of the blocks it was read from, HIP's HostMemory; A the type's key number; B the probe's size class in MiB; C the
+    /// rows' size class, 0 for a decoding step's one row).
     /// </summary>
     InPlaceRead,
+
+    /// <summary>
+    /// A stored type's reading in device memory at a prompt pass's rows (Backend.StoredReadRate, not in place), not a
+    /// choice: the staged lane's reading the placements compare an in-place one with, kept as megabytes a second (A the
+    /// type's key number; B the probe's size class in MiB; C the rows' size class).
+    /// </summary>
+    StoredRead,
 }
 
 /// <summary>
@@ -390,15 +398,16 @@ internal sealed unsafe partial class CudaBackend
     private int[]? _candidateLaunches;
 
     /// <summary>
-    /// The placements' in-place reading of <paramref name="description"/> (Backend.InPlaceReadRate), kept with this
-    /// device's measured choices (TuneOp.InPlaceRead: once per machine, device, driver, build, type and probe size): the
-    /// record (this process's, else the cache file's) where one is held, else measured and kept (saved to the file).
+    /// The placements' reading of <paramref name="description"/> (Backend.StoredReadRate), kept with this device's measured
+    /// choices (TuneOp.InPlaceRead or StoredRead: once per machine, device, driver, build, type, probe size, rows' size
+    /// class and place): the record (this process's, else the cache file's) where one is held, else measured and kept
+    /// (saved to the file).
     /// </summary>
-    public override double? InPlaceReadRate(TypeDescription description, long probeBytes, Func<double?> measure)
+    public override double? StoredReadRate(TypeDescription description, long probeBytes, int rows, bool inPlace, Func<double?> measure)
     {
         ArgumentNullException.ThrowIfNull(description);
         ArgumentNullException.ThrowIfNull(measure);
-        var key = InPlaceReadings.Key(0, description, probeBytes);
+        var key = InPlaceReadings.Key(0, description, probeBytes, rows, inPlace);
         lock (_tuned)
         {
             if (_tuned.TryGetValue(key, out int kept) && kept > 0)
