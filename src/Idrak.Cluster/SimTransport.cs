@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 
@@ -20,7 +19,8 @@ namespace Idrak.Cluster;
 /// <param name="failures">The faults the run injects, or null for the model the run names.</param>
 internal sealed class SimTransportProvider(IFailureModel? failures = null) : ITransportProvider
 {
-    private static readonly ConcurrentDictionary<string, SimHub> Rendezvous = new(StringComparer.Ordinal);
+    // The groups whose ranks are joining, by their rendezvous name, walked in order under the list's lock (a few at a time).
+    private static readonly List<(string Name, SimHub Hub)> Rendezvous = [];
 
     public string Name => "sim";
 
@@ -37,7 +37,7 @@ internal sealed class SimTransportProvider(IFailureModel? failures = null) : ITr
     {
         ArgumentNullException.ThrowIfNull(context);
         string name = context.Options.Coordinator ?? "sim";
-        var hub = Rendezvous.GetOrAdd(name, _ => new SimWorld(context, failures
+        var hub = Joining(name, () => new SimWorld(context, failures
             ?? ClusterProviders.FailureModel(context.Options.Providers, context.Options.Simulation.Failures ?? context.Topology.Simulation.Failures)).Root);
         try
         {
@@ -47,11 +47,43 @@ internal sealed class SimTransportProvider(IFailureModel? failures = null) : ITr
         {
             if (hub.AllJoined)
             {
-                Rendezvous.TryRemove(new KeyValuePair<string, SimHub>(name, hub));   // the next group under this name starts afresh
+                Joined(name, hub);                             // the next group under this name starts afresh
             }
         }
 
         return new SimTransport(hub, context.Rank);
+    }
+
+    // The group joining under `name`: the one made already, else a new one.
+    private static SimHub Joining(string name, Func<SimHub> make)
+    {
+        lock (Rendezvous)
+        {
+            foreach (var (joining, hub) in Rendezvous)
+            {
+                if (string.Equals(joining, name, StringComparison.Ordinal))
+                {
+                    return hub;
+                }
+            }
+
+            var made = make();
+            Rendezvous.Add((name, made));
+            return made;
+        }
+    }
+
+    // Every rank of `hub` joined: its name is free again (unless another group took it already).
+    private static void Joined(string name, SimHub hub)
+    {
+        lock (Rendezvous)
+        {
+            int at = Rendezvous.FindIndex(r => ReferenceEquals(r.Hub, hub) && string.Equals(r.Name, name, StringComparison.Ordinal));
+            if (at >= 0)
+            {
+                Rendezvous.RemoveAt(at);
+            }
+        }
     }
 }
 
@@ -60,7 +92,7 @@ internal sealed class SimTransportProvider(IFailureModel? failures = null) : ITr
 internal sealed class SimWorld
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, SimHub> _groups = new(StringComparer.Ordinal);
+    private readonly List<(int[] Members, SimHub Hub)> _groups = [];       // the groups formed during the run, walked in order
     private volatile Exception? _broken;
 
     public SimWorld(ClusterContext context, IFailureModel model)
@@ -126,7 +158,7 @@ internal sealed class SimWorld
             }
 
             _broken = reason;
-            hubs = [Root, .. _groups.Values];
+            hubs = [Root, .. _groups.Select(g => g.Hub)];
         }
 
         foreach (var hub in hubs)
@@ -153,13 +185,16 @@ internal sealed class SimWorld
 
         lock (_gate)
         {
-            string key = string.Join(',', members);
-            if (!_groups.TryGetValue(key, out var hub))
+            foreach (var (ranks, group) in _groups)
             {
-                hub = new SimHub(this, members, new GroupTopology(Topology, members));
-                _groups[key] = hub;
+                if (ranks.AsSpan().SequenceEqual(members))
+                {
+                    return group;
+                }
             }
 
+            var hub = new SimHub(this, members, new GroupTopology(Topology, members));
+            _groups.Add((members, hub));
             return hub;
         }
     }
@@ -168,7 +203,10 @@ internal sealed class SimWorld
 // A group's queues and barrier: `Real` maps its ranks (0 to Members - 1) to the run's, whose clock it charges.
 internal sealed class SimHub
 {
-    private readonly ConcurrentDictionary<(int From, int To, int Tag), Queue> _queues = new();
+    // The queues by sender and receiver (from · Members + to), each pair's by tag: read without a lock, a new queue added
+    // under _queuesGate as a new array for its pair (a pair carries a few tags).
+    private readonly (int Tag, Queue Queue)[]?[] _queues;
+    private readonly Lock _queuesGate = new();
     private readonly object _gate = new();                     // a monitor: ranks wait on it to join and at barriers
     private readonly int[] _sub;
     private readonly bool[] _joined;
@@ -190,6 +228,7 @@ internal sealed class SimHub
             _sub[real[i]] = i;
         }
 
+        _queues = new (int, Queue)[]?[real.Length * real.Length];
         _joined = new bool[real.Length];
         _left = new bool[real.Length];
         _atBarrier = new bool[real.Length];
@@ -258,16 +297,58 @@ internal sealed class SimHub
         }
     }
 
-    public Queue QueueOf(int from, int to, int tag) => _queues.GetOrAdd((from, to, tag), static (key, hub) =>
+    public Queue QueueOf(int from, int to, int tag)
     {
-        var queue = new Queue(hub.World.Capacity);
-        if (hub.HasLeft(key.From) || hub.World.Broken is not null)
+        ref var pair = ref _queues[(from * Members) + to];
+        if (Find(Volatile.Read(ref pair), tag) is { } found)
         {
-            queue.Channel.Writer.TryComplete();
+            return found;
         }
 
-        return queue;
-    }, this);
+        lock (_queuesGate)
+        {
+            var tags = pair;
+            if (Find(tags, tag) is { } made)
+            {
+                return made;
+            }
+
+            var queue = new Queue(World.Capacity);
+            if (HasLeft(from) || World.Broken is not null)
+            {
+                queue.Channel.Writer.TryComplete();
+            }
+
+            Volatile.Write(ref pair, [.. tags ?? [], (tag, queue)]);
+            return queue;
+        }
+    }
+
+    // The queue of `tag` among a pair's, or null.
+    private static Queue? Find((int Tag, Queue Queue)[]? tags, int tag)
+    {
+        foreach (var (t, queue) in tags ?? [])
+        {
+            if (t == tag)
+            {
+                return queue;
+            }
+        }
+
+        return null;
+    }
+
+    // Every queue made so far.
+    private IEnumerable<(int From, Queue Queue)> Queues()
+    {
+        for (int i = 0; i < _queues.Length; i++)
+        {
+            foreach (var (_, queue) in Volatile.Read(ref _queues[i]) ?? [])
+            {
+                yield return (i / Members, queue);
+            }
+        }
+    }
 
     public bool HasLeft(int rank)
     {
@@ -285,7 +366,7 @@ internal sealed class SimHub
             Monitor.PulseAll(_gate);
         }
 
-        foreach (var ((from, _, _), queue) in _queues)
+        foreach (var (from, queue) in Queues())
         {
             if (from == rank)
             {
@@ -297,7 +378,7 @@ internal sealed class SimHub
     // A broken run: every queue closes and every rank waiting here wakes.
     public void Close()
     {
-        foreach (var (_, queue) in _queues)
+        foreach (var (_, queue) in Queues())
         {
             queue.Channel.Writer.TryComplete();
         }

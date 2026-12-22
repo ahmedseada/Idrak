@@ -14,7 +14,6 @@ internal sealed class GroupTopology : IClusterTopology
     private readonly int[] _real;
     private readonly (int Node, int Local)[] _place;
     private readonly int[][] _nodeRanks;
-    private readonly Dictionary<string, int> _byName = new(StringComparer.OrdinalIgnoreCase);
 
     public GroupTopology(IClusterTopology cluster, int[] members)
     {
@@ -39,7 +38,6 @@ internal sealed class GroupTopology : IClusterTopology
                 _place[ranks[i]] = (nodes.Count, i);
             }
 
-            _byName[spec.Name] = nodes.Count;
             nodes.Add(spec with { Devices = [.. kept.Select(r => spec.Devices[cluster.Place(r).Local])] });
             nodeRanks.Add(ranks);
         }
@@ -62,5 +60,17 @@ internal sealed class GroupTopology : IClusterTopology
 
     public IReadOnlyList<int> Ranks(int node) => _nodeRanks[node];
 
-    public int? NodeOf(string hostName) => _byName.TryGetValue(hostName, out int n) ? n : null;
+    // The last node of that name, ignoring case.
+    public int? NodeOf(string hostName)
+    {
+        for (int n = Nodes.Count - 1; n >= 0; n--)
+        {
+            if (string.Equals(Nodes[n].Name, hostName, StringComparison.OrdinalIgnoreCase))
+            {
+                return n;
+            }
+        }
+
+        return null;
+    }
 }

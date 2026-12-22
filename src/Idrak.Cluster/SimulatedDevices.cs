@@ -23,15 +23,20 @@ public static class SimulatedDevices
     public const string Kind = "sim";
 
     /// <summary>
-    /// The device kind of carved devices (<see cref="Kind"/>): its devices are those carved so far in this process, never
+    /// The device kind of carved devices (<see cref="Kind"/>): its devices are those carved in this process and not released, never
     /// listed or chosen by default. Hand it over beside the machine's own kinds (<c>ClusterOptions.DeviceKinds</c>, an
     /// edge's device names) where a carved device's name ("sim:0") is read.
     /// </summary>
     public static IDeviceKind DeviceKind { get; } = new CarvedKind();
 
     private static readonly Lock Gate = new();
-    private static readonly List<Carved> Devices = [];
-    private static readonly Dictionary<(string Physical, long? Cap, int Slot, bool? Offload), int> Index = [];
+
+    // Every device carved so far, by ordinal: a released one's place is null, so nothing here keeps its device or its
+    // disposed backend (walked in order to find one carved alike).
+    private static readonly List<Carved?> Devices = [];
+
+    // What each ordinal was carved from and its cap, kept after its release (PhysicalOf, CapOf).
+    private static readonly List<(Device Physical, long? Cap)> Origins = [];
 
     /// <summary>The number of devices carved so far in this process.</summary>
     public static int Count
@@ -70,15 +75,20 @@ public static class SimulatedDevices
 
         lock (Gate)
         {
-            var key = (physical.ToString(), memoryBytes, slot, offload);
-            if (!Index.TryGetValue(key, out int ordinal))
+            string name = physical.ToString();
+            foreach (var carved in Devices)
             {
-                ordinal = Devices.Count;
-                Devices.Add(new Carved(physical, memoryBytes, offload, ordinal));
-                Index[key] = ordinal;
+                if (carved is not null && carved.Slot == slot && carved.Cap == memoryBytes && carved.Offload == offload
+                    && string.Equals(carved.PhysicalName, name, StringComparison.Ordinal))
+                {
+                    return carved.Device;
+                }
             }
 
-            return Devices[ordinal].Device;
+            var made = new Carved(physical, memoryBytes, offload, Devices.Count, slot);
+            Devices.Add(made);
+            Origins.Add((physical, memoryBytes));
+            return made.Device;
         }
     }
 
@@ -96,41 +106,36 @@ public static class SimulatedDevices
             throw new ArgumentException($"{device} is not a carved device; only carved ones are released (the physical device's own backend lives for the process).", nameof(device));
         }
 
-        var carved = Get(device.Ordinal);
+        Carved? carved;
         lock (Gate)
         {
-            foreach (var (key, ordinal) in Index)
-            {
-                if (ordinal == device.Ordinal)
-                {
-                    Index.Remove(key);
-                    break;
-                }
-            }
+            _ = Origin(device.Ordinal);                            // a device of this process's carving
+            carved = Devices[device.Ordinal];
+            Devices[device.Ordinal] = null;                        // the next carving alike carves a new one
         }
 
-        carved.Release();
+        carved?.Release();
     }
 
     /// <summary>The physical device <paramref name="device"/> was carved from, or the device itself when it is not a carved one.</summary>
     public static Device PhysicalOf(Device device)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return device.Kind == Kind ? Get(device.Ordinal).Physical : device;
+        return device.Kind == Kind ? Origin(device.Ordinal).Physical : device;
     }
 
     /// <summary>The cap of a carved device in bytes, or null (the physical device's own limit, or not a carved device).</summary>
     public static long? CapOf(Device device)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return device.Kind == Kind ? Get(device.Ordinal).Cap : null;
+        return device.Kind == Kind ? Origin(device.Ordinal).Cap : null;
     }
 
-    private static Carved Get(int ordinal)
+    private static (Device Physical, long? Cap) Origin(int ordinal)
     {
         lock (Gate)
         {
-            return (uint)ordinal < (uint)Devices.Count ? Devices[ordinal] : throw new ArgumentOutOfRangeException(nameof(ordinal), ordinal, $"{Devices.Count} devices have been carved.");
+            return (uint)ordinal < (uint)Origins.Count ? Origins[ordinal] : throw new ArgumentOutOfRangeException(nameof(ordinal), ordinal, $"{Devices.Count} devices have been carved.");
         }
     }
 
@@ -151,7 +156,7 @@ public static class SimulatedDevices
             {
                 lock (Gate)
                 {
-                    return [.. SimulatedDevices.Devices.Select(c => c.Device)];
+                    return [.. SimulatedDevices.Devices.OfType<Carved>().Select(c => c.Device)];   // the ones not released
                 }
             }
         }
@@ -169,14 +174,23 @@ public static class SimulatedDevices
         private readonly Lock _gate = new();
         private readonly bool? _offload;
 
-        public Carved(Device physical, long? cap, bool? offload, int ordinal)
+        public Carved(Device physical, long? cap, bool? offload, int ordinal, int slot)
         {
             Physical = physical;
+            PhysicalName = physical.ToString();
             Cap = cap;
             _offload = offload;
             Ordinal = ordinal;
+            Slot = slot;
             Device = new Device(DeviceKind, this);
         }
+
+        // What it was carved alike by: the physical device's name, the cap, the slot, the offload setting.
+        public string PhysicalName { get; }
+
+        public int Slot { get; }
+
+        public bool? Offload => _offload;
 
         public Device Device { get; }
 

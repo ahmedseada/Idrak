@@ -25,7 +25,7 @@ internal sealed class FaultInjector
     private readonly Action<Exception> _breakGroup;
     private readonly ClusterRunControl? _control;
     private readonly Lock _gate = new();
-    private readonly Dictionary<long, Fault[]> _byStep = [];
+    private readonly List<Fault[]> _byStep = [];               // the faults of each step drawn, by step (empty for none)
     private readonly List<Fault> _lateJoins = [];
     private readonly RankFaults[] _ranks;
     private long _drawnThrough = -1;
@@ -75,9 +75,18 @@ internal sealed class FaultInjector
                 var drawn = DrawStep(_model, _topology, Seed, s);
                 Fault[] live = _control is null ? [] : Checked(_control.Live, _topology, s, _control.Live.Draw(s, _topology, Random.Shared));
                 Fault[] faults = live.Length == 0 ? drawn : [.. drawn, .. live];
-                if (faults.Length > 0)
+                while (_byStep.Count < s)
                 {
-                    _byStep[s] = faults;
+                    _byStep.Add([]);
+                }
+
+                if (_byStep.Count == s)
+                {
+                    _byStep.Add(faults);
+                }
+                else
+                {
+                    _byStep[(int)s] = faults;
                 }
 
                 for (int i = 0; i < faults.Length; i++)
@@ -166,7 +175,7 @@ internal sealed class FaultInjector
         Fault[] faults;
         lock (_gate)
         {
-            faults = _byStep.GetValueOrDefault(step) ?? [];
+            faults = step >= 0 && step < _byStep.Count ? _byStep[(int)step] : [];
             foreach (var join in _lateJoins)
             {
                 if (join.Ranks[0] == rank && join.Step + (long)join.Factor == step)

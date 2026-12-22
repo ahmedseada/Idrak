@@ -50,7 +50,7 @@ internal sealed class SharedStopAgreement(SharedStops stops, int rank, int world
 internal sealed class SharedStops
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<int, Board> _runs = [];
+    private readonly List<Board?> _runs = [];                  // by run number
 
     // A rank of `run` asked: the stop goes after the last boundary any rank passed (once a run).
     public void Ask(int run)
@@ -82,12 +82,12 @@ internal sealed class SharedStops
 
     private Board BoardOf(int run)
     {
-        if (!_runs.TryGetValue(run, out var board))
+        while (_runs.Count <= run)
         {
-            _runs[run] = board = new Board();
+            _runs.Add(null);
         }
 
-        return board;
+        return _runs[run] ??= new Board();
     }
 
     private sealed class Board

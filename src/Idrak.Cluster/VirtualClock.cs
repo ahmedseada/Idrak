@@ -20,7 +20,7 @@ public sealed class VirtualClock
     private readonly Lock _gate = new();
     private readonly double[] _now;
     private readonly int[] _blame;
-    private readonly Dictionary<(int From, int To), double> _free = [];
+    private readonly double[] _free;                           // when each link (from · world + to) is free, 0 before its first message
     private readonly Func<int, int, ILinkProfile> _link;
     private readonly int _seed;
 
@@ -30,6 +30,7 @@ public sealed class VirtualClock
         ArgumentOutOfRangeException.ThrowIfLessThan(worldSize, 1);
         ArgumentNullException.ThrowIfNull(link);
         _now = new double[worldSize];
+        _free = new double[worldSize * worldSize];
         _blame = new int[worldSize];
         for (int r = 0; r < worldSize; r++)
         {
@@ -100,9 +101,10 @@ public sealed class VirtualClock
 
             double occupy = bytes / bandwidth * effect.Factor;
             double travel = link.Latency.TotalSeconds * effect.Factor;
-            double start = Math.Max(sent, _free.GetValueOrDefault((from, to)));
+            ref double free = ref _free[(from * _now.Length) + to];
+            double start = Math.Max(sent, free);
             double busy = occupy * (1 + resends);                     // a lost message holds the link again
-            _free[(from, to)] = start + busy;
+            free = start + busy;
             double arrives = Math.Max(start + busy + (travel * (1 + resends)) + jitter, effect.HoldUntil);
             return new Charged(sent, arrives, resends, effect.Factor > 1 ? from : _blame[from], effect.Partition);
         }

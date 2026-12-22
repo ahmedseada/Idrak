@@ -358,7 +358,7 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
     public IStopAgreement? StopAgreement { get; set; }
     private readonly ICollectivesProvider _provider;
     private readonly ClusterContext _context;
-    private readonly Dictionary<SimHub, (SimTransport Transport, ICollectives Collectives)> _groups = [];
+    private readonly List<(SimHub Hub, SimTransport Transport, ICollectives Collectives)> _groups = [];   // each group formed, walked in order
     private (SimTransport Transport, ICollectives Collectives) _current;
     private bool _present = true;
     private long? _joinsAt;
@@ -371,7 +371,7 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
         _context = context;
         Device = device;
         _current = (root, provider.Create(root, device, context));
-        _groups[root.Hub] = _current;
+        _groups.Add((root.Hub, _current.Transport, _current.Collectives));
     }
 
     public long Step { get; private set; } = -1;
@@ -451,19 +451,20 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
 
         _present = true;
         var hub = _world.GroupOf(members);
-        if (!_groups.TryGetValue(hub, out var group))
+        int at = _groups.FindIndex(g => ReferenceEquals(g.Hub, hub));
+        if (at < 0)
         {
             int rank = hub.SubOf(Real)!.Value;
             var transport = new SimTransport(hub, rank);
-            group = (transport, _provider.Create(transport, Device, new ClusterContext(hub.Topology, rank, _context.Options)));
-            _groups[hub] = group;
+            _groups.Add((hub, transport, _provider.Create(transport, Device, new ClusterContext(hub.Topology, rank, _context.Options))));
+            at = _groups.Count - 1;
         }
 
-        _current = group;
+        _current = (_groups[at].Transport, _groups[at].Collectives);
         var before = _world.Faults.Members(step - 1);
         if (!members.AsSpan().SequenceEqual(before))
         {
-            group.Transport.Barrier();                         // the group changed: its ranks meet, their clocks at the latest
+            _current.Transport.Barrier();                      // the group changed: its ranks meet, their clocks at the latest
             // The trained state is a rank's that took part in the step before too: the first of them, in the group's numbering.
             int holder = Array.FindIndex(members, r => Array.BinarySearch(before, r) >= 0);
             (Changed, Holder) = (true, Math.Max(0, holder));
@@ -506,7 +507,7 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
 
     public void Dispose()
     {
-        foreach (var (transport, collectives) in _groups.Values)
+        foreach (var (_, transport, collectives) in _groups)
         {
             collectives.Dispose();
             if (!ReferenceEquals(transport, _root))

@@ -235,7 +235,12 @@ public static class LocalhostCluster
         finally
         {
             AppDomain.CurrentDomain.ProcessExit -= KillAll;
-            var ended = ranks.Where(r => processes[r] is { HasExited: false }).ToHashSet();   // ended by the launcher, not by themselves
+            var ended = new bool[processes.Length];                // by rank: ended by the launcher, not by themselves
+            foreach (int r in ranks)
+            {
+                ended[r] = processes[r] is { HasExited: false };
+            }
+
             Kill(processes);
             foreach (int rank in ranks)
             {
@@ -245,7 +250,7 @@ public static class LocalhostCluster
                     if (process.HasExited)
                     {
                         process.WaitForExit();                     // the last lines read
-                        if (!ended.Contains(rank))
+                        if (!ended[rank])
                         {
                             results[rank].Code ??= process.ExitCode;
                         }

@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using Idrak.Cluster.Abstractions;
@@ -51,7 +50,7 @@ public readonly record struct ClusterRankStep(int Rank, long Step, TimeSpan Wall
 public sealed class ClusterRunControl
 {
     private readonly object _sync = new();
-    private readonly Dictionary<int, long> _lastBegun = [];
+    private readonly List<long> _lastBegun = [];               // when each rank last began a step, by rank (0: not yet)
     private long _last = -1;
     private long? _pauseAt;
     private long? _stopAfter;
@@ -316,7 +315,12 @@ public sealed class ClusterRunControl
             if (observed)
             {
                 long now = Stopwatch.GetTimestamp();
-                if (_lastBegun.TryGetValue(rank, out long before))
+                while (_lastBegun.Count <= rank)
+                {
+                    _lastBegun.Add(0);
+                }
+
+                if (_lastBegun[rank] is var before and not 0)
                 {
                     wall = Stopwatch.GetElapsedTime(before, now);
                 }
@@ -382,7 +386,7 @@ public sealed class LiveFailures : ILiveFailureModel
 {
     private readonly Lock _gate = new();
     private readonly Queue<Fault> _queued = new();
-    private readonly SortedDictionary<long, List<Fault>> _scheduled = [];
+    private readonly List<Fault> _scheduled = [];              // by step, in the order given within one
 
     /// <summary>A live model with nothing queued.</summary>
     public LiveFailures()
@@ -396,12 +400,13 @@ public sealed class LiveFailures : ILiveFailureModel
         foreach (var fault in scheduled ?? [])
         {
             ArgumentOutOfRangeException.ThrowIfNegative(fault.Step, nameof(scheduled));
-            if (!_scheduled.TryGetValue(fault.Step, out var list))
+            int at = _scheduled.Count;
+            while (at > 0 && _scheduled[at - 1].Step > fault.Step)
             {
-                _scheduled[fault.Step] = list = [];
+                at--;
             }
 
-            list.Add(fault);
+            _scheduled.Insert(at, fault);
         }
     }
 
@@ -438,17 +443,26 @@ public sealed class LiveFailures : ILiveFailureModel
     {
         lock (_gate)
         {
-            if (_queued.Count == 0 && !_scheduled.ContainsKey(step))
+            int first = 0;
+            while (first < _scheduled.Count && _scheduled[first].Step < step)
+            {
+                first++;
+            }
+
+            int end = first;
+            while (end < _scheduled.Count && _scheduled[end].Step == step)
+            {
+                end++;
+            }
+
+            if (_queued.Count == 0 && end == first)
             {
                 return [];
             }
 
             var faults = new List<Fault>();
-            if (_scheduled.TryGetValue(step, out var scheduled))
-            {
-                faults.AddRange(scheduled);
-                _scheduled.Remove(step);
-            }
+            faults.AddRange(_scheduled.GetRange(first, end - first));   // the step's, in the order given
+            _scheduled.RemoveRange(first, end - first);
 
             while (_queued.TryDequeue(out var fault))
             {
@@ -500,11 +514,51 @@ public sealed class LocalhostControl
 // The run controls of the in-process runs going on, by their rendezvous name: the simulated transport's world finds its own.
 internal static class RunControls
 {
-    private static readonly ConcurrentDictionary<string, ClusterRunControl> ByRun = new(StringComparer.Ordinal);
+    // A few at a time, walked in order under the list's lock.
+    private static readonly List<(string Run, ClusterRunControl Control)> ByRun = [];
 
-    public static void Add(string run, ClusterRunControl control) => ByRun[run] = control;
+    public static void Add(string run, ClusterRunControl control)
+    {
+        lock (ByRun)
+        {
+            int at = IndexOf(run);
+            if (at >= 0)
+            {
+                ByRun[at] = (run, control);
+            }
+            else
+            {
+                ByRun.Add((run, control));
+            }
+        }
+    }
 
-    public static void Remove(string run) => ByRun.TryRemove(run, out _);
+    public static void Remove(string run)
+    {
+        lock (ByRun)
+        {
+            int at = IndexOf(run);
+            if (at >= 0)
+            {
+                ByRun.RemoveAt(at);
+            }
+        }
+    }
 
-    public static ClusterRunControl? Find(string? run) => run is not null && ByRun.TryGetValue(run, out var control) ? control : null;
+    public static ClusterRunControl? Find(string? run)
+    {
+        if (run is null)
+        {
+            return null;
+        }
+
+        lock (ByRun)
+        {
+            int at = IndexOf(run);
+            return at >= 0 ? ByRun[at].Control : null;
+        }
+    }
+
+    // Under the list's lock.
+    private static int IndexOf(string run) => ByRun.FindIndex(r => string.Equals(r.Run, run, StringComparison.Ordinal));
 }

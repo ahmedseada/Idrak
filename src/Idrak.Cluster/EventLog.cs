@@ -40,7 +40,7 @@ public sealed class EventLog
     // chunks of one stream each (-1: the faults; r: rank r's records) in the order they were written.
     internal static ReadOnlySpan<byte> JournalMagic => "IDRKJRN\0"u8;
 
-    private readonly Dictionary<(int Rank, long Step), double> _clocks;
+    private readonly double[][] _clocks;                       // each rank's clock by step, NaN where the log holds none
 
     private EventLog(byte[] bytes, int seed, int worldSize, string failures, (bool On, int Steps, int Decisions) advice, IReadOnlyList<Fault> faults, IReadOnlyList<Fault> live,
         IReadOnlyList<ClockRecord> clocks, IReadOnlyList<RankStateChanged> states, IReadOnlyList<TransferRecord> transfers, IReadOnlyList<double?> ends)
@@ -56,7 +56,45 @@ public sealed class EventLog
         States = states;
         TransferRecords = transfers;
         EndClocks = ends;
-        _clocks = clocks.ToDictionary(c => (c.Rank, c.Step), c => c.Seconds);
+        _clocks = ByStep(clocks, worldSize);
+    }
+
+    // The clocks by rank, each rank's by step (a run's steps count from 0); one clock a rank and step, as the log writes them.
+    private static double[][] ByStep(IReadOnlyList<ClockRecord> clocks, int worldSize)
+    {
+        var steps = new long[Math.Max(worldSize, clocks.Count == 0 ? 0 : clocks.Max(c => c.Rank) + 1)];
+        foreach (var c in clocks)
+        {
+            if (c.Rank >= 0 && c.Step >= 0)
+            {
+                steps[c.Rank] = Math.Max(steps[c.Rank], c.Step + 1);
+            }
+        }
+
+        var byRank = new double[steps.Length][];
+        for (int r = 0; r < byRank.Length; r++)
+        {
+            byRank[r] = new double[steps[r]];
+            Array.Fill(byRank[r], double.NaN);
+        }
+
+        foreach (var c in clocks)
+        {
+            if (c.Rank < 0 || c.Step < 0)
+            {
+                throw new InvalidDataException($"The event log holds a clock of rank {c.Rank} at step {c.Step}: ranks and steps count from 0.");
+            }
+
+            ref double at = ref byRank[c.Rank][c.Step];
+            if (!double.IsNaN(at))
+            {
+                throw new InvalidDataException($"The event log holds two clocks of rank {c.Rank} at step {c.Step}.");
+            }
+
+            at = c.Seconds;
+        }
+
+        return byRank;
     }
 
     /// <summary>The log as written.</summary>
@@ -124,7 +162,8 @@ public sealed class EventLog
     internal IReadOnlyList<TransferRecord> TransferRecords { get; }
 
     /// <summary>Rank <paramref name="rank"/>'s clock as it began step <paramref name="step"/>, or null when it did not.</summary>
-    public double? ClockAt(int rank, long step) => _clocks.TryGetValue((rank, step), out double seconds) ? seconds : null;
+    public double? ClockAt(int rank, long step) =>
+        (uint)rank < (uint)_clocks.Length && step >= 0 && step < _clocks[rank].Length && !double.IsNaN(_clocks[rank][step]) ? _clocks[rank][step] : null;
 
     /// <summary>Writes the log to <paramref name="path"/>.</summary>
     public void Save(string path) => File.WriteAllBytes(path, Bytes.ToArray());

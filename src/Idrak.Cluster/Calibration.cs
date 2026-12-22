@@ -208,7 +208,21 @@ public static class LinkCalibration
         IClusterProviders? providers = null)
     {
         ArgumentNullException.ThrowIfNull(samples);
-        var shared = (adapters ?? []).Where(a => a.Shared).GroupBy(a => a.Link, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Min(a => a.Together), StringComparer.Ordinal);
+        List<AdapterShare> sharing = [.. (adapters ?? []).Where(a => a.Shared)];
+        double Shared(string link)                                 // the link's shared adapters' lowest rate together, 0 for none
+        {
+            double? least = null;
+            foreach (var a in sharing)
+            {
+                if (string.Equals(a.Link, link, StringComparison.Ordinal))
+                {
+                    least = least is { } l ? Math.Min(l, a.Together) : a.Together;
+                }
+            }
+
+            return least ?? 0;
+        }
+
         var results = new List<LinkCalibrationResult>();
         var now = DateTimeOffset.Now;
         foreach (var link in samples.GroupBy(s => s.Link, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
@@ -231,7 +245,7 @@ public static class LinkCalibration
             }
 
             var fitted = new CalibratedLink(link.Key, bandwidth, latency, before?.Jitter ?? TimeSpan.Zero, residual, points.Count,
-                shared.GetValueOrDefault(link.Key), now, source);
+                Shared(link.Key), now, source);
             results.Add(new LinkCalibrationResult(link.Key, before?.BandwidthBytesPerSecond ?? 0, before?.Latency ?? TimeSpan.Zero, fitted));
         }
 
