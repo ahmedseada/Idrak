@@ -24,19 +24,21 @@ internal readonly record struct PdfMatrix(double A, double B, double C, double D
 
 /// <summary>
 /// A page's issues, counted by kind and detail in the order first met: nothing is made until the first comes, a few are
-/// found by a scan of their list, and an index of where each is is made once there are more than a scan should pass.
+/// found by a scan of their list, and once there are more than a scan should pass, by a binary search of their places in
+/// the list kept sorted by kind and detail (ordinal), an issue met first put in its place.
 /// </summary>
 internal sealed class PdfIssues
 {
     private const int ScanUpTo = 16;
 
     private List<(string Kind, string Detail, int Count)>? _issues;
-    private Dictionary<(string Kind, string Detail), int>? _index;
+    private int[]? _sorted;                                                   // the issues' places, by (kind, detail) ordinal
+    private int _sortedCount;
 
     public void Add(string kind, string detail, int count = 1)
     {
         var issues = _issues ??= [];
-        int at = IndexOf(issues, kind, detail);
+        int at = IndexOf(issues, kind, detail, out int place);
         if (at >= 0)
         {
             var seen = issues[at];
@@ -45,25 +47,69 @@ internal sealed class PdfIssues
         }
 
         issues.Add((kind, detail, count));
-        if (_index is not null)
+        if (_sorted is not null)
         {
-            _index[(kind, detail)] = issues.Count - 1;
+            Insert(place, issues.Count - 1);
         }
         else if (issues.Count > ScanUpTo)
         {
-            _index = new Dictionary<(string Kind, string Detail), int>(issues.Count * 2);
+            _sorted = new int[issues.Count * 2];
             for (int i = 0; i < issues.Count; i++)
             {
-                _index[(issues[i].Kind, issues[i].Detail)] = i;
+                _sorted[i] = i;
             }
+
+            _sortedCount = issues.Count;
+            Array.Sort(_sorted, 0, _sortedCount, Comparer<int>.Create((a, b) => Compare(issues[a].Kind, issues[a].Detail, issues[b].Kind, issues[b].Detail)));
         }
     }
 
-    private int IndexOf(List<(string Kind, string Detail, int Count)> issues, string kind, string detail)
+    // Kind, then detail, each ordinal.
+    private static int Compare(string kind, string detail, string otherKind, string otherDetail) =>
+        string.CompareOrdinal(kind, otherKind) is var byKind and not 0 ? byKind : string.CompareOrdinal(detail, otherDetail);
+
+    // The issue's place in the sorted places put at `place`, the places after it moved up one.
+    private void Insert(int place, int index)
     {
-        if (_index is not null)
+        if (_sortedCount == _sorted!.Length)
         {
-            return _index.TryGetValue((kind, detail), out int at) ? at : -1;
+            Array.Resize(ref _sorted, 2 * _sorted.Length);
+        }
+
+        Array.Copy(_sorted, place, _sorted, place + 1, _sortedCount - place);
+        _sorted[place] = index;
+        _sortedCount++;
+    }
+
+    // The issue's index in the list, or -1; `place` where its index goes in the sorted places when it is not there.
+    private int IndexOf(List<(string Kind, string Detail, int Count)> issues, string kind, string detail, out int place)
+    {
+        place = 0;
+        if (_sorted is not null)
+        {
+            int lo = 0, hi = _sortedCount - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >>> 1;
+                var (k, d, _) = issues[_sorted[mid]];
+                int c = Compare(k, d, kind, detail);
+                if (c == 0)
+                {
+                    return _sorted[mid];
+                }
+
+                if (c < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            place = lo;
+            return -1;
         }
 
         for (int i = 0; i < issues.Count; i++)
@@ -130,7 +176,7 @@ internal sealed partial class PdfContentReader : IDisposable
     // The fonts the page has shown, by object number and by direct dictionary: emptied each page (a font's note is
     // counted on each page that shows it), the fonts themselves kept by the document.
     private readonly Dictionary<int, PdfFont> _fontsByObject = [];
-    private readonly Dictionary<PdfDictionary, PdfFont> _fontsByDictionary = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(PdfDictionary Dictionary, PdfFont Font)> _fontsByDictionary = [];   // the direct fonts read, by reference, walked
     private Glyph[] _glyphs = [];                                          // the page's glyphs, pooled (plain values: nothing to clear)
     private int _glyphCount;
     private PdfPooledList<Segment> _segments;                              // pooled lists: fields of their own, never readonly or copied
@@ -760,7 +806,7 @@ internal sealed partial class PdfContentReader : IDisposable
         try
         {
             dictionary = _file.Dictionary(entry);
-            if (dictionary is not null && number < 0 && _fontsByDictionary.TryGetValue(dictionary, out var direct))
+            if (dictionary is not null && number < 0 && DirectFont(dictionary) is { } direct)
             {
                 return direct;
             }
@@ -784,7 +830,7 @@ internal sealed partial class PdfContentReader : IDisposable
         }
         else if (dictionary is not null)
         {
-            _fontsByDictionary[dictionary] = font;
+            _fontsByDictionary.Add((dictionary, font));                      // not read before on this page (DirectFont above)
         }
 
         if (font.Note is { } note)
@@ -793,6 +839,20 @@ internal sealed partial class PdfContentReader : IDisposable
         }
 
         return font;
+    }
+
+    // A direct font dictionary's font read before on this page (the same dictionary object), or null.
+    private PdfFont? DirectFont(PdfDictionary dictionary)
+    {
+        foreach (var (read, font) in _fontsByDictionary)
+        {
+            if (ReferenceEquals(read, dictionary))
+            {
+                return font;
+            }
+        }
+
+        return null;
     }
 
     // The font text is shown in: the one set, or (when none is, or the page lacks it) Helvetica, counted.
