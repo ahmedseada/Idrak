@@ -37,6 +37,16 @@ internal sealed record ChatAnswer(ChatMessage Message, string? DoneReason, int R
         ["tool_calls"] = ToolResults.Count,
     };
 
+    /// <summary>
+    /// The note for a reply the token limit cut off while the model was still thinking (stopped at the limit with reasoning
+    /// and no answer text, so a plain run would print nothing): the tokens it took, and the settings that change it (a
+    /// larger --max-tokens, or thinking turned off with --no-think); null for any other reply.
+    /// </summary>
+    public string? CutOffWhileThinking() =>
+        DoneReason == "length" && string.IsNullOrWhiteSpace(Message.Content) && !string.IsNullOrWhiteSpace(Message.Thinking)
+            ? Messages.T("the answer was cut off at {0} tokens while the model was still thinking, so no answer was written: raise --max-tokens, or turn thinking off with --no-think", GeneratedTokens)
+            : null;
+
     /// <summary>Corrections sent because a reply's calls could not be read (<see cref="ChatResponder.Nudges"/>).</summary>
     public int Nudges { get; init; }
 

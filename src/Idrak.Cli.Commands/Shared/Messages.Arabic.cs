@@ -238,6 +238,8 @@ internal static partial class Messages
         ["Continuing {0} messages from {1}."] = "متابعة {0} رسالة من {1}.",
         ["(the model asked for tools; give them with --tools FILE.dll)"] = "(طلب النموذج أدوات؛ أعطها بالخيار --tools FILE.dll)",
         ["[stopped]"] = "[توقف]",
+        ["the answer was cut off at {0} tokens while the model was still thinking, so no answer was written: raise --max-tokens, or turn thinking off with --no-think"] =
+            "قطعت الإجابة عند {0} رمزا والنموذج ما زال يفكر، فلم تكتب إجابة: ارفع --max-tokens، أو أوقف التفكير بالخيار --no-think",
         ["Commands:"] = "الأوامر:",
         [Commands.Run.ChatSession.CommandHelp] =
             "  /help                 هذه الأوامر\n" +

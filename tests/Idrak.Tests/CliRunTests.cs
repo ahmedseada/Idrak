@@ -23,6 +23,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli run: complete, tokenize (--chat, --count), template, embed (JSON and .npy), compare", CliRunText),
         ("cli run: tokenize --offsets, --pair, --special, --max-length, --truncation give tokenizers' encodings (WordPiece pairs, Unigram Arabic and emoji); plain output unchanged; bad values refused", d => { if (d == Device.Cpu) CliRunTokenizeDetailed(d); }),
         ("cli run: tools list/test on an assembly, run with --tools, agent in a read-only workspace, run --schema", CliRunToolsAndAgent),
+        ("cli run: an answer the token limit cuts off while the model is still thinking says so on the error output (run and chat), naming --max-tokens and --no-think; --json keeps it in its fields; a reply with text says nothing of it", CliRunCutOffWhileThinking),
     ];
 
     private static string CliModel => TestData("gguf/tiny-llama-hf");
@@ -35,6 +36,93 @@ internal abstract partial class DesktopTests : Tests
         string[] all = [.. args, "-d", device.ToString(), "-C", Path.Combine(Path.GetTempPath(), "idrak-cli-test-no-config.json")];
         int code = StandardInput.With(new StringReader(input ?? ""), () => CommandLine.Run(all, output, error));
         return (code, output.ToString(), error.ToString());
+    }
+
+    // The tiny model made to think without end: its added token 265 renamed <think> (a plain token, kept in the text),
+    // every layer's output projections zero (the residual stream is then the token's embedding), every embedding's first
+    // value 1 and token 265's 10, and the final norm keeping only that value. With the embeddings tied, every greedy step
+    // favours token 265, so a reply opens the think tags and never closes them.
+    private static string ThinkingTinyModel()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-cli-thinking-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        foreach (string file in (string[])["config.json", "tokenizer_config.json"])
+        {
+            File.Copy(Path.Combine(CliModel, file), Path.Combine(folder, file));
+        }
+
+        var tokenizer = JsonNode.Parse(File.ReadAllText(Path.Combine(CliModel, "tokenizer.json")))!;
+        foreach (var added in tokenizer["added_tokens"]!.AsArray())
+        {
+            if ((int)added!["id"]! == 265)
+            {
+                added["content"] = "<think>";
+                added["special"] = false;
+            }
+        }
+
+        File.WriteAllText(Path.Combine(folder, "tokenizer.json"), tokenizer.ToJsonString());
+        var tensors = new List<(string Name, int[] Shape, float[] Values)>();
+        using (var reader = Idrak.Models.SafeTensorsReader.Open(Path.Combine(CliModel, "model.safetensors")))
+        {
+            foreach (var (name, info) in reader.Tensors)
+            {
+                float[] values = reader.Read(name);
+                if (name.EndsWith("o_proj.weight", StringComparison.Ordinal) || name.EndsWith("down_proj.weight", StringComparison.Ordinal))
+                {
+                    Array.Clear(values);
+                }
+                else if (name == "model.norm.weight")
+                {
+                    Array.Clear(values);
+                    values[0] = 1;
+                }
+                else if (name == "model.embed_tokens.weight")
+                {
+                    int width = info.Shape[1];
+                    for (int token = 0; token < info.Shape[0]; token++)
+                    {
+                        values[token * width] = token == 265 ? 10 : 1;
+                    }
+                }
+
+                tensors.Add((name, info.Shape, values));
+            }
+        }
+
+        Idrak.Models.SafeTensorsWriter.Write(Path.Combine(folder, "model.safetensors"), tensors);
+        return folder;
+    }
+
+    // A reply that is only thinking, cut off by --max-tokens: run and chat print nothing of an answer, so the error output says
+    // why and what raises it; run --json has the empty text, the thinking and done_reason "length" (no note: the fields say it).
+    private static void CliRunCutOffWhileThinking(Device device)
+    {
+        string model = ThinkingTinyModel();
+        try
+        {
+            const string Note = "cut off at 4 tokens while the model was still thinking";
+            var (code, output, error) = RunIdrakOn(device, null, "run", model, "Hello", "--max-tokens", "4", "--temperature", "0");
+            Check(code == 0 && output.Trim().Length == 0 && error.Contains(Note, StringComparison.Ordinal)
+                  && error.Contains("--max-tokens", StringComparison.Ordinal) && error.Contains("--no-think", StringComparison.Ordinal),
+                $"run: exit {code}, output '{output.Trim()}', error '{error.Trim()}'");
+
+            var (jsonCode, json, jsonError) = RunIdrakOn(device, null, "run", model, "Hello", "--max-tokens", "4", "--temperature", "0", "-j");
+            var answer = JsonOf(json, "run -j");
+            Check(jsonCode == 0 && (string?)answer["text"] == "" && ((string?)answer["thinking"])?.Contains("<think>", StringComparison.Ordinal) == true
+                  && (string?)answer["done_reason"] == "length" && (int)answer["generated_tokens"]! == 4 && !jsonError.Contains(Note, StringComparison.Ordinal),
+                $"run -j: {json.Trim()} ({jsonError.Trim()})");
+
+            var (chatCode, _, chatError) = RunIdrakOn(device, "Hello\n/exit\n", "chat", model, "--max-tokens", "4", "--temperature", "0");
+            Check(chatCode == 0 && chatError.Contains(Note, StringComparison.Ordinal), $"chat: exit {chatCode}, error '{chatError.Trim()}'");
+
+            var (plainCode, _, plainError) = RunIdrakOn(device, null, "run", CliModel, "Hello", "--max-tokens", "2", "--temperature", "0");
+            Check(plainCode == 0 && !plainError.Contains("while the model was still thinking", StringComparison.Ordinal), $"a reply with text: '{plainError.Trim()}'");
+        }
+        finally
+        {
+            Directory.Delete(model, recursive: true);
+        }
     }
 
     private static JsonObject JsonOf(string text, string what)

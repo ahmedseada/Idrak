@@ -168,6 +168,12 @@ internal sealed class RunCommand : Command
             }
         }
 
+        // All of the answer went to thinking: a plain run would print nothing, so it says why (--json has done_reason and thinking).
+        if (!context.Json && answer.CutOffWhileThinking() is { } cutOff)
+        {
+            context.Error(cutOff);
+        }
+
         var json = new JsonObject
         {
             ["model"] = loaded.Choice.Model,

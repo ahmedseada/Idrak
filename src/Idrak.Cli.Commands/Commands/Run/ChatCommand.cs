@@ -297,6 +297,11 @@ internal sealed class ChatSession
             var answer = _responder.Answer(_messages, _settings, _loaded.Context, cancel.Token);
             _answers.Add(answer);
             _context.Write(Dim(answer.Summary(_loaded.Context)));
+            if (answer.CutOffWhileThinking() is { } cutOff)
+            {
+                _context.Error(cutOff);                                  // the reply was only thinking: say why there is no answer
+            }
+
             if (answer.Message.ToolCalls is { Count: > 0 } && _loaded.Registry is null)
             {
                 _context.Write(Shared.Messages.T("(the model asked for tools; give them with --tools FILE.dll)"));
