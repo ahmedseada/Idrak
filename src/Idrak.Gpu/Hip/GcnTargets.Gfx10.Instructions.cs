@@ -150,6 +150,9 @@ public static partial class GcnTargets
             Row(GcnOp.VOr3B32, "v_or3_b32", Vop3, 0x372, "v1 x1 x1 x1"),
             Row(GcnOp.VBfeU32, "v_bfe_u32", Vop3, 0x148, "v1 x1 x1 x1"),
             Row(GcnOp.VBfeI32, "v_bfe_i32", Vop3, 0x149, "v1 x1 x1 x1"),
+            // The unaligned patterns' word join (a described plan's patterns not on whole words): its number AMD's machine-readable
+            // RDNA 1 and 2 ISA gives, as LLVM 18's disassembler does (the interpreter's opcode table); forms.s has no form of it.
+            Row(GcnOp.VAlignbitB32, "v_alignbit_b32", Vop3, 0x14E, "v1 x1 x1 x1"),
             Row(GcnOp.VMed3F32, "v_med3_f32", Vop3, 0x157, "v1 x1 x1 x1", Clamp | Omod | Neg0 | Abs0 | Neg1 | Abs1 | Neg2 | Abs2),
             Row(GcnOp.VDivScaleF32, "v_div_scale_f32", Vop3, 0x16D, "v1 c2 x1 x1 x1", Clamp | Omod | Neg0 | Neg1 | Abs1 | Neg2),
             Row(GcnOp.VDivFmasF32, "v_div_fmas_f32", Vop3, 0x16F, "v1 x1 x1 x1", Clamp | Omod | Neg0 | Abs0 | Neg1 | Abs1 | Neg2 | Abs2 | ReadsVcc),

@@ -36,8 +36,9 @@ internal sealed unsafe partial class HipBackend
     private DescribedState?[] _described = [];
     private readonly Lock _describedGate = new();
 
-    // What this backend keeps of a type: its table buffer, its kernels as loaded (or why each is not), its rate, its refusal.
-    private sealed class DescribedState
+    // What this backend keeps of a type's plan: its table buffer, its kernels as loaded (or why each is not), its rate, its
+    // refusal (a plan of fewer units a pattern refused with the description's own: `main`, that plan's state).
+    private sealed class DescribedState(DescribedState? main = null)
     {
         public readonly Lock Gate = new();
         public readonly GcnFunction?[] Kernels = new GcnFunction?[DescribedKernelSlots];
@@ -52,14 +53,15 @@ internal sealed unsafe partial class HipBackend
 
         public bool TypeRefused
         {
-            get => Volatile.Read(ref _typeRefused);
+            get => Volatile.Read(ref _typeRefused) || main is { TypeRefused: true };
             set => Volatile.Write(ref _typeRefused, value);
         }
     }
 
-    // This backend's state of `plan`, made the first time.
+    // This backend's state of `plan`, made the first time (a plan of fewer units a pattern's after its description's own).
     private DescribedState Described(HipTypePlan plan)
     {
+        var main = ReferenceEquals(plan.Main, plan) ? null : Described(plan.Main);
         lock (_describedGate)
         {
             if (plan.Number >= _described.Length)
@@ -67,7 +69,7 @@ internal sealed unsafe partial class HipBackend
                 Array.Resize(ref _described, Math.Max(plan.Number + 1, 2 * _described.Length));
             }
 
-            return _described[plan.Number] ??= new DescribedState();
+            return _described[plan.Number] ??= new DescribedState(main);
         }
     }
 
@@ -114,8 +116,7 @@ internal sealed unsafe partial class HipBackend
     public override int StoredProductWays(TypeDescription description, int m, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
-        var plan = HipTypePlan.Of(description);
-        return Reads(description) && m > 0 && plan.Holds(k) ? DescribedLanes(plan, m, k / plan.PatternValues).Length : 0;
+        return Reads(description) && m > 0 && HipTypePlan.Of(description).For(k) is { Readable: true } plan ? DescribedLanes(plan, m, k / plan.PatternValues).Length : 0;
     }
 
     /// <summary>Runs lane <paramref name="way"/> of the stored product; its kernel's name, or null where it does not run.</summary>
@@ -175,8 +176,8 @@ internal sealed unsafe partial class HipBackend
             return null;
         }
 
-        var plan = HipTypePlan.Of(description);
-        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        var plan = HipTypePlan.Of(description).For(k);
+        if (plan is not { Readable: true } || LoadKernels() is null)
         {
             return null;
         }
@@ -346,8 +347,8 @@ internal sealed unsafe partial class HipBackend
             return null;
         }
 
-        var plan = HipTypePlan.Of(description);
-        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        var plan = HipTypePlan.Of(description).For(k);
+        if (plan is not { Readable: true } || LoadKernels() is null)
         {
             return null;
         }
@@ -416,8 +417,8 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        var plan = HipTypePlan.Of(description);
-        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        var plan = HipTypePlan.Of(description).For(k);
+        if (plan is not { Readable: true } || LoadKernels() is null)
         {
             return false;
         }
@@ -545,8 +546,8 @@ internal sealed unsafe partial class HipBackend
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
-        var plan = HipTypePlan.Of(description);
-        if (kind is not (0 or 1) || kind == 0 && detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || !plan.Holds(k) || !Reads(description))
+        if (kind is not (0 or 1) || kind == 0 && detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || HipTypePlan.Of(description).For(k) is not { Readable: true } plan
+            || !Reads(description))
         {
             return false;
         }
@@ -759,13 +760,12 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        plan = HipTypePlan.Of(description);
-        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        if (HipTypePlan.Of(description).For(k) is not { Readable: true } held || LoadKernels() is null)
         {
             return false;
         }
 
-        state = Described(plan);
+        (plan, state) = (held, Described(held));
         long bytes = plan.RowBytes(k);
         foreach (var (values, output, columns) in products)
         {
@@ -794,8 +794,8 @@ internal sealed unsafe partial class HipBackend
             return count == 0;
         }
 
-        var plan = HipTypePlan.Of(description);
-        if (!plan.Readable || !plan.Holds(dim) || LoadKernels() is null)
+        var plan = HipTypePlan.Of(description).For(dim);
+        if (plan is not { Readable: true } || LoadKernels() is null)
         {
             return false;
         }

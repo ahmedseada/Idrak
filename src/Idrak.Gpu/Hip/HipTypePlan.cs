@@ -9,7 +9,9 @@ namespace Idrak.Gpu.Hip;
 // memory), as the CPU's, CUDA's and Vulkan's described lanes do. HipTypePlan is the description compiled once (held by the
 // description itself, TypeDescription.HipPlan) for a pattern: a whole number of the type's units (a unit a group of blocks,
 // UnitValues values in UnitBytes bytes; a pattern at least 32 values where units of fewer divide 32, and doubled while it
-// is not a whole number of words), each value's code as its planes' fields at fixed places from the pattern's first byte,
+// is not a whole number of words; a row that is whole units but not whole patterns, such as q8_0's 34-byte units an odd
+// number of them, is read by the description's plan of fewer units a pattern, For: half or a quarter of its own, whose
+// patterns need not start on whole words), each value's code as its planes' fields at fixed places from the pattern's first byte,
 // how the code becomes a number, and each scale's and minimum's number of the value's chunk at its fixed places;
 // GcnKernels.Described.cs writes the kernels that decode a pattern in registers from it. A number is read by its kind
 // where a GCN instruction reads it exactly (an integer of up to 32 bits, IEEE binary16 by v_cvt_f32_f16, a float with
@@ -75,15 +77,23 @@ internal sealed class HipTypePlan
     // The plans made so far, numbered in order: a backend keeps its own state of a plan at the plan's number.
     private static int s_count;
 
-    private HipTypePlan(TypeDescription d)
+    // The description's plans of fewer units a pattern (rows not a whole number of its own patterns): the one of half its
+    // pattern's units first, then a quarter's; made the first time a row asks (For), each a plan of its own number.
+    private readonly HipTypePlan?[] _narrower = new HipTypePlan?[2];
+
+    private HipTypePlan(TypeDescription d, int pattern = 0, HipTypePlan? main = null)
     {
         Description = d;
+        Main = main ?? this;
         Number = Interlocked.Increment(ref s_count) - 1;
         KeyNumber = d.KeyNumber;
         UnitValues = d.UnitValues;
         UnitBytes = d.UnitBytes;
-        Pattern = PatternOf(d.UnitValues, d.UnitBytes);
+        Pattern = pattern > 0 ? pattern : PatternOf(d.UnitValues, d.UnitBytes);
         (PatternValues, PatternBytes) = (Pattern * d.UnitValues, Pattern * d.UnitBytes);
+        NamePart = main is null
+            ? string.Create(CultureInfo.InvariantCulture, $"{KeyNumber:x8}")
+            : string.Create(CultureInfo.InvariantCulture, $"{KeyNumber:x8}_p{Pattern}");
         var tables = new List<float>();
         Reason = Compile(d, tables);
         Tables = [.. tables];
@@ -91,6 +101,42 @@ internal sealed class HipTypePlan
 
     /// <summary>The plan <paramref name="description"/> holds, made the first time.</summary>
     public static HipTypePlan Of(TypeDescription description) => description.HipPlan(static d => new HipTypePlan(d))!;
+
+    /// <summary>The description's own plan (<see cref="Of"/>'s): this one, or the one a plan of fewer units a pattern came from.</summary>
+    public HipTypePlan Main { get; }
+
+    /// <summary>The plan's part of its kernels' names: the description's number, and a pattern's units where it is a plan of fewer units a pattern than the description's own.</summary>
+    public string NamePart { get; }
+
+    /// <summary>
+    /// The plan that reads rows of <paramref name="k"/> values: this one where a row is a whole number of its patterns (<see cref="Holds"/>); else, for the
+    /// description's own plan and a row of whole units, its plan of the most units a pattern (half its own, then a quarter,
+    /// never fewer than the smallest pattern: 32 values where units of fewer divide 32) that divide a row's units, whose
+    /// patterns need not be whole words (read where they start, <see cref="WordPatterns"/>); null where none reads it.
+    /// </summary>
+    public HipTypePlan? For(int k)
+    {
+        if (Holds(k))
+        {
+            return this;
+        }
+
+        if (!ReferenceEquals(Main, this) || Periodic || k <= 0 || k % UnitValues != 0)
+        {
+            return null;
+        }
+
+        int units = k / UnitValues, smallest = SmallestPattern(UnitValues);
+        for (int i = 0, pattern = Pattern / 2; i < _narrower.Length && pattern >= smallest; i++, pattern /= 2)
+        {
+            if (units % pattern == 0)
+            {
+                return Volatile.Read(ref _narrower[i]) ?? Interlocked.CompareExchange(ref _narrower[i], new HipTypePlan(Description, pattern, this), null) ?? _narrower[i];
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The description planned.</summary>
     public TypeDescription Description { get; }
@@ -115,7 +161,8 @@ internal sealed class HipTypePlan
 
     /// <summary>
     /// Units a pattern takes: the kernels decode a pattern at a time (at least 32 values where units of fewer divide 32,
-    /// doubled while its bytes are not a whole number of words, up to four times so), a row a whole number of them.
+    /// doubled while its bytes are not a whole number of words, up to four times so), a row a whole number of them (a row of
+    /// whole units that is not: <see cref="For"/>'s plan of fewer units a pattern; that plan's own pattern as given).
     /// </summary>
     public int Pattern { get; }
 
@@ -161,10 +208,13 @@ internal sealed class HipTypePlan
     /// <summary>The type's tables (every table read: a code's numbers, a factor's), in one buffer a device holds.</summary>
     public float[] Tables { get; }
 
+    // The fewest units a pattern takes: 32 values where units of fewer divide 32, else one unit.
+    private static int SmallestPattern(int values) => values < 32 && 32 % values == 0 ? 32 / values : 1;
+
     // Units a pattern takes (see Pattern).
     private static int PatternOf(int values, int bytes)
     {
-        int first = values < 32 && 32 % values == 0 ? 32 / values : 1, pattern = first;
+        int first = SmallestPattern(values), pattern = first;
         while (pattern * bytes % 4 != 0 && pattern < 4 * first && 2L * pattern * values <= MostUnitValues)
         {
             pattern *= 2;

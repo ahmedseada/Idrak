@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter), and over a gain kept as bfloat16 and as float8_e4m3 the bits over the gain's float32 values; for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030 and gfx1100; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
         ("gcn kernels: described: a mixture's experts kept as stored (3 experts of 5, 0 and 3 rows, the launch's experts in grid z and their groups of rows in grid y, each expert's weights from the arguments' table, its rows from int32 offsets): each expert's rows of the product the few-row kernel's over just those rows, and of the gate/up pair (SiLU, tanh GELU, ReLU, tanh · sigmoid) HIP's GatedActivation of those, bit for bit, for q4_k, q8_0, iq2_xs and bfloat16 on gfx90c, gfx1030 and gfx1100", GcnDescribedExperts),
         ("gcn kernels: described: the input's gradient through a stored weight (dx += dy · W, W as stored: a lane a chunk of a pattern of W's columns, W's rows in order, one fused multiply-add a term; 3 rows of dy in a launch of 4, 11 in launches of 8) within 1e-5 of the float64 sum's terms' magnitudes (dx's start among them), the same bits under two wave orders, for q4_k, q8_0, iq2_xs, tq1_0, the types read a value at a time (bfloat16, float16, float8 e4m3 and e5m2) and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030 and gfx1100", GcnDescribedGradient),
+        ("gcn kernels: described: rows of whole units but not whole patterns (q8_0's 34-byte units an odd number of them, mxfp4's 17-byte ones not a multiple of 4, every built-in type whose pattern is doubled to whole words: a pattern and a half, and a pattern and a quarter) are read by the type's plan of fewer units a pattern, made once, whose patterns need not start on whole words: by the few-row kernels (3 rows in launches of 4 with 8 lanes a row, 8 in launches of 8 with 64), the tiled kernel (70 rows), the gather and the gradient, each within the bounds of the tests above, on gfx90c, gfx1030 and gfx1100", GcnDescribedOddUnits),
     ];
 
     // The interpreter's targets of the described kernels: gfx9's, ISA 10.3's and ISA 11's families.
@@ -443,44 +444,141 @@ internal abstract partial class Tests
             var weights = new double[(long)N * k];
             type.Read(stored.AsSpan(0, (int)bytes), weights);
             var isa = GcnIsaVersion.Parse(DescribedTargets[target++ % DescribedTargets.Length]);
-            int units = k / plan.PatternValues, rowBytes = (int)plan.RowBytes(k), chunks = plan.PatternValues / GcnKernels.DescribedGradientChunk(plan);
-            foreach (var (m, rows) in ((int, int)[])[(3, 4), (11, 8)])
+            DescribedGradientCase(type.Name, plan, isa, stored, weights, random, N, k);
+        }
+    }
+
+    // Rows of whole units but not whole patterns (q8_0's 34-byte units an odd number of them; mxfp4's 17-byte ones not a
+    // multiple of 4 of them): read by the description's plan of fewer units a pattern (HipTypePlan.For: half its pattern's
+    // units, or a quarter), whose patterns need not start on whole words, by the few-row kernels, the tiled kernel, the
+    // gather and the gradient, within the bounds the other tests hold the lane to.
+    internal static void GcnDescribedOddUnits(Device device)
+    {
+        if (!FirstRun(nameof(GcnDescribedOddUnits)))
+        {
+            return;
+        }
+
+        _ = device;
+        var random = new Random(59);
+        var read = new List<string>();
+        const int N = 37;
+        int target = 0;
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var main = HipTypePlan.Of(type.Description);
+            int smallest = main.UnitValues < 32 && 32 % main.UnitValues == 0 ? 32 / main.UnitValues : 1;
+            if (type.Native == NativeKind.Float32 || !main.Readable || main.Periodic || main.Pattern == smallest)
             {
-                var dy = new float[m * N];
-                var dx = new float[m * k];
-                for (int i = 0; i < dy.Length; i++)
+                continue;                                                       // every row of whole units is whole patterns
+            }
+
+            // A pattern and a half; and a pattern and a quarter where a quarter is a pattern.
+            foreach (int fraction in (int[])[2, 4])
+            {
+                if (main.Pattern / fraction < smallest || main.Pattern % fraction != 0)
                 {
-                    dy[i] = (float)(random.NextDouble() * 2 - 1);
+                    continue;
                 }
 
-                for (int i = 0; i < dx.Length; i++)
+                int k = (main.Pattern + main.Pattern / fraction) * main.UnitValues;
+                var plan = main.For(k);
+                Check(!main.Holds(k) && plan is not null && !ReferenceEquals(plan, main) && ReferenceEquals(plan.Main, main) && ReferenceEquals(main.For(k), plan)
+                    && plan.Pattern == main.Pattern / fraction && plan.Holds(k) && plan.Readable && plan.NamePart != main.NamePart && plan.Number != main.Number,
+                    $"{type.Name}: rows of {k} values ({k / main.UnitValues} units, patterns of {main.Pattern}) read by the plan of {main.Pattern / fraction} units a pattern, made once ({plan?.Pattern})");
+                if (plan is null)
                 {
-                    dx[i] = (float)(random.NextDouble() * 2 - 1);
+                    continue;
                 }
 
-                var image = DescribedImage(GcnKernels.DescribedGradientKernel(plan, rows), isa);
-                var got = DescribedRun(image, plan, (memory, tables) =>
+                long bytes = type.ByteCount((long)N * k);
+                var stored = new byte[(bytes + 3) / 4 * 4];
+                if (type.Unwritable is null)
                 {
-                    ulong dya = memory.Map<float>("dy", dy), wa = memory.Map<byte>("w", stored), dxa = memory.Map<float>("dx", dx);
-                    return ([dya, wa, dxa, tables, (ulong)m, N, (ulong)k, (ulong)units, (ulong)rowBytes], [dxa], [m * k],
-                        ((units + GcnKernels.DescribedGradientLanes - 1) / GcnKernels.DescribedGradientLanes, chunks));
-                }, depth: (m + rows - 1) / rows, block: GcnKernels.DescribedGradientLanes)[0];
-                for (int i = 0; i < m; i++)
-                {
-                    for (int c = 0; c < k; c++)
+                    var values = new float[N * k];
+                    for (int i = 0; i < values.Length; i++)
                     {
-                        double sum = dx[i * k + c], magnitude = Math.Abs(sum);
-                        for (int j = 0; j < N; j++)
-                        {
-                            double term = dy[i * N + j] * weights[(long)j * k + c];
-                            sum += term;
-                            magnitude += Math.Abs(term);
-                        }
-
-                        float a = got[i * k + c];
-                        Check(float.IsFinite(a) && Math.Abs(a - sum) <= 1e-5 * Math.Max(magnitude, double.Epsilon),
-                            $"{type.Name} ({isa}): dx[{i}, {c}] is {a:R}, the float64 sum {sum:R} (its terms' magnitudes {magnitude:E3}), {m} rows in launches of {rows}");
+                        values[i] = (float)(random.NextDouble() * 2 - 1);
                     }
+
+                    type.Write(values, stored.AsSpan(0, (int)bytes));
+                }
+                else
+                {
+                    random.NextBytes(stored.AsSpan(0, (int)bytes));
+                }
+
+                var weights = new double[(long)N * k];
+                type.Read(stored.AsSpan(0, (int)bytes), weights);
+                var isa = GcnIsaVersion.Parse(DescribedTargets[target++ % DescribedTargets.Length]);
+                double worst = 0;
+                foreach (var (lanes, m, rows) in ((int, int, int)[])[(8, 3, 4), (64, 8, 8)])
+                {
+                    int perBlock = GcnKernels.DescribedRowsPerBlock(lanes);
+                    worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedRowsKernel(plan, rows, lanes), isa, stored, weights, random, m, N, k,
+                        ((N + perBlock - 1) / perBlock, (m + rows - 1) / rows)));
+                }
+
+                if (GcnKernels.DescribedTiles(plan) && k % GcnKernels.DescribedDepth == 0)
+                {
+                    const int M = 70;
+                    int tiles = GcnKernels.DescribedTile;
+                    worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedTileKernel(plan), isa, stored, weights, random, M, N, k,
+                        ((N + tiles - 1) / tiles, (M + tiles - 1) / tiles)));
+                }
+
+                DescribedGatherCase(type.Name, plan, isa, stored, weights, random, N, k);
+                DescribedGradientCase(type.Name, plan, isa, stored, weights, random, N, k);
+                read.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} of {k} by {plan.Pattern} unit{(plan.Pattern == 1 ? "" : "s")}{(plan.WordPatterns ? "" : ", not words")} ({isa}, up to {worst:E1})"));
+            }
+        }
+
+        Check(read.Any(r => r.StartsWith("q8_0 of 96 by 1 unit", StringComparison.Ordinal)) && read.Any(r => r.StartsWith("mxfp4 of", StringComparison.Ordinal)),
+            $"q8_0's rows of 3 units and mxfp4's among the rows read: {string.Join(", ", read)}");
+        Console.WriteLine($"    read: {string.Join(", ", read)}");
+    }
+
+    // The described gradient of `plan` over W [n, k] as stored (`weights` its decoded values) on `isa`: 3 rows of dy in a launch
+    // of 4, 11 in launches of 8, each dx within 1e-5 of the float64 sum's terms' magnitudes (dx's start among them).
+    private static void DescribedGradientCase(string name, HipTypePlan plan, GcnIsaVersion isa, byte[] stored, double[] weights, Random random, int n, int k)
+    {
+        int units = k / plan.PatternValues, rowBytes = (int)plan.RowBytes(k), chunks = plan.PatternValues / GcnKernels.DescribedGradientChunk(plan);
+        foreach (var (m, rows) in ((int, int)[])[(3, 4), (11, 8)])
+        {
+            var dy = new float[m * n];
+            var dx = new float[m * k];
+            for (int i = 0; i < dy.Length; i++)
+            {
+                dy[i] = (float)(random.NextDouble() * 2 - 1);
+            }
+
+            for (int i = 0; i < dx.Length; i++)
+            {
+                dx[i] = (float)(random.NextDouble() * 2 - 1);
+            }
+
+            var image = DescribedImage(GcnKernels.DescribedGradientKernel(plan, rows), isa);
+            var got = DescribedRun(image, plan, (memory, tables) =>
+            {
+                ulong dya = memory.Map<float>("dy", dy), wa = memory.Map<byte>("w", stored), dxa = memory.Map<float>("dx", dx);
+                return ([dya, wa, dxa, tables, (ulong)m, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes], [dxa], [m * k],
+                    ((units + GcnKernels.DescribedGradientLanes - 1) / GcnKernels.DescribedGradientLanes, chunks));
+            }, depth: (m + rows - 1) / rows, block: GcnKernels.DescribedGradientLanes)[0];
+            for (int i = 0; i < m; i++)
+            {
+                for (int c = 0; c < k; c++)
+                {
+                    double sum = dx[i * k + c], magnitude = Math.Abs(sum);
+                    for (int j = 0; j < n; j++)
+                    {
+                        double term = dy[i * n + j] * weights[(long)j * k + c];
+                        sum += term;
+                        magnitude += Math.Abs(term);
+                    }
+
+                    float a = got[i * k + c];
+                    Check(float.IsFinite(a) && Math.Abs(a - sum) <= 1e-5 * Math.Max(magnitude, double.Epsilon),
+                        $"{name} ({isa}): dx[{i}, {c}] is {a:R}, the float64 sum {sum:R} (its terms' magnitudes {magnitude:E3}), {m} rows in launches of {rows}");
                 }
             }
         }

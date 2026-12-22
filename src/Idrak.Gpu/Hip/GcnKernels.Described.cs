@@ -62,10 +62,10 @@ internal static partial class GcnKernels
 
     /// <summary>The name of <paramref name="plan"/>'s few-row kernel of <paramref name="rows"/> rows of x and <paramref name="lanes"/> lanes a row.</summary>
     internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}");
 
     /// <summary>The name of <paramref name="plan"/>'s tiled kernel.</summary>
-    internal static string DescribedTileName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_tile_{plan.KeyNumber:x8}");
+    internal static string DescribedTileName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_tile_{plan.NamePart}");
 
     // ---- described_rows ---------------------------------------------------------------------------------------------
 
@@ -85,11 +85,11 @@ internal static partial class GcnKernels
 
     /// <summary>The name of <paramref name="plan"/>'s grouped kernel of <paramref name="products"/> weights.</summary>
     internal static string DescribedManyName(HipTypePlan plan, int rows, int lanes, int products) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_many{products}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+        string.Create(CultureInfo.InvariantCulture, $"described_many{products}_{plan.NamePart}_m{rows}_l{lanes}");
 
     /// <summary>The name of <paramref name="plan"/>'s gate/up pair kernel of activation <paramref name="activation"/>.</summary>
     internal static string DescribedGatedName(HipTypePlan plan, int rows, int lanes, int activation) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+        string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.NamePart}_m{rows}_l{lanes}");
 
     /// <summary>The few-row kernel of <paramref name="plan"/> (see the file's header).</summary>
     internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes) => RowsKernel(plan, rows, lanes, 1, -1);
@@ -386,7 +386,7 @@ internal static partial class GcnKernels
 
     /// <summary>The name of <paramref name="plan"/>'s residual and norm pass (its gain's type's number where the gain is kept as a type: <paramref name="gainKey"/>, 0 none).</summary>
     internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes, int gainKey = 0) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.KeyNumber:x8}_m{rows}_l{lanes}{(gainKey != 0 ? $"_g{gainKey:x8}" : "")}");
+        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.NamePart}_m{rows}_l{lanes}{(gainKey != 0 ? $"_g{gainKey:x8}" : "")}");
 
     /// <summary>
     /// The residual and norm pass of <paramref name="plan"/> (Backend.StoredMatMulAddRmsNorm, few rows: m at most
@@ -550,7 +550,7 @@ internal static partial class GcnKernels
 
     /// <summary>The name of <paramref name="plan"/>'s stored experts' kernel (a pair's of activation <paramref name="activation"/>, else −1).</summary>
     internal static string DescribedExpertsName(HipTypePlan plan, int rows, int lanes, int activation) => string.Create(CultureInfo.InvariantCulture,
-        $"described_experts{(activation >= 0 ? $"_gated{activation}" : "")}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+        $"described_experts{(activation >= 0 ? $"_gated{activation}" : "")}_{plan.NamePart}_m{rows}_l{lanes}");
 
     /// <summary>
     /// The products of a mixture's experts kept as <paramref name="plan"/>'s type over rows grouped by expert (the
@@ -679,7 +679,7 @@ internal static partial class GcnKernels
     internal static int DescribedGradientChunk(HipTypePlan plan) => plan.PatternValues % 8 == 0 ? 8 : plan.PatternValues;
 
     /// <summary>The name of <paramref name="plan"/>'s stored gradient of <paramref name="rows"/> rows of dy a launch.</summary>
-    internal static string DescribedGradientName(HipTypePlan plan, int rows) => string.Create(CultureInfo.InvariantCulture, $"described_gradient_{plan.KeyNumber:x8}_m{rows}");
+    internal static string DescribedGradientName(HipTypePlan plan, int rows) => string.Create(CultureInfo.InvariantCulture, $"described_gradient_{plan.NamePart}_m{rows}");
 
     /// <summary>
     /// The input's gradient through a weight kept as <paramref name="plan"/>'s type (Backend.StoredGradient): dx [m, k] +=
@@ -1030,7 +1030,7 @@ internal static partial class GcnKernels
     ];
 
     /// <summary>The name of <paramref name="plan"/>'s gather.</summary>
-    internal static string DescribedGatherName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_gather_{plan.KeyNumber:x8}");
+    internal static string DescribedGatherName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_gather_{plan.NamePart}");
 
     /// <summary>
     /// y[i, :] = the table's row indices[i] (int32 words), decoded: a work-item a pattern of a gathered row (no loop: the
