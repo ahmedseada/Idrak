@@ -357,6 +357,11 @@ public sealed partial class DecodingContext : IDisposable
     private Tensor? _rowPositions;
     private bool _tokensOwned;
 
+    // Whether the step's Positions are a tensor of its own (a step of several positions: the iota's first rows plus the
+    // position), which the context frees when the step ends; never the caller's scope's, so a counterpart made inside a
+    // layer's scope (On, during a split model's pass) keeps them for every later layer of the pass.
+    private bool _positionsOwned;
+
     // The contexts of layers placed on other devices (On, WeightPlacements), kept in step with this one; null until one is.
     private List<(Device Device, DecodingContext Context)>? _mirrors;
 
@@ -1164,7 +1169,7 @@ public sealed partial class DecodingContext : IDisposable
 
             var positions = _iota.Narrow(0, 0, steps);
             positions.Backend.AddBroadcastScalar(Position.Storage, positions.Storage, steps, 1f);
-            Positions = positions;
+            Positions = Owned(positions, ref _positionsOwned);
         }
 
         if (_rotary is { } offsets)
@@ -1187,10 +1192,9 @@ public sealed partial class DecodingContext : IDisposable
     {
         if (RowStarts is null && offsets.All(o => o == offsets[0]))
         {
-            _rotaryOwned = false;
             var rotary = Positions!.Narrow(0, 0, steps);
             rotary.Backend.AddBroadcastScalar(_rotaryOffset!.Storage, rotary.Storage, steps, 1f);
-            return rotary;
+            return Owned(rotary, ref _rotaryOwned);
         }
 
         var values = new float[Batch * steps];
@@ -1279,6 +1283,14 @@ public sealed partial class DecodingContext : IDisposable
         return graph;
     }
 
+    // A step's tensor made here, as the context's own: out of the caller's scopes (freed in ClearStep) except while a graph
+    // is recorded, whose recording keeps the tensors made in it for its replays.
+    private static Tensor Owned(Tensor made, ref bool owned)
+    {
+        owned = !ComputeGraph.IsCapturing;
+        return owned ? TensorScope.Untrack(made) : made;
+    }
+
     private void ClearStep()
     {
         _mask?.Dispose();
@@ -1306,6 +1318,12 @@ public sealed partial class DecodingContext : IDisposable
 
         RotaryPositions = null;
         InStep = false;
+        if (_positionsOwned)
+        {
+            Positions?.Dispose();
+            _positionsOwned = false;
+        }
+
         Positions = null;
     }
 
@@ -1614,6 +1632,11 @@ public sealed partial class DecodingContext : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        if (InStep)
+        {
+            ClearStep();                                                  // a step left open: the tensors it owns
+        }
+
         foreach (var cache in _caches.Values)
         {
             cache.Dispose();

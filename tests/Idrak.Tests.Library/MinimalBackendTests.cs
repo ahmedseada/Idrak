@@ -18,7 +18,36 @@ internal abstract partial class Tests
     [
         ("minimum backend: a device with only memory and copies (every operation through the host fallback) is listed by name, trains and decodes like the CPU", MinimalBackendMatches),
         ("minimum backend: the first host fallback of each operation is reported to telemetry once (a console logger prints it, JSON Lines writes it), every call counted", MinimalBackendReportsHostFallbacks),
+        ("decoding: a context's counterpart on another device made inside a layer's scope (a split model's first placed layer) keeps its step's positions for every later layer of the pass, its own until the step ends", CounterpartKeepsStepPositions),
     ];
+
+    // A split model's pass: the counterpart on the layers' device is made by the first of them, inside the scope its layer
+    // runs in (Sequential frees each layer's tensors after it); the later layers of the pass read its positions.
+    private static void CounterpartKeepsStepPositions(Device device)
+    {
+        CpuOnly(device);
+        var other = MinimalKind.Devices[0];
+        using var context = new DecodingContext(Device.Cpu, 1, 16);
+        context.BeginStep(3);                                            // a prompt's pass: three positions
+        DecodingContext counterpart;
+        using (new TensorScope())
+        {
+            counterpart = context.On(other);
+            Check(counterpart.InStep && counterpart.Positions!.ToArray() is [0f, 1f, 2f], $"the first placed layer reads positions 0 to 2 on {other}");
+        }
+
+        Check(counterpart.Positions is { } kept && kept.Storage.Alive && kept.ToArray() is [0f, 1f, 2f],
+            "a later layer of the pass reads them still: the counterpart's own, not the first layer's scope's");
+        context.EndStep(3);
+        Check(counterpart.Positions is null && counterpart.Length == 3, "freed with the step; the counterpart at the context's length");
+        using (new TensorScope())
+        {
+            context.BeginStep(2);
+        }
+
+        Check(counterpart.Positions!.ToArray() is [3f, 4f] && context.Positions!.ToArray() is [3f, 4f], "the next pass's positions, kept past the scope the step began in");
+        context.EndStep(2);
+    }
 
     /// <summary>The minimal test device's kind: one device, minimal:0, reached by name only.</summary>
     internal static readonly IDeviceKind MinimalKind = new MinimalDevices();
