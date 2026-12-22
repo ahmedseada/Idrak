@@ -800,13 +800,14 @@ public sealed partial class Tensor : IDisposable
         }
     }
 
-    // Operations whose backward step does not read their own output (only inputs, or nothing): an evicted output is not
-    // restored for them.
-    private static readonly HashSet<string> OwnValuesUnread =
-    [
-        "reshape", "permute", "add_bias", "add_dropout", "rope", "group_affine", "lora", "gated_activation", "matmul", "matmul_bias",
-        "matmul_frozen", "embedding",
-    ];
+    // Whether an operation's backward step does not read its own output (only inputs, or nothing): an evicted output is not
+    // restored for it.
+    private static bool OwnValuesUnread(string? operation) => operation switch
+    {
+        "reshape" or "permute" or "add_bias" or "add_dropout" or "rope" or "group_affine" or "lora" or "gated_activation" or "matmul"
+            or "matmul_bias" or "matmul_frozen" or "embedding" => true,
+        _ => false,
+    };
 
     // The storages a node's backward step may read (its own and its inputs'), into reads.
     private static void Reads(Tensor node, List<Storage> reads)
@@ -817,7 +818,7 @@ public sealed partial class Tensor : IDisposable
             return;                                                      // a view passes its gradient on, reading no values
         }
 
-        if (!ReferenceEquals(node._storage.RecomputedFor, node) && !OwnValuesUnread.Contains(node._operation ?? ""))
+        if (!ReferenceEquals(node._storage.RecomputedFor, node) && !OwnValuesUnread(node._operation))
         {
             reads.Add(node._storage);
         }
@@ -1019,17 +1020,18 @@ public sealed partial class Tensor : IDisposable
     }
 
     // The parameters (leaves that need gradients) whose last reader in `order` is each step, in the order they are read;
-    // a leaf nothing reads (the root itself) at its own place.
+    // a leaf nothing reads (the root itself) at its own place. Each leaf's last reader is stamped on it for this walk
+    // (_readWalk: the walk's number and the step), no map made.
     private static List<Tensor>?[] Finishes(List<Tensor> order)
     {
-        var last = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
+        long walk = Interlocked.Increment(ref s_walks) << 32;
         for (int i = 0; i < order.Count; i++)
         {
             foreach (var parent in order[i]._parents ?? [])
             {
                 if (parent._backward is null && parent.RequiresGrad)
                 {
-                    last[parent] = i;
+                    parent._readWalk = walk | (uint)i;
                 }
             }
         }
@@ -1039,13 +1041,13 @@ public sealed partial class Tensor : IDisposable
         {
             foreach (var parent in order[i]._parents ?? [])
             {
-                if (last.TryGetValue(parent, out int at) && at == i && !(finishes[i]?.Contains(parent) ?? false))
+                if (parent._readWalk == (walk | (uint)i) && !(finishes[i]?.Contains(parent) ?? false))
                 {
                     (finishes[i] ??= []).Add(parent);
                 }
             }
 
-            if (order[i]._backward is null && !last.ContainsKey(order[i]))
+            if (order[i]._backward is null && (order[i]._readWalk & ~0xFFFFFFFFL) != walk)
             {
                 (finishes[i] ??= []).Add(order[i]);
             }
@@ -1068,11 +1070,17 @@ public sealed partial class Tensor : IDisposable
     // The layer (or fused layers) whose forward recorded this node while weights were offloaded (see Offloading), or null.
     private object? _stage;
 
+    // The backward walk's marks on this node, each a walk's number (s_walks) so a walk makes no set: the walk that last
+    // reached it (TopologicalOrder), and the walk · 2^32 + the step that last read it as a leaf (Finishes). A graph's walks
+    // run one at a time, as a leaf's gradient is added to unlocked (AddGradient).
+    private long _visitWalk, _readWalk;
+    private static long s_walks;
+
     /// <summary>Nodes reachable from this tensor that require gradients, outputs before their inputs.</summary>
     private List<Tensor> TopologicalOrder()
     {
         var postOrder = new List<Tensor>();
-        var visited = new HashSet<Tensor>(ReferenceEqualityComparer.Instance);
+        long walk = Interlocked.Increment(ref s_walks);
         var stack = new Stack<(Tensor Node, bool Expanded)>();
         stack.Push((this, false));
         while (stack.TryPop(out var item))
@@ -1083,15 +1091,16 @@ public sealed partial class Tensor : IDisposable
                 continue;
             }
 
-            if (!visited.Add(item.Node))
+            if (item.Node._visitWalk == walk)
             {
                 continue;
             }
 
+            item.Node._visitWalk = walk;
             stack.Push((item.Node, true));
             foreach (var parent in item.Node._parents ?? [])
             {
-                if (parent.RequiresGrad && !visited.Contains(parent))
+                if (parent.RequiresGrad && parent._visitWalk != walk)
                 {
                     stack.Push((parent, false));
                 }
