@@ -136,7 +136,7 @@ internal abstract partial class Tests
                     report = gather.Proof;
                     Check(report is { Recorded: false, DeviceRefused: null, Differing: [{ Operation: "Gather", Outcome: ProofOutcome.Differs }], Refused: ["Gather → host"] }
                           && report.Summary == "1 differ: Gather → host" && opened.Refused(Ops.Gather.Index) && !opened.Refused(Ops.Fill.Index),
-                        $"the wrong gather differs and is refused, alone: {report?.Summary}");
+                        $"the wrong gather differs and is refused, alone: {report?.Summary} ({string.Join(", ", report?.Cases.Select(c => $"{c.Operation} {c.Outcome}{(c.Difference is { } d ? ": " + d : "")}") ?? [])})");
                     Check(refused.Any(e => e.Operation == "Gather" && e.RetriedOnHost), "the refusal is reported");
                 }
 
@@ -417,6 +417,9 @@ internal abstract partial class Tests
             }
         }
 
+        // It reads the int32 indices (and a stored table) as the devices' gathers do: an override that does not say so is
+        // handed none (the stored-operand guard runs those calls on the host), so the wrong gather would never run.
+        [ReadsStored(nameof(table), nameof(indices))]
         public override void GatherKernel(Storage table, Storage indices, Storage y, int count, int dim, int vocabulary)
         {
             if (!wrongGather)
