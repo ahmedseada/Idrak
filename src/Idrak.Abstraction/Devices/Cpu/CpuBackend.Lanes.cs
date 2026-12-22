@@ -24,7 +24,13 @@ internal sealed partial class CpuBackend
     // A stored weight's words, k, the bytes of a row and where the rows' read part starts in each (bytes), and a row's
     // scale where the lane reads the codes alone (RowCodesOf: each output times its row's scale, read from the row's
     // block as its number type reads it): a value made on every product, on the stack (nothing allocated a call).
-    private readonly record struct StoredLane(float[] Words, int Length, int K, long RowBytes, int Offset = 0, BlockScale? RowScale = null);
+    // `Native`: where the words lie outside the runtime's heap (a cold measurement's copies: ColdLanes), read there instead
+    // of Words (then empty); 0 for Words.
+    private readonly record struct StoredLane(float[] Words, int Length, int K, long RowBytes, int Offset = 0, BlockScale? RowScale = null, nint Native = 0);
+
+    // The lane's words where they lie: its native memory where it has some (StoredLane.Native), else `pinned` (its Words).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe float* WordsAt(in StoredLane lane, float* pinned) => lane.Native != 0 ? (float*)lane.Native : pinned;
 
     // The bytes of a row of k values of a description (whole groups of blocks).
     private static long RowBytesOf(TypeDescription d, int k) => (long)k / d.UnitValues * d.UnitBytes;
@@ -176,9 +182,9 @@ internal sealed partial class CpuBackend
     // The product of x by float32 rows (W [n, k] where they lie, its rows `lane.RowBytes` apart) by the float32 product's tiles.
     private static unsafe void ProductOverRows(StoredLane lane, float[] x, float[] y, int m, int n, int k)
     {
-        fixed (float* a = x, w = lane.Words, c = y)
+        fixed (float* a = x, pinned = lane.Words, c = y)
         {
-            Product(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, ldb: lane.RowBytes / 4, tiles: true);
+            Product(a, (float*)((byte*)WordsAt(lane, pinned) + lane.Offset), null, c, 1, m, n, k, false, true, 0f, ldb: lane.RowBytes / 4, tiles: true);
         }
     }
 
@@ -186,9 +192,9 @@ internal sealed partial class CpuBackend
     // CpuTuning.FewRows: a lane recorded for a few rows read for more), the same bits either way.
     private static unsafe void RowsOverRows(StoredLane lane, float[] x, float[] y, int m, int n, int k)
     {
-        fixed (float* a = x, w = lane.Words, c = y)
+        fixed (float* a = x, pinned = lane.Words, c = y)
         {
-            if (!FewRowsOverRows(new ProductShape(a, (float*)((byte*)w + lane.Offset), null, c, 1, m, n, k, false, true, 0f, k, null, 0, (long)m * k, (long)k * n, lane.RowBytes / 4)))
+            if (!FewRowsOverRows(new ProductShape(a, (float*)((byte*)WordsAt(lane, pinned) + lane.Offset), null, c, 1, m, n, k, false, true, 0f, k, null, 0, (long)m * k, (long)k * n, lane.RowBytes / 4)))
             {
                 ProductOverRows(lane, x, y, m, n, k);
             }
@@ -2195,9 +2201,9 @@ internal sealed partial class CpuBackend
             // Every candidate timed alike (CpuChoices.RoundTimes: settled in turns, then rounds forwards and backwards,
             // each one's median), none timed against a holder and none given a head start; the fastest kept for the
             // machine, a tie within 3 % re-timed head to head (CpuChoices.Pick). Cold (WeightsCold): each run over the next
-            // of the weight's copies rotated past the caches (ColdLanes).
-            var copies = cold ? ColdLanes(product.Weight, n) : null;
-            var each = new ChoiceRuns<TC>(product, copies);
+            // of the weight's copies rotated past the caches (ColdLanes), their memory given back when the timing ends.
+            var copies = cold ? ColdLanes(product.Weight, n) : default;
+            var each = new ChoiceRuns<TC>(product, copies.Lanes);
             var tie = new List<int>();
             double[] times;
             long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
@@ -2208,12 +2214,13 @@ internal sealed partial class CpuBackend
             }
             finally
             {
+                copies.Free();
                 TuningMeasured("cpu", ShapeName(product.Description, m, n, k), count, began);
             }
 
             ProductRoutes.Chose("cpu", ShapeName(product.Description, m, n, k),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{LaneName(best)} ({(copies is null ? "" : $"cold, over {copies.Length} copies: ")}{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
+                    $"{LaneName(best)} ({(copies.Lanes is null ? "" : $"cold, over {copies.Lanes.Length} copies: ")}{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{LaneShortName(product.Candidate(i))} {times[i]:0.###} ms"))})"));
             CpuChoices.Keep(file, variant, best.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (tie.Count > 1)
             {
@@ -2313,32 +2320,63 @@ internal sealed partial class CpuBackend
     // read as much between its reads as they hold.
     private const int MostColdCopies = 4096;
 
-    // Copies of a weight's rows for a cold measurement (WeightsCold), each an array of its own: as many as take twice what
-    // the caches hold (CpuTuning.CacheBytes, at most MostColdCopies), so between two runs over one copy the runs over the
-    // others read it out of every level (rotated past the last level alone, the copies of a weight read in a few
-    // microseconds came back faster than memory reads: a last level that does not hold the levels below it); the weight
-    // alone where it takes that much itself. Each copy holds the rows the product reads (from the weight's first byte: a
-    // row's codes and its scale where they lie in it) and a cache line past them.
-    private static StoredLane[] ColdLanes(in StoredLane weight, int n)
+    // Copies of a weight's rows for a cold measurement (WeightsCold), each a run of its own in one block of native memory
+    // (each beginning on a cache line), the block given back to the system when the measurement ends (ColdCopies.Free:
+    // copies in the runtime's heap, twice the caches a measurement, stayed held by it past their use, every measurement's,
+    // until the heap was next collected): as many as take twice what the caches hold (CpuTuning.CacheBytes, at most
+    // MostColdCopies), so between two runs over one copy the runs over the others read it out of every level (rotated past
+    // the last level alone, the copies of a weight read in a few microseconds came back faster than memory reads: a last
+    // level that does not hold the levels below it); the weight alone where it takes that much itself. Each copy holds the
+    // rows the product reads (from the weight's first byte: a row's codes and its scale where they lie in it) and a cache
+    // line past them.
+    private static unsafe ColdCopies ColdLanes(in StoredLane weight, int n)
     {
         long reach = 2 * CpuTuning.CacheBytes;
         long bytes = Math.Min((long)weight.Words.Length * sizeof(float), weight.Offset + (long)n * weight.RowBytes + CpuTuning.Machine.CacheLine);
-        if (bytes >= reach || bytes <= 0)
+        if (bytes >= reach || bytes <= 0 || weight.Native != 0)
         {
-            return [weight];
+            return new ColdCopies([weight], null);
         }
 
-        var source = System.Runtime.InteropServices.MemoryMarshal.AsBytes(weight.Words.AsSpan())[..(int)bytes];
+        var source = MemoryMarshal.AsBytes(weight.Words.AsSpan())[..(int)bytes];
         int words = (int)((bytes + sizeof(float) - 1) / sizeof(float));
+        long line = BitOperations.RoundUpToPowerOf2((uint)Math.Max(sizeof(float), CpuTuning.Machine.CacheLine));
+        long stride = ((long)words * sizeof(float) + line - 1) / line * line;
         var copies = new StoredLane[(int)Math.Min(MostColdCopies, (reach + bytes - 1) / bytes)];
+        byte* block = (byte*)NativeMemory.AlignedAlloc((nuint)(stride * copies.Length), (nuint)line);
         for (int c = 0; c < copies.Length; c++)
         {
-            var copy = GC.AllocateUninitializedArray<float>(words);
-            source.CopyTo(System.Runtime.InteropServices.MemoryMarshal.AsBytes(copy.AsSpan()));
-            copies[c] = weight with { Words = copy, Length = words };
+            byte* at = block + c * stride;
+            source.CopyTo(new Span<byte>(at, (int)bytes));
+            copies[c] = weight with { Words = [], Length = words, Native = (nint)at };
         }
 
-        return copies;
+        return new ColdCopies(copies, block);
+    }
+
+    // A cold measurement's copies of a weight (ColdLanes: the weight alone where it is read itself) and the native block
+    // they lie in (null for the weight itself).
+    private readonly unsafe struct ColdCopies
+    {
+        private readonly byte* _block;
+
+        public ColdCopies(StoredLane[] lanes, byte* block)
+        {
+            Lanes = lanes;
+            _block = block;
+        }
+
+        // The runs the candidates are timed over, each in turn; null where none were made (timed on the weight itself).
+        public StoredLane[]? Lanes { get; }
+
+        // The block given back to the system: the copies are read no more.
+        public void Free()
+        {
+            if (_block != null)
+            {
+                NativeMemory.AlignedFree(_block);
+            }
+        }
     }
 
     // The product's candidates, into `into`.
@@ -3089,12 +3127,13 @@ internal sealed partial class CpuBackend
         byte[]? byteArray = bytes > 0 ? ArrayPool<byte>.Shared.Rent(bytes) : null;
         try
         {
-            fixed (float* words = lane.Words)
+            fixed (float* pinned = lane.Words)
             fixed (float* xv = input.Values)
             fixed (sbyte* xc = input.Codes)
             fixed (float* xs = input.Scales)
             fixed (byte* scratchBytes = byteArray)
             {
+                float* words = WordsAt(lane, pinned);
                 if (scratchBytes is not null)
                 {
                     new Span<byte>(scratchBytes, bytes).Clear();

@@ -226,18 +226,44 @@ public sealed class GgufFile : IDisposable
         if (info.Type == 0)
         {
             ReadFloats(values, info.Offset);
+            return values;
         }
-        else
+
+        long columns = info.Dimensions.Length > 0 ? info.Dimensions[0] : 1, rowBytes = type.ByteCount(columns);
+        if (columns == 0 || info.Count == 0 || type.ByteCount(2 * columns) != 2 * rowBytes)
         {
-            type.Read(ReadStored(name), values);
+            type.Read(ReadStored(name), values);                            // rows that are not whole blocks: read whole
+            return values;
+        }
+
+        // A piece of rows at a time through one pooled buffer of their bytes (each block's values from its own bytes: the
+        // same values as the bytes read whole), so no copy of the tensor's bytes is made whole beside its values.
+        long rows = info.Count / columns;
+        int step = (int)Math.Clamp(PieceBytes / Math.Max(1, rowBytes), 1, rows);
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(checked((int)(step * rowBytes)));
+        try
+        {
+            for (long first = 0; first < rows; first += step)
+            {
+                long count = Math.Min(step, rows - first);
+                DecodeRows(info, type, first, values.AsSpan(checked((int)(first * columns)), checked((int)(count * columns))), buffer);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return values;
     }
 
+    // The most bytes of stored rows one piece of a whole read decodes at a time (GgufFile.Read).
+    private const long PieceBytes = 1L << 22;
+
     /// <summary>
-    /// Rows [<paramref name="firstRow"/>, + n) of the 2-D float32 tensor <paramref name="name"/> (shape [rows, columns])
-    /// into <paramref name="values"/> (n whole rows).
+    /// Rows [<paramref name="firstRow"/>, + n) of the tensor <paramref name="name"/> counted in its innermost dimension's
+    /// rows (ggml's first dimension's values a row, every outer dimension flattened) as float32 values into
+    /// <paramref name="values"/> (n whole rows): their bytes alone read, through a pooled buffer.
     /// </summary>
     internal void ReadRows(string name, long firstRow, Span<float> values)
     {
@@ -255,8 +281,23 @@ public sealed class GgufFile : IDisposable
         }
 
         // Rows of another type: their bytes (each row whole groups of the type's blocks, as ggml stores rows).
-        long rowBytes = type.ByteCount(columns);
-        var bytes = new byte[checked((int)(rowBytes * (values.Length / columns)))];
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(checked((int)(type.ByteCount(columns) * (values.Length / columns))));
+        try
+        {
+            DecodeRows(info, type, firstRow, values, buffer);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    // Rows [firstRow, + n) of a tensor of a type other than float32 (rows of ggml's first dimension, each whole groups of the
+    // type's blocks) read into `buffer` (at least their bytes) and through the type into `values` (n whole rows).
+    private void DecodeRows(GgufTensorInfo info, IElementType type, long firstRow, Span<float> values, byte[] buffer)
+    {
+        long columns = info.Dimensions[0], rowBytes = type.ByteCount(columns);
+        var bytes = buffer.AsSpan(0, checked((int)(rowBytes * (values.Length / columns))));
         ReadAt(bytes, info.Offset + firstRow * rowBytes);
         type.Read(bytes, values);
     }

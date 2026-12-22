@@ -530,6 +530,79 @@ public static class GgufModel
 
         public float[] Read(string name) => Values(name, taken: true);
 
+        // Rows [first, + count) of the Hugging Face tensor (its outermost dimension) as float32 values, as Read gives them:
+        // their bytes alone read from the file (GgufFile.ReadRows), an expert's rows where they lie in the tensor of all the
+        // experts, Llama's q / k rows put back in order (the whole heads they lie in read, each row copied from where it is
+        // stored), what the converter added taken off. So a weight written as another type (CheckpointWeights.Kept) is read a
+        // piece of rows at a time, never whole beside the tensor it is written into. False for a vector, and where a row is
+        // not whole groups of its type's blocks (read whole then).
+        public bool ReadRows(string name, int first, int count, Span<float> destination)
+        {
+            var source = _names[name];
+            var shape = source.Shape;
+            if (shape.Length < 2)
+            {
+                return false;
+            }
+
+            int rows = shape[0];
+            long rowValues = 1;
+            for (int d = 1; d < shape.Length; d++)
+            {
+                rowValues *= shape[d];
+            }
+
+            if (first < 0 || count < 0 || (long)first + count > rows || destination.Length < rowValues * count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' [{string.Join(", ", shape)}] into {destination.Length} values.");
+            }
+
+            var type = _file.TypeOf(source.Gguf);
+            long columns = shape[^1];                                       // ggml's first dimension: the file's rows
+            if (columns == 0 || type.ByteCount(2 * columns) != 2 * type.ByteCount(columns))
+            {
+                return false;
+            }
+
+            var values = destination[..checked((int)(rowValues * count))];
+            if (count == 0)
+            {
+                return true;
+            }
+
+            long within = rowValues / columns;                              // the file's rows in one of the tensor's
+            if (source.Expert < 0 && Permuted(source.Gguf) is { } heads)
+            {
+                if (shape.Length != 2 || rows % heads != 0)
+                {
+                    return false;
+                }
+
+                int headDim = rows / heads, h0 = first / headDim, span = ((first + count - 1) / headDim - h0 + 1) * headDim;
+                float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(checked((int)(span * columns)));
+                try
+                {
+                    _file.ReadRows(source.Gguf, (long)h0 * headDim, buffer.AsSpan(0, checked((int)(span * columns))));
+                    for (int r = first; r < first + count; r++)
+                    {
+                        buffer.AsSpan(checked((int)((StoredRow(r, headDim) - h0 * headDim) * columns)), (int)columns).CopyTo(values[checked((int)((r - first) * columns))..]);
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+                }
+            }
+            else
+            {
+                long start = (Math.Max(0, source.Expert) * (long)rows + first) * within;
+                _file.ReadRows(source.Gguf, start, values);
+            }
+
+            Subtract(values, source.Offset);
+            return true;
+        }
+
         // The Hugging Face tensor's values, what the converter added taken off (taken) or left in them (float32's stored
         // values, for a machine whose words are not the file's little-endian ones).
         private float[] Values(string name, bool taken)

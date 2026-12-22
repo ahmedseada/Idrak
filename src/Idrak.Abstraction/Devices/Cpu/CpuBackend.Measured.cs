@@ -23,21 +23,38 @@ internal sealed partial class CpuBackend
         void Redirect(ref Scratch scratch);
     }
 
-    /// <summary>Scratch outputs for measuring: zeroed, pinned arrays, kept until the measuring ends.</summary>
+    /// <summary>Scratch outputs for measuring: zeroed blocks of native memory, given back to the system when the measuring ends.</summary>
     internal unsafe struct Scratch
     {
-        private List<float[]>? _arrays;
+        private List<nint>? _blocks;
 
-        /// <summary>A pinned, zeroed block of <paramref name="count"/> floats (at least one).</summary>
+        /// <summary>
+        /// A zeroed block of <paramref name="count"/> floats (at least one) in native memory, given back to the system at
+        /// <see cref="End"/> (pinned arrays of the runtime's heap stayed held by it past the measurement, until the heap was
+        /// next collected).
+        /// </summary>
         public float* Take(long count)
         {
-            var array = GC.AllocateArray<float>((int)Math.Clamp(count, 1, int.MaxValue), pinned: true);
-            (_arrays ??= []).Add(array);
-            return (float*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(array));
+            var block = (float*)NativeMemory.AllocZeroed((nuint)Math.Clamp(count, 1, int.MaxValue), sizeof(float));
+            (_blocks ??= []).Add((nint)block);
+            return block;
         }
 
-        /// <summary>Keeps the blocks alive until here.</summary>
-        public readonly void End() => GC.KeepAlive(_arrays);
+        /// <summary>Gives every block back to the system: the measurement's outputs are read no more.</summary>
+        public void End()
+        {
+            if (_blocks is null)
+            {
+                return;
+            }
+
+            foreach (nint block in _blocks)
+            {
+                NativeMemory.Free((void*)block);
+            }
+
+            _blocks = null;
+        }
     }
 
     /// <summary>A width every operation takes instead of its measured one, where it runs here (the lane-bits proof); null: measured.</summary>
@@ -119,23 +136,29 @@ internal sealed partial class CpuBackend
             FusedInHardware.Ensure();
             var measured = run;
             var scratch = new Scratch();
-            measured.Redirect(ref scratch);
-            var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
             var tie = new List<int>();
             double[] times;
             int at;
-            long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
             try
             {
-                times = CpuChoices.RoundTimes(ref each, count, ref s_widthsSettledQuiet);
-                at = CpuChoices.Pick(ref each, times, tie);                // a tie re-timed, its outputs in scratch too
+                measured.Redirect(ref scratch);
+                var each = new LanesCandidates<TR>(measured, candidates[..count].ToArray());
+                long began = TuningBegan();                                 // the library's tuning events, as CUDA's and Vulkan's
+                try
+                {
+                    times = CpuChoices.RoundTimes(ref each, count, ref s_widthsSettledQuiet);
+                    at = CpuChoices.Pick(ref each, times, tie);            // a tie re-timed, its outputs in scratch too
+                }
+                finally
+                {
+                    TuningMeasured("cpu", "lanes " + shape, count, began);
+                }
             }
             finally
             {
-                TuningMeasured("cpu", "lanes " + shape, count, began);
+                scratch.End();                                              // the outputs' blocks given back to the system
             }
 
-            scratch.End();
             best = candidates[at];
             var listed = new System.Text.StringBuilder();
             for (int c = 0; c < count; c++)

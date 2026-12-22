@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("gguf: chat templates: a file's own chat template is written as it is, with no note", GgufChatTemplateFallbacks),
         ("gguf: a Qwen3 file loads by its own names (its architecture, tokenizer model and pre-tokenizer), its weights as stored, as its Hugging Face twin reads; its own chat template read by the reader handed over", GgufQwen3Loads),
         ("gguf: a Llama file's interleaved query and key rows put back on their stored bytes: every projection kept as stored, the bytes and logits of the float32 file written as that type", GgufLlamaRowsAsStored),
+        ("gguf: a typed file's rows read alone as float32 values are the whole read's (the query and key rows back in order), and a load written as float32 on the CPU reads no matrix whole, its bytes the whole reads'", GgufRowsReadInPieces),
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
         ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
         ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU, CUDA and Vulkan: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
@@ -222,9 +223,12 @@ internal abstract partial class Tests
                     type.Read(stored, values);
                     int rows = store.ShapeOf(tensor)[0], rowBytes = stored.Length / rows;
                     var piece = new byte[3 * rowBytes];
+                    int rowValues = values.Length / rows;
+                    var valueRows = new float[3 * rowValues];
                     Check(type == Idrak.Types.Q8_0.Type && values.AsSpan().SequenceEqual(store.Read(tensor))
-                          && store.ReadStoredRows(tensor, 5, 3, piece) && piece.AsSpan().SequenceEqual(stored.AsSpan(5 * rowBytes, 3 * rowBytes)),
-                        $"{tensor}: kept as {type.Name}, its rows read where they lie in the stack, as the float32 read gives them");
+                          && store.ReadStoredRows(tensor, 5, 3, piece) && piece.AsSpan().SequenceEqual(stored.AsSpan(5 * rowBytes, 3 * rowBytes))
+                          && store.ReadRows(tensor, 5, 3, valueRows) && valueRows.AsSpan().SequenceEqual(values.AsSpan(5 * rowValues, 3 * rowValues)),
+                        $"{tensor}: kept as {type.Name}, its rows read where they lie in the stack (as stored and as float32 values), as the float32 read gives them");
                 }
             }
 
@@ -377,6 +381,130 @@ internal abstract partial class Tests
         finally
         {
             Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    // tiny-llama written as q8_0 (Llama's query and key rows interleaved in the file): every matrix's rows read alone as
+    // float32 values (ITensorStore.ReadRows) are the whole read's, bit for bit, in pieces that cross the heads (the query and
+    // key rows put back in order). The network built from it on the CPU with its weights written as float32 (the CPU keeps
+    // float32 as a stored type: CheckpointWeights.Kept writes each a piece of rows at a time) reads no matrix whole, and
+    // every projection's and the table's bytes are those of the build whose store reads no rows apart (each read whole).
+    internal static void GgufRowsReadInPieces(Device device)
+    {
+        string cache = TempFolder();
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
+            string typed = Path.Combine(cache, "tiny-llama-q8.gguf");
+            RewriteGguf(source, typed, Idrak.Types.Q8_0.Type, 8);
+            string folder = GgufModel.Prepare(typed, cache, families);
+            int matrices = 0;
+            using (var store = GgufModel.OpenTensors(folder, families))
+            {
+                foreach (string tensor in store.Names)
+                {
+                    var shape = store.ShapeOf(tensor);
+                    if (shape.Length < 2)
+                    {
+                        continue;
+                    }
+
+                    var whole = store.Read(tensor);
+                    int rows = shape[0], rowValues = whole.Length / rows;
+                    var piece = new float[5 * rowValues];
+                    for (int first = 0; first < rows; first += 3)
+                    {
+                        int count = Math.Min(5, rows - first);
+                        Check(store.ReadRows(tensor, first, count, piece)
+                              && System.Runtime.InteropServices.MemoryMarshal.AsBytes(piece.AsSpan(0, count * rowValues))
+                                  .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(whole.AsSpan(first * rowValues, count * rowValues))),
+                            $"{tensor} ({store.TypeOf(tensor).Name}): rows [{first}, {first + count}) read alone as float32 values are the whole read's");
+                    }
+
+                    matrices++;
+                }
+            }
+
+            Check(matrices > 0, "the file has matrices");
+            var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "config.json")))!.AsObject();
+            string name = (string)config["architectures"]![0]!;
+            (List<byte[]> Bytes, int Whole) Build(bool pieces)
+            {
+                using var counted = new WholeReadsCounted(GgufModel.OpenTensors(folder, families), pieces);
+                IPretrainedArchitecture architecture = families.Families.First(f => f.Names.Contains(name, StringComparer.Ordinal));
+                if (architecture is ICheckpointFittedArchitecture fit)
+                {
+                    architecture = fit.ForCheckpoint(counted.Names.ToHashSet(StringComparer.Ordinal));
+                }
+
+                var spec = architecture.Spec(config, []);
+                using var network = spec.Build(new CheckpointWeights(counted, architecture) { Writes = Idrak.Abstraction.Types.F32.Type },
+                    new DecoderBuildOptions { Device = Device.Cpu });
+                var bytes = Linears(network).Where(l => l.TiedTo is null)
+                    .Select(l => l.Stored is { } stored && stored.Type == Idrak.Abstraction.Types.F32.Type ? stored.ToBytes() : [])
+                    .Concat(network.Descendants().OfType<Embedding>().Select(e => e.Weight.ToBytes())).ToList();
+                return (bytes, counted.WholeMatrices);
+            }
+
+            var (inPieces, wholeInPieces) = Build(pieces: true);
+            var (asBefore, wholeBefore) = Build(pieces: false);
+            Check(inPieces.Count > 1 && inPieces.All(b => b.Length > 0), $"every projection kept as float32 on the CPU: {string.Join(", ", inPieces.Select(b => b.Length))} bytes");
+            Check(wholeInPieces == 0 && wholeBefore > 0, $"the matrices read whole: {wholeInPieces} in pieces, {wholeBefore} where the store reads no rows apart");
+            Check(inPieces.Count == asBefore.Count, $"{inPieces.Count} tensors against {asBefore.Count}");
+            for (int i = 0; i < inPieces.Count; i++)
+            {
+                Check(inPieces[i].AsSpan().SequenceEqual(asBefore[i]), $"tensor {i}: the bytes written from rows read in pieces are those written from the whole read");
+            }
+
+            Console.WriteLine($"  tiny-llama as q8_0: {matrices} matrices read in pieces as the whole read gives them; {inPieces.Count} tensors written as float32 with no matrix read whole ({wholeBefore} read whole before)");
+        }
+        finally
+        {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    // A store that counts its matrices read whole (Read, ReadStored, ReadTransposed of a tensor of two or more dimensions)
+    // and, where `pieces` is false, reads no rows apart (ReadRows and ReadStoredRows answer false: each tensor read whole).
+    private sealed class WholeReadsCounted(Idrak.Abstraction.Formats.ITensorStore inner, bool pieces) : Idrak.Abstraction.Formats.ITensorStore
+    {
+        public int WholeMatrices { get; private set; }
+
+        public IEnumerable<string> Names => inner.Names;
+
+        public bool Contains(string name) => inner.Contains(name);
+
+        public int[] ShapeOf(string name) => inner.ShapeOf(name);
+
+        public float[] Read(string name) => Counted(name, inner.Read(name));
+
+        public IElementType TypeOf(string name) => inner.TypeOf(name);
+
+        public byte[] ReadStored(string name) => Counted(name, inner.ReadStored(name));
+
+        public bool ReadStoredRows(string name, int first, int count, Span<byte> destination) => pieces && inner.ReadStoredRows(name, first, count, destination);
+
+        public float AddedOffset(string name) => inner.AddedOffset(name);
+
+        public bool SameValues(string first, string second) => inner.SameValues(first, second);
+
+        public float[] ReadTransposed(string name) => Counted(name, inner.ReadTransposed(name));
+
+        public bool ReadRows(string name, int first, int count, Span<float> destination) => pieces && inner.ReadRows(name, first, count, destination);
+
+        public string? IdentityOf(string name) => inner.IdentityOf(name);
+
+        public void Dispose() => inner.Dispose();
+
+        private T Counted<T>(string name, T read)
+        {
+            if (inner.ShapeOf(name).Length >= 2)
+            {
+                WholeMatrices++;
+            }
+
+            return read;
         }
     }
 
