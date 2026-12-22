@@ -215,11 +215,12 @@ internal sealed class HipTypePlan
     /// Where a pattern shared by <paramref name="split"/> lanes puts each lane's values (GcnKernels' split few-row
     /// kernels): lane t takes runs of <see cref="SplitRun"/> values, value c · 4 · split + 4t + i (i &lt; 4) of each run c,
     /// and decodes them as lane 0's values at the same places, each code field (by its index among a value's fields)
-    /// that many bits further on (the result's item at that index: a whole number of words), the factors at lane 0's own
-    /// (a run of every lane within one chunk of each). Null where the pattern does not lie so: a periodic plan or one not
-    /// on whole words, runs that do not tile the pattern, a code read as several values or a radix's digits, values of other field lists, a
-    /// field a lane's offset does not move alike for every value or by whole words, a factor whose chunk differs between
-    /// the lanes of a run or that reads a value at a time. The array is shared: not to be written.
+    /// that many bits further on (the result's item at that index, in bits: whole words read as they are, else joined at
+    /// the lane's bit), the factors at lane 0's own (a run of every lane within one chunk of each). Null where the pattern
+    /// does not lie so: a periodic plan or one not on whole words, runs that do not tile the pattern, a code read as
+    /// several values or a radix's digits, values of other field lists, a field a lane's offset does not move alike for
+    /// every value, a factor whose chunk differs between the lanes of a run or that reads a value at a time. The array is
+    /// shared: not to be written.
     /// </summary>
     public int[]? SplitSteps(int split) => split is 2 or 4 or 8 or 16 ? _splitSteps[BitOperations.Log2((uint)split) - 1] : StepsOf(split);
 
@@ -259,7 +260,7 @@ internal sealed class HipTypePlan
                 }
             }
 
-            if (step is not int s || s <= 0 || s % 32 != 0)
+            if (step is not int s || s <= 0)
             {
                 return null;
             }

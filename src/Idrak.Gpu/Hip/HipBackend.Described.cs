@@ -233,12 +233,23 @@ internal sealed unsafe partial class HipBackend
         var main = ReferenceEquals(plan.Main, plan) ? null : Described(plan.Main);
         lock (_describedGate)
         {
+            // Published whole for the reads above, outside the lock: the grown array once its states are copied in, a state
+            // once it is made.
             if (plan.Number >= _described.Length)
             {
-                Array.Resize(ref _described, Math.Max(plan.Number + 1, 2 * _described.Length));
+                var grown = _described;
+                Array.Resize(ref grown, Math.Max(plan.Number + 1, 2 * _described.Length));
+                Volatile.Write(ref _described, grown);
             }
 
-            return _described[plan.Number] ??= new DescribedState(main);
+            if (_described[plan.Number] is { } state)
+            {
+                return state;
+            }
+
+            var fresh = new DescribedState(main);
+            Volatile.Write(ref _described[plan.Number], fresh);
+            return fresh;
         }
     }
 
@@ -448,7 +459,7 @@ internal sealed unsafe partial class HipBackend
     // Lane `lane`'s kernel of the type, written, assembled and loaded the first time; null where it is not (why kept).
     private GcnFunction? DescribedKernel(DescribedState state, HipTypePlan plan, int lane)
     {
-        if (state.Kernels[lane] is { } known)
+        if (Volatile.Read(ref state.Kernels[lane]) is { } known)
         {
             return known;
         }
@@ -480,11 +491,13 @@ internal sealed unsafe partial class HipBackend
                     _ => GcnKernels.DescribedRowsKernel(plan, rows, lanes),
                 };
                 var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
-                return state.Kernels[lane] = LoadGcn(target =>
+                var loaded = LoadGcn(target =>
                 {
                     using var asm = new GcnAssembler(target, isa);
                     return asm.AssembleKernel(source.Text);
                 });
+                Volatile.Write(ref state.Kernels[lane], loaded);           // published whole for the read above, outside the lock
+                return loaded;
             }
             catch (Exception e) when (e is HipException or GcnSyntaxException or GcnAllocationException or ArgumentException or NotSupportedException or FormatException)
             {
@@ -1123,7 +1136,7 @@ internal sealed unsafe partial class HipBackend
     // The type's tables on this device, uploaded the first time (one float where it has none, so the argument is an address).
     private Storage? DescribedTables(DescribedState state, HipTypePlan plan)
     {
-        if (state.Tables is { } known)
+        if (Volatile.Read(ref state.Tables) is { } known)
         {
             return known;
         }
@@ -1138,7 +1151,7 @@ internal sealed unsafe partial class HipBackend
                     Upload(plan.Tables, tables);
                 }
 
-                state.Tables = tables;
+                Volatile.Write(ref state.Tables, tables);
             }
 
             return state.Tables;

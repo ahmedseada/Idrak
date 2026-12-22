@@ -292,10 +292,12 @@ internal static partial class GcnKernels
         w.L($"s_lshr_b32 {rounds}, {rounds}, {groupShift}                ; the rounds: the row's patterns over the patterns a round");
 
         // A split lane's pattern among a round's (its first in `firstPattern`) and its place t in it: its runs of x 16 t bytes
-        // on, each code field index's region t steps on.
+        // on, each code field index's region t steps on: its whole words' bytes, and the bit within its first word where a
+        // step is not whole words (the shift the reader joins its words at).
         string firstPattern = part;
         string? laneX = null;
         string[]? laneBytes = null;
+        string?[]? laneShifts = null;
         if (steps is not null)
         {
             string place = w.V();
@@ -305,10 +307,22 @@ internal static partial class GcnKernels
             laneX = w.V();
             w.L($"v_lshlrev_b32_e32 {laneX}, 4, {place}");
             laneBytes = new string[steps.Length];
+            laneShifts = new string?[steps.Length];
             for (int j = 0; j < steps.Length; j++)
             {
                 laneBytes[j] = w.V();
-                w.L($"v_mul_u32_u24_e32 {laneBytes[j]}, {Literal(steps[j] / 8)}, {place}");
+                if (steps[j] % 32 == 0)
+                {
+                    w.L($"v_mul_u32_u24_e32 {laneBytes[j]}, {Literal(steps[j] / 8)}, {place}");
+                    continue;
+                }
+
+                string bit = w.V();
+                laneShifts[j] = w.V();
+                w.L($"v_mul_u32_u24_e32 {bit}, {Literal(steps[j])}, {place}         ; code field {j}'s first bit in the lane");
+                w.L($"v_and_b32_e32 {laneShifts[j]}, 31, {bit}");
+                w.L($"v_lshrrev_b32_e32 {laneBytes[j]}, 5, {bit}");
+                w.L($"v_lshlrev_b32_e32 {laneBytes[j]}, 2, {laneBytes[j]}");
             }
         }
 
@@ -326,19 +340,23 @@ internal static partial class GcnKernels
             w.L($"v_mul_u32_u24_e32 {offset}, {Literal(plan.PatternBytes)}, {at}");
             w.L($"v_add_u32_e32 {offset}, {rowOffset}, {offset}             ; the pattern's first byte");
             w.L($"v_mul_u32_u24_e32 {xOffset}, {Literal(4 * plan.PatternValues)}, {at}");
-            string[]? laneOffsets = null;
+            SplitRegions? regions = null;
             if (laneBytes is not null)
             {
                 w.L($"v_add_u32_e32 {xOffset}, {laneX}, {xOffset}              ; the lane's first run of x");
-                laneOffsets = new string[laneBytes.Length];
+                var laneOffsets = new string[laneBytes.Length];
+                var mostWords = new int[laneBytes.Length];
                 for (int j = 0; j < laneBytes.Length; j++)
                 {
                     laneOffsets[j] = w.V();
                     w.L($"v_add_u32_e32 {laneOffsets[j]}, {laneBytes[j]}, {offset}       ; code field {j}'s region of the lane");
+                    mostWords[j] = (split - 1) * steps![j] / 32;
                 }
+
+                regions = new SplitRegions(laneOffsets, laneShifts!, mostWords);
             }
 
-            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset, laneOffsets);
+            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset, regions);
             for (int v0 = 0; v0 < plan.PatternValues; v0 += 4 * split)
             {
                 w.Label(w.NewLabel());                                    // a block of four values: its loads' registers reused by the next
@@ -1290,6 +1308,11 @@ internal static partial class GcnKernels
     /// Decodes one pattern's values in registers (see the file's header): each word of the pattern loaded the first time a
     /// value needs it, each factor's number once a chunk, each value as the plan reads it.
     /// </summary>
+    // A split lane's regions of its pattern (RowsProduct's, UnitReader's): each code field index's first byte (the pattern's
+    // plus the whole words of the lane's t steps), the lane's bit within that word where a step is not whole words (null
+    // where it is), and the most whole words any lane's region starts past the pattern's.
+    private sealed record SplitRegions(string[] Offsets, string?[] Shifts, int[] MostWords);
+
     private sealed class UnitReader
     {
         private readonly IGcnText _w;
@@ -1304,11 +1327,12 @@ internal static partial class GcnKernels
         // holds: the pattern starts on a whole word); 0 where its words are loaded one at a time.
         private readonly int _quads;
 
-        // A split lane's code fields (HipTypePlan.SplitSteps): field index j's words read from the region whose first byte
-        // is _laneOffsets[j] (the pattern's plus the lane's step), each word loaded once a region; null for a lane that reads
-        // its pattern itself.
-        private readonly string[]? _laneOffsets;
-        private readonly string?[][]? _laneWords;
+        // A split lane's code fields (HipTypePlan.SplitSteps): field index j's words read from its region (SplitRegions),
+        // each word loaded once a region, and where the region starts within a word each word joined with the next at the
+        // lane's bit, once; null for a lane that reads its pattern itself.
+        private readonly SplitRegions? _regions;
+        private readonly string?[][]? _laneWords, _joinedWords;
+        private string? _lastWord;
         private readonly string?[][] _numbers;
         private readonly int[][] _numberChunk;
         private string? _minProduct;
@@ -1317,14 +1341,13 @@ internal static partial class GcnKernels
         /// <summary>
         /// A reader of the pattern whose first byte is <paramref name="offset"/> (a register) bytes past
         /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
-        /// factors count from it). <paramref name="laneOffsets"/>, for a lane of a split pattern: each code field index's
-        /// region, its first byte the lane's step past the pattern's (HipTypePlan.SplitSteps), the value asked being lane
-        /// 0's place.
+        /// factors count from it). <paramref name="regions"/>, for a lane of a split pattern: each code field index's
+        /// region (HipTypePlan.SplitSteps), the value asked being lane 0's place.
         /// </summary>
-        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, string[]? laneOffsets = null)
+        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, SplitRegions? regions = null)
         {
             (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
-            _laneOffsets = laneOffsets;
+            _regions = regions;
             // The bytes the pattern's fields and factors reach (a periodic plan's fields may start past its stride's first).
             int extent = plan.PatternBytes;
             foreach (var f in plan.Fields.SelectMany(v => v).Concat(plan.Scales.Concat(plan.Mins).Where(f => !f.Fixed).SelectMany(f => f.Chunks.SelectMany(c => c))))
@@ -1334,12 +1357,14 @@ internal static partial class GcnKernels
 
             int words = (extent + 3) / 4;
             _words = new string?[words + 1];
-            if (laneOffsets is not null)
+            if (regions is not null)
             {
-                _laneWords = new string?[laneOffsets.Length][];
-                for (int j = 0; j < laneOffsets.Length; j++)
+                _laneWords = new string?[regions.Offsets.Length][];
+                _joinedWords = new string?[regions.Offsets.Length][];
+                for (int j = 0; j < regions.Offsets.Length; j++)
                 {
-                    _laneWords[j] = new string?[words + 1];
+                    _laneWords[j] = new string?[words + 3];
+                    _joinedWords[j] = new string?[words + 2];
                 }
             }
 
@@ -1368,12 +1393,25 @@ internal static partial class GcnKernels
 
         // Word i of the pattern (its bytes 4i to 4i + 3; bytes past the pattern read as whatever the next word holds, or 0).
         // `region` 0 or more: word i of a split lane's region of that code field index (a word at a time: a lane's words of a
-        // region lie apart, its pattern's other lanes reading the words between them).
+        // region lie apart, its pattern's other lanes reading the words between them), from the lane's bit where the region
+        // starts within a word: its words i and i + 1 joined there.
         private string Word(int i, bool unit = false, int region = -1)
         {
-            if (region >= 0 && _laneOffsets is not null)
+            if (region >= 0 && _regions is { } regions)
             {
-                return _laneWords![region][i] ??= LoadWord(_laneOffsets[region], i);
+                if (regions.Shifts[region] is not { } shift)
+                {
+                    return RegionWord(regions, region, i);
+                }
+
+                if (_joinedWords![region][i] is { } joined)
+                {
+                    return joined;
+                }
+
+                string joinedWord = _w.V();
+                _w.L($"v_alignbit_b32 {joinedWord}, {RegionWord(regions, region, i + 1)}, {RegionWord(regions, region, i)}, {shift}");
+                return _joinedWords[region][i] = joinedWord;
             }
 
             if (unit)
@@ -1414,6 +1452,34 @@ internal static partial class GcnKernels
         }
 
         // Word i past `offset` (a whole word), loaded in a fresh register.
+        // Word i of a split lane's region `region`, loaded once: where some lane's word i may lie past the pattern (a word
+        // joined with the one past a field's: its bits never the field's), read at the pattern's last word at most, so
+        // nothing past the storage is read.
+        private string RegionWord(SplitRegions regions, int region, int i)
+        {
+            if (_laneWords![region][i] is { } known)
+            {
+                return known;
+            }
+
+            if (4 * (i + regions.MostWords[region]) + 4 <= _plan.PatternBytes)
+            {
+                return _laneWords[region][i] = LoadWord(regions.Offsets[region], i);
+            }
+
+            if (_lastWord is null)
+            {
+                _lastWord = _w.V();
+                _w.L($"v_add_u32_e32 {_lastWord}, {Literal(_plan.PatternBytes - 4)}, {_offset}      ; the pattern's last word");
+            }
+
+            string at = _w.V(), word = _w.V();
+            _w.L($"v_add_u32_e32 {at}, {Literal(4 * i)}, {regions.Offsets[region]}");
+            _w.L($"v_min_u32_e32 {at}, {_lastWord}, {at}");
+            _w.L($"global_load_dword {word}, {at}, {_weights}");
+            return _laneWords[region][i] = word;
+        }
+
         private string LoadWord(string offset, int i)
         {
             string word = _w.V();
