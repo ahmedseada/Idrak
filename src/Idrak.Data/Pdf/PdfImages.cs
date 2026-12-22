@@ -646,7 +646,9 @@ internal sealed class PdfImage
     }
 
     // A Separation or DeviceN image: each pixel's samples through /Decode and the tint transform into the alternate
-    // space, as 8-bit planes (grey, or RGB); a pixel's samples met before are not transformed again.
+    // space, as 8-bit planes (grey, or RGB); a pixel's samples met before are not transformed again: kept by their packed
+    // value when a pixel's samples take 16 bits or fewer (every one kept), else in slots by the samples' hash, a sample
+    // taking another's slot transformed again (the transform gives the same colour for the same samples either way).
     private ImageData DecodeTint()
     {
         int width = Info.Width, height = Info.Height, components = Info.Components, bits = Info.Bits, channels = Info.Channels;
@@ -660,7 +662,11 @@ internal sealed class PdfImage
         var bytes = data.Span;
         long rowBits = (long)width * components * bits, rowBytes = (rowBits + 7) / 8;
         double max = (1L << bits) - 1;
-        var cache = new Dictionary<ulong, int>();
+        int sampleBits = components * bits;
+        bool byValue = sampleBits <= 16;
+        int[]? byPacked = byValue ? new int[1 << sampleBits] : null;          // a packed value's colour + 1 (0: not yet)
+        ulong[]? slotKeys = byValue ? null : new ulong[1 << 16];               // a slot's samples
+        int[]? slotColours = byValue ? null : new int[1 << 16];                // a slot's colour + 1 (0: empty)
         Span<double> tint = stackalloc double[32];
         Span<byte> rgb = stackalloc byte[3];
         for (int y = 0; y < height; y++)
@@ -669,6 +675,7 @@ internal sealed class PdfImage
             for (int x = 0; x < width; x++)
             {
                 ulong key = 0;
+                int packedSamples = 0;
                 long bit = rowStart + (long)x * components * bits;
                 for (int c = 0; c < components; c++)
                 {
@@ -681,15 +688,35 @@ internal sealed class PdfImage
 
                     tint[c] = Info.Decode[2 * c] + v * (Info.Decode[2 * c + 1] - Info.Decode[2 * c]) / max;
                     key = key * 65537 + (ulong)v;
+                    packedSamples = byValue ? packedSamples << bits | v : 0;
                 }
 
-                if (!cache.TryGetValue(key, out int packed) || cache.Count > 1 << 16)
+                int packed;
+                if (byPacked is not null)
                 {
-                    PdfColours.ToBytes(_file, Info.Space, tint[..components], rgb);
-                    packed = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
-                    if (cache.Count <= 1 << 16)
+                    if (byPacked[packedSamples] is int kept and not 0)
                     {
-                        cache[key] = packed;
+                        packed = kept - 1;
+                    }
+                    else
+                    {
+                        PdfColours.ToBytes(_file, Info.Space, tint[..components], rgb);
+                        packed = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+                        byPacked[packedSamples] = packed + 1;
+                    }
+                }
+                else
+                {
+                    int slot = (int)((key * 0x9E3779B97F4A7C15UL) >> 48);       // the samples' hash: Fibonacci hashing to 16 bits
+                    if (slotColours![slot] != 0 && slotKeys![slot] == key)
+                    {
+                        packed = slotColours[slot] - 1;
+                    }
+                    else
+                    {
+                        PdfColours.ToBytes(_file, Info.Space, tint[..components], rgb);
+                        packed = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+                        (slotKeys![slot], slotColours[slot]) = (key, packed + 1);
                     }
                 }
 
