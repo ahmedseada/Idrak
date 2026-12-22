@@ -488,7 +488,7 @@ internal sealed partial class GcnAssembler
 
         digits = digits[first..last];
         index = 0;
-        if (digits.IsEmpty || digits.Length > 4 || (digits.Length > 1 && digits[0] == (byte)'0'))
+        if (digits.IsEmpty || digits.Length > 5 || (digits.Length > 1 && digits[0] == (byte)'0'))
         {
             return false;
         }

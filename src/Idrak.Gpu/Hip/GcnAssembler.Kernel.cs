@@ -33,7 +33,7 @@ internal sealed class GcnAllocationException(string kernel, char file, int neede
 /// turned into machine code. Its text is <see cref="Assemble"/>'s syntax, plus:
 /// <list type="bullet">
 /// <item>Virtual registers: <c>%v12</c> a vector register (a value per lane), <c>%s3</c> a scalar one (a value per wave),
-/// and ranges <c>%v[4:7]</c>, <c>%s[0:3]</c> of adjacent ones, numbered as the writer likes (0 to 9999 a file). A range
+/// and ranges <c>%v[4:7]</c>, <c>%s[0:3]</c> of adjacent ones, numbered as the writer likes (0 to 99999 a file). A range
 /// is placed where the hardware takes it (a scalar pair even, a scalar quad or more 4-aligned); a register named both
 /// alone and in a range is the range's.</item>
 /// <item>Directives, before the first instruction: <c>.kernel name</c> (first); <c>.arg name, bytes, global|value[,
@@ -580,7 +580,7 @@ internal sealed partial class GcnAssembler
             int end = NameEnd(line, at);
             if (!TryIndex(line[at..end], out low))
             {
-                throw Syntax(start, $"'{Text(line[start..end])}' is not a virtual register (%v or %s and 0 to 9999)");
+                throw Syntax(start, $"'{Text(line[start..end])}' is not a virtual register (%v or %s and 0 to 99999)");
             }
 
             count = 1;

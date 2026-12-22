@@ -23,9 +23,11 @@ internal sealed unsafe partial class HipBackend
 {
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
     // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
-    // lanes each) and the residual and norm pass's (16 lanes).
+    // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
+    // of each activation (16 lanes each).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
-        DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedKernelSlots = DescribedAddNormFirst + 16;
+        DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
+        DescribedKernelSlots = DescribedExpertsGatedFirst + 64;
 
     // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
     private const int Split = 0;
@@ -258,13 +260,16 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
+                int place = lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                    : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
                 var source = lane switch
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+                    >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
+                    >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),
                     >= DescribedAddNormFirst => GcnKernels.DescribedAddNormKernel(plan, rows, lanes),
                     >= DescribedGatedFirst => GcnKernels.DescribedGatedKernel(plan, rows, lanes, (lane - DescribedGatedFirst) / 16),
                     >= DescribedManyFirst => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + (lane - DescribedManyFirst) / 16),
@@ -284,6 +289,120 @@ internal sealed unsafe partial class HipBackend
                 return null;
             }
         }
+    }
+
+    // ------------------------------------------------------------------ a mixture's experts kept as stored
+
+    public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<Storage> experts, Storage y, int rows, int most, int k, int n)
+    {
+        var weights = new (Storage Gate, Storage Up)[experts.Length];
+        for (int i = 0; i < weights.Length; i++)
+        {
+            weights[i] = (experts[i], experts[i]);
+        }
+
+        if (!DescribedExperts(x, offsets, weights, y, rows, most, k, n, -1))
+        {
+            base.ExpertStoredMatMulKernel(x, offsets, experts, y, rows, most, k, n);
+        }
+    }
+
+    public override void ExpertStoredGatedPairKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Gate, Storage Up)> experts, Storage hidden,
+        int rows, int most, int k, int n, int activation)
+    {
+        if (activation is < 0 or > 3 || !DescribedExperts(x, offsets, experts.ToArray(), hidden, rows, most, k, n, activation))
+        {
+            base.ExpertStoredGatedPairKernel(x, offsets, experts, hidden, rows, most, k, n, activation);
+        }
+    }
+
+    // The stored experts' products (activation −1) or gate/up pairs over rows grouped by expert: the launches of up to
+    // ExpertsPerLaunch experts (grid z; grid y each expert's groups of rows), each expert's rows `most` at most, by the lane measured once a shape (the rows a
+    // launch takes the fewest that hold `most`, up to 8; each number of lanes a row), the tie rule; false where this device
+    // does not take them (the host's then): one readable type for every weight, int32 offsets, the kernels' offsets.
+    private bool DescribedExperts(Storage x, Storage offsets, (Storage Gate, Storage Up)[] experts, Storage y, int rows, int most, int k, int n, int activation)
+    {
+        if (rows <= 0 || n <= 0 || experts.Length == 0)
+        {
+            return rows <= 0 || n <= 0;
+        }
+
+        if (k <= 0 || most <= 0 || !IndexWords(offsets) || offsets.ElementCount < experts.Length + 1 || !experts[0].Gate.Typed
+            || experts[0].Gate.Description is not { } description || x.Length < (long)rows * k || y.Length < (long)rows * n || 4L * rows * Math.Max(k, n) > uint.MaxValue)
+        {
+            return false;
+        }
+
+        var plan = HipTypePlan.Of(description);
+        if (!plan.Readable || !plan.Holds(k) || LoadKernels() is null)
+        {
+            return false;
+        }
+
+        long bytes = plan.RowBytes(k);
+        foreach (var (gate, up) in experts)
+        {
+            foreach (var weight in (Storage[])[gate, up])
+            {
+                if (!weight.Typed || !description.Equals(weight.Description) || bytes * n > 4L * weight.Length || bytes * n > uint.MaxValue)
+                {
+                    return false;
+                }
+            }
+        }
+
+        var state = Described(plan);
+        int units = k / plan.PatternValues;
+        int[] candidates = [.. DescribedLanes(null, Math.Min(most, 8), units).Where(lane => lane < DescribedTileLane)];
+        int First(int lane) => activation >= 0 ? DescribedExpertsGatedFirst + 16 * activation + lane : DescribedExpertsFirst + lane;
+        int[] runnable = [.. candidates.Where(lane => DescribedKernel(state, plan, First(lane)) is not null)];
+        if (state.TypeRefused || runnable.Length == 0 || DescribedTables(state, plan) is not { } tables)
+        {
+            return false;
+        }
+
+        bool Run(int lane)
+        {
+            var function = DescribedKernel(state, plan, First(lane))!;
+            int perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[lane % 4]), groupRows = GcnKernels.DescribedRows[lane / 4];
+            long blocks = (n + perBlock - 1) / perBlock, groups = (most + groupRows - 1) / groupRows;
+            if (blocks > DeviceLimits.MaxGridDimX || groups > DeviceLimits.MaxGridDimY || Math.Min(GcnKernels.ExpertsPerLaunch, experts.Length) > DeviceLimits.MaxGridDimZ)
+            {
+                return false;
+            }
+
+            int slots = activation >= 0 ? 2 : 1;
+            Span<ulong> values = stackalloc ulong[10 + slots * GcnKernels.ExpertsPerLaunch];
+            for (int first = 0; first < experts.Length; first += GcnKernels.ExpertsPerLaunch)
+            {
+                int count = Math.Min(GcnKernels.ExpertsPerLaunch, experts.Length - first);
+                (values[0], values[1], values[2], values[3]) = (P(x), P(offsets), P(y), P(tables));
+                (values[4], values[5], values[6], values[7], values[8], values[9]) = (U(first), U(count), U(k), U(n), U(units), U((int)bytes));
+                for (int j = 0; j < GcnKernels.ExpertsPerLaunch; j++)
+                {
+                    var (gate, up) = experts[first + Math.Min(j, count - 1)];
+                    values[10 + slots * j] = P(gate);
+                    if (slots == 2)
+                    {
+                        values[11 + slots * j] = P(up);
+                    }
+                }
+
+                if (Profiling)
+                {
+                    LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {rows}x{n}x{k} ({count} experts)"), 2.0 * slots * rows * n * k);
+                }
+
+                LaunchPacked(function, (uint)blocks, (uint)groups, (uint)count, values);
+            }
+
+            return true;
+        }
+
+        var key = new TuneKey(TuneOp.ProductRoute, 7400 + activation + 1, TuneSizes.Class(rows), n, k, Math.Min(most, 8), experts.Length, plan.KeyNumber);
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        int chosen = Tune(key, runnable, 0, lane => Run(lane), inPass: true);
+        return Run(chosen) || Run(runnable[0]);
     }
 
     // ------------------------------------------------------------------ groups of products of one x (few rows)

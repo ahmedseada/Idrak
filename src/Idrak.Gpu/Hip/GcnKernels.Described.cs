@@ -140,7 +140,7 @@ internal static partial class GcnKernels
         else if (gated)
         {
             (n, group, weights, outputs, hidden) = (w.Scalar("n0"), w.GroupX, [w.Pointer("w0"), w.Pointer("w1")], [w.Pointer("y0"), w.Pointer("y1")], w.Pointer("hidden"));
-            var p = new PointwiseWriter(firstVector: 6000, firstScalar: 6000);
+            var p = new PointwiseWriter(firstVector: 90000, firstScalar: 90000);
             p.Into(activationText);
             (g, up, h) = (w.V(), w.V(), w.V());
             p.Gated(h, g, up, activation);
@@ -298,7 +298,7 @@ internal static partial class GcnKernels
                     string near = Near(w, xOffset, 4 * v0, out int imm);
                     if (count == 4)
                     {
-                        int first4 = w.Range(4);
+                        int first4 = temps.Quad();
                         w.L($"global_load_dwordx4 %v[{first4}:{first4 + 3}], {near}, {xRows[i]}{ProductWriter.Offset(imm)}");
                         for (int j = 0; j < 4; j++)
                         {
@@ -502,6 +502,155 @@ internal static partial class GcnKernels
         }
 
         w.Label(".Lnormalized");
+        w.L($"s_endpgm");
+        return w.Source();
+    }
+
+    // ---- described_experts -------------------------------------------------------------------------------------------
+
+    /// <summary>The first byte of the experts kernels' table of each expert's weights (its gate and up for a pair).</summary>
+    internal const int DescribedExpertTable = 56;
+
+    /// <summary>
+    /// The stored experts' kernels' arguments: x, offsets (int32 words, RouteTopK's), y (hidden for a pair), the type's
+    /// tables; first (the launch's first expert), experts (the launch's), k, n, the patterns a row holds, a row's bytes; then
+    /// each of ExpertsPerLaunch experts' weight (a pair's gate then up) from DescribedExpertTable on.
+    /// </summary>
+    internal static IReadOnlyList<GcnArgument> DescribedExpertArguments(bool pair)
+    {
+        var list = new List<GcnArgument>
+        {
+            GcnArgument.Buffer(0, "x"), GcnArgument.Buffer(8, "offsets"), GcnArgument.Buffer(16, "y"), GcnArgument.Buffer(24, "tables"),
+            GcnArgument.Value(32, 4, "first"), GcnArgument.Value(36, 4, "experts"), GcnArgument.Value(40, 4, "k"), GcnArgument.Value(44, 4, "n"),
+            GcnArgument.Value(48, 4, "units"), GcnArgument.Value(52, 4, "rowbytes"),
+        };
+        int slot = pair ? 16 : 8;
+        for (int j = 0; j < ExpertsPerLaunch; j++)
+        {
+            list.Add(GcnArgument.Buffer(DescribedExpertTable + slot * j, string.Create(CultureInfo.InvariantCulture, $"w{j}")));
+            if (pair)
+            {
+                list.Add(GcnArgument.Buffer(DescribedExpertTable + slot * j + 8, string.Create(CultureInfo.InvariantCulture, $"u{j}")));
+            }
+        }
+
+        return [.. list];
+    }
+
+    /// <summary>The name of <paramref name="plan"/>'s stored experts' kernel (a pair's of activation <paramref name="activation"/>, else −1).</summary>
+    internal static string DescribedExpertsName(HipTypePlan plan, int rows, int lanes, int activation) => string.Create(CultureInfo.InvariantCulture,
+        $"described_experts{(activation >= 0 ? $"_gated{activation}" : "")}_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+
+    /// <summary>
+    /// The products of a mixture's experts kept as <paramref name="plan"/>'s type over rows grouped by expert (the
+    /// launch's experts in grid z, each block one expert's: its weight's addresses read from the arguments' table, its rows
+    /// offsets[e] to offsets[e + 1]; grid y the expert's groups of <paramref name="rows"/> rows, a group past its rows
+    /// ending at once): the group's rows through the few-row kernel's body (each output the few-row kernel's over just
+    /// those rows, bit for bit), a pair's both weights and act(gate) · up as GatedActivation computes it
+    /// (<paramref name="activation"/> 0 to 3; −1 the product alone).
+    /// </summary>
+    internal static GcnKernelSource DescribedExpertsKernel(HipTypePlan plan, int rows, int lanes, int activation)
+    {
+        if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes) || activation is < -1 or > 3)
+        {
+            throw new ArgumentException($"No described experts kernel of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
+        }
+
+        bool pair = activation >= 0;
+        int sets = pair ? 2 : 1, slot = pair ? 16 : 8;
+        var w = new ProductWriter(DescribedExpertsName(plan, rows, lanes, activation));
+        w.Head(DescribedExpertArguments(pair), DescribedThreads, lds: 4 * sets * rows * 128 * 4, workgroupIds: 3, loadDwords: DescribedExpertTable / 4);
+        string k = w.Scalar("k"), n = w.Scalar("n"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
+        string xBase = w.Pointer("x"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
+        var activationText = new System.Text.StringBuilder();
+        string g = "", up = "", h = "";
+        if (pair)
+        {
+            var p = new PointwiseWriter(firstVector: 90000, firstScalar: 90000);
+            p.Into(activationText);
+            (g, up, h) = (w.V(), w.V(), w.V());
+            p.Gated(h, g, up, activation);
+            w.Lines(p.Held);
+        }
+
+        // The block's expert: its weights' addresses from the table, its rows from the offsets.
+        string expert = w.S(), at = w.S();
+        int pointers = w.SRange(slot / 4);
+        w.L($"s_add_u32 {expert}, {w.Scalar("first")}, {w.GroupZ}");
+        w.L($"s_mul_i32 {at}, {w.GroupZ}, {slot}");
+        w.L($"s_add_u32 {at}, {at}, {Literal(DescribedExpertTable)}");
+        w.L($"s_load_dwordx{slot / 4} %s[{pointers}:{pointers + slot / 4 - 1}], {w.Kernarg}, {at}      ; the expert's weights");
+        string[] weights = [.. Enumerable.Range(0, sets).Select(s => string.Create(CultureInfo.InvariantCulture, $"%s[{pointers + 2 * s}:{pointers + 2 * s + 1}]"))];
+        string offsetsAt = w.Offset64(w.Pointer("offsets"), expert), rowFirst = w.S(), rowEnd = w.S(), lastRow = w.S();
+        w.L($"s_load_dword {rowFirst}, {offsetsAt}, 0x0");
+        w.L($"s_load_dword {rowEnd}, {offsetsAt}, 0x4");
+        w.L($"s_sub_u32 {lastRow}, {rowEnd}, 1");
+
+        // The block's group of the expert's rows; a group past them ends here (no branch spans the kernel's code).
+        string group = w.S(), go = w.NewLabel();
+        w.L($"s_mul_i32 {group}, {w.GroupY}, {rows}");
+        w.L($"s_add_u32 {group}, {group}, {rowFirst}");
+        w.L($"s_cmp_lt_u32 {group}, {rowEnd}");
+        w.L($"s_cbranch_scc1 {go}");
+        w.L($"s_endpgm");
+        w.Label(go);
+
+        int perWave = 64 / lanes, shift = BitOperations.Log2((uint)lanes);
+        string lane = w.V(), wave = w.S(), t = w.S(), first = w.S(), column = w.V(), part = w.V(), last = w.S(), readRow = w.V(), columnBytes = w.V();
+        w.L($"v_and_b32_e32 {lane}, 63, {w.Tid}");
+        w.L($"v_readfirstlane_b32 {t}, {w.Tid}");
+        w.L($"s_lshr_b32 {wave}, {t}, 6");
+        w.L($"s_mul_i32 {first}, {w.GroupX}, {4 * perWave}");
+        w.L($"s_mul_i32 {t}, {wave}, {perWave}");
+        w.L($"s_add_u32 {first}, {first}, {t}                       ; the wave's first row of W");
+        w.L($"v_lshrrev_b32_e32 {column}, {shift}, {lane}");
+        w.L($"v_add_u32_e32 {column}, {first}, {column}               ; the lane's row of W (y's column)");
+        w.L($"v_and_b32_e32 {part}, {lanes - 1}, {lane}               ; the lane's place among its row's lanes");
+        w.L($"s_sub_u32 {last}, {n}, 1");
+        w.L($"v_min_u32_e32 {readRow}, {last}, {column}               ; a row past n reads the last (and is not stored)");
+        w.L($"v_lshlrev_b32_e32 {columnBytes}, 2, {column}");
+        string rowOffset = w.V();
+        w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
+
+        // The group's rows (rows past the expert's last read its last and are not stored).
+        string[] xRows = new string[rows];
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_add_u32 {r}, {group}, {i}");
+            w.L($"s_min_u32 {r}, {r}, {lastRow}");
+            xRows[i] = w.Strided(xBase, r, k);
+        }
+
+        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0);
+        string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair(), skip = w.NewLabel();
+        w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
+        w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
+        w.L($"s_and_b64 {stores}, {stores}, {inRange}");
+        w.L($"s_and_saveexec_b64 {saved}, {stores}");
+        w.L($"s_cbranch_execz {skip}");
+        for (int i = 0; i < rows; i++)
+        {
+            string r = w.S();
+            w.L($"s_add_u32 {r}, {group}, {i}");
+            w.L($"s_cmp_ge_u32 {r}, {rowEnd}");
+            w.L($"s_cbranch_scc1 {skip}");
+            string yRow = w.Strided(yBase, r, n);
+            if (pair)
+            {
+                w.L($"v_mov_b32_e32 {g}, {acc[0, i]}");
+                w.L($"v_mov_b32_e32 {up}, {acc[1, i]}");
+                w.Lines(activationText);
+                w.L($"global_store_dword {columnBytes}, {h}, {yRow}");
+            }
+            else
+            {
+                w.L($"global_store_dword {columnBytes}, {acc[0, i]}, {yRow}");
+            }
+        }
+
+        w.Label(skip);
+        w.L($"s_or_b64 exec, exec, {saved}");
         w.L($"s_endpgm");
         return w.Source();
     }
@@ -876,27 +1025,23 @@ internal static partial class GcnKernels
     }
 
     /// <summary>
-    /// The per-value registers of a described kernel, taken in turn from two fixed sets of virtual registers (the text holds
-    /// at most 10,000): one for results of arithmetic, one for loads' destinations (a load's destination never one another
-    /// load of its block wrote: each block of a few values takes fewer loads than the set holds). A register of a set is
-    /// read before the set comes round to it again: a value's arithmetic takes a few, its products' loads take the other set.
+    /// The per-value registers of a described kernel: each a fresh virtual register (the assembler's allocator keeps one live
+    /// interval a virtual register, so a register used once lives from its write to its read alone; a set taken in turn
+    /// would live through every use of it).
     /// </summary>
     private sealed class Temps(IGcnText w)
     {
-        private const int Arithmetic = 32, Loads = 64, Values = 8;
-        private readonly string[] _arithmetic = [.. Enumerable.Range(0, Arithmetic).Select(_ => w.V())];
-        private readonly string[] _loads = [.. Enumerable.Range(0, Loads).Select(_ => w.V())];
-        private readonly string[] _values = [.. Enumerable.Range(0, Values).Select(_ => w.V())];
-        private int _a, _l, _v;
+        /// <summary>A register for an arithmetic result.</summary>
+        public string Alu() => w.V();
 
-        /// <summary>The next register for a decoded value kept for a few products (at most eight at once).</summary>
-        public string Value() => _values[_v++ % Values];
+        /// <summary>A register for a load's destination.</summary>
+        public string Load() => w.V();
 
-        /// <summary>The next register for an arithmetic result.</summary>
-        public string Alu() => _arithmetic[_a++ % Arithmetic];
+        /// <summary>A register for a decoded value kept for a few products.</summary>
+        public string Value() => w.V();
 
-        /// <summary>The next register for a load's destination.</summary>
-        public string Load() => _loads[_l++ % Loads];
+        /// <summary>The first of four adjacent registers for a four-word load's destination.</summary>
+        public int Quad() => w.Range(4);
     }
 
     /// <summary>
