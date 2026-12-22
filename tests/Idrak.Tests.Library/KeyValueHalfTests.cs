@@ -5,14 +5,15 @@ using Idrak;
 using Idrak.Abstraction.Devices;
 using Idrak.Generation;
 using Idrak.Gpu.Cuda;
+using Idrak.Gpu.Hip;
 using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
 // The float16 key/value cache and the attention lanes, each lane forced in turn against a float64 reference: over a
 // float32 cache within float32 arithmetic, over a float16 cache within the kernel's own arithmetic of the cache as stored
-// and within the float16 rounding's bound of the keys and values as given. CUDA forces its lanes by number; Vulkan its
-// decoding kernel's split counts and, for prompts, the tiled kernel or the decoding kernel.
+// and within the float16 rounding's bound of the keys and values as given. CUDA forces its lanes by number; Vulkan and
+// HIP their decoding kernels' split counts and, for prompts, the tiled kernel or the decoding kernel.
 internal abstract partial class Tests
 {
     // CUDA's decoding lanes (lane · 128 + splits): 0 attention_decode_f32; 1 the tensor cores in one kernel (one block or a
@@ -27,6 +28,16 @@ internal abstract partial class Tests
 
     private static bool OnVulkan(Device device) => device.Backend is VulkanBackend;
 
+    // HIP's decoding lanes: its decoding kernels' split counts (HipBackend.DecodeSplits; a cache of 1,024 positions takes
+    // up to 4 splits of whole tiles, one of 512 up to 2); its prompt lanes 0 the decoding kernel (a block a row) and 1 the
+    // tiled kernel (the rows the device's LDS allows).
+    private static readonly int[] HipDecodeSplits = [1, 2, 4];
+
+    private static bool OnHip(Device device) => device.Backend is HipBackend;
+
+    // IDRAK_HIP_ATTENTION_ROWS as the process was given it (restored after a forced prompt lane).
+    private static readonly int? HipRowsSetting = HipBackend.AttentionRowsSetting(Environment.GetEnvironmentVariable(HipBackend.AttentionRowsVariable));
+
     // Whether Vulkan offers a forced lane for head size `dim` (the cooperative lane only where the device has float16
     // cooperative matrices and its kernel builds).
     private static bool VulkanOffers(Device device, int lane, int dim) =>
@@ -35,7 +46,11 @@ internal abstract partial class Tests
     // Forces the device's decoding lane (null: the measured one again).
     private static void ForceDecodeLane(Device device, int? lane)
     {
-        if (OnVulkan(device))
+        if (OnHip(device))
+        {
+            HipBackend.DecodeSplits = lane;
+        }
+        else if (OnVulkan(device))
         {
             VulkanBackend.AttentionSplits = lane % 128;
             VulkanBackend.HalfCoopLane = lane is int forced ? forced is >= 128 and < 256 : null;
@@ -52,7 +67,11 @@ internal abstract partial class Tests
     // cooperative_matrix2 lane over a float16 cache; null: the measured one again).
     private static void ForcePromptLane(Device device, int? lane)
     {
-        if (OnVulkan(device))
+        if (OnHip(device))
+        {
+            HipBackend.ForcedAttentionRows = lane == 0 ? 1 : HipRowsSetting;
+        }
+        else if (OnVulkan(device))
         {
             VulkanBackend.TiledAttentionKernel = lane is int forced && forced < 2 ? forced == 1 : null;
             VulkanBackend.HalfCoopLane = lane is int coop ? coop == 2 : null;
@@ -96,7 +115,7 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, filled - steps, dim, scale);
-                    foreach (int lane in OnVulkan(device) ? half ? VulkanHalfDecodeLanes : VulkanDecodeSplits : half ? HalfDecodeLanes : FloatDecodeLanes)
+                    foreach (int lane in OnHip(device) ? HipDecodeSplits : OnVulkan(device) ? half ? VulkanHalfDecodeLanes : VulkanDecodeSplits : half ? HalfDecodeLanes : FloatDecodeLanes)
                     {
                         ForceDecodeLane(device, lane);
                         try
@@ -140,7 +159,7 @@ internal abstract partial class Tests
                     using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(format));
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale, window, cap);
-                    foreach (int lane in OnVulkan(device) ? half ? new[] { 1, 4, 128 + 1, 128 + 4, 256 + 1, 256 + 4 } : new[] { 1, 4 } : half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
+                    foreach (int lane in OnHip(device) ? new[] { 1, 2 } : OnVulkan(device) ? half ? new[] { 1, 4, 128 + 1, 128 + 4, 256 + 1, 256 + 4 } : new[] { 1, 4 } : half ? new[] { 384 + 1, 384 + 4 } : new[] { 0, 384 + 1, 384 + 4 })
                     {
                         if (OnVulkan(device) && !VulkanOffers(device, lane, dim))
                         {
@@ -874,6 +893,78 @@ internal abstract partial class Tests
         }
 
         return y;
+    }
+
+    // HIP's decoding split measured (TuneOp.DecodeSplits) over a float32 and a float16 cache of 1,792 positions (7 tiles,
+    // so 1 to 7 splits): once a shape, then read without measuring; every count it is measured among forced in turn and
+    // the measured one within float32 arithmetic of the float64 reference over the cache as stored.
+    internal static void HipDecodeSplitsMeasured(Device device)
+    {
+        if (device.Backend is not HipBackend hip)
+        {
+            Skip($"{device} is not a HIP device");
+            return;
+        }
+
+        if (!HipBackend.Autotune)
+        {
+            Skip("IDRAK_AUTOTUNE=0: HIP measures no choices");
+        }
+
+        const int heads = 2, rowsPerHead = 2, steps = 1, filled = 1500, capacity = 1792, dim = 64;
+        var random = new Random(37);
+        var lines = new List<string>();
+        float scale = 1f / MathF.Sqrt(dim);
+        float[] q = Spread(random, heads * rowsPerHead * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
+        using var qt = Tensor.From(q, [heads, rowsPerHead, dim], device);
+        using var kt = Tensor.From(k, [heads, filled, dim], device);
+        using var vt = Tensor.From(v, [heads, filled, dim], device);
+        using var zero = Tensor.From([0f], [1], device);
+        using var position = Tensor.From([filled - steps + 0f], [1], device);
+        Span<int> room = stackalloc int[16];
+        int[] counts = room[..HipBackend.DecodeSplitCandidates(heads * rowsPerHead, capacity, dim, 4, int.MaxValue, room)].ToArray();
+        Check(counts.SequenceEqual([1, 2, 3, 4, 7]), $"the counts a cache of 7 tiles is measured among: {string.Join(", ", counts)}");
+        foreach (var format in device.Backend.SupportsHalfKeyValues(dim) ? new[] { KeyValueFormat.Float32, KeyValueFormat.Float16 } : [KeyValueFormat.Float32])
+        {
+            bool half = format == KeyValueFormat.Float16;
+            using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(format));
+            cache.Layout.Write(kt, vt, cache, zero);
+            double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, filled - steps, dim, scale);
+            float[] Decode()
+            {
+                using var y = half ? Tensor.AttentionDecodeHalf(qt, cache, position, steps, scale) : Tensor.AttentionDecode(qt, cache, position, steps, scale);
+                return y.ToArray();
+            }
+
+            // The decoding kernel's key: attention_decode_f32's (0) or attention_decode_h's (2), its rows' class, the capacity, the head size.
+            var key = new TuneKey(TuneOp.DecodeSplits, half ? 2 : 0, Idrak.Gpu.TuneSizes.Class(heads * rowsPerHead), capacity, dim);
+            double measured = RelativeRms(Decode(), stored);
+            Check(hip.Tuning.TryKnown(key, counts, out int chosen), $"{format}: decoding's split count known after the first decoding (measured, or kept in the cache folder)");
+            long before = Backend.TuningMeasurements;
+            double again = RelativeRms(Decode(), stored);
+            Check(Backend.TuningMeasurements == before, $"{format}: the split count read again without measuring");
+            lines.Add($"{format}: measured {chosen} splits: {measured:E2}, then {again:E2} (stored)");
+            Check(measured <= (half ? 1e-5 : 1e-6) && again <= (half ? 1e-5 : 1e-6), $"{format}: the measured split ({chosen}): {measured:E2} and {again:E2} from the float64 reference");
+            foreach (int count in counts)
+            {
+                HipBackend.DecodeSplits = count;
+                try
+                {
+                    double error = RelativeRms(Decode(), stored);
+                    lines.Add($"{format}: {count} splits forced: {error:E2} (stored)");
+                    Check(error <= (half ? 1e-5 : 1e-6), $"{format}: {count} splits forced: {error:E2} from the float64 reference over the cache as stored");
+                }
+                finally
+                {
+                    HipBackend.DecodeSplits = null;
+                }
+            }
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.WriteAllLines(path, lines);
+        }
     }
 
     private static double RelativeRms(float[] got, double[] expected)

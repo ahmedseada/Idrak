@@ -98,9 +98,9 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
     }
 
     // A span kernel of a cache of stored rows (attention_spans_h, _sb, _s8: rows of `words` words) over q, y [heads, rows,
-    // dim] and the cache [kvHeads, capacity] rows: from the tables (flags bit 0) or causal from the position; with the
-    // bias, flags bit 1. Absent pointers are 0 (never read). Refused naming why where the kernel cannot take it (no host
-    // path holds such a cache).
+    // dim] and the cache [kvHeads, capacity] rows: from the tables (flags bit 0) or causal from the position (decoding's,
+    // its split chosen as decoding's: DecodeSplit); with the bias, flags bit 1. Absent pointers are 0 (never read).
+    // Refused naming why where the kernel cannot take it (no host path holds such a cache).
     private void CacheSpans(string kernel, string what, int words, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
         Storage? bias, Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
         AttentionVariant variant)
@@ -133,6 +133,15 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
             0UL, U(rows * dim), U(dim), 0UL, U(capacity * words), U(words), 0UL, U(rows * dim), U(dim),
             U(Math.Max(1, steps)), U(Math.Max(0, variant.Window)), U(flags), U(Math.Max(1, biasRows)), U(Math.Max(0, biasColumns)), U((int)all),
         ];
-        LaunchAttention(function, merge, (int)all, capacity, dim, split, arguments, 9, P(y), 0UL, (heads, rows, 0, rows * dim, dim));
+        const int ChunkArgument = 19;                                            // the chunk, then the split count
+        var launch = new SplitLaunch(function, merge, (int)all, capacity, dim, Math.Max(1, steps), 9, 5, ChunkArgument, P(y), 0UL, (heads, rows, 0, rows * dim, dim));
+        if (starts is null)
+        {
+            split = DecodeSplit(DecodeSplitVariant(kernel, variant, capacity, logSumExp: false), launch, arguments, split);
+            arguments[ChunkArgument] = U(split.Chunk);
+            arguments[ChunkArgument + 1] = U(split.Splits);
+        }
+
+        LaunchAttention(function, merge, (int)all, capacity, dim, split, arguments, 9, launch.Y, 0UL, launch.Layout);
     }
 }

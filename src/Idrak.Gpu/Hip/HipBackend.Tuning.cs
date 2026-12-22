@@ -18,8 +18,9 @@ namespace Idrak.Gpu.Hip;
 // Nothing is measured while a profile times the launches or the runtime lacks events. Choices are kept per device (its
 // name, target, compute units, memory), runtime and driver, and library build with its GCN kernels, in the cache folder's
 // tuning/hip/ (TuningCache's format; IDRAK_TUNING_CACHE=0 keeps none), and shared between a cluster's ranks
-// (ClusterOptions.ShareTuning). Not measured yet: the finish form (IDRAK_HIP_FINISH), attention's splits and rows, the
-// element-wise grids and the add-and-norm product (its tail is not safe to run twice); their settings and formulas decide.
+// (ClusterOptions.ShareTuning). Decoding's split count is measured (TuneOp.DecodeSplits, HipBackend.Attention.cs). Not
+// measured yet: the finish form (IDRAK_HIP_FINISH), attention's other splits and its rows, the element-wise grids and the
+// add-and-norm product (its tail is not safe to run twice); their settings and formulas decide.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>Measure device-dependent choices (default); off (IDRAK_AUTOTUNE=0): the defaults and formulas only.</summary>

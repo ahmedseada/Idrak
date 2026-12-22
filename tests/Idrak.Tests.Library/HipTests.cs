@@ -32,6 +32,7 @@ internal abstract partial class Tests
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
+        ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
         ("hip capabilities: HIP's own, not the CPU's: no strided inputs (no view made on HIP), the few-row products' rows its gemv kernels take, the attention head sizes its kernels take on the LDS the device reports (none where a block has too little); on HIP devices a permutation, a slice and a broadcast copied on the device, equal to the CPU's", HipCapabilities),
     ];
 
@@ -391,6 +392,19 @@ internal abstract partial class Tests
               && HipBackend.AttentionSplits(32, 4096, 128, 0) == (1, 4096) && HipBackend.AttentionSplits(8192, 4096, 128, 512) == (1, 4096)
               && HipBackend.AttentionSplits(4, 1 << 20, 64, 512) == (64, 16384),
             "attention's splits follow the shapes alone: the positions a split takes, at most 64 splits and 4,096 blocks, chunks of whole tiles");
+        Check(HipBackend.AttentionSplitSetting(null) is null && HipBackend.AttentionSplitSetting("x") is null && HipBackend.AttentionSplitSetting("0") == 0
+              && HipBackend.AttentionSplitSetting("300") == 512 && HipBackend.AttentionSplitSetting("1024") == 1024,
+            "IDRAK_HIP_ATTENTION_SPLIT given: its positions a split (decoding's then not measured); unset or unread: none (decoding measures its splits)");
+        Check(HipBackend.AttentionSplitsOf(4, 4096, 128, 3) == (3, 1536) && HipBackend.AttentionSplitsOf(4, 1024, 64, 3) == (2, 512)
+              && HipBackend.AttentionSplitsOf(4, 200, 64, 8) == (1, 200) && HipBackend.AttentionSplitsOf(4, 4096, 128, 1) == (1, 4096)
+              && HipBackend.AttentionSplitsOf(4, 1 << 20, 64, 100) == (64, 16384) && HipBackend.AttentionSplitsOf(2048, 4096, 128, 8) == (2, 2048),
+            "a split count as the shape gives it: chunks of whole tiles (fewer splits where they round so), at most 64 and 4,096 blocks");
+        Span<int> splitCounts = stackalloc int[16];
+        Check(splitCounts[..HipBackend.DecodeSplitCandidates(4, 4096, 128, 8, 65535, splitCounts)].SequenceEqual([1, 2, 3, 4, 6, 8, 16])
+              && splitCounts[..HipBackend.DecodeSplitCandidates(4, 4096, 128, 8, 4, splitCounts)].SequenceEqual([1, 2, 3, 4])
+              && splitCounts[..HipBackend.DecodeSplitCandidates(4, 1792, 64, 4, 65535, splitCounts)].SequenceEqual([1, 2, 3, 4, 7])
+              && HipBackend.DecodeSplitCandidates(4, 256, 64, 1, 65535, splitCounts) == 1,
+            "decoding's split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid");
         Check(Enum.GetValues<UnaryOp>().Count(op => HipBackend.UnaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)) == 14
               && Enum.GetValues<BinaryOp>().All(op => HipBackend.BinaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)),
             "the activations and binary operations CUDA runs on kernels name kernels of the set");

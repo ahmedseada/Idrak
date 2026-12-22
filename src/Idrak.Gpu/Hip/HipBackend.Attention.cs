@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Gpu.Cuda;
 
 namespace Idrak.Gpu.Hip;
 
@@ -10,17 +11,23 @@ namespace Idrak.Gpu.Hip;
 // key ranges (grouped heads, tables of ranges, the log-sum-exp) and its strided form read in place from a layer's packed
 // rows. One block of 256 takes a query row (min(rows, the device's
 // grid) blocks; the kernels walk the rows grid-stride, rule 84) and, for few rows over many keys, a split of its keys
-// in grid y (rule 81): the splits and their positions follow the shapes alone (IDRAK_HIP_ATTENTION_SPLIT positions a
-// split, 512 by default, at most 64 splits and 4,096 blocks), so a row's sums keep one order on every device (rule 86),
-// and each row's last split block (IDRAK_HIP_FINISH=block, the default: one launch) or attention_merge_f32 adds the
-// splits' parts in split order. Each launch is labelled for --profile with its shape
+// in grid y (rule 81): at most 64 splits and 4,096 blocks, chunks of whole tiles. Decoding's split count (the decoding
+// kernels, and the span kernels of a cache of stored rows causal from the position) is measured per shape on the device
+// as CUDA's and Vulkan's are (TuneOp.DecodeSplits: the kernel, the rows' class, the capacity, the head size; timed over a
+// full cache, a tie re-timed in the real pass), where IDRAK_HIP_ATTENTION_SPLIT does not give the positions a split;
+// the spans over tables and the tiled form's choice take the setting's (512 by default). A row's sums take one order for
+// a split count, and each row's last split block (IDRAK_HIP_FINISH=block, the default: one launch) or
+// attention_merge_f32 adds the splits' parts in split order. Each launch is labelled for --profile with its shape
 // (rows x positions x head size, the positions the cache's capacity or the key rows: an upper bound, the filled length
 // being on the device) and its floating-point operations (Cost). The host fallback takes over when the kernels are
 // unavailable, a head is past GcnKernels.AttentionMaxDim, a block may not have the kernels' LDS, or a key/value head
 // spans 4 GiB or more (the kernels' 32-bit offsets within a head).
 internal sealed unsafe partial class HipBackend
 {
-    /// <summary>The setting for the key positions one split of a row's keys takes (a multiple of 256; 0 turns splits off; default 512).</summary>
+    /// <summary>
+    /// The setting for the key positions one split of a row's keys takes (a multiple of 256; 0 turns splits off). Unset,
+    /// decoding's split count is measured per shape and the other splits take 512 positions.
+    /// </summary>
     internal const string AttentionSplitVariable = "IDRAK_HIP_ATTENTION_SPLIT";
 
     // The part floats a split launch may take (rows × splits × (dim + 2)), and the blocks (rows × splits) it adds splits up to.
@@ -41,7 +48,25 @@ internal sealed unsafe partial class HipBackend
         return positions == 0 ? 0 : (int)Math.Min(1 << 30, ((long)positions + GcnKernels.AttentionTile - 1) / GcnKernels.AttentionTile * GcnKernels.AttentionTile);
     }
 
-    private static readonly int SplitPositions = AttentionSplitPositions(Environment.GetEnvironmentVariable(AttentionSplitVariable));
+    /// <summary>The positions a split <c>IDRAK_HIP_ATTENTION_SPLIT</c> (<paramref name="setting"/>) gives (<see cref="AttentionSplitPositions"/>), or null where it gives none: decoding then measures its splits.</summary>
+    internal static int? AttentionSplitSetting(string? setting) =>
+        int.TryParse(setting, NumberStyles.None, CultureInfo.InvariantCulture, out _) ? AttentionSplitPositions(setting) : null;
+
+    private static readonly int? SplitSetting = AttentionSplitSetting(Environment.GetEnvironmentVariable(AttentionSplitVariable));
+
+    private static readonly int SplitPositions = SplitSetting ?? AttentionSplitPositions(null);
+
+    /// <summary>
+    /// Tests and benchmarks only: decoding's split count (a row's keys over that many blocks, within the shape's limits:
+    /// <see cref="AttentionSplitsOf"/>) instead of the measured one or IDRAK_HIP_ATTENTION_SPLIT's.
+    /// </summary>
+    internal static int? DecodeSplits { get; set; }
+
+    // The split counts a known choice may hold (it is applied through the shape's limits, AttentionSplitsOf).
+    private static readonly int[] SplitCounts = [.. Enumerable.Range(1, GcnKernels.AttentionMostSplits)];
+
+    // The counts decoding's splits are measured among (each taken where the shape's tiles give it splits of its own).
+    private static readonly int[] SplitLadder = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
     /// <summary>
     /// The setting for the query rows a tiled attention block takes (attention_tiled_r{R}_f32: 2, 4 or 8 rows of a head
@@ -54,7 +79,8 @@ internal sealed unsafe partial class HipBackend
     internal static int? AttentionRowsSetting(string? setting) =>
         int.TryParse(setting, NumberStyles.None, CultureInfo.InvariantCulture, out int rows) ? rows : null;
 
-    private static readonly int? ForcedAttentionRows = AttentionRowsSetting(Environment.GetEnvironmentVariable(AttentionRowsVariable));
+    /// <summary>The rows a tiled attention block takes as IDRAK_HIP_ATTENTION_ROWS gives them (null: by the device); tests and benchmarks set it too.</summary>
+    internal static int? ForcedAttentionRows { get; set; } = AttentionRowsSetting(Environment.GetEnvironmentVariable(AttentionRowsVariable));
 
     /// <summary>
     /// The rows a tiled attention block takes for <paramref name="rowsPerHead"/> rows of a head: the most of
@@ -81,15 +107,26 @@ internal sealed unsafe partial class HipBackend
     /// count and the positions a split takes (a multiple of the tile). From the shapes alone (rule 86): at most
     /// <see cref="GcnKernels.AttentionMostSplits"/> splits, rows × splits up to 4,096 blocks, parts within 2^24 floats.
     /// </summary>
-    internal static (int Splits, int Chunk) AttentionSplits(int rows, int positions, int dim, int perSplit)
+    internal static (int Splits, int Chunk) AttentionSplits(int rows, int positions, int dim, int perSplit) =>
+        perSplit <= 0 || positions <= perSplit || rows <= 0
+            ? (1, Math.Max(positions, 1))
+            : AttentionSplitsOf(rows, positions, dim, (int)Math.Min(int.MaxValue, ((long)positions + perSplit - 1) / perSplit));
+
+    /// <summary>
+    /// The splits of <paramref name="rows"/> rows' keys over <paramref name="positions"/> positions of head size
+    /// <paramref name="dim"/> for <paramref name="wanted"/> splits: at most <see cref="GcnKernels.AttentionMostSplits"/>,
+    /// rows × splits up to 4,096 blocks, parts within 2^24 floats, each split's positions a multiple of the tile (so
+    /// fewer splits where the tiles give fewer); (1, positions) for one.
+    /// </summary>
+    internal static (int Splits, int Chunk) AttentionSplitsOf(int rows, int positions, int dim, int wanted)
     {
         int whole = Math.Max(positions, 1);
-        if (perSplit <= 0 || positions <= perSplit || rows <= 0)
+        if (wanted <= 1 || rows <= 0 || positions <= 0)
         {
             return (1, whole);
         }
 
-        long splits = Math.Min(Math.Min(((long)positions + perSplit - 1) / perSplit, GcnKernels.AttentionMostSplits), Math.Max(1, AttentionSplitBlocks / rows));
+        long splits = Math.Min(Math.Min(wanted, GcnKernels.AttentionMostSplits), Math.Max(1, AttentionSplitBlocks / rows));
         while (splits > 1 && rows * splits * (dim + 2L) > AttentionMostPartFloats)
         {
             splits--;
@@ -137,6 +174,117 @@ internal sealed unsafe partial class HipBackend
         return split.Splits <= DeviceLimits.MaxGridDimY ? split : null;
     }
 
+    // A decoding launch whose split is chosen (DecodeSplit): its kernels, rows over positions of head size dim, the
+    // steps its rows take, where its arguments hold the part pointer (and the counters after it), the position and the
+    // chunk (the split count after it), and its output's layout (LaunchAttention's).
+    private readonly record struct SplitLaunch(GcnFunction Function, GcnFunction Merge, int Rows, int Positions, int Dim, int Steps, int PartArgument,
+        int PositionArgument, int ChunkArgument, ulong Y, ulong LogSumExp, (int Heads, int Rows, int YBatch, int YHead, int YRow) Layout);
+
+    // The kernel's part of decoding's split key (TuneOp.DecodeSplits' variant): each kernel its own, + 8 for a window
+    // shorter than the capacity (a row then reads the window), + 16 with a log-sum-exp written.
+    private static int DecodeSplitVariant(string kernel, AttentionVariant variant, int capacity, bool logSumExp) => kernel switch
+    {
+        "attention_decode_f32" => 0,
+        "attention_rows_f32" => 1,
+        "attention_decode_h" => 2,
+        "attention_spans_sb" => 3,
+        "attention_spans_s8" => 4,
+        "attention_spans_h" => 5,
+        _ => 7,
+    } + (variant.Window > 0 && variant.Window < capacity ? 8 : 0) + (logSumExp ? 16 : 0);
+
+    // Decoding's split for `launch` (`formula`: IDRAK_HIP_ATTENTION_SPLIT's, or 512 positions a split): the forced count
+    // (DecodeSplits), the setting's where it is given, else the count measured for the shape (TuneOp.DecodeSplits), read
+    // without allocating once known; the formula's while nothing can be measured. `values` are the launch's arguments
+    // (the formula's split in them), read for a measurement.
+    private (int Splits, int Chunk) DecodeSplit(int variant, in SplitLaunch launch, ReadOnlySpan<ulong> values, (int Splits, int Chunk) formula)
+    {
+        if (DecodeSplits is int forced)
+        {
+            var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, forced);
+            return split.Splits <= DeviceLimits.MaxGridDimY ? split : formula;
+        }
+
+        if (SplitSetting is not null || !Autotune)
+        {
+            return formula;
+        }
+
+        var key = new TuneKey(TuneOp.DecodeSplits, variant, TuneSizes.Class(launch.Rows), launch.Positions, launch.Dim);
+        if (Tuning.TryKnown(key, SplitCounts, out int known, Turn))
+        {
+            var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, known);
+            return split.Splits <= DeviceLimits.MaxGridDimY ? split : formula;
+        }
+
+        Span<int> counts = stackalloc int[SplitLadder.Length + 1];
+        int count = DecodeSplitCandidates(launch.Rows, launch.Positions, launch.Dim, formula.Splits, DeviceLimits.MaxGridDimY, counts);
+        if (count <= 1 || !CanMeasure)
+        {
+            return formula;
+        }
+
+        int chosen = MeasureDecodeSplit(key, launch, values.ToArray(), counts[..count].ToArray(), counts[..count].IndexOf(formula.Splits));
+        return AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, chosen);
+    }
+
+    /// <summary>
+    /// The split counts decoding's splits are measured among for <paramref name="rows"/> rows over
+    /// <paramref name="positions"/> positions of head size <paramref name="dim"/>: the counts of the ladder (1, 2, 3, 4, 6,
+    /// … 64) and the formula's <paramref name="formula"/>, each as the shape's limits give it (<see cref="AttentionSplitsOf"/>),
+    /// within <paramref name="mostY"/> (the device's grid), each once, ascending, into <paramref name="counts"/> (room for
+    /// the ladder and one more); their number.
+    /// </summary>
+    internal static int DecodeSplitCandidates(int rows, int positions, int dim, int formula, int mostY, Span<int> counts)
+    {
+        int count = 0;
+        for (int i = 0; i <= SplitLadder.Length; i++)
+        {
+            int splits = AttentionSplitsOf(rows, positions, dim, i < SplitLadder.Length ? SplitLadder[i] : formula).Splits;
+            if (splits > mostY || counts[..count].Contains(splits))
+            {
+                continue;
+            }
+
+            int at = count++;
+            while (at > 0 && counts[at - 1] > splits)
+            {
+                counts[at] = counts[at - 1];
+                at--;
+            }
+
+            counts[at] = splits;
+        }
+
+        return count;
+    }
+
+    // Measures decoding's split count among `candidates` (`formulaAt`: the formula's), each run over a full cache (the
+    // position a scratch float of positions - steps, so every row reads the whole cache), writing y and the parts, which
+    // the chosen split's launch then writes again; a tie re-timed in the real pass (Tune's inPass). Kept apart from
+    // DecodeSplit so its usual calls make no closure.
+    private int MeasureDecodeSplit(TuneKey key, SplitLaunch launch, ulong[] values, int[] candidates, int formulaAt)
+    {
+        var full = Allocate(1, zeroed: false);
+        try
+        {
+            FillKernel(full, 1, Math.Max(0, launch.Positions - launch.Steps));
+            values[launch.PositionArgument] = P(full);
+            return Tune(key, candidates, formulaAt, count =>
+            {
+                var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, count);
+                values[launch.ChunkArgument] = U(split.Chunk);
+                values[launch.ChunkArgument + 1] = U(split.Splits);
+                LaunchAttention(launch.Function, launch.Merge, launch.Rows, launch.Positions, launch.Dim, split, values, launch.PartArgument, launch.Y, launch.LogSumExp,
+                    launch.Layout);
+            }, inPass: true);
+        }
+        finally
+        {
+            full.Release();                                                      // reused in stream order
+        }
+    }
+
     // Launches an attention kernel over min(rows, the device's grid) × splits blocks with `values` (its part and counters
     // pointers at `partArgument` and after it filled in). With several splits, each row's last split block merges them in
     // split order (IDRAK_HIP_FINISH=block, the default: one launch), or attention_merge_f32 does over the parts into y
@@ -177,7 +325,8 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    // Attention over a cache up to the device position (attention_decode_f32): false when it cannot run here.
+    // Attention over a cache up to the device position (attention_decode_f32), its split decoding's (DecodeSplit): false
+    // when it cannot run here.
     // With `starts` (attention_rows_*, HipBackend.Decoding.cs), each row also from its sequence's start, headsPerRow heads a
     // packed row of the table. With `half` (attention_decode_h, HipBackend.Half.cs), a float16 cache's rows of dim / 2 words.
     private bool CacheAttention(string kernel, Storage q, Storage keys, Storage values, Storage position, Storage y,
@@ -221,6 +370,7 @@ internal sealed unsafe partial class HipBackend
 
         arguments[at++] = U(Math.Max(0, variant.Window));
         arguments[at++] = F(variant.Softcap);
+        int chunkArgument = at;
         arguments[at++] = U(split.Chunk);
         arguments[at++] = U(split.Splits);
         if (starts is not null)
@@ -229,8 +379,12 @@ internal sealed unsafe partial class HipBackend
         }
 
         arguments[at++] = U((int)rows);
-        LaunchAttention(function, merge, (int)rows, capacity, dim, split, arguments[..at], partArgument, P(y), logSumExp is null ? 0UL : P(logSumExp),
+        var launch = new SplitLaunch(function, merge, (int)rows, capacity, dim, steps, partArgument, 3, chunkArgument, P(y), logSumExp is null ? 0UL : P(logSumExp),
             (1, (int)rows, 0, 0, dim));
+        split = DecodeSplit(DecodeSplitVariant(kernel, variant, capacity, logSumExp is not null), launch, arguments[..at], split);
+        arguments[chunkArgument] = U(split.Chunk);
+        arguments[chunkArgument + 1] = U(split.Splits);
+        LaunchAttention(function, merge, (int)rows, capacity, dim, split, arguments[..at], partArgument, launch.Y, launch.LogSumExp, launch.Layout);
         return true;
     }
 
