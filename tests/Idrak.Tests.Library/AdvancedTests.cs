@@ -99,7 +99,7 @@ internal abstract partial class Tests
         ("index words: the best k log-probabilities into float32 columns (the host's path, a kernel writing int32 words) and into int32 ones give the CPU's columns on every device (a tie: the smaller column first; -1 past a row's candidates) and its values within the tolerance", TopKColumnsAcrossTypes),
         ("index words: scatter-add over ids outside the table (int32: negative, the vocabulary and past it, int32's ends, repeated; float32: -1, NaN, infinities, past the table) adds nothing for them, as the CPU's; the rest the CPU's bits on every device, with no host fallback on a device over int32 ids or float32 ones (made words on the device)", ScatterAddOutsideTable),
         ("index words: one-hot rows over float32 ids (whole, 2.7, -0.5, 4.99, -1, NaN, infinities, the classes and past them) and over int32 ids outside the classes give the CPU's rows (truncated toward zero, a zero row outside) on every device, bit for bit, with no host fallback on a device", OneHotIdForms),
-        ("attention: tiled attention with its log-sum-exp (training) past a device's own head sizes (CUDA past its flash kernel's 128, HIP past its kernels' 1,024) runs through the host's pass instead of a missing kernel, its output, log-sum-exp and gradients the CPU's (heads of 64, 160 and 1,100; Vulkan within its kernels' 256)", AttentionTiledWideHeads),
+        ("attention: tiled attention with its log-sum-exp (training) past a device's own head sizes (CUDA past its flash kernel's 128, Vulkan past its kernels' 256, HIP past its kernels' 1,024) runs through the host's pass instead of a missing kernel, its output, log-sum-exp and gradients the CPU's (heads of 64, 160, 300 and 1,100)", AttentionTiledWideHeads),
         ("conv2d matches direct convolution", ConvReference),
         ("gradient: conv2d (stride 2, padding 1) input and weights", d =>
         {
@@ -988,13 +988,8 @@ internal abstract partial class Tests
         const int Heads = 2, RowsPerHead = 5, Steps = 5, Capacity = 7;
         var random = new Random(43);
         float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => (float)(random.NextDouble() * 2 - 1))];
-        foreach (int dim in (int[])[64, 160, 1100])
+        foreach (int dim in (int[])[64, 160, 300, 1100])
         {
-            if (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend && dim > Idrak.Gpu.Vulkan.VulkanKernels.AttentionMaxDim)
-            {
-                continue;                                                        // Vulkan's own head sizes only (its wider ones are its base's)
-            }
-
             float scale = 1f / MathF.Sqrt(dim);
             float[] q = Values(Heads * RowsPerHead * dim), k = Values(Heads * Capacity * dim), v = Values(Heads * Capacity * dim), dout = Values(Heads * RowsPerHead * dim);
             (float[] Y, float[] Lse, float[] Dq, float[] Dk, float[] Dv) On(Device on)

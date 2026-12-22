@@ -20,12 +20,23 @@ internal sealed partial class VulkanBackend
     private const int TiledDecode = 1, TiledKernel = 2, TiledCoop = 3, TiledCoop2 = 4;
     // ------------------------------------------------------------------ attention over many rows
 
+    // A shape the kernels do not take (a head past AttentionMaxDim, storages past one binding): without a log-sum-exp the
+    // decoding path, with one (training) the host's tiled pass, never a missing kernel (its gradient the host's too,
+    // VulkanBackend.Training.cs).
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
         if (dim <= 0 || dim > VulkanKernels.AttentionMaxDim || steps <= 0 || !Fit(q, keys, values, position, y) || logSumExp is not null && !Fit(logSumExp))
         {
-            base.AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (logSumExp is null)
+            {
+                base.AttentionTiledKernel(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                return;
+            }
+
+            using var h = new HostCall(this, Ops.AttentionTiled);
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.AttentionTiled(h[q], h[keys], h[values], h[position], h[y], h[logSumExp], heads, rowsPerHead, steps, capacity,
+                dim, scale, variant);
             return;
         }
 
