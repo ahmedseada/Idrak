@@ -248,8 +248,24 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
     // zeroed (the generation word moves on with every barrier, so they are not the completion counters, which stay zero).
     private Storage? _gridBarrier;
 
-    // In device memory only: its waits and arrivals are device-scope atomics (HipBackend.Offload.cs).
-    private Storage GridBarrier() => _gridBarrier ??= AllocateDeviceOnly(2, zeroed: true, "the recurrent sequences' grid barrier");
+    // In device memory only: its waits and arrivals are device-scope atomics (HipBackend.Offload.cs). Made once: two threads
+    // asking at once keep the first one made (the other's, used by no launch yet, released).
+    private Storage GridBarrier()
+    {
+        if (Volatile.Read(ref _gridBarrier) is { } kept)
+        {
+            return kept;
+        }
+
+        var made = AllocateDeviceOnly(2, zeroed: true, "the recurrent sequences' grid barrier");
+        if (Interlocked.CompareExchange(ref _gridBarrier, made, null) is { } first)
+        {
+            made.Release();
+            return first;
+        }
+
+        return made;
+    }
 
     // A sequence kernel for these sizes (the step kernel's sizes, and the kernel available), or null.
     private GcnFunction? SequenceKernel(string name, int batch, int steps, int hiddenSize) =>

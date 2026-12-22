@@ -229,6 +229,95 @@ internal abstract partial class Tests
         Check(ownWorkPassed, "the recording thread's own work passes the gate");
     }
 
+    // The holds HIP needs beyond CUDA's (HipStreamGate), without a device: the host copy lock lets one copy at a time
+    // through (three threads' copies never overlap); a replay's exclusive hold waits for another thread's work on the stream
+    // and holds that thread's next work off while it lasts; a thread that holds the gate for reading already replays under
+    // a read hold (a read hold is never raised: no deadlock).
+    internal static void HipStreamGateHolds(Device device)
+    {
+        _ = device;
+        var gate = new HipStreamGate();
+        int inside = 0, most = 0, copies = 0;
+        void Copies()
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                using (gate.Use())
+                using (gate.HostCopy())
+                {
+                    int now = Interlocked.Increment(ref inside);
+                    int seen;
+                    while ((seen = Volatile.Read(ref most)) < now && Interlocked.CompareExchange(ref most, now, seen) != seen)
+                    {
+                    }
+
+                    Check(gate.HostCopyHere, "the copying thread holds the host copy lock");
+                    Thread.SpinWait(500);
+                    Interlocked.Increment(ref copies);
+                    Interlocked.Decrement(ref inside);
+                }
+            }
+        }
+
+        Check(Task.WaitAll([Task.Run(Copies), Task.Run(Copies), Task.Run(Copies)], 60000), "three threads' copies done");
+        Check(most == 1 && copies == 900, $"one copy through at a time: at most {most} at once over {copies} copies");
+
+        using var reading = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        using var replayed = new ManualResetEventSlim(false);
+        var reader = Task.Run(() =>
+        {
+            using (gate.Use())
+            {
+                reading.Set();
+                release.Wait();
+            }
+        });
+        Check(reading.Wait(10000), "another thread works on the stream");
+        var replay = Task.Run(() =>
+        {
+            using (gate.Exclusive())
+            {
+                replayed.Set();
+            }
+        });
+        Check(!replayed.Wait(300), "a replay waits for another thread's work on the stream");
+        release.Set();
+        Check(replayed.Wait(10000), "and replays once it is done");
+
+        using var holding = new ManualResetEventSlim(false);
+        using var end = new ManualResetEventSlim(false);
+        using var worked = new ManualResetEventSlim(false);
+        var replayer = Task.Run(() =>
+        {
+            using (gate.Exclusive())
+            {
+                holding.Set();
+                end.Wait();
+            }
+        });
+        Check(holding.Wait(10000), "a replay holds the stream");
+        var worker = Task.Run(() =>
+        {
+            using (gate.Use())
+            {
+                worked.Set();
+            }
+        });
+        Check(!worked.Wait(300), "while a replay holds the stream, another thread's work waits");
+        end.Set();
+        Check(worked.Wait(10000), "and goes on once the replay's launch is queued");
+
+        bool read = false;
+        using (gate.Use())
+        {
+            using var nested = gate.Exclusive();
+            read = !nested.Write;
+        }
+
+        Check(read && Task.WaitAll([reader, replay, replayer, worker], 10000), "a thread reading already replays under a read hold (never raised), and every thread is done");
+    }
+
     // A second thread decodes on the same HIP device while the first records and replays its decoding steps: the stream
     // gate keeps the second thread's work out of the recording, so both give their direct tokens (three rounds).
     internal static void HipGraphTwoThreads(Device device)

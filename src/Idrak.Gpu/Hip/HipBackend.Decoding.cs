@@ -39,19 +39,37 @@ internal sealed unsafe partial class HipBackend : IRowAttentionBackend, ISegment
     // leaves them zero (its last block resets each), so the next launch, in stream order, finds them so.
     private Storage? _counters;
 
-    // At least `count` zeroed completion counters (a larger buffer replaces a smaller one, which the pool takes back in
-    // stream order), in device memory only: the kernels' atomics reach them (HipBackend.Offload.cs).
+    // The counters outgrown (CUDA's SplitCounters keeps its so): kept until the backend is disposed, unreleased, since a
+    // recorded graph's launches, and launches other threads queued, still use them; and the gate of a replacement.
+    private List<Storage>? _outgrownCounters;
+    private readonly Lock _countersLock = new();
+
+    // At least `count` zeroed completion counters (a larger buffer replaces a smaller one, which stays alive), in device
+    // memory only: the kernels' atomics reach them (HipBackend.Offload.cs). Any thread: the replacement under its gate.
     private Storage Counters(int count)
     {
-        var current = _counters;
-        if (current is null || current.Length < count)
+        var current = Volatile.Read(ref _counters);
+        if (current is not null && current.Length >= count)
         {
-            var larger = AllocateDeviceOnly(Math.Max(count, 4096), zeroed: true, "the completion counters");
-            current?.Release();
-            _counters = current = larger;
+            return current;
         }
 
-        return current;
+        lock (_countersLock)
+        {
+            current = _counters;
+            if (current is null || current.Length < count)
+            {
+                var larger = AllocateDeviceOnly(Math.Max(count, 4096), zeroed: true, "the completion counters");
+                if (current is not null)
+                {
+                    (_outgrownCounters ??= []).Add(current);
+                }
+
+                Volatile.Write(ref _counters, current = larger);
+            }
+
+            return current;
+        }
     }
 
     /// <summary>The cost of a decoding kernel (the table at the top of GcnKernels.Decoding.cs; k: a finish's splits); (0, 0) for another.</summary>

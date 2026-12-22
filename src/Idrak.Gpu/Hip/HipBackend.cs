@@ -586,6 +586,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         RefuseRecording("an upload");
         using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
         using var use = UseStream();
+        using var copy = StreamGate.HostCopy();                            // one pageable copy on the device at a time (HipStreamGate)
         MakeCurrent();
         fixed (float* p = source)
         {
@@ -606,6 +607,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         RefuseRecording("a download (a read of device memory on the host)");
         using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
         using var use = UseStream();
+        using var copy = StreamGate.HostCopy();                            // one pageable copy on the device at a time (HipStreamGate)
         MakeCurrent();
         fixed (float* p = destination)
         {

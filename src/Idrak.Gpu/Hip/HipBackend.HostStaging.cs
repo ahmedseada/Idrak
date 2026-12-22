@@ -38,6 +38,7 @@ internal sealed unsafe partial class HipBackend
         using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
         RefuseRecording("an upload");
         using var use = UseStream();
+        using var copy = StreamGate.HostCopy();                            // one pageable copy on the device at a time (HipStreamGate)
         MakeCurrent();
         fixed (float* p = source)
         {

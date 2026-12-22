@@ -21,7 +21,9 @@ namespace Idrak.Gpu.Hip;
 // - The stream gate (HipStreamGate, one a device, as CUDA's StreamGates): every launch, copy, fill, event and wait on a
 //   stream holds it for reading (UseStream), and a recording holds it for writing from BeginCapture to its end, so no other
 //   thread's work enters a recording and two recordings on one device never overlap; the recording thread's own work goes
-//   through.
+//   through. A replay holds it for writing while its launch is queued (no other thread's work among the graph's, as CUDA's
+//   one launch of a graph keeps it), and a copy between device memory and pageable host memory holds the device's host
+//   copy lock with its wait (one such copy at a time: HipStreamGate).
 // - Host syncs: on the recording thread, a wait for the stream or a copy from or to the host (a download, an upload, a
 //   synchronize, a host fallback's copies, a staged copy) is refused with what it was (RefuseRecording), so the recording
 //   fails and its step runs as it is (ComputeGraph reports why).
@@ -273,7 +275,7 @@ internal sealed unsafe partial class HipBackend : IGraphCaptureBackend
 
     void IGraphCaptureBackend.ReplayGraph(IntPtr executable)
     {
-        using var use = UseStream();
+        using var hold = StreamGate.Exclusive();                           // the graph's work enters the stream together (HipStreamGate)
         MakeCurrent();
         Check(hipGraphLaunch(executable, _stream), nameof(hipGraphLaunch));
     }
