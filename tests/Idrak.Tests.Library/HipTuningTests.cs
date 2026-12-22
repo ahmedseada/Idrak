@@ -14,6 +14,7 @@ internal abstract partial class Tests
     [
         ("hip tuning: a size class none measured takes the nearest measured class's choice of its shape within ComputeResources.TuningNeighbourOctaves (a float32 product's rows, a described stored product's rows exact up to 8, attention's rows and key rows, a convolution's images): lent, never saved, exported, counted or lent on; none past the reach, none not among the candidates, none at 0 octaves", HipLending),
         ("hip tuning: a stored product's tie re-timed in the real pass: by its uses' segments on the device's points (the record holds the set's code, saved and exported as its winner, each use its turn's lane, the faster wins and replaces the code) and over whole prompt passes between PassBegins and PassEnds (one lane a pass, the least median pass wins, a pass a measurement ran inside is no sample); the measured tie handed back with its winner first; IDRAK_HIP_HIDE names retime.pass and retime.passes, an unknown name refused", HipPassRetimes),
+        ("hip tuning: a grouped product's choice (the split against one launch of the group) and the asks its split's products make as it runs share one point of the pass (HipBackend.GroupPoint: one launch for them all): the group's samples hold its whole work whichever candidate runs, a part's tie sampling there only while the group's holds, and each decides by its own cost; the group's launch on its thread alone (HipBackend.PointOf); IDRAK_HIP_HIDE names retime.group", HipGroupRetimes),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -199,6 +200,73 @@ internal abstract partial class Tests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    internal static void HipGroupRetimes(Device device)
+    {
+        if (!FirstRun(nameof(HipGroupRetimes)))
+        {
+            return;
+        }
+
+        _ = device;
+        // A decoding step's group: its choice between the split (0: each part by its own lane) and one launch (1), the split
+        // asking the two parts' own choices (lanes 2 and 3, 3 slower) as it runs. One launch a step for all of their asks;
+        // the group's whole work follows: the split 1.1 plus each part's cost, one launch 1.4; then the step's other work.
+        var table = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null);
+        var retimes = table.Retimes;
+        var clock = new FakePassClock();
+        var decided = new List<HipRetimes.Decided>();
+        var group = new TuneKey(TuneOp.ProductRoute, 7102, 1, 1024, 1024, 1024, 0, 1);
+        var first = new TuneKey(TuneOp.ProductRoute, 7000, 1, 1024, 1024, 0, 0, 1);
+        var second = first with { B = 2048 };
+        table.Record(group, retimes.Open(group, [0, 1], wholePasses: false));
+        table.Record(first, retimes.Open(first, [2, 3], wholePasses: false));
+        table.Record(second, retimes.Open(second, [2, 3], wholePasses: false));
+        long launches = 0, point = 0;
+        int Turn(int code)
+        {
+            int lane = retimes.Use(code, point, clock, decided);
+            foreach (var (k, v) in decided)
+            {
+                table.Keep(k, v);
+            }
+
+            decided.Clear();
+            return lane;
+        }
+
+        var groupSamples = new List<double>();
+        int steps = 0;
+        for (; steps < 4000 && retimes.Undecided > 0; steps++)
+        {
+            point = launches += 10;                                       // the group's own launch (GroupPoint), its asks all at it
+            Check(table.TryKnown(group, [0, 1], out int way, Turn), "the group's turn");
+            double work = 0.1;
+            if (way == 0)
+            {
+                bool parts = table.TryKnown(first, [2, 3], out int a, Turn) & table.TryKnown(second, [2, 3], out int b, Turn);
+                Check(parts, "the split's parts' turns");
+                work += 1.1 + (a == 3 ? 0.3 : 0.2) + (b == 3 ? 0.3 : 0.2);
+            }
+            else
+            {
+                work += 1.4;
+            }
+
+            clock.Now += work;
+            point = launches += 10;                                       // the step's other work: a point of its own
+            clock.Now += 0.5;
+        }
+
+        bool known = table.TryKnown(group, [0, 1], out int chosen) & table.TryKnown(first, [2, 3], out int firstLane) & table.TryKnown(second, [2, 3], out int secondLane);
+        Check(known && chosen == 1 && firstLane == 2 && secondLane == 2 && !retimes.Pending,
+            $"one launch wins (1.4 against the split's 1.5 at the least), each part its faster lane ({chosen}, {firstLane}, {secondLane} after {steps} steps)");
+
+        // The group's launch is its own thread's alone.
+        Check(HipBackend.PointOf(500, 40, 7, 7) == 40 && HipBackend.PointOf(500, 40, 7, 8) == 500 && HipBackend.PointOf(500, 40, 0, 0) == 500,
+            "a use on the group's thread takes the group's launch; another thread's, and any with no group open, the launches so far");
+        Check(HipBackend.HideNames("retime.group", "retime.group") && !HipBackend.HideNames("retime.pass", "retime.group"), "IDRAK_HIP_HIDE names retime.group");
     }
 
     internal static void HipKernelPaths(Device device)

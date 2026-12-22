@@ -13,8 +13,11 @@ namespace Idrak.Gpu.Hip;
 // timed between two events on the device's stream) and the tie was measured inside one, else by its uses' segments in the
 // pass (each use a point: an event on the stream, PassClock). The record holds the set's code until the pass decides; the
 // decision replaces it and is saved, and the measurement's winner runs until then (and where nothing can be marked: a
-// follower of another backend, a profile, no events). IDRAK_HIP_HIDE's retime.pass: the head to head's winner, as before;
-// retime.passes: by segments, never over whole passes.
+// follower of another backend, a profile, no events). A grouped product's choice (VK3N's grouped products and gate/up
+// pair: TuneOp.ProductRoute 7100 + n and 7200 + activation) and its parts' own choices, which the split asks as it runs,
+// share one point (GroupPoint): its segment holds the group's whole work whichever candidate runs, the split's products
+// and their asks included, as the CPU's CpuRetimes.GroupPoint. IDRAK_HIP_HIDE's retime.pass: the head to head's winner,
+// as before; retime.passes: by segments, never over whole passes; retime.group: a point an ask, as before.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>The variable naming HIP's tuner ways to take away (comma separated): retime.pass, retime.passes.</summary>
@@ -26,15 +29,19 @@ internal sealed unsafe partial class HipBackend
     /// <summary>Whether IDRAK_HIP_HIDE's "retime.passes" re-times a prompt's tie by its uses' segments, never over whole prompt passes (tests set it).</summary>
     internal static bool PassesHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "retime.passes");
 
+    /// <summary>Whether IDRAK_HIP_HIDE's "retime.group" gives each ask of a grouped product a point of its own (as before), not one point for the group (tests set it).</summary>
+    internal static bool GroupHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "retime.group");
+
     // Whether `setting` names `wanted`; an unknown name throws (as IDRAK_CUDA_HIDE's and IDRAK_CPU_HIDE's do).
     internal static bool HideNames(string? setting, string wanted)
     {
         bool found = false;
         foreach (var name in (setting ?? "").Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "retime.passes", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "retime.passes", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
@@ -45,6 +52,46 @@ internal sealed unsafe partial class HipBackend
 
     // The launches issued on the stream (a pass's points are marked where a launch came since the last).
     private long _launches;
+
+    // A grouped product's shared point (GroupPoint): the launch its asks take, and the thread running it (0: none open).
+    private long _groupPoint;
+    private int _groupThread;
+
+    /// <summary>
+    /// Opens one point of the pass for a grouped product on this thread, until the scope is disposed: its choice's ask and
+    /// every ask its parts make as it runs (the split's own products) take one launch, so a tie re-timed there is timed over
+    /// the group's whole work whichever candidate runs, one open tie sampling at the point while the others run the lane
+    /// they stand for (PassRetimes.Alone). None where the re-time is hidden or off here, IDRAK_HIP_HIDE's retime.group
+    /// asks for a point an ask, or another thread's group is open on this backend.
+    /// </summary>
+    internal GroupScope GroupPoint()
+    {
+        if (GroupHidden || !CanRetime || Interlocked.CompareExchange(ref _groupThread, Environment.CurrentManagedThreadId, 0) != 0)
+        {
+            return default;
+        }
+
+        _groupPoint = Interlocked.Increment(ref _launches);                 // a launch of the group's own: a point apart from the last
+        return new GroupScope(this);
+    }
+
+    /// <summary>The scope GroupPoint opens (default: none): the group's point closed when disposed.</summary>
+    internal readonly struct GroupScope(HipBackend? backend) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (backend is not null)
+            {
+                Volatile.Write(ref backend._groupThread, 0);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The launch a use is marked at: the open group's on its thread (<paramref name="groupThread"/>, its
+    /// <paramref name="groupPoint"/>), else the launches so far. Pure, for tests.
+    /// </summary>
+    internal static long PointOf(long launches, long groupPoint, int groupThread, int thread) => groupThread != 0 && groupThread == thread ? groupPoint : launches;
 
     // The points' events (PassRetimes.Points), made when the first segment set is used; the events that time a prompt's
     // pass and whether the open one is timed; the decisions a use or a pass hands back, kept under _retimeLock.
@@ -93,7 +140,8 @@ internal sealed unsafe partial class HipBackend
         {
             MakeCurrent();
             _decided.Clear();
-            int lane = retimes.Use(code, Volatile.Read(ref _launches), _passClock, _decided);
+            long at = PointOf(Volatile.Read(ref _launches), _groupPoint, Volatile.Read(ref _groupThread), Environment.CurrentManagedThreadId);
+            int lane = retimes.Use(code, at, _passClock, _decided);
             KeepDecided();
             return lane;
         }

@@ -305,6 +305,7 @@ internal sealed unsafe partial class HipBackend
         int last = group.Length == 3 ? group[2].Columns : 0;
         var key = new TuneKey(TuneOp.ProductRoute, 7100 + group.Length, m, group[0].Columns, k, group[1].Columns, last, plan.KeyNumber);
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        using var point = GroupPoint();                                    // the group's choice and its parts' at one point of the pass
         int chosen = GroupChoice(key, plan, state, x, m, k, group, units, -1, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, -1, null));
         return RunGroup(chosen, state, plan, x, m, k, group, units, rowBytes, -1, null) || RunGroup(Split, state, plan, x, m, k, group, units, rowBytes, -1, null);
     }
@@ -326,6 +327,7 @@ internal sealed unsafe partial class HipBackend
         var group = products.ToArray();
         var key = GatedKey(plan, activation, m, group[0].Columns, k);
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        using var point = GroupPoint();                                    // the group's choice and its parts' at one point of the pass
         int chosen = GroupChoice(key, plan, state, x, m, k, group, units, activation, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, activation, hidden));
         return RunGroup(chosen, state, plan, x, m, k, group, units, rowBytes, activation, hidden)
                || RunGroup(Split, state, plan, x, m, k, group, units, rowBytes, activation, hidden);
@@ -375,7 +377,7 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
-        return Tune(key, runnable, 0, run);
+        return Tune(key, runnable, 0, run, inPass: true);
     }
 
     // A grouped kernel's place: the grouped kernels of `products` weights (activation −1) or the gate/up pair's.
