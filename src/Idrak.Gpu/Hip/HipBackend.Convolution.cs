@@ -341,6 +341,15 @@ internal sealed unsafe partial class HipBackend
         && KernelSizes([InputCount(g), OutputCount(g, filters), (long)filters * (g.PatchSize / groups), (long)g.N * g.OH * g.OW * 2,
             (long)filters * (g.PatchSize / groups) * 64], [g.OW, g.OH, g.W, g.H, g.KH, g.KW, g.SH, g.SW]);
 
+    // The tuning key's mark of a pass over filters kept as stored (its candidates are its own: no composed path), CUDA's.
+    private const int StoredConvolutionKey = 1 << 30;
+
+    // The kernel of an implicit variant for a pass: float32's, or (`stored`: filters kept as stored) their type's (null
+    // where it is not loaded, or the device reads that type not so).
+    private GcnFunction? ImplicitKernel(int pass, int variant, Storage? stored) => stored is null
+        ? Gcn(ImplicitName(pass, variant))
+        : StoredOperandKernel(stored, GcnKernels.StoredImplicit(pass == ConvolutionShapes.Input, variant == ConvBlocked))?.Function;
+
     // The kernel of an implicit variant for a pass.
     private static string ImplicitName(int pass, int variant) => (pass switch
     {
@@ -373,16 +382,18 @@ internal sealed unsafe partial class HipBackend
     private readonly record struct ConvPlaces(int Formula, int Forced, int ForcedKind);
 
     // CUDA's candidates of a pass: the composed path where its patches fit (half the memory the device reports free), the
-    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count). CUDA's
+    // implicit products on both tiles where their grid fits the device's (the weight gradient at each split count); over
+    // filters kept as stored (`stored`), the implicit products of their type alone (the composed path's products read
+    // float32's words). CUDA's
     // formula among them: the composed path for a product of fewer rows than a quarter of the small tile (most of every
     // tile's work-items idle), else the 64 × 64 tiles when they would be at least half full, with the most splits that
     // leave each at least 4,096 positions (then one split, then the small tile so, then the composed path; else the first).
-    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, out ConvPlaces at)
+    private int[] ConvCandidates(int pass, in ConvGeometry g, int filters, int groups, out ConvPlaces at, Storage? stored = null)
     {
         var candidates = new List<int>();
         int composedAt = -1, forced = -1, forcedKind = -1;
         long patches = (long)g.Positions * g.PatchSize;
-        if (patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).ReportAvailableMemory() ?? long.MaxValue) / 2)
+        if (stored is null && patches <= int.MaxValue && 4 * patches <= (((IMemoryReport)this).ReportAvailableMemory() ?? long.MaxValue) / 2)
         {
             composedAt = Place(ConvComposed, 1);
         }
@@ -409,7 +420,7 @@ internal sealed unsafe partial class HipBackend
             {
                 int edge = variant == ConvBlocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge;
                 if (rows <= 0 || columns <= 0 || (rows + edge - 1) / edge > DeviceLimits.MaxGridDimY || (columns + edge - 1) / edge > DeviceLimits.MaxGridDimX
-                    || Gcn(ImplicitName(pass, variant)) is null)
+                    || ImplicitKernel(pass, variant, stored) is null)
                 {
                     continue;
                 }
@@ -449,11 +460,12 @@ internal sealed unsafe partial class HipBackend
     }
 
     // The path of one pass for this shape: forced, measured once and kept in HIP's tuning table (the candidates write
-    // `output`, or zeroed scratch where the pass adds to its output), or the formula's.
+    // `output`, or zeroed scratch where the pass adds to its output), or the formula's. `stored`: filters kept as stored,
+    // their type's implicit products measured under a key of their own (ConvComposed where none runs: the host's then).
     private int ConvChoice(int pass, in ConvGeometry g, int filters, int groups, ConvActivation activation, int outputLength, Action<int, Storage> run, bool writesOutput,
-        Storage output)
+        Storage output, Storage? stored = null)
     {
-        var candidates = ConvCandidates(pass, in g, filters, groups, out var at);
+        var candidates = ConvCandidates(pass, in g, filters, groups, out var at, stored);
         int fallback = candidates.Length > 0 ? candidates[at.Formula] : ConvComposed;
         if (ConvolutionPath is not null)
         {
@@ -466,7 +478,8 @@ internal sealed unsafe partial class HipBackend
             return candidates.Length == 1 ? candidates[0] : fallback;
         }
 
-        var key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups), shape.A, shape.B, shape.C, shape.D, shape.E, shape.F);
+        var key = new TuneKey(TuneOp.Convolution, ConvolutionShapes.Variant(pass, activation, groups) | (stored is null ? 0 : StoredConvolutionKey), shape.A, shape.B,
+            shape.C, shape.D, shape.E, shape.F);
         if (!Autotune || Tuning.TryKnown(key, candidates, out _) || !CanMeasure)
         {
             return Tune(key, candidates, at.Formula, _ => { });                    // the known choice, else the formula
@@ -490,9 +503,13 @@ internal sealed unsafe partial class HipBackend
 
     // Launches an implicit product: tiles along x (columns) and y (rows), the batch entries along z (the kernel loops over
     // those past the device's z), labelled for --profile with its shape and its operations.
-    private void LaunchImplicit(int variant, int pass, in ConvGeometry g, int filters, int groups, int batch, params ReadOnlySpan<ulong> values)
+    private void LaunchImplicit(int variant, int pass, in ConvGeometry g, int filters, int groups, int batch, params ReadOnlySpan<ulong> values) =>
+        LaunchImplicit(Gcn(ImplicitName(pass, variant)) ?? throw new InvalidOperationException($"{ImplicitName(pass, variant)} is not loaded."), variant, pass, in g,
+            filters, groups, batch, values);
+
+    // An implicit product by `f` (float32's kernel of the variant, or the stored filters' type's).
+    private void LaunchImplicit(GcnFunction f, int variant, int pass, in ConvGeometry g, int filters, int groups, int batch, ReadOnlySpan<ulong> values)
     {
-        var f = Gcn(ImplicitName(pass, variant)) ?? throw new InvalidOperationException($"{ImplicitName(pass, variant)} is not loaded.");
         var (rows, columns, _) = ImplicitProduct(pass, in g, filters, groups);
         int edge = variant == ConvBlocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge;
         if (Profiling)
@@ -520,12 +537,9 @@ internal sealed unsafe partial class HipBackend
 
     public override void ConvolutionKernel(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
     {
-        // Filters or a bias kept as stored: the host's convolution, which reads them through their type in registers (the
-        // operands moved as stored, never widened; its own stored read is a later phase's).
         if (StoredOperand(weight) || StoredOperand(bias))
         {
-            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.Convolution);
-            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
+            StoredConvolution(x, weight, bias, y, in g, filters, groups, activation);
             return;
         }
 
@@ -560,9 +574,7 @@ internal sealed unsafe partial class HipBackend
     {
         if (StoredOperand(weight))
         {
-            // Filters kept as stored: the host's, which reads them through their type in registers (never widened).
-            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
-            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            StoredConvolutionInput(dy, weight, dx, in g, filters, groups);
             return;
         }
 
@@ -588,6 +600,99 @@ internal sealed unsafe partial class HipBackend
         }
 
         LaunchImplicit(choice & 15, ConvolutionShapes.Input, in g, filters, groups, g.N * groups, ImplicitValues(g, filters, groups, 0, 1, [P(dy), P(weight), P(dx)]));
+    }
+
+    // A convolution over filters or a bias kept as stored (HipBackend.StoredOperands.cs): filters of a per-element type by
+    // their type's depthwise kernel or implicit products, each value read through the type where the sum uses it (a bias
+    // of their description read so too, a float32 bias as its words: StoredBiasFlag); a bias of a type of its own, or over
+    // float32 filters, added after the products by group_scale_shift_f32 of its type, then the activation; a type of
+    // blocks (as on CUDA) or a shape past the kernels', the host's, the operands moved as stored.
+    private void StoredConvolution(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
+    {
+        bool typed = StoredOperand(weight), biasStored = StoredOperand(bias);
+        long n = OutputCount(g, filters);
+        if (biasStored && (!typed || !Equals(bias!.Description, weight.Description)))
+        {
+            if (n >= GcnKernels.PointwiseMostElements || g.OH * g.OW <= 0 || StoredOperandKernel(bias!, GcnKernels.StoredGroupScaleShift) is null)
+            {
+                HostConvolution(x, weight, bias, y, in g, filters, groups, activation);
+                return;
+            }
+
+            ConvolutionKernel(x, weight, null, y, in g, filters, groups, ConvActivation.None);
+            GroupScaleShiftKernel(y, null, bias, y, (int)n, filters, g.OH * g.OW, accumulate: false);
+            if (ActivationOp(activation) is { } op)
+            {
+                Unary(op, y, y, (int)n);
+            }
+
+            return;
+        }
+
+        int flags = (bias is null ? 0 : 1) | (int)activation << 1 | (biasStored ? GcnKernels.StoredBiasFlag : 0);
+        if (!DepthwiseRuns(in g, filters, groups) || StoredOperandKernel(weight, GcnKernels.StoredDepthwise) is not ({ } f, var tables))
+        {
+            var geometry = g;
+            int choice = ConvChoice(ConvolutionShapes.Forward, in g, filters, groups, activation, y.Length,
+                (c, output) => RunStoredConvolution(c, x, weight, bias, output, geometry, filters, groups, flags, activation), writesOutput: true, y, weight);
+            RunStoredConvolution(choice, x, weight, bias, y, g, filters, groups, flags, activation);
+            return;
+        }
+
+        LaunchOutputs(f, n, ConvolutionShape(g), n * g.KH * g.KW,
+            WithTables(ConvolutionValues(g, filters, groups, flags, (int)n, 4, [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)]), 4, tables));
+    }
+
+    // The forward pass over stored filters by their type's implicit product `choice` (ConvComposed: none runs, the host's).
+    private void RunStoredConvolution(int choice, Storage x, Storage weight, Storage? bias, Storage y, ConvGeometry g, int filters, int groups, int flags,
+        ConvActivation activation)
+    {
+        int variant = choice & 15;
+        if (variant == ConvComposed || StoredOperandKernel(weight, GcnKernels.StoredImplicit(input: false, variant == ConvBlocked)) is not ({ } f, var tables))
+        {
+            HostConvolution(x, weight, bias, y, in g, filters, groups, activation);
+            return;
+        }
+
+        LaunchImplicit(f, variant, ConvolutionShapes.Forward, in g, filters, groups, g.N * groups,
+            WithTables(ImplicitValues(g, filters, groups, flags, 1, [P(x), P(weight), bias is null ? P(weight) : P(bias), P(y)]), 4, tables));
+    }
+
+    // The input gradient over filters kept as stored: their type's depthwise kernel or implicit products, else the host's.
+    private void StoredConvolutionInput(Storage dy, Storage weight, Storage dx, in ConvGeometry g, int filters, int groups)
+    {
+        if (!DepthwiseRuns(in g, filters, groups) || StoredOperandKernel(weight, GcnKernels.StoredDepthwiseInput) is not ({ } f, var tables))
+        {
+            var geometry = g;
+            int choice = ConvChoice(ConvolutionShapes.Input, in g, filters, groups, ConvActivation.None, dx.Length,
+                (c, output) => RunStoredConvolutionInput(c, dy, weight, output, geometry, filters, groups), writesOutput: false, dx, weight);
+            RunStoredConvolutionInput(choice, dy, weight, dx, g, filters, groups);
+            return;
+        }
+
+        long n = InputCount(g);
+        LaunchOutputs(f, n, ConvolutionShape(g), n * (filters / g.C) * g.KH * g.KW,
+            WithTables(ConvolutionValues(g, filters, groups, 0, (int)n, 3, [P(dy), P(weight), P(dx)]), 3, tables));
+    }
+
+    private void RunStoredConvolutionInput(int choice, Storage dy, Storage weight, Storage dx, ConvGeometry g, int filters, int groups)
+    {
+        int variant = choice & 15;
+        if (variant == ConvComposed || StoredOperandKernel(weight, GcnKernels.StoredImplicit(input: true, variant == ConvBlocked)) is not ({ } f, var tables))
+        {
+            using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.ConvolutionBackwardInput);
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.ConvolutionBackwardInput(h[dy], h[weight], h[dx], g, filters, groups);
+            return;
+        }
+
+        LaunchImplicit(f, variant, ConvolutionShapes.Input, in g, filters, groups, g.N * groups, WithTables(ImplicitValues(g, filters, groups, 0, 1, [P(dy), P(weight), P(dx)]), 3, tables));
+    }
+
+    // The convolution on the host, its operands moved as stored (the CPU reads stored filters and a stored bias in registers).
+    private void HostConvolution(Storage x, Storage weight, Storage? bias, Storage y, in ConvGeometry g, int filters, int groups, ConvActivation activation)
+    {
+        using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.Convolution);
+        Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.Convolution(h[x], h[weight], h.Maybe(bias), h[y], g, filters, groups, activation);
     }
 
     public override void ConvolutionBackwardWeightKernel(Storage x, Storage dy, Storage dweight, in ConvGeometry g, int filters, int groups)

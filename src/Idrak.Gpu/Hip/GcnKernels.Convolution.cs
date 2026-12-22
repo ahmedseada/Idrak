@@ -136,12 +136,22 @@ internal static partial class GcnKernels
     //                    (whole steps of 16); added to dw with one split, else written to part[s] and added in split order
     //                    by conv_split_reduce_f32.
     // Arguments: the pointers, then the 18 geometry values (ConvolutionScalars).
-    private static GcnKernelSource ConvProduct(ConvPass pass, bool blocked)
+    // `read` (the forward pass and the input gradient): filters kept as stored, each staged value read through its type
+    // (its word's load masked as float32's, made float32 under the whole EXEC once every load of the step is issued, 0
+    // outside the product as float32's), the forward's bias too where the flags say (StoredBiasFlag); a table type's
+    // kernel takes the table buffer after its pointers.
+    private static GcnKernelSource ConvProduct(ConvPass pass, bool blocked, ElementRead? read = null)
     {
         string stem = pass switch { ConvPass.Forward => "conv_fwd", ConvPass.Input => "conv_bwd_input", _ => "conv_bwd_weight" };
         string name = blocked ? stem + "_f32" : stem + "_tile_f32";
         string[] buffers = pass switch { ConvPass.Forward => ["x", "w", "bias", "y"], ConvPass.Input => ["dy", "w", "dx"], _ => ["x", "dy", "dw", "part"] };
         bool weight = pass == ConvPass.Weight;
+        if (read is not null && weight)
+        {
+            throw new ArgumentException("The weight gradient reads no filters.", nameof(read));
+        }
+
+        buffers = read is { Table: true } ? [.. buffers, "tables"] : buffers;
         int edge = blocked ? ConvBlockedEdge : ConvTileEdge, slots = blocked ? 4 : 1;
         int bStride = blocked ? ConvBlockedStride : weight ? ConvTileEdge + 1 : ConvTileEdge;
         int aBytes = blocked ? ConvTileEdge * ConvBlockedStride * 4 : ConvTileEdge * ConvTileEdge * 4, bBytes = ConvTileEdge * bStride * 4;
@@ -150,6 +160,7 @@ internal static partial class GcnKernels
         string[] pointers = [.. Enumerable.Range(0, buffers.Length).Select(b => TrainingText($"%s[{2 * b}:{2 * b + 1}]"))];
         string[] v = [.. Enumerable.Range(0, ConvolutionScalars.Length).Select(k => TrainingText($"%s{2 * buffers.Length + k}"))];
         string Pointer(string b) => pointers[Array.IndexOf(buffers, b)];
+        string tables = read is { Table: true } ? Pointer("tables") : "";
         string n = v[0], c = v[1], h = v[2], width = v[3], kh = v[4], kw = v[5], sh = v[6], sw = v[7], ph = v[8], pw = v[9], oh = v[10], ow = v[11],
             dh = v[12], dw = v[13], f = v[14], g = v[15], flags = v[16], splits = v[17];
         string label = TrainingText($".L{name}");
@@ -429,20 +440,30 @@ internal static partial class GcnKernels
         // Each slot's left operand element (0 outside the product), then its right one (0 outside the data or the product).
         var va = new string[slots];
         var vb = new string[slots];
+        var aMask = new string[slots];
+        var aShift = new string[slots];
         for (int j = 0; j < slots; j++)
         {
             va[j] = w.V();
             string at = w.V();
+            aMask[j] = read is null ? m1 : w.Mask();
             CvLines(w, $"""
                 v_mov_b32_e32 {va[j]}, 0
-                v_cmp_gt_u32_e64 {m1}, {rows}, {ar[j]}
-                s_and_b64 {m1}, {m1}, {p10}
-                """);
-            CvLines(w, $"""
+                v_cmp_gt_u32_e64 {aMask[j]}, {rows}, {ar[j]}
+                s_and_b64 {aMask[j]}, {aMask[j]}, {p10}
                 v_add_u32_e32 {at}, {abase}, {ao[j]}
-                v_lshlrev_b32_e32 {at}, 2, {at}
                 """);
-            CvMasked(w, TrainingText($"{label}_a{j}"), m1, () => CvLines(w, $"global_load_dword {va[j]}, {at}, {Pointer(weight ? "dy" : "w")}"));
+            if (read is null)
+            {
+                CvLines(w, $"v_lshlrev_b32_e32 {at}, 2, {at}");
+            }
+            else
+            {
+                aShift[j] = w.V();
+                Each(w, read.Address(aShift[j], at, at));
+            }
+
+            CvMasked(w, TrainingText($"{label}_a{j}"), aMask[j], () => CvLines(w, $"global_load_dword {va[j]}, {at}, {Pointer(weight ? "dy" : "w")}"));
         }
 
         for (int j = 0; j < slots; j++)
@@ -510,6 +531,14 @@ internal static partial class GcnKernels
                     """);
                 CvMasked(w, TrainingText($"{label}_b{j}"), m1, () => CvLines(w, $"global_load_dword {vb[j]}, {at}, {Pointer("x")}"));
             }
+        }
+
+        // Stored filters: each staged word made float32 through its type, once every load of the step is issued; 0 outside
+        // the product (float32's zero there, whatever the type's zero bits read as).
+        for (int j = 0; read is not null && j < slots; j++)
+        {
+            Each(w, read.Make(va[j], aShift[j], tables));
+            CvLines(w, $"v_cndmask_b32_e64 {va[j]}, 0, {va[j]}, {aMask[j]}");
         }
 
         // Staged, then each output's 16 products in term order.
@@ -603,14 +632,30 @@ internal static partial class GcnKernels
                         CvLines(w, $"""
                             s_mul_i32 {qf}, {q}, {fg}
                             v_add_u32_e32 {fi}, {qf}, {row}
-                            v_lshlrev_b32_e32 {at}, 2, {fi}
                             """);
-                        CvMasked(w, here + "_bias", m1, () => CvLines(w, $"global_load_dword {old}, {at}, {Pointer("bias")}"));
+                        if (read is null)
+                        {
+                            CvLines(w, $"v_lshlrev_b32_e32 {at}, 2, {fi}");
+                            CvMasked(w, here + "_bias", m1, () => CvLines(w, $"global_load_dword {old}, {at}, {Pointer("bias")}"));
+                        }
+                        else
+                        {
+                            ConvBias(w, read, here + "_bias", flags, fi, old, at, w.V(), Pointer("bias"), tables, m1);
+                        }
+
                         CvLines(w, $"""
                             v_add_f32_e32 {biased}, {sum0}, {old}
                             v_cndmask_b32_e64 {sum}, {sum0}, {biased}, {hasBias}
-                            s_lshr_b32 {code}, {flags}, 1
                             """);
+                        if (read is null)
+                        {
+                            CvLines(w, $"s_lshr_b32 {code}, {flags}, 1");
+                        }
+                        else
+                        {
+                            ConvActivationCode(w, code, flags);
+                        }
+
                         ConvActivationOf(w, here + "_act", code, sum, activated);
                         CvLines(w, $"""
                             s_mul_i32 {nf}, {entryN}, {f}
@@ -728,6 +773,22 @@ internal static partial class GcnKernels
         });
 
     // ---- Helpers of the per-output kernels -----------------------------------------------------------------------------
+
+    // A filter value into `weight` from element `at` (which the load may overwrite): float32's word, else (`read`, filters
+    // kept as stored) the word holding it, made float32 through its type.
+    private static void ConvFilterLoad(PointwiseWriter w, ElementRead? read, string weight, string shift, string at, string pointer, string tables)
+    {
+        if (read is null)
+        {
+            CvLines(w, $"""
+                v_lshlrev_b32_e32 {at}, 2, {at}
+                global_load_dword {weight}, {at}, {pointer}
+                """);
+            return;
+        }
+
+        Each(w, read.Load(weight, shift, at, at, pointer) + read.Make(weight, shift, tables));
+    }
 
     // Instruction lines (several split at their line breaks), each indented.
     private static void CvLines(PointwiseWriter w, FormattableString lines)
@@ -1876,8 +1937,10 @@ internal static partial class GcnKernels
 
     // y[n, f, oh, ow] = act(bias[f] + Σ w[f, kh, kw] · x[n, c, oh·SH - PH + kh·DH, ow·SW - PW + kw·DW]) with c = f / (F / C):
     // a work-item an output, its window rows then columns in order (fused multiply-adds, as CUDA's).
-    private static GcnKernelSource DepthwiseConvolution() =>
-        TrainingElementwise("conv_dw_f32", new(["x", "w", "bias", "y"], ConvolutionScalars, [], [3])
+    // `read`: filters kept as stored, each read through its type where the sum uses it, and the bias too where the flags
+    // say (GcnKernels.StoredOperands.cs: StoredBiasFlag); a table type's kernel takes the table buffer after its pointers.
+    private static GcnKernelSource DepthwiseConvolution(ElementRead? read = null) =>
+        TrainingElementwise("conv_dw_f32", new(read is { Table: true } ? ["x", "w", "bias", "y", "tables"] : ["x", "w", "bias", "y"], ConvolutionScalars, [], [3])
         {
             Index = true,
             Single = true,
@@ -1892,6 +1955,7 @@ internal static partial class GcnKernels
             var (c, _) = CvDivMod(w, f, multiplier, r);
             string planeAt = w.V(), weightAt = w.V(), r0 = w.V(), c0 = w.V(), sum = w.V(), ih = w.V(), iw = w.V(), rowAt = w.V(), wRow = w.V(), at = w.V(),
                 value = w.V(), weight = w.V(), bias = w.V(), biased = w.V();
+            string shift = read is null ? "" : w.V(), tables = read is { Table: true } ? e.Pointers[4] : "";
             CvLines(w, $"""
                 v_mul_lo_u32 {planeAt}, {image}, {v[1]}
                 v_add_u32_e32 {planeAt}, {planeAt}, {c}
@@ -1926,32 +1990,52 @@ internal static partial class GcnKernels
                             v_add_u32_e32 {iw}, {kwDw}, {c0}
                             v_cmp_gt_u32_e32 vcc, {v[3]}, {iw}
                             """);
-                        CvMasked(w, e.Label + "_col", "vcc", () => CvLines(w, $"""
-                            v_add_u32_e32 {at}, {rowAt}, {iw}
-                            v_lshlrev_b32_e32 {at}, 2, {at}
-                            global_load_dword {value}, {at}, {e.Pointers[0]}
-                            v_add_u32_e32 {at}, {kw}, {wRow}
-                            v_lshlrev_b32_e32 {at}, 2, {at}
-                            global_load_dword {weight}, {at}, {e.Pointers[1]}
-                            v_fma_f32 {sum}, {weight}, {value}, {sum}
-                            """));
+                        CvMasked(w, e.Label + "_col", "vcc", () =>
+                        {
+                            CvLines(w, $"""
+                                v_add_u32_e32 {at}, {rowAt}, {iw}
+                                v_lshlrev_b32_e32 {at}, 2, {at}
+                                global_load_dword {value}, {at}, {e.Pointers[0]}
+                                v_add_u32_e32 {at}, {kw}, {wRow}
+                                """);
+                            ConvFilterLoad(w, read, weight, shift, at, e.Pointers[1], tables);
+                            CvLines(w, $"v_fma_f32 {sum}, {weight}, {value}, {sum}");
+                        });
                     });
                 });
             });
-            string hasBias = TrainingFlagMask(w, v[16], 0), code = CvScalar(w), at2 = CvBytes(w, f);
+            string hasBias = TrainingFlagMask(w, v[16], 0), code = CvScalar(w);
+            if (read is null)
+            {
+                string at2 = CvBytes(w, f);
+                CvLines(w, $"global_load_dword {bias}, {at2}, {e.Pointers[2]}");
+            }
+            else
+            {
+                ConvBias(w, read, e.Label + "_bias", v[16], f, bias, w.V(), shift, e.Pointers[2], tables, mask: null);
+            }
+
             CvLines(w, $"""
-                global_load_dword {bias}, {at2}, {e.Pointers[2]}
                 v_add_f32_e32 {biased}, {sum}, {bias}
                 v_cndmask_b32_e64 {sum}, {sum}, {biased}, {hasBias}
-                s_lshr_b32 {code}, {v[16]}, 1
                 """);
+            if (read is null)
+            {
+                CvLines(w, $"s_lshr_b32 {code}, {v[16]}, 1");
+            }
+            else
+            {
+                ConvActivationCode(w, code, v[16]);
+            }
+
             ConvActivationOf(w, e.Label + "_act", code, sum, e.Out[3]);
         });
 
     // dx[n, c, ih, iw] += Σ w[f, kh, kw] · dy[n, f, oh, ow] over the channel's filters f in order and the windows covering
     // the element in window order (ih + PH - kh·DH = oh·SH, iw + PW - kw·DW = ow·SW).
-    private static GcnKernelSource DepthwiseInput() =>
-        TrainingElementwise("conv_dw_bwd_input_f32", new(["dy", "w", "dx"], ConvolutionScalars, [2], [2])
+    // `read`: filters kept as stored (as DepthwiseConvolution's).
+    private static GcnKernelSource DepthwiseInput(ElementRead? read = null) =>
+        TrainingElementwise("conv_dw_bwd_input_f32", new(read is { Table: true } ? ["dy", "w", "dx", "tables"] : ["dy", "w", "dx"], ConvolutionScalars, [2], [2])
         {
             Index = true,
             Single = true,
@@ -1965,6 +2049,7 @@ internal static partial class GcnKernels
             string multiplier = CvHeldQuotient(w, v[14], v[1]);
             string sum = w.V(), ihp = w.V(), iwp = w.V(), filter = w.V(), dyRow = w.V(), wFilter = w.V(), t = w.V(), u = w.V(), dyAt = w.V(), wRow = w.V(), at = w.V(),
                 g = w.V(), weight = w.V(), ok = w.Mask(), ok2 = w.Mask();
+            string shift = read is null ? "" : w.V(), tables = read is { Table: true } ? e.Pointers[3] : "";
             CvLines(w, $"""
                 v_mov_b32_e32 {sum}, {e.In[2]}
                 v_add_u32_e32 {ihp}, {v[8]}, {ih}
@@ -2017,15 +2102,17 @@ internal static partial class GcnKernels
                                 v_cmp_gt_u32_e64 {ok2}, {v[11]}, {ow}
                                 s_and_b64 vcc, vcc, {ok2}
                                 """);
-                            CvMasked(w, e.Label + "_col", "vcc", () => CvLines(w, $"""
-                                v_add_u32_e32 {at}, {dyAt}, {ow}
-                                v_lshlrev_b32_e32 {at}, 2, {at}
-                                global_load_dword {g}, {at}, {e.Pointers[0]}
-                                v_add_u32_e32 {at}, {kw}, {wRow}
-                                v_lshlrev_b32_e32 {at}, 2, {at}
-                                global_load_dword {weight}, {at}, {e.Pointers[1]}
-                                v_fma_f32 {sum}, {weight}, {g}, {sum}
-                                """));
+                            CvMasked(w, e.Label + "_col", "vcc", () =>
+                            {
+                                CvLines(w, $"""
+                                    v_add_u32_e32 {at}, {dyAt}, {ow}
+                                    v_lshlrev_b32_e32 {at}, 2, {at}
+                                    global_load_dword {g}, {at}, {e.Pointers[0]}
+                                    v_add_u32_e32 {at}, {kw}, {wRow}
+                                    """);
+                                ConvFilterLoad(w, read, weight, shift, at, e.Pointers[1], tables);
+                                CvLines(w, $"v_fma_f32 {sum}, {weight}, {g}, {sum}");
+                            });
                         });
                     });
                 });

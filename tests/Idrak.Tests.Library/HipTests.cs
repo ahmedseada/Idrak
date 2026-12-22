@@ -705,6 +705,27 @@ internal abstract partial class Tests
             cpu.BatchedMatMul(On(cpu, left), cpuStoredB, cpuProduct, 1, rows, Outputs, Depth, false, false, 0f);
             AssertClose(Read(cpu, cpuProduct, rows * Outputs), Read(hip, hipProduct, rows * Outputs), 1e-4f, "a product by a bf16 B");
 
+            // A convolution over bf16 filters with a bf16 bias: their type's implicit product on the device, the filters and
+            // the bias read through the type in registers.
+            var convolution = new Idrak.Abstraction.Devices.ConvGeometry(2, 4, 7, 6, 3, 3, 1, 1, 1, 1);
+            const int ConvFilters = 6;
+            int convWeights = ConvFilters * convolution.PatchSize, convInputs = 2 * 4 * 7 * 6, convOutputs = 2 * ConvFilters * convolution.OH * convolution.OW;
+            var cpuFilters = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, convWeights, zeroed: true));
+            cpu.Copy(On(cpu, Values(convWeights)), cpuFilters, convWeights);
+            var hipFilters = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, convWeights, zeroed: true));
+            hip.Upload(Read(cpu, cpuFilters, cpuFilters.Length), hipFilters);
+            var cpuConvBias = Keep(cpu.Allocate(Idrak.Abstraction.Types.BF16.Type, ConvFilters, zeroed: true));
+            cpu.Copy(On(cpu, Values(ConvFilters)), cpuConvBias, ConvFilters);
+            var hipConvBias = Keep(hip.Allocate(Idrak.Abstraction.Types.BF16.Type, ConvFilters, zeroed: true));
+            hip.Upload(Read(cpu, cpuConvBias, cpuConvBias.Length), hipConvBias);
+            float[] image = Values(convInputs);
+            var hipConvolved = Keep(hip.Allocate(convOutputs, zeroed: true));
+            var cpuConvolved = Keep(cpu.Allocate(convOutputs, zeroed: true));
+            Wired("a convolution over bf16 filters and bias", () => hip.Convolution(On(hip, image), hipFilters, hipConvBias, hipConvolved, convolution, ConvFilters, 1,
+                Idrak.Abstraction.Devices.ConvActivation.Relu));
+            cpu.Convolution(On(cpu, image), cpuFilters, cpuConvBias, cpuConvolved, convolution, ConvFilters, 1, Idrak.Abstraction.Devices.ConvActivation.Relu);
+            AssertClose(Read(cpu, cpuConvolved, convOutputs), Read(hip, hipConvolved, convOutputs), 1e-3f, "a convolution over bf16 filters and bias");
+
             // Every other kernel against the CPU: the same inputs on both, the outputs starting from the same values (for the
             // products' beta and the accumulating copies), every output compared.
             void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false)

@@ -1067,8 +1067,12 @@ internal static partial class GcnKernels
         });
 
     // y (+)= fma(x, scale[g], shift[g]); flags bit 0: a scale (else 1), bit 1: a shift (else 0), bit 2: accumulate.
-    private static GcnKernelSource GroupScaleShift() =>
-        TrainingElementwise("group_scale_shift_f32", new(["x", "scale", "shift", "y"], ["groups", "inner", "flags"], [0, 3], [3])
+    // `read`: a scale (flags' StoredScaleFlag) or a shift (StoredShiftFlag) kept as stored, read through its type (a
+    // convolution's bias of a type of its own, a group norm's affine), else as float32's words; a table type's kernel
+    // takes the table buffer after its pointers.
+    private static GcnKernelSource GroupScaleShift(ElementRead? read = null) =>
+        TrainingElementwise("group_scale_shift_f32", new(read is { Table: true } ? ["x", "scale", "shift", "y", "tables"] : ["x", "scale", "shift", "y"],
+            ["groups", "inner", "flags"], [0, 3], [3])
         {
             Index = true,
             Divisors = [0, 1],
@@ -1079,18 +1083,47 @@ internal static partial class GcnKernels
             var (_, g) = TrainingDivMod(w, block, e.Values[0], e.Reciprocals[0]);
             string at = w.V(), scale = w.V(), shift = w.V(), v = w.V(), sum = w.V();
             string noScale = e.Label + "_scaled", noShift = e.Label + "_shifted";
+            if (read is null)
+            {
+                w.I(TrainingText($"""
+                    v_lshlrev_b32_e32 {at}, 2, {g}
+                    v_mov_b32_e32 {scale}, 1.0
+                    v_mov_b32_e32 {shift}, 0
+                    s_bitcmp1_b32 {e.Values[2]}, 0
+                    s_cbranch_scc0 {noScale}
+                    global_load_dword {scale}, {at}, {e.Pointers[1]}
+                    {noScale}:
+                    s_bitcmp1_b32 {e.Values[2]}, 1
+                    s_cbranch_scc0 {noShift}
+                    global_load_dword {shift}, {at}, {e.Pointers[2]}
+                    {noShift}:
+                    """));
+            }
+            else
+            {
+                string tables = read.Table ? e.Pointers[4] : "", bits = w.V(), address = w.V();
+                w.I(TrainingText($"""
+                    v_lshlrev_b32_e32 {at}, 2, {g}
+                    v_mov_b32_e32 {scale}, 1.0
+                    v_mov_b32_e32 {shift}, 0
+                    """));
+                foreach (var (value, bit, typedBit, pointer, done) in (ReadOnlySpan<(string, int, int, string, string)>)
+                    [(scale, 0, StoredScaleFlag, e.Pointers[1], noScale), (shift, 1, StoredShiftFlag, e.Pointers[2], noShift)])
+                {
+                    w.I(TrainingText($"""
+                        s_bitcmp1_b32 {e.Values[2]}, {bit}
+                        s_cbranch_scc0 {done}
+                        s_bitcmp1_b32 {e.Values[2]}, {System.Numerics.BitOperations.Log2((uint)typedBit)}
+                        s_cbranch_scc1 {done}_typed
+                        global_load_dword {value}, {at}, {pointer}
+                        s_branch {done}
+                        {done}_typed:
+                        {read.Load(value, bits, address, g, pointer)}{read.Make(value, bits, tables)}{done}:
+                        """));
+                }
+            }
+
             w.I(TrainingText($"""
-                v_lshlrev_b32_e32 {at}, 2, {g}
-                v_mov_b32_e32 {scale}, 1.0
-                v_mov_b32_e32 {shift}, 0
-                s_bitcmp1_b32 {e.Values[2]}, 0
-                s_cbranch_scc0 {noScale}
-                global_load_dword {scale}, {at}, {e.Pointers[1]}
-                {noScale}:
-                s_bitcmp1_b32 {e.Values[2]}, 1
-                s_cbranch_scc0 {noShift}
-                global_load_dword {shift}, {at}, {e.Pointers[2]}
-                {noShift}:
                 v_fma_f32 {v}, {e.In[0]}, {scale}, {shift}
                 v_add_f32_e32 {sum}, {e.In[3]}, {v}
                 """));

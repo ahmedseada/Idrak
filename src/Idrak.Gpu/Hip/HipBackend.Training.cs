@@ -790,6 +790,19 @@ internal sealed unsafe partial class HipBackend
 
     public override void GroupScaleShiftKernel(Storage x, Storage? scale, Storage? shift, Storage y, int n, int groups, int inner, bool accumulate)
     {
+        // A scale or a shift kept as stored (a convolution's bias of a type of its own, a group norm's affine): the kernel of
+        // its type, which reads it through the type in registers (both, where both are stored, of one description), the
+        // other as float32's words; else the host's.
+        if (groups > 0 && inner > 0 && n > 0 && n < GcnKernels.PointwiseMostElements && (StoredOperand(scale) || StoredOperand(shift))
+            && (!StoredOperand(scale) || !StoredOperand(shift) || Equals(scale!.Description, shift!.Description))
+            && StoredOperandKernel(StoredOperand(scale) ? scale! : shift!, GcnKernels.StoredGroupScaleShift) is ({ } typed, var tables))
+        {
+            int stored = (scale is null ? 0 : 1) | (shift is null ? 0 : 2) | (accumulate ? 4 : 0)
+                | (StoredOperand(scale) ? GcnKernels.StoredScaleFlag : 0) | (StoredOperand(shift) ? GcnKernels.StoredShiftFlag : 0);
+            LaunchPointwise(typed, n, WithTables([P(x), P(scale ?? x), P(shift ?? x), P(y), U(groups), U(inner), U(stored), U(n)], 4, tables));
+            return;
+        }
+
         if (groups <= 0 || inner <= 0 || StoredOperand(scale) || StoredOperand(shift) || PointwiseKernel("group_scale_shift_f32", n) is not { } f)
         {
             base.GroupScaleShiftKernel(x, scale, shift, y, n, groups, inner, accumulate);

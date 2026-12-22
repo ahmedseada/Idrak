@@ -3,6 +3,7 @@
 
 using System.Runtime.InteropServices;
 using Idrak;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
@@ -16,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnStoredOperandGroup =
     [
-        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, and the product by a stored B (matmul_stored_f32, B and Bᵀ, batched) give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
+        ("gcn kernels: stored operands: a bias, a norm's gain, gamma and beta kept as bfloat16, float16, float8_e4m3 (through its table), int8 or uint16 read through their type in registers (HipTypePlan's element read, GcnKernels.StoredOperands): add_rowvec, bias_gelu, rms_norm_affine, layernorm fused, train and backward, the product by a stored B (matmul_stored_f32, B and Bᵀ, batched), the convolutions over stored filters (depthwise and the implicit products on both tiles, forward with a bias of the filters' type, a float32 bias and none, and the input gradient) and group_scale_shift over a stored scale and shift give the float32 kernel's bits over the values as the type reads them, and the CPU's operation over the stored operand within the row kernels' tolerance, on gfx906, gfx1030 and gfx1100 (the main loop and the tail); a type of blocks (q8_0) has no element read", GcnStoredOperands),
     ];
 
     internal static void GcnStoredOperands(Device device)
@@ -56,6 +57,18 @@ internal abstract partial class Tests
     // One kernel over a stored operand on `isa`: against the float32 kernel over its values, and against the CPU.
     private static void StoredOperandCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
     {
+        if (which >= GcnKernels.StoredDepthwise && which < GcnKernels.StoredGroupScaleShift)
+        {
+            StoredConvolutionCase(isa, type, read, which, low, high, random);
+            return;
+        }
+
+        if (which == GcnKernels.StoredGroupScaleShift)
+        {
+            StoredGroupCase(isa, type, read, low, high, random);
+            return;
+        }
+
         if (which == GcnKernels.StoredMatMul)
         {
             foreach (bool transposed in (bool[])[false, true])
@@ -231,6 +244,127 @@ internal abstract partial class Tests
         {
             double gap = Math.Abs((double)device[i] - expected[i]) / Math.Max(1.0, Math.Abs((double)expected[i]));
             Check(gap <= RowsTolerance, $"{what}: output {i} is {device[i]:R}, the CPU's {expected[i]:R}");
+        }
+    }
+
+    // A convolution kernel over stored filters (`which`: the depthwise forward pass or input gradient, an implicit product's
+    // on either tile) on `isa`: against the float32 kernel over the values the filters (and a bias of their type) hold as the
+    // type reads them (its bits), and against the CPU's pass over the stored operands (within the row kernels' tolerance);
+    // the forward pass with a bias of the filters' type, a float32 bias and none.
+    private static void StoredConvolutionCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, int which, float low, float high, Random random)
+    {
+        bool depthwise = which < GcnKernels.StoredImplicit(input: false, blocked: false);
+        bool input = depthwise ? which == GcnKernels.StoredDepthwiseInput
+            : which == GcnKernels.StoredImplicit(input: true, blocked: false) || which == GcnKernels.StoredImplicit(input: true, blocked: true);
+        bool blocked = !depthwise && which >= GcnKernels.StoredImplicit(input: false, blocked: true);
+        var (g, filters, groups) = depthwise ? (new ConvGeometry(2, 3, 6, 5, 3, 3, 1, 1, 1, 1), 6, 3) : (new ConvGeometry(2, 4, 7, 6, 3, 3, 1, 1, 1, 1), 6, 2);
+        string name = GcnKernels.StoredOperandNames[which];
+        int inputs = g.N * g.C * g.H * g.W, outputs = g.N * filters * g.OH * g.OW, weights = filters * (g.PatchSize / groups);
+        var plan = HipTypePlan.Of(type.Description!);
+        byte[][] Tabled(byte[][] buffers) => read.Table ? [.. buffers, OperandBytes(plan.Tables)] : buffers;
+        int Tile(int count) => (count + (blocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge) - 1) / (blocked ? GcnKernels.ConvBlockedEdge : GcnKernels.ConvTileEdge);
+        (int X, int Y) grid = depthwise ? (2, 1) : input ? (Tile(g.H * g.W), Tile(g.C / groups)) : (Tile(g.OH * g.OW), Tile(filters / groups));
+        ulong[] Arguments(ulong[] at, int flags) => depthwise ? [.. ImplicitArgs(at, g, filters, groups, flags, 1), (ulong)(input ? inputs : outputs)]
+            : ImplicitArgs(at, g, filters, groups, flags, 1);
+        var typedSource = GcnKernels.StoredOperandKernel(read, which);
+        var floatSource = GcnKernels.Convolution.Single(k => k.Name == name);
+        var (wStored, wValues) = StoredValues(type, weights, low, high, random);
+        var cpu = CpuBackend.Instance;
+        using var ws = Tensor.Stored(type, wStored.AsSpan(0, (int)type.ByteCount(weights)), [weights], Device.Cpu);
+        string shape = $"{isa}, {Describe(g)}, {filters} filters, {groups} groups";
+        if (input)
+        {
+            float[] dy = TrainingRandom(random, outputs, -1, 1), dx = TrainingRandom(random, inputs, -1, 1);
+            string what = $"{name} over {type.Name} filters ({shape})";
+            var typed = OperandDispatch(typedSource, isa, Tabled([OperandBytes(dy), wStored, OperandBytes(dx)]), at => Arguments(at, 0), grid, GcnKernels.RowThreads, what);
+            var plain = OperandDispatch(floatSource, isa, [OperandBytes(dy), OperandBytes(wValues), OperandBytes(dx)], at => Arguments(at, 0), grid, GcnKernels.RowThreads,
+                what + ", the float32 kernel");
+            Check(typed[2].AsSpan().SequenceEqual(plain[2]), $"{what}: not the float32 kernel's bits over the values the type reads");
+            using var dys = Tensor.From(dy, [outputs], Device.Cpu);
+            using var dxs = Tensor.From(dx, [inputs], Device.Cpu);
+            cpu.ConvolutionBackwardInput(dys.Storage, ws.Storage, dxs.Storage, g, filters, groups);
+            OperandNear(what, OperandFloats(typed[2]), dxs.ToArray());
+            return;
+        }
+
+        float[] x = TrainingRandom(random, inputs, -1, 1), floatBias = TrainingRandom(random, filters, -0.5f, 0.5f);
+        var (bStored, bValues) = StoredValues(type, filters, low, high, random);
+        foreach (var (bias, activation) in new[] { ("of the filters' type", ConvActivation.Gelu), ("of float32", ConvActivation.Relu), ("", ConvActivation.None) })
+        {
+            bool stored = bias == "of the filters' type";
+            int flags = (bias.Length == 0 ? 0 : 1) | (int)activation << 1;
+            string what = $"{name} over {type.Name} filters ({shape}, {activation}{(bias.Length == 0 ? "" : ", a bias " + bias)})";
+            byte[] typedBias = stored ? bStored : bias.Length > 0 ? OperandBytes(floatBias) : new byte[4 * filters];
+            byte[] plainBias = stored ? OperandBytes(bValues) : bias.Length > 0 ? OperandBytes(floatBias) : new byte[4 * filters];
+            var typed = OperandDispatch(typedSource, isa, Tabled([OperandBytes(x), wStored, typedBias, new byte[4 * outputs]]),
+                at => Arguments(at, flags | (stored ? GcnKernels.StoredBiasFlag : 0)), grid, GcnKernels.RowThreads, what);
+            var plain = OperandDispatch(floatSource, isa, [OperandBytes(x), OperandBytes(wValues), plainBias, new byte[4 * outputs]], at => Arguments(at, flags), grid,
+                GcnKernels.RowThreads, what + ", the float32 kernel");
+            Check(typed[3].AsSpan().SequenceEqual(plain[3]), $"{what}: not the float32 kernel's bits over the values the type reads");
+            using var xs = Tensor.From(x, [inputs], Device.Cpu);
+            using var ys = Tensor.Zeros([outputs], Device.Cpu);
+            using var bs = stored ? Tensor.Stored(type, bStored.AsSpan(0, (int)type.ByteCount(filters)), [filters], Device.Cpu) : Tensor.From(floatBias, [filters], Device.Cpu);
+            cpu.Convolution(xs.Storage, ws.Storage, bias.Length == 0 ? null : bs.Storage, ys.Storage, g, filters, groups, activation);
+            OperandNear(what, OperandFloats(typed[3]), ys.ToArray());
+        }
+    }
+
+    // group_scale_shift_f32 over a stored scale and shift (a convolution's bias of a type of its own, a group norm's affine)
+    // on `isa`: both stored and added to y; a stored shift alone; a stored scale with a float32 shift. Against the float32
+    // kernel over the values they hold as the type reads them (its bits), and against the CPU's over the stored operands.
+    private static void StoredGroupCase(GcnIsaVersion isa, IElementType type, GcnKernels.ElementRead read, float low, float high, Random random)
+    {
+        const int Outer = 4, Groups = 6, Inner = 25, N = Outer * Groups * Inner;
+        var plan = HipTypePlan.Of(type.Description!);
+        float[] x = TrainingRandom(random, N, -1, 1), y = TrainingRandom(random, N, -1, 1), floatShift = TrainingRandom(random, Groups, -0.5f, 0.5f);
+        var (sStored, sValues) = StoredValues(type, Groups, low, high, random);
+        var (hStored, hValues) = StoredValues(type, Groups, low, high, random);
+        var typedSource = GcnKernels.StoredOperandKernel(read, GcnKernels.StoredGroupScaleShift);
+        var floatSource = GcnKernels.Training.Single(k => k.Name == "group_scale_shift_f32");
+        var cpu = CpuBackend.Instance;
+        foreach (var (scaled, storedShift, accumulate) in new[] { (true, true, true), (false, true, false), (true, false, false) })
+        {
+            int flags = (scaled ? 1 : 0) | 2 | (accumulate ? 4 : 0);
+            int typedFlags = flags | (scaled ? GcnKernels.StoredScaleFlag : 0) | (storedShift ? GcnKernels.StoredShiftFlag : 0);
+            string what = $"group_scale_shift_f32 over {type.Name} ({isa}, {(scaled ? "a stored scale, " : "")}a {(storedShift ? "stored" : "float32")} shift{(accumulate ? ", added" : "")})";
+            byte[][] typedBuffers = [OperandBytes(x), scaled ? sStored : new byte[4 * Groups], storedShift ? hStored : OperandBytes(floatShift), OperandBytes(y),
+                .. read.Table ? [OperandBytes(plan.Tables)] : Array.Empty<byte[]>()];
+            byte[][] plainBuffers = [OperandBytes(x), scaled ? OperandBytes(sValues) : new byte[4 * Groups], OperandBytes(storedShift ? hValues : floatShift), OperandBytes(y)];
+            var typed = OperandDispatch(typedSource, isa, typedBuffers, at => [.. at, Groups, Inner, (ulong)typedFlags, N], (2, 1), GcnKernels.RowThreads, what);
+            var plain = OperandDispatch(floatSource, isa, plainBuffers, at => [.. at, Groups, Inner, (ulong)flags, N], (2, 1), GcnKernels.RowThreads,
+                what + ", the float32 kernel");
+            Check(typed[3].AsSpan().SequenceEqual(plain[3]), $"{what}: not the float32 kernel's bits over the values the type reads");
+            using var xs = Tensor.From(x, [N], Device.Cpu);
+            using var ys = Tensor.From(y, [N], Device.Cpu);
+            using var scales = Tensor.Stored(type, sStored.AsSpan(0, (int)type.ByteCount(Groups)), [Groups], Device.Cpu);
+            using var shifts = storedShift ? Tensor.Stored(type, hStored.AsSpan(0, (int)type.ByteCount(Groups)), [Groups], Device.Cpu) : Tensor.From(floatShift, [Groups], Device.Cpu);
+            cpu.GroupScaleShift(xs.Storage, scaled ? scales.Storage : null, shifts.Storage, ys.Storage, N, Groups, Inner, accumulate);
+            OperandNear(what, OperandFloats(typed[3]), ys.ToArray());
+        }
+    }
+
+    // `count` values of `type` drawn from [low, high): its stored bytes (whole words) and the values the type reads from them.
+    private static (byte[] Stored, float[] Values) StoredValues(IElementType type, int count, float low, float high, Random random)
+    {
+        float[] chosen = [.. Enumerable.Range(0, count).Select(_ => low + (float)random.NextDouble() * (high - low))];
+        var stored = new byte[(type.ByteCount(count) + 3) / 4 * 4];
+        type.Write(chosen, stored);
+        var values = new float[count];
+        type.Read(stored, values);
+        return (stored, values);
+    }
+
+    private static byte[] OperandBytes(float[] values) => MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+
+    private static float[] OperandFloats(byte[] bytes) => MemoryMarshal.Cast<byte, float>(bytes.AsSpan()).ToArray();
+
+    // Each of `device` within the row kernels' tolerance of `expected` (the CPU's).
+    private static void OperandNear(string what, float[] device, float[] expected)
+    {
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double gap = Math.Abs((double)device[i] - expected[i]) / Math.Max(1.0, Math.Abs((double)expected[i]));
+            Check(gap <= RowsTolerance, $"{what}: element {i} is {device[i]:R}, the CPU's {expected[i]:R}");
         }
     }
 

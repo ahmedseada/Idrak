@@ -55,7 +55,15 @@ internal static partial class GcnKernels
         /// the word holding it into <paramref name="word"/>, its first bit there into <paramref name="shift"/> (an element
         /// narrower than a word), <paramref name="address"/> a temporary (read by the load as it issues).
         /// </summary>
-        internal string Load(string word, string shift, string address, string index, string pointer)
+        internal string Load(string word, string shift, string address, string index, string pointer) =>
+            Address(shift, address, index) + F($"global_load_dword {word}, {address}, {pointer}\n");
+
+        /// <summary>
+        /// <see cref="Load"/>'s lines before its load: the byte address of the word holding element <paramref name="index"/>
+        /// into <paramref name="address"/> (which may be <paramref name="index"/>), the element's first bit there into
+        /// <paramref name="shift"/>; for a load issued apart (under a mask, the address made under the whole EXEC).
+        /// </summary>
+        internal string Address(string shift, string address, string index)
         {
             var t = new StringBuilder();
             if (Bytes == 4)
@@ -75,7 +83,6 @@ internal static partial class GcnKernels
                 t.Append(F($"v_and_b32_e32 {address}, -4, {address}             ; the word holding it\n"));
             }
 
-            t.Append(F($"global_load_dword {word}, {address}, {pointer}\n"));
             return t.ToString();
         }
 
@@ -136,11 +143,23 @@ internal static partial class GcnKernels
 
     /// <summary>The kernels over stored operands a per-element type's module holds, in order (<see cref="StoredOperandKernel"/>'s <c>which</c>).</summary>
     internal static readonly string[] StoredOperandNames =
-        ["add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32", "matmul_stored_f32"];
+    [
+        "add_rowvec_f32", "bias_gelu_f32", "rms_norm_affine_f32", "layernorm_fused_f32", "layernorm_train_f32", "layernorm_bwd_f32", "matmul_stored_f32",
+        "conv_dw_f32", "conv_dw_bwd_input_f32", "conv_fwd_tile_f32", "conv_bwd_input_tile_f32", "conv_fwd_f32", "conv_bwd_input_f32", "group_scale_shift_f32",
+    ];
 
     /// <summary>Places in <see cref="StoredOperandNames"/>.</summary>
     internal const int StoredAddRow = 0, StoredBiasGelu = 1, StoredRmsNormAffine = 2, StoredLayerNorm = 3, StoredLayerNormTrain = 4, StoredLayerNormBackward = 5,
-        StoredMatMul = 6;
+        StoredMatMul = 6, StoredDepthwise = 7, StoredDepthwiseInput = 8, StoredGroupScaleShift = 13;
+
+    /// <summary>The place in <see cref="StoredOperandNames"/> of an implicit product over stored filters: the forward pass's or the input gradient's, on 16 × 16 or 64 × 64 tiles.</summary>
+    internal static int StoredImplicit(bool input, bool blocked) => 9 + (input ? 1 : 0) + (blocked ? 2 : 0);
+
+    /// <summary>The flags' bit of a convolution whose bias is read through the filters' type (else as float32's words): past the activation's bits, CUDA's.</summary>
+    internal const int StoredBiasFlag = 256;
+
+    /// <summary>The flags' bits of group_scale_shift_f32's scale and shift read through the type (else as float32's words), CUDA's StoredFirst and StoredSecond.</summary>
+    internal const int StoredScaleFlag = 8, StoredShiftFlag = 16;
 
     /// <summary>Threads of a <c>matmul_stored_f32</c> block (a thread an output, grid-stride).</summary>
     internal const int StoredMatMulBlock = 256;
@@ -165,6 +184,10 @@ internal static partial class GcnKernels
             StoredLayerNormTrain => LayerNorm(train: true, read),
             StoredLayerNormBackward => LayerNormBackward(read),
             StoredMatMul => MatMulStored(read),
+            StoredDepthwise => DepthwiseConvolution(read),
+            StoredDepthwiseInput => DepthwiseInput(read),
+            9 or 10 or 11 or 12 => ConvProduct(which % 2 == 0 ? ConvPass.Input : ConvPass.Forward, blocked: which >= 11, read),
+            StoredGroupScaleShift => GroupScaleShift(read),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, "not a stored operand's kernel"),
         };
     }
@@ -224,6 +247,49 @@ internal static partial class GcnKernels
             w.L($"global_store_dword {t}, {sum}, {c}");
         });
         return w.Source();
+    }
+
+    // A convolution's bias of filter `filter` into `bias` (0 without one: the flags' bit 0): read through the filters' type
+    // where the flags' StoredBiasFlag is set, else as float32's word; its load under `mask` where one is given, the rest
+    // under the whole EXEC (the branches on the flags uniform). `at` and `shift` temporaries.
+    private static void ConvBias(PointwiseWriter w, ElementRead read, string label, string flags, string filter, string bias, string at, string shift, string pointer,
+        string? tables, string? mask)
+    {
+        CvLines(w, $"""
+            v_mov_b32_e32 {bias}, 0
+            s_bitcmp1_b32 {flags}, 0
+            s_cbranch_scc0 {label}_none
+            s_bitcmp1_b32 {flags}, {System.Numerics.BitOperations.Log2((uint)StoredBiasFlag)}
+            s_cbranch_scc1 {label}_typed
+            v_lshlrev_b32_e32 {at}, 2, {filter}
+            """);
+        MaskedLine(w, label + "_word", mask, TrainingText($"global_load_dword {bias}, {at}, {pointer}"));
+        CvLines(w, $"""
+            s_branch {label}_none
+            {label}_typed:
+            """);
+        Each(w, read.Address(shift, at, filter));
+        MaskedLine(w, label + "_code", mask, TrainingText($"global_load_dword {bias}, {at}, {pointer}"));
+        Each(w, read.Make(bias, shift, tables));
+        CvLines(w, $"{label}_none:");
+    }
+
+    // A convolution's activation code from its flags: the bits past bit 0, below StoredBiasFlag's.
+    private static void ConvActivationCode(PointwiseWriter w, string code, string flags) => CvLines(w, $"""
+        s_and_b32 {code}, {flags}, {StoredBiasFlag - 1}
+        s_lshr_b32 {code}, {code}, 1
+        """);
+
+    // `line` for the lanes of `mask` (every lane where it is null).
+    private static void MaskedLine(PointwiseWriter w, string label, string? mask, string line)
+    {
+        if (mask is null)
+        {
+            w.I(line);
+            return;
+        }
+
+        CvMasked(w, label, mask, () => w.I(line));
     }
 
     // Each line of `text` written by the element-wise writer.
