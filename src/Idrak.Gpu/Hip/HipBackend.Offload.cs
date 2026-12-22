@@ -89,7 +89,9 @@ internal sealed unsafe partial class HipBackend
         {
             if (_hostPool[cls] is { Count: > 0 } bucket)
             {
-                return bucket.Pop();
+                var pooled = bucket.Pop();
+                _memory.HostCachedBlocks(-BlockBytes(pooled.Capacity));   // no longer kept for reuse: its taker counts it
+                return pooled;
             }
         }
 
@@ -113,8 +115,13 @@ internal sealed unsafe partial class HipBackend
         return block;
     }
 
-    // A pinned block back to its class's pool. Under the pool lock.
-    private void PushHostBlockLocked(HipHostBlock block) => (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<HipHostBlock>()).Push(block);
+    // A pinned block back to its class's pool, counted as pinned memory kept for reuse (MemoryUsage.HostCached). Under the
+    // pool lock.
+    private void PushHostBlockLocked(HipHostBlock block)
+    {
+        (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<HipHostBlock>()).Push(block);
+        _memory.HostCachedBlocks(BlockBytes(block.Capacity));
+    }
 
     // The pooled pinned blocks given back to the runtime (the work using them finished: the caller waited). Under the pool lock.
     private void FreeHostPoolLocked()
@@ -125,6 +132,7 @@ internal sealed unsafe partial class HipBackend
             {
                 var block = bucket.Pop();
                 _hostBlocks.Remove(block);
+                _memory.HostCachedBlocks(-BlockBytes(block.Capacity));
                 Check(hipHostFree((void*)block.Host), nameof(hipHostFree));
             }
         }
@@ -139,6 +147,14 @@ internal sealed unsafe partial class HipBackend
         {
             int result = hipHostFree((void*)block.Host);
             first = first == Success ? result : first;
+        }
+
+        foreach (var bucket in _hostPool)
+        {
+            foreach (var block in bucket ?? [])
+            {
+                _memory.HostCachedBlocks(-BlockBytes(block.Capacity));
+            }
         }
 
         _hostBlocks.Clear();

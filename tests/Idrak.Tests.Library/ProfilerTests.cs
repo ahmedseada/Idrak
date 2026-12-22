@@ -12,7 +12,7 @@ internal abstract partial class Tests
     [
         ("profiler: a workload's stages and values, the cold run apart, the statistic over the warm runs; cpu, heap, jit and memory around each timed run; the intrusive probes in runs of their own (operations counted, kernels only where the device times them); an unknown probe refused naming the probes", ProfilerRuns),
         ("profiler: the table, markdown, csv and json writers; the probes and writers by name; the criteria from IDRAK_PROFILE_*", ProfilerWritersAndCriteria),
-        ("profiler: a watched run (Profiler.Watch) is one run with the probes that do not change it, the intrusive ones only when named (with a note), ended once from any thread, written with its notes; the jit probe records the compiling; the tuning, fallbacks, graphs and inference probes record from telemetry", ProfilerWatch),
+        ("profiler: a watched run (Profiler.Watch) is one run with the probes that do not change it, the intrusive ones only when named (with a note), ended once from any thread, written with its notes; the jit probe records the compiling; the tuning, fallbacks, graphs and inference probes record from telemetry; the memory probe the device's figures at the end of the last stage of reading an answer, a model's tensor still held, beside those when the run ends, and the pinned blocks kept for reuse", ProfilerWatch),
     ];
 
     // One run of work watched as it runs: the watched probes around it, the kernel choices, host fallbacks and inference
@@ -24,9 +24,12 @@ internal abstract partial class Tests
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test product", 4, TimeSpan.FromMilliseconds(30), false));
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test product", 2, TimeSpan.FromMilliseconds(10), true));
         Telemetry.Tuning(new TuningCompleted(device.Backend.Kind, "test convolution", 3, TimeSpan.FromMilliseconds(5), false));
+        // A model's tensor held while the answer is read (1 MiB), released before the run ends, as a command releases its model.
+        var held = Tensor.Zeros([1 << 18], device);
         Telemetry.InferenceStage(InferenceStageKind.Prefill, device, Telemetry.StartStage(), 24, 0, 2, 3, 4);
         Telemetry.InferenceStage(InferenceStageKind.DecodeChunk, device, Telemetry.StartStage(), 8, 0, 2);
         Telemetry.InferenceStage(InferenceStageKind.DecodeChunk, device, Telemetry.StartStage(), 8, 0, 2);
+        held.Dispose();
         Telemetry.GraphRecordingFailed(new GraphRecordingFailed(device.Backend.Kind, "a training step", "Reading device memory while a graph is recorded"));
         Telemetry.GraphRecordingFailed(new GraphRecordingFailed(device.Backend.Kind, "a training step", "Reading device memory while a graph is recorded"));
         Telemetry.GraphRecordingFailed(new GraphRecordingFailed(device.Backend.Kind, "a decoding step", "out of device memory"));
@@ -54,6 +57,10 @@ internal abstract partial class Tests
               && report.Runs[0].Tables.Single(t => t.Name == "inference stages").Rows.Single(r => r[0] == "prefill") is [_, "1", "24", "2", "3", "4", ..],
             $"the inference stages, without waiting for the device: {string.Join("; ", report.Summary.Where(s => s.Source == "inference").Select(s => $"{s.Name} {s.Value}"))}");
         Check(report["fallback calls"] is { Unit: "calls" } && report["Prefill time"] is null, "the fallbacks recorded; the intrusive stages probe not run");
+        Check(report["device in use at the last stage"] is { Source: "memory", Unit: "MB" } atStage && report["device in use"] is { } atEnd && atStage.Value >= atEnd.Value + 0.99
+              && report["device offloaded at the last stage"] is { Source: "memory" } && report["host cached at the last stage"] is { Source: "memory" }
+              && report["host staging at the last stage"] is { Source: "memory" } && report["host cached"] is { Source: "memory", Unit: "MB" },
+            $"the memory at the end of the last stage, the model's tensor still held, beside the memory when the run ends: {report["device in use at the last stage"]}, {report["device in use"]}");
         Check(report["graph recordings failed"]?.Value == 3
               && report.Runs[0].Tables.Single(t => t.Name == "graph recordings failed") is { Rows: [[_, "a training step", "2", "Reading device memory while a graph is recorded"], [_, "a decoding step", "1", "out of device memory"]] },
             $"the failed graph recordings by work and reason, most first: {report["graph recordings failed"]}");
@@ -116,10 +123,12 @@ internal abstract partial class Tests
         Check(staged.Runs.Count == 3 && staged["CacheAllocation size"] is { Value: 2, Unit: "MB", Count: 1 } && staged["CacheAllocation count"]?.Value == 128
               && staged["Encoder count"]?.Value == 1 && staged["encoder peak above start"] is { Value: >= 0 } peakAbove && (device.Type != DeviceType.Cpu || peakAbove.Value >= 1),
             $"the stages in a run of their own: {string.Join("; ", staged.Summary.Select(s => $"{s.Name} {s.Value}"))}");
-        foreach (string name in new[] { "cpu", "cores busy", "allocated", "gc0", "gc pause", "jit time", "jit methods", "jit IL", "device in use", "device peak", "device offloaded", "host staging", "process peak" })
+        foreach (string name in new[] { "cpu", "cores busy", "allocated", "gc0", "gc pause", "jit time", "jit methods", "jit IL", "device in use", "device peak", "device offloaded", "host cached", "host staging", "process peak" })
         {
             Check(report[name] is { Count: 3, Source: not null }, $"{name} measured around each warm run: {report[name]}");
         }
+
+        Check(report["device in use at the last stage"] is null, "no stage of reading an answer in the runs: no memory at the last stage");
 
         Check(report.Runs.Where(r => r.Kind != ProfileRunKind.Probe).All(r => r.Value("operations") is null), "a trace never runs in a timed run");
         Check(report["operations"] is { Value: > 0, Count: 1, Source: "operations" } && report["operation kinds"] is { Value: >= 2 },

@@ -687,14 +687,18 @@ public sealed class ProfileSession : IDisposable
 /// <item>"jit": the methods the .NET JIT compiled during the run, on every thread (<see cref="System.Runtime.JitInfo"/>):
 /// the time spent compiling ("jit time", ms), the methods compiled ("jit methods": first compilations, tier-ups and
 /// on-stack replacements) and their IL ("jit IL", KB). What a first call pays beyond its kernels.</item>
-/// <item>"memory": the device's memory after the run ("device in use", "device cached", MB), its peak during the run
-/// ("device peak", MB), the largest single block taken ("device largest block", MB), the device's tensors kept in pinned
-/// system memory ("device offloaded", MB) and the page-locked slots its host staging holds ("host staging", MB), on devices
-/// that report it what their driver has free ("device free", MB) and what neither the library nor that holds ("device
-/// other", MB: the driver's context and kernels, other programs; on a device that shares its memory with the host (an
-/// integrated one), the pinned system memory of "device offloaded" and "host staging" comes out of the free memory its
-/// driver reports, so it shows here too), and the process's working set ("process", MB) and peak since it started
-/// ("process peak", MB).</item>
+/// <item>"memory": the device's memory when the run ends ("device in use", "device cached", MB; a command's model released
+/// by then), its peak during the run ("device peak", MB), the largest single block taken ("device largest block", MB), the
+/// device's tensors kept in pinned system memory ("device offloaded", MB), the pinned blocks it keeps for reuse ("host
+/// cached", MB: an offloaded tensor's, released or moved back) and the page-locked slots its host staging holds ("host
+/// staging", MB), on devices that report it what their driver has free ("device free", MB) and what neither the library
+/// nor that holds ("device other", MB: the driver's context and kernels, other programs; on a device that shares its
+/// memory with the host (an integrated one), the pinned system memory of "device offloaded", "host cached" and "host
+/// staging" comes out of the free memory its driver reports, so it shows here too), and the process's working set
+/// ("process", MB) and peak since it started ("process peak", MB). Where the run read answers, the same device figures
+/// read at the end of its last stage, its model still held ("device in use at the last stage", "device cached at the last
+/// stage", "device offloaded at the last stage", "host cached at the last stage", "host staging at the last stage",
+/// "device free at the last stage", "device other at the last stage", MB).</item>
 /// <item>"tuning": the kernel choices the devices measured during the run (a shape class met for the first time, from the
 /// telemetry's <see cref="TuningCompleted"/>): "tunings" (count), "tuning time" (ms, nested measurements counted within
 /// their outer one), "tuned operations", and the table "tuning" by device and operation, slowest first.</item>
@@ -1347,27 +1351,75 @@ internal sealed class MemoryProbe : IProfileProbe
 
     public Action Begin(ProfileRun run)
     {
-        run.Device.Backend.ResetPeakMemoryUsage();
+        var backend = run.Device.Backend;
+        backend.ResetPeakMemoryUsage();
+        var last = new LastStage(backend);                               // the figures while the model is held: at each stage's end
+        var subscription = Telemetry.Subscribe(last);
         return () =>
         {
-            var usage = run.Device.Backend.GetMemoryUsage();
+            subscription.Dispose();
+            var usage = backend.GetMemoryUsage();
             run.Record("device in use", usage.InUse / 1048576.0, "MB");
             run.Record("device cached", usage.Cached / 1048576.0, "MB");
             run.Record("device peak", usage.Peak / 1048576.0, "MB");
             run.Record("device largest block", usage.Largest / 1048576.0, "MB");
-            run.Record("device offloaded", usage.Offloaded / 1048576.0, "MB");
-            run.Record("host staging", usage.HostStaging / 1048576.0, "MB");
-            if (run.Device.Backend.FreeMemory() is { } free && run.Device.Backend.Hardware.MemoryBytes is { } total)
+            RecordDevice("", usage, backend.FreeMemory());
+            if (last.Read() is { } atStage)
             {
-                // What the library does not hold: the driver's context, its loaded kernels, other programs.
-                run.Record("device free", free / 1048576.0, "MB");
-                run.Record("device other", Math.Max(0, total - free - usage.InUse - usage.Cached) / 1048576.0, "MB");
+                RecordDevice(" at the last stage", atStage.Usage, atStage.Free);
             }
 
             using var process = Process.GetCurrentProcess();
             run.Record("process", process.WorkingSet64 / 1048576.0, "MB");
             run.Record("process peak", process.PeakWorkingSet64 / 1048576.0, "MB");
         };
+
+        // The figures read at one moment: system memory the device holds, and what its driver has free and what neither
+        // holds (the driver's context, its loaded kernels, other programs).
+        void RecordDevice(string suffix, MemoryUsage usage, long? free)
+        {
+            if (suffix.Length > 0)
+            {
+                run.Record("device in use" + suffix, usage.InUse / 1048576.0, "MB");
+                run.Record("device cached" + suffix, usage.Cached / 1048576.0, "MB");
+            }
+
+            run.Record("device offloaded" + suffix, usage.Offloaded / 1048576.0, "MB");
+            run.Record("host cached" + suffix, usage.HostCached / 1048576.0, "MB");
+            run.Record("host staging" + suffix, usage.HostStaging / 1048576.0, "MB");
+            if (free is { } available && backend.Hardware.MemoryBytes is { } total)
+            {
+                run.Record("device free" + suffix, available / 1048576.0, "MB");
+                run.Record("device other" + suffix, Math.Max(0, total - available - usage.InUse - usage.Cached) / 1048576.0, "MB");
+            }
+        }
+    }
+
+    // The device's figures at the end of each stage of reading an answer (InferenceStage, at TelemetryLevel.Stages, which
+    // waits for nothing), the last kept: what a command's model holds before the command releases it.
+    private sealed class LastStage(Backend backend) : ITelemetryHook
+    {
+        private readonly Lock _gate = new();
+        private (MemoryUsage Usage, long? Free)? _last;
+
+        public TelemetryLevel Levels => TelemetryLevel.Stages;
+
+        public void OnInferenceStage(in InferenceStage e)
+        {
+            var read = (backend.GetMemoryUsage(), backend.FreeMemory());
+            lock (_gate)
+            {
+                _last = read;
+            }
+        }
+
+        public (MemoryUsage Usage, long? Free)? Read()
+        {
+            lock (_gate)
+            {
+                return _last;
+            }
+        }
     }
 }
 

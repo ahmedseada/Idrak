@@ -16,7 +16,13 @@ namespace Idrak.Abstraction;
 /// Bytes of page-locked system memory this device's host staging holds (IHostStaging's slots for background copies): its
 /// own figure, neither the device's memory nor an offloaded tensor's.
 /// </param>
-public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0, long HostStaging = 0)
+/// <param name="HostCached">
+/// Bytes of page-locked system memory the device keeps for reuse: the pinned blocks of offloaded tensors since released
+/// or moved back to device memory, still locked until reused or <see cref="ComputeResources.ReleaseCachedMemory"/> gives
+/// them back (as <paramref name="Cached"/> is to <paramref name="InUse"/>, this is to <paramref name="Offloaded"/>).
+/// </param>
+public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0, long HostStaging = 0,
+    long HostCached = 0)
 {
     /// <summary>InUse + Cached: what the library currently holds from the system.</summary>
     public long Reserved => InUse + Cached;
@@ -25,6 +31,7 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
     public override string ToString() =>
         $"in use {Format(InUse)}, cached {Format(Cached)}" + (Limit is { } l ? $", limit {Format(l)}" : "")
         + (Offloaded > 0 ? $", offloaded to system memory {Format(Offloaded)}" : "")
+        + (HostCached > 0 ? $", pinned system memory cached {Format(HostCached)}" : "")
         + (HostStaging > 0 ? $", host staging {Format(HostStaging)}" : "");
 
     private static string Format(long bytes) => bytes switch

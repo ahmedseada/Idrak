@@ -69,6 +69,14 @@ internal sealed unsafe partial class CudaBackend
                 _deviceBlocks.Clear();
                 _chunks.Clear();
                 _chunkBlocks = 0;
+                foreach (var bucket in _hostPool)
+                {
+                    foreach (var block in bucket ?? [])
+                    {
+                        _memory.HostCachedBlocks(-BlockBytes(block.Capacity));
+                    }
+                }
+
                 _hostBlocks.Clear();
                 Array.Clear(_hostPool);
                 Array.Clear(_pool);
@@ -80,6 +88,7 @@ internal sealed unsafe partial class CudaBackend
                 if (_stagingHost != IntPtr.Zero)
                 {
                     Note(cuMemFreeHost(_stagingHost), nameof(cuMemFreeHost));
+                    _memory.HostStaged(-(long)StagingBytes);
                     _stagingHost = IntPtr.Zero;
                 }
 

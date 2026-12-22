@@ -964,6 +964,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                     var block = bucket.Pop();
                     Check(cuMemFreeHost(block.Host), nameof(cuMemFreeHost));
                     _hostBlocks.Remove(block);
+                    _memory.HostCachedBlocks(-BlockBytes(block.Capacity));
                 }
             }
 

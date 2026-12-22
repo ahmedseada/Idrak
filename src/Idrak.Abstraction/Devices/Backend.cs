@@ -2704,10 +2704,15 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
     private long _peak;
     private long _largest;
     private long _hostStaging;
+    private long _hostCached;
 
-    /// <summary>The bytes in use, cached and offloaded, the limit, the peak in use and the host staging's, as <see cref="Backend.GetMemoryUsage"/> reports them.</summary>
+    /// <summary>
+    /// The bytes in use, cached and offloaded, the limit, the peak in use, the host staging's and the pinned blocks kept for
+    /// reuse, as <see cref="Backend.GetMemoryUsage"/> reports them.
+    /// </summary>
     public MemoryUsage Usage => new(Interlocked.Read(ref _inUse), Interlocked.Read(ref _cached), limit(), Interlocked.Read(ref _offloaded),
-        Math.Max(Interlocked.Read(ref _peak), Interlocked.Read(ref _inUse)), Interlocked.Read(ref _largest), Interlocked.Read(ref _hostStaging));
+        Math.Max(Interlocked.Read(ref _peak), Interlocked.Read(ref _inUse)), Interlocked.Read(ref _largest), Interlocked.Read(ref _hostStaging),
+        Interlocked.Read(ref _hostCached));
 
     /// <summary>Starts the peak again from the bytes in use now, and the largest block from none (<see cref="Backend.ResetPeakMemoryUsage"/>).</summary>
     public void ResetPeak()
@@ -2753,6 +2758,9 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
 
     /// <summary>Counts page-locked system memory the device's host staging holds (its slots; negative when freed).</summary>
     public void HostStaged(long bytes) => Interlocked.Add(ref _hostStaging, bytes);
+
+    /// <summary>Counts pinned system blocks the device keeps for reuse (an offloaded tensor's, released; negative when reused or freed).</summary>
+    public void HostCachedBlocks(long bytes) => Interlocked.Add(ref _hostCached, bytes);
 
     /// <summary>
     /// Called before allocating <paramref name="bytes"/> of new memory. Returns true when the cache

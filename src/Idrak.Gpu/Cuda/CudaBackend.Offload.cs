@@ -886,7 +886,9 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         {
             if (_hostPool[cls] is { Count: > 0 } bucket)
             {
-                return bucket.Pop();
+                var pooled = bucket.Pop();
+                _memory.HostCachedBlocks(-BlockBytes(pooled.Capacity));   // no longer kept for reuse: its taker counts it
+                return pooled;
             }
         }
 
@@ -902,7 +904,13 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         return block;
     }
 
-    private void PushHostBlockLocked(CudaBlock block) => (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
+    // A pinned block back to its class's pool, counted as pinned memory kept for reuse (MemoryUsage.HostCached). Under the
+    // pool lock.
+    private void PushHostBlockLocked(CudaBlock block)
+    {
+        (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
+        _memory.HostCachedBlocks(BlockBytes(block.Capacity));
+    }
 
     // A device block back to the cache (or, while this thread records a graph, to the graph's blocks; or, marked for the
     // driver, set apart: ReleaseToDriver). Under the pool lock.

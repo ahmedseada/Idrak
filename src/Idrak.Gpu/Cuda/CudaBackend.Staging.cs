@@ -54,6 +54,8 @@ internal sealed unsafe partial class CudaBackend
                     _stagingFailed = true;
                     return false;
                 }
+
+                _memory.HostStaged((long)StagingBytes);                    // page-locked: its own figure (MemoryUsage.HostStaging)
             }
 
             int size = (int)bytes, offset = ReserveStaging(size);
