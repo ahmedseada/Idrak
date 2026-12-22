@@ -197,6 +197,9 @@ internal sealed class GcnWave
 
     internal bool AtBarrier;
 
+    /// <summary>ISA 12: the wave signalled the workgroup's barrier (s_barrier_signal) and has not waited for it yet.</summary>
+    internal bool BarrierSignalled;
+
     internal long Executed;
 
     internal ulong Exec
@@ -552,19 +555,29 @@ internal sealed partial class GcnMachine
                 $"'{kernel.Name}': the descriptor's enables set {s} user SGPRs, its USER_SGPR_COUNT says {descriptor.UserSgprCount}");
         }
 
-        if (descriptor.WorkgroupIdX)
+        if (kernel.Cpu >= GcnCpu.Gfx1200)
         {
-            wave.S[s++] = (uint)GroupId.X;
+            // ISA 12 loads no workgroup id after the user SGPRs: x in ttmp9, z and y in ttmp7's halves (AMD's RDNA 4 guide,
+            // 3.5.3.4); the SGPRs after the user ones keep what they held (a kernel reading them unmoved reads garbage).
+            wave.S[108 + 9] = (uint)GroupId.X;
+            wave.S[108 + 7] = (uint)GroupId.Y & 0xFFFF | (uint)GroupId.Z << 16;
         }
-
-        if (descriptor.WorkgroupIdY)
+        else
         {
-            wave.S[s++] = (uint)GroupId.Y;
-        }
+            if (descriptor.WorkgroupIdX)
+            {
+                wave.S[s++] = (uint)GroupId.X;
+            }
 
-        if (descriptor.WorkgroupIdZ)
-        {
-            wave.S[s++] = (uint)GroupId.Z;
+            if (descriptor.WorkgroupIdY)
+            {
+                wave.S[s++] = (uint)GroupId.Y;
+            }
+
+            if (descriptor.WorkgroupIdZ)
+            {
+                wave.S[s++] = (uint)GroupId.Z;
+            }
         }
 
         // ISA 11 packs the work-item ids into v0 (x 9:0, y 19:10, z 29:20; LLVM's packed TID), gfx9 and ISA 10 give each a
@@ -629,6 +642,11 @@ internal sealed partial class GcnMachine
         }
 
         var instruction = Fetch(wave);
+        if (wave.BarrierSignalled && instruction.Opcode.Semantic != "s_barrier_wait")
+        {
+            throw Fail(GcnFailure.NotModelled, wave, instruction, "an instruction between s_barrier_signal and s_barrier_wait");
+        }
+
         var execute = instruction.Opcode.Execute
                       ?? throw Fail(GcnFailure.NotModelled, wave, instruction, $"{instruction.Opcode.Base} is not modelled by the interpreter");
         if (instruction.Variant != GcnVariant.None && !GcnSemantics.TakesLaneForms(instruction.Opcode.Semantic))
@@ -653,8 +671,8 @@ internal sealed partial class GcnMachine
             kind = name.StartsWith("global_", StringComparison.Ordinal) || name.StartsWith("flat_", StringComparison.Ordinal) ? (byte)1
                 : name.StartsWith("s_load", StringComparison.Ordinal) || name.StartsWith("s_buffer_load", StringComparison.Ordinal) ? (byte)2
                 : name.StartsWith("ds_", StringComparison.Ordinal) ? (byte)3
-                : name is "s_waitcnt" or "s_waitcnt_vscnt" ? (byte)4
-                : name == "s_barrier" ? (byte)5 : (byte)6;
+                : name is "s_waitcnt" or "s_waitcnt_vscnt" or "s_wait_loadcnt" or "s_wait_storecnt" or "s_wait_dscnt" or "s_wait_kmcnt" or "s_wait_expcnt" ? (byte)4
+                : name is "s_barrier" or "s_barrier_wait" ? (byte)5 : (byte)6;
         }
 
         switch (kind)
@@ -824,6 +842,11 @@ internal sealed partial class GcnMachine
     /// <summary>Scalar register <paramref name="r"/> (by encoding), checked against the allocation and pending loads.</summary>
     internal uint ReadScalar(GcnWave wave, int r, GcnInstruction i)
     {
+        if (kernel.Cpu >= GcnCpu.Gfx1200 && r is 108 + 7 or 108 + 9)
+        {
+            return wave.S[r];                                                    // ISA 12's workgroup ids (ttmp7, ttmp9), read only
+        }
+
         CheckScalar(wave, r, i);
         if (Rdna && r == GcnDecoder.Null)
         {
@@ -1099,6 +1122,53 @@ internal sealed partial class GcnMachine
             if (wave.LgkmQueue.Count > (Rdna ? 63 : 15))
             {
                 Retire(wave, wave.LgkmQueue[0]);
+            }
+        }
+    }
+
+    /// <summary>s_wait_loadcnt (ISA 12): the loads and atomics with a return complete in order; the oldest beyond <paramref name="loads"/> are done.</summary>
+    internal void WaitLoads(GcnWave wave, int loads)
+    {
+        while (wave.VmQueue.Count > loads)
+        {
+            Retire(wave, wave.VmQueue[0]);
+        }
+    }
+
+    /// <summary>
+    /// s_wait_dscnt (ISA 12): LDS operations complete in order among themselves, the oldest beyond <paramref name="ds"/>
+    /// done; FLAT's LDS part only at 0. Scalar memory is kmcnt's.
+    /// </summary>
+    internal void WaitDs(GcnWave wave, int ds)
+    {
+        int inOrder = 0;
+        foreach (var p in wave.LgkmQueue)
+        {
+            inOrder += p.InOrder ? 1 : 0;
+        }
+
+        for (int done = inOrder - ds; done > 0; done--)
+        {
+            Retire(wave, wave.LgkmQueue.First(p => p.InOrder));
+        }
+
+        if (ds == 0)
+        {
+            foreach (var flat in wave.LgkmQueue.Where(p => p.Vm).ToList())
+            {
+                Retire(wave, flat);
+            }
+        }
+    }
+
+    /// <summary>s_wait_kmcnt (ISA 12): scalar memory completes in any order, so only 0 retires it, all of it.</summary>
+    internal void WaitKm(GcnWave wave, int km)
+    {
+        if (km == 0)
+        {
+            foreach (var scalar in wave.LgkmQueue.Where(p => !p.InOrder && !p.Vm).ToList())
+            {
+                Retire(wave, scalar);
             }
         }
     }

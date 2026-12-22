@@ -9,7 +9,7 @@ using Idrak.Tests.Gcn;
 // HIP's key/value caches of stored rows in GCN (GcnKernels.Stored.cs, plan B2b), run by the GCN interpreter: rows of
 // bfloat16 values and of int8 codes after their float32 scale. The writes against KeyValueLayouts.RoundRows bit for bit,
 // the span kernels against a float64 reference over the values the rows hold (read back by the row type). Every kernel is
-// assembled for gfx90c, gfx906, gfx1030 and gfx1100 (GcnAttentionAssembled), run on two grids and wave orders to give the
+// assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (GcnAttentionAssembled), run on two grids and wave orders to give the
 // same bits, and the interpreter reports no missing wait, race or access out of range (a report fails the run).
 internal abstract partial class Tests
 {

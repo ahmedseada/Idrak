@@ -417,10 +417,40 @@ internal static partial class GcnSemantics
         // RDNA: the stores' counter, waited to the register's value (null reads 0) plus the immediate's six bits.
         t["s_waitcnt_vscnt"] = (m, w, i) => m.WaitVs(w, (int)Math.Min(63u, m.ReadScalar(w, i.D, i) + (uint)(i.Simm16 & 0x3F)));
 
+        // ISA 12: a wait a counter (AMD's RDNA 4 guide, 5.7.1): loadcnt the loads and atomics with a return, storecnt the
+        // stores, dscnt LDS (in order), kmcnt scalar memory (out of order: only 0 retires it); no export is modelled.
+        t["s_wait_loadcnt"] = (m, w, i) => m.WaitLoads(w, i.Simm16 & 0x3F);
+        t["s_wait_storecnt"] = (m, w, i) => m.WaitVs(w, i.Simm16 & 0x3F);
+        t["s_wait_dscnt"] = (m, w, i) => m.WaitDs(w, i.Simm16 & 0x3F);
+        t["s_wait_kmcnt"] = (m, w, i) => m.WaitKm(w, i.Simm16 & 0x1F);
+        t["s_wait_expcnt"] = static (_, _, _) => { };
+
+        // ISA 12's barrier in two halves: the workgroup's barrier (-1) signalled, then waited for (the wave meets the others
+        // at the wait, as at gfx9's s_barrier); an instruction between the two, or a named barrier, is not modelled.
+        t["s_barrier_signal"] = (m, w, i) =>
+        {
+            if (m.Scalar32(w, i.S0, i) != uint.MaxValue)
+            {
+                throw m.Fail(GcnFailure.NotModelled, w, i, "a named barrier (the workgroup's is -1)");
+            }
+
+            w.BarrierSignalled = true;
+        };
+        t["s_barrier_wait"] = (m, w, i) =>
+        {
+            if (!w.BarrierSignalled || (i.Simm16 & 0xFFFF) != 0xFFFF)
+            {
+                throw m.Fail(GcnFailure.NotModelled, w, i, w.BarrierSignalled ? "a named barrier (the workgroup's is -1)" : "s_barrier_wait without s_barrier_signal right before it");
+            }
+
+            w.BarrierSignalled = false;
+            w.AtBarrier = true;
+        };
+
         // What the model needs nothing from: ISA 11's ALU delays, the dependency counters' wait (the hazards it fixes are
         // the assembler's, checked against llc), and the cache invalidations (the model has no stale lines but those a
         // completion counter's glc and dlc rules name).
-        foreach (string name in (string[])["s_delay_alu", "s_waitcnt_depctr", "buffer_gl0_inv", "buffer_gl1_inv", "s_gl1_inv"])
+        foreach (string name in (string[])["s_delay_alu", "s_waitcnt_depctr", "buffer_gl0_inv", "buffer_gl1_inv", "s_gl1_inv", "global_inv"])
         {
             t[name] = static (_, _, _) => { };
         }

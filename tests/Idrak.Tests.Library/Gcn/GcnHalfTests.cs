@@ -6,7 +6,7 @@ using Idrak.Tests.Gcn;
 // HIP's float16 key/value cache in GCN (GcnKernels.Half.cs, plan B2a), run by the GCN interpreter: the write against the
 // CPU's (Half) conversion bit for bit, decoding against the CPU's attention over the values the cache holds (each key and
 // value rounded to float16 and widened back), the spans against a float64 reference over those values. Every kernel is
-// assembled for gfx90c, gfx906, gfx1030 and gfx1100 (GcnAttentionAssembled), run on two grids and wave orders to give the
+// assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (GcnAttentionAssembled), run on two grids and wave orders to give the
 // same bits, and the interpreter reports no missing wait, race or access out of range (a report fails the run).
 internal abstract partial class Tests
 {

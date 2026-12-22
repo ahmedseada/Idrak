@@ -276,7 +276,7 @@ internal abstract partial class Tests
             }
         }
 
-        foreach (string cpu in (ReadOnlySpan<string>)["gfx90c", "gfx1030", "gfx1100"])
+        foreach (string cpu in (ReadOnlySpan<string>)["gfx90c", "gfx1030", "gfx1100", "gfx1201"])
         {
             var isa = GcnIsaVersion.Parse(cpu);
             var (code, image, printed) = Build(isa, Text(Release, Scope));
@@ -297,6 +297,22 @@ internal abstract partial class Tests
                 Check(old.Code.Span.SequenceEqual(code.Code.Span), $"gfx90c: vscnt(0) and scope:SCOPE_DEV give other bytes than vmcnt(0) and glc:\n{printed}");
                 Check(loads.Count == 2 && loads.All(l => l.EndsWith(" glc", StringComparison.Ordinal)) && !printed.Contains("vscnt", StringComparison.Ordinal),
                     $"gfx90c: glc loads, no vscnt:\n{printed}");
+                continue;
+            }
+
+            if (cpu == "gfx1201")
+            {
+                // ISA 12: the release waits for the stores by s_wait_storecnt, the loads carry their scope field, the atomic
+                // its return and the device's scope; gfx9's vmcnt(0) retires no store (nothing released), glc on a load is
+                // refused (ISA 12 has none).
+                int stored = lines.FindIndex(l => l.StartsWith("global_store", StringComparison.Ordinal));
+                Check(atomic > stored && stored >= 0 && lines.Skip(stored).Take(atomic - stored).Any(l => l == "s_wait_storecnt 0x0")
+                      && lines[atomic].EndsWith(" th:TH_ATOMIC_RETURN scope:SCOPE_DEV", StringComparison.Ordinal),
+                    $"{cpu}: the release waits for the stores (s_wait_storecnt 0x0) before the returning atomic at the device's scope:\n{printed}");
+                Check(loads.Count == 2 && loads.All(l => l.EndsWith(" scope:SCOPE_DEV", StringComparison.Ordinal)), $"{cpu}: device-scope loads are scope:SCOPE_DEV:\n{printed}");
+                Refused($"{cpu}: the release written vmcnt(0)", Build(isa, Text("s_waitcnt vmcnt(0)", Scope)).Image, "workgroups run in no set order");
+                Refused($"{cpu}: the loads at the compute unit's scope", Build(isa, Text(Release, "")).Image, "no glc");
+                Check(Throws<GcnSyntaxException>(() => Build(isa, Text(Release, " glc"))), $"{cpu}: a load's glc is refused");
                 continue;
             }
 
@@ -419,6 +435,7 @@ internal abstract partial class Tests
                  {
                      (GcnTargets.Gfx10Family, "gfx1030", (Load4: "s_load_dwordx4", Load2: "s_load_dwordx2", Load: "global_load_dword", Store: "global_store_dword", DsStore: "ds_write_b32", DsLoad: "ds_read_b32")),
                      (GcnTargets.Gfx11Family, "gfx1100", (Load4: "s_load_b128", Load2: "s_load_b64", Load: "global_load_b32", Store: "global_store_b32", DsStore: "ds_store_b32", DsLoad: "ds_load_b32")),
+                     (GcnTargets.Gfx12Family, "gfx1201", (Load4: "s_load_b128", Load2: "s_load_b64", Load: "global_load_b32", Store: "global_store_b32", DsStore: "ds_store_b32", DsLoad: "ds_load_b32")),
                  })
         {
             var isa = GcnIsaVersion.Parse(cpu);
@@ -435,8 +452,11 @@ internal abstract partial class Tests
             var lines = printed.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && l[0] is not ('.' or ';') && !l.EndsWith(':')).ToList();
             var decoded = new GcnDecoder(image.Cpu).DecodeAll(image.Code.AsSpan(image.Entry, code.Code.Length)).Select(i => i.Text).ToList();
             Check(decoded.SequenceEqual(lines), $"{cpu}: the decoder prints the kernel otherwise than the assembler:\n  decoded: {string.Join(" | ", decoded)}\n  printed: {string.Join(" | ", lines)}");
-            Check(printed.Contains("s_waitcnt vmcnt(1)", StringComparison.Ordinal) && printed.Contains("s_waitcnt_vscnt null, ", StringComparison.Ordinal),
-                $"{cpu}: the store waits on vscnt, the first load's use vmcnt(1):\n{printed}");
+            Check(cpu == "gfx1201"
+                    ? printed.Contains("s_wait_loadcnt 0x1", StringComparison.Ordinal) && printed.Contains("s_wait_storecnt 0x0", StringComparison.Ordinal)
+                      && printed.Contains("s_barrier_signal -1", StringComparison.Ordinal)
+                    : printed.Contains("s_waitcnt vmcnt(1)", StringComparison.Ordinal) && printed.Contains("s_waitcnt_vscnt null, ", StringComparison.Ordinal),
+                $"{cpu}: the store waits on vscnt (ISA 12: storecnt), the first load's use vmcnt(1) (ISA 12: loadcnt):\n{printed}");
 
             var arguments = new byte[24];
             foreach (ulong seed in (ReadOnlySpan<ulong>)[1, 2])

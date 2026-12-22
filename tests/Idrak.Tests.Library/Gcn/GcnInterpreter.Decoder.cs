@@ -33,7 +33,8 @@ internal enum GcnCpu
     Gfx1152,
     Gfx1153,
 
-    // ISA 12 (RDNA 4): read back from a code object; their words (ISA 12's SMEM, VGLOBAL and waits) are not decoded yet.
+    // ISA 12 (RDNA 4): ISA 11's ALU words, its own SMEM and VGLOBAL (GcnInterpreter.Decoder.Rdna.cs) and opcodes
+    // (GcnInterpreter.Opcodes.Gfx12.cs, from AMD's machine-readable RDNA 4 ISA).
     Gfx1200,
     Gfx1201,
 }
@@ -150,9 +151,10 @@ internal static partial class GcnOpcodeTable
     /// Where an RDNA family's word holds its format and opcode (ISA 10's and 11's layouts, from the RDNA ISA references):
     /// the scalar and VOP1/VOP2/VOPC words as gfx9's; SMEM 0xF4 (opcode 25:18), VOP3 0xD4 (25:16), VOP3P 0xCC (22:16),
     /// DS 0xD8 (25:18), FLAT 0xDC (24:18, its segment at 15:14 on ISA 10 and 17:16 on ISA 11), MUBUF 0xE0 (24:18 on ISA
-    /// 10, 25:18 on 11); null for a word of another encoding.
+    /// 10, 25:18 on 11); ISA 12 (AMD's RDNA 4 ISA file) SMEM's opcode at 18:13, VFLAT, VSCRATCH and VGLOBAL 0xEC, 0xED and
+    /// 0xEE (31:24, the opcode at 21:14), no MUBUF; null for a word of another encoding.
     /// </summary>
-    internal static (GcnFormat Format, int Code)? Locate(bool isa11, uint w0)
+    internal static (GcnFormat Format, int Code)? Locate(bool isa11, uint w0, bool isa12 = false)
     {
         if (w0 >> 31 == 0)
         {
@@ -173,6 +175,24 @@ internal static partial class GcnOpcodeTable
                 0x17F => (GcnFormat.Sopp, (int)(w0 >> 16) & 0x7F),
                 _ when w0 >> 28 == 0xB => (GcnFormat.Sopk, (int)(w0 >> 23) & 0x1F),
                 _ => (GcnFormat.Sop2, (int)(w0 >> 23) & 0x7F),
+            };
+        }
+
+        if (isa12)
+        {
+            return (w0 >> 24) switch
+            {
+                0xEC => (GcnFormat.Flat, (int)(w0 >> 14) & 0xFF),
+                0xED => (GcnFormat.Scratch, (int)(w0 >> 14) & 0xFF),
+                0xEE => (GcnFormat.Global, (int)(w0 >> 14) & 0xFF),
+                _ => (w0 >> 26) switch
+                {
+                    0x3D => (GcnFormat.Smem, (int)(w0 >> 13) & 0x3F),
+                    0x35 => (GcnFormat.Vop3, (int)(w0 >> 16) & 0x3FF),
+                    0x33 => (GcnFormat.Vop3p, (int)(w0 >> 16) & 0x7F),
+                    0x36 => (GcnFormat.Ds, (int)(w0 >> 18) & 0xFF),
+                    _ => null,
+                },
             };
         }
 
@@ -206,6 +226,7 @@ internal static partial class GcnOpcodeTable
         Read(Text, [GcnCpu.Gfx900, GcnCpu.Gfx906, GcnCpu.Gfx908, GcnCpu.Gfx90c], result);
         Read(Gfx10Text, [GcnCpu.Gfx1010, GcnCpu.Gfx1030], result);
         Read(Gfx11Text, [GcnCpu.Gfx1100, GcnCpu.Gfx1102], result);
+        Read(Gfx12Text, [GcnCpu.Gfx1200, GcnCpu.Gfx1201], result);
 
         // ISA 11.5's processors decode gfx1100's opcodes: AMD's machine-readable RDNA 3.5 ISA names each of the table's
         // opcodes at the number RDNA 3's does (1,223 of its 1,232 rows; the other 9 it does not list, none another name:
@@ -417,6 +438,12 @@ internal sealed class GcnInstruction
     /// <summary>RDNA: device level coherent (past the L1, as glc is past the L0).</summary>
     public bool Dlc { get; init; }
 
+    /// <summary>
+    /// ISA 12: the scope field (0 CU, 1 SE, 2 DEV, 3 SYS). A load's device scope, or a returning atomic's TH_ATOMIC_RETURN,
+    /// is also <see cref="Glc"/>, which the model reads on every family.
+    /// </summary>
+    public int Scope { get; init; }
+
     public bool Gds { get; init; }
 
     /// <summary>SMEM: the offset is an immediate (else a register, MemoryOffset its source value).</summary>
@@ -452,9 +479,11 @@ internal sealed class GcnDecodeException(string message) : Exception(message);
 /// <summary>Decodes gfx9, gfx10 or gfx11 machine code for one processor.</summary>
 internal sealed partial class GcnDecoder(GcnCpu cpu)
 {
-    // The RDNA families' words (cpu >= Gfx1010) and ISA 11's (cpu >= Gfx1100).
+    // The RDNA families' words (cpu >= Gfx1010), ISA 11's (cpu >= Gfx1100: its ALU words and register codes, ISA 12's too)
+    // and ISA 12's (cpu >= Gfx1200: its SMEM and VGLOBAL).
     private readonly bool rdna = cpu >= GcnCpu.Gfx1010;
     private readonly bool isa11 = cpu >= GcnCpu.Gfx1100;
+    private readonly bool isa12 = cpu >= GcnCpu.Gfx1200;
 
     public GcnCpu Cpu => cpu;
 
@@ -462,11 +491,6 @@ internal sealed partial class GcnDecoder(GcnCpu cpu)
     /// <exception cref="GcnDecodeException">The words are not an instruction of this processor the decoder knows, or are cut short.</exception>
     public GcnInstruction Decode(ReadOnlySpan<byte> code, int offset)
     {
-        if (cpu >= GcnCpu.Gfx1200)
-        {
-            throw new GcnDecodeException($"{cpu}: ISA 12's words (its SMEM, VGLOBAL and wait instructions) are not decoded by the interpreter");
-        }
-
         if (offset < 0 || offset % 4 != 0 || offset + 4 > code.Length)
         {
             throw new GcnDecodeException($"0x{offset:X4}: no instruction there (the code is {code.Length} bytes, instructions are 4-byte aligned)");
@@ -954,6 +978,15 @@ internal static class GcnPrinter
 
     private static readonly string[] Unused = ["UNUSED_PAD", "UNUSED_SEXT", "UNUSED_PRESERVE"];
 
+    // ISA 12's scope field, as llvm-mc names it (CU, the default, left out).
+    private static void AppendScope(StringBuilder text, GcnInstruction i)
+    {
+        if (i.Scope != 0)
+        {
+            text.Append(" scope:SCOPE_").Append(i.Scope switch { 1 => "SE", 2 => "DEV", _ => "SYS" });
+        }
+    }
+
     internal static string Print(GcnInstruction i)
     {
         var text = new StringBuilder(i.Name);
@@ -978,6 +1011,12 @@ internal static class GcnPrinter
                 if (op.OffsetKind == "hex")
                 {
                     text.Append(", ").Append(i.Imm ? "0x" + i.MemoryOffset.ToString("x", CultureInfo.InvariantCulture) : GcnPrinter.Operand(i.MemoryOffset, 1, 's', i, false));
+                }
+
+                if (i.Cpu >= GcnCpu.Gfx1200)
+                {
+                    AppendScope(text, i);
+                    break;
                 }
 
                 if (i.Glc)
@@ -1021,6 +1060,18 @@ internal static class GcnPrinter
                 if (i.MemoryOffset != 0)
                 {
                     text.Append(" offset:").Append(i.MemoryOffset.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (i.Cpu >= GcnCpu.Gfx1200)
+                {
+                    // ISA 12, as llvm-mc prints it: an atomic's return as its temporal hint, then the scope.
+                    if (i.Glc && i.Opcode.GlcSlots is not null)
+                    {
+                        text.Append(" th:TH_ATOMIC_RETURN");
+                    }
+
+                    AppendScope(text, i);
+                    break;
                 }
 
                 if (i.Glc)

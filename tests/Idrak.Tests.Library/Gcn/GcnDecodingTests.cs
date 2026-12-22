@@ -9,7 +9,7 @@ using Idrak.Tests.Gcn;
 
 // HIP's decoding kernels in GCN (GcnKernels.Decoding, and the element-wise kernels G5a added to GcnKernels.Pointwise),
 // each run by the GCN interpreter and proven against the CPU (plan 35, G5a; its rest: the sampler, the heads' norm and
-// rotation, gemv_multi_f32). Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 (its printed text
+// rotation, gemv_multi_f32). Every kernel is assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (its printed text
 // reading back to its bytes; with IDRAK_GCN_PRINTED naming a folder, written there for the development check against
 // llvm-mc), run over shapes that are not multiples of anything (fewer rows than a kernel's,
 // positions in one split and in several, widths over more than one block, special values), compared to the CPU backend within
@@ -20,7 +20,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnDecodingGroup =
     [
-        ("gcn kernels: decoding: every decoding kernel and every element-wise kernel G5a added assembles for gfx90c, gfx906, gfx1030 and gfx1100 with its arguments and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnDecodingAssembled),
+        ("gcn kernels: decoding: every decoding kernel and every element-wise kernel G5a added assembles for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 with its arguments and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnDecodingAssembled),
         ("gcn kernels: decoding: attention_rows_f32 equals the CPU's AttentionRows (each row from its sequence's start; padding rows of zeros; a window and a soft-cap; splits merged by attention_merge_f32 or by each row's last split block, the same bits), and segment_spans_f32 then attention_spans_f32 equal the CPU's AttentionSegmented (with the log-sum-exp, a window and a soft-cap); the same bits on a second run", GcnDecodingAttention),
         ("gcn kernels: decoding: pow_f32 (every exponent kind, negative bases, zeros, infinities, NaN), clamp_f32, leaky_relu_f32, where_f32 (±0 and NaN conditions), inv_sqrt_f32, bias_gelu_f32, add_scalar_f32 and the four gated activations equal the CPU's; the same bits on two grids", GcnDecodingPointwise),
         ("gcn kernels: decoding: argmax_f32 (ties, all -inf, a NaN first), class_match_f32 (one column and many), add_rms_norm_affine_f32, rms_norm_rope_f32 (interleaved or not, dimensions past the rotated ones) and penalize_rows_f32 (repeated ids, ids out of the vocabulary, a wrapped history) equal the CPU's over rows of 1 to 2,333 columns; the same bits on two grids", GcnDecodingRows),

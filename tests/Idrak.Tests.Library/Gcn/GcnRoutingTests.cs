@@ -17,7 +17,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnRoutingGroup =
     [
-        ("gcn kernels: routing: every routing and expert kernel assembles for gfx90c, gfx906, gfx1030 and gfx1100 with its block of 256 declared, within its register budget, its printed text reading back to its bytes, with its profile cost; GcnKernels.All lists each once", GcnRoutingAssembled),
+        ("gcn kernels: routing: every routing and expert kernel assembles for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 with its block of 256 declared, within its register budget, its printed text reading back to its bytes, with its profile cost; GcnKernels.All lists each once", GcnRoutingAssembled),
         ("gcn kernels: routing: route_choose_f32, route_counts_f32, route_offsets_f32 and route_place_f32 equal the CPU's RouteTopK bit for bit (weights normalized or not, ties to the lowest index, k of 1 and k of every expert, a NaN and -inf, tokens past two blocks, choices left as garbage before), the same bits on two grids and wave orders", GcnRoutingRoute),
         ("gcn kernels: routing: expert_matmul_f32 and expert_gated_{silu,gelu,relu,tanh}_f32, each launch walking its experts, equal the CPU's ExpertMatMul and ExpertGatedPair over rows grouped by expert (an empty expert, biases and none, odd widths, outputs past four blocks): the products and the ReLU pair bit for bit, the other activations within tolerance, the same bits on two grids and wave orders and in launches of 3 experts or of 1", GcnRoutingExperts),
     ];

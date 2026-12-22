@@ -8,7 +8,7 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's products in GCN (GcnKernels.Products), each run by the GCN interpreter and proven against the CPU (plan 35, G4a).
-// Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over shapes that are not tile multiples (1, a tile less one,
+// Every kernel is assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 and run over shapes that are not tile multiples (1, a tile less one,
 // a few tiles and a remainder), every transposition, beta zero and not, batches, with and without a bias; compared to
 // the CPU backend within the device-against-CPU tolerance (OnBoth's, 1e-3 of max(1, |expected|)); run a second time
 // with another wave order to give the same bits; and the interpreter reports no missing wait, race or access out of
@@ -18,12 +18,12 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] GcnProductsGroup =
     [
-        ("gcn kernels: products: every product kernel assembles for gfx90c, gfx906, gfx1030 and gfx1100 with CUDA's argument list and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnProductsAssembled),
+        ("gcn kernels: products: every product kernel assembles for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 with CUDA's argument list and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnProductsAssembled),
         ("gcn kernels: products: matmul_f32 equals the CPU's product (then alpha, beta and a bias) for nn, nt, tn and tt over 1 x 1 x 1, a tile less one (63 x 63 x 15), a few tiles and a remainder (70 x 130 x 37), a long k and batches of 3; beta 0 never reads c (a NaN there stays out); the same bits on a second run", GcnProductsMatMul),
         ("gcn kernels: products: gemv_nn_f32 and gemv_nt_f32 equal the CPU's over 1 to 11 rows (two row groups), odd n, k of 1 to 300 (both kernels' steps and tails), batches and beta; the same bits on a second run", GcnProductsGemv),
     ];
 
-    private static readonly GcnIsaVersion[] ProductIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100")];
+    private static readonly GcnIsaVersion[] ProductIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100"), GcnIsaVersion.Parse("gfx1201")];
 
     private static readonly Dictionary<(string, GcnIsaVersion), (GcnKernelCode Code, GcnKernelImage Image)> productKernels = [];
 

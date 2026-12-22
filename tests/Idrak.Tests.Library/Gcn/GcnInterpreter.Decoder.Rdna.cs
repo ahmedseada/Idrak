@@ -48,7 +48,7 @@ internal sealed partial class GcnDecoder
     // The words that are neither scalar nor VOP1, VOP2 or VOPC: located by GcnOpcodeTable.Locate, then read by format.
     private GcnInstruction DecodeRdna(int offset, uint w0, uint w1, bool hasW1, uint w2, bool hasW2)
     {
-        if (GcnOpcodeTable.Locate(isa11, w0) is not { } at)
+        if (GcnOpcodeTable.Locate(isa11, w0, isa12) is not { } at)
         {
             string kind = (w0 >> 26) switch
             {
@@ -62,6 +62,18 @@ internal sealed partial class GcnDecoder
         }
 
         Need(hasW1, offset, w0, at.Format.ToString().ToUpperInvariant());
+        if (isa12)
+        {
+            return at.Format switch
+            {
+                GcnFormat.Smem => Gfx12Smem(offset, w0, w1, at.Code),
+                GcnFormat.Vop3 => DecodeVop3(offset, w0, w1, w2, hasW2),
+                GcnFormat.Vop3p => DecodeVop3p(offset, w0, w1, w2, hasW2),
+                GcnFormat.Ds => DecodeDs(offset, w0, w1),
+                _ => Gfx12Flat(offset, w0, w1, w2, hasW2, at.Format, at.Code),
+            };
+        }
+
         return at.Format switch
         {
             GcnFormat.Smem => RdnaSmem(offset, w0, w1, at.Code),
@@ -154,6 +166,80 @@ internal sealed partial class GcnDecoder
         };
     }
 
+    // ISA 12's SMEM (AMD's RDNA 4 ISA file): sbase/2 5:0, sdata 12:6, opcode 18:13, scope 22:21, th 24:23; the second word's
+    // offset 23:0 (24 bits, signed) and soffset 31:25 (null when the offset is the immediate alone).
+    private GcnInstruction Gfx12Smem(int offset, uint w0, uint w1, int code)
+    {
+        var opcode = Opcode(GcnFormat.Smem, code, offset, $"{w0:X8} {w1:X8}");
+        uint known = 0x3Fu | 0x7Fu << 6 | 0x3Fu << 13 | 3u << 21 | 3u << 23 | 0x3Fu << 26;
+        if ((w0 & ~known) != 0 || (w1 & 0x01000000) != 0)
+        {
+            throw Refuse(offset, $"{w0:X8} {w1:X8}", "SMEM bits ISA 12 does not define (or nv) are not decoded by the interpreter");
+        }
+
+        int soffset = Sr((int)(w1 >> 25) & 0x7F), immediate = (int)(w1 << 8) >> 8, scope = (int)(w0 >> 21) & 3;
+        bool register = soffset != Null;
+        if (register && immediate != 0)
+        {
+            throw Refuse(offset, $"{w0:X8} {w1:X8}", "SMEM with both a register and an immediate offset is not decoded by the interpreter");
+        }
+
+        return new GcnInstruction
+        {
+            Offset = offset,
+            Size = 8,
+            Opcode = opcode,
+            Cpu = cpu,
+            Word0 = w0,
+            Word1 = w1,
+            A = ((int)w0 & 0x3F) << 1,
+            D = Sr((int)(w0 >> 6) & 0x7F),
+            Scope = scope,
+            Glc = scope >= 2,
+            Imm = !register,
+            MemoryOffset = register ? soffset : immediate,
+        };
+    }
+
+    // ISA 12's VFLAT, VSCRATCH and VGLOBAL (AMD's RDNA 4 ISA file), three words: saddr 6:0 (null: off), nv 7, the opcode
+    // 21:14; vdst 7:0, sve 17, scope 19:18, th 22:20, vsrc 30:23; vaddr 7:0 and the offset 31:8 (24 bits, signed). A
+    // load's device scope (or wider) and an atomic's TH_ATOMIC_RETURN are glc for the model.
+    private GcnInstruction Gfx12Flat(int offset, uint w0, uint w1, uint w2, bool hasW2, GcnFormat format, int code)
+    {
+        string words = $"{w0:X8} {w1:X8} {w2:X8}";
+        Need(hasW2, offset, w0, format.ToString().ToUpperInvariant());
+        if ((w0 & (1u << 7)) != 0 || (w0 & 0x3F00) != 0 || (w1 & (1u << 17 | 0x1FF00u | 1u << 31)) != 0)
+        {
+            throw Refuse(offset, words, "ISA 12 FLAT with nv, sve or a reserved bit set is not decoded by the interpreter");
+        }
+
+        var opcode = Opcode(format, code, offset, words);
+        int th = (int)(w1 >> 20) & 7, scope = (int)(w1 >> 18) & 3;
+        bool atomic = opcode.GlcSlots is not null;
+        if (th != 0 && !(atomic && th == 1))
+        {
+            throw Refuse(offset, words, $"temporal hint {th} is not decoded by the interpreter (an atomic's TH_ATOMIC_RETURN alone)");
+        }
+
+        int saddr = (int)w0 & 0x7F;
+        return new GcnInstruction
+        {
+            Offset = offset,
+            Size = 12,
+            Opcode = opcode,
+            Cpu = cpu,
+            Word0 = w0,
+            Word1 = w1,
+            MemoryOffset = (int)w2 >> 8,
+            Scope = scope,
+            Glc = atomic ? th == 1 : scope >= 2,
+            A = 256 + ((int)w2 & 0xFF),
+            S0 = 256 + ((int)(w1 >> 23) & 0xFF),
+            D = 256 + ((int)w1 & 0xFF),
+            SAddr = format == GcnFormat.Flat || Sr(saddr) == Null ? -1 : saddr,
+        };
+    }
+
     // MUBUF (0xE0): the cache invalidations alone (buffer_gl0_inv, buffer_gl1_inv), which take no operands.
     private GcnInstruction RdnaMubuf(int offset, uint w0, uint w1, int code)
     {
@@ -176,6 +262,29 @@ internal static partial class GcnOpcodeTable
     {
         internal static readonly FrozenDictionary<string, string> Renamed = new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            // gfx12's (the float minimum and maximum: IEEE 754-2019's minimumNumber and maximumNumber, as gfx9's IEEE mode
+            // gives them for quiet NaNs).
+            ["s_add_co_u32"] = "s_add_u32",
+            ["s_sub_co_u32"] = "s_sub_u32",
+            ["s_add_co_i32"] = "s_add_i32",
+            ["s_sub_co_i32"] = "s_sub_i32",
+            ["s_add_co_ci_u32"] = "s_addc_u32",
+            ["s_sub_co_ci_u32"] = "s_subb_u32",
+            ["s_wait_alu"] = "s_waitcnt_depctr",
+            ["v_max_num_f32"] = "v_max_f32",
+            ["v_min_num_f32"] = "v_min_f32",
+            ["v_max_num_f16"] = "v_max_f16",
+            ["v_min_num_f16"] = "v_min_f16",
+            ["v_max_num_f64"] = "v_max_f64",
+            ["v_min_num_f64"] = "v_min_f64",
+            ["v_med3_num_f32"] = "v_med3_f32",
+            ["v_med3_num_f16"] = "v_med3_f16",
+            ["v_max3_num_f32"] = "v_max3_f32",
+            ["v_min3_num_f32"] = "v_min3_f32",
+            ["v_max3_num_f16"] = "v_max3_f16",
+            ["v_min3_num_f16"] = "v_min3_f16",
+            ["v_pk_max_num_f16"] = "v_pk_max_f16",
+            ["v_pk_min_num_f16"] = "v_pk_min_f16",
             ["v_add_nc_u32"] = "v_add_u32",
             ["v_sub_nc_u32"] = "v_sub_u32",
             ["v_subrev_nc_u32"] = "v_subrev_u32",

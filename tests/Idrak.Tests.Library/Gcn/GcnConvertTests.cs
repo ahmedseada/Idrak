@@ -9,7 +9,7 @@ using Idrak.Tests.Gcn;
 // HIP's copies between element types in GCN (GcnKernels.Convert.cs), run by the GCN interpreter against the CPU's own
 // Copy between storages of the same types, word for word: every float16 and bfloat16 code read to float32, float32's
 // rounding edges written to float16, bfloat16 and int32 (an odd count, so the last 16-bit word's other half stays), int32's
-// edges read. Each on gfx90c, gfx906, gfx1030 and gfx1100 (assembled with the attention and shape kernels), on two grids
+// edges read. Each on gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (assembled with the attention and shape kernels), on two grids
 // and wave orders to give the same bits.
 internal abstract partial class Tests
 {
