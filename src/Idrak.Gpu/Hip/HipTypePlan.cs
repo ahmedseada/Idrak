@@ -78,8 +78,9 @@ internal sealed class HipTypePlan
     private static int s_count;
 
     // The description's plans of fewer units a pattern (rows not a whole number of its own patterns): the one of half its
-    // pattern's units first, then a quarter's; made the first time a row asks (For), each a plan of its own number.
-    private readonly HipTypePlan?[] _narrower = new HipTypePlan?[2];
+    // pattern's units first, then a quarter's, and so on down to the fewest (FewestPattern); made the first time a row asks
+    // (For), each a plan of its own number. Empty for a plan of fewer units a pattern itself.
+    private readonly HipTypePlan?[] _narrower;
 
     private HipTypePlan(TypeDescription d, int pattern = 0, HipTypePlan? main = null)
     {
@@ -91,6 +92,13 @@ internal sealed class HipTypePlan
         UnitBytes = d.UnitBytes;
         Pattern = pattern > 0 ? pattern : PatternOf(d.UnitValues, d.UnitBytes);
         (PatternValues, PatternBytes) = (Pattern * d.UnitValues, Pattern * d.UnitBytes);
+        int halvings = 0;
+        for (int p = Pattern, fewest = FewestPattern(d.UnitValues, d.UnitBytes); main is null && p % 2 == 0 && p / 2 >= fewest; p /= 2)
+        {
+            halvings++;
+        }
+
+        _narrower = new HipTypePlan?[halvings];
         NamePart = main is null
             ? string.Create(CultureInfo.InvariantCulture, $"{KeyNumber:x8}")
             : string.Create(CultureInfo.InvariantCulture, $"{KeyNumber:x8}_p{Pattern}");
@@ -111,8 +119,9 @@ internal sealed class HipTypePlan
     /// <summary>
     /// The plan that reads rows of <paramref name="k"/> values: this one where a row is a whole number of its patterns (<see cref="Holds"/>); else, for the
     /// description's own plan and a row of whole units, its plan of the most units a pattern (half its own, then a quarter,
-    /// never fewer than the smallest pattern: 32 values where units of fewer divide 32) that divide a row's units, whose
-    /// patterns need not be whole words (read where they start, <see cref="WordPatterns"/>); null where none reads it.
+    /// and so on, never fewer than one unit, nor, where units of fewer than 32 values divide 32, fewer than make whole
+    /// words: 16 bfloat16 values' row two patterns of 8) that divide a row's units, whose patterns need not be whole words
+    /// (read where they start, <see cref="WordPatterns"/>); null where none reads it.
     /// </summary>
     public HipTypePlan? For(int k)
     {
@@ -126,8 +135,8 @@ internal sealed class HipTypePlan
             return null;
         }
 
-        int units = k / UnitValues, smallest = SmallestPattern(UnitValues);
-        for (int i = 0, pattern = Pattern / 2; i < _narrower.Length && pattern >= smallest; i++, pattern /= 2)
+        int units = k / UnitValues;
+        for (int i = 0, pattern = Pattern / 2; i < _narrower.Length; i++, pattern /= 2)
         {
             if (units % pattern == 0)
             {
@@ -190,6 +199,73 @@ internal sealed class HipTypePlan
     /// <summary>Whether a row of <paramref name="k"/> values is read: a whole number of patterns (a periodic plan's row one unit).</summary>
     public bool Holds(int k) => k > 0 && k % PatternValues == 0 && k % UnitValues == 0 && (!Periodic || k == UnitValues);
 
+    /// <summary>The values a lane of a split pattern takes in a run (<see cref="SplitSteps"/>): four, one 16-byte read of x.</summary>
+    internal const int SplitRun = 4;
+
+    /// <summary>
+    /// Where a pattern shared by <paramref name="split"/> lanes puts each lane's values (GcnKernels' split few-row
+    /// kernels): lane t takes runs of <see cref="SplitRun"/> values, value c · 4 · split + 4t + i (i &lt; 4) of each run c,
+    /// and decodes them as lane 0's values at the same places, each code field (by its index among a value's fields)
+    /// that many bits further on (the result's item at that index: a whole number of words), the factors at lane 0's own
+    /// (a run of every lane within one chunk of each). Null where the pattern does not lie so: a periodic plan or one not
+    /// on whole words, runs that do not tile the pattern, a code read as several values or a radix's digits, values of other field lists, a
+    /// field a lane's offset does not move alike for every value or by whole words, a factor whose chunk differs between
+    /// the lanes of a run or that reads a value at a time.
+    /// </summary>
+    public int[]? SplitSteps(int split)
+    {
+        if (!Readable || Periodic || !WordPatterns || split < 2 || PatternValues % (SplitRun * split) != 0 || Code.Width != 1 || Fields.Length != PatternValues)
+        {
+            return null;
+        }
+
+        int count = Fields[0].Length;
+        var steps = new int[count];
+        for (int j = 0; j < count; j++)
+        {
+            int? step = null;
+            for (int c = 0; c < PatternValues; c += SplitRun * split)
+            {
+                for (int i = 0; i < SplitRun; i++)
+                {
+                    var first = Fields[c + i];
+                    for (int t = 1; t < split; t++)
+                    {
+                        var other = Fields[c + SplitRun * t + i];
+                        if (first.Length != count || other.Length != count || first[j].Radix != 0 || other[j].Radix != 0 || first[j].Bits != other[j].Bits
+                            || first[j].Low != other[j].Low)
+                        {
+                            return null;
+                        }
+
+                        int moved = 8 * (other[j].Byte - first[j].Byte) + other[j].Shift - first[j].Shift;
+                        if (moved % t != 0 || (step ??= moved / t) != moved / t)
+                        {
+                            return null;
+                        }
+                    }
+                }
+            }
+
+            if (step is not int s || s <= 0 || s % 32 != 0)
+            {
+                return null;
+            }
+
+            steps[j] = s;
+        }
+
+        foreach (var factor in Scales.Concat(Mins))
+        {
+            if (factor.Fixed || factor.Number.Width > 1 || factor.Values % (SplitRun * split) != 0)
+            {
+                return null;                                                // a run's lanes would read another chunk, or a value's own
+            }
+        }
+
+        return steps;
+    }
+
     /// <summary>How a value's code becomes its number.</summary>
     public HipNumber Code { get; private set; }
 
@@ -210,6 +286,11 @@ internal sealed class HipTypePlan
 
     // The fewest units a pattern takes: 32 values where units of fewer divide 32, else one unit.
     private static int SmallestPattern(int values) => values < 32 && 32 % values == 0 ? 32 / values : 1;
+
+    // The fewest units a plan of fewer units a pattern takes (For): where units of fewer than 32 values divide 32, the
+    // fewest whose bytes are whole words (a row of them whole words, as the description's own patterns are), else one unit.
+    private static int FewestPattern(int values, int bytes) =>
+        values < 32 && 32 % values == 0 ? Math.Min(SmallestPattern(values), bytes % 4 == 0 ? 1 : bytes % 2 == 0 ? 2 : 4) : 1;
 
     // Units a pattern takes (see Pattern).
     private static int PatternOf(int values, int bytes)

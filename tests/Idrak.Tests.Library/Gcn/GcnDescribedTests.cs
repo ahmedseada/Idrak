@@ -20,7 +20,8 @@ internal abstract partial class Tests
         ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter), and over a gain kept as bfloat16 and as float8_e4m3 the bits over the gain's float32 values; for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030, gfx1100 and gfx1151; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
         ("gcn kernels: described: a mixture's experts kept as stored (3 experts of 5, 0 and 3 rows, the launch's experts in grid z and their groups of rows in grid y, each expert's weights from the arguments' table, its rows from int32 offsets): each expert's rows of the product the few-row kernel's over just those rows, and of the gate/up pair (SiLU, tanh GELU, ReLU, tanh · sigmoid) HIP's GatedActivation of those, bit for bit, for q4_k, q8_0, iq2_xs and bfloat16 on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedExperts),
         ("gcn kernels: described: the input's gradient through a stored weight (dx += dy · W, W as stored: a lane a chunk of a pattern of W's columns, W's rows in order, one fused multiply-add a term; 3 rows of dy in a launch of 4, 11 in launches of 8) within 1e-5 of the float64 sum's terms' magnitudes (dx's start among them), the same bits under two wave orders, for q4_k, q8_0, iq2_xs, tq1_0, the types read a value at a time (bfloat16, float16, float8 e4m3 and e5m2) and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedGradient),
-        ("gcn kernels: described: rows of whole units but not whole patterns (q8_0's 34-byte units an odd number of them, mxfp4's 17-byte ones not a multiple of 4, every built-in type whose pattern is doubled to whole words: a pattern and a half, and a pattern and a quarter) are read by the type's plan of fewer units a pattern, made once, whose patterns need not start on whole words: by the few-row kernels (3 rows in launches of 4 with 8 lanes a row, 8 in launches of 8 with 64), the tiled kernel (70 rows), the gather and the gradient, each within the bounds of the tests above, on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedOddUnits),
+        ("gcn kernels: described: rows of whole units but not whole patterns (q8_0's 34-byte units an odd number of them, mxfp4's 17-byte ones not a multiple of 4, every built-in type whose pattern is doubled to whole words: a pattern and a half, and a pattern and a quarter; the one-value types' rows of 8, 16 and 24 values, whole words below their pattern of 32) are read by the type's plan of fewer units a pattern (the one-value types' of 8 and 16 units; a row not of whole words by none), made once, whose patterns need not start on whole words: by the few-row kernels (3 rows in launches of 4 with 8 lanes a row, 8 in launches of 8 with 64), the tiled kernel (70 rows, where a row is whole steps of 32 values), the gather and the gradient, each within the bounds of the tests above, on gfx90c, gfx1030, gfx1100 and gfx1151", GcnDescribedOddUnits),
+        ("gcn kernels: described: the few-row kernels whose row's lanes share each pattern among 4, 8 or 16 of them (lane t of a pattern its runs of four values, its code fields that many steps further on, the factors at lane 0's places), for every built-in type whose patterns lie so (q4_k's and q8_0's among them; rows of five patterns, 1, 3 and 8 rows of x in launches of 1, 4 and 8, the fewest lanes a row that hold the split and 64): each output within 1e-5 of its terms' magnitudes of the float64 product, the same bits under two wave orders; q4_k's and q8_0's over x holding an infinity and a NaN where the lanes past a row's patterns read (16 lanes a row, 4 a pattern): the float64 product's NaNs and infinities, its finite outputs within 1e-5; on gfx90c, gfx1030, gfx1100 and gfx1151; the types that do not split named", GcnDescribedSplit),
     ];
 
     // The interpreter's targets of the described kernels: gfx9's, ISA 10.3's and ISA 11's families, ISA 11.5 among gfx11's.
@@ -111,6 +112,98 @@ internal abstract partial class Tests
         Check(read.Count >= 10, $"HIP's plan reads only {read.Count} built-in types: {string.Join(", ", read)}; not: {string.Join("; ", unread)}");
         Console.WriteLine($"    read: {string.Join(", ", read)}");
         Console.WriteLine($"    not read: {(unread.Count == 0 ? "none" : string.Join("; ", unread))}");
+    }
+
+    internal static void GcnDescribedSplit(Device device)
+    {
+        if (!FirstRun(nameof(GcnDescribedSplit)))
+        {
+            return;
+        }
+
+        _ = device;
+        var random = new Random(47);
+        var shared = new List<string>();
+        var single = new List<string>();
+        int target = 0;
+        int[] lanes = [.. GcnKernels.DescribedLanes];
+        (int M, int Rows)[] launches = [(1, 1), (3, 4), (8, 8)];
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            var plan = HipTypePlan.Of(type.Description);
+            if (type.Native == NativeKind.Float32 || !plan.Readable)
+            {
+                continue;
+            }
+
+            int[] splits = [.. GcnKernels.DescribedSplits.ToArray().Where(split => plan.SplitSteps(split) is not null)];
+            if (splits.Length == 0)
+            {
+                single.Add(type.Name);
+                continue;
+            }
+
+            // Five patterns a row: rounds past the first, and a last one with lanes past the row's patterns.
+            const int N = 37;
+            int k = plan.PatternValues * 5;
+            var (stored, weights) = DescribedWeights(type, N, k, random);
+            var isa = GcnIsaVersion.Parse(DescribedTargets[target++ % DescribedTargets.Length]);
+            double worst = 0;
+            int launch = target;
+            foreach (int split in splits)
+            {
+                // The fewest lanes a row that hold the split, and 64.
+                int fewest = lanes.First(l => l >= split);
+                int[] counts = fewest == 64 ? [64] : [fewest, 64];
+                foreach (int l in counts)
+                {
+                    Check(GcnKernels.DescribedSplitOffered(plan, l, split), $"{type.Name}: {l} lanes a row not offered a pattern among {split} of them");
+                    var (m, rows) = launches[launch++ % launches.Length];
+                    int perBlock = GcnKernels.DescribedRowsPerBlock(l);
+                    worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedRowsKernel(plan, rows, l, split), isa, stored, weights, random, m, N, k,
+                        ((N + perBlock - 1) / perBlock, (m + rows - 1) / rows)));
+                }
+            }
+
+            if (type.Name is "q4_k" or "q8_0")
+            {
+                // Two patterns a row (three for q8_0's): of a row's 4 patterns a round, the last ones past it.
+                int specialsK = plan.PatternValues * (type.Name == "q4_k" ? 2 : 3);
+                DescribedSpecials(type, plan, isa, DescribedWeights(type, N, specialsK, random).Stored, N, specialsK, random, lanes: 16, split: 4);
+            }
+
+            shared.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} among {string.Join("/", splits)} ({isa}, up to {worst:E1})"));
+        }
+
+        Check(shared.Any(t => t.StartsWith("q4_k ", StringComparison.Ordinal)) && shared.Any(t => t.StartsWith("q8_0 ", StringComparison.Ordinal)),
+            $"q4_k's or q8_0's patterns are not shared: {string.Join(", ", shared)}; not: {string.Join(", ", single)}");
+        Console.WriteLine($"    shared: {string.Join(", ", shared)}");
+        Console.WriteLine($"    a lane a pattern only: {(single.Count == 0 ? "none" : string.Join(", ", single))}");
+    }
+
+    // n rows of k values of `type`, as the type writes random values (random bytes where it writes none), and their decoded values.
+    private static (byte[] Stored, double[] Weights) DescribedWeights(IElementType type, int n, int k, Random random)
+    {
+        long bytes = type.ByteCount((long)n * k);
+        var stored = new byte[(bytes + 3) / 4 * 4];
+        if (type.Unwritable is null)
+        {
+            var values = new float[n * k];
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] = (float)(random.NextDouble() * 2 - 1);
+            }
+
+            type.Write(values, stored.AsSpan(0, (int)bytes));
+        }
+        else
+        {
+            random.NextBytes(stored.AsSpan(0, (int)bytes));
+        }
+
+        var weights = new double[(long)n * k];
+        type.Read(stored.AsSpan(0, (int)bytes), weights);
+        return (stored, weights);
     }
 
     internal static void GcnDescribedGroups(Device device)
@@ -464,9 +557,55 @@ internal abstract partial class Tests
         var read = new List<string>();
         const int N = 37;
         int target = 0;
+        // Rows of k values by `plan`: the few-row kernels, the tile where a row is whole steps, the gather and the gradient.
+        void Case(IElementType type, HipTypePlan plan, int k)
+        {
+            var (stored, weights) = DescribedWeights(type, N, k, random);
+            var isa = GcnIsaVersion.Parse(DescribedTargets[target++ % DescribedTargets.Length]);
+            double worst = 0;
+            foreach (var (lanes, m, rows) in ((int, int, int)[])[(8, 3, 4), (64, 8, 8)])
+            {
+                int perBlock = GcnKernels.DescribedRowsPerBlock(lanes);
+                worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedRowsKernel(plan, rows, lanes), isa, stored, weights, random, m, N, k,
+                    ((N + perBlock - 1) / perBlock, (m + rows - 1) / rows)));
+            }
+
+            if (GcnKernels.DescribedTiles(plan) && k % GcnKernels.DescribedDepth == 0)
+            {
+                const int M = 70;
+                int tiles = GcnKernels.DescribedTile;
+                worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedTileKernel(plan), isa, stored, weights, random, M, N, k,
+                    ((N + tiles - 1) / tiles, (M + tiles - 1) / tiles)));
+            }
+
+            DescribedGatherCase(type.Name, plan, isa, stored, weights, random, N, k);
+            DescribedGradientCase(type.Name, plan, isa, stored, weights, random, N, k);
+            read.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} of {k} by {plan.Pattern} unit{(plan.Pattern == 1 ? "" : "s")}{(plan.WordPatterns ? "" : ", not words")} ({isa}, up to {worst:E1})"));
+        }
+
         foreach (var type in BuiltInTypes.All.Types)
         {
             var main = HipTypePlan.Of(type.Description);
+            if (type.Native != NativeKind.Float32 && main.Readable && !main.Periodic && main.UnitValues == 1)
+            {
+                // One-value units: rows below 32 values of whole words (8, 16 and 24 values) by the plans of 8 and 16 units a
+                // pattern; a row of fewer bytes than a word's multiple read by none.
+                foreach (int k in (int[])[8, 16, 24])
+                {
+                    var plan = main.For(k);
+                    int pattern = k == 16 ? 16 : 8;
+                    Check(plan is not null && ReferenceEquals(plan.Main, main) && ReferenceEquals(main.For(k), plan) && plan.Pattern == pattern && plan.Holds(k) && plan.Readable,
+                        $"{type.Name}: rows of {k} values read by the plan of {pattern} units a pattern, made once ({plan?.Pattern})");
+                    if (plan is not null)
+                    {
+                        Case(type, plan, k);
+                    }
+                }
+
+                int unitsAWord = main.UnitBytes % 4 == 0 ? 1 : main.UnitBytes % 2 == 0 ? 2 : 4;
+                Check(unitsAWord == 1 || main.For(unitsAWord / 2) is null, $"{type.Name}: a row of {unitsAWord / 2} values (not whole words) read by a plan");
+            }
+
             int smallest = main.UnitValues < 32 && 32 % main.UnitValues == 0 ? 32 / main.UnitValues : 1;
             if (type.Native == NativeKind.Float32 || !main.Readable || main.Periodic || main.Pattern == smallest)
             {
@@ -486,55 +625,16 @@ internal abstract partial class Tests
                 Check(!main.Holds(k) && plan is not null && !ReferenceEquals(plan, main) && ReferenceEquals(plan.Main, main) && ReferenceEquals(main.For(k), plan)
                     && plan.Pattern == main.Pattern / fraction && plan.Holds(k) && plan.Readable && plan.NamePart != main.NamePart && plan.Number != main.Number,
                     $"{type.Name}: rows of {k} values ({k / main.UnitValues} units, patterns of {main.Pattern}) read by the plan of {main.Pattern / fraction} units a pattern, made once ({plan?.Pattern})");
-                if (plan is null)
+                if (plan is not null)
                 {
-                    continue;
+                    Case(type, plan, k);
                 }
-
-                long bytes = type.ByteCount((long)N * k);
-                var stored = new byte[(bytes + 3) / 4 * 4];
-                if (type.Unwritable is null)
-                {
-                    var values = new float[N * k];
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        values[i] = (float)(random.NextDouble() * 2 - 1);
-                    }
-
-                    type.Write(values, stored.AsSpan(0, (int)bytes));
-                }
-                else
-                {
-                    random.NextBytes(stored.AsSpan(0, (int)bytes));
-                }
-
-                var weights = new double[(long)N * k];
-                type.Read(stored.AsSpan(0, (int)bytes), weights);
-                var isa = GcnIsaVersion.Parse(DescribedTargets[target++ % DescribedTargets.Length]);
-                double worst = 0;
-                foreach (var (lanes, m, rows) in ((int, int, int)[])[(8, 3, 4), (64, 8, 8)])
-                {
-                    int perBlock = GcnKernels.DescribedRowsPerBlock(lanes);
-                    worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedRowsKernel(plan, rows, lanes), isa, stored, weights, random, m, N, k,
-                        ((N + perBlock - 1) / perBlock, (m + rows - 1) / rows)));
-                }
-
-                if (GcnKernels.DescribedTiles(plan) && k % GcnKernels.DescribedDepth == 0)
-                {
-                    const int M = 70;
-                    int tiles = GcnKernels.DescribedTile;
-                    worst = Math.Max(worst, DescribedCase(type.Name, plan, GcnKernels.DescribedTileKernel(plan), isa, stored, weights, random, M, N, k,
-                        ((N + tiles - 1) / tiles, (M + tiles - 1) / tiles)));
-                }
-
-                DescribedGatherCase(type.Name, plan, isa, stored, weights, random, N, k);
-                DescribedGradientCase(type.Name, plan, isa, stored, weights, random, N, k);
-                read.Add(string.Create(CultureInfo.InvariantCulture, $"{type.Name} of {k} by {plan.Pattern} unit{(plan.Pattern == 1 ? "" : "s")}{(plan.WordPatterns ? "" : ", not words")} ({isa}, up to {worst:E1})"));
             }
         }
 
-        Check(read.Any(r => r.StartsWith("q8_0 of 96 by 1 unit", StringComparison.Ordinal)) && read.Any(r => r.StartsWith("mxfp4 of", StringComparison.Ordinal)),
-            $"q8_0's rows of 3 units and mxfp4's among the rows read: {string.Join(", ", read)}");
+        Check(read.Any(r => r.StartsWith("q8_0 of 96 by 1 unit", StringComparison.Ordinal)) && read.Any(r => r.StartsWith("mxfp4 of", StringComparison.Ordinal))
+            && read.Any(r => r.StartsWith("bfloat16 of 16 by 16 units", StringComparison.Ordinal)),
+            $"q8_0's rows of 3 units, mxfp4's and bfloat16's of 16 values among the rows read: {string.Join(", ", read)}");
         Console.WriteLine($"    read: {string.Join(", ", read)}");
     }
 
@@ -588,10 +688,11 @@ internal abstract partial class Tests
     // patterns reads, adding nothing) against the float64 product of x as it is and the decoded weights (the CPU's integer
     // lanes round x to int8 digits, an infinite x making its block's scale infinite: NaN where x as it is gives ±∞): each
     // output NaN where it is NaN, its infinity where it is infinite, else within 1e-5 of its terms' magnitudes; 8 lanes a
-    // row of 2 or 3 patterns, so most of a row's lanes are past its patterns.
-    private static void DescribedSpecials(IElementType type, HipTypePlan plan, GcnIsaVersion isa, byte[] stored, int n, int k, Random random)
+    // row of 2 or 3 patterns, so most of a row's lanes are past its patterns (`lanes` and `split`: the kernel's lanes a row
+    // and the lanes a pattern among them).
+    private static void DescribedSpecials(IElementType type, HipTypePlan plan, GcnIsaVersion isa, byte[] stored, int n, int k, Random random, int lanes = 8, int split = 1)
     {
-        const int M = 3, Rows = 4, Lanes = 8;
+        const int M = 3, Rows = 4;
         var xs = new float[M * k];
         for (int i = 0; i < xs.Length; i++)
         {
@@ -601,8 +702,8 @@ internal abstract partial class Tests
         (xs[k - 3], xs[2 * k - 2]) = (float.PositiveInfinity, float.NaN);       // row 0's last pattern an infinity, row 1's a NaN
         var weights = new double[(long)n * k];
         type.Read(stored.AsSpan(0, (int)type.ByteCount((long)n * k)), weights);
-        int units = k / plan.PatternValues, rowBytes = (int)plan.RowBytes(k), perBlock = GcnKernels.DescribedRowsPerBlock(Lanes);
-        var kernel = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, Lanes), isa);
+        int units = k / plan.PatternValues, rowBytes = (int)plan.RowBytes(k), perBlock = GcnKernels.DescribedRowsPerBlock(lanes);
+        var kernel = DescribedImage(GcnKernels.DescribedRowsKernel(plan, Rows, lanes, split), isa);
         var got = DescribedRun(kernel, plan, (memory, tables) =>
         {
             ulong xa = memory.Map<float>("x", xs), wa = memory.Map<byte>("w", stored), ya = memory.Map<float>("y", new float[M * n]);
@@ -623,7 +724,7 @@ internal abstract partial class Tests
                 float a = got[r * n + c];
                 bool same = double.IsNaN(sum) ? float.IsNaN(a) : double.IsInfinity(sum) ? a == (float)sum
                     : float.IsFinite(a) && Math.Abs(a - sum) <= 1e-5 * Math.Max(magnitude, double.Epsilon);
-                Check(same, $"{type.Name} ({isa}): y[{r}, {c}] is {a:R} over x with an infinity and a NaN, the float64 product {sum:R}");
+                Check(same, $"{type.Name} ({isa}, {kernel.Name}): y[{r}, {c}] is {a:R} over x with an infinity and a NaN, the float64 product {sum:R}");
             }
         }
     }

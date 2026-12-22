@@ -24,10 +24,14 @@ internal sealed unsafe partial class HipBackend
     // The kernels' places in a type's state: the few-row lanes (rows' index · 4 + lanes' index, below 16), the tile, the
     // gather; then the grouped kernels of 2 and of 3 weights (16 lanes each), the gate/up pair's of each activation (16
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
-    // of each activation (16 lanes each), and the stored gradient's of each launch's rows (4).
+    // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), and the few-row lanes whose
+    // patterns a row's lanes share (16 lanes for each of GcnKernels.DescribedSplits).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
-        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedKernelSlots = DescribedGradientFirst + 4;
+        DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedKernelSlots = DescribedSplitFirst + 48;
+
+    // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's too.
+    private static int RowsPlace(int lane) => lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
 
     // A group's lanes: each product by its own measured lane (Split), or 1 + a few-row lane's place (the grouped kernel).
     private const int Split = 0;
@@ -136,7 +140,10 @@ internal sealed unsafe partial class HipBackend
 
     // The lanes of a product of m rows over rows of `units` patterns, the formula's first: few rows, the launch of the
     // fewest rows that hold m with each number of lanes a row (the formula's: the most whose lanes the patterns fill, at
-    // least 8); more, the tile (where it fits) and the few-row kernel of 8 rows with each number of lanes.
+    // least 8); more, the tile (where its patterns fit its steps and a row is whole steps) and the few-row kernel of 8 rows
+    // with each number of lanes; then, for a plan (not a group's lanes), those few-row launches whose row's lanes share
+    // each pattern among 4, 8 or 16 of them where its patterns lie so (GcnKernels.DescribedSplitOffered), a lane a
+    // pattern's kept beside them for the measurement to choose.
     private static int[] DescribedLanes(HipTypePlan? plan, int m, int units)
     {
         var lanes = GcnKernels.DescribedLanes;
@@ -153,8 +160,8 @@ internal sealed unsafe partial class HipBackend
             r = rows[i] >= m ? i : r;
         }
 
-        var list = new List<int>(lanes.Length + 1);
-        if (m > rows[^1] && plan is not null && GcnKernels.DescribedTiles(plan))
+        var list = new List<int>(4 * lanes.Length + 1);
+        if (m > rows[^1] && plan is not null && GcnKernels.DescribedTiles(plan) && (long)units * plan.PatternValues % GcnKernels.DescribedDepth == 0)
         {
             list.Add(DescribedTileLane);
         }
@@ -165,6 +172,18 @@ internal sealed unsafe partial class HipBackend
             if (l != formula)
             {
                 list.Add(4 * r + l);
+            }
+        }
+
+        var splits = GcnKernels.DescribedSplits;
+        for (int s = 0; plan is not null && s < splits.Length; s++)
+        {
+            for (int l = 0; l < lanes.Length; l++)
+            {
+                if (GcnKernels.DescribedSplitOffered(plan, lanes[l], splits[s]))
+                {
+                    list.Add(DescribedSplitFirst + 16 * s + 4 * r + l);
+                }
             }
         }
 
@@ -234,7 +253,7 @@ internal sealed unsafe partial class HipBackend
         }
         else
         {
-            int rows = GcnKernels.DescribedRows[lane / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[lane % 4]);
+            int place = RowsPlace(lane), rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
             (blocksX, blocksY) = ((n + perBlock - 1) / perBlock, (m + rows - 1) / rows);
         }
 
@@ -269,7 +288,7 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                int place = lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
                     : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
@@ -277,6 +296,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
                     DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+                    >= DescribedSplitFirst => GcnKernels.DescribedRowsKernel(plan, rows, lanes, GcnKernels.DescribedSplits[(lane - DescribedSplitFirst) / 16]),
                     >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
                     >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
                     >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),

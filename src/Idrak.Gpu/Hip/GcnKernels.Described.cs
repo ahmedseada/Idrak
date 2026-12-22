@@ -24,7 +24,7 @@ namespace Idrak.Gpu.Hip;
 //   32 values, or the patterns 32 values take), the other three read x's 64 rows of the step into LDS; then every
 //   work-item adds its 4 × 4 outputs' 32 products in k's order (ds_read_b128 a step). Each output's sum is over k in
 //   order: the same bits on every grid. Taken where a pattern's values are a whole number of steps or a step a whole
-//   number of patterns. Grid: x = ⌈n / 64⌉, y = ⌈m / 64⌉.
+//   number of patterns, and a row a whole number of steps. Grid: x = ⌈n / 64⌉, y = ⌈m / 64⌉.
 //
 // A pattern is read from its first byte on: its words loaded as they are first needed (a pattern not on a whole word,
 // from the word below its first byte and joined in pairs by its byte's shift: v_alignbit_b32; a word past its last byte
@@ -60,9 +60,20 @@ internal static partial class GcnKernels
     internal static bool DescribedTiles(HipTypePlan plan) =>
         plan.PatternValues % DescribedDepth == 0 || DescribedDepth % plan.PatternValues == 0;
 
-    /// <summary>The name of <paramref name="plan"/>'s few-row kernel of <paramref name="rows"/> rows of x and <paramref name="lanes"/> lanes a row.</summary>
-    internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}");
+    /// <summary>
+    /// The name of <paramref name="plan"/>'s few-row kernel of <paramref name="rows"/> rows of x and <paramref name="lanes"/>
+    /// lanes a row, a pattern shared by <paramref name="split"/> of them (1: a lane a pattern).
+    /// </summary>
+    internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes, int split = 1) =>
+        split > 1 ? string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}_s{split}")
+            : string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}");
+
+    /// <summary>The lanes a few-row kernel may split a pattern among (HipTypePlan.SplitSteps), in the order its variants are numbered.</summary>
+    internal static ReadOnlySpan<int> DescribedSplits => [4, 8, 16];
+
+    /// <summary>Whether <paramref name="plan"/>'s few-row kernel of <paramref name="lanes"/> lanes a row splits a pattern among <paramref name="split"/> of them.</summary>
+    internal static bool DescribedSplitOffered(HipTypePlan plan, int lanes, int split) =>
+        split <= lanes && lanes % split == 0 && plan.SplitSteps(split) is not null;
 
     /// <summary>The name of <paramref name="plan"/>'s tiled kernel.</summary>
     internal static string DescribedTileName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_tile_{plan.NamePart}");
@@ -91,8 +102,12 @@ internal static partial class GcnKernels
     internal static string DescribedGatedName(HipTypePlan plan, int rows, int lanes, int activation) =>
         string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.NamePart}_m{rows}_l{lanes}");
 
-    /// <summary>The few-row kernel of <paramref name="plan"/> (see the file's header).</summary>
-    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes) => RowsKernel(plan, rows, lanes, 1, -1);
+    /// <summary>
+    /// The few-row kernel of <paramref name="plan"/> (see the file's header); <paramref name="split"/> over 1: a pattern
+    /// shared by that many of a row's lanes (DescribedSplitOffered), lane t of them decoding its runs of four values
+    /// (HipTypePlan.SplitSteps), so neighbouring lanes read neighbouring words of the pattern and of x.
+    /// </summary>
+    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes, int split = 1) => RowsKernel(plan, rows, lanes, 1, -1, split);
 
     /// <summary>
     /// The grouped few-row kernel of <paramref name="plan"/>: <paramref name="products"/> (2 or 3) weights of one type over
@@ -113,17 +128,22 @@ internal static partial class GcnKernels
 
     // The few-row kernels (see the file's header): one weight (products 1), a group of weights in one launch (2 or 3, the
     // blocks partitioned among them), or the gate/up pair (activation 0 to 3: both weights' rows by each lane).
-    private static GcnKernelSource RowsKernel(HipTypePlan plan, int rows, int lanes, int products, int activation)
+    private static GcnKernelSource RowsKernel(HipTypePlan plan, int rows, int lanes, int products, int activation, int split = 1)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
         {
             throw new ArgumentException($"No described few-row kernel of {rows} rows and {lanes} lanes for this type ({plan.Reason ?? "readable"}).");
         }
 
+        if (split > 1 && (products > 1 || activation >= 0 || !DescribedSplitOffered(plan, lanes, split)))
+        {
+            throw new ArgumentException($"No described few-row kernel of {lanes} lanes sharing a pattern among {split} of them for this type.");
+        }
+
         bool grouped = products > 1, gated = activation >= 0;
         int sets = gated ? 2 : 1;                                          // the sums a lane keeps for each row of x
         var w = new ProductWriter(gated ? DescribedGatedName(plan, rows, lanes, activation)
-            : grouped ? DescribedManyName(plan, rows, lanes, products) : DescribedRowsName(plan, rows, lanes));
+            : grouped ? DescribedManyName(plan, rows, lanes, products) : DescribedRowsName(plan, rows, lanes, split));
         // Each wave's own LDS: `sets · rows` rows of 128 floats (the tree's lanes past the stride read the upper half, never written).
         w.Head(grouped ? DescribedManyArguments : DescribedArguments, DescribedThreads, lds: 4 * sets * rows * 128 * 4, workgroupIds: 2);
         string m = w.Scalar("m"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
@@ -193,7 +213,7 @@ internal static partial class GcnKernels
 
         string rowOffset = w.V();
         w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
-        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0);
+        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0, split);
 
         // The row's first lane stores its sums (and the pair's act(gate) · up), the rows of W below n and of x below m.
         string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair();
@@ -236,10 +256,16 @@ internal static partial class GcnKernels
     // The few-row product's body (RowsKernel's, and the residual and norm pass's): each weight's sums of the lane's row of W
     // over the lane's patterns (the rounds below), then each row's lane sums by the LDS tree from `lds` on (the row's first
     // lane ends with the row's sums); the sums [weight, row of x].
+    // `split` over 1: a pattern shared by that many of the row's lanes (HipTypePlan.SplitSteps): the row's lanes take
+    // lanes / split patterns a round, lane t of a pattern its runs of four values c · 4 · split + 4t + i, each code field
+    // read from its region (the field index's step t times further on), the factors at lane 0's places, x 16 bytes at the
+    // run's own place; each lane's sum in its values' order, then the row's tree as for a lane a pattern.
     private static string[,] RowsProduct(IGcnText w, HipTypePlan plan, int rows, int lanes, string[] weights, string tables, string[] xRows, string rowOffset,
-        string units, string part, string lane, string wave, int lds)
+        string units, string part, string lane, string wave, int lds, int split = 1)
     {
         int sets = weights.Length, shift = BitOperations.Log2((uint)lanes);
+        int[]? steps = split > 1 ? plan.SplitSteps(split) ?? throw new ArgumentException($"This type's patterns are not shared among {split} lanes.") : null;
+        int groups = lanes / split, groupShift = BitOperations.Log2((uint)groups);
         string t = w.S();
         string[,] acc = new string[sets, rows];
         for (int s = 0; s < sets; s++)
@@ -260,13 +286,35 @@ internal static partial class GcnKernels
         var temps = new Temps(w);
         string lastUnit = w.S(), rounds = w.S();
         w.L($"s_sub_u32 {lastUnit}, {units}, 1");
-        w.L($"s_add_u32 {rounds}, {units}, {lanes - 1}");
-        w.L($"s_lshr_b32 {rounds}, {rounds}, {shift}                ; the rounds: the row's patterns over its lanes");
+        w.L($"s_add_u32 {rounds}, {units}, {groups - 1}");
+        w.L($"s_lshr_b32 {rounds}, {rounds}, {groupShift}                ; the rounds: the row's patterns over the patterns a round");
+
+        // A split lane's pattern among a round's (its first in `firstPattern`) and its place t in it: its runs of x 16 t bytes
+        // on, each code field index's region t steps on.
+        string firstPattern = part;
+        string? laneX = null;
+        string[]? laneBytes = null;
+        if (steps is not null)
+        {
+            string place = w.V();
+            firstPattern = w.V();
+            w.L($"v_lshrrev_b32_e32 {firstPattern}, {BitOperations.Log2((uint)split)}, {part}       ; the lane's pattern among a round's");
+            w.L($"v_and_b32_e32 {place}, {split - 1}, {part}               ; the lane's place in its pattern");
+            laneX = w.V();
+            w.L($"v_lshlrev_b32_e32 {laneX}, 4, {place}");
+            laneBytes = new string[steps.Length];
+            for (int j = 0; j < steps.Length; j++)
+            {
+                laneBytes[j] = w.V();
+                w.L($"v_mul_u32_u24_e32 {laneBytes[j]}, {Literal(steps[j] / 8)}, {place}");
+            }
+        }
+
         for (int s = 0; s < sets; s++)
         {
             string u = w.V(), round = w.S(), valid = w.SPair(), whole = w.SPair(), at = w.V(), head = w.NewLabel(), end = w.NewLabel();
             w.L($"s_mov_b32 {round}, 0");
-            w.L($"v_mov_b32_e32 {u}, {part}");
+            w.L($"v_mov_b32_e32 {u}, {firstPattern}");
             w.Label(head);
             w.L($"s_cmp_ge_u32 {round}, {rounds}");
             w.L($"s_cbranch_scc1 {end}");
@@ -276,8 +324,20 @@ internal static partial class GcnKernels
             w.L($"v_mul_u32_u24_e32 {offset}, {Literal(plan.PatternBytes)}, {at}");
             w.L($"v_add_u32_e32 {offset}, {rowOffset}, {offset}             ; the pattern's first byte");
             w.L($"v_mul_u32_u24_e32 {xOffset}, {Literal(4 * plan.PatternValues)}, {at}");
-            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset);
-            for (int v0 = 0; v0 < plan.PatternValues; v0 += 4)
+            string[]? laneOffsets = null;
+            if (laneBytes is not null)
+            {
+                w.L($"v_add_u32_e32 {xOffset}, {laneX}, {xOffset}              ; the lane's first run of x");
+                laneOffsets = new string[laneBytes.Length];
+                for (int j = 0; j < laneBytes.Length; j++)
+                {
+                    laneOffsets[j] = w.V();
+                    w.L($"v_add_u32_e32 {laneOffsets[j]}, {laneBytes[j]}, {offset}       ; code field {j}'s region of the lane");
+                }
+            }
+
+            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset, laneOffsets);
+            for (int v0 = 0; v0 < plan.PatternValues; v0 += 4 * split)
             {
                 w.Label(w.NewLabel());                                    // a block of four values: its loads' registers reused by the next
                 int count = Math.Min(4, plan.PatternValues - v0);
@@ -323,7 +383,7 @@ internal static partial class GcnKernels
                 w.L($"s_mov_b64 exec, {whole}");
             }
 
-            w.L($"v_add_u32_e32 {u}, {lanes}, {u}");
+            w.L($"v_add_u32_e32 {u}, {groups}, {u}");
             w.L($"s_add_u32 {round}, {round}, 1");
             w.L($"s_branch {head}");
             w.Label(end);
@@ -1238,6 +1298,12 @@ internal static partial class GcnKernels
         // is loaded with its run's other three, one global_load_dwordx4 a run (the 4-byte alignment a multi-word load needs
         // holds: the pattern starts on a whole word); 0 where its words are loaded one at a time.
         private readonly int _quads;
+
+        // A split lane's code fields (HipTypePlan.SplitSteps): field index j's words read from the region whose first byte
+        // is _laneOffsets[j] (the pattern's plus the lane's step), each word loaded once a region; null for a lane that reads
+        // its pattern itself.
+        private readonly string[]? _laneOffsets;
+        private readonly string?[][]? _laneWords;
         private readonly string?[][] _numbers;
         private readonly int[][] _numberChunk;
         private string? _minProduct;
@@ -1246,11 +1312,14 @@ internal static partial class GcnKernels
         /// <summary>
         /// A reader of the pattern whose first byte is <paramref name="offset"/> (a register) bytes past
         /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
-        /// factors count from it).
+        /// factors count from it). <paramref name="laneOffsets"/>, for a lane of a split pattern: each code field index's
+        /// region, its first byte the lane's step past the pattern's (HipTypePlan.SplitSteps), the value asked being lane
+        /// 0's place.
         /// </summary>
-        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset)
+        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, string[]? laneOffsets = null)
         {
             (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
+            _laneOffsets = laneOffsets;
             // The bytes the pattern's fields and factors reach (a periodic plan's fields may start past its stride's first).
             int extent = plan.PatternBytes;
             foreach (var f in plan.Fields.SelectMany(v => v).Concat(plan.Scales.Concat(plan.Mins).Where(f => !f.Fixed).SelectMany(f => f.Chunks.SelectMany(c => c))))
@@ -1260,6 +1329,15 @@ internal static partial class GcnKernels
 
             int words = (extent + 3) / 4;
             _words = new string?[words + 1];
+            if (laneOffsets is not null)
+            {
+                _laneWords = new string?[laneOffsets.Length][];
+                for (int j = 0; j < laneOffsets.Length; j++)
+                {
+                    _laneWords[j] = new string?[words + 1];
+                }
+            }
+
             _quads = plan.WordPatterns && !plan.Periodic && plan.PatternBytes % 16 == 0 ? plan.PatternBytes / 16 : 0;
             _physical = new string?[words + 2];
             _unitWords = new string?[plan.Periodic ? 64 : 0];
@@ -1284,8 +1362,15 @@ internal static partial class GcnKernels
         }
 
         // Word i of the pattern (its bytes 4i to 4i + 3; bytes past the pattern read as whatever the next word holds, or 0).
-        private string Word(int i, bool unit = false)
+        // `region` 0 or more: word i of a split lane's region of that code field index (a word at a time: a lane's words of a
+        // region lie apart, its pattern's other lanes reading the words between them).
+        private string Word(int i, bool unit = false, int region = -1)
         {
+            if (region >= 0 && _laneOffsets is not null)
+            {
+                return _laneWords![region][i] ??= LoadWord(_laneOffsets[region], i);
+            }
+
             if (unit)
             {
                 // A periodic plan's factor: word i of the unit (its units are whole words: WordPatterns).
@@ -1365,8 +1450,9 @@ internal static partial class GcnKernels
             return _physical[j] = word;
         }
 
-        // A field's bits (a radix's digit) in a fresh register (`unit`: from the unit's first byte).
-        private string Field(HipField f, bool unit = false)
+        // A field's bits (a radix's digit) in a fresh register (`unit`: from the unit's first byte; `region`: a split lane's
+        // code field index, Word's).
+        private string Field(HipField f, bool unit = false, int region = -1)
         {
             if (f.Radix != 0)
             {
@@ -1384,26 +1470,26 @@ internal static partial class GcnKernels
                 return d;
             }
 
-            return Bits(8 * f.Byte + f.Shift, f.Bits, unit);
+            return Bits(8 * f.Byte + f.Shift, f.Bits, unit, region);
         }
 
-        // Bits [bit, bit + count) of the pattern (count at most 32; `unit`: of the unit).
-        private string Bits(int bit, int count, bool unit = false)
+        // Bits [bit, bit + count) of the pattern (count at most 32; `unit`: of the unit; `region`: Word's).
+        private string Bits(int bit, int count, bool unit = false, int region = -1)
         {
             int i = bit >> 5, s = bit & 31;
             if (s == 0 && count == 32)
             {
-                return Word(i, unit);
+                return Word(i, unit, region);
             }
 
             string r = _t.Alu();
             if (s + count <= 32)
             {
-                _w.L($"v_bfe_u32 {r}, {Word(i, unit)}, {s}, {count}");
+                _w.L($"v_bfe_u32 {r}, {Word(i, unit, region)}, {s}, {count}");
                 return r;
             }
 
-            _w.L($"v_alignbit_b32 {r}, {Word(i + 1, unit)}, {Word(i, unit)}, {s}");
+            _w.L($"v_alignbit_b32 {r}, {Word(i + 1, unit, region)}, {Word(i, unit, region)}, {s}");
             if (count < 32)
             {
                 _w.L($"v_bfe_u32 {r}, {r}, 0, {count}");
@@ -1412,25 +1498,26 @@ internal static partial class GcnKernels
             return r;
         }
 
-        // A code or a factor's bits: its fields joined, the lowest first (`unit`: from the unit's first byte).
-        private string Joined(HipField[] fields, bool unit = false)
+        // A code or a factor's bits: its fields joined, the lowest first (`unit`: from the unit's first byte; `code`: a value's
+        // code, whose fields a split lane reads from its regions).
+        private string Joined(HipField[] fields, bool unit = false, bool code = false)
         {
-            string code = Field(fields[0], unit);
+            string joinedCode = Field(fields[0], unit, code ? 0 : -1);
             if (fields[0].Low != 0)
             {
                 string moved = _t.Alu();
-                _w.L($"v_lshlrev_b32_e32 {moved}, {fields[0].Low}, {code}");
-                code = moved;
+                _w.L($"v_lshlrev_b32_e32 {moved}, {fields[0].Low}, {joinedCode}");
+                joinedCode = moved;
             }
 
             for (int p = 1; p < fields.Length; p++)
             {
                 string joined = _t.Alu();
-                _w.L($"v_lshl_or_b32 {joined}, {Field(fields[p], unit)}, {fields[p].Low}, {code}");
-                code = joined;
+                _w.L($"v_lshl_or_b32 {joined}, {Field(fields[p], unit, code ? p : -1)}, {fields[p].Low}, {joinedCode}");
+                joinedCode = joined;
             }
 
-            return code;
+            return joinedCode;
         }
 
         // The number `n` reads from `bits` (an entry's number `within` of a table), its addition made; in a fresh register
@@ -1514,7 +1601,7 @@ internal static partial class GcnKernels
         public string Value(int v)
         {
             var code = _plan.Code;
-            string value = Number(code, Joined(_plan.Fields[v]), code.Width > 1 ? v % code.Width : 0);
+            string value = Number(code, Joined(_plan.Fields[v], code: true), code.Width > 1 ? v % code.Width : 0);
             for (int f = 0; f < _plan.Scales.Length; f++)
             {
                 string scaled = _t.Alu();
