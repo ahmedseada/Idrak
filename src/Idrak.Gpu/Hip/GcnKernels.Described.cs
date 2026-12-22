@@ -379,14 +379,14 @@ internal static partial class GcnKernels
     // ---- described_addnorm -------------------------------------------------------------------------------------------
 
     /// <summary>The residual and norm pass's pointer arguments, then its scalars.</summary>
-    internal static readonly string[] DescribedAddNormPointers = ["x", "w", "y", "tables", "residual", "sum", "gain", "normalized", "counters"];
+    internal static readonly string[] DescribedAddNormPointers = ["x", "w", "y", "tables", "residual", "sum", "gain", "normalized", "counters", "gaintables"];
 
     /// <summary>The residual and norm pass's scalar arguments (eps and offset as their bits; counter: its counter's index; blocks: the launch's).</summary>
     internal static readonly string[] DescribedAddNormScalars = ["m", "n", "k", "units", "rowbytes", "eps", "offset", "counter", "blocks"];
 
-    /// <summary>The name of <paramref name="plan"/>'s residual and norm pass.</summary>
-    internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.KeyNumber:x8}_m{rows}_l{lanes}");
+    /// <summary>The name of <paramref name="plan"/>'s residual and norm pass (its gain's type's number where the gain is kept as a type: <paramref name="gainKey"/>, 0 none).</summary>
+    internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes, int gainKey = 0) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.KeyNumber:x8}_m{rows}_l{lanes}{(gainKey != 0 ? $"_g{gainKey:x8}" : "")}");
 
     /// <summary>
     /// The residual and norm pass of <paramref name="plan"/> (Backend.StoredMatMulAddRmsNorm, few rows: m at most
@@ -394,9 +394,11 @@ internal static partial class GcnKernels
     /// rows and lanes computes it, sum = residual + y, then the launch's last block (GcnKernels.Finish.cs: a completion
     /// counter, the sums read past the compute units' caches) normalizes each row of sum as add_rms_norm_affine_f32 does,
     /// bit for bit: its columns' squares in its order, CUDA's BlockReduce grouping, 1 / sqrt(mean + eps), then each value
-    /// times it times (gain + offset).
+    /// times it times (gain + offset). A gain kept as a per-element type (<paramref name="gain"/>: its element read, the
+    /// type's number <paramref name="gainKey"/>) is read through it in registers (ElementRead's load, then its float32 made
+    /// before use; a table type's table at gaintables): the same bits as the pass over the gain's float32 values.
     /// </summary>
-    internal static GcnKernelSource DescribedAddNormKernel(HipTypePlan plan, int rows, int lanes)
+    internal static GcnKernelSource DescribedAddNormKernel(HipTypePlan plan, int rows, int lanes, ElementRead? gain = null, int gainKey = 0)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
         {
@@ -404,7 +406,7 @@ internal static partial class GcnKernels
         }
 
         int productLds = 4 * rows * 128 * 4;
-        var w = new RowWriter(DescribedAddNormName(plan, rows, lanes), arrays: 1, extraLds: productLds + 16);
+        var w = new RowWriter(DescribedAddNormName(plan, rows, lanes, gain is null ? 0 : gainKey), arrays: 1, extraLds: productLds + 16);
         var a = w.Arguments(DescribedAddNormPointers, DescribedAddNormScalars);
         var text = new RowText(w);
         string m = a.Scalar("m"), n = a.Scalar("n"), k = a.Scalar("k"), units = a.Scalar("units"), rowBytes = a.Scalar("rowbytes");
@@ -463,7 +465,7 @@ internal static partial class GcnKernels
 
         // The last block: each row of sum normalized as add_rms_norm_affine_f32 normalizes it.
         BlockArrive(w, a.Pointer("counters"), a.Scalar("counter"), a.Scalar("blocks"), ".Lnormalized", w.ExtraLdsBase + productLds);
-        string rc = w.ReciprocalOf(n), gain = a.Pointer("gain");
+        string rc = w.ReciprocalOf(n), gainPointer = a.Pointer("gain");
         for (int i = 0; i < rows; i++)
         {
             string r = w.S();
@@ -484,17 +486,30 @@ internal static partial class GcnKernels
             w.L($"v_mul_f32_e32 {scale}, {sumOfSquares}, {rc}");
             w.L($"v_add_f32_e32 {scale}, {a.Scalar("eps")}, {scale}");
             w.L($"v_rsq_f32_e32 {scale}, {scale}");
-            w.Columns(n,
-                e => $"""
-                    global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm} scope:SCOPE_DEV
-                    global_load_dword {gs[e.K]}, {e.Off}, {gain}{e.Imm}
-                    """,
-                e => $"""
-                    v_add_f32_e32 {gs[e.K]}, {a.Scalar("offset")}, {gs[e.K]}
-                    v_mul_f32_e32 {ys[e.K]}, {ss[e.K]}, {scale}
-                    v_mul_f32_e32 {ys[e.K]}, {ys[e.K]}, {gs[e.K]}
-                    global_store_dword {e.Off}, {ys[e.K]}, {nb}{e.Imm}
-                    """);
+            string Normalize(RowWriter.Element e) => $"""
+                v_add_f32_e32 {gs[e.K]}, {a.Scalar("offset")}, {gs[e.K]}
+                v_mul_f32_e32 {ys[e.K]}, {ss[e.K]}, {scale}
+                v_mul_f32_e32 {ys[e.K]}, {ys[e.K]}, {gs[e.K]}
+                global_store_dword {e.Off}, {ys[e.K]}, {nb}{e.Imm}
+                """;
+            if (gain is null)
+            {
+                w.Columns(n,
+                    e => $"""
+                        global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm} scope:SCOPE_DEV
+                        global_load_dword {gs[e.K]}, {e.Off}, {gainPointer}{e.Imm}
+                        """,
+                    Normalize);
+            }
+            else
+            {
+                var shifts = w.Vs();
+                string address = w.V();
+                w.Columns(n,
+                    e => $"global_load_dword {ss[e.K]}, {e.Off}, {sb}{e.Imm} scope:SCOPE_DEV\n" + gain.Load(gs[e.K], shifts[e.K], address, e.Column!, gainPointer),
+                    e => gain.Make(gs[e.K], shifts[e.K], gain.Table ? a.Pointer("gaintables") : null) + Normalize(e),
+                    columns: true);
+            }
         }
 
         w.Label(".Lnormalized");

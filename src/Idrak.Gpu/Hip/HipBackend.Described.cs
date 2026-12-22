@@ -44,6 +44,10 @@ internal sealed unsafe partial class HipBackend
         public readonly string?[] Refused = new string?[DescribedKernelSlots];
         public Storage? Tables;
         public double? Rate;
+
+        // The residual and norm pass's kernels over a gain kept as a per-element type: the gain type's plan's number, the
+        // lane's place, the kernel (null where it did not assemble or load), walked in order.
+        public readonly List<(int Gain, int Place, GcnFunction? Function)> GainKernels = [];
         private bool _typeRefused;
 
         public bool TypeRefused
@@ -544,24 +548,26 @@ internal sealed unsafe partial class HipBackend
     /// y = x · Wᵀ for a stored weight over few rows, sum = residual + y and normalized = sum's RMS normalization times
     /// (gain + offset): the product by its own measured lane then add_rms_norm_affine_f32 (Split), or one launch of the
     /// residual and norm pass at each number of lanes (its last block normalizing, the composition's bits), which of them
-    /// measured once a shape; false where this device does not take it (a gain kept as another type, sum where residual
-    /// is: the caller composes).
+    /// measured once a shape; false where this device does not take it (a gain kept as a type of blocks, sum where residual
+    /// is: the caller composes). A gain kept as a per-element type is read through its element read in registers.
     /// </summary>
     public override bool StoredMatMulAddRmsNormKernel(Storage x, Storage weight, Storage y, int m, int n, int k, Storage residual, Storage sum, Storage gain,
         Storage normalized, float eps, float offset)
     {
         (Storage, Storage, int)[] group = [(weight, y, n)];
-        if (StoredOperand(gain) || P(sum) == P(residual) || P(normalized) == P(residual) || residual.Length < (long)m * n || sum.Length < (long)m * n
-            || normalized.Length < (long)m * n || gain.Length < n || !GroupShape(x, m, k, group, true, out var plan, out var state, out int units, out int rowBytes))
+        HipTypePlan? gainPlan = StoredOperand(gain) && gain.Description is { } gainType ? HipTypePlan.Of(gainType) : null;
+        var gainRead = gainPlan is null ? null : OperandStateOf(gainPlan).Read;
+        if (StoredOperand(gain) && gainRead is null || P(sum) == P(residual) || P(normalized) == P(residual) || residual.Length < (long)m * n || sum.Length < (long)m * n
+            || normalized.Length < (long)m * n || gain.ElementCount < n || !GroupShape(x, m, k, group, true, out var plan, out var state, out int units, out int rowBytes))
         {
             return false;
         }
 
-        var key = AddNormKey(plan, m, n, k);
+        var key = AddNormKey(plan, m, n, k) with { E = gainPlan?.KeyNumber ?? 0 };
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         using var point = GroupPoint();                                    // the pass's choice and its product's at one point of the pass
         int[] candidates = GroupCandidates(m, units);
-        int[] runnable = [.. candidates.Where(c => c == Split || DescribedKernel(state, plan, DescribedAddNormFirst + c - 1) is not null)];
+        int[] runnable = [.. candidates.Where(c => c == Split || AddNormKernel(state, plan, c - 1, gainPlan, gainRead) is not null)];
         if (runnable.Length > 1 && !Tuning.TryKnown(key, runnable, out _))
         {
             DescribedProduct(-1, x, weight, y, m, n, k);                  // the product's own lane measured first, as it runs alone
@@ -582,19 +588,21 @@ internal sealed unsafe partial class HipBackend
 
             int place = lane - 1, rows = GcnKernels.DescribedRows[place / 4], perBlock = GcnKernels.DescribedRowsPerBlock(GcnKernels.DescribedLanes[place % 4]);
             long blocks = (n + perBlock - 1) / perBlock;
-            if (rows < m || blocks > DeviceLimits.MaxGridDimX || DescribedKernel(state, plan, DescribedAddNormFirst + place) is not { } function
+            if (rows < m || blocks > DeviceLimits.MaxGridDimX || AddNormKernel(state, plan, place, gainPlan, gainRead) is not { } function
                 || DescribedTables(state, plan) is not { } tables)
             {
                 return false;
             }
+
+            ulong gainTables = gainRead is { Table: true } ? P(OperandTables(OperandStateOf(gainPlan!), gainPlan!)) : 0UL;
 
             if (Profiling)
             {
                 LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {m}x{n}x{k}"), 2.0 * m * n * k);
             }
 
-            LaunchKernel(function, (uint)blocks, 1, P(x), P(weight), P(y), P(tables), P(residual), P(sum), P(gain), P(normalized), P(Counters(1)), U(m), U(n), U(k),
-                U(units), U(rowBytes), F(eps), F(offset), U(0), U((int)blocks));
+            LaunchKernel(function, (uint)blocks, 1, P(x), P(weight), P(y), P(tables), P(residual), P(sum), P(gain), P(normalized), P(Counters(1)), gainTables, U(m), U(n),
+                U(k), U(units), U(rowBytes), F(eps), F(offset), U(0), U((int)blocks));
             return true;
         }
 
@@ -605,6 +613,47 @@ internal sealed unsafe partial class HipBackend
     // The gate/up pair's measured choice's key.
     private static TuneKey GatedKey(HipTypePlan plan, int activation, int m, int n, int k) =>
         new(TuneOp.ProductRoute, 7200 + activation, m, n, k, n, 0, plan.KeyNumber);
+
+    // The residual and norm pass's kernel at lane place `place`: over a float32 gain (gainPlan null) the type's own slot,
+    // over a gain kept as a per-element type the one for that type (made the first time, kept in the type's list); null
+    // where it does not assemble or load.
+    private GcnFunction? AddNormKernel(DescribedState state, HipTypePlan plan, int place, HipTypePlan? gainPlan, GcnKernels.ElementRead? gainRead)
+    {
+        if (gainPlan is null || gainRead is null)
+        {
+            return DescribedKernel(state, plan, DescribedAddNormFirst + place);
+        }
+
+        lock (state.Gate)
+        {
+            foreach (var (gain, at, function) in state.GainKernels)
+            {
+                if (gain == gainPlan.Number && at == place)
+                {
+                    return function;
+                }
+            }
+
+            GcnFunction? made = null;
+            try
+            {
+                var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber);
+                var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
+                made = LoadGcn(target =>
+                {
+                    using var asm = new GcnAssembler(target, isa);
+                    return asm.AssembleKernel(source.Text);
+                });
+            }
+            catch (Exception e) when (e is HipException or GcnSyntaxException or GcnAllocationException or ArgumentException or NotSupportedException or FormatException)
+            {
+                ReportKernelsFailed(string.Create(CultureInfo.InvariantCulture, $"the residual and norm pass over a gain kept as a type: {e.Message}"));
+            }
+
+            state.GainKernels.Add((gainPlan.Number, place, made));
+            return made;
+        }
+    }
 
     // A group's candidates: the split (the formula's), then the grouped kernel at each number of lanes (the launch of the
     // fewest rows that hold m), the single product's formula first among them.

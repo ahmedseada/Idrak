@@ -17,7 +17,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GcnDescribedGroup =
     [
         ("gcn kernels: described: every built-in type HIP's plan reads, by the few-row kernels (1, 3 and 8 rows of x in launches of 1, 4 and 8; 8, 16, 32 and 64 lanes a row of W) and the tiled kernel (70 rows), on gfx90c, gfx1030 and gfx1100: each output within 1e-5 of its terms' magnitudes of the float64 product of x and the type's decoded weights, the same bits under two wave orders; the described gather of its rows (int32 ids; ids outside the table rows of zeros) each value within 1e-6 of its row's largest magnitude of the decoded value; int8's and int16's rows under a float32 scale (rows of 256, and of 1,024 decoded 32 values at a time) too; the kernels' printed text reading back to their bytes; the types it does not read named, with why", GcnDescribedProducts),
-        ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter); for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030 and gfx1100; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
+        ("gcn kernels: described: the grouped few-row kernels (2 and 3 weights of one type over one x, the blocks partitioned among them) give each output the few-row kernel's bits at the same rows and lanes, and the gate/up pair's kernel its gate's and up's, its act(gate) · up HIP's GatedActivation of them bit for bit (SiLU, tanh GELU, ReLU and tanh · sigmoid), the residual and norm pass y, sum and normalized as the few-row kernel then add_rms_norm_affine_f32 give them, bit for bit (its last block normalizing, after a completion counter), and over a gain kept as bfloat16 and as float8_e4m3 the bits over the gain's float32 values; for q4_k, q8_0, iq2_xs, tq1_0, mxfp4, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030 and gfx1100; q4_k's and q8_0's few-row kernel over x holding an infinity and a NaN where the lanes past a row's patterns read: the float64 product's NaNs and infinities, its finite outputs within 1e-5 of their terms' magnitudes", GcnDescribedGroups),
         ("gcn kernels: described: a mixture's experts kept as stored (3 experts of 5, 0 and 3 rows, the launch's experts in grid z and their groups of rows in grid y, each expert's weights from the arguments' table, its rows from int32 offsets): each expert's rows of the product the few-row kernel's over just those rows, and of the gate/up pair (SiLU, tanh GELU, ReLU, tanh · sigmoid) HIP's GatedActivation of those, bit for bit, for q4_k, q8_0, iq2_xs and bfloat16 on gfx90c, gfx1030 and gfx1100", GcnDescribedExperts),
         ("gcn kernels: described: the input's gradient through a stored weight (dx += dy · W, W as stored: a lane a chunk of a pattern of W's columns, W's rows in order, one fused multiply-add a term; 3 rows of dy in a launch of 4, 11 in launches of 8) within 1e-5 of the float64 sum's terms' magnitudes (dx's start among them), the same bits under two wave orders, for q4_k, q8_0, iq2_xs, tq1_0, bfloat16 and int8's rows of 1,024 under a float32 scale, on gfx90c, gfx1030 and gfx1100", GcnDescribedGradient),
     ];
@@ -198,7 +198,7 @@ internal abstract partial class Tests
                     ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[0]), y = memory.Map<float>("y", new float[M * n]);
                     ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<float>("gain", gain);
                     ulong normalized = memory.Map<float>("normalized", new float[M * n]), counters = memory.Map<uint>("counters", [0u]);
-                    return ([x, w, y, tables, r, sum, g, normalized, counters, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
+                    return ([x, w, y, tables, r, sum, g, normalized, counters, 0, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
                         BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [y, sum, normalized], [M * n, M * n, M * n],
                         (blocks, 1));
                 });
@@ -212,6 +212,37 @@ internal abstract partial class Tests
                 Check(MemoryMarshal.AsBytes(fused[1].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[0].AsSpan())), $"{what}: the residual and norm pass's sum is not residual + y");
                 Check(MemoryMarshal.AsBytes(fused[2].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(composed[1].AsSpan())),
                     $"{what}: the residual and norm pass's normalized is not add_rms_norm_affine_f32's bits");
+
+                // A gain kept as bfloat16 and as float8_e4m3 (through its table): read in registers, the bits of the pass over
+                // the gain's own float32 values.
+                foreach (var gainType in BuiltInTypes.All.Types.Where(t => t.Name is "bfloat16" or "float8_e4m3"))
+                {
+                    var gainPlan = HipTypePlan.Of(gainType.Description);
+                    var read = GcnKernels.ElementRead.Of(gainPlan);
+                    Check(read is not null, $"{gainType.Name}: no element read");
+                    long gainBytes = gainType.ByteCount(n);
+                    var storedGain = new byte[(gainBytes + 3) / 4 * 4];
+                    gainType.Write(gain, storedGain.AsSpan(0, (int)gainBytes));
+                    var decoded = new float[n];
+                    gainType.Read(storedGain.AsSpan(0, (int)gainBytes), decoded);
+                    var typed = DescribedRun(DescribedImage(GcnKernels.DescribedAddNormKernel(plan, Rows, lanes, read, gainPlan.KeyNumber), isa), plan, (memory, tables) =>
+                    {
+                        ulong x = memory.Map<float>("x", xs), w = memory.Map<byte>("w", weights[0]), y = memory.Map<float>("y", new float[M * n]);
+                        ulong r = memory.Map<float>("residual", residual), sum = memory.Map<float>("sum", new float[M * n]), g = memory.Map<byte>("gain", storedGain);
+                        ulong normalized = memory.Map<float>("normalized", new float[M * n]), counters = memory.Map<uint>("counters", [0u]);
+                        ulong gainTables = memory.Map<float>("gaintables", gainPlan.Tables.Length == 0 ? [0f] : gainPlan.Tables);
+                        return ([x, w, y, tables, r, sum, g, normalized, counters, gainTables, M, (ulong)n, (ulong)k, (ulong)units, (ulong)rowBytes,
+                            BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), 0, (ulong)blocks], [normalized], [M * n], (blocks, 1));
+                    })[0];
+                    var expected = DescribedRun(DescribedImage(GcnKernels.All.Single(kernel => kernel.Name == "add_rms_norm_affine_f32"), isa), plan, (memory, _) =>
+                    {
+                        ulong ra = memory.Map<float>("a", residual), b = memory.Map<float>("b", alone[0]), sum = memory.Map<float>("sum", new float[M * n]);
+                        ulong g = memory.Map<float>("gain", decoded), y = memory.Map<float>("y", new float[M * n]);
+                        return ([ra, b, sum, g, y, (ulong)n, BitConverter.SingleToUInt32Bits(Eps), BitConverter.SingleToUInt32Bits(Offset), M], [y], [M * n], (M, 1));
+                    })[0];
+                    Check(MemoryMarshal.AsBytes(typed.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())),
+                        $"{what}: the residual and norm pass over a {gainType.Name} gain is not add_rms_norm_affine_f32's bits over its values");
+                }
             }
 
             // The groups of 2 and of 3, and the gate/up pair of each activation.
