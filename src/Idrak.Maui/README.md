@@ -18,7 +18,9 @@ builder.UseMauiApp<App>().UseIdrak(options =>
 - **Features** (`IMobileFeature` in `MobileFeatures`): a page and its view model, with what it needs from the phone, its
   group among the labs (Language, Voice, Vision, the device's), a tagline and an icon, and its content as a view a section
   hosts (`CreateView`; the page wraps the same view). The library has its own (Devices, Models, Chat, Transcribe,
-  Speak, Studio, Read text, Image); listing the features or finding one by name is not on the new design yet.
+  Speak, Studio, Read text, Image). `MobileFeatures.All(options)` lists them in menu order (the app's own,
+  `IdrakMauiOptions.Features`, then the library's that none of them takes the place of); `Find` and `Get` find one by its
+  name, the app's first, and `Get` refuses a name none states as not registered, naming the features there are.
 - **Navigation** (no Shell, no Blazor; the approved design in `apps/Idrak.Mobile/Design`): `AppHostPage` shows one
   section of `AppSections` at a time (Home, Chat, Voice with Transcribe, Speak and Studio, Vision with Read text and
   Image; All labs and Settings at the rail's foot), with a floating bottom bar on a narrow window and a side rail on a
@@ -28,7 +30,8 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   section or replaces one by name. `AppHostPage.CreateWindow(services)` is the app's window.
 - **Splash and start-up** (plan 34, phase S): `StartupRun` is the app's start-up as it runs: the settings read and
   applied in `UseIdrak` (before any window), then the `StartupSteps` (the CPU read, every GPU backend started
-  with Home's device summary, the tabs made ahead; listing them is not on the new design yet) once the window first shows, the worker steps one
+  with Home's device summary, the tabs made ahead; `StartupSteps.All(options)` lists them with the app's own, and `Get`
+  finds one by its name or refuses it as not registered) once the window first shows, the worker steps one
   after another alongside the UI ones. Where the app asks (`ShowSplash`, off by default: it is Idrak's own mark and name;
   Idrak's app turns it on), `SplashView` lies over the host page while the page is made underneath: the mark, drawn from
   the icon's geometry, comes alive from the system splash's size and place, then the name, then the run's steps one line
@@ -53,7 +56,9 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   `IDictation` (the library's is the Transcribe lab's: its speech model, language, cleaning and live settings), live,
   until tapped again; with no speech model ready it says so and offers Models. The system prompt, temperature, top-p, top-k, max new tokens,
   context and seed are settings over the library's `GenerationOptions`. Idrak.Maui has no model family: the families are the
-  app's, and finding one by its name is not on the new design yet.
+  app's (`IdrakMauiOptions.ModelFamilies`), and a checkpoint is read by the one of them that states its architecture's
+  name, walked in order; a name none states is refused naming the names they state, and so is a model when the app hands
+  over none.
 - **Transcribe** page: live transcription from the microphone through the library's `LiveTranscriber` (the
   microphone permission asked first; the capture `AudioCaptures.ForThisMachine()` picks, aaudio on Android), with an
   optional live cleaning pipeline (`AudioPipeline` text, live steps only); or an audio file picked and decoded by the
@@ -63,7 +68,8 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   and how far behind the model runs, updated at most once a progress interval; stop commits the last segment; copy
   and share the text. Every `LiveTranscriptionOptions` value is a setting on the page (empty: the library's
   default), kept in the settings store under `idrak.transcribe.`. The library has no family: the families are the app's
-  (finding one by its name is not on the new design yet).
+  (`IdrakMauiOptions.SpeechFamilies`), and a model is read by the one that states its architecture's name; the store's
+  models none of them reads are not listed.
 - **Speak** page: text read aloud on the speaker by a synthesis model of the store whose architecture a
   synthesis family reads, loaded once through the model service (host `synthesis`) and wrapped in a `VoicedSynthesizer`,
   so the model's speakers and the voice store's installed voices speak. The text is spoken piece by piece
@@ -75,7 +81,8 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   is available (the library's `SpeechSynthesisModels.TextNeeds` and `SpeechTextNeeds.Missing`; espeak-ng is an outside
   program an app does not run), an embedding voice whose converter is not available. Every `SpeechSynthesisOptions` value,
   the speaker and the saved format are settings (empty: the library's default), kept under `idrak.speak.`. The library
-  has no family: the families are the app's (finding one by its name is not on the new design yet).
+  has no family: the families are the app's (`IdrakMauiOptions.SynthesisFamilies`, and `VoiceConverterFamilies` for an
+  embedding voice), and a model is read by the one that states its architecture's name.
 - **Studio** (the audio process) page, its pipeline also as a flow of steps: a recording from the microphone (the permission asked first; kept in pooled buffers up to the
   longest recording, a setting) or a file decoded by the library's codecs, run through a pipeline written as the
   library's text (`AudioPipeline`, checked as it is written), the processors listed as chips (name, summary,
@@ -133,7 +140,9 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   with its tokens per second, shown at most once a progress interval; Stop keeps what came; cold and warm apart; copy and
   share. The instruction (the library's reading pages' own by default), the system text, the pipeline, the answer's
   length, the repetition stop, the formats and the context are settings under `idrak.ocr.` (an app gives its own
-  defaults by registering an `OcrLabOptions`). The library has no family: the families are the app's (finding one by its name is not on the new design yet).
+  defaults by registering an `OcrLabOptions`). The library has no family: the families are the app's
+  (`IdrakMauiOptions.ModelFamilies`), and a reader is read by the vision family among them that states its architecture's
+  name; a name none states is refused naming the names they state.
 - **Image** page: a photo as above; the image transforms as chips (name, summary, inputs) that add a step to
   the pipeline's box, the scan profiles to draw steps from (a seed setting repeats a draw); the pipeline run on the
   decoded photo step by step with each step's time, the first run of a transform in the process (cold) apart from the

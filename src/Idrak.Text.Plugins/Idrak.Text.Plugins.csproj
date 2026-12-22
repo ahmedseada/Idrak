@@ -6,7 +6,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Idrak.Text.Plugins</PackageId>
-    <Description>The text model families for Idrak, as plug-ins on the library's public API (one namespace per family). Picking a family by its name is not on the new design yet.</Description>
+    <Description>The text model families for Idrak, as plug-ins on the library's public API (one namespace per family), handed over as one list (BuiltInFamilies.All). Each family states the names its checkpoints call it by: a checkpoint is read by the first family of the list handed over that states its name, and a name none states is refused, naming the names they state.</Description>
   </PropertyGroup>
 
   <!-- Plan 26: a plug-in package uses the library's public API only; no library assembly grants it internals. -->
