@@ -109,8 +109,10 @@ internal sealed unsafe partial class HipBackend
     private static (double Flops, double Bytes) AttentionShapeCost(string kernel, bool variant) => kernel switch
     {
         "attention_decode_f32" or "attention_spans_f32" => (4, 8),                // per row × position × dimension
-        "attention_decode_h" or "attention_spans_h" => (4, 4),                    // a float16 cache: two bytes a key's value and a value's
-        "kv_write_h" => (0, 24),                                                  // per word of keys and of values
+        "attention_decode_h" or "attention_spans_h" or "attention_spans_sb" => (4, 4),   // 16-bit rows: two bytes a key's value and a value's
+        "attention_spans_s8" => (4, 2),                                           // int8 rows: a byte each (the rows' scales left out)
+        "kv_write_h" or "kv_write_sb" => (0, 24),                                 // per word of keys and of values
+        "kv_write_s8" => (3, 5),                                                  // per value of a row: its division, rounding and hold; 4 bytes in, 1 out
         "attention_merge_f32" => (3, 4),                                          // per row × split × dimension
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),

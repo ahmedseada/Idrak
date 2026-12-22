@@ -1,0 +1,230 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+namespace Idrak.Gpu.Hip;
+
+// HIP's key/value caches of stored rows in GCN (IStoredKeyValueBackend, HipBackend.Stored.cs): rows of bfloat16 values two
+// to a word, and rows of int8 codes after their float32 scale (KeyValueLayouts' int8 rows: the scale's word, then the
+// codes four to a word). Each write rounds each new key and value row once into its type bit for bit as
+// KeyValueLayouts.RoundRows does; the span kernels that read the rows as stored are the attention generator's
+// (attention_spans_sb, attention_spans_s8: GcnKernels.Attention.cs with AttentionCache.Brain16, Codes8).
+// - kv_write_sb: a word of keys and one of values a work-item (kv_write_h's shape): each float rounded to bfloat16 by
+//   integer operations (its high 16 bits rounded to nearest, ties to even, a carry into the exponent the next binade's or
+//   infinity; a NaN the quiet NaN of its sign, as the type's described rounding gives it).
+// - kv_write_s8: a block a row, the keys' rows then the values': the row's largest magnitude by the block's tree (a NaN
+//   carried as the CPU's MathF.Max carries it: the row's first NaN in value order), the scale largest / 127 (correctly
+//   rounded), each code round-to-even(x / scale) held to [-127, 127] (0 for a zero scale and for a NaN quotient), four
+//   codes a thread. A row's first NaN as the scale: its sign cleared and quieted, as the CPU's division by 127 leaves it.
+//
+// | Kernel      | Arguments                                                                | Unit                         | Flops | Bytes |
+// |-------------|--------------------------------------------------------------------------|------------------------------|-------|-------|
+// | kv_write_sb | keys, values, ckeys, cvalues, pos; stepswords, words, cap, capwords, n   | a word of keys and of values | 0     | 24    |
+// | kv_write_s8 | keys, values, ckeys, cvalues, pos; hs, steps, cap, dim, rowwords, n      | a value of a row             | 3     | 5     |
+internal static partial class GcnKernels
+{
+    /// <summary>The LDS kv_write_s8 declares: the block tree's two areas of its three arrays (the largest magnitude, the first NaN's index and bits).</summary>
+    internal const int StoredWriteLdsBytes = 2 * 1024 * 3;
+
+    /// <summary>The stored rows' write kernels, in the order they join <see cref="All"/> (made on first use: kv_write_s8's division is RowMath's, whose state is another file's static).</summary>
+    internal static IReadOnlyList<GcnKernelSource> StoredCache => _storedCache ??= [BrainWrite(), CodesWrite()];
+
+    private static GcnKernelSource[]? _storedCache;
+
+    // cache[h, pos + t, w] = the bfloat16 pair of keys[h, t, 2w], keys[h, t, 2w + 1], and the values alike (kv_write_h's
+    // shape, the bfloat16 rounding).
+    private static GcnKernelSource BrainWrite()
+    {
+        var w = new ElementWriter("kv_write_sb", ["keys", "values", "ckeys", "cvalues", "pos"], ["stepswords", "words", "cap", "capwords", "n"]);
+        string stepsWords = w.Scalar("stepswords"), words = w.Scalar("words"), cap = w.Scalar("cap"), capWords = w.Scalar("capwords");
+        string pos = w.Position(w.Pointer("pos"));
+        string byStepsWords = w.Reciprocal(stepsWords), byWords = w.Reciprocal(words);
+        w.Begin();
+        var (head, rest) = w.DivMod(w.Item, stepsWords, byStepsWords);
+        var (step, word) = w.DivMod(rest, words, byWords);
+        string slot = w.V(), inside = w.SPair(), saved = w.SPair(), at = w.V(), t = w.V(), from = w.V();
+        w.L($"""
+            v_add_u32_e32 {slot}, {pos}, {step}
+            v_cmp_gt_u32_e64 {inside}, {cap}, {slot}
+            s_and_saveexec_b64 {saved}, {inside}
+            s_cbranch_execz .Lbrain_skip
+            v_mul_lo_u32 {at}, {head}, {capWords}
+            v_mul_lo_u32 {t}, {slot}, {words}
+            v_add_u32_e32 {at}, {at}, {t}
+            v_add_u32_e32 {at}, {at}, {word}
+            v_lshlrev_b32_e32 {at}, 2, {at}
+            v_lshlrev_b32_e32 {from}, 3, {w.Item}
+            """);
+        foreach (var (source, cache) in new[] { ("keys", "ckeys"), ("values", "cvalues") })
+        {
+            string low = w.V(), high = w.V(), packed = w.V();
+            w.L($"""
+                global_load_dword {low}, {from}, {w.Pointer(source)}
+                global_load_dword {high}, {from}, {w.Pointer(source)} offset:4
+                """);
+            string lowBits = BrainBits(w, low), highBits = BrainBits(w, high);
+            w.L($"""
+                v_lshl_or_b32 {packed}, {highBits}, 16, {lowBits}
+                global_store_dword {at}, {packed}, {w.Pointer(cache)}
+                """);
+        }
+
+        w.L($"""
+            .Lbrain_skip:
+            s_or_b64 exec, exec, {saved}
+            """);
+        return w.End();
+    }
+
+    // The bfloat16 bits (the low 16 of a fresh register) of the float in `x`: its 32 bits plus 0x7fff and its 16th bit,
+    // shifted down 16 (round to nearest, ties to even; a carry is the next binade's first number or infinity, the sign in
+    // place); a NaN, the quiet NaN of its sign (0x7fc0 or 0xffc0).
+    private static string BrainBits(ElementWriter w, string x)
+    {
+        string a = w.V(), odd = w.V(), rounded = w.V(), nan = w.V();
+        w.L($"""
+            v_and_b32_e32 {a}, 0x7fffffff, {x}
+            v_bfe_u32 {odd}, {x}, 16, 1
+            v_add_u32_e32 {rounded}, 0x7fff, {x}
+            v_add_u32_e32 {rounded}, {rounded}, {odd}
+            v_lshrrev_b32_e32 {rounded}, 16, {rounded}
+            v_lshrrev_b32_e32 {nan}, 16, {x}
+            v_and_b32_e32 {nan}, 0x8000, {nan}
+            v_or_b32_e32 {nan}, 0x7fc0, {nan}
+            v_cmp_lt_u32_e32 vcc, 0x7f800000, {a}
+            v_cndmask_b32_e32 {rounded}, {rounded}, {nan}, vcc
+            """);
+        return rounded;
+    }
+
+    // An int8 row of the cache (KeyValueLayouts.RoundRows' rounding, see the file's remarks): a block a row r < n = 2 · hs
+    // (hs = heads · steps): the keys' row j = r, or the values' j = r - hs, of head j / steps at slot pos + j mod steps (a
+    // slot past the capacity not written); thread i takes values 4i to 4i + 3 (dim a multiple of 4, at most 4 · 256).
+    private static GcnKernelSource CodesWrite()
+    {
+        var w = new RowWriter("kv_write_s8", arrays: 3);
+        var a = w.Arguments(["keys", "values", "ckeys", "cvalues", "pos"], ["hs", "steps", "cap", "dim", "rowwords", "n"]);
+        string hs = a.Scalar("hs"), steps = a.Scalar("steps"), cap = a.Scalar("cap"), dim = a.Scalar("dim"), rowWords = a.Scalar("rowwords");
+        string bits = w.S(), loaded = w.V(), position = w.S(), words = w.S(), largest = w.V(), quad = w.V(), wordAt = w.V();
+        w.L($"""
+            s_load_dword {bits}, {a.Pointer("pos")}, 0x0
+            v_cvt_u32_f32_e32 {loaded}, {bits}
+            v_readfirstlane_b32 {position}, {loaded}
+            s_lshr_b32 {words}, {dim}, 2
+            v_mov_b32_e32 {largest}, 0x42fe0000
+            v_lshlrev_b32_e32 {quad}, 4, {w.Tid}
+            v_lshlrev_b32_e32 {wordAt}, 2, {w.Tid}
+            v_add_u32_e32 {wordAt}, 4, {wordAt}
+            """);
+        string bySteps = AttentionReciprocal(w, steps);
+        w.BeginRows(a.Scalar("n"));
+
+        // The row's source and its cache slot: the keys' or the values' (scc of one compare picks every pair).
+        string j = w.S(), t0 = w.S(), slot = w.S(), index = w.S();
+        string source = w.SPair(), target = w.SPair();
+        w.L($"""
+            s_sub_u32 {t0}, {w.Row}, {hs}
+            s_cmp_ge_u32 {w.Row}, {hs}
+            s_cselect_b32 {j}, {t0}, {w.Row}
+            s_cselect_b64 {source}, {a.Pointer("values")}, {a.Pointer("keys")}
+            s_cselect_b64 {target}, {a.Pointer("cvalues")}, {a.Pointer("ckeys")}
+            """);
+        var (head, step) = AttentionDivMod(w, j, steps, bySteps);
+        w.L($"""
+            s_add_u32 {slot}, {position}, {step}
+            s_cmp_ge_u32 {slot}, {cap}
+            s_cbranch_scc1 .Lcodes_row_end
+            s_mul_i32 {index}, {head}, {cap}
+            s_add_u32 {index}, {index}, {slot}
+            """);
+        string sourceBase = w.Base(source, w.Product64(j, dim)), targetBase = w.Base(target, w.Product64(index, rowWords));
+
+        // This thread's four values, its largest magnitude and its first NaN (index -1 for none), over the block's tree.
+        var xs = new string[4];
+        string most = w.V(), nanAt = w.V(), nanBits = w.V(), other = w.V(), mine = w.SPair();
+        w.L($"""
+            v_mov_b32_e32 {most}, 0
+            v_mov_b32_e32 {nanAt}, -1
+            v_mov_b32_e32 {nanBits}, 0
+            v_cmp_gt_u32_e32 vcc, {words}, {w.Tid}
+            s_and_saveexec_b64 {mine}, vcc
+            """);
+        for (int e = 0; e < 4; e++)
+        {
+            xs[e] = w.V();
+            w.L($"global_load_dword {xs[e]}, {quad}, {sourceBase}{AttentionOffset(4 * e)}");
+        }
+
+        w.L($"""
+            v_max_f32_e64 {most}, |{xs[0]}|, |{xs[1]}|
+            v_max_f32_e64 {other}, |{xs[2]}|, |{xs[3]}|
+            v_max_f32_e32 {most}, {most}, {other}
+            """);
+        for (int e = 3; e >= 0; e--)
+        {
+            string at = w.V();
+            w.L($"""
+                v_lshl_add_u32 {at}, {w.Tid}, 2, {e}
+                v_cmp_u_f32_e32 vcc, {xs[e]}, {xs[e]}
+                v_cndmask_b32_e32 {nanAt}, {nanAt}, {at}, vcc
+                v_cndmask_b32_e32 {nanBits}, {nanBits}, {xs[e]}, vcc
+                """);
+        }
+
+        w.L($"s_or_b64 exec, exec, {mine}");
+        w.Reduce(CodesCombine, most, nanAt, nanBits);
+
+        // The scale: largest / 127, or the row's first NaN (its sign cleared, quieted); written by the first thread.
+        string scale = w.V(), quiet = w.V();
+        RowMath(w, pw => pw.Div(scale, most, largest));
+        w.L($"""
+            v_and_b32_e32 {quiet}, 0x7fffffff, {nanBits}
+            v_or_b32_e32 {quiet}, 0x400000, {quiet}
+            v_cmp_ne_u32_e32 vcc, -1, {nanAt}
+            v_cndmask_b32_e32 {scale}, {scale}, {quiet}, vcc
+            """);
+        w.StoreFirstLane((targetBase, scale));
+
+        // The codes: round-to-even(x / scale) held to [-127, 127] (a NaN quotient 0; a zero scale every code 0), four to
+        // a word after the scale's.
+        string packed = w.V(), zeroScale = w.SPair(), mineAgain = w.SPair();
+        w.L($"""
+            v_cmp_eq_f32_e64 {zeroScale}, 0, {scale}
+            v_cmp_gt_u32_e32 vcc, {words}, {w.Tid}
+            s_and_saveexec_b64 {mineAgain}, vcc
+            """);
+        var cs = new string[4];
+        for (int e = 0; e < 4; e++)
+        {
+            cs[e] = w.V();
+            string quotient = w.V();
+            RowMath(w, pw => pw.Div(quotient, xs[e], scale));
+            w.L($"""
+                v_rndne_f32_e32 {quotient}, {quotient}
+                v_cvt_i32_f32_e32 {cs[e]}, {quotient}
+                v_max_i32_e32 {cs[e]}, 0xffffff81, {cs[e]}
+                v_min_i32_e32 {cs[e]}, 0x7f, {cs[e]}
+                v_cndmask_b32_e64 {cs[e]}, {cs[e]}, 0, {zeroScale}
+                v_and_b32_e32 {cs[e]}, 0xff, {cs[e]}
+                """);
+        }
+
+        w.L($"""
+            v_lshl_or_b32 {packed}, {cs[1]}, 8, {cs[0]}
+            v_lshl_or_b32 {packed}, {cs[2]}, 16, {packed}
+            v_lshl_or_b32 {packed}, {cs[3]}, 24, {packed}
+            global_store_dword {wordAt}, {packed}, {targetBase}
+            s_or_b64 exec, exec, {mineAgain}
+            """);
+        w.Label(".Lcodes_row_end");
+        w.EndRows();
+        return w.Source();
+    }
+
+    // kv_write_s8's tree step: the larger magnitude; the first NaN (the smaller index, -1 for none, as unsigned) with its bits.
+    private static string CodesCombine(RowWriter writer, string[] held, string[] other) => AttentionText($"""
+        v_max_f32_e32 {held[0]}, {held[0]}, {other[0]}
+        v_cmp_lt_u32_e32 vcc, {other[1]}, {held[1]}
+        v_cndmask_b32_e32 {held[1]}, {held[1]}, {other[1]}, vcc
+        v_cndmask_b32_e32 {held[2]}, {held[2]}, {other[2]}, vcc
+        """);
+}

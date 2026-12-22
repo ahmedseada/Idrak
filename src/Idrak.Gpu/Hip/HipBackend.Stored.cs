@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Gpu.Cuda;
+
+namespace Idrak.Gpu.Hip;
+
+// The key/value caches of stored rows (KeyValueLayouts.Stored, IStoredKeyValueBackend) on HIP's own GCN kernels
+// (GcnKernels.Stored.cs): rows of bfloat16 values two a word and rows of int8 codes after their float32 scale, told from
+// the row type's description (PtxKernels.StoredReadOf; float16 rows are the float16 cache's own, HipBackend.Half.cs: where
+// HIP holds a float16 cache it never makes such rows, and where it does not its stored rows would have the same limits).
+// Each way has its write, rounding each row once bit for bit as KeyValueLayouts.RoundRows does, and its span kernel
+// (attention_spans_sb, attention_spans_s8), which every attention over such a cache runs, reading the rows as stored and
+// widening each value in a register: decoding (no lane of its own: the spans' causal ranges, their keys split over blocks
+// as decoding's), a prompt, the composed paths and image spans. The fused heads' pass leaves such a cache to the write
+// (NormRopeHeads false for a typed cache).
+internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
+{
+    // The kernels of rows read as `read` and their row's words for head size `dim`, or null for rows no kernel here reads.
+    private static (string Write, string Spans, int Words)? StoredForm(PtxKernels.StoredRead read, int dim) => read switch
+    {
+        PtxKernels.StoredRead.Brain16 => ("kv_write_sb", "attention_spans_sb", dim / 2),
+        PtxKernels.StoredRead.Codes8 => ("kv_write_s8", "attention_spans_s8", 1 + dim / 4),
+        _ => null,
+    };
+
+    // Why rows of `row` (read as `read`) of head size `dim` would not be held here, or null where they would.
+    private string? StoredRefusal(IElementType row, PtxKernels.StoredRead read, int dim)
+    {
+        if (StoredForm(read, dim) is not var (write, spans, _))
+        {
+            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scale (float16 rows are the float16 cache's own), not {row.Name}";
+        }
+
+        bool codes = read == PtxKernels.StoredRead.Codes8;
+        if (dim <= 0 || dim > GcnKernels.AttentionMaxDim || dim % (codes ? 4 : 2) != 0)
+        {
+            return $"{Name} holds caches of {row.Name} of head sizes {(codes ? "a multiple of 4" : "even")} up to {GcnKernels.AttentionMaxDim}, not {dim}";
+        }
+
+        if (GcnKernels.AttentionLdsBytes > DeviceLimits.SharedMemoryPerBlock)
+        {
+            return $"{Name}'s blocks may have {DeviceLimits.SharedMemoryPerBlock:N0} bytes of LDS, fewer than its cache kernels of {row.Name} take ({GcnKernels.AttentionLdsBytes:N0})";
+        }
+
+        return Gcn(write) is null || Gcn(spans) is null || Gcn("attention_merge_f32") is null
+            ? $"{Name} holds no cache of {row.Name}: its kernels are unavailable ({KernelsUnavailableReason})" : null;
+    }
+
+    // A stored cache's operation runs on the device only: its form and the kernels' refusal, or NotSupportedException naming why.
+    private (string Write, string Spans, int Words) StoredFits(IElementType row, int dim)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var read = PtxKernels.StoredReadOf(row.Description);
+        if (StoredRefusal(row, read, dim) is { } why)
+        {
+            throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}: {why}.");
+        }
+
+        return StoredForm(read, dim)!.Value;
+    }
+
+    string? IStoredKeyValueBackend.WhyNoStoredKeyValues(IElementType row, int dim, long bytes)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return StoredRefusal(row, PtxKernels.StoredReadOf(row.Description), dim)
+               ?? (bytes >= 4 * GcnKernels.ShapeMostElements
+                   ? $"its {bytes:N0} bytes a layer's keys pass the {4 * GcnKernels.ShapeMostElements:N0} bytes {Name}'s cache kernels of {row.Name} index (32-bit offsets)"
+                   : null);
+    }
+
+    void IStoredKeyValueBackend.KeyValueWriteStored(IElementType row, Storage keys, Storage values, Storage cacheKeys, Storage cacheValues, Storage position,
+        int heads, int steps, int capacity, int dim)
+    {
+        var (write, _, words) = StoredFits(row, dim);
+        if (heads <= 0 || steps <= 0)
+        {
+            return;
+        }
+
+        long rows = (long)heads * steps;
+        if (capacity <= 0 || !ShapeFits(rows * dim, (long)heads * capacity * words) || Gcn(write) is not { } f)
+        {
+            throw new NotSupportedException($"A cache write of {row.Name} of {heads} heads x {steps} steps of head size {dim} into a capacity of {capacity} passes "
+                                            + $"the 32-bit offsets of {Name}'s kernels.");
+        }
+
+        if (write == "kv_write_s8")
+        {
+            // A block a row: the keys' rows, then the values'.
+            LaunchRows(f, (int)(2 * rows), dim, Cost(f.Name).Flops, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U((int)rows), U(steps), U(capacity),
+                U(dim), U(words), U((int)(2 * rows)));
+            return;
+        }
+
+        long n = rows * words;                                                   // a word of keys and one of values a work-item
+        LaunchShape(f, (int)n, 0, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U(steps * words), U(words), U(capacity), U(capacity * words), U((int)n));
+    }
+
+    void IStoredKeyValueBackend.AttentionSpansStored(IElementType row, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
+        Storage? bias, Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
+        AttentionVariant variant)
+    {
+        var (_, spans, words) = StoredFits(row, dim);
+        CacheSpans(spans, row.Name, words, q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim, biasRows,
+            biasColumns, scale, variant);
+    }
+
+    // No decoding lane of its own: the caller attends through the span kernel (causal from the position), whose keys split
+    // over blocks as decoding's.
+    bool IStoredKeyValueBackend.AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant) => false;
+}

@@ -88,16 +88,26 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
     bool IHalfKeyValueBackend.AttentionTiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant) => false;
 
-    // attention_spans_h over q, y [heads, rows, dim] and the cache [kvHeads, capacity, dim / 2 words]: from the tables
-    // (flags bit 0) or causal from the position; with the bias, flags bit 1. Absent pointers are 0 (never read).
     void IHalfKeyValueBackend.AttentionSpansHalf(Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias,
         Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
         AttentionVariant variant)
     {
         HalfFits(dim);
+        CacheSpans("attention_spans_h", "float16", dim / 2, q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim,
+            biasRows, biasColumns, scale, variant);
+    }
+
+    // A span kernel of a cache of stored rows (attention_spans_h, _sb, _s8: rows of `words` words) over q, y [heads, rows,
+    // dim] and the cache [kvHeads, capacity] rows: from the tables (flags bit 0) or causal from the position; with the
+    // bias, flags bit 1. Absent pointers are 0 (never read). Refused naming why where the kernel cannot take it (no host
+    // path holds such a cache).
+    private void CacheSpans(string kernel, string what, int words, Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position,
+        Storage? bias, Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,
+        AttentionVariant variant)
+    {
         if ((starts is null) != (ends is null) || starts is null && position is null || kvHeads <= 0 || heads % kvHeads != 0)
         {
-            throw new ArgumentException("Attention over a float16 cache takes either both tables of ranges or the position, and query heads in whole groups of the cache's rows.");
+            throw new ArgumentException($"Attention over a {what} cache takes either both tables of ranges or the position, and query heads in whole groups of the cache's rows.");
         }
 
         if (heads <= 0 || rows <= 0)
@@ -105,13 +115,12 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
             return;
         }
 
-        int words = dim / 2;
         long all = (long)heads * rows;
-        if (AttentionKernel("attention_spans_h", dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || capacity <= 0 || all > int.MaxValue
+        if (AttentionKernel(kernel, dim) is not { } function || Gcn("attention_merge_f32") is not { } merge || capacity <= 0 || all > int.MaxValue
             || all * dim >= 1L << 31 || (long)capacity * words * sizeof(float) >= 1L << 32 || (long)kvHeads * capacity * words >= 1L << 31
             || SplitsFor((int)all, capacity, dim) is not { } split)
         {
-            throw new NotSupportedException($"Attention over a float16 cache of {kvHeads} rows x {capacity} slots, head size {dim}, for {heads} heads x {rows} rows: "
+            throw new NotSupportedException($"Attention over a {what} cache of {kvHeads} rows x {capacity} slots, head size {dim}, for {heads} heads x {rows} rows: "
                                             + $"no pass on {Name} (past its kernels' 32-bit offsets or grid).");
         }
 
