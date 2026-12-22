@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Abstraction.Devices;
+
+namespace Idrak.Gpu.Vulkan;
+
+// The pool's idle give-back (PoolIdle, ComputeResources.GpuPoolIdle): a size class whose cached blocks none has taken or
+// given back for the idle time gives them back to the driver, and the pages left empty go with them (on a device sharing
+// the system's memory, back to the system). A block goes once the device has finished the work using it (its last use
+// at or below the batches known finished, those read from their fences without waiting); one still in flight waits for
+// a later tick, and one used by the batch being recorded sends that batch to the device. Nothing is freed while a graph
+// is recorded (its freed blocks are the graph's).
+internal sealed unsafe partial class VulkanBackend
+{
+    // The pool's classes' touched times and its timer (under the pool lock).
+    private PoolIdle? _idleTrim;
+
+    private PoolIdle IdleTrim => _idleTrim ??= new PoolIdle(SizeClasses.Count, IdleTick);
+
+    // The timer fired (a thread of its own): what the idle time and the device allow given back, the timer armed again
+    // for what is due next. A failure leaves the pool as it is (the next operation reports a lost device).
+    private void IdleTick()
+    {
+        long freed = 0;
+        try
+        {
+            lock (_gate)
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+
+                bool capturing = _capture is not null, submit = false;
+                if (!capturing)
+                {
+                    RetireFinished();
+                }
+
+                long now = Environment.TickCount64, idle = PoolIdle.IdleMilliseconds;
+                lock (_pool)
+                {
+                    var trim = IdleTrim;
+                    trim.Fired();
+                    if (trim.Disposed)
+                    {
+                        return;
+                    }
+
+                    if (capturing)
+                    {
+                        trim.ArmBy(now + PoolIdle.FollowUpMilliseconds, now);    // a graph is recorded: after it
+                        return;
+                    }
+
+                    Span<int> counts = stackalloc int[SizeClasses.Count];
+                    Span<long> touched = stackalloc long[SizeClasses.Count];
+                    Span<bool> due = stackalloc bool[SizeClasses.Count];
+                    for (int cls = 0; cls < counts.Length; cls++)
+                    {
+                        (counts[cls], touched[cls]) = (_pool[cls]?.Count ?? 0, trim.Touched(cls));
+                    }
+
+                    long next = PoolIdle.IdleClasses(touched, counts, now, idle, due);
+                    var left = new List<VulkanBlock>();
+                    for (int cls = 0; cls < due.Length; cls++)
+                    {
+                        if (!due[cls] || _pool[cls] is not { } bucket)
+                        {
+                            continue;
+                        }
+
+                        left.Clear();
+                        while (bucket.Count > 0)
+                        {
+                            var block = bucket.Pop();
+                            if (block.LastUse <= _completed)
+                            {
+                                DestroyBlock(block);
+                                long bytes = BlockBytes(block.Capacity);
+                                _memory.Freed(bytes);
+                                freed += bytes;
+                            }
+                            else
+                            {
+                                submit |= block.LastUse == _recording;             // in the batch being recorded: sent below
+                                left.Add(block);
+                            }
+                        }
+
+                        for (int i = left.Count - 1; i >= 0; i--)
+                        {
+                            bucket.Push(left[i]);                                  // in their order, for a later tick
+                        }
+
+                        if (left.Count > 0)
+                        {
+                            next = Math.Min(next, now + PoolIdle.FollowUpMilliseconds);
+                        }
+                    }
+
+                    if (next != long.MaxValue)
+                    {
+                        trim.ArmBy(next, now);
+                    }
+                }
+
+                if (submit)
+                {
+                    Submit();                                                      // not waited for: its fence read next time
+                }
+
+                if (freed > 0)
+                {
+                    FreeEmptyPages();
+                }
+            }
+        }
+        catch (Exception e) when (e is DeviceException or ObjectDisposedException)
+        {
+            return;                                                                // the pool as it is: the next operation reports it
+        }
+
+        if (freed > 0)
+        {
+            _memory.IdleGivenBack(freed);
+        }
+    }
+}

@@ -21,8 +21,13 @@ namespace Idrak.Abstraction;
 /// or moved back to device memory, still locked until reused or <see cref="ComputeResources.ReleaseCachedMemory"/> gives
 /// them back (as <paramref name="Cached"/> is to <paramref name="InUse"/>, this is to <paramref name="Offloaded"/>).
 /// </param>
+/// <param name="IdleFreed">
+/// Bytes the device's pool gave back to the driver after its sizes stood untouched for <see cref="ComputeResources.GpuPoolIdle"/>
+/// since the device started (cached device blocks and pinned system blocks kept for reuse).
+/// </param>
+/// <param name="IdleTrims">The idle give-backs that freed anything since the device started (<paramref name="IdleFreed"/>'s).</param>
 public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, long Offloaded = 0, long Peak = 0, long Largest = 0, long HostStaging = 0,
-    long HostCached = 0)
+    long HostCached = 0, long IdleFreed = 0, long IdleTrims = 0)
 {
     /// <summary>InUse + Cached: what the library currently holds from the system.</summary>
     public long Reserved => InUse + Cached;
@@ -32,7 +37,8 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
         $"in use {Format(InUse)}, cached {Format(Cached)}" + (Limit is { } l ? $", limit {Format(l)}" : "")
         + (Offloaded > 0 ? $", offloaded to system memory {Format(Offloaded)}" : "")
         + (HostCached > 0 ? $", pinned system memory cached {Format(HostCached)}" : "")
-        + (HostStaging > 0 ? $", host staging {Format(HostStaging)}" : "");
+        + (HostStaging > 0 ? $", host staging {Format(HostStaging)}" : "")
+        + (IdleTrims > 0 ? $", given back after its idle time {Format(IdleFreed)} in {IdleTrims} trims" : "");
 
     private static string Format(long bytes) => bytes switch
     {
@@ -85,6 +91,16 @@ public static class ComputeResources
     /// <see cref="ReleaseCachedMemory"/>. IDRAK_CPU_POOL_IDLE_MS sets it in milliseconds (0: kept).
     /// </summary>
     public static TimeSpan? CpuPoolIdle { get; set; } = EnvironmentInt("IDRAK_CPU_POOL_IDLE_MS") is { } idle ? TimeSpan.FromMilliseconds(idle) : null;
+
+    /// <summary>
+    /// How long a size of a CUDA, Vulkan or HIP device's pool (its cached device blocks, and the pinned system blocks it keeps
+    /// for reuse) stays cached with none of its blocks taken or given back before they go back to the driver: a running
+    /// model takes and gives back its sizes every step, so they stay; a released model's, and sizes never taken again, go
+    /// (on a device sharing the system's memory, back to the system). A block goes once the device has finished the work
+    /// queued on it, never waiting for the device. Null (the default): 30 seconds; zero or less: kept until a miss frees
+    /// them or <see cref="ReleaseCachedMemory"/>. IDRAK_GPU_POOL_IDLE_MS sets it in milliseconds (0: kept).
+    /// </summary>
+    public static TimeSpan? GpuPoolIdle { get; set; } = EnvironmentInt("IDRAK_GPU_POOL_IDLE_MS") is { } gpuIdle ? TimeSpan.FromMilliseconds(gpuIdle) : null;
 
     /// <summary>
     /// The bytes the CPU pool's frees (a released model's sizes nobody holds, the sizes idle for <see cref="CpuPoolIdle"/>,

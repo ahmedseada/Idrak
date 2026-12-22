@@ -187,8 +187,9 @@ public static class TestRunner
     // The memory IDRAK_TEST_MEMORY's line shows beyond the counted CPU tensors, to tell managed memory from native: the
     // managed heap after a full collection that compacts the large-object heap too (its size and what it has committed),
     // the process's private bytes and working set, and each GPU device of the run opened by now (those before `current`
-    // and `current`; a later one is not opened for this) as its backend reports itself: in use, cached, and the system
-    // memory it pins or stages when it has any. Run only with the switch on: the collections cost time.
+    // and `current`; a later one is not opened for this) as its backend reports itself: in use, cached, the system memory it
+    // pins or stages when it has any, and what its pool gave back after its idle time when it has. Run only with the switch
+    // on: the collections cost time.
     private static string MemoryBeyondTensors(IReadOnlyList<Device> devices, Device current)
     {
         for (int pass = 0; pass < 2; pass++)                                         // again after the finalizers it ran
@@ -211,6 +212,12 @@ public static class TestRunner
                 if (usage.Offloaded > 0 || usage.HostCached > 0 || usage.HostStaging > 0)
                 {
                     line.Append(CultureInfo.InvariantCulture, $", offloaded {usage.Offloaded:N0}, pinned cached {usage.HostCached:N0}, host staging {usage.HostStaging:N0}");
+                }
+
+                if (usage.IdleTrims > 0)
+                {
+                    // What the pool gave back after its idle time (ComputeResources.GpuPoolIdle) since the device started.
+                    line.Append(CultureInfo.InvariantCulture, $", given back idle {usage.IdleFreed:N0} in {usage.IdleTrims:N0} trims");
                 }
             }
 

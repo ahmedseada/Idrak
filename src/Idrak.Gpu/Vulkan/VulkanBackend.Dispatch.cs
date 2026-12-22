@@ -650,6 +650,16 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
     }
 
+    // Retires the submitted batches the device has finished (their fences signaled), in order, without waiting: what the
+    // idle give-back reads before it frees a block (VulkanBackend.PoolIdle.cs). Under the gate.
+    private void RetireFinished()
+    {
+        while (_inFlight.Count > 0 && vkGetFenceStatus(_device, _inFlight.Peek().Fence) == Success)
+        {
+            Retire(_inFlight.Dequeue());
+        }
+    }
+
     // Submits everything recorded and waits for all of it.
     private void SubmitAndWait()
     {

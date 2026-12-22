@@ -859,7 +859,16 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // A cached block of size class `cls` (varying shapes, e.g. prompt lengths, share their classes' blocks instead of
     // caching one of every size); null where none. Called under the pool lock.
-    private CudaBlock? TakeCached(int cls) => _pool[cls] is { Count: > 0 } cached ? cached.Pop() : null;
+    private CudaBlock? TakeCached(int cls)
+    {
+        if (_pool[cls] is not { Count: > 0 } cached)
+        {
+            return null;
+        }
+
+        IdleTrim.Taken(cls);                                               // a class in use stays (CudaBackend.PoolIdle.cs)
+        return cached.Pop();
+    }
 
     // New device memory, or null when the CUDA device is full and offloading is on (the caller then uses system memory). A block
     // "fits" when the CUDA device keeps MemoryReserve free afterwards, so the driver never pages device

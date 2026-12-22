@@ -420,7 +420,17 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     // A cached block for `length` floats: one of its length's size class (SizeClasses: varying shapes then reuse blocks
     // instead of caching one of every length), its capacity at least that class's size; null when none. Under the pool lock.
-    private HipDeviceBlock? TakeCached(int length) => _pool[SizeClasses.Of(length)] is { Count: > 0 } cached ? cached.Pop() : null;
+    private HipDeviceBlock? TakeCached(int length)
+    {
+        int cls = SizeClasses.Of(length);
+        if (_pool[cls] is not { Count: > 0 } cached)
+        {
+            return null;
+        }
+
+        IdleTrim.Taken(cls);                                               // a class in use stays (HipBackend.PoolIdle.cs)
+        return cached.Pop();
+    }
 
     // A new block's floats for `length`: its size class's size (SizeClasses: at most an eighth more), within an int.
     private static int ClassCapacity(int length) => (int)Math.Min(SizeClasses.Size(SizeClasses.Of(length)), int.MaxValue);
@@ -540,7 +550,9 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
             return;
         }
 
-        (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<HipDeviceBlock>()).Push(block);
+        int cls = SizeClasses.Below(block.Capacity);
+        (_pool[cls] ??= new Stack<HipDeviceBlock>()).Push(block);
+        IdleTrim.Returned(cls);                                            // its idle time from now (HipBackend.PoolIdle.cs)
     }
 
     protected override void Detach(Storage storage) =>

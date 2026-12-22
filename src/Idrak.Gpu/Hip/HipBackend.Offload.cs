@@ -97,6 +97,7 @@ internal sealed unsafe partial class HipBackend
         {
             if (_hostPool[HostPoolIndex(cls, coherent)] is { Count: > 0 } bucket)
             {
+                IdleTrim.Taken(SizeClasses.Count + HostPoolIndex(cls, coherent));   // the pinned classes after the device's (HipBackend.PoolIdle.cs)
                 var pooled = bucket.Pop();
                 _memory.HostCachedBlocks(-BlockBytes(pooled.Capacity));   // no longer kept for reuse: its taker counts it
                 return pooled;
@@ -144,7 +145,9 @@ internal sealed unsafe partial class HipBackend
     // pool lock.
     private void PushHostBlockLocked(HipHostBlock block)
     {
-        (_hostPool[HostPoolIndex(SizeClasses.Below(block.Capacity), block.Coherent)] ??= new Stack<HipHostBlock>()).Push(block);
+        int index = HostPoolIndex(SizeClasses.Below(block.Capacity), block.Coherent);
+        (_hostPool[index] ??= new Stack<HipHostBlock>()).Push(block);
+        IdleTrim.Returned(SizeClasses.Count + index);
         _memory.HostCachedBlocks(BlockBytes(block.Capacity));
     }
 

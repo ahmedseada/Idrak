@@ -15,6 +15,11 @@ internal sealed unsafe partial class HipBackend
 
     protected override void Dispose(bool disposing)
     {
+        lock (_pool)
+        {
+            IdleTrim.Dispose();                                            // no idle give-back from here (a tick inside the lock ends first)
+        }
+
         int failure = Success;
         string failed = "";
         void Note(int result, string call)
@@ -82,6 +87,12 @@ internal sealed unsafe partial class HipBackend
 
         DestroyRetimeEvents();
         Note(DestroyStaging(), "the background copies' stream and events");   // HipBackend.Staging.cs
+        if (hipEventDestroy != null && _idleEvent != IntPtr.Zero)
+        {
+            Note(hipEventDestroy(_idleEvent), nameof(hipEventDestroy));    // the idle give-back's mark (HipBackend.PoolIdle.cs)
+            _idleEvent = IntPtr.Zero;
+        }
+
         if (hipEventDestroy != null)
         {
             foreach (var (start, end) in new[] { _profileEvents, _tuneEvents })

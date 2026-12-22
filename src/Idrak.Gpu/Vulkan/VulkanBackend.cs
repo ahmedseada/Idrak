@@ -691,7 +691,16 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
     // A cached block of size class `cls` (varying shapes, e.g. batches or prompts of other sizes, share their classes'
     // blocks instead of caching one of every length). Under the pool lock.
-    private VulkanBlock? TakeCached(int cls) => _pool[cls] is { Count: > 0 } cached ? cached.Pop() : null;
+    private VulkanBlock? TakeCached(int cls)
+    {
+        if (_pool[cls] is not { Count: > 0 } cached)
+        {
+            return null;
+        }
+
+        IdleTrim.Taken(cls);                                               // a class in use stays (VulkanBackend.PoolIdle.cs)
+        return cached.Pop();
+    }
 
     // Called when the last reference is released, possibly from the finalizer thread, so it only touches the pool
     // (queued work may still use the block: it is reused in queue order, and freed only after a wait).
@@ -712,10 +721,17 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
             // Freed while this thread records a graph: the graph owns it (VulkanBackend.Graphs.cs), so other work does
             // not reuse memory the graph uses on every replay.
-            var bucket = (_capture is not null ? CaptureFreeFor(block.Capacity) : null)
-                ?? (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<VulkanBlock>());
+            if ((_capture is not null ? CaptureFreeFor(block.Capacity) : null) is { } captured)
+            {
+                captured.Push(block);
+            }
+            else
+            {
+                int cls = SizeClasses.Below(block.Capacity);
+                (_pool[cls] ??= new Stack<VulkanBlock>()).Push(block);
+                IdleTrim.Returned(cls);                                    // its idle time from now (VulkanBackend.PoolIdle.cs)
+            }
 
-            bucket.Push(block);
             _memory.Returned(BlockBytes(block.Capacity));
         }
     }
@@ -959,6 +975,11 @@ internal sealed unsafe partial class VulkanBackend : Backend
     /// </summary>
     protected override void Dispose(bool disposing)
     {
+        lock (_pool)
+        {
+            IdleTrim.Dispose();                                            // no idle give-back from here (a tick inside the lock ends first)
+        }
+
         lock (_gate)
         {
             SubmitAndWait();

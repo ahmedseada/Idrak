@@ -22,6 +22,8 @@ internal abstract partial class DesktopTests : Tests
         ("backend dispose: the CPU kernels' scratch buffers (the crew's caller's and members' workers, a pooled worker's) go back on the pool's idle time: a typed operation's rows read in parallel hold some, kept within the idle time and freed after it (TrimIdle on the CPU's own backend, counted in ScratchTrimmed), and the pool's timer frees them on its own (ComputeResources.CpuPoolIdle); the operation's results the same bits after", d => { CpuOnly(d); CpuScratchGivesBack(); }),
         ("backend dispose: a model released on the CPU frees the pool's sizes its tensors held (PretrainedModel.Dispose), and a load again gives the same logits", d => { CpuOnly(d); CpuPoolReleasedModel(); }),
         ("backend dispose: creating, using and disposing a separate backend of the GPU again and again leaves the driver's free memory where it started (within its granularity; not measured where the driver reports a CPU device, whose free memory is the host's), and each disposed one refuses calls", SeparateGpuBackendReturnsMemory),
+        ("backend dispose: a CUDA, Vulkan or HIP pool's idle give-back decides as the CPU pool's (PoolIdle): a class holding blocks untouched for the idle time is due, one touched within it or holding none is not, the next tick is when the earliest of the rest turns idle; IDRAK_GPU_POOL_IDLE_MS's default is 30 s, 0 none", d => { CpuOnly(d); GpuPoolIdleDecides(); }),
+        ("backend dispose: on a CUDA, Vulkan or HIP device the pool gives back on its own the sizes untouched for the idle time, once the device has finished with them and never waiting for it: cached falls to the size taken and given back meanwhile, in use stays, MemoryUsage.IdleFreed and IdleTrims count it", GpuPoolGivesBackIdleSizes),
     ];
 
     private static void SeparateCpuBackendDisposes()
@@ -283,6 +285,85 @@ internal abstract partial class DesktopTests : Tests
             {
                 Directory.Delete(cache, recursive: true);
             }
+        }
+    }
+
+    private static void GpuPoolIdleDecides()
+    {
+        long[] touched = [0, 1_000, 5_000, 9_000];
+        int[] counts = [2, 0, 1, 3];
+        var due = new bool[4];
+        long next = Idrak.Gpu.PoolIdle.IdleClasses(touched, counts, 10_000, 5_000, due);
+        Check(due is [true, false, true, false], $"untouched for the idle time and holding blocks: due ([{string.Join(", ", due)}])");
+        Check(next == 14_000, $"the next tick: when the class touched last turns idle (14000), not {next}");
+        next = Idrak.Gpu.PoolIdle.IdleClasses(touched, counts, 10_000, 0, due);
+        Check(next == long.MaxValue && !due.Contains(true), "no idle time: nothing due, no tick");
+        next = Idrak.Gpu.PoolIdle.IdleClasses(touched, [0, 0, 0, 0], 10_000, 5_000, due);
+        Check(next == long.MaxValue && !due.Contains(true), "nothing cached: nothing due, no tick");
+
+        var before = ComputeResources.GpuPoolIdle;
+        try
+        {
+            ComputeResources.GpuPoolIdle = null;
+            Check(Idrak.Gpu.PoolIdle.IdleMilliseconds == 30_000, $"the default: 30 s, not {Idrak.Gpu.PoolIdle.IdleMilliseconds} ms");
+            ComputeResources.GpuPoolIdle = TimeSpan.Zero;
+            Check(Idrak.Gpu.PoolIdle.IdleMilliseconds == 0, "0: kept until a release or a miss");
+            ComputeResources.GpuPoolIdle = TimeSpan.FromMilliseconds(250);
+            Check(Idrak.Gpu.PoolIdle.IdleMilliseconds == 250, "a set time as it is");
+        }
+        finally
+        {
+            ComputeResources.GpuPoolIdle = before;
+        }
+    }
+
+    private static void GpuPoolGivesBackIdleSizes(Device device)
+    {
+        if (device.Type == DeviceType.Cpu || device.Kind is not ("cuda" or "hip" or "vulkan"))
+        {
+            Skip($"a CUDA, Vulkan or HIP device's pool (the CPU pool's own idle time: its test above; not on {device})");
+        }
+
+        var backend = device.Backend;
+        var before = ComputeResources.GpuPoolIdle;
+        static long Bytes(int length) => SizeClasses.Rounded(length) * sizeof(float);
+        const int Idle = 400, Stale1 = 1 << 16, Stale2 = 3 << 16, Cycled = 5 << 16;   // three sizes of their own classes
+        try
+        {
+            ComputeResources.GpuPoolIdle = TimeSpan.FromMilliseconds(Idle);
+            backend.ReleaseCachedMemory();                                     // cached from earlier tests gone first
+            var start = backend.GetMemoryUsage();
+            var held = new[] { backend.Allocate(Stale1, zeroed: true), backend.Allocate(Stale2, zeroed: true), backend.Allocate(Cycled, zeroed: true) };
+            foreach (var storage in held)
+            {
+                storage.Release();                                             // queued work (their fills) may still use them
+            }
+
+            long stale = Bytes(Stale1) + Bytes(Stale2), cycled = Bytes(Cycled);
+            var released = backend.GetMemoryUsage();
+            Check(released.Cached - start.Cached == stale + cycled && released.InUse == start.InUse, $"the three sizes cached once released: {released}");
+
+            // The cycled size taken and given back every few milliseconds, as a running model's are; the other two left.
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            MemoryUsage now;
+            do
+            {
+                backend.Allocate(Cycled, zeroed: false).Release();
+                Thread.Sleep(20);
+                now = backend.GetMemoryUsage();
+            }
+            while (now.IdleFreed - start.IdleFreed < stale && waited.Elapsed < TimeSpan.FromSeconds(20));
+
+            Check(now.IdleFreed - start.IdleFreed == stale && now.IdleTrims > start.IdleTrims,
+                $"the two sizes untouched for {Idle} ms given back on their own, counted ({now.IdleFreed - start.IdleFreed} of {stale} bytes in {now.IdleTrims - start.IdleTrims} trims, {waited.ElapsedMilliseconds} ms)");
+            Check(now.Cached - start.Cached == cycled && now.InUse == start.InUse,
+                $"cached fell to the size taken and given back meanwhile ({cycled} bytes), in use as it was: {now}");
+            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"  {device}: cached {released.Cached:N0} after the release, {now.Cached:N0} after {waited.ElapsedMilliseconds} ms (idle time {Idle} ms); given back {now.IdleFreed - start.IdleFreed:N0} bytes in {now.IdleTrims - start.IdleTrims} trims"));
+        }
+        finally
+        {
+            ComputeResources.GpuPoolIdle = before;
         }
     }
 

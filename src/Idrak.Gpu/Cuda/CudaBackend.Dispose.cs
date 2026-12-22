@@ -12,6 +12,11 @@ internal sealed unsafe partial class CudaBackend
 {
     protected override void Dispose(bool disposing)
     {
+        lock (_pool)
+        {
+            IdleTrim.Dispose();                                            // no idle give-back from here (a tick inside the lock ends first)
+        }
+
         ForgetKeptPlans();                                               // its kernels go with its modules below
         int failure = 0;
         string failed = "";
@@ -115,6 +120,12 @@ internal sealed unsafe partial class CudaBackend
             }
 
             (_profileEvents, _tuneEvents, _loopEvents) = (default, default, default);
+            if (_idleEvent != IntPtr.Zero)
+            {
+                Note(cuEventDestroy(_idleEvent), nameof(cuEventDestroy));    // the idle give-back's mark (CudaBackend.PoolIdle.cs)
+                _idleEvent = IntPtr.Zero;
+            }
+
             if (_passEvents is { } points)
             {
                 foreach (var point in points)

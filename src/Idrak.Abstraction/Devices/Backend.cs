@@ -2746,14 +2746,26 @@ public sealed class MemoryAccountant(Func<long?> limit, string deviceName)
     private long _highSinceMark;
     private long _hostStaging;
     private long _hostCached;
+    private long _idleFreed;
+    private long _idleTrims;
 
     /// <summary>
     /// The bytes in use, cached and offloaded, the limit, the peak in use, the host staging's and the pinned blocks kept for
-    /// reuse, as <see cref="Backend.GetMemoryUsage"/> reports them.
+    /// reuse, and what the idle give-back freed, as <see cref="Backend.GetMemoryUsage"/> reports them.
     /// </summary>
     public MemoryUsage Usage => new(Interlocked.Read(ref _inUse), Interlocked.Read(ref _cached), limit(), Interlocked.Read(ref _offloaded),
         Math.Max(Interlocked.Read(ref _peak), Interlocked.Read(ref _inUse)), Interlocked.Read(ref _largest), Interlocked.Read(ref _hostStaging),
-        Interlocked.Read(ref _hostCached));
+        Interlocked.Read(ref _hostCached), Interlocked.Read(ref _idleFreed), Interlocked.Read(ref _idleTrims));
+
+    /// <summary>
+    /// Counts one idle give-back of <paramref name="bytes"/> (its sizes untouched for <see cref="ComputeResources.GpuPoolIdle"/>),
+    /// freed through <see cref="Freed"/> and <see cref="HostCachedBlocks"/> as any (MemoryUsage.IdleFreed, IdleTrims).
+    /// </summary>
+    public void IdleGivenBack(long bytes)
+    {
+        Interlocked.Add(ref _idleFreed, bytes);
+        Interlocked.Increment(ref _idleTrims);
+    }
 
     /// <summary>Starts the peak again from the bytes in use now, and the largest block from none (<see cref="Backend.ResetPeakMemoryUsage"/>).</summary>
     public void ResetPeak()

@@ -888,6 +888,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
         {
             if (_hostPool[cls] is { Count: > 0 } bucket)
             {
+                IdleTrim.Taken(SizeClasses.Count + cls);                   // the pinned classes after the device's (CudaBackend.PoolIdle.cs)
                 var pooled = bucket.Pop();
                 _memory.HostCachedBlocks(-BlockBytes(pooled.Capacity));   // no longer kept for reuse: its taker counts it
                 return pooled;
@@ -929,7 +930,9 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
     // pool lock.
     private void PushHostBlockLocked(CudaBlock block)
     {
-        (_hostPool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
+        int cls = SizeClasses.Below(block.Capacity);
+        (_hostPool[cls] ??= new Stack<CudaBlock>()).Push(block);
+        IdleTrim.Returned(SizeClasses.Count + cls);
         _memory.HostCachedBlocks(BlockBytes(block.Capacity));
     }
 
@@ -955,7 +958,12 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
 
     // A block into the cache at its size class (the largest whose size it holds: a chunk's range may be a little more).
     // Under the pool lock.
-    private void PoolLocked(CudaBlock block) => (_pool[SizeClasses.Below(block.Capacity)] ??= new Stack<CudaBlock>()).Push(block);
+    private void PoolLocked(CudaBlock block)
+    {
+        int cls = SizeClasses.Below(block.Capacity);
+        (_pool[cls] ??= new Stack<CudaBlock>()).Push(block);
+        IdleTrim.Returned(cls);                                            // its idle time from now (CudaBackend.PoolIdle.cs)
+    }
 
     // A block freed while this thread records a graph: the graph's (TakeCaptureBlocks). Under the pool lock.
     private void CaptureLocked(CudaBlock block)
