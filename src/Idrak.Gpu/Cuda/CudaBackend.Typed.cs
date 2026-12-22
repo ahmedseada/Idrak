@@ -493,10 +493,10 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Whether the split of the lane chosen at `key` is known (measured or read), and it.
-    private bool LaneCarveoutKnown(TuneKey key, DescribedPlan plan, int lane, out int carveout)
+    private bool LaneCarveoutKnown(TuneKey key, DescribedPlan plan, int lane, out int carveout, double widen = 0)
     {
         var candidates = CarveoutCandidates(plan);
-        return TryTuned(LaneCarveoutKey(key, lane), candidates, candidates[0], out carveout);
+        return TryTuned(LaneCarveoutKey(key, lane), candidates, candidates[0], out carveout, widen);
     }
 
     // Runs `body` with every launch given `carveout` (NoCarveout: as it is). One overload only: a second one taking an
@@ -787,7 +787,8 @@ internal sealed unsafe partial class CudaBackend
     // before it); `run(state, sizes)` the lane's launch in those sizes (no closure unless a size is measured). False where
     // `run` is null and a size would be measured (`sizes` then as far as they are known).
     private bool RowsSizesFor<TState>(TuneKey key, int lane, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
-        (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null)
+        (Storage X, int M, int K) spacer, TState state, Func<TState, PtxKernels.RowsSizes, Storage[]?, bool>? run, out PtxKernels.RowsSizes sizes, Storage[]? rotated = null,
+        double widen = 0)
     {
         sizes = PtxKernels.RowsSizes.First(plan);
         Span<int> candidates = stackalloc int[16], values = stackalloc int[16];
@@ -814,7 +815,7 @@ internal sealed unsafe partial class CudaBackend
             bool stays = count <= 1 || firstAt < 0;
             int chosen = first;
             var sizeKey = key with { Variant = key.Variant * 100000 + lane * 100 + SizeKeyOf(place, before) };
-            if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen))
+            if (!stays && !TryTuned(sizeKey, values[..count], first, out chosen, widen))
             {
                 // The candidates whose kernels load here (each loaded once a type and device: its first measurement), the
                 // driver compiling those not loaded yet side by side.
@@ -1019,7 +1020,9 @@ internal sealed unsafe partial class CudaBackend
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), keyN > 0 ? keyN : n, k, 0, 0, plan.Owner!.KeyNumber);
         var kind = generation ? PtxKernels.FormKind(FormOf(lane), direct) : direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain;
-        if (keyN <= 0 && RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var known))
+        double widen = RowsLending(plan, weight.Description!, m, keyN > 0 ? keyN : n, k);
+        if (keyN <= 0 && RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k), 0, null, out var known,
+            widen: widen))
         {
             return known;                                                  // every size known (or none to measure): no slice made
         }
@@ -1029,7 +1032,7 @@ internal sealed unsafe partial class CudaBackend
         {
             RowsSizesFor(key, lane, plan, align, k % 2 == 0, DescribedRowsOf(m), kind, PtxKernels.Epilogue.None, direct, (x, m, k),
                 (Backend: this, plan, x, w, o, m, rows, k, lane),
-                static (st, z, ws) => st.Backend.RunSized(st.lane, st.plan, st.x, ws?[0] ?? st.w, st.o, st.m, st.rows, st.k, z), out var sizes, [w]);
+                static (st, z, ws) => st.Backend.RunSized(st.lane, st.plan, st.x, ws?[0] ?? st.w, st.o, st.m, st.rows, st.k, z), out var sizes, [w], widen);
             return sizes;
         }
         finally
@@ -1046,11 +1049,17 @@ internal sealed unsafe partial class CudaBackend
     // about a minute a row class.
     private const int SliceCaches = 4, SliceGrain = 256;
 
+    /// <summary>Tests: the last cache's bytes the slice and the lending reckon with, in place of the device's L2 (null: the device's).</summary>
+    internal static long? LastCacheForTests { get; set; }
+
+    // The device's last cache (its L2) as the slice and the lending reckon with it; 0 where it reports none.
+    private long LastCache => LastCacheForTests ?? Math.Max(0, _limits.L2Bytes);
+
     // The operands a measurement of x · Wᵀ (W n rows of k) runs on: the product's own, or a slice of its weight's rows
     // (views over their memory, released by ReleaseSlice) and their count.
     private (Storage Weight, Storage Y, int Rows) MeasuredSlice(DescribedPlan? plan, Storage weight, Storage y, int m, int n, int k)
     {
-        long cache = Math.Max(0, _limits.L2Bytes);
+        long cache = LastCache;
         if (plan is null || cache == 0 || m <= 0 || n <= SliceGrain || weight.Description is not { } description
             || !DescribedRow(plan, description, k, out int rowBytes, out _) || rowBytes <= 0)
         {
@@ -1067,6 +1076,21 @@ internal sealed unsafe partial class CudaBackend
         var view = new CudaStorage(this, P(weight), (int)((rows * rowBytes + 3) / 4)) { Float4Base = ((CudaStorage)weight).Float4Base };
         view.SetType(weight.Type, rows * k);
         return (view, new CudaStorage(this, P(y), (int)(m * rows)), (int)rows);
+    }
+
+    // A stored product whose measurement costs more than the work it tunes: one of more than a few rows whose weight reaches
+    // past SliceCaches times the device's last cache (as MeasuredSlice slices), which every run streams from memory and a
+    // measurement runs hundreds of times (a step a few: the head of a vocabulary once a chunk of a loss's rows, whose last
+    // chunk's rows change every step). Its rows classes nobody measured take the nearest measured class's choices
+    // (NearestTunedLocked: lent, as a float32 product's are) within RowsLendWidening times ComputeResources.
+    // TuningNeighbourOctaves (0 there: every class measured); the classes measured keep the tie rule. 0 for every other.
+    private const double RowsLendWidening = 4;
+
+    private double RowsLending(DescribedPlan plan, TypeDescription description, int m, int n, int k)
+    {
+        long cache = LastCache;
+        return m > PtxKernels.TypedGemvRows[^1] && cache > 0 && DescribedRow(plan, description, k, out int rowBytes, out _) && (long)n * rowBytes > SliceCaches * cache
+            ? RowsLendWidening : 0;
     }
 
     // Releases a measurement's slice (MeasuredSlice: views, which give no memory back); nothing where it ran on `weight` itself.
@@ -2038,6 +2062,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int lane = candidates[0];
+        double widen = RowsLending(plan, description, m, n, k);
         if (PinnedRouteForTests is int pinned && pinned < count)
         {
             lane = candidates[pinned];                                     // (tests: a lane pinned, nothing measured)
@@ -2047,7 +2072,7 @@ internal sealed unsafe partial class CudaBackend
             // The description's number (its fields' fingerprint, the same in every run) in F: a key saved to disk names the
             // same type in the next run.
             var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
-            if (!TryTuned(key, candidates[..count], candidates[0], out lane))
+            if (!TryTuned(key, candidates[..count], candidates[0], out lane, widen))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
                 lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
@@ -2060,7 +2085,7 @@ internal sealed unsafe partial class CudaBackend
             // measured (cold, after its neighbour); without PDL K2 measured Q4_K's whole prompt faster.
             var independent = new TuneKey(TuneOp.ProductRoute, 6001, TuneSizes.Class(m), n, k, lane, 0, plan.Owner!.KeyNumber);
             Span<int> ways = [lane, lane | IndependentLane];
-            if (!TryTuned(independent, ways, lane, out int way))
+            if (!TryTuned(independent, ways, lane, out int way, widen))
             {
                 using var from = MeasuredFrom();
                 way = MeasureRouted(independent, ways.ToArray(), x, weight, y, m, n, k);
@@ -2073,7 +2098,7 @@ internal sealed unsafe partial class CudaBackend
         {
             var laneKey = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
             int chosenLane = lane;
-            if (!LaneCarveoutKnown(laneKey, plan, chosenLane, out carveout))
+            if (!LaneCarveoutKnown(laneKey, plan, chosenLane, out carveout, widen))
             {
                 using var from = MeasuredFrom();
                 var (sliced, output, rows) = MeasuredSlice(plan, weight, y, m, n, k);
@@ -2515,7 +2540,8 @@ internal sealed unsafe partial class CudaBackend
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, lanes, 0, plan.Owner!.KeyNumber);
-        return lanes == 1 ? RoutedRounding(candidates[0], plan) : TryTuned(key, candidates[..lanes], candidates[0], out int lane) ? RoutedRounding(lane, plan) : null;
+        return lanes == 1 ? RoutedRounding(candidates[0], plan)
+            : TryTuned(key, candidates[..lanes], candidates[0], out int lane, RowsLending(plan, description, m, n, k)) ? RoutedRounding(lane, plan) : null;
     }
 
     // The rows product's sizes a proof runs besides the module's own: each size's other candidates whose shared memory and

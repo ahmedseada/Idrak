@@ -229,11 +229,18 @@ internal sealed unsafe partial class CudaBackend
     // ComputeResources.TuningNeighbourOctaves of its positions; false when none is, the distance is 0, or the key has no
     // data-sized fields. The neighbours are the keys made from the size classes within reach of each data-sized class
     // (TuneSizes.ClassesWithin: a float32 product's n and k stay its own), each read from the record by its key, the
-    // nearest kept (the first met where two are as near).
-    private bool NearestTunedLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    // nearest kept (the first met where two are as near). `widen`: over 0 for a stored product whose measurement costs
+    // more than the work it tunes (RowsLending: its keys' rows class, A, lent from the nearest measured class of rows
+    // past a few within this many times the reach); 0 for every other key.
+    private bool NearestTunedLocked(TuneKey key, ReadOnlySpan<int> candidates, double widen, out int value)
     {
         value = 0;
         double reach = ComputeResources.TuningNeighbourOctaves;
+        if (key.Op == TuneOp.ProductRoute && widen > 0 && key.A > PtxKernels.TypedGemvRows[^1])
+        {
+            return NearestRowsLocked(key, candidates, reach * widen, out value);
+        }
+
         if (reach <= 0 || key.Op is not (TuneOp.Convolution or TuneOp.FloatTile or TuneOp.AttentionPath))
         {
             return false;
@@ -294,6 +301,40 @@ internal sealed unsafe partial class CudaBackend
         return best <= reach;
 
         static long Extent(TuneOp op, int first, int second) => op == TuneOp.Convolution ? ConvolutionShapes.Positions(first, second) : (long)first * second;
+    }
+
+    // A stored product's choice at a rows class nobody measured (A) from the nearest measured rows class of the same key
+    // within `reach` octaves, among the classes of more than a few rows (a few rows' keys hold their rows exactly, as a
+    // decoding step's own: lanes of their own).
+    private bool NearestRowsLocked(TuneKey key, ReadOnlySpan<int> candidates, double reach, out int value)
+    {
+        value = 0;
+        if (reach <= 0)
+        {
+            return false;
+        }
+
+        List<int> classes = [];
+        TuneSizes.ClassesWithin(key.A, reach, classes);
+        double best = double.MaxValue;
+        foreach (int rows in classes)
+        {
+            var near = key with { A = rows };
+            double distance = ConvolutionShapes.Octaves(key.A, rows);
+            if (rows <= PtxKernels.TypedGemvRows[^1] || near == key || distance > reach || distance >= best
+                || !(_tuned.TryGetValue(near, out int stored) || (_persisted?.TryGetValue(near, out stored) ?? false)))
+            {
+                continue;
+            }
+
+            int choice = RecordValue(stored);                              // a tie the pass re-times: its value now
+            if (candidates.Contains(choice))
+            {
+                (best, value) = (distance, choice);
+            }
+        }
+
+        return best <= reach;
     }
 
     // Whether `key` was measured already, or has a lent choice (callers skip preparing candidates then).
@@ -990,7 +1031,9 @@ internal sealed unsafe partial class CudaBackend
     // from the cache file (when one of `candidates`), the only candidate, or the formula's choice while nothing can be
     // measured. False when Tune would measure: per-token callers ask this first and prepare the candidates' runs (their
     // closures, scratch memory) only then.
-    private bool TryTuned(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
+    // `widen`: a stored product whose measurement costs more than the work it tunes (RowsLending) lends its rows class from
+    // the nearest measured one this many times as far (NearestTunedLocked); 0 for every other choice.
+    private bool TryTuned(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice, double widen = 0)
     {
         choice = fallback;
         if (!Autotune)
@@ -1032,7 +1075,7 @@ internal sealed unsafe partial class CudaBackend
                 return true;
             }
 
-            if (candidates.Length > 1 && NearestTunedLocked(key, candidates, out int lent))
+            if (candidates.Length > 1 && NearestTunedLocked(key, candidates, widen, out int lent))
             {
                 _lent[key] = lent;
                 choice = lent;
