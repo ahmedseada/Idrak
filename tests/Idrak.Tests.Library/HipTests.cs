@@ -646,7 +646,7 @@ internal abstract partial class Tests
             var frozen = Up(f);
             offload.SetPriority(frozen, OffloadPriority.OptimizerState);
             ComputeResources.OffloadToHostMemory = true;
-            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (8L << 10);
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 8L << 10);
             var spilled = hip.Allocate(N, zeroed: true);
             owned.Add(spilled);
             Check(HipBackend.OnHost(spilled), $"{device}: an allocation past the limit went to system memory");
@@ -799,7 +799,7 @@ internal abstract partial class Tests
             var table = Up(e);
             offload.MarkLookupTable(table);
             long placed0 = hip.PlacedOnHost;
-            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (4L << 10);
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 4L << 10);
             var next = hip.Allocate(N, zeroed: false);
             owned.Add(next);
             Check(hip.PlacedOnHost > placed0 && HipBackend.OnHost(table) && !HipBackend.OnHost(next),
@@ -850,6 +850,17 @@ internal abstract partial class Tests
         }
     }
 
+    // A memory limit `headroom` bytes past what the device holds now, read after the finalizer has given back what earlier
+    // tests let go: a storage returned between reading the bytes in use and the allocation that must pass the limit would
+    // leave room the allocation then takes in device memory.
+    private static long LimitPast(Device device, long headroom)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        return ComputeResources.GetMemoryUsage(device).InUse + headroom;
+    }
+
     internal static void HipOffloadSpills(Device device)
     {
         if (device.Type != DeviceType.Hip)
@@ -868,7 +879,7 @@ internal abstract partial class Tests
         {
             ComputeResources.OffloadToHostMemory = true;
             HipBackend.OffloadHidden = false;
-            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (64L << 10);
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 64L << 10);   // room for device-only counters a kernel may take; a storage's 76 KiB past it
             const int Rows = 37, Cols = 515, N = Rows * Cols;
             Storage Spilled(float[] values)
             {
@@ -921,11 +932,11 @@ internal abstract partial class Tests
 
             // Device-only storages (the kernels' atomics reach them): device memory while the limit has room for them, and
             // a failure naming them once it has none, never pinned system memory.
-            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (64L << 10);
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 64L << 10);
             var counters = hip.AllocateDeviceOnly(4096, zeroed: true, "the completion counters");
             owned.Add(counters);
             Check(!HipBackend.OnHost(counters), $"{device}: the completion counters in device memory");
-            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse;
+            ComputeResources.GpuMemoryLimit = LimitPast(device, 0);
             string? named = null;
             try
             {
