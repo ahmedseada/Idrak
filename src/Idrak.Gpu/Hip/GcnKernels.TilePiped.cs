@@ -15,21 +15,37 @@ namespace Idrak.Gpu.Hip;
 //   physical words its words join), so a step waits for its words once;
 // - the next step's x and W fetched into registers (its loads and decode) while the step's products wait at the barrier
 //   for the LDS, then written to the LDS once the step's products are done: one memory latency a step, overlapped.
+// The products read the LDS a batch of k at a time, each work-item's 4 × 4 outputs summed over the batch's k in order:
+// described_tile_p 4 k a batch (described_tile's batches), described_tile_p2 2 k a batch, so the batch's reads take 16
+// registers, not 32, beside the next step's x and W the pipeline holds (its outputs the same bits: every output's sums in
+// k's order either way).
 internal static partial class GcnKernels
 {
-    /// <summary>The name of <paramref name="plan"/>'s pipelined tiled kernel.</summary>
-    internal static string DescribedTilePipedName(HipTypePlan plan) => string.Create(CultureInfo.InvariantCulture, $"described_tile_p_{plan.NamePart}");
+    /// <summary>The k a batch of the pipelined tiles' LDS reads takes: described_tile_p's and described_tile_p2's.</summary>
+    internal const int TilePipedReads = 4, TilePiped2Reads = 2;
 
-    /// <summary>The pipelined tiled kernel of <paramref name="plan"/> (see the file's header).</summary>
-    internal static GcnKernelSource DescribedTilePipedKernel(HipTypePlan plan)
+    /// <summary>The name of <paramref name="plan"/>'s pipelined tiled kernel reading the LDS <paramref name="reads"/> k a batch.</summary>
+    internal static string DescribedTilePipedName(HipTypePlan plan, int reads = TilePipedReads) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_tile_p{(reads == TilePipedReads ? "" : "2")}_{plan.NamePart}");
+
+    /// <summary>
+    /// The pipelined tiled kernel of <paramref name="plan"/> (see the file's header), its products reading the LDS
+    /// <paramref name="reads"/> k a batch (<see cref="TilePipedReads"/> or <see cref="TilePiped2Reads"/>).
+    /// </summary>
+    internal static GcnKernelSource DescribedTilePipedKernel(HipTypePlan plan, int reads = TilePipedReads)
     {
         if (!plan.Readable || !DescribedTiles(plan))
         {
             throw new ArgumentException($"No described_tile_p kernel for this type ({plan.Reason ?? $"patterns of {plan.PatternValues} values"}).");
         }
 
+        if (reads is not (TilePipedReads or TilePiped2Reads))
+        {
+            throw new ArgumentOutOfRangeException(nameof(reads), reads, $"The pipelined tiles read the LDS {TilePipedReads} or {TilePiped2Reads} k a batch.");
+        }
+
         const int Tile = DescribedTile, Depth = DescribedDepth, WBytes = Depth * Tile * 4, PerWave = Depth / 4;
-        var w = new ProductWriter(DescribedTilePipedName(plan));
+        var w = new ProductWriter(DescribedTilePipedName(plan, reads));
         w.Head(DescribedArguments, DescribedThreads, lds: 2 * WBytes, workgroupIds: 2);
         string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), rowBytes = w.Scalar("rowbytes");
         string xBase = w.Pointer("x"), weights = w.Pointer("w"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
@@ -140,22 +156,23 @@ internal static partial class GcnKernels
         w.L($"s_mov_b32 {started}, 1");
         w.L($"s_cbranch_scc1 .Lstep                                  ; the first step: nothing in the LDS yet");
 
-        // Every thread: its 4 × 4 outputs' products of the step's 32 values, in k's order (described_tile's).
+        // Every thread: its 4 × 4 outputs' products of the step's 32 values, in k's order (described_tile's), the LDS read
+        // `reads` k a batch.
         w.Label(".Lcompute");
-        for (int group = 0; group < Depth / 4; group++)
+        for (int group = 0; group < Depth / reads; group++)
         {
             w.Label(string.Create(CultureInfo.InvariantCulture, $".Lk{group}"));
-            int[] ra = new int[4], rb = new int[4];
-            for (int q = 0; q < 4; q++)
+            int[] ra = new int[reads], rb = new int[reads];
+            for (int q = 0; q < reads; q++)
             {
-                int kk = 4 * group + q;
+                int kk = reads * group + q;
                 ra[q] = w.Range(4);
                 rb[q] = w.Range(4);
                 w.L($"ds_read_b128 %v[{ra[q]}:{ra[q] + 3}], {aRead}{ProductWriter.Offset(WBytes + Tile * 4 * kk)}");
                 w.L($"ds_read_b128 %v[{rb[q]}:{rb[q] + 3}], {bRead}{ProductWriter.Offset(Tile * 4 * kk)}");
             }
 
-            for (int q = 0; q < 4; q++)
+            for (int q = 0; q < reads; q++)
             {
                 for (int i = 0; i < 4; i++)
                 {

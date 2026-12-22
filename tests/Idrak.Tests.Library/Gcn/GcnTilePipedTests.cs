@@ -8,11 +8,11 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// HIP's pipelined tiled kernel (GcnKernels.TilePiped.cs) on the GCN interpreter: every built-in type the tiled kernel
-// reads, within the bounds the described lanes are held to and the same bits under two wave orders, its outputs
-// described_tile's bit for bit on each family's processor (the same sums in the same order: only its loads moved), and
-// every W word a wave's fetch reads loaded before the first is decoded (UnitReader.Preload, a pattern not on whole words
-// too), each kernel's VGPRs printed.
+// HIP's pipelined tiled kernels (GcnKernels.TilePiped.cs: described_tile_p, and described_tile_p2 within 64 VGPRs) on the
+// GCN interpreter: every built-in type the tiled kernel reads, within the bounds the described lanes are held to and the
+// same bits under two wave orders, their outputs described_tile's bit for bit on each family's processor (the same sums in
+// the same order: only their loads and LDS reads moved), and every W word a wave's fetch reads loaded before the first is
+// decoded (UnitReader.Preload, a pattern not on whole words too), each kernel's VGPRs printed.
 internal abstract partial class Tests
 {
     // The processors the pipelined tile is proven on: one of each family.
@@ -46,18 +46,24 @@ internal abstract partial class Tests
             int tiles = GcnKernels.DescribedTile;
             var grid = ((N + tiles - 1) / tiles, (M + tiles - 1) / tiles);
             var pipedSource = GcnKernels.DescribedTilePipedKernel(plan);
-            double worst = DescribedCase(type.Name, plan, pipedSource, isa, stored, weights, random, M, N, k, grid);
+            var piped2Source = GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads);
+            double worst = Math.Max(DescribedCase(type.Name, plan, pipedSource, isa, stored, weights, random, M, N, k, grid),
+                DescribedCase(type.Name, plan, piped2Source, isa, stored, weights, random, M, N, k, grid));
 
             // Every word a wave's values read loaded before the first is decoded (a type whose numbers read no table: a
             // table's entries are read once the codes are).
             bool tableFree = plan.Code.Read != HipRead.Table && plan.Scales.Concat(plan.Mins).All(f => f.Number.Read != HipRead.Table);
             if (tableFree)
             {
-                string? late = LoadAfterDecode(pipedSource);
-                Check(late is null, $"{type.Name}: described_tile_p loads W past a decode in a wave's fetch ({late})");
+                foreach (var source in new[] { pipedSource, piped2Source })
+                {
+                    string? late = LoadAfterDecode(source);
+                    Check(late is null, $"{type.Name}: {source.Name} loads W past a decode in a wave's fetch ({late})");
+                }
             }
 
-            // The same x through both kernels on each family: the same bits.
+            // The same x through the three kernels on each family: the same bits; described_tile_p2 within 64 VGPRs (a gfx9
+            // SIMD's fourth wave).
             var xs = new float[M * k];
             for (int i = 0; i < xs.Length; i++)
             {
@@ -79,19 +85,25 @@ internal abstract partial class Tests
                     })[0];
                 }
 
-                float[] plain = Outputs(GcnKernels.DescribedTileKernel(plan), out int plainVgprs), piped = Outputs(pipedSource, out int pipedVgprs);
-                int differ = 0;
-                for (int i = 0; i < plain.Length; i++)
+                float[] plain = Outputs(GcnKernels.DescribedTileKernel(plan), out int plainVgprs), piped = Outputs(pipedSource, out int pipedVgprs),
+                    piped2 = Outputs(piped2Source, out int piped2Vgprs);
+                foreach (var (other, kernel) in new[] { (piped, pipedSource.Name), (piped2, piped2Source.Name) })
                 {
-                    differ += BitConverter.SingleToInt32Bits(plain[i]) == BitConverter.SingleToInt32Bits(piped[i]) ? 0 : 1;
+                    int differ = 0;
+                    for (int i = 0; i < plain.Length; i++)
+                    {
+                        differ += BitConverter.SingleToInt32Bits(plain[i]) == BitConverter.SingleToInt32Bits(other[i]) ? 0 : 1;
+                    }
+
+                    Check(differ == 0, $"{type.Name} ({on}): {differ} of {plain.Length} outputs of {kernel} differ from described_tile's bits");
                 }
 
-                Check(differ == 0, $"{type.Name} ({on}): {differ} of {plain.Length} outputs of described_tile_p differ from described_tile's bits");
-                registers.Add(string.Create(CultureInfo.InvariantCulture, $"{name} {plainVgprs}/{pipedVgprs}"));
+                Check(piped2Vgprs <= 64, $"{type.Name} ({on}): {piped2Source.Name} takes {piped2Vgprs} VGPRs, past 64");
+                registers.Add(string.Create(CultureInfo.InvariantCulture, $"{name} {plainVgprs}/{pipedVgprs}/{piped2Vgprs}"));
             }
 
             done.Add(string.Create(CultureInfo.InvariantCulture,
-                $"{type.Name} ({(plan.WordPatterns ? "" : "not on words, ")}{(tableFree ? "" : "tables, ")}up to {worst:E1} on {isa}; VGPRs tile/piped {string.Join(", ", registers)})"));
+                $"{type.Name} ({(plan.WordPatterns ? "" : "not on words, ")}{(tableFree ? "" : "tables, ")}up to {worst:E1} on {isa}; VGPRs tile/piped/piped2 {string.Join(", ", registers)})"));
         }
 
         Check(done.Count >= 10, $"the pipelined tile ran only {done.Count} types: {string.Join(", ", done)}");
