@@ -21,6 +21,7 @@ internal abstract partial class DesktopTests : Tests
         ("vision contracts: a tiny LLaVA handed over from outside the library (CLIP tower, vision_feature_layer, select strategy, MLP projector, causal image tokens) gives transformers' pixels, features, prompt logits and 20 greedy tokens, in both of its configurations", LlavaMatchesReference),
         ("vision contracts: the tiny LLaVA through the public chat API (ChatGenerator with the family's encoder, format and rule) answers with transformers' 20 greedy tokens; an encoder without room frees the kept KV cache and runs once more, a failed request keeps nothing", LlavaChat),
         ("vision contracts: the testing kit's vision-encoder suite passes for the Gemma 3 and LLaVA encoders (deterministic, token counts, batch equals single, device equals CPU)", VisionEncoderConformance),
+        ("vision contracts: the vision-encoder suite's deterministic check holds an encoder's repeated calls to the suite's tolerance: calls that take two lanes in turns (a tie re-timed in the pass: every second call's sums in another order) pass, calls that differ past it fail", d => { CpuOnly(d); VisionEncoderTurns(); }),
         ("vision contracts: the library holds no vision family (a vision checkpoint read with the text families alone is refused); image token formats expand by each image's blocks (several with Join's text); images whose tokens touch are told apart by their counts; M-RoPE position ids are refused by a decoder without rotary sections", VisionContractRules),
     ];
 
@@ -198,6 +199,72 @@ internal abstract partial class DesktopTests : Tests
             var report = Idrak.Abstraction.Testing.Conformance.CheckVisionEncoder(encoder, cpu, samples);
             Console.WriteLine($"    {folder} on {device}: {report.Cases} cases, {report.Entries.Count(e => e.Status == Idrak.Abstraction.Testing.CheckStatus.Passed)} properties pass");
             report.ThrowIfFailed();
+        }
+    }
+
+    // The Gemma 3 encoder on the CPU behind TurnsEncoder: its calls in turns as two lanes of another summation order give
+    // them (every value moved by 2^-20 of itself, a float32 sum's reordering), and as an encoder that is not deterministic
+    // gives them (moved by 1e-2 of itself).
+    private static void VisionEncoderTurns()
+    {
+        var samples = new[] { ImageFileFormats.Decode(TestData("vlm/image.png")) };
+        using var model = PretrainedModel.Load(TestData("vlm/tiny-gemma3"), VlmOptions(Device.Cpu));
+        using var inner = model.Vision!.CreateEncoder(new VisionEncoderOptions { Device = Device.Cpu });
+        string[] Deterministic(float shift)
+        {
+            using var turns = new TurnsEncoder(inner, shift);
+            var report = Idrak.Abstraction.Testing.Conformance.CheckVisionEncoder(turns, null, samples);
+            Check(turns.Turned > 0, "the encoder took its other lane");
+            return [.. report.Failures.Where(f => f.Check == "deterministic").Select(f => $"{f.Case}: {f.Message}")];
+        }
+
+        var lanes = Deterministic(MathF.Pow(2, -20));
+        Check(lanes.Length == 0, $"calls taking two lanes in turns fail deterministic: {string.Join("; ", lanes)}");
+        var past = Deterministic(1e-2f);
+        Check(past.Length > 0, "calls that differ past the suite's tolerance pass deterministic");
+    }
+
+    // An encoder whose every second call gives its features moved by `shift` of each value (positions as they are).
+    private sealed class TurnsEncoder(IVisionEncoder inner, float shift) : IVisionEncoder
+    {
+        private int _calls;
+
+        public int Turned { get; private set; }
+
+        public int Width => inner.Width;
+
+        public Device Device => inner.Device;
+
+        public IReadOnlyList<ImageTokenLayout> Blocks(ImageData image, VisionOptions? options = null) => inner.Blocks(image, options);
+
+        public IReadOnlyList<ImageFeatures> Encode(IReadOnlyList<ImageData> images, VisionOptions? options = null)
+        {
+            var features = inner.Encode(images, options);
+            if (_calls++ % 2 == 0)
+            {
+                return features;
+            }
+
+            Turned++;
+            var turned = new List<ImageFeatures>(features.Count);
+            foreach (var f in features)
+            {
+                var values = f.Features.ToArray();
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] += values[i] * shift;
+                }
+
+                var positions = f.Positions is { } p ? Tensor.From(p.ToArray(), p.Shape, p.Device) : null;
+                turned.Add(new ImageFeatures(Tensor.From(values, f.Features.Shape, f.Features.Device), f.Layout, positions));
+                f.Dispose();
+            }
+
+            return turned;
+        }
+
+        public void Dispose()
+        {
         }
     }
 

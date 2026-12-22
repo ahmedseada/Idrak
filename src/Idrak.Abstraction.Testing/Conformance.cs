@@ -202,9 +202,10 @@ public static class Conformance
 
     /// <summary>
     /// Checks a vision family's encoder (<see cref="VisionEncoderSuite"/>) on images of many sizes and channels: the same
-    /// features every time, one features per block it says each image becomes, as many tokens as each block's layout says
-    /// (width, grid, position ids), an image the same alone and in a batch, and, given <paramref name="cpu"/> (the same
-    /// family's encoder on the CPU), the same features on the encoder's device within <paramref name="tolerance"/>; every
+    /// features every time (within <paramref name="tolerance"/>: a device's tuner may give two calls lanes that sum in other
+    /// orders), one features per block it says each image becomes, as many tokens as each block's layout says (width,
+    /// grid, position ids), an image the same alone and in a batch, and, given <paramref name="cpu"/> (the same family's
+    /// encoder on the CPU), the same features on the encoder's device within <paramref name="tolerance"/>; every
     /// call with the family's <paramref name="visionOptions"/> when given. Six random cases unless
     /// <paramref name="options"/> says otherwise.
     /// </summary>

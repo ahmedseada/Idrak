@@ -9,7 +9,9 @@ namespace Idrak.Abstraction.Testing;
 /// <summary>
 /// The checks of a vision encoder (<see cref="IVisionEncoder"/>, a vision family's image side) on images of many sizes:
 /// <list type="bullet">
-/// <item>deterministic: the same image gives the same features every time;</item>
+/// <item>deterministic: the same image gives the same features every time, within the tolerance (a device's tuner may
+/// re-time a tie between kernels in the real pass, its lanes taking the calls in turns, so two calls may sum in other
+/// orders);</item>
 /// <item>token counts match the blocks: one features per block <see cref="IVisionEncoder.Blocks"/> gives (most families: one
 /// per image), each with as many rows as its layout says, the encoder's width, a grid holding that many tokens, and position
 /// ids (when given) for every token;</item>
@@ -22,7 +24,7 @@ namespace Idrak.Abstraction.Testing;
 /// </summary>
 /// <param name="cpu">The same family's encoder on the CPU, to compare a device's with; null skips that check.</param>
 /// <param name="samples">Images of your own to check first (real ones: the encoder's preprocessing sees what it is for).</param>
-/// <param name="tolerance">The largest difference allowed between features that should agree (batch, device).</param>
+/// <param name="tolerance">The largest difference allowed between features that should agree (repeated calls, batch, device).</param>
 /// <param name="options">The family's options given to every call (null: none).</param>
 public sealed class VisionEncoderSuite(IVisionEncoder? cpu = null, IReadOnlyList<ImageData>? samples = null, float tolerance = 1e-4f, VisionOptions? options = null)
     : ContractSuite<IVisionEncoder>
@@ -73,7 +75,18 @@ public sealed class VisionEncoderSuite(IVisionEncoder? cpu = null, IReadOnlyList
         var layouts = images.Select(i => implementation.Blocks(i, options)).ToList();
         var first = Values(implementation, images, checks, layouts);
         var again = Values(implementation, images, null, layouts);
-        checks.Check("deterministic", first.Zip(again).All(p => p.First.AsSpan().SequenceEqual(p.Second)), "the same images gave different features");
+        // Within the tolerance, not bit for bit: a device's tuner may re-time a tie between kernels in the real pass, its
+        // lanes taking the calls in turns, so two calls on the same images may sum in other orders (each lane within its
+        // type's bound).
+        string? repeated = first.Length == again.Length ? null : $"{again.Length} blocks' features, then {first.Length}";
+        for (int b = 0; b < first.Length && repeated is null; b++)
+        {
+            repeated = Comparisons.Difference(first[b], again[b], tolerance) is { } difference
+                ? $"the same images gave other features past the tolerance, block {b}: {difference}"
+                : null;
+        }
+
+        checks.Compare("deterministic", repeated);
 
         string? batch = null;
         for (int i = 0, at = 0; i < images.Count && batch is null; at += layouts[i].Count, i++)
