@@ -1233,6 +1233,11 @@ internal static partial class GcnKernels
         private readonly string _weights, _tables, _offset, _unitOffset;
         private readonly string? _below, _shift, _byteInWord;
         private readonly string?[] _words, _physical, _unitWords;
+
+        // The pattern's whole 16-byte runs where it is a whole number of them (WordPatterns, not periodic): a word of one
+        // is loaded with its run's other three, one global_load_dwordx4 a run (the 4-byte alignment a multi-word load needs
+        // holds: the pattern starts on a whole word); 0 where its words are loaded one at a time.
+        private readonly int _quads;
         private readonly string?[][] _numbers;
         private readonly int[][] _numberChunk;
         private string? _minProduct;
@@ -1255,6 +1260,7 @@ internal static partial class GcnKernels
 
             int words = (extent + 3) / 4;
             _words = new string?[words + 1];
+            _quads = plan.WordPatterns && !plan.Periodic && plan.PatternBytes % 16 == 0 ? plan.PatternBytes / 16 : 0;
             _physical = new string?[words + 2];
             _unitWords = new string?[plan.Periodic ? 64 : 0];
             var factors = plan.Scales.Concat(plan.Mins).ToArray();
@@ -1292,7 +1298,19 @@ internal static partial class GcnKernels
             }
 
             string word;
-            if (_plan.WordPatterns)
+            if (_plan.WordPatterns && i / 4 < _quads)
+            {
+                // The word's 16-byte run, its four words loaded at once (each kept for the values that read it).
+                int first = _t.Quad(), run = i / 4;
+                _w.L($"global_load_dwordx4 %v[{first}:{first + 3}], {Near(_w, _offset, 16 * run, out int imm)}, {_weights}{ProductWriter.Offset(imm)}");
+                for (int j = 0; j < 4; j++)
+                {
+                    _words[4 * run + j] = string.Create(CultureInfo.InvariantCulture, $"%v{first + j}");
+                }
+
+                return _words[i]!;
+            }
+            else if (_plan.WordPatterns)
             {
                 word = LoadWord(_offset, i);
             }
