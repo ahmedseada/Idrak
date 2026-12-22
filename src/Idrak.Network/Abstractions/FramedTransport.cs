@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Idrak.Networking.Abstractions;
@@ -31,9 +30,11 @@ internal abstract class FramedTransport : ITransport
     /// <summary>The tag barrier frames are queued under: below every tag a program or an algorithm uses.</summary>
     protected const int BarrierTag = int.MinValue;
 
-    private readonly ConcurrentDictionary<(int From, int Tag), InboxQueue> _inbox = new();
-    private readonly ConcurrentDictionary<(int To, int Tag), StrongBox> _sequence = new();
-    private readonly ConcurrentDictionary<(int To, int Tag), Credit> _credits = new();
+    // By peer and tag (PeerTable: a peer's few tags walked in order, no table): each sender's inbox, each receiver's next
+    // sequence number and flow-control credit.
+    private readonly PeerTable<InboxQueue> _inbox;
+    private readonly PeerTable<StrongBox> _sequence;
+    private readonly PeerTable<Credit> _credits;
     private readonly string?[] _gone;
     private readonly int _inFlight;
     private readonly long? _receiveBytes;
@@ -53,6 +54,7 @@ internal abstract class FramedTransport : ITransport
         _receiveBytes = options.ReceiveBytes;
         _directWake = options.DirectWake;
         _gone = new string?[worldSize];
+        (_inbox, _sequence, _credits) = (new(worldSize), new(worldSize), new(worldSize));
     }
 
     /// <summary>The most bytes this rank held received and not yet taken, over every peer and tag at once (for tests and probes).</summary>
@@ -195,7 +197,7 @@ internal abstract class FramedTransport : ITransport
     // A wait is cut into pieces of at most a second, so a peer that left is noticed even when nothing signals.
     private static TimeSpan Clamp(TimeSpan wait) => wait > TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : wait;
 
-    private Credit Credits(int to, int tag) => _credits.GetOrAdd((to, tag), static _ => new Credit());
+    private Credit Credits(int to, int tag) => _credits.GetOrAdd(to, tag, static (_, _) => new Credit(), 0);
 
     public async ValueTask<int> ReceiveAsync(int from, Memory<byte> bytes, int tag, CancellationToken cancellationToken = default)
     {
@@ -261,12 +263,12 @@ internal abstract class FramedTransport : ITransport
         }
 
         CloseCarriers();
-        foreach (var (_, credit) in _credits)
+        foreach (var (_, credit) in _credits.All())
         {
             credit.Wake();                                         // senders waiting for credit see the transport closed
         }
 
-        foreach (var (_, inbox) in _inbox)
+        foreach (var (_, inbox) in _inbox.All())
         {
             inbox.Complete();
             while (inbox.TryRead(out var left))
@@ -340,22 +342,16 @@ internal abstract class FramedTransport : ITransport
             return;
         }
 
-        foreach (var ((to, _), credit) in _credits)
+        foreach (var credit in _credits.Of(from))
         {
-            if (to == from)
-            {
-                credit.Wake();                                     // a sender waiting on it learns it is gone
-            }
+            credit.Wake();                                         // a sender waiting on it learns it is gone
         }
 
         for (int pass = 0; pass < 2; pass++)                       // twice: a queue made while the first pass ran
         {
-            foreach (var ((source, _), inbox) in _inbox)
+            foreach (var inbox in _inbox.Of(from))
             {
-                if (source == from)
-                {
-                    inbox.Complete();
-                }
+                inbox.Complete();
             }
         }
     }
@@ -365,10 +361,10 @@ internal abstract class FramedTransport : ITransport
 
     protected static void Return(Inbound message) => ArrayPool<byte>.Shared.Return(message.Buffer);
 
-    private InboxQueue Inbox(int from, int tag) => _inbox.GetOrAdd((from, tag), static (key, self) =>
+    private InboxQueue Inbox(int from, int tag) => _inbox.GetOrAdd(from, tag, static (peer, self) =>
     {
         var inbox = new InboxQueue(self._directWake);
-        if (self.GoneReason(key.From) is not null || self._disposed)
+        if (self.GoneReason(peer) is not null || self._disposed)
         {
             inbox.Complete();
         }
@@ -441,7 +437,7 @@ internal abstract class FramedTransport : ITransport
 
     private uint Next(int to, int tag)
     {
-        var box = _sequence.GetOrAdd((to, tag), static _ => new StrongBox());
+        var box = _sequence.GetOrAdd(to, tag, static (_, _) => new StrongBox(), 0);
         return (uint)Interlocked.Increment(ref box.Value) - 1;
     }
 

@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 
@@ -16,11 +15,16 @@ namespace Idrak.Networking.Abstractions;
 /// </summary>
 internal abstract class LocalTransport : FramedTransport, IDeviceTransport
 {
-    private static readonly ConcurrentDictionary<string, LocalHub> Hubs = new(StringComparer.Ordinal);
+    // The groups whose ranks are joining, by name, walked in order under the list's lock (a few at a time).
+    private static readonly List<(string Name, LocalHub Hub)> Hubs = [];
     private readonly LocalHub _hub;
-    private readonly ConcurrentDictionary<(int From, int Tag), Channel<Handoff>> _handoffs = new();
+    private readonly PeerTable<Channel<Handoff>> _handoffs;   // by sender and tag
 
-    protected LocalTransport(string name, LocalHub hub, int rank) : base(name, rank, hub.Members.Length, hub.Options) => _hub = hub;
+    protected LocalTransport(string name, LocalHub hub, int rank) : base(name, rank, hub.Members.Length, hub.Options)
+    {
+        _hub = hub;
+        _handoffs = new(hub.Members.Length);
+    }
 
     /// <summary>Joins the group <paramref name="context"/> names, waiting for every rank up to the timeout.</summary>
     internal static T JoinGroup<T>(ClusterContext context, string transport, Func<LocalHub, int, T> create, CancellationToken cancellationToken)
@@ -28,7 +32,7 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
     {
         ArgumentNullException.ThrowIfNull(context);
         string name = transport + "|" + (context.Options.RunId ?? context.Options.Coordinator ?? "local");
-        var hub = Hubs.GetOrAdd(name, _ => new LocalHub(context.Topology.WorldSize, context.Options));
+        var hub = Joining(name, context);
         var me = create(hub, context.Rank);
         try
         {
@@ -43,11 +47,43 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
         {
             if (hub.AllJoined)
             {
-                Hubs.TryRemove(new KeyValuePair<string, LocalHub>(name, hub));   // the next group of that name starts afresh
+                Joined(name, hub);                                 // the next group of that name starts afresh
             }
         }
 
         return me;
+    }
+
+    // The group joining under `name`: the one made already, else a new one.
+    private static LocalHub Joining(string name, ClusterContext context)
+    {
+        lock (Hubs)
+        {
+            foreach (var (joining, hub) in Hubs)
+            {
+                if (string.Equals(joining, name, StringComparison.Ordinal))
+                {
+                    return hub;
+                }
+            }
+
+            var made = new LocalHub(context.Topology.WorldSize, context.Options);
+            Hubs.Add((name, made));
+            return made;
+        }
+    }
+
+    // Every rank of `hub` joined: its name is free again (unless another group took it already).
+    private static void Joined(string name, LocalHub hub)
+    {
+        lock (Hubs)
+        {
+            int at = Hubs.FindIndex(h => ReferenceEquals(h.Hub, hub) && string.Equals(h.Name, name, StringComparison.Ordinal));
+            if (at >= 0)
+            {
+                Hubs.RemoveAt(at);
+            }
+        }
     }
 
     public void SendDevice(int to, Storage source, int count, int tag) => WaitTaken(PostDevice(to, source, count, tag), to, tag);
@@ -169,7 +205,7 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
 
     protected override void CloseCarriers()
     {
-        foreach (var (_, channel) in _handoffs)
+        foreach (var (_, channel) in _handoffs.All())
         {
             channel.Writer.TryComplete();
             while (channel.Reader.TryRead(out var left))
@@ -180,7 +216,7 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
     }
 
     private Channel<Handoff> Handoffs(int from, int tag) =>
-        _handoffs.GetOrAdd((from, tag), static _ => Channel.CreateUnbounded<Handoff>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = false }));
+        _handoffs.GetOrAdd(from, tag, static (_, _) => Channel.CreateUnbounded<Handoff>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = false }), 0);
 
     /// <summary>One rank's device memory handed to another, and the receiver's word that it was copied.</summary>
     private sealed class Handoff(Storage source, int count, int from, int to, int tag)
@@ -214,7 +250,11 @@ internal sealed class LocalHub(int world, ClusterOptions options)
 
     public TimeSpan Timeout => Options.Timeout;
 
-    public ConcurrentDictionary<(int, int), bool> Reported { get; } = new();
+    // Whether a pair's fallback (lower rank · ranks + higher) was reported: each set once, with Interlocked.
+    private readonly int[] _reported = new int[world * world];
+
+    // True the first time it is asked for the pair (a, b), lower rank first.
+    public bool FirstReport(int a, int b) => Interlocked.Exchange(ref _reported[(a * Members.Length) + b], 1) == 0;
 
     public bool AllJoined
     {

@@ -3,7 +3,6 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -30,7 +29,39 @@ internal static class TcpRendezvous
     private const int ConnectorHello = WireFormat.NonceBytes + WireFormat.MacBytes + sizeof(int);
 
     // The port rank 0 got from the system, for ranks of the same process that were given port 0 (by run).
-    private static readonly ConcurrentDictionary<string, TaskCompletionSource<int>> Ports = new(StringComparer.Ordinal);
+    // The port rank 0 of each run in this process picked, by run name, walked in order under the list's lock (a few at a time).
+    private static readonly List<(string Run, TaskCompletionSource<int> Port)> Ports = [];
+
+    // The run's port: the one rank 0 or a rank above it asked for already, else a new one.
+    private static TaskCompletionSource<int> PortOf(string run)
+    {
+        lock (Ports)
+        {
+            foreach (var (name, port) in Ports)
+            {
+                if (string.Equals(name, run, StringComparison.Ordinal))
+                {
+                    return port;
+                }
+            }
+
+            var made = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Ports.Add((run, made));
+            return made;
+        }
+    }
+
+    private static void ForgetPort(string run)
+    {
+        lock (Ports)
+        {
+            int at = Ports.FindIndex(p => string.Equals(p.Run, run, StringComparison.Ordinal));
+            if (at >= 0)
+            {
+                Ports.RemoveAt(at);
+            }
+        }
+    }
 
     public static TcpTransport Connect(string name, ClusterContext context, CancellationToken cancellationToken)
     {
@@ -91,7 +122,7 @@ internal static class TcpRendezvous
         int actual = ((IPEndPoint)listener.LocalEndPoint!).Port;
         if (endpoint.Port == 0)
         {
-            Ports.GetOrAdd(run, _ => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult(actual);
+            PortOf(run).TrySetResult(actual);
         }
 
         try
@@ -155,7 +186,7 @@ internal static class TcpRendezvous
         {
             if (endpoint.Port == 0)
             {
-                Ports.TryRemove(run, out _);
+                ForgetPort(run);
             }
         }
     }
@@ -168,7 +199,7 @@ internal static class TcpRendezvous
         int me = context.Rank, world = sockets.Length;
         if (port == 0)
         {
-            var picked = Ports.GetOrAdd(run, _ => new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            var picked = PortOf(run).Task;
             port = picked.Wait(options.Timeout, cancellationToken)
                 ? picked.Result
                 : throw new TimeoutException($"rank {me} waited {options.Timeout.TotalSeconds:F0} s for rank 0 of this process to pick the coordinator's port ({coordinator}: port 0 is for ranks of one process; ranks in processes of their own are given a port)");

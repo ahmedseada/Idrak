@@ -25,7 +25,7 @@ internal sealed class NvlinkTransport(string name, LocalHub hub, int rank) : Loc
         }
 
         var pair = (Math.Min(from, Rank), Math.Max(from, Rank));
-        if (Hub.Reported.TryAdd(pair, true) && Telemetry.IsEnabled(TelemetryLevel.Network))
+        if (Hub.FirstReport(pair.Item1, pair.Item2) && Telemetry.IsEnabled(TelemetryLevel.Network))
         {
             Telemetry.TransportChosen(new TransportChosen(pair.Item1, pair.Item2, "pcie-host",
                 $"{Name} falls back: {backend.Name} and {destination.Backend.Name} do not reach each other's memory (no peer access), so copies go through host memory"));
