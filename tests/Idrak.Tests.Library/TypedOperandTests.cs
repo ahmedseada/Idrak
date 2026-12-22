@@ -11,6 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TypedOperandGroup =
     [
+        ("typed operands: Permute from bfloat16, float16, int8 and float8_e4m3 kept as stored into float32 (written and added: a recurrent layer's weights into the float32 Uᵀ its gradient reads) and between two storages of one such type gives the CPU's values bit for bit on the device: a float32 permutation never reads a stored type's words as floats", StoredPermute),
         ("typed operands: an RMS norm's gain kept as stored in every built-in type is read through its type where the norm reads it (alone, after a residual addition, with an offset): its float32 values' bits, on every device", StoredGainsInNorms),
         ("typed operands: a bias (added, and under gelu) and a layer norm's gain and shift (both, either) kept as stored in every built-in type are read through their type where the operation reads it (Vulkan: a value at a time, or a row's pattern blocks): their float32 values' bits, on every device", StoredRowOperands),
         ("typed operands: the queries' and keys' norms with the rotation over gains kept as stored (one tensor, the pair, the heads' pass) read each gain through its type: the float32 gain's bits where the pass reads the type in registers", StoredGainsInNormRope),
@@ -26,6 +27,39 @@ internal abstract partial class Tests
         ("typed operands: an operation computed in float64 (an input of float64 or int64: sums, scaling, absolute values, the sum, the product) gives a float64 result, never rounded to float32", WideResultsStayWide),
         ("typed operands: the described lane multiplies codes under a level shared over a group of one-value blocks (int8 in groups of 32, 64, 96, 128 and 2048, a float32 scale after them; int8 and int16 rows under a float32 scale first) as their values read: within the int8 activations' rounding", SharedLevelProducts),
     ];
+
+    // Permute from a stored type into float32, written and added (a recurrent layer's weights [H, 4H] into the float32 Uᵀ
+    // its gradient reads), and into a storage of the same type: the CPU's values bit for bit on the device (a device whose
+    // float32 permutation would read the type's words as floats takes the host's).
+    internal static void StoredPermute(Device device)
+    {
+        var random = new Random(37);
+        const int Rows = 70, Cols = 4 * 70, N = Rows * Cols;
+        int[] shape = [Cols, Rows], strides = [1, Cols];
+        foreach (var type in (IElementType[])[Idrak.Abstraction.Types.BF16.Type, Idrak.Abstraction.Types.F16.Type, Idrak.Abstraction.Types.I8.Type,
+            Idrak.Abstraction.Types.F8E4M3.Type])
+        {
+            float[] values = [.. Enumerable.Range(0, N).Select(_ => (float)(random.NextDouble() * 4 - 2))];
+            float[] start = [.. Enumerable.Range(0, N).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+            using var noGrad = Autograd.NoGrad();
+            using var stored = Tensor.Stored(type, values, [N], device);
+            using var hostStored = Tensor.Stored(type, values, [N], Device.Cpu);
+            foreach (bool accumulate in new[] { false, true })
+            {
+                using var y = Tensor.From(start, [N], device);
+                using var expected = Tensor.From(start, [N], Device.Cpu);
+                device.Backend.Permute(stored.Storage, y.Storage, shape, strides, accumulate);
+                CpuBackend.Instance.Permute(hostStored.Storage, expected.Storage, shape, strides, accumulate);
+                Check(y.ToArray().AsSpan().SequenceEqual(expected.ToArray()), $"{type.Name} permuted into float32{(accumulate ? ", added" : "")} on {device}: the CPU's values");
+            }
+
+            using var copy = Tensor.Stored(type, new float[N], [N], device);
+            using var hostCopy = Tensor.Stored(type, new float[N], [N], Device.Cpu);
+            device.Backend.Permute(stored.Storage, copy.Storage, shape, strides, accumulate: false);
+            CpuBackend.Instance.Permute(hostStored.Storage, hostCopy.Storage, shape, strides, accumulate: false);
+            Check(copy.ToArray().AsSpan().SequenceEqual(hostCopy.ToArray()), $"{type.Name} permuted into {type.Name} on {device}: the CPU's values");
+        }
+    }
 
     // Every built-in type a gain can be written as (its values within float32's): an RMS norm over a gain kept as that type
     // gives bit for bit the norm over the same values as float32, alone and after a residual addition (each with an offset

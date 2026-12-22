@@ -799,10 +799,12 @@ internal sealed partial class VulkanBackend : IKernelAvailability
             new Push(b).I(srcOffset).I(srcStride).I(dstOffset).I(dstStride).I(rows).I(cols).B(accumulate).Bytes);
     }
 
+    // A permutation on the float32 kernel; an operand kept as stored that its words would not give (CpuBackend.PermutesWords)
+    // the host's, which reads it through its type, never its words as floats.
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
         const int Rank = VulkanKernels.PermuteRank;
-        if (outShape.Length > Rank || !Fit(x, y))
+        if (outShape.Length > Rank || !Fit(x, y) || !Idrak.Abstraction.Devices.Cpu.CpuBackend.PermutesWords(x, y, accumulate))
         {
             base.PermuteKernel(x, y, outShape, inStrides, accumulate);
             return;

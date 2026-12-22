@@ -17,6 +17,16 @@ internal sealed unsafe partial class CpuBackend
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool NativeFloats(Storage s) => !s.Typed || s.Type.Native == NativeKind.Float32;
 
+    /// <summary>
+    /// Whether a device's float32 permutation (its words moved, or added as floats) gives <paramref name="x"/> into
+    /// <paramref name="y"/> exactly: both float32's own words, or a copy (not added) between storages of one type of four
+    /// bytes a value, whose words it moves as they are. Any other operand kept as stored is the host's permutation's, which
+    /// reads it through its type, never its words as floats.
+    /// </summary>
+    internal static bool PermutesWords(Storage x, Storage y, bool accumulate) =>
+        NativeFloats(x) && NativeFloats(y)
+        || !accumulate && x.Typed && y.Typed && x.Type.Description == y.Type.Description && x.Type.ByteCount(x.Length) == 4L * x.Length;
+
     /// <summary>The storage's words for float32's own lane; another type is refused naming the operation (its described read not built).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static float[] V(Storage s) => NativeFloats(s) ? D(s) : throw NotNative(s);

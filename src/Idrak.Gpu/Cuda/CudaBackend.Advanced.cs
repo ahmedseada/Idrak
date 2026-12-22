@@ -333,8 +333,16 @@ internal sealed unsafe partial class CudaBackend
             U(g.H), U(g.W), U(g.KH), U(g.KW), U(g.SH), U(g.SW), U(g.PH), U(g.PW), U(g.OH), U(g.OW), U(n));
     }
 
+    // A permutation on permute_f32; an operand kept as stored that its words would not give (CpuBackend.PermutesWords) the
+    // host's, which reads it through its type, never its words as floats.
     public override void PermuteKernel(Storage x, Storage y, ReadOnlySpan<int> outShape, ReadOnlySpan<int> inStrides, bool accumulate)
     {
+        if (!Idrak.Abstraction.Devices.Cpu.CpuBackend.PermutesWords(x, y, accumulate))
+        {
+            base.PermuteKernel(x, y, outShape, inStrides, accumulate);
+            return;
+        }
+
         const int R = PtxKernels.MaxPermuteRank;
         if (outShape.Length > R)
         {
