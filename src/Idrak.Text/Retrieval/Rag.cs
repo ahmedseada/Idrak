@@ -222,9 +222,34 @@ public sealed partial class RagPipeline
     /// <summary>The passages of <paramref name="passages"/> that <paramref name="text"/> cites as [n] (spaces inside the brackets allowed, as word-level tokenizers write "[ 2 ]"), in order of first citation.</summary>
     public static IReadOnlyList<Citation> CitedIn(string text, IReadOnlyList<Citation> passages)
     {
-        var byNumber = passages.ToDictionary(p => p.Number);
+        ArgumentNullException.ThrowIfNull(passages);
+        for (int i = 0; i < passages.Count; i++)
+        {
+            for (int j = 0; j < i; j++)
+            {
+                if (passages[j].Number == passages[i].Number)
+                {
+                    throw new ArgumentException($"Two passages are numbered {passages[i].Number}.", nameof(passages));
+                }
+            }
+        }
+
+        // The passage of a number: the passages walked in order (a handful an answer).
+        Citation? Numbered(int number)
+        {
+            foreach (var passage in passages)
+            {
+                if (passage.Number == number)
+                {
+                    return passage;
+                }
+            }
+
+            return null;
+        }
+
         return [.. CitationMarker().Matches(text).Select(m => int.Parse(m.Groups[1].ValueSpan, System.Globalization.CultureInfo.InvariantCulture)).Distinct()
-            .Where(byNumber.ContainsKey).Select(n => byNumber[n])];
+            .Select(Numbered).OfType<Citation>()];
     }
 
     private async IAsyncEnumerable<ChatDelta> RunAsync(string question, Action<RagAnswer> done, [EnumeratorCancellation] CancellationToken cancellationToken)

@@ -210,17 +210,33 @@ public sealed class Bm25Index : IKeywordIndex
     /// <inheritdoc />
     public KeywordIndexOptions Options { get; }
 
+    // Whether `term` (one of the index's own strings) is among `taken`, by reference.
+    private static bool Taken(List<string> taken, string term)
+    {
+        foreach (string t in taken)
+        {
+            if (ReferenceEquals(t, term))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The <paramref name="top"/> best texts for <paramref name="query"/>, best first (ties by id); texts sharing no word are left out.</summary>
     public IReadOnlyList<SearchHit> Search(string query, int top)
     {
-        // The indexed words of the query, each once, in query order (the index's own strings: none is allocated).
+        // The indexed words of the query, each once, in query order (the index's own strings: none is allocated), a query
+        // word already taken found by walking those taken, by reference to the index's string.
         var terms = new List<(double Idf, int[] Documents, int[] Counts)>();
-        var seen = new HashSet<string>();
+        var seen = new List<string>();
         var lookup = _terms.GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (var word in WordTokenizer.SplitSpans(query))
         {
-            if (lookup.TryGetValue(word, out string? term, out var postings) && seen.Add(term))
+            if (lookup.TryGetValue(word, out string? term, out var postings) && !Taken(seen, term))
             {
+                seen.Add(term);
                 terms.Add(postings);
             }
         }

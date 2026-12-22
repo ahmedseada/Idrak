@@ -116,30 +116,59 @@ public sealed class RetrievalIndex : ISearchableRetriever
     ValueTask<IReadOnlyList<RetrievedChunk>> IRetriever.RetrieveAsync(string query, int top, CancellationToken cancellationToken) =>
         SearchAsync(query, top, cancellationToken);
 
-    // One search's hits, or both merged by reciprocal rank fusion.
+    // One search's hits (each its place in its list as its rank), or both merged by reciprocal rank fusion: every hit of both
+    // lists sorted by (chunk, list), each chunk's terms added keyword's first, then the chunks by fused score (ties by id).
+    // A search's hits name each chunk once, so its rank is its place.
     private IReadOnlyList<RetrievedChunk> Combine(IReadOnlyList<SearchHit>? keyword, IReadOnlyList<SearchHit>? vector, int top)
     {
-        var keywordRank = Ranks(keyword);
-        var vectorRank = Ranks(vector);
-        RetrievedChunk Result(int id, double score) =>
-            new(Chunks[id], score, keywordRank.TryGetValue(id, out int k) ? k : null, vectorRank.TryGetValue(id, out int v) ? v : null);
-
         if (keyword is null || vector is null)
         {
-            return [.. (keyword ?? vector)!.Take(top).Select(h => Result(h.Id, h.Score))];
+            var hits = (keyword ?? vector)!;
+            var results = new RetrievedChunk[Math.Min(Math.Max(top, 0), hits.Count)];
+            for (int i = 0; i < results.Length; i++)
+            {
+                results[i] = new(Chunks[hits[i].Id], hits[i].Score, keyword is null ? null : i + 1, vector is null ? null : i + 1);
+            }
+
+            return results;
         }
 
         var (fk, _) = Fusion!.Value;
-        var fused = new Dictionary<int, double>();
-        foreach (var ranks in new[] { keywordRank, vectorRank })
+        var entries = new (int Id, int List, int Rank)[keyword.Count + vector.Count];
+        for (int i = 0; i < keyword.Count; i++)
         {
-            foreach (var (id, rank) in ranks)
-            {
-                System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(fused, id, out _) += 1.0 / (fk + rank);
-            }
+            entries[i] = (keyword[i].Id, 0, i + 1);
         }
 
-        return [.. fused.OrderByDescending(p => p.Value).ThenBy(p => p.Key).Take(top).Select(p => Result(p.Key, p.Value))];
+        for (int i = 0; i < vector.Count; i++)
+        {
+            entries[keyword.Count + i] = (vector[i].Id, 1, i + 1);
+        }
+
+        Array.Sort(entries);
+        var fused = new List<(int Id, double Score, int? Keyword, int? Vector)>();
+        for (int from = 0, to; from < entries.Length; from = to)
+        {
+            double score = 0;
+            int? keywordRank = null, vectorRank = null;
+            for (to = from; to < entries.Length && entries[to].Id == entries[from].Id; to++)
+            {
+                score += 1.0 / (fk + entries[to].Rank);
+                if (entries[to].List == 0)
+                {
+                    keywordRank = entries[to].Rank;
+                }
+                else
+                {
+                    vectorRank = entries[to].Rank;
+                }
+            }
+
+            fused.Add((entries[from].Id, score, keywordRank, vectorRank));
+        }
+
+        fused.Sort((x, y) => y.Score.CompareTo(x.Score) is var c and not 0 ? c : x.Id.CompareTo(y.Id));
+        return [.. fused.Take(top).Select(f => new RetrievedChunk(Chunks[f.Id], f.Score, f.Keyword, f.Vector))];
     }
 
     /// <summary>
@@ -279,9 +308,6 @@ public sealed class RetrievalIndex : ISearchableRetriever
         (int, int)? fusion = settings["fusion"] is JsonObject f ? ((int)f["k"]!, (int)f["depth"]!) : null;
         return (chunks, keywords, fusion, settings, zip);
     }
-
-    private static Dictionary<int, int> Ranks(IReadOnlyList<SearchHit>? hits) =>
-        hits is null ? [] : hits.Select((h, i) => (h.Id, Rank: i + 1)).ToDictionary(p => p.Id, p => p.Rank);
 }
 
 // The keyword index an index builds over its chunks: its name in KeywordIndexes and its settings.
