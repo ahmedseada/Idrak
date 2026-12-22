@@ -382,7 +382,11 @@ internal abstract partial class Tests
             held.Running.Set();
             Finish(write, "the held write once the device plays");
 
-            // A drain waits for the device's own play-out, and the device is held again first.
+            // A drain waits for the device's own play-out, and the device is held again first, once it has played the
+            // write: the write ends when its last frames fit in the buffer, which may hold them still, and a device held
+            // with a full buffer leaves no room for the next write.
+            int written = Interleaved16(tone.Samples, 1).Length;
+            Check(SpinWait.SpinUntil(() => held.Bytes().Length == written, TimeSpan.FromSeconds(30)), $"the held write played out: {held.Bytes().Length} of {written} bytes");
             held.Running.Reset();
             Finish(output.WriteAsync(tone.Slice(0, 200)).AsTask(), "a small write");
             var drain = output.DrainAsync();
