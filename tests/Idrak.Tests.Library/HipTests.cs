@@ -32,6 +32,8 @@ internal abstract partial class Tests
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: offload: with ComputeResources.OffloadToHostMemory on and the device at its limit (ComputeResources.GpuMemoryLimit), new storages go to pinned system memory the device reads and writes in place: uploads, downloads, copies, fills, element-wise, row and product kernels over them give the CPU's values; the completion counters and the grid barrier never go there (device memory, or a failure naming them); IDRAK_HIP_HIDE's offload keeps the hard cap (an allocation past the limit fails); on HIP devices", HipOffloadSpills),
+        ("hip device: offload moves (IMemoryOffload, HipBackend.Moves.cs): a storage moved to pinned system memory and back keeps its values and kernels read it in place there; one moved with keep stays at a Rebalance; after an allocation spilled past the limit, a cold storage (optimizer state) moves out first at the next Rebalance, its values kept; device-only storages never move; on HIP devices", HipOffloadMoves),
+        ("hip device: every address read inside an operation or a move (HipBackend.CheckAddressReads, the move guard offloading turns on) while the device test, the offload test and the moves run; on HIP devices", HipAddressReads),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
         ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
         ("hip attention lanes: a prompt's lane (the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel, with and without the log-sum-exp) and the split over a table of ranges measured once a shape on the device (TuneOp.AttentionPath 200, TuneOp.DecodeSplits over tables), then read without measuring; every lane and count forced and the measured ones within float32 arithmetic of the float64 reference; on HIP devices", HipAttentionLanesMeasured),
@@ -584,6 +586,114 @@ internal abstract partial class Tests
 
     // With offloading on and the HIP device at its limit, storages go to pinned system memory (HipBackend.Offload.cs) and
     // every kind of work over them gives the CPU's values; device-only storages stay in device memory or fail naming themselves.
+    // IMemoryOffload's moves on HIP (HipBackend.Moves.cs): out and back with the values kept, keep, cold first after a
+    // spill, device-only storages staying.
+    internal static void HipOffloadMoves(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        var hip = (HipBackend)device.Backend;
+        Check(device.Backend.Offload is not null, $"{device}: HIP offloads (IOffloadingBackend)");
+        var offload = device.Backend.Offload!;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool offloading = ComputeResources.OffloadToHostMemory, hidden = HipBackend.OffloadHidden;
+        var owned = new List<Storage>();
+        var random = new Random(29);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        float[] Down(Storage s, int n)
+        {
+            var values = new float[n];
+            hip.Download(s, values);
+            return values;
+        }
+
+        Storage Up(float[] values)
+        {
+            var s = hip.Allocate(values.Length, zeroed: false);
+            owned.Add(s);
+            hip.Upload(values, s);
+            return s;
+        }
+
+        try
+        {
+            HipBackend.OffloadHidden = false;
+            const int N = 4099;
+            float[] a = Values(N);
+            var s = Up(a);
+            Check(!HipBackend.OnHost(s) && !offload.IsOffloaded(s), $"{device}: a new storage in device memory");
+            long out0 = hip.MovedToHost, in0 = hip.MovedToDevice;
+            Check(offload.MoveToHost(s, keep: true) && HipBackend.OnHost(s) && offload.IsOffloaded(s) && offload.OffloadedCount >= 1 && hip.MovedToHost == out0 + 1,
+                $"{device}: a storage moved to pinned system memory");
+            AssertClose(a, Down(s, N), 0f, $"{device}: its values kept through the move out");
+            var y = hip.Allocate(N, zeroed: false);
+            owned.Add(y);
+            hip.Binary(BinaryOp.Add, s, s, y, N);
+            AssertClose([.. a.Select(v => v + v)], Down(y, N), 0f, $"{device}: a kernel reads it in place in system memory");
+            offload.Rebalance(makeRoom: false);
+            Check(HipBackend.OnHost(s), $"{device}: a storage moved with keep stays in system memory at a Rebalance");
+            Check(offload.MoveToDevice(s) && !HipBackend.OnHost(s) && !offload.IsOffloaded(s) && hip.MovedToDevice == in0 + 1, $"{device}: moved back to device memory");
+            AssertClose(a, Down(s, N), 0f, $"{device}: its values kept through the move back");
+
+            // Cold first: an allocation spills past the limit, and the next Rebalance moves cold data out instead (optimizer
+            // state first, before any frozen weight another test left on the device).
+            float[] f = Values(N);
+            var frozen = Up(f);
+            offload.SetPriority(frozen, OffloadPriority.OptimizerState);
+            ComputeResources.OffloadToHostMemory = true;
+            ComputeResources.GpuMemoryLimit = ComputeResources.GetMemoryUsage(device).InUse + (8L << 10);
+            var spilled = hip.Allocate(N, zeroed: true);
+            owned.Add(spilled);
+            Check(HipBackend.OnHost(spilled), $"{device}: an allocation past the limit went to system memory");
+            ComputeResources.GpuMemoryLimit = limit;
+            long out1 = hip.MovedToHost;
+            Check(offload.Rebalance(makeRoom: true) >= 1 && HipBackend.OnHost(frozen) && hip.MovedToHost > out1,
+                $"{device}: after the spill, the cold storage moved out first ({hip.MovedToHost - out1} moved)");
+            AssertClose(f, Down(frozen, N), 0f, $"{device}: the cold storage's values kept");
+
+            // Device-only storages (the kernels' atomics reach them) never move.
+            var counters = hip.AllocateDeviceOnly(64, zeroed: true, "the completion counters");
+            owned.Add(counters);
+            Check(!offload.MoveToHost(counters, keep: true) && !HipBackend.OnHost(counters), $"{device}: a device-only storage never moves");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.OffloadToHostMemory = offloading;
+            HipBackend.OffloadHidden = hidden;
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+        }
+    }
+
+    // The move guard's audit on HIP: every address the device test, the offload test and the moves read comes from inside
+    // an operation or a move (HipBackend.CheckAddressReads throws otherwise, naming the path).
+    internal static void HipAddressReads(Device device)
+    {
+        if (device.Type != DeviceType.Hip)
+        {
+            return;
+        }
+
+        bool checking = HipBackend.CheckAddressReads;
+        HipBackend.CheckAddressReads = true;
+        try
+        {
+            HipDeviceMatchesCpu(device);
+            HipOffloadSpills(device);
+            HipOffloadMoves(device);
+        }
+        finally
+        {
+            HipBackend.CheckAddressReads = checking;
+        }
+    }
+
     internal static void HipOffloadSpills(Device device)
     {
         if (device.Type != DeviceType.Hip)

@@ -121,8 +121,11 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>Runs lane <paramref name="way"/> of the stored product; its kernel's name, or null where it does not run.</summary>
-    public override string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        way < 0 ? null : DescribedProduct(way, x, weight, y, m, n, k);
+    public override string? StoredProductWay(int way, Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        return way < 0 ? null : DescribedProduct(way, x, weight, y, m, n, k);
+    }
 
     /// <summary>Every lane takes x exact (float32).</summary>
     public override XRounding? StoredProductRounding(int way, TypeDescription description, int m, int n, int k)

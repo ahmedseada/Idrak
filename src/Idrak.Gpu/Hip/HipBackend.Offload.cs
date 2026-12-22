@@ -13,7 +13,8 @@ namespace Idrak.Gpu.Hip;
 // by class when freed (an array of stacks: a step's allocations reuse them), and are given back to the runtime by
 // ReleaseCachedMemory and the dispose. Storages the kernels reach with device-scope atomics (the completion counters, the
 // recurrent sequences' grid barrier) are device-only: never in system memory, where atomics would cross the bus, and a
-// full device names them when it fails. Moving storages between the two (IMemoryOffload) is not here yet.
+// full device names them when it fails. Moving storages between the two (IMemoryOffload) is HipBackend.Moves.cs: an
+// allocation that went to system memory here joins the storages away and counts as spilled for the next Rebalance.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>hipHostMalloc's flag of memory mapped into the device's address space.</summary>
@@ -49,7 +50,9 @@ internal sealed unsafe partial class HipBackend
     {
         try
         {
-            return AllocateOn(length, zeroed, deviceOnly: true);
+            var storage = (HipStorage)AllocateOn(length, zeroed, deviceOnly: true);
+            storage.DeviceOnly = true;                                     // never moved either (HipBackend.Moves.cs)
+            return storage;
         }
         catch (ResourceLimitExceededException e)
         {
@@ -68,7 +71,14 @@ internal sealed unsafe partial class HipBackend
             Check(hipMemsetD32Async(block.Pointer, 0, (nuint)length, _stream), nameof(hipMemsetD32Async));
         }
 
-        return new HipStorage(this, block.Pointer, length, block.Capacity) { Host = block };
+        var storage = new HipStorage(this, block.Pointer, length, block.Capacity) { Host = block };
+        lock (_pool)
+        {
+            AddAwayLocked(storage);
+            _spilled += BlockBytes(length);                                // made room for at the next Rebalance (cold first)
+        }
+
+        return storage;
     }
 
     // A pinned system block for `length` floats, of the length's size class (from the pool, else new).

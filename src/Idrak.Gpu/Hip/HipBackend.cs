@@ -16,6 +16,11 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
     // The pinned system block it lives in, mapped into the device's address space (Pointer its device address); null:
     // device memory (HipBackend.Offload.cs).
     public HipHostBlock? Host;
+
+    // Offloading (HipBackend.Moves.cs; Storage's OffloadPriority and KeepOnHost), under the pool lock: whether it never
+    // leaves device memory (AllocateDeviceOnly), and its places in the backend's cold and away sets (HipStorageSet; −1: none).
+    public bool DeviceOnly;
+    public int ColdPlace = -1, AwayPlace = -1;
 }
 
 /// <summary>
@@ -431,6 +436,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                     return;                                                // the dispose freed the block
                 }
 
+                ForgetLocked(s);                                           // offload bookkeeping (HipBackend.Moves.cs)
                 PushHostBlockLocked(host);                                 // reused in stream order, as a device block
             }
 
@@ -445,30 +451,54 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 return;                                                    // the dispose freed the block: nothing to keep
             }
 
-            if (s.Pointer != 0 && _captureFree is { } recorded && Environment.CurrentManagedThreadId == _recordingThread)
+            ForgetLocked(s);                                               // offload bookkeeping (HipBackend.Moves.cs)
+            if (s.Pointer != 0)
             {
-                recorded.Add((s.Pointer, s.Capacity));                     // freed while a graph records: the graph's (TakeCaptureBlocks)
-            }
-            else if (s.Pointer != 0)
-            {
-                if (!_pool.TryGetValue(s.Capacity, out var bucket))
-                {
-                    _pool[s.Capacity] = bucket = new Stack<ulong>();
-                }
-
-                bucket.Push(s.Pointer);
-                _poolSizes.Add(s.Capacity);
+                PoolDeviceBlockLocked(s.Pointer, s.Capacity);
             }
         }
 
         _memory.Returned(bytes);
     }
 
+    // A device block back to the cache, or (freed while this thread records a graph) to the graph's blocks
+    // (TakeCaptureBlocks); counted by the caller. Under the pool lock.
+    private void PoolDeviceBlockLocked(ulong pointer, int capacity)
+    {
+        if (_captureFree is { } recorded && Environment.CurrentManagedThreadId == _recordingThread)
+        {
+            recorded.Add((pointer, capacity));
+            return;
+        }
+
+        if (!_pool.TryGetValue(capacity, out var bucket))
+        {
+            _pool[capacity] = bucket = new Stack<ulong>();
+        }
+
+        bucket.Push(pointer);
+        _poolSizes.Add(capacity);
+    }
+
     protected override void Detach(Storage storage) => (((HipStorage)storage).Pointer, ((HipStorage)storage).Host) = (0, null);
 
-    protected override void Attach(Storage storage, Storage fresh) =>
-        (((HipStorage)storage).Pointer, ((HipStorage)storage).Capacity, ((HipStorage)storage).Host) =
-        (((HipStorage)fresh).Pointer, ((HipStorage)fresh).Capacity, ((HipStorage)fresh).Host);
+    protected override void Attach(Storage storage, Storage fresh)
+    {
+        var (s, f) = ((HipStorage)storage, (HipStorage)fresh);
+        (s.Pointer, s.Capacity, s.Host) = (f.Pointer, f.Capacity, f.Host);   // the fresh storage object is dropped, its block kept
+        lock (_pool)
+        {
+            if (_awayCount > 0 && _away.Holds(f))
+            {
+                RemoveAwayLocked(f);
+                AddAwayLocked(s);
+            }
+            else if (s.OffloadPriority > OffloadPriority.Hot && s.Host is null && !s.DeviceOnly)
+            {
+                _cold.Add(s);
+            }
+        }
+    }
 
     public override MemoryUsage GetMemoryUsage() => _memory.Usage;
 
@@ -515,6 +545,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
 
         RefuseRecording("an upload");
+        using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
         using var use = UseStream();
         MakeCurrent();
         fixed (float* p = source)
@@ -534,6 +565,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
 
         RefuseRecording("a download (a read of device memory on the host)");
+        using var operation = EnterOperation();                            // addresses read until the copy is queued (the move guard)
         using var use = UseStream();
         MakeCurrent();
         fixed (float* p = destination)
@@ -556,6 +588,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     public override void Copy(Storage x, Storage y, int n)
     {
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         long bytes = CopiedBytes(x, y, n);                                 // n values: a typed storage's stored bytes
         if (bytes < 0)
         {
@@ -579,6 +612,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     protected override void Copy2DOnDevice(Storage src, int srcOffset, int srcStride, Storage dst, int dstOffset, int dstStride, int rows, int cols, bool accumulate)
     {
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         // A strided copy is one 2-D copy on the device; an adding one (narrow's and concatenation's gradients), one within a
         // storage and one with a pitch narrower than a row run on copy2d_f32 (HipBackend.Shapes.cs), as CUDA's do, or the
         // host fallback where the kernel cannot take them.
@@ -660,8 +694,20 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
 
     private static ulong P(Storage s)
     {
-        ulong pointer = ((HipStorage)s).Pointer;
+        var storage = (HipStorage)s;
+        if (CheckAddressReads && !((HipBackend)storage.Backend).HoldsAddresses)
+        {
+            throw new InvalidOperationException("A storage's address was read outside an operation or a move: a move on another thread may give its block up before the work using it is queued.");
+        }
+
+        ulong pointer = storage.Pointer;
         return pointer != 0 ? pointer : throw new InvalidOperationException("The storage was evicted (its memory was given back) and not restored.");
     }
+
+    /// <summary>
+    /// Tests: every address read must come from inside an operation or a move (the move guard, which offloading turns on),
+    /// else it throws, naming the path that misses its scope (as CUDA's).
+    /// </summary>
+    internal static bool CheckAddressReads;
 }
 
