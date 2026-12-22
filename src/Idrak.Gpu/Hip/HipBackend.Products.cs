@@ -38,19 +38,8 @@ internal sealed unsafe partial class HipBackend
     }
 
     // Launches `function` over x × y × z blocks of its declared block, its arguments packed from one 64-bit value each.
-    private void LaunchProduct(GcnFunction function, int blocks, int blocksY, int blocksZ, params ReadOnlySpan<ulong> values)
-    {
-        if (values.Length != function.Arguments.Count)
-        {
-            throw new InvalidOperationException($"Kernel {function.Name} declares {function.Arguments.Count} arguments but was launched with {values.Length}.");
-        }
-
-        Span<byte> buffer = stackalloc byte[MostArgumentBytes];
-        var arguments = buffer[..function.ArgumentBytes];
-        arguments.Clear();
-        GcnKernels.PackArguments(function.Arguments, arguments, values);
-        LaunchGcn(function, (uint)blocks, (uint)blocksY, (uint)blocksZ, (uint)function.Block, arguments);
-    }
+    private void LaunchProduct(GcnFunction function, int blocks, int blocksY, int blocksZ, params ReadOnlySpan<ulong> values) =>
+        LaunchPacked(function, (uint)blocks, (uint)blocksY, (uint)blocksZ, values);
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {

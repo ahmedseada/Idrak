@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
+        ("hip kernel layouts: the load's check (HipBackend.Layouts) passes every kernel of GcnKernels.All for gfx906, gfx90c, gfx1010, gfx1030 and gfx1100 (formats 5 and 4) within IDRAK_HIP_ARGUMENT_BYTES's default and a block of 1,024; a lower bound, a smaller block or a kernel missing from the metadata leaves out only those kernels, each named with its reason; a kernel the set does not hold refuses the object; IDRAK_HIP_ARGUMENT_BYTES reads a whole number of bytes", HipKernelLayouts),
         ("hip kernels: IDRAK_HIP_KERNELS=0 turns the kernels off with that reason; a target Idrak does not read or no family handles gives a reason naming it; every kernel has its profile cost; IDRAK_HIP_ATTENTION_SPLIT and attention's splits; the element-wise grid's blocks per compute unit come from IDRAK_HIP_POINTWISE_BLOCKS; IDRAK_HIP_FINISH chooses the last block's finish or a second launch; IDRAK_HIP_ATTENTION_ROWS and the device's LDS the tiled attention's rows a block", HipKernelSettings),
         ("hip measured choices: HIP's choice files under the cache folder's tuning/hip/ (CUDA's in tuning/cuda/); IDRAK_TUNING_CACHE=0 keeps none", HipMeasuredChoicesWithoutDevice),
         ("hip telemetry: KernelsLoaded (a device's kernel set, from the cache or assembled, its time, kernels and bytes) reaches the hooks at the Devices level, the console logger's line and the JSON lines' kernels_loaded", HipKernelsLoadedEvent),
@@ -303,6 +304,67 @@ internal abstract partial class Tests
         byte[] broken = (byte[])good.Clone();
         broken[note - 1] = 0xC1;                                                  // a MessagePack type that does not exist, before the key
         Check(note > 0 && Refused(broken), "a metadata note that does not parse is refused");
+    }
+
+    // The check a device's load runs over the set's metadata, without a device: every kernel of every family passes it
+    // as written, and one kernel out of bounds is left out alone (the check that once refused the whole set on a device).
+    internal static void HipKernelLayouts(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(HipKernelLayouts)))
+        {
+            return;
+        }
+
+        Check(HipBackend.ArgumentBytesSetting(null) == HipBackend.DefaultArgumentBytes && HipBackend.ArgumentBytesSetting("") == HipBackend.DefaultArgumentBytes
+              && HipBackend.ArgumentBytesSetting("0") == HipBackend.DefaultArgumentBytes && HipBackend.ArgumentBytesSetting("-5") == HipBackend.DefaultArgumentBytes
+              && HipBackend.ArgumentBytesSetting("x") == HipBackend.DefaultArgumentBytes && HipBackend.ArgumentBytesSetting("2048") == 2048,
+            $"IDRAK_HIP_ARGUMENT_BYTES: a whole number of bytes from 1, else {HipBackend.DefaultArgumentBytes}");
+
+        const int Block = 1024;                                                   // the most work-items a block HIP takes
+        var all = GcnKernels.All;
+        foreach (string processor in new[] { "gfx906", "gfx90c", "gfx1010", "gfx1030", "gfx1100" })
+        {
+            var isa = GcnIsaVersion.Parse(processor);
+            var target = GcnTargets.For(isa);
+            var codes = GcnKernels.AssembleAll(target, isa);
+            foreach (int format in new[] { 5, 4 })
+            {
+                string where = $"{processor}, format {format}";
+                byte[] image = GcnCodeObject.Write(target, isa, format, codes);
+                string? problem = HipBackend.Layouts(image, all, HipBackend.DefaultArgumentBytes, Block, out var layouts, out string withheld);
+                var most = layouts.Count > 0 ? layouts.MaxBy(l => l.ArgumentBytes)! : null;
+                Check(problem is null && withheld.Length == 0 && layouts.Select(l => l.Name).SequenceEqual(all.Select(k => k.Name)),
+                    $"{where}: every kernel passes the load's check, in order ({problem ?? withheld}; the most argument bytes {most?.ArgumentBytes} in {most?.Name})");
+
+                // A lower bound leaves out exactly the kernels past it, each named with its bytes and the setting.
+                const int Low = 256;
+                var past = layouts.Where(l => l.ArgumentBytes > Low).Select(l => l.Name).ToList();
+                problem = HipBackend.Layouts(image, all, Low, Block, out var kept, out withheld);
+                Check(problem is null && past.Count > 0 && kept.Count == all.Count - past.Count && kept.All(l => l.ArgumentBytes <= Low)
+                      && past.All(name => withheld.Contains($"{name} declares ", StringComparison.Ordinal)) && withheld.Contains("IDRAK_HIP_ARGUMENT_BYTES", StringComparison.Ordinal)
+                      && withheld.Split("; ").Length == past.Count,
+                    $"{where}: a bound of {Low} bytes leaves out only {string.Join(", ", past)}: {withheld}");
+
+                // A smaller block leaves out the kernels whose declared block passes it.
+                int small = layouts.Min(l => l.Block) - 1;
+                var wide = layouts.Where(l => l.Block > small).Select(l => l.Name).ToList();
+                problem = HipBackend.Layouts(image, all, HipBackend.DefaultArgumentBytes, small, out kept, out withheld);
+                Check(problem is null && kept.Count == all.Count - wide.Count && withheld.Contains("outside the device's 1 to", StringComparison.Ordinal),
+                    $"{where}: a device block of {small} leaves out the {wide.Count} kernels of larger blocks: {(withheld.Length > 200 ? withheld[..200] : withheld)}");
+            }
+        }
+
+        // A kernel the metadata lacks is left out alone; one the set does not hold refuses the object.
+        var gfx = GcnIsaVersion.Parse("gfx90c");
+        byte[] written = GcnKernels.CodeObject(gfx, 5);
+        GcnKernelSource extra = new("not_written_f32", "s_endpgm"u8.ToArray());
+        string? lacking = HipBackend.Layouts(written, [.. all, extra], HipBackend.DefaultArgumentBytes, Block, out var lackingKept, out string lackingWithheld);
+        Check(lacking is null && lackingKept.Count == all.Count && lackingWithheld == "not_written_f32 is missing from its metadata",
+            $"a kernel missing from the metadata is left out alone: {lacking ?? lackingWithheld}");
+        string? foreign = HipBackend.Layouts(written, all.Skip(1).ToList(), HipBackend.DefaultArgumentBytes, Block, out _, out _);
+        Check(foreign is not null && foreign.Contains(all[0].Name, StringComparison.Ordinal), $"a kernel the set does not hold refuses the object: {foreign}");
+        Check(HipBackend.Layouts([1, 2, 3], all, HipBackend.DefaultArgumentBytes, Block, out _, out _) is not null, "a code object that does not read refuses the object");
     }
 
     internal static void HipKernelSettings(Device device)
@@ -648,7 +710,27 @@ internal abstract partial class Tests
             }
 
             Both("GELU after a bias", [logits, Values(sc)], [sr * sc], (k, s) => k.BiasGelu(s[0], s[1], s[2], sr * sc, sc), wired: true);
-            Both("best k log-probabilities", [logits], [sr * 8, sr * 8], (k, s) => k.LogSoftmaxTopK(s[0], s[1], s[2], sr, sc, 8), wired: true);
+            // The best k through the tensor, as a search asks: its columns int32 words (the device's index type), on the
+            // kernel; the values within float rounding and the columns equal to the CPU's. Float32 columns are not index
+            // words, so the kernel leaves them to the host's path, which writes them as floats: the same as the CPU too.
+            {
+                using var topHip = Tensor.From(logits, [sr, sc], device);
+                using var topCpu = Tensor.From(logits, [sr, sc], Device.Cpu);
+                Tensor? topHipValues = null, topHipColumns = null;
+                Wired("best k log-probabilities", () => (topHipValues, topHipColumns) = topHip.LogSoftmaxTopK(8));
+                var (topCpuValues, topCpuColumns) = topCpu.LogSoftmaxTopK(8);
+                using (topHipValues)
+                using (topHipColumns)
+                using (topCpuValues)
+                using (topCpuColumns)
+                {
+                    AssertClose(topCpuValues.ToArray(), topHipValues!.ToArray(), 1e-4f, "best k log-probabilities (values)");
+                    float[] hipColumns = topHipColumns!.ToArray(), cpuColumns = topCpuColumns.ToArray();
+                    Check(hipColumns.SequenceEqual(cpuColumns), $"best k log-probabilities: the int32 columns as the CPU's ({string.Join(",", hipColumns.Take(8))}; the CPU {string.Join(",", cpuColumns.Take(8))})");
+                }
+            }
+
+            Both("best k log-probabilities into float32 columns (the host's path)", [logits], [sr * 8, sr * 8], (k, s) => k.LogSoftmaxTopK(s[0], s[1], s[2], sr, sc, 8));
             foreach (var op in new[] { UnaryOp.Gelu, UnaryOp.GeluErf, UnaryOp.Silu, UnaryOp.Sqrt, UnaryOp.Sin, UnaryOp.Cos, UnaryOp.Sign, UnaryOp.Log })
             {
                 Both($"{op}", [Values(1000, 0.01f, 4f)], [1000], (k, s) => k.Unary(op, s[0], s[1], 1000), wired: true);

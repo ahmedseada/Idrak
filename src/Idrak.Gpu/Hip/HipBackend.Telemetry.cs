@@ -36,7 +36,8 @@ internal sealed partial class HipBackend
         if (Telemetry.IsEnabled(TelemetryLevel.Devices))
         {
             string assembled = set.FromCache ? "" : string.Create(CultureInfo.InvariantCulture, $", assembled in {set.Assembly.TotalMilliseconds:F1} ms");
-            string detail = $"{set.Target}, code object format {set.Format}{assembled}{(set.Refused.Length > 0 ? $"; refused first: {set.Refused}" : "")}";
+            string detail = $"{set.Target}, code object format {set.Format}{assembled}{(set.Refused.Length > 0 ? $"; refused first: {set.Refused}" : "")}"
+                            + (set.Withheld.Length > 0 ? $"; left out (host fallback): {set.Withheld}" : "");
             Telemetry.KernelsLoaded(new KernelsLoaded($"hip:{Ordinal}", Kind, set.Functions.Count, set.FromCache, set.Duration, set.Bytes, detail));
         }
     }

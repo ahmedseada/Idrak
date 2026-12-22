@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -21,14 +22,34 @@ namespace Idrak.Gpu.Hip;
 //
 // The kernels are unavailable, with the reason KernelsUnavailableReason gives and every operation through the host
 // fallback, when IDRAK_HIP_KERNELS=0 turns them off, the device reports a target no family handles (or one
-// Idrak does not read), its limits are implausible, or the runtime refuses the code object in every format.
+// Idrak does not read), its limits are implausible, or the runtime refuses the code object in every format. One kernel
+// whose metadata a launch cannot honour (more argument bytes than IDRAK_HIP_ARGUMENT_BYTES allows, no block, or a block
+// past the device's) is left out on its own, with its reason (GcnKernelSet.Withheld): its operation takes the host
+// fallback, and every other kernel still runs.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>The setting that turns HIP's kernels off: 0 or false (every operation through the host fallback).</summary>
     internal const string KernelsVariable = "IDRAK_HIP_KERNELS";
 
-    // The most bytes of kernel arguments a kernel of the set may declare: the launch's buffer is this, on the stack.
-    private const int MostArgumentBytes = 256;
+    /// <summary>
+    /// The setting for the most bytes of kernel arguments a GCN kernel may declare (the library's and a plug-in's): one
+    /// of the library's past it is left out (its operation through the host fallback), a plug-in's is refused. The HIP
+    /// runtime reports no limit of its own, so unset it is <see cref="DefaultArgumentBytes"/>.
+    /// </summary>
+    internal const string ArgumentBytesVariable = "IDRAK_HIP_ARGUMENT_BYTES";
+
+    /// <summary>The bound <see cref="ArgumentBytesVariable"/> takes when unset: the 4 KiB of kernel arguments HIP's kernels are documented to take.</summary>
+    internal const int DefaultArgumentBytes = 4096;
+
+    // A launch's argument buffer stays on the stack up to this many bytes; a kernel that declares more takes a pooled one.
+    private const int StackArgumentBytes = 256;
+
+    /// <summary>The bound <see cref="ArgumentBytesVariable"/> (<paramref name="setting"/>) gives: a whole number of bytes from 1, else <see cref="DefaultArgumentBytes"/>.</summary>
+    internal static int ArgumentBytesSetting(string? setting) =>
+        int.TryParse(setting, NumberStyles.None, CultureInfo.InvariantCulture, out int bytes) && bytes > 0 ? bytes : DefaultArgumentBytes;
+
+    // The bound in force (IDRAK_HIP_ARGUMENT_BYTES, read once).
+    private static readonly int MostArgumentBytes = ArgumentBytesSetting(Environment.GetEnvironmentVariable(ArgumentBytesVariable));
 
     private readonly Lock _kernelLock = new();
     private volatile GcnKernelSet? _kernelSet;
@@ -47,8 +68,9 @@ internal sealed unsafe partial class HipBackend
         private GCHandle _image;
 
         internal GcnKernelSet(HipBackend backend, IntPtr module, GCHandle image, Dictionary<string, GcnFunction> functions, GcnIsaVersion target, int format,
-            int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, string refused)
+            int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, string refused, string withheld = "")
         {
+            Withheld = withheld;
             _backend = backend;
             _module = module;
             _image = image;
@@ -85,6 +107,9 @@ internal sealed unsafe partial class HipBackend
 
         /// <summary>The formats the runtime refused before this one, with its errors; empty when the first one loaded.</summary>
         public string Refused { get; }
+
+        /// <summary>The kernels left out of the set, each with its reason (their operations take the host fallback); empty when every kernel loaded.</summary>
+        public string Withheld { get; }
 
         public void Dispose()
         {
@@ -193,8 +218,8 @@ internal sealed unsafe partial class HipBackend
     /// Every kernel of <see cref="GcnKernels.All"/> loaded on this device as one code object, through
     /// <paramref name="cache"/>: for each format IDRAK_HIP_CODE_OBJECT allows (newest first), the cached code object of its
     /// key, else the kernels assembled for the reported target (once for all formats) and written; its metadata read
-    /// (every kernel present, its arguments within <see cref="MostArgumentBytes"/>); loaded by the runtime, each function
-    /// looked up. A cached object that does not read or that the runtime refuses is deleted and assembled again; one
+    /// (<see cref="Layouts"/>: a kernel whose arguments pass IDRAK_HIP_ARGUMENT_BYTES, or whose block is none or past the
+    /// device's, left out on its own and reported); loaded by the runtime, each kept function looked up. A cached object that does not read or that the runtime refuses is deleted and assembled again; one
     /// assembled is kept. Returns null with <paramref name="unavailable"/> when no code can be written for the device (an
     /// unread target or one no family handles, a format setting refused, kernels that do not assemble). Not installed: the caller
     /// owns it (the bench loads sets of its own to time cold and warm loads).
@@ -259,7 +284,7 @@ internal sealed unsafe partial class HipBackend
                     }
                 }
 
-                string? problem = Layouts(image, all, out var layouts);
+                string? problem = Layouts(image, all, MostArgumentBytes, Math.Min(DeviceLimits.MaxBlockDimX, DeviceLimits.MaxThreadsPerBlock), out var layouts, out string withheld);
                 string? error = null;
                 if (problem is null && TryLoadSet(image, layouts, isa, format, out var module, out var pinned, out var functions, out error))
                 {
@@ -268,7 +293,13 @@ internal sealed unsafe partial class HipBackend
                         cache.Store(key, reported, image);
                     }
 
-                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString());
+                    if (withheld.Length > 0)
+                    {
+                        ReportKernelsFailed(string.Create(CultureInfo.InvariantCulture,
+                            $"Idrak's GCN code object for {isa} keeps {functions.Count} of its {all.Count} kernels; the operations of the others take the host fallback: {withheld}"));
+                    }
+
+                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString(), withheld);
                 }
 
                 if (cached)
@@ -295,44 +326,85 @@ internal sealed unsafe partial class HipBackend
                                + "IDRAK_HIP_CODE_OBJECT chooses the formats tried (5, 4 or auto).");
     }
 
-    // The code object's kernels as its metadata declares them, each of `all` present once with arguments that fit the
-    // launch's buffer; the problem otherwise.
-    private static string? Layouts(byte[] image, IReadOnlyList<GcnKernelSource> all, out Dictionary<string, GcnKernelLayout> layouts)
+    /// <summary>
+    /// The kernels of <paramref name="all"/> a launch can run, as <paramref name="image"/>'s metadata declares them, in
+    /// <paramref name="all"/>'s order: each declared once, with at most <paramref name="mostArgumentBytes"/> bytes of
+    /// arguments and a block from 1 to <paramref name="mostBlock"/>. A kernel missing, declared more than once or out of
+    /// those bounds is left out on its own, named with its reason in <paramref name="withheld"/> ("; " between them).
+    /// Returns the problem that refuses the whole object (metadata that does not read, or a kernel that is not one of
+    /// <paramref name="all"/>), else null.
+    /// </summary>
+    internal static string? Layouts(byte[] image, IReadOnlyList<GcnKernelSource> all, int mostArgumentBytes, int mostBlock, out List<GcnKernelLayout> layouts,
+        out string withheld)
     {
-        layouts = new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal);
+        layouts = new List<GcnKernelLayout>(all.Count);
+        withheld = "";
+        GcnKernelLayout[] declared;
         try
         {
-            foreach (var layout in GcnCodeObject.ReadKernels(image))
-            {
-                if (!layouts.TryAdd(layout.Name, layout))
-                {
-                    return $"{layout.Name} is declared twice";
-                }
-            }
+            declared = GcnCodeObject.ReadKernels(image);
         }
         catch (Exception e) when (e is InvalidDataException or OverflowException)
         {
             return e.Message;
         }
 
-        foreach (var kernel in all)
+        foreach (var layout in declared)
         {
-            if (!layouts.TryGetValue(kernel.Name, out var layout))
+            if (!Holds(all, layout.Name))
             {
-                return $"{kernel.Name} is missing from its metadata";
-            }
-
-            if (layout.ArgumentBytes > MostArgumentBytes || layout.Block <= 0)
-            {
-                return $"{kernel.Name} declares {layout.ArgumentBytes} bytes of kernel arguments (at most {MostArgumentBytes}) and a block of {layout.Block}";
+                return $"its metadata declares {layout.Name}, which is not one of the set's {all.Count} kernels";
             }
         }
 
-        return layouts.Count == all.Count ? null : $"its metadata declares {layouts.Count} kernels, not {all.Count}";
+        var reasons = new StringBuilder();
+        foreach (var kernel in all)
+        {
+            GcnKernelLayout? found = null;
+            int times = 0;
+            foreach (var layout in declared)
+            {
+                if (string.Equals(layout.Name, kernel.Name, StringComparison.Ordinal))
+                {
+                    (found, times) = (layout, times + 1);
+                }
+            }
+
+            string? reason = found is null ? "is missing from its metadata"
+                : times > 1 ? string.Create(CultureInfo.InvariantCulture, $"is declared {times} times")
+                : found.ArgumentBytes > mostArgumentBytes ? string.Create(CultureInfo.InvariantCulture,
+                    $"declares {found.ArgumentBytes} bytes of kernel arguments, past the {mostArgumentBytes} {ArgumentBytesVariable} allows")
+                : found.Block <= 0 || found.Block > mostBlock ? string.Create(CultureInfo.InvariantCulture, $"declares a block of {found.Block}, outside the device's 1 to {mostBlock}")
+                : null;
+            if (reason is null)
+            {
+                layouts.Add(found!);
+            }
+            else
+            {
+                reasons.Append(reasons.Length > 0 ? "; " : "").Append(kernel.Name).Append(' ').Append(reason);
+            }
+        }
+
+        withheld = reasons.ToString();
+        return null;
+
+        static bool Holds(IReadOnlyList<GcnKernelSource> all, string name)
+        {
+            foreach (var kernel in all)
+            {
+                if (string.Equals(kernel.Name, name, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     // The runtime's load of one code object and the lookup of each function; false with the runtime's error.
-    private bool TryLoadSet(byte[] image, Dictionary<string, GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
+    private bool TryLoadSet(byte[] image, IReadOnlyList<GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
         out Dictionary<string, GcnFunction> functions, out string? error)
     {
         functions = new Dictionary<string, GcnFunction>(layouts.Count, StringComparer.Ordinal);
@@ -347,7 +419,7 @@ internal sealed unsafe partial class HipBackend
         }
         else
         {
-            foreach (var layout in layouts.Values)
+            foreach (var layout in layouts)
             {
                 byte[] name = Encoding.UTF8.GetBytes(layout.Name + "\0");
                 IntPtr function = IntPtr.Zero;
@@ -391,18 +463,37 @@ internal sealed unsafe partial class HipBackend
     /// metadata's order: a pointer, a 32-bit value or a float's bits) at the offsets the metadata gives.
     /// </summary>
     /// <exception cref="InvalidOperationException">The values do not match the arguments the kernel declares (CUDA's signature check).</exception>
-    private void LaunchKernel(GcnFunction function, uint blocks, uint blocksY, params ReadOnlySpan<ulong> values)
+    private void LaunchKernel(GcnFunction function, uint blocks, uint blocksY, params ReadOnlySpan<ulong> values) => LaunchPacked(function, blocks, blocksY, 1, values);
+
+    /// <summary>
+    /// Launches <paramref name="function"/> over x × y × z blocks of the block its metadata declares, its arguments packed
+    /// from <paramref name="values"/> into a buffer of the bytes its metadata declares: on the stack up to
+    /// <see cref="StackArgumentBytes"/>, else a pooled one, given back once the runtime has copied it.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The values do not match the arguments the kernel declares (CUDA's signature check).</exception>
+    private void LaunchPacked(GcnFunction function, uint blocks, uint blocksY, uint blocksZ, ReadOnlySpan<ulong> values)
     {
         if (values.Length != function.Arguments.Count)
         {
             throw new InvalidOperationException($"Kernel {function.Name} declares {function.Arguments.Count} arguments but was launched with {values.Length}.");
         }
 
-        Span<byte> buffer = stackalloc byte[MostArgumentBytes];
-        var arguments = buffer[..function.ArgumentBytes];
-        arguments.Clear();
-        GcnKernels.PackArguments(function.Arguments, arguments, values);
-        LaunchGcn(function, blocks, blocksY, (uint)function.Block, arguments);
+        int bytes = function.ArgumentBytes;
+        byte[]? pooled = bytes > StackArgumentBytes ? ArrayPool<byte>.Shared.Rent(bytes) : null;
+        try
+        {
+            Span<byte> arguments = (pooled is null ? stackalloc byte[StackArgumentBytes] : pooled.AsSpan())[..bytes];
+            arguments.Clear();
+            GcnKernels.PackArguments(function.Arguments, arguments, values);
+            LaunchGcn(function, blocks, blocksY, blocksZ, (uint)function.Block, arguments);
+        }
+        finally
+        {
+            if (pooled is not null)
+            {
+                ArrayPool<byte>.Shared.Return(pooled);
+            }
+        }
     }
 
     // A count as a kernel's 32-bit argument, and a float's bits.

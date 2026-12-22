@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -83,26 +84,36 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
 
         var function = PluginFunction(kernel);
         int bytes = function.ArgumentBytes;
-        Span<byte> buffer = bytes <= MostArgumentBytes ? stackalloc byte[MostArgumentBytes] : new byte[bytes];
-        buffer = buffer[..bytes];
-        buffer.Clear();
-        GcnKernels.PackArguments(function.Arguments, buffer, values);
-        if (Profiling)
+        byte[]? pooled = bytes > StackArgumentBytes ? ArrayPool<byte>.Shared.Rent(bytes) : null;
+        try
         {
-            LabelNextLaunch(kernel.Name, 0);                                       // timed under the kernel's name, as CUDA's plug-ins
-        }
+            Span<byte> buffer = (pooled is null ? stackalloc byte[StackArgumentBytes] : pooled.AsSpan())[..bytes];
+            buffer.Clear();
+            GcnKernels.PackArguments(function.Arguments, buffer, values);
+            if (Profiling)
+            {
+                LabelNextLaunch(kernel.Name, 0);                                   // timed under the kernel's name, as CUDA's plug-ins
+            }
 
-        MakeCurrent();
-        nuint size = (nuint)bytes;
-        fixed (byte* p = buffer)
+            MakeCurrent();
+            nuint size = (nuint)bytes;
+            fixed (byte* p = buffer)
+            {
+                void** extra = stackalloc void*[5];
+                extra[0] = (void*)LaunchParamBufferPointer;
+                extra[1] = p;
+                extra[2] = (void*)LaunchParamBufferSize;
+                extra[3] = &size;
+                extra[4] = (void*)LaunchParamEnd;
+                Launch(function, gridX, gridY, gridZ, blockX, blockY, blockZ, sharedBytes, bytes == 0 ? null : extra);
+            }
+        }
+        finally
         {
-            void** extra = stackalloc void*[5];
-            extra[0] = (void*)LaunchParamBufferPointer;
-            extra[1] = p;
-            extra[2] = (void*)LaunchParamBufferSize;
-            extra[3] = &size;
-            extra[4] = (void*)LaunchParamEnd;
-            Launch(function, gridX, gridY, gridZ, blockX, blockY, blockZ, sharedBytes, bytes == 0 ? null : extra);
+            if (pooled is not null)
+            {
+                ArrayPool<byte>.Shared.Return(pooled);                             // the runtime copied the arguments before the call returned
+            }
         }
     }
 
@@ -153,7 +164,8 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
     /// </summary>
     /// <exception cref="HipException">
     /// No GCN code can be written for the device (its target unread or one no family handles), the text does not assemble for it
-    /// (the assembler's line and column), or the runtime refused the code object in every format.
+    /// (the assembler's line and column), its arguments pass the bytes IDRAK_HIP_ARGUMENT_BYTES allows, or the runtime
+    /// refused the code object in every format.
     /// </exception>
     internal GcnFunction LoadPlugin(GcnKernel kernel, HipKernelCache cache)
     {
@@ -212,8 +224,14 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
                 }
 
                 string? problem = PluginLayout(image, kernel, out var layout);
+                if (problem is null && layout!.ArgumentBytes > MostArgumentBytes)
+                {
+                    throw new HipException(string.Create(CultureInfo.InvariantCulture,
+                        $"GCN kernel '{kernel.Name}' declares {layout.ArgumentBytes} bytes of kernel arguments, past the {MostArgumentBytes} {ArgumentBytesVariable} allows."));
+                }
+
                 string? error = null;
-                if (problem is null && TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout!.Name] = layout }, isa, format,
+                if (problem is null && TryLoadSet(image, [layout!], isa, format,
                         out var module, out var pinned, out var functions, out error))
                 {
                     if (!cached)

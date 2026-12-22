@@ -218,8 +218,9 @@ internal sealed unsafe partial class HipBackend
 
     public override void LogSoftmaxTopKKernel(Storage x, Storage values, Storage indices, int rows, int cols, int k)
     {
-        if (RowKernel("log_softmax_topk_f32", cols) is not { } f || k < 0)
+        if (RowKernel("log_softmax_topk_f32", cols) is not { } f || k < 0 || !IndexWords(indices))
         {
+            // The kernel writes int32 columns: float32 or 64-bit ones are the host's (Backend.IndexWords).
             base.LogSoftmaxTopKKernel(x, values, indices, rows, cols, k);
             return;
         }
