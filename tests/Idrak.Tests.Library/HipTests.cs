@@ -33,6 +33,7 @@ internal abstract partial class Tests
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row) and the decoding ones (attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
         ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the token cross-entropy rows, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept; none of it through the host fallback (on HIP devices)", HipDeviceParity),
         ("hip decoding splits: decoding's split count over a float32 and a float16 cache measured once a shape on the device among HIP's counts (TuneOp.DecodeSplits), then read without measuring; every count forced (HipBackend.DecodeSplits) and the measured one within float32 arithmetic of the float64 reference; on HIP devices", HipDecodeSplitsMeasured),
+        ("hip attention lanes: a prompt's lane (the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel, with and without the log-sum-exp) and the split over a table of ranges measured once a shape on the device (TuneOp.AttentionPath 200, TuneOp.DecodeSplits over tables), then read without measuring; every lane and count forced and the measured ones within float32 arithmetic of the float64 reference; on HIP devices", HipAttentionLanesMeasured),
         ("hip capabilities: HIP's own, not the CPU's: no strided inputs (no view made on HIP), the few-row products' rows its gemv kernels take, the attention head sizes its kernels take on the LDS the device reports (none where a block has too little); on HIP devices a permutation, a slice and a broadcast copied on the device, equal to the CPU's", HipCapabilities),
     ];
 
@@ -403,8 +404,12 @@ internal abstract partial class Tests
         Check(splitCounts[..HipBackend.DecodeSplitCandidates(4, 4096, 128, 8, 65535, splitCounts)].SequenceEqual([1, 2, 3, 4, 6, 8, 16])
               && splitCounts[..HipBackend.DecodeSplitCandidates(4, 4096, 128, 8, 4, splitCounts)].SequenceEqual([1, 2, 3, 4])
               && splitCounts[..HipBackend.DecodeSplitCandidates(4, 1792, 64, 4, 65535, splitCounts)].SequenceEqual([1, 2, 3, 4, 7])
-              && HipBackend.DecodeSplitCandidates(4, 256, 64, 1, 65535, splitCounts) == 1,
-            "decoding's split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid");
+              && HipBackend.DecodeSplitCandidates(4, 256, 64, 1, 65535, splitCounts) == 1
+              && HipBackend.DecodeSplitVariant("attention_spans_f32", default, 100, logSumExp: true, tables: true) == 6 + 16 + 32
+              && HipBackend.DecodeSplitVariant("attention_decode_f32", new AttentionVariant(50, 0f), 100, logSumExp: false) == 8
+              && HipBackend.SplitKey(38, 6, 1500, 64, tables: true) == new TuneKey(TuneOp.DecodeSplits, 38, Idrak.Gpu.TuneSizes.Class(6), Idrak.Gpu.TuneSizes.Class(1500), 64)
+              && HipBackend.SplitKey(0, 4, 1792, 64, tables: false).B == 1792,
+            "the split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid; a split's key: its kernel's variant (a window, the log-sum-exp, tables), over tables the key rows' class");
         Check(Enum.GetValues<UnaryOp>().Count(op => HipBackend.UnaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)) == 14
               && Enum.GetValues<BinaryOp>().All(op => HipBackend.BinaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)),
             "the activations and binary operations CUDA runs on kernels name kernels of the set");

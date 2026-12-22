@@ -30,7 +30,7 @@ internal abstract partial class Tests
 
     // HIP's decoding lanes: its decoding kernels' split counts (HipBackend.DecodeSplits; a cache of 1,024 positions takes
     // up to 4 splits of whole tiles, one of 512 up to 2); its prompt lanes 0 the decoding kernel (a block a row) and 1 the
-    // tiled kernel (the rows the device's LDS allows).
+    // tiled kernel (8 rows a block, or the most the device's LDS allows).
     private static readonly int[] HipDecodeSplits = [1, 2, 4];
 
     private static bool OnHip(Device device) => device.Backend is HipBackend;
@@ -69,7 +69,7 @@ internal abstract partial class Tests
     {
         if (OnHip(device))
         {
-            HipBackend.ForcedAttentionRows = lane == 0 ? 1 : HipRowsSetting;
+            HipBackend.ForcedAttentionRows = lane is null ? HipRowsSetting : lane == 0 ? 1 : 8;
         }
         else if (OnVulkan(device))
         {
@@ -957,6 +957,169 @@ internal abstract partial class Tests
                 finally
                 {
                     HipBackend.DecodeSplits = null;
+                }
+            }
+        }
+
+        if (Environment.GetEnvironmentVariable("IDRAK_TEST_PRINT") is { Length: > 0 } path)
+        {
+            File.WriteAllLines(path, lines);
+        }
+    }
+
+    // HIP's prompt lane (TuneOp.AttentionPath 200: the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel)
+    // and its split over tables of ranges (TuneOp.DecodeSplits over tables) measured: each known after its first call and
+    // read again without measuring; every lane and count forced in turn, and the measured ones, within float32 arithmetic
+    // of the float64 reference.
+    internal static void HipAttentionLanesMeasured(Device device)
+    {
+        if (device.Backend is not HipBackend hip)
+        {
+            Skip($"{device} is not a HIP device");
+            return;
+        }
+
+        if (!HipBackend.Autotune)
+        {
+            Skip("IDRAK_AUTOTUNE=0: HIP measures no choices");
+        }
+
+        var random = new Random(53);
+        var lines = new List<string>();
+        var backend = device.Backend;
+
+        // A prompt: 40 steps after 17 positions, two query heads a cache head, over a float32 cache; with and without the log-sum-exp.
+        {
+            const int heads = 2, before = 17, steps = 40, group = 2, capacity = 64, dim = 64;
+            int rowsPerHead = group * steps, filled = before + steps;
+            float scale = 1f / MathF.Sqrt(dim);
+            float[] q = Spread(random, heads * rowsPerHead * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
+            using var qt = Tensor.From(q, [heads, rowsPerHead, dim], device);
+            using var kt = Tensor.From(k, [heads, filled, dim], device);
+            using var vt = Tensor.From(v, [heads, filled, dim], device);
+            using var zero = Tensor.From([0f], [1], device);
+            using var position = Tensor.From([before + 0f], [1], device);
+            using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float32));
+            cache.Layout.Write(kt, vt, cache, zero);
+            double[] stored = Reference(q, k, v, heads, rowsPerHead, steps, before, dim, scale);
+            foreach (bool lse in new[] { false, true })
+            {
+                float[] Prompt()
+                {
+                    using var y = Tensor.Empty([heads, rowsPerHead, dim], device);
+                    using var l = Tensor.Empty([heads, rowsPerHead], device);
+                    backend.AttentionTiled(qt.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, y.Storage, lse ? l.Storage : null, heads, rowsPerHead, steps,
+                        capacity, dim, scale);
+                    return y.ToArray();
+                }
+
+                var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, lse, default);
+                double measured = RelativeRms(Prompt(), stored);
+                Check(hip.Tuning.TryKnown(key, [1, 2, 4, 8], out int chosen), $"a prompt's lane{(lse ? " with the log-sum-exp" : "")}: known after its first call (measured, or kept in the cache folder)");
+                long count = Backend.TuningMeasurements;
+                double again = RelativeRms(Prompt(), stored);
+                Check(Backend.TuningMeasurements == count, $"a prompt's lane{(lse ? " with the log-sum-exp" : "")}: read again without measuring");
+                lines.Add($"prompt{(lse ? ", log-sum-exp" : "")}: measured lane {chosen}: {measured:E2}, then {again:E2}");
+                Check(measured <= 1e-6 && again <= 1e-6, $"a prompt's measured lane ({chosen}): {measured:E2} and {again:E2} from the float64 reference");
+                foreach (int rows in new[] { 1, 2, 4, 8 })
+                {
+                    HipBackend.ForcedAttentionRows = rows;
+                    try
+                    {
+                        double error = RelativeRms(Prompt(), stored);
+                        lines.Add($"prompt{(lse ? ", log-sum-exp" : "")}: {rows} rows a block forced: {error:E2}");
+                        Check(error <= 1e-6, $"a prompt at {rows} rows a block{(lse ? " with the log-sum-exp" : "")}: {error:E2} from the float64 reference");
+                    }
+                    finally
+                    {
+                        HipBackend.ForcedAttentionRows = HipRowsSetting;
+                    }
+                }
+            }
+        }
+
+        // Attention over a table of ranges: 2 heads of 3 rows over 1,500 key rows (6 tiles: 1 to 6 splits).
+        {
+            const int heads = 2, rows = 3, keyRows = 1500, dim = 64;
+            float scale = 1f / MathF.Sqrt(dim);
+            float[] q = Spread(random, heads * rows * dim, 1f), k = Spread(random, heads * keyRows * dim, 1f), v = Spread(random, heads * keyRows * dim, 2f);
+            float[] starts = [0f, 100f, 700f], ends = [1500f, 1200f, 1500f];
+            var expected = new double[heads * rows * dim];
+            for (int h = 0; h < heads; h++)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int first = (int)starts[r], last = (int)ends[r], row = h * rows + r;
+                    var weights = new double[last - first];
+                    double top = double.NegativeInfinity, sum = 0;
+                    for (int c = first; c < last; c++)
+                    {
+                        double s = 0;
+                        for (int d = 0; d < dim; d++)
+                        {
+                            s += (double)q[row * dim + d] * k[(h * keyRows + c) * dim + d];
+                        }
+
+                        weights[c - first] = s * scale;
+                        top = Math.Max(top, s * scale);
+                    }
+
+                    for (int c = first; c < last; c++)
+                    {
+                        weights[c - first] = Math.Exp(weights[c - first] - top);
+                        sum += weights[c - first];
+                    }
+
+                    for (int c = first; c < last; c++)
+                    {
+                        for (int d = 0; d < dim; d++)
+                        {
+                            expected[row * dim + d] += weights[c - first] / sum * v[(h * keyRows + c) * dim + d];
+                        }
+                    }
+                }
+            }
+
+            using var qt = Tensor.From(q, [heads, rows, dim], device);
+            using var kt = Tensor.From(k, [heads, keyRows, dim], device);
+            using var vt = Tensor.From(v, [heads, keyRows, dim], device);
+            using var st = Tensor.From(starts, [rows], device);
+            using var et = Tensor.From(ends, [rows], device);
+            Span<int> room = stackalloc int[16];
+            int[] counts = room[..HipBackend.DecodeSplitCandidates(heads * rows, keyRows, dim, 3, int.MaxValue, room)].ToArray();
+            Check(counts.SequenceEqual([1, 2, 3, 6]), $"the counts 1,500 key rows (6 tiles) are measured among: {string.Join(", ", counts)}");
+            foreach (bool lse in new[] { false, true })
+            {
+                float[] Spans()
+                {
+                    using var y = Tensor.Empty([heads, rows, dim], device);
+                    using var l = Tensor.Empty([heads, rows], device);
+                    backend.AttentionSpans(qt.Storage, kt.Storage, vt.Storage, st.Storage, et.Storage, y.Storage, lse ? l.Storage : null, heads, heads, heads, rows, keyRows,
+                        dim, scale);
+                    return y.ToArray();
+                }
+
+                var key = HipBackend.SplitKey(HipBackend.DecodeSplitVariant("attention_spans_f32", default, keyRows, lse, tables: true), heads * rows, keyRows, dim, tables: true);
+                double measured = RelativeRms(Spans(), expected);
+                Check(hip.Tuning.TryKnown(key, counts, out int chosen), $"the split over tables{(lse ? " with the log-sum-exp" : "")}: known after its first call");
+                long count = Backend.TuningMeasurements;
+                double again = RelativeRms(Spans(), expected);
+                Check(Backend.TuningMeasurements == count, $"the split over tables{(lse ? " with the log-sum-exp" : "")}: read again without measuring");
+                lines.Add($"tables{(lse ? ", log-sum-exp" : "")}: measured {chosen} splits: {measured:E2}, then {again:E2}");
+                Check(measured <= 1e-6 && again <= 1e-6, $"the measured split over tables ({chosen}): {measured:E2} and {again:E2} from the float64 reference");
+                foreach (int splits in counts)
+                {
+                    HipBackend.DecodeSplits = splits;
+                    try
+                    {
+                        double error = RelativeRms(Spans(), expected);
+                        lines.Add($"tables{(lse ? ", log-sum-exp" : "")}: {splits} splits forced: {error:E2}");
+                        Check(error <= 1e-6, $"{splits} splits over tables forced{(lse ? " with the log-sum-exp" : "")}: {error:E2} from the float64 reference");
+                    }
+                    finally
+                    {
+                        HipBackend.DecodeSplits = null;
+                    }
                 }
             }
         }
