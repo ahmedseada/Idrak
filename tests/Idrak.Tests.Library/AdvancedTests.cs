@@ -317,19 +317,24 @@ internal abstract partial class Tests
         foreach (var type in new Idrak.Abstraction.IElementType?[] { null, Idrak.Types.Q8_0.Type })
         {
             string what = type is null ? "a float32 table" : $"a {type.Name} table";
-            float[] Gathered(Device on, out long hostCalls)
+            // The gather's output, its host calls, and the operations that took them (counted by name while a hook listens).
+            float[] Gathered(Device on, out long hostCalls, out string hostOperations)
             {
                 using var table = type is null ? Tensor.From(values, [Vocabulary, Dim], on) : Tensor.Stored(type, values, [Vocabulary, Dim], on);
                 using var idTensor = Tensor.From(ids, [ids.Length], on);
                 using var y = Tensor.Empty([ids.Length, Dim], on);
                 var backend = on.Backend;
+                using var listening = Telemetry.Subscribe(new HostFallbacks(backend.Kind));
+                var named = Idrak.Abstraction.Operations.Kernels.HostCallsByOperation(backend);
                 long before = Idrak.Abstraction.Operations.Kernels.HostCalls(backend);
                 backend.Gather(table.Storage, idTensor.Storage, y.Storage, ids.Length, Dim, Vocabulary);
                 hostCalls = Idrak.Abstraction.Operations.Kernels.HostCalls(backend) - before;
+                hostOperations = string.Join(", ", Idrak.Abstraction.Operations.Kernels.HostCallsByOperation(backend)
+                    .Where(p => p.Value > (named.TryGetValue(p.Key, out long had) ? had : 0)).Select(p => p.Key));
                 return y.ToArray();
             }
 
-            var expected = Gathered(Device.Cpu, out _);
+            var expected = Gathered(Device.Cpu, out _, out _);
             using (var decoded = type is null ? Tensor.From(values, [Vocabulary, Dim], Device.Cpu) : Tensor.Stored(type, values, [Vocabulary, Dim], Device.Cpu))
             {
                 var stored = decoded.ToArray();
@@ -350,9 +355,9 @@ internal abstract partial class Tests
                 continue;
             }
 
-            var got = Gathered(device, out long calls);
+            var got = Gathered(device, out long calls, out string operations);
             BitsEqual(expected, got, $"{what}: {device}'s gather of float ids against the CPU's");
-            Check(calls == 0, $"{what}: {device}'s gather of float ids took the host fallback ({calls} host calls)");
+            Check(calls == 0, $"{what}: {device}'s gather of float ids took the host fallback ({calls} host calls: {operations})");
         }
 
         // The penalties' history as float32 values: a window of 6 of 11 tokens seen in a ring of 8 a row (row 0: -2, NaN, 49,
