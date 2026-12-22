@@ -354,23 +354,49 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
         try
         {
             Fill(observations, input);
-            float[] outputs, values;
+            // One read a step: the actor's outputs, the critic's values and the spread's log σ copied into one tensor (copies,
+            // the same values), so the device is waited for once a step, not once a tensor.
+            float[] outputs;
+            int acted, valuesAt = -1, spreadAt = -1;
             using (var scope = new TensorScope())
             using (Autograd.NoGrad())
             {
                 var x = Tensor.From(input.AsSpan(0, rows * _observationSize), [rows, _observationSize], Device);
-                outputs = _actor.Forward(x).ToArray();
-                values = _critic is null ? [] : _critic.Forward(x).ToArray();
+                var actor = _actor.Forward(x);
+                acted = actor.Size;
+                var critic = _critic?.Forward(x);
+                var spread = _gaussian ? _spread!.Parameter : null;
+                if (critic is null && spread is null)
+                {
+                    outputs = actor.ToArray();
+                }
+                else
+                {
+                    var parts = new Tensor[1 + (critic is null ? 0 : 1) + (spread is null ? 0 : 1)];
+                    int part = 0, at = acted;
+                    parts[part++] = actor.Reshape(acted);
+                    if (critic is not null)
+                    {
+                        (parts[part++], valuesAt, at) = (critic.Reshape(critic.Size), at, at + critic.Size);
+                    }
+
+                    if (spread is not null)
+                    {
+                        (parts[part], spreadAt) = (spread.Reshape(spread.Size), at);
+                    }
+
+                    outputs = Tensor.Concat(parts).ToArray();
+                }
             }
 
-            CheckWidth(outputs.Length, rows, "acted");
+            CheckWidth(acted, rows, "acted");
             var random = new Random(sampling.Seed);
             var records = new ActionRecord[rows];
-            float value(int row) => values.Length == 0 ? float.NaN : values[row];
+            float value(int row) => valuesAt < 0 ? float.NaN : outputs[valuesAt + row];
             if (_gaussian)
             {
                 var actions = new float[rows][];
-                var logStd = _spread!.Values();
+                var logStd = outputs.AsSpan(spreadAt, _actionSize).ToArray();
                 for (int row = 0; row < rows; row++)
                 {
                     var mean = outputs.AsSpan(row * _actionSize, _actionSize);
@@ -439,28 +465,47 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
         float[] actions = ArrayPool<float>.Shared.Rent(units * (_gaussian ? _actionSize : 1));
         float[] unitValues = ArrayPool<float>.Shared.Rent(3 * units);                                 // behaviour, advantages, returns
         int[] counts = ArrayPool<int>.Shared.Rent(count);
+        int seen = units * _observationSize, taken = units * (_gaussian ? _actionSize : 1);
+        float[] packed = ArrayPool<float>.Shared.Rent(seen + taken + 3 * units);
         try
         {
             Gather(batch, episodes, count, observations, actions, unitValues, counts, units);
             using var scope = new TensorScope();
-            var x = Tensor.From(observations.AsSpan(0, units * _observationSize), [units, _observationSize], Device);
-            var (logp, entropy) = LogProbabilities(_actor, x, actions, units);
+
+            // One upload an update: the observations, the actions, the behaviour's log-probabilities, the advantages and the
+            // returns packed into one array, each then a tensor of its own copied from it on the device (Copy2D: its own
+            // storage, never a view of the packed one), so every operation reads it as an upload of it alone gave it.
+            observations.AsSpan(0, seen).CopyTo(packed);
+            actions.AsSpan(0, taken).CopyTo(packed.AsSpan(seen));
+            unitValues.AsSpan(0, 3 * units).CopyTo(packed.AsSpan(seen + taken));
+            int whole = seen + taken + 3 * units;
+            var all = Tensor.From(packed.AsSpan(0, whole), [whole], Device);
+            Tensor Piece(int start, params int[] shape)
+            {
+                var piece = Tensor.Empty(shape, Device);
+                Device.Backend.Copy2D(all.Storage, start, piece.Size, piece.Storage, 0, piece.Size, 1, piece.Size, accumulate: false);
+                return piece;
+            }
+
+            var x = Piece(0, units, _observationSize);
+            var chosenActions = _gaussian ? Piece(seen, units, _actionSize) : Piece(seen, units);
+            var (logp, entropy) = LogProbabilities(_actor, x, chosenActions);
             Tensor? reference = null;
             if (_reference is not null)
             {
                 using (Autograd.NoGrad())
                 {
-                    reference = LogProbabilities(_reference, x, actions, units).LogProbabilities;
+                    reference = LogProbabilities(_reference, x, chosenActions).LogProbabilities;
                 }
             }
 
-            var behavior = Tensor.From(unitValues.AsSpan(0, units), [units], Device);
-            var advantages = Tensor.From(unitValues.AsSpan(units, units), [units], Device);
+            var behavior = Piece(seen + taken, units);
+            var advantages = Piece(seen + taken + units, units);
             Tensor? values = null, returns = null;
             if (_critic is not null)
             {
                 values = _critic.Forward(x).Reshape(units);
-                returns = Tensor.From(unitValues.AsSpan(2 * units, units), [units], Device);
+                returns = Piece(seen + taken + 2 * units, units);
             }
 
             var input = new PolicyLossInput(logp, new ArraySegment<int>(counts, 0, count), advantages, behavior, reference, values, returns, entropy);
@@ -472,11 +517,50 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
 
             Optimizer.ZeroGrad();
             total.Backward();
-            double norm = MaxGradientNorm > 0 ? Optimizer.ClipGradientNorm(MaxGradientNorm) : Optimizer.GradientNorm();
+
+            // The clip scales the gradients by a factor of the norm read on the host (one wait, the trained weights as they
+            // were); without one the norm is a measure only: its sum of squares stays on the device, read with the rest.
+            double norm = MaxGradientNorm > 0 ? Optimizer.ClipGradientNorm(MaxGradientNorm) : double.NaN;
+            using var squares = MaxGradientNorm > 0 ? null : Optimizer.GradientSquares();
             Optimizer.Step();
-            float lossValue = total.Item();
-            var metrics = Metrics(logp.ToArray(), unitValues.AsSpan(0, units), entropy.ToArray(), reference?.ToArray(), Clip(lossOptions), norm);
-            return new UpdateStats(lossValue, count, units, metrics);
+
+            // One read an update: the loss, the gradients' sum of squares and the log-probabilities, entropies and the
+            // reference's log-probabilities the measures are taken from on the host, as before.
+            var parts = new Tensor[3 + (squares is null ? 0 : 1) + (reference is null ? 0 : 1)];
+            int part = 0;
+            parts[part++] = total.Reshape(1);
+            if (squares is not null)
+            {
+                parts[part++] = squares;
+            }
+
+            parts[part++] = logp;
+            parts[part++] = entropy;
+            if (reference is not null)
+            {
+                parts[part] = reference;
+            }
+
+            float[] read;
+            using (Autograd.NoGrad())
+            {
+                read = Tensor.Concat(parts).ToArray();
+            }
+
+            int at = 1;
+            if (squares is not null)
+            {
+                norm = Math.Sqrt(read[at++]);
+            }
+            else if (MaxGradientNorm <= 0)
+            {
+                norm = 0;                                                  // no parameter had a gradient (GradientNorm's 0)
+            }
+
+            var measured = read.AsSpan(at);
+            var metrics = Metrics(measured[..units], unitValues.AsSpan(0, units), measured.Slice(units, units),
+                reference is null ? default : measured.Slice(2 * units, units), reference is not null, Clip(lossOptions), norm);
+            return new UpdateStats(read[0], count, units, metrics);
         }
         finally
         {
@@ -484,6 +568,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
             ArrayPool<float>.Shared.Return(actions);
             ArrayPool<float>.Shared.Return(unitValues);
             ArrayPool<int>.Shared.Return(counts);
+            ArrayPool<float>.Shared.Return(packed);
         }
     }
 
@@ -632,13 +717,15 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
     }
 
     // The log-probability [units] of each unit's action under `network`, and the policy's entropy at each unit [units].
-    private (Tensor LogProbabilities, Tensor Entropies) LogProbabilities(Module network, Tensor x, float[] actions, int units)
+    // `actions`: the actions taken, [units, actions] for Gaussian ones, [units] of choices for discrete ones (on the device).
+    private (Tensor LogProbabilities, Tensor Entropies) LogProbabilities(Module network, Tensor x, Tensor actions)
     {
+        int units = x.Shape[0];
         var outputs = network.Forward(x);
         CheckWidth(outputs.Size, units, "updated");
         if (_gaussian)
         {
-            var taken = Tensor.From(actions.AsSpan(0, units * _actionSize), [units, _actionSize], Device);
+            var taken = actions;
             var logStd = Tensor.Zeros([units, _actionSize], Device) + _spread!.Parameter;   // [d] over every row
             var z = (taken - outputs) * (-logStd).Exp();
             var perElement = z.Square() * -0.5f - logStd - (float)HalfLogTwoPi;
@@ -647,7 +734,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
         }
 
         var logSoftmax = outputs.LogSoftmax();
-        var chosen = Tensor.OneHot(Tensor.From(actions.AsSpan(0, units), [units], Device), _actionSize);    // the choices as exact floats, as Tensor.Indices holds them
+        var chosen = Tensor.OneHot(actions, _actionSize);                  // the choices as exact floats, as Tensor.Indices holds them
         var logp = (logSoftmax * chosen).Sum(1);
         var entropies = -(logSoftmax.Exp() * logSoftmax).Sum(1);
         return (logp, entropies);
@@ -655,7 +742,8 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
 
     // What the update measured, from the host copies (sums in unit order): the KL of the behaviour policy to the updated
     // one (k3), the share of ratios outside the clip, the mean entropy, the KL to the reference and the gradient norm.
-    private static Dictionary<string, double> Metrics(float[] logp, ReadOnlySpan<float> behavior, float[] entropy, float[]? reference, float clip, double norm)
+    private static Dictionary<string, double> Metrics(ReadOnlySpan<float> logp, ReadOnlySpan<float> behavior, ReadOnlySpan<float> entropy, ReadOnlySpan<float> reference,
+        bool referenced, float clip, double norm)
     {
         double kl = 0, entropySum = 0, referenceKl = 0;
         int clipped = 0;
@@ -666,7 +754,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
             kl += ratio - 1 - d;
             clipped += Math.Abs(ratio - 1) > clip ? 1 : 0;
             entropySum += entropy[u];
-            if (reference is not null)
+            if (referenced)
             {
                 double r = (double)reference[u] - logp[u];
                 referenceKl += PortableMath.Exp(r) - r - 1;
@@ -681,7 +769,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
             ["entropy"] = entropySum / n,
             ["gradient-norm"] = norm,
         };
-        if (reference is not null)
+        if (referenced)
         {
             metrics["kl-reference"] = referenceKl / n;
         }

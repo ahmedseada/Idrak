@@ -245,19 +245,30 @@ public abstract class Optimizer : IOptimizer
     /// <summary>Global L2 norm of all gradients (one device synchronization).</summary>
     public double GradientNorm()
     {
+        using var total = GradientSquares();
+        return total is null ? 0 : Math.Sqrt(total.Item());
+    }
+
+    /// <summary>
+    /// The gradients' sum of squares on the device, [1], not read (no synchronization): <see cref="GradientNorm"/>'s sum, in
+    /// its order, so its square root read later is that norm bit for bit (a trainer reading it once with its other figures).
+    /// Null when no parameter has a gradient; the caller disposes it.
+    /// </summary>
+    public Tensor? GradientSquares()
+    {
         var withGrad = Parameters.Where(p => p.Grad is not null).ToList();
         if (withGrad.Count == 0)
         {
-            return 0;
+            return null;
         }
 
-        using var total = Tensor.Zeros([1], withGrad[0].Device);
+        var total = Tensor.Empty([1], withGrad[0].Device, zeroed: true, track: false);
         foreach (var p in withGrad)
         {
             total.Backend.SumSquares(p.Grad!.Storage, total.Storage, p.Size);
         }
 
-        return Math.Sqrt(total.Item());
+        return total;
     }
 
     /// <summary>
