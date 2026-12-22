@@ -501,6 +501,32 @@ internal sealed class PassRetimes
         return lane;
     }
 
+    /// <summary>
+    /// A point with no use, the device having had <paramref name="launches"/> launches (a pass ending: the CPU's prompt pass,
+    /// CpuRetimes.PassEnds): closes the latest use's segment there, so the segment holds no work past it; the point carries
+    /// no sample, and nothing where no set is open or nothing was marked since the last point.
+    /// </summary>
+    internal void End(long launches, IPassClock clock)
+    {
+        if (_open == 0 || _recorded == 0 || launches == _markedAt)
+        {
+            return;
+        }
+
+        if (_recorded - _drained >= InFlight)
+        {
+            clock.Await(Slot(_drained + 1));
+            Drain(clock);
+        }
+
+        Close(_recorded - 1, clock);
+        int slot = Slot(_recorded);
+        _pointCount[slot] = 0;
+        clock.Mark(slot);
+        _recorded++;
+        _markedAt = launches;
+    }
+
     // Records set `index`'s sample (and its take's ticket) at point slot `at`; false where the point carries PerPoint already.
     private bool Record(int at, int index, int sample, int ticket)
     {

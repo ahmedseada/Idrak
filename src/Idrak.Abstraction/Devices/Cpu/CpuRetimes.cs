@@ -10,10 +10,14 @@ namespace Idrak.Abstraction.Devices.Cpu;
 /// fastest, re-timed head to head over the candidates' own repeated runs) is re-timed again inside the real pass as it
 /// runs (<see cref="PassRetimes"/>, the same sets the devices' tuners use): its lanes take the choice's uses in turns, each use
 /// timed by the host's clock as the segment of the pass it starts (the work after it, the caches as the pass leaves them),
-/// and the faster wins by any amount; the decision then replaces the choice where it is kept (<c>keep</c>: the plan's table
-/// and the machine's file). A measurement made inside a segment upsets it (taken again). Repeated runs of one product
-/// alone, its operands warm in the caches and nothing around it, are not the pass (the devices' ties so timed ran apart in
-/// it): the pass decides. IDRAK_CPU_HIDE's "retime.pass": the tie keeps the head to head's winner, as before. One process-wide set of ties (the CPU's choices are the process's), fixed
+/// and the faster wins by any amount; once every open tie is decided, each decision replaces its choice where it is kept
+/// (<c>keep</c>: the plan's table and the machine's file): until then a decided tie keeps its code there, so its uses go on
+/// marking the pass's points, a segment of another tie ends at the next tied use as it did while the sets were timed, and a
+/// tie the pass uses at one place goes unused for PassRetimes.Stale points while the others are used (a choice the pass
+/// does not repeat: the head to head's winner). A prompt's pass ending (Backend.PassEnds) closes the latest segment, so no
+/// segment runs on into the decoding steps or the next pass. A measurement made inside a segment upsets it (taken again).
+/// Repeated runs of one product alone, its operands warm in the caches and nothing around it, are not the pass (the
+/// devices' ties so timed ran apart in it): the pass decides. IDRAK_CPU_HIDE's "retime.pass": the tie keeps the head to head's winner, as before. One process-wide set of ties (the CPU's choices are the process's), fixed
 /// arrays by place: no lookup.
 /// </summary>
 internal static class CpuRetimes
@@ -41,6 +45,7 @@ internal static class CpuRetimes
     private static readonly Lock s_gate = new();
     private static readonly PassRetimes s_sets = new();
     private static readonly Action<int, string>?[] s_keep = new Action<int, string>?[PassRetimes.Capacity];
+    private static readonly string?[] s_how = new string?[PassRetimes.Capacity];     // a decided set's way, kept with it
     private static readonly HostClock s_clock = new();
     private static long s_uses;
     private static int s_thread;                                            // the thread whose pass is timed (0: none yet)
@@ -167,17 +172,19 @@ internal static class CpuRetimes
                         .Append((1000f * means[i]).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)).Append(" us");
                 }
 
-                s_keep[ready]?.Invoke(decided.Value, detail.ToString());
+                s_how[ready] = detail.ToString();
             }
 
+            // Every set decided: each decision kept at once (its code then leaves the record, so its uses stop marking).
             if (s_sets.AllDecided)
             {
                 for (int i = 0; i < PassRetimes.Capacity; i++)
                 {
-                    if (s_sets.At(i) is not null)
+                    if (s_sets.At(i) is { } done)
                     {
+                        s_keep[i]?.Invoke(done.Value, s_how[i] ?? "");
                         s_sets.Release(i);
-                        s_keep[i] = null;
+                        (s_keep[i], s_how[i]) = (null, null);
                     }
                 }
 
@@ -185,6 +192,28 @@ internal static class CpuRetimes
             }
 
             return lane;
+        }
+        finally
+        {
+            s_gate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// A prompt's pass ended on this thread (Backend.PassEnds): the latest use's segment is closed here, a point that carries
+    /// no sample, so it holds the pass's work after that use and none of what follows the pass.
+    /// </summary>
+    internal static void PassEnds()
+    {
+        if (Hidden || Volatile.Read(ref s_thread) != Environment.CurrentManagedThreadId || !s_gate.TryEnter())
+        {
+            return;
+        }
+
+        try
+        {
+            s_sets.End(++s_uses, s_clock);
+            s_sets.Drain(s_clock);
         }
         finally
         {
@@ -220,6 +249,7 @@ internal static class CpuRetimes
         {
             s_sets.Clear();
             Array.Clear(s_keep);
+            Array.Clear(s_how);
             s_thread = 0;                                                   // no pass timed: the next use's thread times the next
         }
     }
