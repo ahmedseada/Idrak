@@ -41,8 +41,13 @@ internal sealed class DashboardRun
     private readonly Queue<string> _history = new();
     private readonly List<Channel<string>> _listeners = [];
     private readonly DashboardRuns _owner;
-    private readonly Dictionary<(int From, int To), LinkTotals> _links = [];
-    private readonly SortedDictionary<int, RankTotals> _collectives = [];
+    // The links' totals: a square by pair (from * width + to), widened as higher ranks appear, read in pair order.
+    private LinkTotals[] _links = [];
+    private bool[] _linked = [];
+    private int _width;
+
+    // A step's collectives by rank (null: none from that rank yet), read in rank order.
+    private readonly List<RankTotals?> _collectives = [];
     private (string State, long Step)? _reported;
 
     public DashboardRun(DashboardRuns owner, string id, RunKind kind, string? topology, IReadOnlyList<string> command, string? folder, int world, int seed, string failures)
@@ -367,12 +372,14 @@ internal sealed class DashboardRun
     {
         lock (_gate)
         {
-            var key = (e.From, e.To);
-            var totals = _links.GetValueOrDefault(key);
-            _links[key] = totals with
+            Widen(Math.Max(e.From, e.To) + 1);
+            int at = (e.From * _width) + e.To;
+            var totals = _links[at];
+            _links[at] = totals with
             {
                 Count = totals.Count + 1, Bytes = totals.Bytes + e.Bytes, Simulated = totals.Simulated + e.Simulated.TotalSeconds, Wall = totals.Wall + e.Wall.TotalSeconds,
             };
+            _linked[at] = true;
         }
     }
 
@@ -380,7 +387,12 @@ internal sealed class DashboardRun
     {
         lock (_gate)
         {
-            var totals = _collectives.GetValueOrDefault(e.Rank);
+            while (_collectives.Count <= e.Rank)
+            {
+                _collectives.Add(null);
+            }
+
+            var totals = _collectives[e.Rank] ?? default;
             _collectives[e.Rank] = new RankTotals(totals.Count + 1, totals.Sent + e.BytesSent, totals.Received + e.BytesReceived, totals.Blocked + e.Blocked.TotalSeconds,
                 totals.Simulated + e.Simulated.TotalSeconds, totals.Wall + e.Wall.TotalSeconds, e.SlowestRank, e.Collective);
         }
@@ -394,21 +406,22 @@ internal sealed class DashboardRun
             links = new JsonObject
             {
                 ["event"] = "links", ["step"] = step,
-                ["pairs"] = new JsonArray([.. _links.OrderBy(l => l.Key).Select(l => (JsonNode)new JsonObject
+                ["pairs"] = new JsonArray([.. Enumerable.Range(0, _links.Length).Where(at => _linked[at]).Select(at => (JsonNode)new JsonObject
                 {
-                    ["from"] = l.Key.From, ["to"] = l.Key.To, ["messages"] = l.Value.Count, ["bytes"] = l.Value.Bytes,
-                    ["simulated_ms"] = l.Value.Simulated * 1e3, ["wall_ms"] = l.Value.Wall * 1e3,
+                    ["from"] = at / _width, ["to"] = at % _width, ["messages"] = _links[at].Count, ["bytes"] = _links[at].Bytes,
+                    ["simulated_ms"] = _links[at].Simulated * 1e3, ["wall_ms"] = _links[at].Wall * 1e3,
                 })]),
             };
             collectives = new JsonObject
             {
                 ["event"] = "collectives", ["step"] = step,
-                ["ranks"] = new JsonArray([.. _collectives.Select(c => (JsonNode)new JsonObject
-                {
-                    ["rank"] = c.Key, ["count"] = c.Value.Count, ["bytes_sent"] = c.Value.Sent, ["bytes_received"] = c.Value.Received,
-                    ["blocked_ms"] = c.Value.Blocked * 1e3, ["simulated_ms"] = c.Value.Simulated * 1e3, ["wall_ms"] = c.Value.Wall * 1e3,
-                    ["slowest_rank"] = c.Value.Slowest, ["collective"] = c.Value.Name,
-                })]),
+                ["ranks"] = new JsonArray([.. _collectives.Select((c, rank) => (Rank: rank, Totals: c)).Where(c => c.Totals is not null).Select(c => (c.Rank, Totals: c.Totals!.Value))
+                    .Select(c => (JsonNode)new JsonObject
+                    {
+                        ["rank"] = c.Rank, ["count"] = c.Totals.Count, ["bytes_sent"] = c.Totals.Sent, ["bytes_received"] = c.Totals.Received,
+                        ["blocked_ms"] = c.Totals.Blocked * 1e3, ["simulated_ms"] = c.Totals.Simulated * 1e3, ["wall_ms"] = c.Totals.Wall * 1e3,
+                        ["slowest_rank"] = c.Totals.Slowest, ["collective"] = c.Totals.Name,
+                    })]),
             };
             _collectives.Clear();                               // a step's collectives; the links add up over the run
             Step = Math.Max(Step, step);
@@ -473,6 +486,26 @@ internal sealed class DashboardRun
         }
 
         return null;
+    }
+
+    // The links' square at least `width` ranks wide. Under the gate.
+    private void Widen(int width)
+    {
+        if (width <= _width)
+        {
+            return;
+        }
+
+        width = Math.Max(width, 2 * _width);
+        var links = new LinkTotals[width * width];
+        var linked = new bool[width * width];
+        for (int a = 0; a < _width; a++)
+        {
+            Array.Copy(_links, a * _width, links, a * width, _width);
+            Array.Copy(_linked, a * _width, linked, a * width, _width);
+        }
+
+        (_links, _linked, _width) = (links, linked, width);
     }
 
     private readonly record struct LinkTotals(long Count, long Bytes, double Simulated, double Wall);

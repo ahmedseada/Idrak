@@ -418,7 +418,12 @@ internal sealed class ProfileCommand : Command
     private sealed class Hops : ITelemetryHook
     {
         private readonly Lock _gate = new();
-        private readonly Dictionary<(int From, int To), (long Messages, long Bytes, double Wall, double Simulated)> _pairs = [];
+
+        // The pairs in the order their first transfer came, and each pair's place among them by (from * width + to), -1 for
+        // none (the square widened as higher ranks appear).
+        private readonly List<((int From, int To) Key, (long Messages, long Bytes, double Wall, double Simulated) Totals)> _pairs = [];
+        private int[] _place = [];
+        private int _width;
 
         public TelemetryLevel Levels => TelemetryLevel.Network;
 
@@ -426,8 +431,29 @@ internal sealed class ProfileCommand : Command
         {
             lock (_gate)
             {
-                var (messages, bytes, wall, simulated) = _pairs.GetValueOrDefault((e.From, e.To));
-                _pairs[(e.From, e.To)] = (messages + 1, bytes + e.Bytes, wall + e.Wall.TotalMilliseconds, simulated + e.Simulated.TotalMilliseconds);
+                int needed = Math.Max(e.From, e.To) + 1;
+                if (needed > _width)
+                {
+                    int width = Math.Max(needed, 2 * _width);
+                    var place = new int[width * width];
+                    Array.Fill(place, -1);
+                    for (int a = 0; a < _width; a++)
+                    {
+                        Array.Copy(_place, a * _width, place, a * width, _width);
+                    }
+
+                    (_place, _width) = (place, width);
+                }
+
+                ref int at = ref _place[(e.From * _width) + e.To];
+                if (at < 0)
+                {
+                    at = _pairs.Count;
+                    _pairs.Add(((e.From, e.To), default));
+                }
+
+                var (messages, bytes, wall, simulated) = _pairs[at].Totals;
+                _pairs[at] = ((e.From, e.To), (messages + 1, bytes + e.Bytes, wall + e.Wall.TotalMilliseconds, simulated + e.Simulated.TotalMilliseconds));
             }
         }
 
@@ -435,22 +461,22 @@ internal sealed class ProfileCommand : Command
         {
             lock (_gate)
             {
-                return [.. _pairs.OrderBy(p => p.Key.To <= p.Key.From ? 1 : 0).ThenBy(p => p.Key.From).Select(p => (p.Key.From, p.Key.To, p.Value.Messages / (double)steps,
-                    p.Value.Bytes / (double)steps, p.Value.Wall / steps, p.Value.Simulated / steps))];
+                return [.. _pairs.OrderBy(p => p.Key.To <= p.Key.From ? 1 : 0).ThenBy(p => p.Key.From).Select(p => (p.Key.From, p.Key.To, p.Totals.Messages / (double)steps,
+                    p.Totals.Bytes / (double)steps, p.Totals.Wall / steps, p.Totals.Simulated / steps))];
             }
         }
     }
 
-    private static void WriteTable(CommandContext context, string title, Dictionary<string, (int Count, double Ms)> table, int top)
+    private static void WriteTable(CommandContext context, string title, List<(string Key, int Count, double Ms)> table, int top)
     {
-        double total = table.Values.Sum(v => v.Ms);
-        context.Write(string.Create(CultureInfo.InvariantCulture, $"{title} {total:F2} ms in {table.Values.Sum(v => v.Count)} calls"));
-        context.Table(["Name", "Calls", "ms", "Share"], table.OrderByDescending(p => p.Value.Ms).Take(top)
-            .Select(p => (IReadOnlyList<string>)[p.Key, p.Value.Count.ToString(CultureInfo.InvariantCulture), p.Value.Ms.ToString("F3", CultureInfo.InvariantCulture), Share(p.Value.Ms, total)]));
+        double total = table.Sum(v => v.Ms);
+        context.Write(string.Create(CultureInfo.InvariantCulture, $"{title} {total:F2} ms in {table.Sum(v => v.Count)} calls"));
+        context.Table(["Name", "Calls", "ms", "Share"], table.OrderByDescending(p => p.Ms).Take(top)
+            .Select(p => (IReadOnlyList<string>)[p.Key, p.Count.ToString(CultureInfo.InvariantCulture), p.Ms.ToString("F3", CultureInfo.InvariantCulture), Share(p.Ms, total)]));
     }
 
-    private static JsonArray Rows(Dictionary<string, (int Count, double Ms)> table) =>
-        [.. table.OrderByDescending(p => p.Value.Ms).Select(p => (JsonNode)new JsonObject { ["name"] = p.Key, ["calls"] = p.Value.Count, ["ms"] = p.Value.Ms })];
+    private static JsonArray Rows(List<(string Key, int Count, double Ms)> table) =>
+        [.. table.OrderByDescending(p => p.Ms).Select(p => (JsonNode)new JsonObject { ["name"] = p.Key, ["calls"] = p.Count, ["ms"] = p.Ms })];
 
     private static string Share(double part, double total) => total > 0 ? (part / total).ToString("P1", CultureInfo.InvariantCulture) : "";
 
@@ -461,23 +487,90 @@ internal sealed class ProfileCommand : Command
         return sorted.Length == 0 ? 0 : sorted.Length % 2 == 1 ? sorted[sorted.Length / 2] : (sorted[sorted.Length / 2 - 1] + sorted[sorted.Length / 2]) / 2;
     }
 
-    // Sums the time of each operation (by name and shape) and each inner layer (by type and depth), as the Chat sample's profile does.
+    // Sums the time of each operation (by name and shape) and each inner layer (by type and depth), as the Chat sample's
+    // profile does. Each list is sorted by its key (found by halving, a new key put in its place; its name made once), each
+    // sum with the order its key was first met: read in that order, as a table by name would hold them. Each call's time is
+    // added in the order the calls came.
     private sealed class Recorder : ITelemetryHook
     {
-        public Dictionary<string, (int Count, double Ms)> Operations { get; } = [];
-
-        public Dictionary<string, (int Count, double Ms)> Layers { get; } = [];
+        private readonly List<(string Operation, int[] Shape, string Name, int First, int Count, double Ms)> _operations = [];
+        private readonly List<(string Type, int Depth, string Name, int First, int Count, double Ms)> _layers = [];
 
         public TelemetryLevel Levels => TelemetryLevel.Operations | TelemetryLevel.Layers;
 
-        public void OnOperation(in OperationCompleted e) => Add(Operations, $"{e.Operation} [{string.Join("x", e.Shape)}]", e.Duration);
+        /// <summary>Each operation by name and shape: its calls and time, in the order first met.</summary>
+        public List<(string Key, int Count, double Ms)> Operations => [.. _operations.OrderBy(o => o.First).Select(o => (o.Name, o.Count, o.Ms))];
 
-        public void OnLayerForward(in LayerForward e) => Add(Layers, $"{e.LayerType} (depth {e.Depth})", e.Duration);
+        /// <summary>Each inner layer by type and depth: its calls and time, in the order first met.</summary>
+        public List<(string Key, int Count, double Ms)> Layers => [.. _layers.OrderBy(l => l.First).Select(l => (l.Name, l.Count, l.Ms))];
 
-        private static void Add(Dictionary<string, (int Count, double Ms)> table, string key, TimeSpan duration)
+        public void OnOperation(in OperationCompleted e)
         {
-            var (count, ms) = table.GetValueOrDefault(key);
-            table[key] = (count + 1, ms + duration.TotalMilliseconds);
+            var sums = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_operations);
+            int lo = 0, hi = sums.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                ref var sum = ref sums[mid];
+                int c = string.CompareOrdinal(sum.Operation, e.Operation);
+                if (c == 0)
+                {
+                    c = sum.Shape.AsSpan().SequenceCompareTo(e.Shape);
+                }
+
+                if (c == 0)
+                {
+                    sum.Count++;
+                    sum.Ms += e.Duration.TotalMilliseconds;
+                    return;
+                }
+
+                if (c < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            // A new key keeps its own copy of the shape (an emitter may reuse its array).
+            _operations.Insert(lo, (e.Operation, [.. e.Shape], $"{e.Operation} [{string.Join("x", e.Shape)}]", _operations.Count, 1, e.Duration.TotalMilliseconds));
+        }
+
+        public void OnLayerForward(in LayerForward e)
+        {
+            var sums = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_layers);
+            int lo = 0, hi = sums.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                ref var sum = ref sums[mid];
+                int c = string.CompareOrdinal(sum.Type, e.LayerType);
+                if (c == 0)
+                {
+                    c = sum.Depth.CompareTo(e.Depth);
+                }
+
+                if (c == 0)
+                {
+                    sum.Count++;
+                    sum.Ms += e.Duration.TotalMilliseconds;
+                    return;
+                }
+
+                if (c < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            _layers.Insert(lo, (e.LayerType, e.Depth, $"{e.LayerType} (depth {e.Depth})", _layers.Count, 1, e.Duration.TotalMilliseconds));
         }
     }
 }
