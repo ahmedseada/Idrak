@@ -23,7 +23,7 @@ public static class TypeScriptLanguagePlugin
     /// <summary>The Angular language's name in <see cref="CodingLanguages"/>: "angular".</summary>
     public const string AngularName = "angular";
 
-    private static readonly Dictionary<string, string> Npm = new(StringComparer.Ordinal) { ["npm_config_yes"] = "true", ["npm_config_fund"] = "false", ["npm_config_audit"] = "false" };
+    private static readonly OrderedNames<string> Npm = new(("npm_config_yes", "true"), ("npm_config_fund", "false"), ("npm_config_audit", "false"));
 
     /// <summary>The TypeScript profile.</summary>
     public static ICodingLanguage TypeScript { get; } = new CodingLanguage(TypeScriptName, "TypeScript and JavaScript (npm): installs, type-checks and tests a package")
@@ -50,7 +50,7 @@ public static class TypeScriptLanguagePlugin
         IgnoredDirectories = ["node_modules", "dist", ".angular"],
         LinkedDirectories = ["node_modules"],
         GitExcludes = ["node_modules", "dist/", ".angular/"],
-        Environment = new Dictionary<string, string>(Npm, StringComparer.Ordinal) { ["NG_CLI_ANALYTICS"] = "false" },
+        Environment = Npm.With([new("NG_CLI_ANALYTICS", "false")]),
         DefaultSetup = ["npm install"],
         DefaultVerify = ["npm run build", "npm test -- --watch=false"],
     };

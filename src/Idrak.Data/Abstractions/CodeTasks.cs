@@ -162,7 +162,7 @@ public sealed record TaskDraft(string Id, string Family, string Prompt)
     public IReadOnlyList<string> VerifyCommands { get; init; } = [];
 
     /// <summary>Variables the setup and check commands run with (a test runner's filter), over the tools' own; empty for none.</summary>
-    public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = OrderedNames<string>.Empty;
 
     /// <summary>Tags (the family's kind of task, "weak" for a pair that is not proven by a check).</summary>
     public IReadOnlyList<string> Tags { get; init; } = [];

@@ -106,13 +106,7 @@ public sealed class CodingVerifier(CodingVerifierOptions? options = null)
             return tools;
         }
 
-        var environment = new Dictionary<string, string>(tools.Environment ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-        foreach (var (name, value) in variables)
-        {
-            environment[name] = value;
-        }
-
-        return tools with { Environment = environment };
+        return tools with { Environment = new OrderedNames<string>((tools.Environment ?? OrderedNames<string>.Empty).Concat(variables)) };
     }
 
     /// <summary>Runs the task's setup commands in order with <paramref name="checks"/>, stopping at the first that fails.</summary>

@@ -28,7 +28,7 @@ public sealed record CSharpTaskOptions
     public string FilterVariable { get; init; } = "IDRAK_FILTER";
 
     /// <summary>Other variables a named-entry test runs with: <c>IDRAK_DEVICES=cpu</c> (a check runs on the CPU, the same on every machine).</summary>
-    public IReadOnlyDictionary<string, string> TestVariables { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal) { ["IDRAK_DEVICES"] = "cpu" };
+    public IReadOnlyDictionary<string, string> TestVariables { get; init; } = new OrderedNames<string>(("IDRAK_DEVICES", "cpu"));
 
     /// <summary>The most tests that check one method (the first that reach it, in file order): 8.</summary>
     public int MaxTests { get; init; } = 8;
@@ -284,7 +284,7 @@ internal sealed class CSharpRepository
     public TaskDraft Draft(string family, string id, string prompt, SourceFile file, CSharpMethod method, IReadOnlyList<Test> tests, CSharpTaskOptions options)
     {
         var commands = new List<string>();
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        var environment = new List<KeyValuePair<string, string>>();       // in order, a later name over an earlier one (OrderedNames)
         var named = tests.Where(t => t.Entry.Kind == CSharpTestKind.Named && !t.Entry.Name.Contains('|', StringComparison.Ordinal)).ToList();
         foreach (string project in named.Select(t => t.RunProject).Distinct(StringComparer.Ordinal))
         {
@@ -293,11 +293,8 @@ internal sealed class CSharpRepository
 
         if (named.Count > 0)
         {
-            environment[options.FilterVariable] = string.Join("|", named.Select(t => t.Entry.Name));
-            foreach (var (name, value) in options.TestVariables)
-            {
-                environment[name] = value;
-            }
+            environment.Add(new(options.FilterVariable, string.Join("|", named.Select(t => t.Entry.Name))));
+            environment.AddRange(options.TestVariables);
         }
 
         foreach (var group in tests.Where(t => t.Entry.Kind == CSharpTestKind.Attribute).GroupBy(t => t.File.Project?.Path ?? "", StringComparer.Ordinal))
@@ -315,7 +312,7 @@ internal sealed class CSharpRepository
             Workspace = [new CodeFile(file.Path, file.Syntax.WithoutBody(method))],
             Solution = [new CodeFile(file.Path, file.Syntax.Bytes)],
             VerifyCommands = commands,
-            Environment = environment,
+            Environment = new OrderedNames<string>(environment),
             Tags = [CSharpLanguagePlugin.LanguageName, family],
             Provenance = new TaskProvenance { Path = file.Path, Test = first.Entry.Name, Group = group0 },
         };

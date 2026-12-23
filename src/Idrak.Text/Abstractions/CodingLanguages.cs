@@ -122,7 +122,7 @@ public sealed record CodingLanguage(string Name, string Summary) : ICodingLangua
     public IReadOnlyList<string> GitExcludes { get; init; } = [];
 
     /// <inheritdoc />
-    public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = OrderedNames<string>.Empty;
 
     /// <inheritdoc />
     public IReadOnlyList<string> DefaultSetup { get; init; } = [];

@@ -109,7 +109,7 @@ public sealed record CodingToolOptions
     /// Variables every <c>git</c> command gets, over <see cref="Environment"/>: <c>GIT_PAGER</c> and <c>PAGER</c> set to
     /// <c>cat</c> by default (git starts no pager for it). Empty: none.
     /// </summary>
-    public IReadOnlyDictionary<string, string> GitVariables { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal) { ["GIT_PAGER"] = "cat", ["PAGER"] = "cat" };
+    public IReadOnlyDictionary<string, string> GitVariables { get; init; } = new OrderedNames<string>(("GIT_PAGER", "cat"), ("PAGER", "cat"));
 
     /// <summary>Longest a command may run (the model may ask for less).</summary>
     public TimeSpan CommandTimeout { get; init; } = TimeSpan.FromMinutes(5);
@@ -214,7 +214,7 @@ public sealed record CodingToolOptions
 public sealed partial class CodingTools
 {
     // Non-interactive and uncoloured, whatever the language (each language adds its programs' own).
-    private static readonly Dictionary<string, string> Quiet = new(StringComparer.Ordinal) { ["CI"] = "1", ["NO_COLOR"] = "1", ["FORCE_COLOR"] = "0" };
+    private static readonly OrderedNames<string> Quiet = new(("CI", "1"), ("NO_COLOR", "1"), ("FORCE_COLOR", "0"));
 
     private readonly string _root;
     private readonly string _realRoot;                  // _root with every link along it followed
@@ -271,11 +271,8 @@ public sealed partial class CodingTools
         _notice = new Lazy<string?>(() => choice.Equals(CodingLanguages.None, StringComparison.OrdinalIgnoreCase) ? null
             : CodingLanguages.Notice(_root, languages, _options.AvailableLanguages, _options.DetectionDepth));
         Sandbox = sandbox ?? SandboxNamed(_options.Sandbox, _options.AvailableSandboxes);
-        var environment = new Dictionary<string, string>(Quiet, StringComparer.Ordinal);
-        foreach (var (name, value) in languages.SelectMany(l => l.Environment).Concat(_options.Environment ?? new Dictionary<string, string>()))
-        {
-            environment[name] = value;
-        }
+        // The commands' variables: the tools' non-interactive ones, then the languages', then the options' over them.
+        var environment = Quiet.With(languages.SelectMany(l => l.Environment).Concat(_options.Environment ?? OrderedNames<string>.Empty));
 
         _limits = new CommandLimits
         {
@@ -287,13 +284,7 @@ public sealed partial class CodingTools
             throw new NotSupportedException(refusal);
         }
 
-        var gitEnvironment = new Dictionary<string, string>(environment, StringComparer.Ordinal);
-        foreach (var (name, value) in _options.GitVariables)
-        {
-            gitEnvironment[name] = value;
-        }
-
-        _gitEnvironment = gitEnvironment;
+        _gitEnvironment = environment.With(_options.GitVariables);
 
         // The examples in the descriptions: every language's, in their order (none without a language).
         IReadOnlyList<string> Examples(Func<CodingToolExamples, IReadOnlyList<string>> pick) => CodingLanguages.Merge([.. languages.Select(l => pick(l.ToolExamples))]);

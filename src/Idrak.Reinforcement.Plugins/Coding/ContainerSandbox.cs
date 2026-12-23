@@ -168,7 +168,7 @@ public sealed class ContainerSandbox(ContainerSandboxOptions? options = null) : 
             line.AddRange(["--user", user]);
         }
 
-        foreach (var (key, value) in (limits.Environment ?? new Dictionary<string, string>()).OrderBy(p => p.Key, StringComparer.Ordinal))
+        foreach (var (key, value) in (limits.Environment ?? OrderedNames<string>.Empty).OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             line.AddRange(["--env", $"{key}={value}"]);
         }

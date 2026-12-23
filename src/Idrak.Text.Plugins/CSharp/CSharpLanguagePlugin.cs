@@ -47,7 +47,7 @@ public static class CSharpLanguagePlugin
         },
         IgnoredDirectories = ["bin", "obj", ".vs"],
         GitExcludes = ["bin/", "obj/"],
-        Environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1", ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1" },
+        Environment = new OrderedNames<string>(("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1"), ("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")),
         DefaultSetup = ["dotnet restore"],
         DefaultVerify = ["dotnet build --no-restore", "dotnet test --no-build"],
         BoundaryFiles = BoundaryFiles,

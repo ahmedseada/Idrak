@@ -106,24 +106,24 @@ public sealed class CSharpEnvironmentVariant : IVariantOptions, IVerificationHoo
     public IReadOnlyDictionary<string, string> Variables(IReadOnlyDictionary<string, string> options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        var variables = new List<KeyValuePair<string, string>>();
         if (PackageFolder(options) is { } packages)
         {
             Directory.CreateDirectory(packages);
-            variables["NUGET_PACKAGES"] = packages;
+            variables.Add(new("NUGET_PACKAGES", packages));
         }
 
         if (!Flag(options, "node-reuse", false))
         {
-            variables["MSBUILDDISABLENODEREUSE"] = "1";
+            variables.Add(new("MSBUILDDISABLENODEREUSE", "1"));
         }
 
         if (!Flag(options, "build-server", true))
         {
-            variables["UseSharedCompilation"] = "false";
+            variables.Add(new("UseSharedCompilation", "false"));
         }
 
-        return variables;
+        return new OrderedNames<string>(variables);
     }
 
     /// <summary>The task as the environment runs it: the language's commands for what it does not name, and every verification <c>dotnet build</c> and <c>dotnet test</c> writing its results to files.</summary>
