@@ -29,7 +29,7 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
 
     public override ChatGenerator LoadCopy()
     {
-        var generator = settings.Load(load);
+        var generator = settings.Load(load, owns);
         _loadedSampling = generator.RecommendedSampling;
         if (settings.ImageReader is null && settings.PartReader is null)
         {
@@ -47,7 +47,7 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
             images?.Owner?.Dispose();
             if (owns)
             {
-                generator.Model.Dispose();
+                TextEngineModel.Release(generator);
             }
 
             throw;
@@ -64,7 +64,7 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
 
         if (owns)
         {
-            copy.Generator.Model.Dispose();
+            TextEngineModel.Release(copy.Generator);
         }
     }
 

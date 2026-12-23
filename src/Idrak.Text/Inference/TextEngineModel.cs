@@ -14,13 +14,26 @@ internal sealed class TextEngineModel(GenerativeModelBuilder settings, Func<Devi
     /// <summary>The kind's name in the engine's status.</summary>
     public const string KindName = "text";
 
-    public override TextGenerator LoadCopy() => settings.Load(load);
+    public override TextGenerator LoadCopy() => settings.Load(load, owns);
 
     public override void UnloadCopy(TextGenerator copy)
     {
         if (owns)
         {
-            copy.Model.Dispose();
+            Release(copy);
+        }
+    }
+
+    /// <summary>A copy the engine loaded, released: its model, then what it came with (<see cref="TextGenerator.Owner"/>).</summary>
+    internal static void Release(TextGenerator generator)
+    {
+        try
+        {
+            generator.Model.Dispose();
+        }
+        finally
+        {
+            generator.Owner?.Dispose();
         }
     }
 

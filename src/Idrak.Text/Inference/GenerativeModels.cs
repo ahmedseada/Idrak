@@ -268,13 +268,25 @@ public sealed class GenerativeModelBuilder
         Timeout = TimeoutLimit,
     };
 
-    /// <summary>Loads one text generator on the chosen device and warms it up.</summary>
-    internal TextGenerator Load(Func<Device?, TextGenerator> load)
+    /// <summary>Loads one text generator on the chosen device and warms it up; one that fails its warm-up is released when the engine <paramref name="owns"/> it.</summary>
+    internal TextGenerator Load(Func<Device?, TextGenerator> load, bool owns)
     {
         var generator = load(TargetDevice);
         if (WarmUpPrompt is { } prompt)
         {
-            generator.Generate(prompt, new GenerationOptions { NumPredict = 1 });
+            try
+            {
+                generator.Generate(prompt, new GenerationOptions { NumPredict = 1 });
+            }
+            catch
+            {
+                if (owns)
+                {
+                    TextEngineModel.Release(generator);
+                }
+
+                throw;
+            }
         }
 
         return generator;

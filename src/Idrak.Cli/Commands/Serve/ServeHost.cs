@@ -49,7 +49,6 @@ internal sealed class ServeHost
     private readonly object _print = new();
     private readonly ModelFigures[] _figures;                    // by the model's place in Served
     private StreamWriter? _requestLog;
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextGenerator, PretrainedModel> _loaded = [];
     private bool _mcp;
 
     // The explicit origins of --cors and --control-origins, normalized, each once (--cors * lets any page read answers, not
@@ -386,8 +385,18 @@ internal sealed class ServeHost
         long before = ComputeResources.GetMemoryUsage(device).InUse;
         var watch = Stopwatch.StartNew();
         var pretrained = ModelChoices.Load(_context, model.Choice with { Model = model.Path });
-        var generator = pretrained.CreateGenerator(ModelChoices.CacheLayout(model.Choice), model.Choice.Context);   // --kv, else the run's type
-        _loaded.AddOrUpdate(generator, pretrained);
+        TextGenerator generator;
+        try
+        {
+            generator = pretrained.CreateGenerator(ModelChoices.CacheLayout(model.Choice), model.Choice.Context);   // --kv, else the run's type
+        }
+        catch
+        {
+            pretrained.Dispose();
+            throw;
+        }
+
+        generator.Owner = pretrained;                   // released by the engine with the copy (its checkpoint, a lazy load's reader)
         Volatile.Write(ref FiguresOf(model).Memory, Math.Max(0, ComputeResources.GetMemoryUsage(device).InUse - before));
         Print($"loaded {model.Name} in {watch.Elapsed.TotalSeconds:F1} s on {device}");
         return generator;
@@ -426,7 +435,7 @@ internal sealed class ServeHost
     // model's device, with the model's preprocessing, grey with --grayscale or the alias's setting, EXIF orientation).
     private Idrak.Text.Generation.ChatImages Images(ServedModel model, TextGenerator generator)
     {
-        var pretrained = _loaded.TryGetValue(generator, out var p) ? p : throw new InvalidOperationException($"{model.Name}: the loaded model is unknown.");
+        var pretrained = PretrainedOf(model, generator);
         var images = ImageInputs.For(pretrained, model.Choice.Transforms, model.Choice.VisionOptions, out string? reason)
             ?? throw new InvalidOperationException($"{model.Name} reads no images{(reason is null ? "" : $": {reason}")}.");
         return images.Images;
@@ -435,9 +444,13 @@ internal sealed class ServeHost
     // How a loaded copy reads sounds: the command line's (AudioInputs: the model's audio part, with an adapter's trained tensors).
     private ISoftPartSource Audio(ServedModel model, TextGenerator generator)
     {
-        var pretrained = _loaded.TryGetValue(generator, out var p) ? p : throw new InvalidOperationException($"{model.Name}: the loaded model is unknown.");
+        var pretrained = PretrainedOf(model, generator);
         return AudioInputs.For(pretrained, _context.Plugins, out string? reason) ?? throw new InvalidOperationException($"{model.Name} reads no sounds{(reason is null ? "" : $": {reason}")}.");
     }
+
+    // The pretrained model a loaded copy was created from (Load: the generator's owner).
+    private static PretrainedModel PretrainedOf(ServedModel model, TextGenerator generator) =>
+        generator.Owner as PretrainedModel ?? throw new InvalidOperationException($"{model.Name}: the loaded model is unknown.");
 
     // The served model a request names; with anyName (client requests), any name selects the only model.
     private ServedModel? Find(string? name, bool anyName = true)

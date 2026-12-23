@@ -40,6 +40,7 @@ internal abstract partial class Tests
         ("packages: a saved tokenizer reads back by the type its JSON names (char, by code points too; word), encoding as before; another type is refused naming the library's", PackageTokenizers),
         ("engine: instances, queue limit, timeout, keep-alive with a manual clock, load on first use, telemetry", EngineLifecycle),
         ("engine: text generation and chat conversations through the engine", EngineGeneration),
+        ("engine: a copy's owner (TextGenerator.Owner) is disposed once, after its model, when the engine unloads the copy it loaded (an explicit unload, a keep-alive expiry, the engine's dispose) or the copy fails to load (its warm-up, its image reader, the model's other copy); a ready-made generator keeps its owner", EngineCopyOwner),
         ("engine: a model kind of one's own (EngineModel): lent copies, keep-alive, micro-batching, status, description, contracts, dispose", EngineOwnKind),
     ];
 
@@ -984,6 +985,120 @@ internal abstract partial class Tests
         {
             timed.DisposeAsync().AsTask().Wait();
         }
+    }
+
+    // A copy's owner: counts its disposals, and whether its copy's model was disposed before it.
+    internal sealed class CountedOwner(string model, Sequential network) : IDisposable
+    {
+        public string Model { get; } = model;
+
+        public int Disposed;
+
+        public bool AfterModel;
+
+        public void Dispose()
+        {
+            AfterModel = network.Parameters().All(p => p.IsDisposed);
+            Interlocked.Increment(ref Disposed);
+        }
+    }
+
+    internal static void EngineCopyOwner(Device device)
+    {
+        var owners = new List<CountedOwner>();
+        TextGenerator Load(string model)
+        {
+            var (m, t) = TinyLanguageModel(device);
+            var owner = new CountedOwner(model, m);
+            lock (owners)
+            {
+                owners.Add(owner);
+            }
+
+            return new TextGenerator(m, t, 32) { Owner = owner };
+        }
+
+        string Counts(string model)
+        {
+            lock (owners)
+            {
+                return string.Join(",", owners.Where(o => o.Model == model).Select(o => o.Disposed));
+            }
+        }
+
+        bool Fails(Action run)
+        {
+            try
+            {
+                run();
+                return false;
+            }
+            catch (AggregateException e) when (e.InnerException is InvalidOperationException)
+            {
+                return true;
+            }
+        }
+
+        int twoLoads = 0;
+        var options = new GenerationOptions { Seed = 1, NumPredict = 3 };
+        var chat = new ChatRequest([new ChatMessage("user", "hi")], Options: options);
+        var clock = new TimerClock();
+        var (readyModel, readyTokenizer) = TinyLanguageModel(device);
+        var readyOwner = new CountedOwner("ready", readyModel);
+        var engine = InferenceEngine.Create()
+            .TextModel("text", () => Load("text"))
+            .ChatModel("idle", () => Load("idle"), m => m.KeepAlive(TimeSpan.FromMinutes(5)))
+            .TextModel("warm", () =>
+            {
+                var generator = Load("warm");
+                generator.CreateSampler = _ => throw new InvalidOperationException("this copy samples nothing");
+                return generator;
+            }, m => m.WarmUp("a"))
+            .ChatModel("images", () => Load("images"), m => m.Images(_ => throw new InvalidOperationException("this copy reads no images")))
+            .TextModel("two", () => ++twoLoads == 2 ? throw new InvalidOperationException("the second copy does not load") : Load("two"), m => m.Instances(2))
+            .TextModel("ready", new TextGenerator(readyModel, readyTokenizer, 32) { Owner = readyOwner })
+            .TimeProvider(clock)
+            .LoadOnFirstUse()
+            .BuildAsync().GetAwaiter().GetResult();
+        try
+        {
+            engine.Model<ITextModel>("text").GenerateAsync("abc", options).Wait();
+            Check(Counts("text") == "0", $"a loaded copy's owner is not disposed ({Counts("text")})");
+            engine.UnloadAsync("text").Wait();
+            Check(Counts("text") == "1", $"an explicit unload disposes the copy's owner ({Counts("text")})");
+
+            engine.Model<IChatModel>("idle").ChatAsync(chat).Wait();
+            clock.Advance(TimeSpan.FromMinutes(4));
+            Check(Counts("idle") == "0", $"not disposed before the keep-alive ends ({Counts("idle")})");
+            clock.Advance(TimeSpan.FromMinutes(1));
+            SpinWait.SpinUntil(() => Counts("idle") == "1", 2000);
+            Check(Counts("idle") == "1" && !engine.Models.First(m => m.Name == "idle").Loaded, $"a keep-alive expiry disposes the copy's owner ({Counts("idle")})");
+            engine.Model<IChatModel>("idle").ChatAsync(chat).Wait();
+            Check(Counts("idle") == "1,0", $"the reloaded copy has an owner of its own ({Counts("idle")})");
+
+            Check(Fails(() => engine.Model<ITextModel>("warm").GenerateAsync("abc", options).Wait()) && Counts("warm") == "1",
+                $"a copy that fails its warm-up has its owner disposed ({Counts("warm")})");
+            Check(Fails(() => engine.Model<IChatModel>("images").ChatAsync(chat).Wait()) && Counts("images") == "1",
+                $"a copy whose image reader throws has its owner disposed ({Counts("images")})");
+            Check(Fails(() => engine.Model<ITextModel>("two").GenerateAsync("abc", options).Wait()) && Counts("two") == "1",
+                $"the loaded copy of a model whose other copy fails has its owner disposed ({Counts("two")})");
+
+            engine.Model<ITextModel>("ready").GenerateAsync("abc", options).Wait();
+        }
+        finally
+        {
+            engine.DisposeAsync().AsTask().Wait();
+        }
+
+        Check(Counts("idle") == "1,1", $"the engine's dispose disposes a loaded copy's owner ({Counts("idle")})");
+        lock (owners)
+        {
+            Check(owners.Count == 6 && owners.All(o => o.Disposed == 1 && o.AfterModel),
+                $"every owner disposed once, after its model: {string.Join("; ", owners.Select(o => $"{o.Model} {o.Disposed} {o.AfterModel}"))}");
+        }
+
+        Check(readyOwner.Disposed == 0 && !readyModel.Parameters().First().IsDisposed, "a ready-made generator keeps its owner and its model");
+        readyModel.Dispose();
     }
 
     internal sealed class EngineRecorder(List<EngineEvent> events) : ITelemetryHook

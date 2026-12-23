@@ -73,6 +73,17 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     public SamplingSettings? RecommendedSampling { get; init; }
 
     /// <summary>
+    /// What the generator's model came with and is released with, or null: what holds more than the model's modules (the
+    /// <c>PretrainedModel</c> it was created from, whose checkpoint a lazy or deferred load keeps open, or an app's own
+    /// object holding a copy's other parts). The generator never disposes it itself. The inference engine disposes it, after
+    /// the model, when it unloads a copy it loaded (from a package path or a load function: an explicit unload, a keep-alive
+    /// expiry, a reload, the engine's dispose), and when such a copy fails to load (its warm-up, its image or part readers,
+    /// or another copy of the model throwing); a generator an app hands the engine ready-made keeps its owner, as it keeps
+    /// its model.
+    /// </summary>
+    public IDisposable? Owner { get; set; }
+
+    /// <summary>
     /// The device the model's logits come out on: a split decoder's device (its layers' manager's: the head and the
     /// final norm are there even when every layer is the CPU's), else where its parameters live.
     /// </summary>
