@@ -434,6 +434,134 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         return values;
     }
 
+    /// <summary>
+    /// The float32 values <see cref="Read"/> gives for <paramref name="name"/> [<paramref name="shape"/>], made on
+    /// <paramref name="device"/> a bounded piece at a time where its memory is not the host's (a weight a device computes as
+    /// float32 values: one written as float32, PretrainedOptions.Weights, where its products read no float32 rows). The
+    /// stored rows go in pieces of at most Tensor.PieceValues values, read through the store (ITensorStore.ReadRows) into one
+    /// pooled buffer and uploaded at their place (Backend.UploadRange). A transposed weight's pieces go into a scratch of
+    /// the stored layout on the device, which a device copy (Backend.Permute: the same values) lays out as the layer reads
+    /// them, the scratch given back at once; where the device does not report room for that scratch
+    /// (Backend.AvailableMemory), the transposed values are made on the host in one buffer the build keeps for its
+    /// transposes (as large as the largest, let go by <see cref="ReleaseScratch"/>) and uploaded. So the
+    /// host holds a piece, not the tensor's stored bytes, its values and their transpose, each a whole array left to the
+    /// collector. Null where it does not apply (the caller reads the values then): the host's memory (the CPU), a deferred
+    /// build, an adapter adding to the weights, a store that reads no rows of it.
+    /// </summary>
+    public Tensor? ReadOnto(string name, IReadOnlyList<int> shape, Device device)
+    {
+        if (Deferred || Adapter is not null || device.Type == DeviceType.Cpu || Stored(name, shape) is not { } stored)
+        {
+            return null;
+        }
+
+        var storedShape = reader.ShapeOf(stored);
+        bool transposed = architecture.Transposed(name);
+        int rows = storedShape.Length > 0 ? storedShape[0] : 1;
+        long total = shape.Aggregate(1L, (a, b) => a * b);
+        if (rows <= 0 || total <= 0 || total > int.MaxValue || transposed && storedShape.Length != 2)
+        {
+            return null;
+        }
+
+        int rowValues = (int)(total / rows), step = (int)Math.Clamp(Tensor.PieceValues / Math.Max(1, rowValues), 1, rows);
+        var backend = device.Backend;
+        long start = Stopwatch.GetTimestamp();
+        float[] piece = ArrayPool<float>.Shared.Rent((int)Math.Min(total, (long)step * rowValues));
+        var made = Tensor.Empty([.. shape], device, track: false);
+        Storage? scratch = null;
+        float[]? whole = null;
+        try
+        {
+            // A transposed weight: the stored layout on the device where it has room, else the transpose on the host.
+            if (transposed && backend.AvailableMemory() is { } room && room >= total * sizeof(float))
+            {
+                scratch = backend.Allocate((int)total, zeroed: false);
+                if (!_scratched.Contains(backend))
+                {
+                    _scratched.Add(backend);
+                }
+            }
+            else if (transposed)
+            {
+                // One buffer for the build's transposes, grown to the largest (never the pool's: it would keep it).
+                whole = _transposes is { } held && held.Length >= total ? held : _transposes = GC.AllocateUninitializedArray<float>((int)total);
+            }
+
+            for (int first = 0; first < rows; first += step)
+            {
+                int count = Math.Min(step, rows - first), length = count * rowValues;
+                var values = piece.AsSpan(0, length);
+                if (!reader.ReadRows(stored, first, count, values))
+                {
+                    made.Dispose();
+                    return null;                                            // read whole by the caller
+                }
+
+                if (whole is not null)
+                {
+                    // Stored rows [first, first + count) are the transpose's columns there.
+                    for (int r = 0; r < count; r++)
+                    {
+                        for (int c = 0; c < rowValues; c++)
+                        {
+                            whole[(long)c * rows + first + r] = values[r * rowValues + c];
+                        }
+                    }
+                }
+                else
+                {
+                    backend.UploadRange(values, scratch ?? made.Storage, first * rowValues);
+                }
+            }
+
+            if (scratch is not null)
+            {
+                backend.Permute(scratch, made.Storage, [rowValues, rows], [1, rowValues], accumulate: false);
+            }
+            else if (whole is not null)
+            {
+                backend.Upload(whole.AsSpan(0, (int)total), made.Storage);
+            }
+
+            made.RequiresGrad = true;
+            return made;
+        }
+        catch
+        {
+            made.Dispose();
+            throw;
+        }
+        finally
+        {
+            scratch?.Release();
+            ArrayPool<float>.Shared.Return(piece);
+            _readTicks += Stopwatch.GetTimestamp() - start;
+        }
+    }
+
+    // The devices a transposed weight's scratch was made on (ReadOnto), whose pools keep its block until ReleaseScratch, and
+    // the host buffer of the transposes made where a device had no room for one (the largest so far).
+    private readonly List<Backend> _scratched = [];
+    private float[]? _transposes;
+
+    /// <summary>
+    /// Once the build has made its weights: the blocks the transposed weights' scratches left in each device's pool
+    /// (<see cref="ReadOnto"/>) given back (Backend.ReleaseCachedMemory), so the scratch of the largest weight (an untied
+    /// head) is not held for a use that does not come, and the host buffer of the transposes let go. Nothing where neither
+    /// was made.
+    /// </summary>
+    public void ReleaseScratch()
+    {
+        foreach (var backend in _scratched)
+        {
+            backend.ReleaseCachedMemory();
+        }
+
+        _scratched.Clear();
+        _transposes = null;
+    }
+
     public Tensor? ReadStored(string name, IReadOnlyList<int> stored, Device device) => Kept(name, stored, device, Writes, weight: true, device);
 
     // A weight matrix made on `device` for the device that runs it, `runsOn` (an expert made on the host while a cache on

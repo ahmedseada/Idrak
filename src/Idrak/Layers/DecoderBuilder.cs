@@ -55,8 +55,17 @@ public static class DecoderBuilder
         Linear? head = null;
         try
         {
+            // A checkpoint's float32 values made on a device a bounded piece at a time (CheckpointWeights.ReadOnto: no whole
+            // host arrays of the tensor), or null: read as values.
+            Tensor? Onto(string name, int[] shape) => weights is Idrak.Models.CheckpointWeights checkpoint ? checkpoint.ReadOnto(name, shape, device) : null;
+
             Tensor Tensor(string name, int[] shape, Func<float[]> fallback)
             {
+                if (Onto(name, shape) is { } made)
+                {
+                    return made;
+                }
+
                 var values = weights is null ? fallback() : weights.Read(name, shape) ?? throw new InvalidDataException($"The weights have no '{name}' {Idrak.Abstraction.Tensor.FormatShape(shape)}.");
                 return Idrak.Abstraction.Tensor.Persistent(values, shape, device, requiresGrad: true);
             }
@@ -124,7 +133,8 @@ public static class DecoderBuilder
 
                 // A float32 weight a CPU would keep as stored, made a master only so this device can compute it: no gradient
                 // until a trainer makes it (a load for inference keeps a checkpoint's type).
-                var projection = Linear.FromWeights(Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
+                var master = tiedTable is null ? Onto($"{name}.weight", shape) : null;
+                var projection = Linear.FromWeights(master ?? Idrak.Abstraction.Tensor.Persistent(Values(), shape, device, requiresGrad: true), b);
                 return tiedTable is null && weights is Idrak.Models.CheckpointWeights computed && computed.ComputesAsMaster($"{name}.weight", [outputs, inputs], runsOn ?? device)
                     ? projection.AsComputeMaster() : projection;
             }
@@ -147,7 +157,8 @@ public static class DecoderBuilder
 
             // A table its checkpoint stores in a type of its own stays as stored (a tied head then multiplies by it as stored).
             var keptTable = weights?.ReadStored("embed.weight", [spec.Vocabulary, spec.Dim], device);
-            var embedding = Embedding.FromWeights(keptTable ?? Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
+            var embedding = Embedding.FromWeights(keptTable ?? Onto("embed.weight", [spec.Vocabulary, spec.Dim])
+                ?? Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
             if (keptTable is null && weights is Idrak.Models.CheckpointWeights tableWeights && tableWeights.ComputesAsMaster("embed.weight", [spec.Vocabulary, spec.Dim], device))
             {
                 embedding.AsComputeTable();                                    // float32 values only so this device can compute: untrained as stored
@@ -359,6 +370,10 @@ public static class DecoderBuilder
             }
 
             throw;
+        }
+        finally
+        {
+            (weights as Idrak.Models.CheckpointWeights)?.ReleaseScratch();   // the transposed weights' scratches, made: given back
         }
     }
 

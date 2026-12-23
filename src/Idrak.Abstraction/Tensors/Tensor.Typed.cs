@@ -46,8 +46,8 @@ public sealed partial class Tensor
     /// <summary>
     /// A tensor of <paramref name="shape"/> on <paramref name="device"/> of values of <paramref name="type"/> as the type
     /// stores them, made in place a piece of its rows at a time: <paramref name="write"/> writes each piece's stored bytes
-    /// (rows of the outermost dimension) straight into the device's memory where it is the host's (the CPU's), else into a
-    /// buffer of the tensor's words uploaded once. So a stored tensor of any size one storage holds (2³¹ - 1 words, past what
+    /// (rows of the outermost dimension) straight into the device's memory where it is the host's (the CPU's), else into one
+    /// buffer of a piece, each piece uploaded at its place. So a stored tensor of any size one storage holds (2³¹ - 1 words, past what
     /// one array of bytes or one span holds) is made with no copy of it whole: a checkpoint's bytes read, or a type's encoder
     /// writing, a piece at a time. Where each row of the shape is whole groups of the type's blocks, each piece is whole rows
     /// (at most a few MiB, its first byte on a word); else the tensor is one piece. No <see cref="TensorScope"/> captures it.
@@ -113,8 +113,10 @@ public sealed partial class Tensor
     }
 
     // The bytes of a stored tensor's pieces: at most this many bytes of its rows, and this many of their values (the
-    // float32 values an encoder writes them from, read a piece at a time too).
-    private const long PieceBytes = 1L << 22, PieceValues = 1L << 20;
+    // float32 values an encoder writes them from, read a piece at a time too). A load's float32 values made on a device go
+    // in pieces of PieceValues as well (CheckpointWeights.ReadOnto). One default for both; a setting for them would be a
+    // ComputeResources property read here.
+    internal const long PieceBytes = 1L << 22, PieceValues = 1L << 20;
 
     // How a stored tensor of a type and shape is cut into pieces of rows (its outermost dimension): whole rows a piece where
     // each row is whole groups of the type's blocks (so every piece's bytes begin where a block does), a count of rows a
@@ -189,8 +191,9 @@ public sealed partial class Tensor
     }
 
     // The tensor of a type and shape made in place, a piece of its rows at a time (StoredRows): each piece written into the
-    // host memory of a storage there (the CPU's), else into a buffer of the storage's words uploaded once (a device's); the
-    // bytes past the last value's, in the last word, cleared.
+    // host memory of a storage there (the CPU's), else (a device's) into one pooled buffer of a piece and uploaded at its
+    // place, so no buffer of the whole tensor is made or kept by the pool (a tensor of one piece: its words, uploaded once);
+    // the bytes past the last value's, in the last word, cleared.
     private static Tensor StoredFrom<TR>(IElementType type, ReadOnlySpan<int> shape, Device device, scoped ref TR rows)
         where TR : IStoredRows, allows ref struct
     {
@@ -209,6 +212,10 @@ public sealed partial class Tensor
             if (storage is IHostStorage host)
             {
                 Fill(host.HostMemory, pieces, ref rows);
+            }
+            else if (pieces.Whole && pieces.Rows > pieces.Step)
+            {
+                Upload(device.Backend, storage, pieces, ref rows);
             }
             else
             {
@@ -250,6 +257,40 @@ public sealed partial class Tensor
             }
 
             words[last..].Clear();
+        }
+
+        // A device's storage a piece at a time: each piece's words (every piece but the last begins and ends on a word, as
+        // StoredRows cuts them) written into one pooled buffer and uploaded at their place; the last word's bytes past the
+        // values, and the storage's words past them, cleared.
+        static void Upload(Backend backend, Storage storage, StoredRows pieces, scoped ref TR rows)
+        {
+            int pieceWords = (int)((pieces.MostPiece + sizeof(float) - 1) / sizeof(float));
+            float[] buffer = ArrayPool<float>.Shared.Rent(Math.Max(1, pieceWords));
+            try
+            {
+                long written = 0;
+                for (int first = 0; first < pieces.Rows; first += pieces.Step)
+                {
+                    int count = Math.Min(pieces.Step, pieces.Rows - first);
+                    var (at, length) = pieces.Bytes(first, count);
+                    int words = (int)((length + sizeof(float) - 1) / sizeof(float));
+                    var bytes = MemoryMarshal.AsBytes(buffer.AsSpan(0, words));
+                    rows.Write(first, count, bytes[..(int)length]);
+                    bytes[(int)length..].Clear();
+                    backend.UploadRange(buffer.AsSpan(0, words), storage, (int)(at / sizeof(float)));
+                    written = at / sizeof(float) + words;
+                }
+
+                buffer.AsSpan(0, pieceWords).Clear();
+                for (long at = written; at < storage.Length; at += pieceWords)
+                {
+                    backend.UploadRange(buffer.AsSpan(0, (int)Math.Min(pieceWords, storage.Length - at)), storage, (int)at);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(buffer);
+            }
         }
     }
 
