@@ -82,7 +82,7 @@ public sealed class IdrakAudioSeq2SeqModel : ISequenceSpeechModel
     public Device Device { get; }
 
     /// <inheritdoc />
-    public IReadOnlySet<string> Languages { get; } = new HashSet<string>();
+    public IReadOnlySet<string> Languages { get; } = LanguageSet.Empty;
 
     /// <inheritdoc />
     public int Vocabulary => Config.Classes;

@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using Idrak.Text.Abstractions;
 
 namespace Idrak.Audio;
@@ -18,7 +17,8 @@ namespace Idrak.Audio;
 /// </summary>
 public sealed class ChatAudioParts : ITrainableSoftParts
 {
-    private readonly ConcurrentDictionary<string, IReadOnlyList<ImageTokenLayout>> _blocks = new(StringComparer.Ordinal);
+    private readonly List<(string Hash, IReadOnlyList<ImageTokenLayout> Blocks)> _blocks = [];   // by sound hash, walked under _blocksGate
+    private readonly Lock _blocksGate = new();
     private readonly Lock _family = new();                       // the family's Blocks and Encode, one call at a time
     private readonly bool _ownsCache, _ownsEncoder;
     private readonly string _options;
@@ -201,11 +201,53 @@ public sealed class ChatAudioParts : ITrainableSoftParts
         return decoded;
     }
 
+    // The blocks known for the sound `hash`, or null.
+    private IReadOnlyList<ImageTokenLayout>? KnownBlocks(string hash)
+    {
+        lock (_blocksGate)
+        {
+            foreach (var (known, blocks) in _blocks)
+            {
+                if (string.Equals(known, hash, StringComparison.Ordinal))
+                {
+                    return blocks;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    // The blocks of the sound `hash`: known, else made by `make` (outside the lock) and kept, the first kept winning when
+    // two threads make them at once.
+    private IReadOnlyList<ImageTokenLayout> BlocksOf(string hash, Func<IReadOnlyList<ImageTokenLayout>> make)
+    {
+        if (KnownBlocks(hash) is { } known)
+        {
+            return known;
+        }
+
+        var made = make();
+        lock (_blocksGate)
+        {
+            foreach (var (kept, blocks) in _blocks)
+            {
+                if (string.Equals(kept, hash, StringComparison.Ordinal))
+                {
+                    return blocks;
+                }
+            }
+
+            _blocks.Add((hash, made));
+            return made;
+        }
+    }
+
     /// <inheritdoc />
     public IReadOnlyList<ImageTokenLayout> Blocks(ChatPart part)
     {
         var audio = Of(part);
-        return _blocks.GetOrAdd(audio.Hash, _ =>
+        return BlocksOf(audio.Hash, () =>
         {
             var decoded = Read(audio);
             lock (_family)
@@ -230,7 +272,7 @@ public sealed class ChatAudioParts : ITrainableSoftParts
         var misses = new List<int>();
         for (int i = 0; i < audios.Length; i++)
         {
-            var blocks = _blocks.TryGetValue(audios[i].Hash, out var known) ? known : null;
+            var blocks = KnownBlocks(audios[i].Hash);
             if (Parameters.Count == 0 && blocks is [var single] && Cache.TryGet(Key(audios[i]), Encoder.Device, out var cached))
             {
                 if (cached.Rank == 2 && cached.Shape[0] == single.Tokens && cached.Shape[1] == Encoder.Width)
@@ -267,7 +309,7 @@ public sealed class ChatAudioParts : ITrainableSoftParts
                 for (int m = 0; m < misses.Count; m++)
                 {
                     int i = misses[m];
-                    var blocks = _blocks.GetOrAdd(audios[i].Hash, _ => { lock (_family) { return Encoder.Blocks(decoded[m]); } });
+                    var blocks = BlocksOf(audios[i].Hash, () => { lock (_family) { return Encoder.Blocks(decoded[m]); } });
                     if (at + blocks.Count > encoded.Count)
                     {
                         throw new InvalidOperationException($"The audio encoder gave {encoded.Count} blocks' features for {misses.Count} sounds of more blocks.");

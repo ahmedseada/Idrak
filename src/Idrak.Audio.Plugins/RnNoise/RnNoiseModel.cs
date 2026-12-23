@@ -5,7 +5,6 @@
 // README.md in this folder).
 
 using System.Buffers.Text;
-using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -54,7 +53,9 @@ internal sealed class RnNoiseModel
     public const string Header = "rnnoise-nu model file version 1";
 
     private const float WeightsScale = 1f / 256;
-    private static readonly ConcurrentDictionary<string, (DateTime Written, long Length, RnNoiseModel Model)> Loaded = new(StringComparer.Ordinal);
+    // The models read, by full path, with the file's time and length when read (walked under LoadedGate).
+    private static readonly List<(string Path, DateTime Written, long Length, RnNoiseModel Model)> Loaded = [];
+    private static readonly Lock LoadedGate = new();
 
     private RnNoiseModel(string path, RnNoiseLayer[] layers)
     {
@@ -89,13 +90,31 @@ internal sealed class RnNoiseModel
             throw new FileNotFoundException($"The RNNoise model file {full} does not exist.", full);
         }
 
-        if (Loaded.TryGetValue(full, out var known) && known.Written == file.LastWriteTimeUtc && known.Length == file.Length)
+        lock (LoadedGate)
         {
-            return known.Model;
+            foreach (var known in Loaded)
+            {
+                if (string.Equals(known.Path, full, StringComparison.Ordinal) && known.Written == file.LastWriteTimeUtc && known.Length == file.Length)
+                {
+                    return known.Model;
+                }
+            }
         }
 
         var model = Parse(full, File.ReadAllBytes(full));
-        Loaded[full] = (file.LastWriteTimeUtc, file.Length, model);
+        lock (LoadedGate)
+        {
+            int at = Loaded.FindIndex(l => string.Equals(l.Path, full, StringComparison.Ordinal));
+            if (at >= 0)
+            {
+                Loaded[at] = (full, file.LastWriteTimeUtc, file.Length, model);
+            }
+            else
+            {
+                Loaded.Add((full, file.LastWriteTimeUtc, file.Length, model));
+            }
+        }
+
         return model;
     }
 

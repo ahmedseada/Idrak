@@ -224,7 +224,7 @@ public sealed record AudioProcessorParameter(string Key, string Label, AudioProc
 /// </summary>
 public sealed class AudioProcessorStep
 {
-    private readonly SortedDictionary<string, string> _options;
+    private readonly CaselessNames _options;                             // sorted by key, a key given again taking the new value
 
     /// <summary>The step <paramref name="name"/> with <paramref name="value"/> and <paramref name="options"/> (keys ignore case).</summary>
     public AudioProcessorStep(string name, string? value = null, IEnumerable<KeyValuePair<string, string>>? options = null)
@@ -232,13 +232,15 @@ public sealed class AudioProcessorStep
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name.Trim().ToLowerInvariant();
         Value = value?.Trim() is { Length: > 0 } v ? v : null;
-        _options = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var given = new List<KeyValuePair<string, string>>(options is not null && options.TryGetNonEnumeratedCount(out int known) ? known : 0);
         foreach (var (key, text) in options ?? [])
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
-            _options[key.Trim().ToLowerInvariant()] = text?.Trim() is { Length: > 0 } t ? t
-                : throw new ArgumentException($"The option '{key}' of {Name} has no value.", nameof(options));
+            given.Add(KeyValuePair.Create(key.Trim().ToLowerInvariant(), text?.Trim() is { Length: > 0 } t ? t
+                : throw new ArgumentException($"The option '{key}' of {Name} has no value.", nameof(options))));
         }
+
+        _options = CaselessNames.Sorted(given);
     }
 
     /// <summary>The processor's name (lower case).</summary>

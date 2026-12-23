@@ -22,9 +22,10 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
     private readonly IVoiceStore? _store;
     private readonly IVoiceConverter? _converter;
     private readonly bool _ownsSynthesizer;
-    private readonly Dictionary<string, IVoiceConverter> _converters = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ISpeechSynthesizer> _checkpoints = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, float[]> _embeddings = new(StringComparer.Ordinal);
+    // What was loaded by folder or path, in the order loaded, walked under _gate (a handful of voices).
+    private readonly List<(string Key, IVoiceConverter Value)> _converters = [];
+    private readonly List<(string Key, ISpeechSynthesizer Value)> _checkpoints = [];
+    private readonly List<(string Key, float[] Value)> _embeddings = [];
     private readonly Lock _gate = new();
     private bool _disposed;
 
@@ -176,8 +177,8 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         _disposed = true;
         lock (_gate)
         {
-            foreach (var converter in _converters.Values) converter.Dispose();
-            foreach (var checkpoint in _checkpoints.Values) checkpoint.Dispose();
+            foreach (var (_, converter) in _converters) converter.Dispose();
+            foreach (var (_, checkpoint) in _checkpoints) checkpoint.Dispose();
             _converters.Clear();
             _checkpoints.Clear();
         }
@@ -203,7 +204,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         lock (_gate)
         {
             string key = family + "|" + folder;
-            if (!_converters.TryGetValue(key, out var converter))
+            if (Kept(_converters, key) is not { } converter)
             {
                 if (!Directory.Exists(folder) && !File.Exists(folder))
                 {
@@ -212,7 +213,7 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
                 }
 
                 converter = VoiceConverters.Load(folder, new VoiceConverterLoadOptions { Device = Device, Family = family, Families = ConverterFamilies });
-                _converters[key] = converter;
+                _converters.Add((key, converter));
             }
 
             return converter;
@@ -224,10 +225,10 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         lock (_gate)
         {
             string key = voice.Folder + "|" + voice.Manifest["created"];          // a voice installed again under the name is read again
-            if (!_embeddings.TryGetValue(key, out var embedding))
+            if (Kept(_embeddings, key) is not { } embedding)
             {
                 embedding = store.ReadEmbedding(voice);
-                _embeddings[key] = embedding;
+                _embeddings.Add((key, embedding));
             }
 
             return embedding;
@@ -239,13 +240,28 @@ public sealed class VoicedSynthesizer : ISpeechSynthesizer
         string folder = voice.CheckpointFolder!;
         lock (_gate)
         {
-            if (!_checkpoints.TryGetValue(folder, out var model))
+            if (Kept(_checkpoints, folder) is not { } model)
             {
                 model = SpeechSynthesisModels.Load(folder, new SpeechSynthesisLoadOptions { Device = Device, Families = SynthesisFamilies });
-                _checkpoints[folder] = model;
+                _checkpoints.Add((folder, model));
             }
 
             return model;
         }
+    }
+
+    // The value kept under `key` (ordinal), or null.
+    private static T? Kept<T>(List<(string Key, T Value)> kept, string key)
+        where T : class
+    {
+        foreach (var (name, value) in kept)
+        {
+            if (string.Equals(name, key, StringComparison.Ordinal))
+            {
+                return value;
+            }
+        }
+
+        return null;
     }
 }
