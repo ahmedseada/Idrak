@@ -152,7 +152,7 @@ internal sealed class CreateCommand : Command
                 Families = ToolFamilies.Of(context), ChatTemplateReader = Idrak.Text.JinjaChatTemplate.Reader,
                 ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
                 Vision = (JsonObject?)vision?.DeepClone(),
-                Parts = audio is null ? null : new Dictionary<string, JsonObject> { [Idrak.Abstraction.Generation.ChatParts.Audio] = (JsonObject)audio.DeepClone() },
+                Parts = audio is null ? null : new global::Idrak.Abstraction.OrderedNames<JsonObject>((Idrak.Abstraction.Generation.ChatParts.Audio, (JsonObject)audio.DeepClone())),
                 Decoder = PathOf("--decoder", "decoder"),
             });
         }

@@ -140,7 +140,7 @@ public sealed class IdrakVisionFamily : IVisionFamily
             ["mm_tokens_per_image"] = config.TokensPerImage,
             ["image_attention"] = attention,
         };
-        return new CreatedVision(keys, tensors, new Dictionary<string, string> { ["preprocessor_config.json"] = preprocessing.ToJsonString() });
+        return new CreatedVision(keys, tensors, new global::Idrak.Abstraction.OrderedNames<string>(("preprocessor_config.json", preprocessing.ToJsonString())));
     }
 }
 

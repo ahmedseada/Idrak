@@ -206,7 +206,7 @@ public sealed class IdrakAudioLanguageFamily : ICreatableAudioFamily
             ["eoa_token_index"] = end,
             ["audio_attention"] = attention,
         };
-        return new CreatedAudio(keys, tensors, new Dictionary<string, string>());
+        return new CreatedAudio(keys, tensors, global::Idrak.Abstraction.OrderedNames<string>.Empty);
     }
 
     private static int? Index(JsonObject config, string key) => config[key] is JsonValue value ? (int)value : null;

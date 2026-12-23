@@ -117,7 +117,7 @@ public sealed class IdrakAudioFamily : ICreatableSpeechFamily
             tensors.Add((name, stored, IdrakAudioWeights.Stored(tensor, transposed)));
         }
 
-        return new CreatedSpeechModel(config.ToJson(), tensors, new Dictionary<string, string>());
+        return new CreatedSpeechModel(config.ToJson(), tensors, global::Idrak.Abstraction.OrderedNames<string>.Empty);
     }
 
     private static void Task(IdrakAudioConfig config)

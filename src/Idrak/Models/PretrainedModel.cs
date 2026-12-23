@@ -800,7 +800,7 @@ public sealed class PretrainedModel : IDisposable
 
         var config = write.Config(spec);
         var parts = new List<CreatedModelPart>();
-        foreach (var (kind, partDescription) in options.Parts ?? new Dictionary<string, JsonObject>())
+        foreach (var (kind, partDescription) in options.Parts ?? OrderedNames<JsonObject>.Empty)
         {
             var made = PartOfKind(options.ModelParts, kind).Create(new ModelPartRequest(architecture, partDescription, spec.Dim, tokenizer, options.Seed));
             foreach (var (key, value) in made.Config)
@@ -871,7 +871,7 @@ public sealed class PretrainedModel : IDisposable
             drawn.WriteTensors(folder, extra.Select(t => SafeTensorsEntry.Float32(t.Name, t.Shape, () => t.Values)));
         }
 
-        foreach (var (name, text) in (vision?.Files ?? new Dictionary<string, string>()).Concat(parts.SelectMany(p => p.Files)))
+        foreach (var (name, text) in (vision?.Files ?? OrderedNames<string>.Empty).Concat(parts.SelectMany(p => p.Files)))
         {
             File.WriteAllText(Path.Combine(folder, name), text);
         }
