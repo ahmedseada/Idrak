@@ -6,11 +6,13 @@ namespace Idrak.Gpu.Hip;
 internal sealed unsafe partial class HipBackend
 {
     // The kernels whose names an operation computes: the gate/up pair's and the experts' pair's of each activation, the
-    // sampler of each form (GcnKernels.SamplerForm's order), the tiled attention of 2, 4 and 8 rows a block in turn.
+    // sampler of each form (GcnKernels.SamplerForm's order), the tiled attention of 2, 4 and 8 rows a block in turn (over a
+    // float32 cache, and over a float16 one).
     private static readonly GcnKernelRef[] GatedKernels = [.. GcnKernels.GatedKinds.Select(name => new GcnKernelRef(name))];
     private static readonly GcnKernelRef[] ExpertGatedKernels = [.. GcnKernels.ExpertGatedKinds.Select(name => new GcnKernelRef(name))];
     private static readonly GcnKernelRef[] SamplerKernels = [Kernel.SampleRowsF32, Kernel.SampleCandidatesF32, Kernel.SampleCandidatesGreedyF32];
     private static readonly GcnKernelRef[] TiledKernels = [Kernel.AttentionTiledR2F32, Kernel.AttentionTiledR4F32, Kernel.AttentionTiledR8F32];
+    private static readonly GcnKernelRef[] TiledHalfKernels = [Kernel.AttentionTiledR2H, Kernel.AttentionTiledR4H, Kernel.AttentionTiledR8H];
 
     // The kernels of GcnKernels.All the operations launch, each a reference resolved once to its index there (GcnKernelRef),
     // so an operation reads the loaded set's slot (Gcn), not a name's lookup.
@@ -41,6 +43,9 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef AttentionTiledR2F32 = new("attention_tiled_r2_f32");
         internal static readonly GcnKernelRef AttentionTiledR4F32 = new("attention_tiled_r4_f32");
         internal static readonly GcnKernelRef AttentionTiledR8F32 = new("attention_tiled_r8_f32");
+        internal static readonly GcnKernelRef AttentionTiledR2H = new("attention_tiled_r2_h");
+        internal static readonly GcnKernelRef AttentionTiledR4H = new("attention_tiled_r4_h");
+        internal static readonly GcnKernelRef AttentionTiledR8H = new("attention_tiled_r8_h");
         internal static readonly GcnKernelRef AttnBwdDF32 = new("attn_bwd_d_f32");
         internal static readonly GcnKernelRef AttnBwdKvF32 = new("attn_bwd_kv_f32");
         internal static readonly GcnKernelRef AttnBwdQF32 = new("attn_bwd_q_f32");

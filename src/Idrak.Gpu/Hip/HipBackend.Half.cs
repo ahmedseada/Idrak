@@ -9,8 +9,11 @@ namespace Idrak.Gpu.Hip;
 // value widened in a register: no path makes a wider copy of the cache.
 // - decoding (attention_decode_h): the float32 cache's decoding kernel in its float16 form, its splits and their merge
 //   the float32 cache's (CacheAttention, LaunchAttention);
-// - prompts: no tiled pass of its own (AttentionTiledHalf false), so the caller attends with the decoding pass, which takes
-//   any rows;
+// - prompts (AttentionTiledHalf, TiledHalf in HipBackend.Attention.cs): the float32 cache's tiled kernel in its float16
+//   form (attention_tiled_r{R}_h: R rows of a head a block sharing each tile of the cache's words) offered beside
+//   attention_decode_h at a block a row, the lane measured per shape as the float32 cache's (PromptLane); false where no
+//   tiled kernel takes the shape or IDRAK_HIP_HIDE's attention.tiled.h leaves them out, so the caller attends with the
+//   decoding pass, which takes any rows;
 // - everything else (attention_spans_h): image spans from tables, causal ranges from the position with a window, capped
 //   scores and a position bias, query heads sharing a cache row.
 // Every head size the float32 cache's attention kernels take is held where it is even (two values a word), on a device
@@ -84,9 +87,11 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         }
     }
 
-    // No tiled pass over the float16 cache: the caller attends with the decoding pass, which takes any rows.
+    // A prompt's tiled lane or the decoding kernel, measured (TiledHalf); false where no tiled kernel takes the shape (the
+    // caller then attends with the decoding pass, which takes any rows).
     bool IHalfKeyValueBackend.AttentionTiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
-        int capacity, int dim, float scale, AttentionVariant variant) => false;
+        int capacity, int dim, float scale, AttentionVariant variant) =>
+        HalfRefusal(dim) is null && TiledHalf(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
 
     void IHalfKeyValueBackend.AttentionSpansHalf(Storage q, Storage keys, Storage values, Storage? starts, Storage? ends, Storage? position, Storage? bias,
         Storage y, int heads, int kvHeads, int headsPerTable, int rows, int steps, int capacity, int dim, int biasRows, int biasColumns, float scale,

@@ -201,7 +201,7 @@ internal abstract partial class Tests
                     cache.Layout.Write(kt, vt, cache, zero);
                     double[] stored = Reference(q, half ? Halved(k) : k, half ? Halved(v) : v, heads, rowsPerHead, steps, before, dim, scale);
                     double[] given = Reference(q, k, v, heads, rowsPerHead, steps, before, dim, scale);
-                    foreach (int lane in OnVulkan(device) ? half ? new[] { 0, 1, 2, 3 } : new[] { 0, 1, 2 } : half ? new[] { 1 } : new[] { 0, 1 })
+                    foreach (int lane in OnVulkan(device) ? half ? new[] { 0, 1, 2, 3 } : new[] { 0, 1, 2 } : half && !OnHip(device) ? new[] { 1 } : new[] { 0, 1 })
                     {
                         if (OnVulkan(device) && (lane == 2 && !(half ? VulkanOffers(device, 128, dim) : ((VulkanBackend)device.Backend).FloatCoopOffered(dim))
                             || lane == 3 && !VulkanOffers(device, 256, dim)))
@@ -967,8 +967,8 @@ internal abstract partial class Tests
         }
     }
 
-    // HIP's prompt lane (TuneOp.AttentionPath 200: the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel)
-    // and its split over tables of ranges (TuneOp.DecodeSplits over tables) measured: each known after its first call and
+    // HIP's prompt lane (TuneOp.AttentionPath 200: the tiled kernel at 2, 4 or 8 rows a block against the decoding kernel,
+    // over a float32 and a float16 cache) and its split over tables of ranges (TuneOp.DecodeSplits over tables) measured: each known after its first call and
     // read again without measuring; every lane and count forced in turn, and the measured ones, within float32 arithmetic
     // of the float64 reference.
     internal static void HipAttentionLanesMeasured(Device device)
@@ -1033,6 +1033,52 @@ internal abstract partial class Tests
                     finally
                     {
                         HipBackend.ForcedAttentionRows = HipRowsSetting;
+                    }
+                }
+            }
+
+            // The same prompt over a float16 cache: attention_tiled_r{R}_h against attention_decode_h, keyed apart (flag 8);
+            // with IDRAK_HIP_HIDE's attention.tiled.h no tiled pass (the caller decodes, as before).
+            if (device.Backend.SupportsHalfKeyValues(dim))
+            {
+                using var halfCache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+                halfCache.Layout.Write(kt, vt, halfCache, zero);
+                double[] halved = Reference(q, Halved(k), Halved(v), heads, rowsPerHead, steps, before, dim, scale);
+                float[]? HalfPrompt()
+                {
+                    using var y = Tensor.AttentionTiledHalf(qt, halfCache, position, steps, scale);
+                    return y?.ToArray();
+                }
+
+                if (HipBackend.TiledHalfHidden)
+                {
+                    Check(HalfPrompt() is null, "IDRAK_HIP_HIDE's attention.tiled.h: no tiled pass over the float16 cache (the caller decodes)");
+                    lines.Add("prompt over a float16 cache: attention.tiled.h hidden, decoded");
+                }
+                else
+                {
+                    var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, false, default, half: true);
+                    float[] first = HalfPrompt() ?? throw new InvalidOperationException("no tiled pass over the float16 cache");
+                    double measured = RelativeRms(first, halved);
+                    Check(hip.Tuning.TryKnown(key, [1, 2, 4, 8], out int chosen), "a prompt's lane over a float16 cache: known after its first call (measured, or kept in the cache folder)");
+                    long count = Backend.TuningMeasurements;
+                    double again = RelativeRms(HalfPrompt()!, halved);
+                    Check(Backend.TuningMeasurements == count, "a prompt's lane over a float16 cache: read again without measuring");
+                    lines.Add($"prompt, float16 cache: measured lane {chosen}: {measured:E2}, then {again:E2} (stored)");
+                    Check(measured <= 1e-5 && again <= 1e-5, $"a prompt's measured lane over a float16 cache ({chosen}): {measured:E2} and {again:E2} from the float64 reference over the cache as stored");
+                    foreach (int rows in new[] { 1, 2, 4, 8 })
+                    {
+                        HipBackend.ForcedAttentionRows = rows;
+                        try
+                        {
+                            double error = RelativeRms(HalfPrompt()!, halved);
+                            lines.Add($"prompt, float16 cache: {rows} rows a block forced: {error:E2} (stored)");
+                            Check(error <= 1e-5, $"a prompt over a float16 cache at {rows} rows a block: {error:E2} from the float64 reference over the cache as stored");
+                        }
+                        finally
+                        {
+                            HipBackend.ForcedAttentionRows = HipRowsSetting;
+                        }
                     }
                 }
             }

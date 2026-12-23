@@ -7,7 +7,8 @@ using Idrak.Gpu.Hip;
 
 // HIP's measured choices without a device (C2 of the HIP inventory): a class none measured lent by the nearest measured
 // class of its shape (HipTuningTable), a tie re-timed in the real pass by its uses' segments and over whole prompt passes
-// (HipRetimes, played on made-up clocks), what the kernels run as (KernelPaths' lines) and IDRAK_HIP_HIDE's names.
+// (HipRetimes, played on made-up clocks), a prompt's lanes offered, what the kernels run as (KernelPaths' lines) and
+// IDRAK_HIP_HIDE's names.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] HipTuningGroup =
@@ -16,6 +17,7 @@ internal abstract partial class Tests
         ("hip tuning: a very large stored product (its weight past 4 times the device's last cache, HipBackend.MeasuredRows and RowsLending) is measured on its weight's first rows, whole groups of 256 and at least 4 caches' bytes, a weight within that, 256 rows or fewer or no cache reported measured whole; its rows classes past 8 nobody measured take the nearest measured class's lane past 8 within 4 times ComputeResources.TuningNeighbourOctaves, the classes of 8 rows or fewer within the reach alone (lending and asking), a product measured whole within the reach, a reach of 0 lending none", HipSliceLending),
         ("hip tuning: a stored product's tie re-timed in the real pass: by its uses' segments on the device's points (the record holds the set's code, saved and exported as its winner, each use its turn's lane, the faster wins and replaces the code) and over whole prompt passes between PassBegins and PassEnds (one lane a pass, the least median pass wins, a pass a measurement ran inside is no sample); the measured tie handed back with its winner first; IDRAK_HIP_HIDE names retime.pass and retime.passes, an unknown name refused", HipPassRetimes),
         ("hip tuning: a grouped product's choice (the split against one launch of the group) and the asks its split's products make as it runs share one point of the pass (HipBackend.GroupPoint: one launch for them all): the group's samples hold its whole work whichever candidate runs, a part's tie sampling there only while the group's holds, and each decides by its own cost; the group's launch on its thread alone (HipBackend.PointOf); IDRAK_HIP_HIDE names retime.group", HipGroupRetimes),
+        ("hip attention lanes: a prompt's lanes offered (HipBackend.PromptLanes): the decoding kernel where it takes the shape, then the tiled kernel at 2, 4 and 8 rows a block where it fits (rows of a head, the device's LDS, head sizes up to 256 and even over a float16 cache, 32-bit offsets in the cache's words), alike over float32 and float16 caches; IDRAK_HIP_HIDE's attention.tiled.h (read from the process's setting) leaves the float16 cache's tiled lanes out and never the float32 cache's; the float16 cache's lanes keyed apart (PromptLaneKey's flag 8)", HipPromptLanesOffered),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -322,6 +324,64 @@ internal abstract partial class Tests
         Check(HipBackend.HideNames("retime.pass, offload", "offload") && !HipBackend.HideNames("retime.group", "offload"), "IDRAK_HIP_HIDE names offload");
         Check(HipBackend.HideNames("stage, prefetch", "stage") && HipBackend.HideNames("stage, prefetch", "prefetch") && !HipBackend.HideNames("offload", "stage"),
             "IDRAK_HIP_HIDE names stage and prefetch");
+    }
+
+    internal static void HipPromptLanesOffered(Device device)
+    {
+        if (!FirstRun(nameof(HipPromptLanesOffered)))
+        {
+            return;
+        }
+
+        _ = device;
+        string? setting = Environment.GetEnvironmentVariable(HipBackend.HideVariable);
+        bool hidden = HipBackend.TiledHalfHidden;
+        Check(hidden == HipBackend.HideNames(setting, "attention.tiled.h"), $"attention.tiled.h follows IDRAK_HIP_HIDE ('{setting}'): {(hidden ? "hidden" : "offered")}");
+        Console.WriteLine($"    IDRAK_HIP_HIDE '{setting}': the float16 cache's tiled lanes {(hidden ? "hidden" : "offered")}");
+        Check(HipBackend.HideNames("attention.tiled.h", "attention.tiled.h") && HipBackend.HideNames("tile.piped, attention.tiled.h", "attention.tiled.h")
+              && !HipBackend.HideNames("tile.piped", "attention.tiled.h") && !HipBackend.HideNames("attention.tiled.h", "tile.piped"),
+            "IDRAK_HIP_HIDE names attention.tiled.h");
+
+        // 8 cache heads of 1,024 query rows (two query heads of 512 steps each) over 1,024 positions, head 128, 64 KiB of LDS a block.
+        const int Heads = 8, Steps = 512, Capacity = 1024, Lds = 65536;
+        static string Offered(bool half, bool decodes, int rowsPerHead = 1024, int capacity = Capacity, int dim = 128, int lds = Lds)
+        {
+            var lanes = new int[4];
+            return string.Join(",", lanes[..HipBackend.PromptLanes(half, decodes, Heads, rowsPerHead, Steps, capacity, dim, lds, lanes)]);
+        }
+
+        Check(Offered(half: false, decodes: true) == "1,2,4,8" && Offered(half: true, decodes: true) == (hidden ? "1" : "1,2,4,8"),
+            $"as the process is set: float32 {Offered(false, true)}, float16 {Offered(true, true)}");
+        try
+        {
+            HipBackend.TiledHalfHidden = false;
+            foreach (bool half in new[] { false, true })
+            {
+                string cache = half ? "float16" : "float32";
+                Check(Offered(half, decodes: true) == "1,2,4,8" && Offered(half, decodes: false) == "2,4,8", $"{cache}: the decoding kernel and every tiled lane ({Offered(half, true)})");
+                Check(Offered(half, true, rowsPerHead: 3) == "1,2" && Offered(half, true, rowsPerHead: 1) == "1", $"{cache}: rows a block within a head's rows");
+                Check(Offered(half, true, lds: GcnKernels.AttentionTiledLdsBytes(4)) == "1,2,4" && Offered(half, true, lds: 1024) == "1", $"{cache}: within the device's LDS a block");
+                Check(Offered(half, true, dim: 256) == "1,2,4,8" && Offered(half, true, dim: 258) == "1", $"{cache}: heads up to 256");
+                Check(Offered(half, true, dim: 37) == (half ? "1" : "1,2,4,8"), $"{cache}: an odd head ({Offered(half, true, dim: 37)})");
+
+                // A cached head of 4 Mi positions of 256: 4 GiB of float32 (past the 32-bit offsets), 2 GiB of float16 words.
+                Check(Offered(half, true, capacity: 1 << 22, dim: 256) == (half ? "1,2,4,8" : "1"), $"{cache}: a cached head's bytes within 32-bit offsets");
+            }
+
+            HipBackend.TiledHalfHidden = true;
+            Check(Offered(half: true, decodes: true) == "1" && Offered(half: true, decodes: false) == "" && Offered(half: false, decodes: true) == "1,2,4,8",
+                "attention.tiled.h hidden: the float16 cache's tiled lanes left out (its prompt decodes, as before), the float32 cache's kept");
+        }
+        finally
+        {
+            HipBackend.TiledHalfHidden = hidden;
+        }
+
+        var plain = HipBackend.PromptLaneKey(Heads, 1024, Capacity, 128, false, default);
+        Check(plain == new TuneKey(TuneOp.AttentionPath, 200, Heads, TuneSizes.Class(1024), TuneSizes.Class(Capacity), 128, 0)
+              && HipBackend.PromptLaneKey(Heads, 1024, Capacity, 128, false, default, half: true) == plain with { E = 8 }
+              && HipBackend.PromptLaneKey(Heads, 1024, Capacity, 128, true, new AttentionVariant(100, 2f), half: true).E == 1 + 2 + 4 + 8,
+            "a prompt lane's key: the float32 cache's as before, the float16 cache's apart by flag 8");
     }
 
     internal static void HipKernelPaths(Device device)

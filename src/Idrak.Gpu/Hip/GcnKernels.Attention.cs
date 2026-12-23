@@ -82,6 +82,9 @@ internal static partial class GcnKernels
         AttentionTiled(2),
         AttentionTiled(4),
         AttentionTiled(8),
+        AttentionTiled(2, half: true),
+        AttentionTiled(4, half: true),
+        AttentionTiled(8, half: true),
     ];
 
     private static string AttentionText(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);

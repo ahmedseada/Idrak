@@ -18,8 +18,10 @@ namespace Idrak.Gpu.Hip;
 // kernels over their real tables, keyed by the key rows' class), where IDRAK_HIP_ATTENTION_SPLIT does not give the
 // positions a split. A prompt's lane is measured too (TuneOp.AttentionPath 200: the tiled kernel at 2, 4 or 8 rows a
 // block against the decoding kernel at a block a row, the tie rule's), where IDRAK_HIP_ATTENTION_ROWS does not give the
-// rows. A row's sums take one order for a split count, and each row's last split block (IDRAK_HIP_FINISH=block, the
-// default: one launch) or attention_merge_f32 adds the splits' parts in split order. Each launch is labelled for --profile with its shape
+// rows; over a float16 cache too (TiledHalf: attention_tiled_r{R}_h against attention_decode_h, the key's float16 flag
+// apart; IDRAK_HIP_HIDE's attention.tiled.h leaves the tiled lanes out). A row's sums take one order for a split count,
+// and each row's last split block (IDRAK_HIP_FINISH=block, the default: one launch) or attention_merge_f32 adds the
+// splits' parts in split order. Each launch is labelled for --profile with its shape
 // (rows x positions x head size, the positions the cache's capacity or the key rows: an upper bound, the filled length
 // being on the device) and its floating-point operations (Cost). The host fallback takes over when the kernels are
 // unavailable, a head is past GcnKernels.AttentionMaxDim, a block may not have the kernels' LDS, or a key/value head
@@ -72,9 +74,10 @@ internal sealed unsafe partial class HipBackend
     private static readonly int[] SplitLadder = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 
     /// <summary>
-    /// The setting for the query rows a tiled attention block takes (attention_tiled_r{R}_f32: 2, 4 or 8 rows of a head
-    /// sharing each key and value tile; 0 or 1: a block a row, attention_decode_f32), within what the device's LDS per
-    /// block allows (rule 84), where one split takes the keys. Unset: measured per shape (PromptLane).
+    /// The setting for the query rows a tiled attention block takes (attention_tiled_r{R}_f32, over a float16 cache
+    /// attention_tiled_r{R}_h: 2, 4 or 8 rows of a head sharing each key and value tile; 0 or 1: a block a row, the
+    /// decoding kernel), within what the device's LDS per block allows (rule 84), where one split takes the keys. Unset:
+    /// measured per shape (PromptLane).
     /// </summary>
     internal const string AttentionRowsVariable = "IDRAK_HIP_ATTENTION_ROWS";
 
@@ -159,6 +162,9 @@ internal sealed unsafe partial class HipBackend
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),
         "attention_tiled_r8_f32" => (4, 1),
+        "attention_tiled_r2_h" => (4, 2),                                         // a float16 cache: two bytes a key's value and a value's, once for R rows
+        "attention_tiled_r4_h" => (4, 1),
+        "attention_tiled_r8_h" => (4, 0.5),
         "kv_write_f32" or "gather_f32" or "index_words_f32" => (0, 8),
         "convert_f32_f16" or "convert_f32_bf16" or "convert_f16_f32" or "convert_bf16_f32" => (0, 6),   // per value: 4 bytes one way, 2 the other
         "convert_f32_i32" or "convert_i32_f32" => (1, 8),
@@ -413,16 +419,82 @@ internal sealed unsafe partial class HipBackend
         AttentionKernel(kernel, dim) is not null && Gcn(Kernel.AttentionMergeF32) is not null && steps > 0 && capacity > 0 && rows <= int.MaxValue
         && (long)capacity * rowWords * sizeof(float) < 1L << 32 && SplitsFor((int)rows, capacity, dim) is not null;
 
-    // The tiled kernel of `perBlock` rows a block for this shape, or null where it does not take it (rows a block past the
-    // rows of a head or the device's LDS, a head past its dimensions, offsets past 32 bits, the kernels unavailable).
-    private GcnFunction? TiledKernel(int perBlock, int heads, int rowsPerHead, int steps, int capacity, int dim)
+    /// <summary>
+    /// Whether IDRAK_HIP_HIDE's "attention.tiled.h" leaves the tiled kernels over a float16 cache (attention_tiled_r{R}_h)
+    /// out of a prompt's lanes: the float16 cache's prompts then decode with attention_decode_h, a block a row, as before
+    /// (tests set it).
+    /// </summary>
+    internal static bool TiledHalfHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "attention.tiled.h");
+
+    /// <summary>
+    /// Whether the tiled kernel of <paramref name="perBlock"/> rows a block takes this shape on a block of
+    /// <paramref name="ldsPerBlock"/> bytes of LDS, over a float32 cache or (<paramref name="half"/>) a float16 one of rows
+    /// of dim / 2 words: rows a block within the rows of a head and the LDS, a head within its dimensions (even over a
+    /// float16 cache), a cached head's bytes and the rows' floats within the kernels' 32-bit offsets.
+    /// </summary>
+    internal static bool TiledFits(int perBlock, int heads, int rowsPerHead, int steps, int capacity, int dim, int ldsPerBlock, bool half)
     {
         long rows = (long)heads * rowsPerHead;
-        return perBlock >= 2 && perBlock <= rowsPerHead && GcnKernels.AttentionTiledLdsBytes(perBlock) <= DeviceLimits.SharedMemoryPerBlock && dim >= 1
-               && dim <= GcnKernels.AttentionTiledMaxDim && heads > 0 && steps > 0 && capacity > 0 && rows <= int.MaxValue && (long)capacity * dim * sizeof(float) < 1L << 32
-               && rows * dim < 1L << 31
-            ? Gcn(TiledKernels[perBlock switch { 2 => 0, 4 => 1, 8 => 2, _ => throw new ArgumentOutOfRangeException(nameof(perBlock), perBlock, "the tiled attention takes 2, 4 or 8 rows a block") }])
+        return perBlock >= 2 && perBlock <= rowsPerHead && GcnKernels.AttentionTiledLdsBytes(perBlock) <= ldsPerBlock && dim >= 1 && dim <= GcnKernels.AttentionTiledMaxDim
+               && (!half || dim % 2 == 0) && heads > 0 && steps > 0 && capacity > 0 && rows <= int.MaxValue
+               && (long)capacity * (half ? dim / 2 : dim) * sizeof(float) < 1L << 32 && rows * dim < 1L << 31;
+    }
+
+    /// <summary>
+    /// The lanes a prompt's shape is offered, into <paramref name="lanes"/> (room for four), and their number: 1, the
+    /// decoding kernel at a block a row, where <paramref name="decodes"/> (its kernel takes the shape); then 2, 4 and 8, the
+    /// tiled kernel at that many rows a block, where it fits the shape (<see cref="TiledFits"/>), over a float16 cache
+    /// (<paramref name="half"/>) only where IDRAK_HIP_HIDE's attention.tiled.h does not leave them out
+    /// (<see cref="TiledHalfHidden"/>).
+    /// </summary>
+    internal static int PromptLanes(bool half, bool decodes, int heads, int rowsPerHead, int steps, int capacity, int dim, int ldsPerBlock, Span<int> lanes)
+    {
+        int count = 0;
+        if (decodes)
+        {
+            lanes[count++] = 1;
+        }
+
+        foreach (int perBlock in GcnKernels.AttentionTiledRows)
+        {
+            if (!(half && TiledHalfHidden) && TiledFits(perBlock, heads, rowsPerHead, steps, capacity, dim, ldsPerBlock, half))
+            {
+                lanes[count++] = perBlock;
+            }
+        }
+
+        return count;
+    }
+
+    // The tiled kernel of `perBlock` rows a block for this shape (over a float16 cache with `half`), or null where it does
+    // not take it (TiledFits on the device's LDS, the kernels unavailable).
+    private GcnFunction? TiledKernel(int perBlock, int heads, int rowsPerHead, int steps, int capacity, int dim, bool half = false) =>
+        TiledFits(perBlock, heads, rowsPerHead, steps, capacity, dim, DeviceLimits.SharedMemoryPerBlock, half)
+            ? Gcn((half ? TiledHalfKernels : TiledKernels)[perBlock switch
+            {
+                2 => 0,
+                4 => 1,
+                8 => 2,
+                _ => throw new ArgumentOutOfRangeException(nameof(perBlock), perBlock, "the tiled attention takes 2, 4 or 8 rows a block"),
+            }])
             : null;
+
+    // The lanes this device offers a prompt's shape (PromptLanes, a tiled lane only where its kernel is loaded), into
+    // `lanes` (room for four); their number.
+    private int OfferedLanes(bool half, int heads, int rowsPerHead, int steps, int capacity, int dim, Span<int> lanes)
+    {
+        long rows = (long)heads * rowsPerHead;
+        bool decodes = CacheAttentionFits(half ? Kernel.AttentionDecodeH : Kernel.AttentionDecodeF32, rows, steps, capacity, dim, half ? dim / 2 : dim);
+        int count = PromptLanes(half, decodes, heads, rowsPerHead, steps, capacity, dim, DeviceLimits.SharedMemoryPerBlock, lanes), kept = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (lanes[i] < 2 || TiledKernel(lanes[i], heads, rowsPerHead, steps, capacity, dim, half) is not null)
+            {
+                lanes[kept++] = lanes[i];
+            }
+        }
+
+        return kept;
     }
 
     // The variant of a prompt lane's key (TuneOp.AttentionPath; PrefersComposedAttention's is 0).
@@ -431,19 +503,20 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// A prompt lane's key (TuneOp.AttentionPath, variant 200): the heads, the rows of a head's class, the capacity's class,
     /// the head size, and whether a log-sum-exp is written (1), a window shorter than the capacity read (2), the scores
-    /// capped (4).
+    /// capped (4), the cache float16 (8, <paramref name="half"/>).
     /// </summary>
-    internal static TuneKey PromptLaneKey(int heads, int rowsPerHead, int capacity, int dim, bool logSumExp, AttentionVariant variant) =>
+    internal static TuneKey PromptLaneKey(int heads, int rowsPerHead, int capacity, int dim, bool logSumExp, AttentionVariant variant, bool half = false) =>
         new(TuneOp.AttentionPath, PromptLaneVariant, heads, TuneSizes.Class(rowsPerHead), TuneSizes.Class(capacity), dim,
-            (logSumExp ? 1 : 0) | (variant.Window > 0 && variant.Window < capacity ? 2 : 0) | (variant.Softcap > 0 ? 4 : 0));
+            (logSumExp ? 1 : 0) | (variant.Window > 0 && variant.Window < capacity ? 2 : 0) | (variant.Softcap > 0 ? 4 : 0) | (half ? 8 : 0));
 
-    // A prompt's lane for this shape: R (2, 4 or 8) the tiled kernel at R rows a block, 1 the decoding kernel at a block a
-    // row. IDRAK_HIP_ATTENTION_ROWS's rows where it is set (within the device's LDS, the tiled kernel only where one split
-    // takes the keys, as before); else measured among the lanes that take the shape (PromptLaneKey, the tie rule's, a tie
-    // re-timed in the pass), read without allocating once known; the formula's while nothing can be measured: the most
-    // rows a block where one split takes the keys, else the decoding kernel.
-    private int PromptLane(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads, int rowsPerHead, int steps,
-        int capacity, int dim, float scale, AttentionVariant variant)
+    // A prompt's lane for this shape among the `lanes` offered (OfferedLanes; over a float16 cache with `half`): R (2, 4
+    // or 8) the tiled kernel at R rows a block, 1 the decoding kernel at a block a row. IDRAK_HIP_ATTENTION_ROWS's rows
+    // where it is set (within the device's LDS, the tiled kernel only where one split takes the keys, as before); else
+    // measured among the lanes (PromptLaneKey, the tie rule's, a tie re-timed in the pass), read without allocating once
+    // known; the formula's while nothing can be measured: the most rows a block where one split takes the keys, else the
+    // decoding kernel.
+    private int PromptLane(bool half, ReadOnlySpan<int> lanes, Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         long rows = (long)heads * rowsPerHead;
         bool oneSplit = rows <= int.MaxValue && SplitsFor((int)rows, capacity, dim) is { Splits: 1 };
@@ -453,36 +526,22 @@ internal sealed unsafe partial class HipBackend
             return perBlock >= 2 && oneSplit ? perBlock : 1;
         }
 
-        Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
-        int count = 0;
-        if (CacheAttentionFits(Kernel.AttentionDecodeF32, rows, steps, capacity, dim, dim))
-        {
-            lanes[count++] = 1;
-        }
-
-        foreach (int perBlock in GcnKernels.AttentionTiledRows)
-        {
-            if (TiledKernel(perBlock, heads, rowsPerHead, steps, capacity, dim) is not null)
-            {
-                lanes[count++] = perBlock;
-            }
-        }
-
+        int count = lanes.Length;
         int formula = count > 0 && lanes[count - 1] >= 2 && oneSplit ? lanes[count - 1] : 1;
         if (count <= 1 || !Autotune)
         {
             return count == 1 ? lanes[0] : formula;
         }
 
-        var key = PromptLaneKey(heads, rowsPerHead, capacity, dim, logSumExp is not null, variant);
-        if (Tuning.TryKnown(key, lanes[..count], out int known, Turn))
+        var key = PromptLaneKey(heads, rowsPerHead, capacity, dim, logSumExp is not null, variant, half);
+        if (Tuning.TryKnown(key, lanes, out int known, Turn))
         {
             return known;
         }
 
-        int formulaAt = lanes[..count].IndexOf(formula);
+        int formulaAt = lanes.IndexOf(formula);
         return CanMeasure && formulaAt >= 0
-            ? MeasurePromptLane(key, lanes[..count].ToArray(), formulaAt, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+            ? MeasurePromptLane(half, key, lanes.ToArray(), formulaAt, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant)
             : formula;
     }
 
@@ -490,17 +549,18 @@ internal sealed unsafe partial class HipBackend
     // (and the log-sum-exp), which the chosen lane then writes again; the decoding lane at its split as it stands (known,
     // or the formula's: a measurement starts none inside another). Kept apart from PromptLane so its usual calls make no
     // closure.
-    private int MeasurePromptLane(TuneKey key, int[] lanes, int formulaAt, Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp,
-        int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant) =>
+    private int MeasurePromptLane(bool half, TuneKey key, int[] lanes, int formulaAt, Storage q, Storage keys, Storage values, Storage position, Storage y,
+        Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant) =>
         Tune(key, lanes, formulaAt, lane =>
         {
-            if (lane >= 2 && TiledKernel(lane, heads, rowsPerHead, steps, capacity, dim) is { } tiled)
+            if (lane >= 2 && TiledKernel(lane, heads, rowsPerHead, steps, capacity, dim, half) is { } tiled)
             {
                 LaunchTiled(tiled, lane, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             }
             else
             {
-                CacheAttention(Kernel.AttentionDecodeF32, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                CacheAttention(half ? Kernel.AttentionDecodeH : Kernel.AttentionDecodeF32, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity,
+                    dim, scale, variant, half: half);
             }
         }, inPass: true);
 
@@ -571,7 +631,9 @@ internal sealed unsafe partial class HipBackend
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        int lane = PromptLane(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
+        int offered = OfferedLanes(half: false, heads, rowsPerHead, steps, capacity, dim, lanes);
+        int lane = PromptLane(half: false, lanes[..offered], q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         if (lane >= 2 && TiledKernel(lane, heads, rowsPerHead, steps, capacity, dim) is { } tiled)
         {
             LaunchTiled(tiled, lane, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
@@ -592,6 +654,32 @@ internal sealed unsafe partial class HipBackend
         using var h = new HostCall(this, Idrak.Abstraction.Operations.Ops.AttentionTiled);
         Idrak.Abstraction.Devices.Cpu.CpuBackend.Instance.AttentionTiled(h[q], h[keys], h[values], h[position], h[y], h[logSumExp], heads, rowsPerHead, steps, capacity,
             dim, scale, variant);
+    }
+
+    // A prompt over a float16 cache (IHalfKeyValueBackend.AttentionTiledHalf, HipBackend.Half.cs): R rows of a head a block
+    // sharing each tile of the cache's words (attention_tiled_r{R}_h), or attention_decode_h, a block a row, as the
+    // prompt's lane says (PromptLane's float16 form: measured, or IDRAK_HIP_ATTENTION_ROWS's). False where no tiled kernel
+    // takes the shape (a head odd or past their dimensions, a block without their LDS, offsets past 32 bits, the kernels
+    // unavailable, IDRAK_HIP_HIDE's attention.tiled.h) or the output is written token-major: the caller then decodes over
+    // the cache, as it did before these kernels.
+    private bool TiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim,
+        float scale, AttentionVariant variant)
+    {
+        Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
+        int offered = variant.Merged > 0 ? 0 : OfferedLanes(half: true, heads, rowsPerHead, steps, capacity, dim, lanes);
+        if (offered == 0 || lanes[offered - 1] < 2)
+        {
+            return false;
+        }
+
+        int lane = PromptLane(half: true, lanes[..offered], q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        if (lane >= 2 && TiledKernel(lane, heads, rowsPerHead, steps, capacity, dim, half: true) is { } tiled)
+        {
+            LaunchTiled(tiled, lane, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return true;
+        }
+
+        return CacheAttention(Kernel.AttentionDecodeH, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, half: true);
     }
 
     public override void AttentionSpansKernel(Storage q, Storage keys, Storage values, Storage starts, Storage ends, Storage y, Storage? logSumExp, int heads,

@@ -1,13 +1,16 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
+using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's float16 key/value cache in GCN (GcnKernels.Half.cs, plan B2a), run by the GCN interpreter: the write against the
 // CPU's (Half) conversion bit for bit, decoding against the CPU's attention over the values the cache holds (each key and
-// value rounded to float16 and widened back), the spans against a float64 reference over those values. Every kernel is
-// assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (GcnAttentionAssembled), run on two grids and wave orders to give the
-// same bits, and the interpreter reports no missing wait, race or access out of range (a report fails the run).
+// value rounded to float16 and widened back), the spans and the tiled form against a float64 reference over those values.
+// Every kernel is assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (GcnAttentionAssembled), run on two grids and
+// wave orders to give the same bits, and the interpreter reports no missing wait, race or access out of range (a report
+// fails the run).
 internal abstract partial class Tests
 {
     // A float16 cache's words of `values` (an even count): each value rounded by .NET's (Half) conversion, value 2w in
@@ -126,6 +129,69 @@ internal abstract partial class Tests
                     {
                         AttentionDispatch("attention_merge_f32", isa, m, (grid.X, 1), seed, part, a[4], logSumExp, (ulong)splits, (ulong)dim, 1UL, (ulong)rows, 0UL, 0UL,
                             (ulong)dim, (ulong)rows);
+                    }
+                }
+            }
+        }
+
+        RowsReport(worst);
+    }
+
+    // The tiled form over a float16 cache (attention_tiled_r{R}_h, GcnKernels.AttentionTiled.cs): each row's output against
+    // the float64 reference over the values the cache holds, its log-sum-exp against the CPU's tiled attention over them;
+    // without a window, attention_decode_h's bits (a block a row); the same bits on two grids and wave orders.
+    internal static void GcnHalfTiled(Device device)
+    {
+        _ = device;
+        const int Heads = 2;
+        const float Scale = 0.125f;
+        var worst = new Dictionary<string, float>();
+        var random = new Random(64);
+
+        // Rows of a head, steps, the cache, the head size, a window and a soft-cap; the rows not a multiple of a block's.
+        (int Rph, int Steps, int Capacity, int Dim, int Window, float Softcap)[] cases =
+        [
+            (13, 13, 13, 38, 0, 0f),                                              // a prompt over itself, causal; a word left after the fours
+            (42, 21, 300, 64, 0, 0f),                                             // two query heads a cache head, a row past 256 keys
+            (19, 19, 300, 256, 0, 0f),                                            // the largest head
+            (11, 11, 40, 24, 5, 0f),                                              // a window
+            (9, 9, 30, 38, 0, 2f),                                                // a soft-cap
+        ];
+        foreach (var (rph, steps, capacity, dim, window, softcap) in cases)
+        {
+            int rows = Heads * rph, position = capacity - steps;
+            float[] q = RowsRandom(random, rows * dim, 2f), keys = RowsRandom(random, Heads * capacity * dim, 2f), values = RowsRandom(random, Heads * capacity * dim, 2f);
+            var variant = new AttentionVariant(window, softcap);
+            float[] reference = HalfSpansReference(q, HalfRounded(keys), HalfRounded(values), null, null, position, null, Heads, Heads, 1, rph, steps, capacity, dim, 1, 0,
+                Scale, window, softcap);
+            float[][] cpu = RowsOnCpu([q, HalfRounded(keys), HalfRounded(values), [position], new float[rows * dim], new float[rows]],
+                (b, s) => b.AttentionTiledKernel(s[0], s[1], s[2], s[3], s[4], s[5], Heads, rph, steps, capacity, dim, Scale, variant));
+            float[][] inputs = [q, HalfWords(keys), HalfWords(values), [position], new float[rows * dim], new float[rows]];
+            foreach (int perBlock in GcnKernels.AttentionTiledRows)
+            {
+                string kernel = GcnKernels.AttentionTiledKernel(perBlock, half: true);
+                int blocksPerHead = (rph + perBlock - 1) / perBlock, blocks = Heads * blocksPerHead;
+                foreach (var isa in AttentionIsas)
+                {
+                    void Tiled(GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed) =>
+                        AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], a[5], (ulong)rph, (ulong)steps, (ulong)capacity, (ulong)dim,
+                            Bits(Scale), (ulong)window, Bits(softcap), (ulong)blocksPerHead, (ulong)blocks);
+                    string what = $"{kernel} ({isa}), {Heads} heads x {rph} rows ({steps} steps), cache {capacity} at {position}, head {dim}, window {window}, cap {softcap}";
+                    float[][] first = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (Math.Min(blocks, 2), 1), 1));
+                    float[][] second = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (blocks, 1), 7));
+                    RowsSameBits(first, second, what);
+                    worst[kernel] = MathF.Max(worst.GetValueOrDefault(kernel), RowsCompare(reference, first[4], $"{what}, the output against the float64 reference"));
+                    string lseKernel = $"{kernel} (log-sum-exp)";
+                    worst[lseKernel] = MathF.Max(worst.GetValueOrDefault(lseKernel), RowsCompare(cpu[5], first[5], $"{what}, the log-sum-exp"));
+                    if (window == 0)
+                    {
+                        float[][] decoded = RowsOnGcn(inputs, (m, a) => AttentionDispatch("attention_decode_h", isa, m, (rows, 1), 7, a[0], a[1], a[2], a[3], a[4], a[5], 0UL, 0UL,
+                            (ulong)rph, (ulong)steps, (ulong)capacity, (ulong)dim, Bits(Scale), 0UL, Bits(softcap), (ulong)capacity, 1UL, (ulong)rows));
+                        foreach (int o in (int[])[4, 5])
+                        {
+                            Check(MemoryMarshal.AsBytes(first[o].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(decoded[o].AsSpan())),
+                                $"{what}: storage {o} differs from attention_decode_h's (a block a row) bit for bit");
+                        }
                     }
                 }
             }
