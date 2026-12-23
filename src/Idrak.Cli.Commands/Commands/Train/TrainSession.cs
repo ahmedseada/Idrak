@@ -433,8 +433,13 @@ internal static class TrainSession
             }
             else
             {
-                classes = [.. values.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-                var index = classes.Select((c, i) => (c, i)).ToDictionary(p => p.c, p => p.i.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal);
+                string[] sorted = [.. values.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+                classes = sorted;
+
+                // A class's index: its place among the sorted class names, found by halving.
+                string Index(string name) => Array.BinarySearch(sorted, name, StringComparer.Ordinal) is var at and >= 0
+                    ? at.ToString(CultureInfo.InvariantCulture)
+                    : throw new KeyNotFoundException($"The given key '{name}' was not present in the dictionary.");
                 var rebuilt = new StringBuilder();
                 for (int i = 0; i < lines.Count; i++)
                 {
@@ -445,7 +450,7 @@ internal static class TrainSession
                     }
 
                     var cells = lines[i].Split(',');
-                    cells[column] = index[cells[column].Trim().Trim('"')];
+                    cells[column] = Index(cells[column].Trim().Trim('"'));
                     rebuilt.Append(string.Join(',', cells)).Append('\n');
                 }
 

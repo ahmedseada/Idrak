@@ -155,23 +155,50 @@ internal static class RowFiles
         _ => null,
     };
 
+    // The kinds TypeOf names, a bit each, in the names' ordinal order (as a mixed column lists them).
+    [Flags]
+    private enum Kinds
+    {
+        None = 0,
+        Bool = 1,
+        Integer = 2,
+        List = 4,
+        Null = 8,
+        Number = 16,
+        Object = 32,
+        Text = 64,
+    }
+
+    private static readonly string[] KindNames = ["bool", "integer", "list", "null", "number", "object", "text"];
+
+    private static Kinds KindOf(string type) => type switch
+    {
+        "bool" => Kinds.Bool,
+        "integer" => Kinds.Integer,
+        "list" => Kinds.List,
+        "null" => Kinds.Null,
+        "number" => Kinds.Number,
+        "object" => Kinds.Object,
+        _ => Kinds.Text,
+    };
+
     /// <summary>The column kinds over rows: a column's kind is the most general one seen (integer, number, then text).</summary>
     public static List<(string Name, string Type, long Missing)> Columns(IReadOnlyList<JsonObject> rows)
     {
         var order = new List<string>();
-        var kinds = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var kinds = new Dictionary<string, Kinds>(StringComparer.Ordinal);            // the kinds seen in each column, a bit each
         var filled = new Dictionary<string, long>(StringComparer.Ordinal);             // cells with a value, counted in the same pass
         foreach (var row in rows)
         {
             foreach (var (key, value) in row)
             {
-                if (!kinds.TryGetValue(key, out var set))
+                ref var seen = ref CollectionsMarshal.GetValueRefOrAddDefault(kinds, key, out bool known);
+                if (!known)
                 {
                     order.Add(key);
-                    kinds[key] = set = [];
                 }
 
-                set.Add(TypeOf(value));
+                seen |= KindOf(TypeOf(value));
                 if (value is not null)
                 {
                     CollectionsMarshal.GetValueRefOrAddDefault(filled, key, out _)++;
@@ -181,10 +208,11 @@ internal static class RowFiles
 
         return [.. order.Select(name =>
         {
-            var set = kinds[name];
-            set.Remove("null");
-            string type = set.Count == 0 ? "null" : set.Count == 1 ? set.First()
-                : set.SetEquals(["integer", "number"]) ? "number" : "mixed (" + string.Join(", ", set.Order(StringComparer.Ordinal)) + ")";
+            var seen = kinds[name] & ~Kinds.Null;
+            string type = seen == Kinds.None ? "null"
+                : (seen & (seen - 1)) == 0 ? KindNames[System.Numerics.BitOperations.TrailingZeroCount((int)seen)]
+                : seen == (Kinds.Integer | Kinds.Number) ? "number"
+                : "mixed (" + string.Join(", ", Enumerable.Range(0, KindNames.Length).Where(i => (seen & (Kinds)(1 << i)) != 0).Select(i => KindNames[i])) + ")";
             long missing = rows.Count - filled.GetValueOrDefault(name);                // absent or null, as r[name] is null
             return (name, type, missing);
         })];
