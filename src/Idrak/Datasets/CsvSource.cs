@@ -79,8 +79,13 @@ public sealed class CsvSource : ISampleSource, IDisposable
                 throw new ArgumentException("At least one target column is required.", nameof(options));
             }
 
-            var ignored = options.IgnoreColumns.Select(Resolve).Concat(_targetColumns).ToHashSet();
-            _featureColumns = [.. Enumerable.Range(0, header.Length).Where(i => !ignored.Contains(i))];
+            var ignored = new bool[header.Length];                      // the ignored and target columns
+            foreach (int i in options.IgnoreColumns.Select(Resolve).Concat(_targetColumns))
+            {
+                ignored[i] = true;
+            }
+
+            _featureColumns = [.. Enumerable.Range(0, header.Length).Where(i => !ignored[i])];
             _parsed = new bool[header.Length];
             foreach (int i in _featureColumns.Concat(_targetColumns))
             {

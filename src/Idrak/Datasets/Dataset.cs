@@ -326,8 +326,13 @@ public sealed class Dataset : ISampleSource
         }
 
         int[] targetColumns = [.. options.TargetColumns.Select(Resolve)];
-        var ignored = options.IgnoreColumns.Select(Resolve).Concat(targetColumns).ToHashSet();
-        int[] featureColumns = [.. Enumerable.Range(0, header.Length).Where(i => !ignored.Contains(i))];
+        var ignored = new bool[header.Length];                          // the ignored and target columns
+        foreach (int i in options.IgnoreColumns.Select(Resolve).Concat(targetColumns))
+        {
+            ignored[i] = true;
+        }
+
+        int[] featureColumns = [.. Enumerable.Range(0, header.Length).Where(i => !ignored[i])];
         // The columns parsed: features and targets (ignored ones are skipped).
         var parsed = new bool[header.Length];
         foreach (int i in featureColumns.Concat(targetColumns))
@@ -452,6 +457,37 @@ public sealed class Dataset : ISampleSource
     /// </summary>
     public Dataset Deduplicate(DeduplicationOptions? options = null) => DeduplicateWithReport(options).Data;
 
+    // (hash << 32 | row) pairs in order of their hash's bits (not of the signed hash: the groups only need to stand
+    // together), rows in their order within a hash: a stable radix sort of three passes of 11 bits over the high half.
+    private static long[] ByHash(long[] pairs)
+    {
+        const int Bits = 11, Buckets = 1 << Bits;
+        var counts = new int[Buckets];
+        long[] from = pairs, to = new long[pairs.Length];
+        for (int shift = 32; shift < 64; shift += Bits)
+        {
+            Array.Clear(counts);
+            foreach (long pair in from)
+            {
+                counts[(int)((ulong)pair >> shift) & (Buckets - 1)]++;
+            }
+
+            for (int b = 0, at = 0; b < Buckets; b++)
+            {
+                (counts[b], at) = (at, at + counts[b]);
+            }
+
+            foreach (long pair in from)
+            {
+                to[counts[(int)((ulong)pair >> shift) & (Buckets - 1)]++] = pair;
+            }
+
+            (from, to) = (to, from);
+        }
+
+        return from;
+    }
+
     /// <summary>
     /// <see cref="Deduplicate"/>, with which rows were kept (their indices here) and how many were removed for each reason.
     /// </summary>
@@ -463,12 +499,12 @@ public sealed class Dataset : ISampleSource
             throw new ArgumentOutOfRangeException(nameof(options), options.SimilarityThreshold, "SimilarityThreshold must be in (-1, 1].");
         }
 
-        // Exact duplicates, without an allocation per row: the rows' hashes (in parallel), then each row joins the group
-        // of the first earlier row equal to it. Groups are named by their first row; rows with the same hash but other
-        // contents are chained through nextFirst.
+        // Exact duplicates, without an allocation per row: the rows' hashes (in parallel), each beside its row, put in order
+        // of hash by a stable radix sort, so the rows of one hash stand together in row order; then each row joins the
+        // group of the first earlier row of its hash equal to it. Groups are named by their first row.
         bool withTargets = options.Match == DuplicateMatch.FeaturesAndTargets;
         int count = Count;
-        var hashes = new int[count];
+        var byHash = new long[count];                                  // a row's hash << 32 | the row
         Parallel.For(0, count, row =>
         {
             var hash = new HashCode();
@@ -478,44 +514,54 @@ public sealed class Dataset : ISampleSource
                 hash.AddBytes(MemoryMarshal.AsBytes(GetTargets(row)));
             }
 
-            hashes[row] = hash.ToHashCode();
+            byHash[row] = (long)hash.ToHashCode() << 32 | (uint)row;
         });
 
-        var group = new int[count];                                    // the first row of each row's group
-        var nextFirst = new int[count];                                // the next group's first row with the same hash, or -1
-        var firstByHash = new Dictionary<int, int>(count);
+        byHash = ByHash(byHash);
+        var group = new int[count];                                    // the first row of each row's group: its own until a run says
         for (int row = 0; row < count; row++)
         {
-            ref int head = ref CollectionsMarshal.GetValueRefOrAddDefault(firstByHash, hashes[row], out bool exists);
-            if (!exists)
+            group[row] = row;
+        }
+
+        var firsts = new List<int>();                                  // the groups of the hash at hand, as they began
+        for (int i = 0; i < count;)
+        {
+            int hash = (int)(byHash[i] >> 32);
+            if (i + 1 == count || (int)(byHash[i + 1] >> 32) != hash)
             {
-                head = row;
-                group[row] = row;
-                nextFirst[row] = -1;
+                i++;                                                   // a hash of one row: a group of its own
                 continue;
             }
 
-            int candidate = head, last = -1;
-            while (candidate >= 0 && !SameRow(candidate, row, withTargets))
+            firsts.Clear();
+            for (; i < count && (int)(byHash[i] >> 32) == hash; i++)
             {
-                (last, candidate) = (candidate, nextFirst[candidate]);
-            }
+                int row = (int)(uint)byHash[i], found = -1;
+                foreach (int first in firsts)
+                {
+                    if (SameRow(first, row, withTargets))
+                    {
+                        found = first;
+                        break;
+                    }
+                }
 
-            if (candidate >= 0)
-            {
-                group[row] = candidate;
-            }
-            else
-            {
-                group[row] = row;
-                nextFirst[row] = -1;
-                nextFirst[last] = row;
+                if (found < 0)
+                {
+                    firsts.Add(row);
+                }
+
+                group[row] = found < 0 ? row : found;
             }
         }
+
+        byHash = null!;
 
         // Groups whose rows have other targets (only when matching on the features alone).
         var conflict = new bool[count];
         int exact = 0, conflicting = 0;
+        bool anyConflict = false;
         for (int row = 0; row < count; row++)
         {
             int first = group[row];
@@ -524,7 +570,7 @@ public sealed class Dataset : ISampleSource
                 exact++;
                 if (!withTargets && !conflict[first] && !SameTargets(first, row))
                 {
-                    conflict[first] = true;
+                    conflict[first] = anyConflict = true;
                 }
             }
         }
@@ -535,50 +581,80 @@ public sealed class Dataset : ISampleSource
             keep[row] = group[row] == row && !(conflict[row] && options.Conflicts == DuplicateConflicts.DropAll);
         }
 
-        if (options.Conflicts != DuplicateConflicts.KeepFirst && !withTargets)
+        if (options.Conflicts != DuplicateConflicts.KeepFirst && !withTargets && anyConflict)
         {
-            var members = new Dictionary<int, List<int>>();            // only the conflicting groups (usually few)
+            // The conflicting groups' rows, in row order: a chain through the rows from each group's first (its last row
+            // kept as the chain grows).
+            var next = new int[count];
+            var tail = new int[count];
+            var sizes = new int[count];
             for (int row = 0; row < count; row++)
             {
-                if (conflict[group[row]])
+                int first = group[row];
+                if (conflict[first])
                 {
-                    ref var list = ref CollectionsMarshal.GetValueRefOrAddDefault(members, group[row], out _);
-                    (list ??= []).Add(row);
+                    next[row] = -1;
+                    if (first != row)
+                    {
+                        next[tail[first]] = row;
+                    }
+
+                    tail[first] = row;
+                    sizes[first]++;
                 }
             }
 
-            foreach (var (first, rows) in members)
+            var keyed = new List<long>();                              // a group's rows by their targets' hash
+            var entries = new List<(int First, int Votes)>();          // the targets of one hash: their first row and votes
+            for (int first = 0; first < count; first++)
             {
-                if (options.Conflicts == DuplicateConflicts.DropAll)
+                if (!conflict[first])
                 {
-                    conflicting += rows.Count;
-                    exact -= rows.Count - 1;
                     continue;
                 }
 
-                // KeepMostFrequent: the first row of the targets most rows have (the earliest such targets on a tie). One
-                // pass: rows are counted under the first row with their targets, found through the targets' hash.
-                var tally = new Dictionary<int, List<(int First, int Votes)>>();
-                foreach (int row in rows)
+                if (options.Conflicts == DuplicateConflicts.DropAll)
+                {
+                    conflicting += sizes[first];
+                    exact -= sizes[first] - 1;
+                    continue;
+                }
+
+                // KeepMostFrequent: the first row of the targets most rows have (the earliest such targets on a tie). The
+                // group's rows sorted by their targets' hash (then row): each run counted under the first row with its
+                // targets.
+                keyed.Clear();
+                for (int row = first; row >= 0; row = next[row])
                 {
                     var hash = new HashCode();
                     hash.AddBytes(MemoryMarshal.AsBytes(GetTargets(row)));
-                    ref var entries = ref CollectionsMarshal.GetValueRefOrAddDefault(tally, hash.ToHashCode(), out _);
-                    entries ??= [];
-                    int at = entries.FindIndex(e => SameTargets(e.First, row));
-                    if (at < 0)
-                    {
-                        entries.Add((row, 1));
-                    }
-                    else
-                    {
-                        entries[at] = (entries[at].First, entries[at].Votes + 1);
-                    }
+                    keyed.Add((long)hash.ToHashCode() << 32 | (uint)row);
                 }
 
+                keyed.Sort();
                 int best = first, bestVotes = 0;
-                foreach (var entries in tally.Values)
+                for (int i = 0; i < keyed.Count;)
                 {
+                    int hash = (int)(keyed[i] >> 32);
+                    entries.Clear();
+                    for (; i < keyed.Count && (int)(keyed[i] >> 32) == hash; i++)
+                    {
+                        int row = (int)(uint)keyed[i], at = -1;
+                        for (int e = 0; e < entries.Count && at < 0; e++)
+                        {
+                            at = SameTargets(entries[e].First, row) ? e : -1;
+                        }
+
+                        if (at < 0)
+                        {
+                            entries.Add((row, 1));
+                        }
+                        else
+                        {
+                            entries[at] = (entries[at].First, entries[at].Votes + 1);
+                        }
+                    }
+
                     foreach (var (candidate, votes) in entries)
                     {
                         if (votes > bestVotes || (votes == bestVotes && candidate < best))
