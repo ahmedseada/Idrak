@@ -229,28 +229,28 @@ public sealed class FontMap
     public IReadOnlyList<string> DetectWithoutTables { get; private set; } = ["GSUB"];
 
     /// <summary>The name prefixes of each form, for letters given by names.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> Prefixes { get; private set; } = new Dictionary<string, IReadOnlyList<string>>();
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Prefixes { get; private set; } = OrderedNames<IReadOnlyList<string>>.Empty;
 
     /// <summary>The letters with positional forms, by code point.</summary>
-    public IReadOnlyDictionary<int, FontMapLetter> Letters { get; private set; } = new Dictionary<int, FontMapLetter>();
+    public IReadOnlyDictionary<int, FontMapLetter> Letters { get; private set; } = OrderedCodes<FontMapLetter>.Empty;
 
     /// <summary>Other characters and their glyphs.</summary>
-    public IReadOnlyDictionary<int, IReadOnlyList<FontGlyphRef>> Characters { get; private set; } = new Dictionary<int, IReadOnlyList<FontGlyphRef>>();
+    public IReadOnlyDictionary<int, IReadOnlyList<FontGlyphRef>> Characters { get; private set; } = OrderedCodes<IReadOnlyList<FontGlyphRef>>.Empty;
 
     /// <summary>Characters that answer another character's form.</summary>
-    public IReadOnlyDictionary<int, FontMapComponent> Aliases { get; private set; } = new Dictionary<int, FontMapComponent>();
+    public IReadOnlyDictionary<int, FontMapComponent> Aliases { get; private set; } = OrderedCodes<FontMapComponent>.Empty;
 
     /// <summary>The ligatures, in order.</summary>
     public IReadOnlyList<FontMapLigature> Ligatures { get; private set; } = [];
 
     /// <summary>The marks, by code point.</summary>
-    public IReadOnlyDictionary<int, FontMapMark> Marks { get; private set; } = new Dictionary<int, FontMapMark>();
+    public IReadOnlyDictionary<int, FontMapMark> Marks { get; private set; } = OrderedCodes<FontMapMark>.Empty;
 
     /// <summary>The marks' alternates over short bases, in order.</summary>
     public IReadOnlyList<FontMapShortMark> ShortMarks { get; private set; } = [];
 
     /// <summary>The glyph used when one is missing, by the missing one as written.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<FontGlyphRef>> Fallbacks { get; private set; } = new Dictionary<string, IReadOnlyList<FontGlyphRef>>();
+    public IReadOnlyDictionary<string, IReadOnlyList<FontGlyphRef>> Fallbacks { get; private set; } = OrderedNames<IReadOnlyList<FontGlyphRef>>.Empty;
 
     /// <summary>Font units between a base's ink and the mark placed on it.</summary>
     public int AnchorGap { get; private set; } = 60;
@@ -423,18 +423,20 @@ public sealed class FontMap
             }
         }
 
-        var prefixes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        // Each table in the file's order, a key given again taking the later value in its place (OrderedNames, OrderedCodes).
+        var prefixList = new List<KeyValuePair<string, IReadOnlyList<string>>>();
         if (root.TryGetProperty("prefixes", out var prefix))
         {
             Keys(prefix, "prefixes", [.. Forms]);
             foreach (var p in prefix.EnumerateObject())
             {
-                prefixes[p.Name] = p.Value.ValueKind == JsonValueKind.Array
+                prefixList.Add(KeyValuePair.Create<string, IReadOnlyList<string>>(p.Name, p.Value.ValueKind == JsonValueKind.Array
                     ? [.. p.Value.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()! : throw Bad($"prefixes.{p.Name}", "holds texts"))]
-                    : throw Bad($"prefixes.{p.Name}", "must be a list of name prefixes ([\"in\"]; [\"\"] for none)");
+                    : throw Bad($"prefixes.{p.Name}", "must be a list of name prefixes ([\"in\"]; [\"\"] for none)")));
             }
         }
 
+        var prefixes = new OrderedNames<IReadOnlyList<string>>(prefixList);
         Prefixes = prefixes;
 
         if (!root.TryGetProperty("letters", out var letters) || letters.ValueKind != JsonValueKind.Object)
@@ -442,7 +444,7 @@ public sealed class FontMap
             throw Bad("letters", "is missing: an object of letters by code point (\"U+0628\") to their forms or names");
         }
 
-        var letterMap = new Dictionary<int, FontMapLetter>();
+        var letterList = new List<(int, FontMapLetter)>();
         foreach (var l in letters.EnumerateObject())
         {
             string key = $"letters.{l.Name}";
@@ -455,30 +457,31 @@ public sealed class FontMap
                 }
 
                 var names = l.Value.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String && e.GetString()!.Length > 0 ? e.GetString()! : throw Bad(key, "holds the letter's glyph names")).ToList();
-                letterMap[code] = new FontMapLetter(new Dictionary<string, IReadOnlyList<FontGlyphRef>>(), names.Count > 0 ? names : throw Bad(key, "needs at least one name"));
+                letterList.Add((code, new FontMapLetter(OrderedNames<IReadOnlyList<FontGlyphRef>>.Empty, names.Count > 0 ? names : throw Bad(key, "needs at least one name"))));
             }
             else
             {
                 Keys(l.Value, key, [.. Forms]);
-                var forms = new Dictionary<string, IReadOnlyList<FontGlyphRef>>(StringComparer.Ordinal);
+                var formList = new List<KeyValuePair<string, IReadOnlyList<FontGlyphRef>>>();
                 foreach (var f in l.Value.EnumerateObject())
                 {
-                    forms[f.Name] = Glyphs(f.Value, $"{key}.{f.Name}");
+                    formList.Add(KeyValuePair.Create(f.Name, Glyphs(f.Value, $"{key}.{f.Name}")));
                 }
 
-                letterMap[code] = forms.ContainsKey("isol") ? new FontMapLetter(forms, []) : throw Bad(key, "has no \"isol\" form (the letter's plain glyph)");
+                var forms = new OrderedNames<IReadOnlyList<FontGlyphRef>>(formList);
+                letterList.Add((code, forms.ContainsKey("isol") ? new FontMapLetter(forms, []) : throw Bad(key, "has no \"isol\" form (the letter's plain glyph)")));
             }
         }
 
+        var letterMap = new OrderedCodes<FontMapLetter>(letterList);
         Letters = letterMap.Count > 0 ? letterMap : throw Bad("letters", "is empty");
 
-        var characters = new Dictionary<int, IReadOnlyList<FontGlyphRef>>();
         if (root.TryGetProperty("characters", out var chars) && chars.ValueKind != JsonValueKind.Object)
         {
             throw Bad("characters", "must be an object of characters by code point (\"U+0660\") to their glyphs");
         }
 
-        var marks = new Dictionary<int, FontMapMark>();
+        var markPairs = new List<(int, FontMapMark)>();
         if (root.TryGetProperty("marks", out var markList))
         {
             if (markList.ValueKind != JsonValueKind.Object)
@@ -492,20 +495,23 @@ public sealed class FontMap
                 Keys(m.Value, key, MarkKeys);
                 var glyph = m.Value.TryGetProperty("glyph", out var g) ? Glyphs(g, $"{key}.glyph") : throw Bad($"{key}.glyph", "is missing");
                 var place = m.Value.TryGetProperty("place", out var p) ? Place(p, $"{key}.place") : FontMarkPlace.None;
-                marks[Code(m.Name, key)] = new FontMapMark(glyph, place);
+                markPairs.Add((Code(m.Name, key), new FontMapMark(glyph, place)));
             }
         }
 
+        var marks = new OrderedCodes<FontMapMark>(markPairs);
         Marks = marks;
 
+        var characterPairs = new List<(int, IReadOnlyList<FontGlyphRef>)>();
         if (root.TryGetProperty("characters", out chars))
         {
             foreach (var c in chars.EnumerateObject())
             {
-                characters[Code(c.Name, $"characters.{c.Name}")] = Glyphs(c.Value, $"characters.{c.Name}");
+                characterPairs.Add((Code(c.Name, $"characters.{c.Name}"), Glyphs(c.Value, $"characters.{c.Name}")));
             }
         }
 
+        var characters = new OrderedCodes<IReadOnlyList<FontGlyphRef>>(characterPairs);
         Characters = characters;
 
         bool Known(int code) => letterMap.ContainsKey(code) || characters.ContainsKey(code) || marks.ContainsKey(code);
@@ -513,7 +519,7 @@ public sealed class FontMap
             (c.Form is null ? Known(c.CodePoint) : letterMap.ContainsKey(c.CodePoint)) ? c
                 : throw Bad(key, c.Form is null ? $"names {c}, which is no letter, character or mark of the map" : $"names {c}, which is no letter of the map");
 
-        var aliases = new Dictionary<int, FontMapComponent>();
+        var aliasPairs = new List<(int, FontMapComponent)>();
         if (root.TryGetProperty("aliases", out var aliasList))
         {
             if (aliasList.ValueKind != JsonValueKind.Object)
@@ -524,11 +530,11 @@ public sealed class FontMap
             foreach (var a in aliasList.EnumerateObject())
             {
                 string key = $"aliases.{a.Name}";
-                aliases[Code(a.Name, key)] = Checked(Component(Text(a.Value, key), key), key);
+                aliasPairs.Add((Code(a.Name, key), Checked(Component(Text(a.Value, key), key), key)));
             }
         }
 
-        Aliases = aliases;
+        Aliases = new OrderedCodes<FontMapComponent>(aliasPairs);
 
         var ligatures = new List<FontMapLigature>();
         if (root.TryGetProperty("ligatures", out var ligs))
@@ -592,7 +598,7 @@ public sealed class FontMap
 
         ShortMarks = shortMarks;
 
-        var fallbacks = new Dictionary<string, IReadOnlyList<FontGlyphRef>>(StringComparer.Ordinal);
+        var fallbackList = new List<KeyValuePair<string, IReadOnlyList<FontGlyphRef>>>();
         if (root.TryGetProperty("fallbacks", out var fall))
         {
             if (fall.ValueKind != JsonValueKind.Object)
@@ -602,11 +608,11 @@ public sealed class FontMap
 
             foreach (var f in fall.EnumerateObject())
             {
-                fallbacks[f.Name] = Glyphs(f.Value, $"fallbacks.{f.Name}");
+                fallbackList.Add(KeyValuePair.Create(f.Name, Glyphs(f.Value, $"fallbacks.{f.Name}")));
             }
         }
 
-        Fallbacks = fallbacks;
+        Fallbacks = new OrderedNames<IReadOnlyList<FontGlyphRef>>(fallbackList);
 
         if (root.TryGetProperty("anchors", out var anchors))
         {
