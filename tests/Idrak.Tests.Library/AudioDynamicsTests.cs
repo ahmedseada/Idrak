@@ -156,23 +156,12 @@ internal abstract partial class Tests
             (new AgcProcessor(), new(DynamicsProcessors.Agc, null, [KeyValuePair.Create("link", "false")])),
             (new LiveLoudnessProcessor(), new(DynamicsProcessors.LoudnessLive)),
         ];
+        var block = stereo.Slice(4800, 480);
         foreach (var (processor, step) in stages)
         {
             using var stage = processor.Open(step, 48000, 2);
-            var blocks = Enumerable.Range(0, 120).Select(_ => AudioStages.Copy(stereo.Slice(4800, 480))).ToArray();
-            for (int k = 0; k < 60; k++)
-            {
-                stage.Process(blocks[k]);
-            }
-
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int k = 60; k < 120; k++)
-            {
-                stage.Process(blocks[k]);
-            }
-
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Check(allocated == 0, $"{step}: 60 blocks of 480 stereo samples allocated {allocated} bytes once open");
+            string? allocated = StageAllocations(stage, _ => AudioStages.Copy(block), warm: 60, count: 60);
+            Check(allocated is null, $"{step}: 60 blocks of 480 stereo samples once open allocated {allocated}");
         }
     }
 

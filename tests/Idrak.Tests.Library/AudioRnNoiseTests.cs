@@ -154,20 +154,8 @@ internal abstract partial class Tests
 
         // Nothing allocated per block once open (48 kHz, stereo, blocks of 10 ms).
         using var live = rnnoise.Open(RnNoiseStep(), 48000, 2);
-        var blocks = Enumerable.Range(0, 120).Select(k => new AudioData(stereo.Slice(480 * (k % 150), 480).Samples, 2, 48000)).ToArray();
-        for (int k = 0; k < 60; k++)
-        {
-            live.Process(blocks[k]);
-        }
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int k = 60; k < 120; k++)
-        {
-            live.Process(blocks[k]);
-        }
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Check(allocated == 0, $"60 blocks of 480 stereo samples allocated {allocated} bytes once open");
+        string? allocated = StageAllocations(live, k => stereo.Slice(480 * (k % 150), 480), warm: 60, count: 60);
+        Check(allocated is null, $"60 blocks of 480 stereo samples once open allocated {allocated}");
     }
 
     internal static void AudioRnNoiseRefusals(Device device)

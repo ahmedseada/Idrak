@@ -84,18 +84,11 @@ internal abstract partial class Tests
         {
             using (var warm = processor.Open(step, 16000, 2))
             {
-                Array.ForEach(blocks, b => warm.Process(b));
+                Array.ForEach(blocks, b => warm.Process(AudioStages.Copy(b)));
             }
 
-            using var stage = processor.Open(step, 16000, 2);
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            foreach (var block in blocks)
-            {
-                stage.Process(block);
-            }
-
-            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Check(allocated == 0, $"{step}: {allocated} bytes allocated over {blocks.Length} blocks (none expected)");
+            string? allocated = StageAllocationsFromOpen(() => processor.Open(step, 16000, 2), k => AudioStages.Copy(blocks[k % blocks.Length]), blocks.Length);
+            Check(allocated is null, $"{step}: {blocks.Length} blocks from open allocated {allocated} (none expected)");
         }
     }
 
