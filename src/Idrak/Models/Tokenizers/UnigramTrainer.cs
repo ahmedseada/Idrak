@@ -149,8 +149,11 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
 
         public int Pad { get; private set; } = -1;
 
-        // The texts cut out of the training text (SentencePiece cuts every meta piece), longest first per first character.
-        public Dictionary<char, string[]> ByFirst { get; } = [];
+        // The texts cut out of the training text (SentencePiece cuts every meta piece): their first characters, and the
+        // pieces of each first character, longest first, the first characters in the order the pieces have them.
+        public SearchValues<char> Firsts { get; private set; } = SearchValues.Create("");
+
+        public (char First, string[] Pieces)[] ByFirst { get; private set; } = [];
 
         public static MetaPieces Of(TokenizerTrainingOptions options)
         {
@@ -182,11 +185,8 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 }
             }
 
-            foreach (var group in meta.Pieces.GroupBy(p => p[0]))
-            {
-                meta.ByFirst[group.Key] = [.. group.OrderByDescending(p => p.Length)];
-            }
-
+            meta.ByFirst = [.. meta.Pieces.GroupBy(p => p[0]).Select(group => (group.Key, (string[])[.. group.OrderByDescending(p => p.Length)]))];
+            meta.Firsts = SearchValues.Create(meta.ByFirst.Select(g => g.First).ToArray());
             return meta;
         }
 
@@ -214,6 +214,25 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
     // ---------------------------------------------------------------------------------------------------------------------
     // The text: every line normalized, one string of sentences.
     // ---------------------------------------------------------------------------------------------------------------------
+    // The required characters (Corpus.Alphabet): in SentencePiece's order (the most frequent first, then the smaller code
+    // point) with their counts, and a flag for each code point held.
+    private sealed class RequiredCharacters
+    {
+        private readonly bool[] _held = new bool[0x110000];
+
+        public List<(int Code, long Count)> InOrder { get; } = [];
+
+        public int Count => InOrder.Count;
+
+        public void Add(int code, long count)
+        {
+            InOrder.Add((code, count));
+            _held[code] = true;
+        }
+
+        public bool Contains(int code) => (uint)code < (uint)_held.Length && _held[code];
+    }
+
     private sealed class Corpus
     {
         private char[] _text = [];
@@ -229,7 +248,8 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
         {
             long total = files.Sum(f => new FileInfo(f).Length), read = 0;
             bool crlfAsLf = options.LineEnds == "lf";
-            var parts = new ConcurrentDictionary<int, Part>();
+            var parts = new List<Part?>();                                      // by block, in file order
+            var gate = new Lock();
             var blocks = BpeTrainer.Blocks(files, cancellationToken).Select((block, index) => (block, index));
             Parallel.ForEach(
                 Partitioner.Create(blocks, EnumerablePartitionerOptions.NoBuffering),
@@ -238,7 +258,16 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 {
                     try
                     {
-                        parts[item.index] = Part.Read(item.block.Bytes.AsSpan(0, item.block.Length), rules, crlfAsLf, meta);
+                        var part = Part.Read(item.block.Bytes.AsSpan(0, item.block.Length), rules, crlfAsLf, meta);
+                        lock (gate)
+                        {
+                            while (parts.Count <= item.index)
+                            {
+                                parts.Add(null);
+                            }
+
+                            parts[item.index] = part;
+                        }
                     }
                     finally
                     {
@@ -249,7 +278,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 });
 
             // The blocks' sentences in file order, as one text.
-            var ordered = parts.OrderBy(p => p.Key).Select(p => p.Value).ToList();
+            var ordered = parts.Select(p => p!).ToList();
             var corpus = new Corpus
             {
                 _text = new char[ordered.Sum(p => p.Text.Count)],
@@ -533,18 +562,33 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
         // Each meta piece in the normalized text replaced by a tab, in place (trainer_interface.cc). Returns the new length.
         private static int CutMeta(Span<char> output, int written, MetaPieces meta)
         {
-            if (written == 0 || meta.ByFirst.Count == 0)
+            if (written == 0 || meta.ByFirst.Length == 0)
             {
                 return written;
             }
 
-            // Meta pieces become tabs, in place (each is at least one character, so the text only shrinks).
+            // Meta pieces become tabs, in place (each is at least one character, so the text only shrinks); the text up
+            // to the next first character of one is moved as it is.
             int read = 0, kept = 0;
             while (read < written)
             {
-                string? found = null;
-                if (meta.ByFirst.TryGetValue(output[read], out var candidates))
+                int plain = output[read..written].IndexOfAny(meta.Firsts);
+                if (plain != 0)
                 {
+                    int n = plain < 0 ? written - read : plain;
+                    output.Slice(read, n).CopyTo(output[kept..]);
+                    (read, kept) = (read + n, kept + n);
+                    continue;
+                }
+
+                string? found = null;
+                foreach (var (first, candidates) in meta.ByFirst)
+                {
+                    if (first != output[read])
+                    {
+                        continue;
+                    }
+
                     var rest = output[read..written];
                     foreach (string piece in candidates)
                     {
@@ -554,6 +598,8 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                             break;
                         }
                     }
+
+                    break;
                 }
 
                 if (found is null)
@@ -572,11 +618,11 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
 
         // The required characters (SentencePiece's required_chars_): the most frequent until their share reaches the
         // coverage (ties: the smaller code point first); a tab counts toward the share but is never one.
-        public Dictionary<int, long> Alphabet(double coverage)
+        public RequiredCharacters Alphabet(double coverage)
         {
             long all = _counts.Values.Sum();
             float wanted = (float)coverage;
-            var required = new Dictionary<int, long>();
+            var required = new RequiredCharacters();
             long accumulated = 0;
             foreach (var (c, n) in _counts.OrderByDescending(p => p.Value).ThenBy(p => p.Key))
             {
@@ -589,7 +635,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 accumulated += n;
                 if (c != Boundary)
                 {
-                    required[c] = n;
+                    required.Add(c, n);
                 }
             }
 
@@ -597,7 +643,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
         }
 
         // Characters outside the alphabet become ▅ (one UTF-16 unit, so a pair of surrogates shrinks the text).
-        public void MarkUnknown(Dictionary<int, long> required)
+        public void MarkUnknown(RequiredCharacters required)
         {
             int write = 0;
             var starts = _starts;
@@ -608,7 +654,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 for (int i = from; i < to; i++)
                 {
                     int c = CodePoint(_text, i, to, out int width);
-                    if (required.ContainsKey(c))
+                    if (required.Contains(c))
                     {
                         for (int k = 0; k < width; k++)
                         {
@@ -632,18 +678,29 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
         // The text as ranked code points, each sentence followed by 0 (SentencePiece's array for its suffix array), with the
         // code point of each rank (rank 0 is the sentence boundary; the order of code points is kept, so the suffix array is
         // the one of the code points themselves).
-        public (int[] Text, int[] CodePoints) Ranked(Dictionary<int, long> required)
+        public (int[] Text, int[] CodePoints) Ranked(RequiredCharacters required)
         {
+            var sorted = new int[required.Count + 1];
+            for (int i = 0; i < required.Count; i++)
+            {
+                sorted[i] = required.InOrder[i].Code;
+            }
+
+            sorted[^1] = UnknownChar;
+            Array.Sort(sorted);
             var codes = new int[required.Count + 2];
             int r = 1;
-            foreach (int c in required.Keys.Append(UnknownChar).Distinct().Order())
+            for (int i = 0; i < sorted.Length; i++)
             {
-                codes[r++] = c;
+                if (i == 0 || sorted[i] != sorted[i - 1])
+                {
+                    codes[r++] = sorted[i];
+                }
             }
 
             Array.Resize(ref codes, r);
             var bmp = new int[0x10000];
-            var supplementary = new Dictionary<int, int>();
+            int firstSupplementary = codes.Length;                              // the ranks past the BMP: found by a binary search of codes
             for (int i = 1; i < codes.Length; i++)
             {
                 if (codes[i] < 0x10000)
@@ -652,7 +709,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 }
                 else
                 {
-                    supplementary[codes[i]] = i;
+                    firstSupplementary = Math.Min(firstSupplementary, i);
                 }
             }
 
@@ -670,7 +727,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 for (int i = 0; i < sentence.Length; i++)
                 {
                     int c = CodePoint(sentence, i, out int width);
-                    ranked[at++] = c < 0x10000 ? bmp[c] : supplementary[c];
+                    ranked[at++] = c < 0x10000 ? bmp[c] : RankOf(codes, firstSupplementary, c);
                     i += width - 1;
                 }
 
@@ -678,6 +735,31 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
             }
 
             return (ranked, codes);
+        }
+
+        // The rank of supplementary code point `c` among codes[from..] (sorted), as the text holds only required ones.
+        private static int RankOf(int[] codes, int from, int c)
+        {
+            int lo = from, hi = codes.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (int)((uint)(lo + hi) >> 1);
+                if (codes[mid] == c)
+                {
+                    return mid;
+                }
+
+                if (codes[mid] < c)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            throw new KeyNotFoundException($"U+{c:X4} is not one of the required characters.");
         }
 
         // The words SentencePiece learns from: each sentence cut into words (SplitIntoWords), or whole without
@@ -842,12 +924,12 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
     // ---------------------------------------------------------------------------------------------------------------------
     // Seeds.
     // ---------------------------------------------------------------------------------------------------------------------
-    private static List<(string Piece, float Score)> Seeds(Corpus corpus, Dictionary<int, long> required, PieceRules rules, int seedSize,
+    private static List<(string Piece, float Score)> Seeds(Corpus corpus, RequiredCharacters required, PieceRules rules, int seedSize,
         IProgress<TokenizerTrainingProgress>? progress, CancellationToken cancellationToken)
     {
         // Every character of the alphabet (SentencePiece's all_chars: the text's characters but ▅), most frequent first.
         var seeds = new List<(string, float)>();
-        foreach (var (c, times) in required.OrderByDescending(p => p.Value).ThenBy(p => p.Key))
+        foreach (var (c, times) in required.InOrder)
         {
             seeds.Add((char.ConvertFromUtf32(c), times));
         }
@@ -1432,7 +1514,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
         var total = new float[pieces];
         int chunks = (words + ChunkWords - 1) / ChunkWords;
         int next = -1, folded = 0;
-        var done = new SortedDictionary<int, Accumulator>();
+        var done = new Accumulator?[chunks];                                     // each chunk's, until it is folded in order
         var spare = new ConcurrentBag<Accumulator>();
         Parallel.For(0, Math.Max(1, Math.Min(workers, chunks)), new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = cancellationToken }, _ =>
         {
@@ -1447,8 +1529,9 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
                 lock (done)
                 {
                     done[chunk] = accumulator;
-                    while (done.Remove(folded, out var ready))
+                    while (folded < chunks && done[folded] is { } ready)
                     {
+                        done[folded] = null;
                         ready.AddTo(total);
                         spare.Add(ready);
                         folded++;
@@ -1612,7 +1695,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
 
     // The final pieces (SentencePiece's FinalizeSentencePieces): every required character (with a score just above the
     // lowest when it was pruned), then the best-scoring pieces, to the room left past the special pieces.
-    private static List<(string Piece, float Score)> Finalize(Model model, Dictionary<int, long> required, int room)
+    private static List<(string Piece, float Score)> Finalize(Model model, RequiredCharacters required, int room)
     {
         var scores = new Dictionary<string, float>(model.Count, StringComparer.Ordinal);
         for (int i = 0; i < model.Count; i++)
@@ -1622,7 +1705,7 @@ internal sealed class UnigramTrainer : ITokenizerTrainer
 
         var final = new Dictionary<string, float>(StringComparer.Ordinal);
         float penalty = 0;
-        foreach (var (c, _) in required.OrderByDescending(p => p.Value).ThenBy(p => p.Key))
+        foreach (var (c, _) in required.InOrder)
         {
             string piece = char.ConvertFromUtf32(c);
             if (scores.TryGetValue(piece, out float score))

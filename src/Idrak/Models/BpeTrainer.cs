@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -459,18 +460,35 @@ internal sealed class BpeTrainer : ITokenizerTrainer
             progress?.Report(new TokenizerTrainingProgress("merges", ids.Count, options.VocabularySize));
         }
 
-        // A pair merged twice keeps its later rank (the original keeps merges in a map, the last write winning).
-        var last = new Dictionary<long, int>(merges.Count);
+        // A pair merged twice keeps its later rank (the original keeps merges in a map, the last write winning): the
+        // merges sorted by (pair, rank), each pair's last kept, then taken in rank order.
+        var byPair = new (long Pair, int Rank)[merges.Count];
         for (int r = 0; r < merges.Count; r++)
         {
-            last[merges[r].Pair] = r;
+            byPair[r] = (merges[r].Pair, r);
         }
 
-        var ordered = new (string, string)[last.Count];
-        int at = 0;
-        foreach (var (pair, _) in last.OrderBy(p => p.Value))
+        Array.Sort(byPair, static (a, b) => a.Pair != b.Pair ? a.Pair.CompareTo(b.Pair) : a.Rank.CompareTo(b.Rank));
+        var last = new bool[merges.Count];
+        int kept = 0;
+        for (int i = 0; i < byPair.Length; i++)
         {
-            ordered[at++] = (tokens[(int)(pair >> 32)], tokens[(int)(uint)pair]);
+            if (i + 1 == byPair.Length || byPair[i + 1].Pair != byPair[i].Pair)
+            {
+                last[byPair[i].Rank] = true;
+                kept++;
+            }
+        }
+
+        var ordered = new (string, string)[kept];
+        int at = 0;
+        for (int r = 0; r < merges.Count; r++)
+        {
+            if (last[r])
+            {
+                long pair = merges[r].Pair;
+                ordered[at++] = (tokens[(int)(pair >> 32)], tokens[(int)(uint)pair]);
+            }
         }
 
         return (ids, ordered);
@@ -532,7 +550,7 @@ internal sealed class BpeTrainer : ITokenizerTrainer
         prefix.AsSpan().CopyTo(runeText);
         if (prefix is not null)
         {
-            var continuing = new SortedSet<int>();
+            var continuing = new ulong[(0x10FFFF >> 6) + 1];                   // a flag for each code point, walked in order
             foreach (var (word, _) in wordCounts)
             {
                 bool first = true;
@@ -541,16 +559,19 @@ internal sealed class BpeTrainer : ITokenizerTrainer
                     int n = rune.EncodeToUtf16(runeText[prefixLength..]);
                     if (!first && lookup.ContainsKey(runeText.Slice(prefixLength, n)))
                     {
-                        continuing.Add(rune.Value);
+                        continuing[rune.Value >> 6] |= 1UL << rune.Value;
                     }
 
                     first = false;
                 }
             }
 
-            foreach (int code in continuing)
+            for (int word = 0; word < continuing.Length; word++)
             {
-                AddToken(prefix + char.ConvertFromUtf32(code));
+                for (ulong bits = continuing[word]; bits != 0; bits &= bits - 1)
+                {
+                    AddToken(prefix + char.ConvertFromUtf32(word << 6 | BitOperations.TrailingZeroCount(bits)));
+                }
             }
         }
 

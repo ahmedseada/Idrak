@@ -248,7 +248,7 @@ internal sealed class WordPieceTrainer : ITokenizerTrainer
         var symbolCounts = new Dictionary<int, long>();
         var pairCounts = new Dictionary<long, long>();
         var where = new Dictionary<long, HashSet<int>>();
-        var pairsOf = new Dictionary<int, HashSet<long>>();
+        var pairsOf = new PairList?[Math.Max(16, ids.Count)];                  // each symbol's pairs, by symbol id
         void Note(long pair, int word)
         {
             if (!where.TryGetValue(pair, out var set))
@@ -257,15 +257,18 @@ internal sealed class WordPieceTrainer : ITokenizerTrainer
             }
 
             set.Add(word);
-            foreach (int symbol in new[] { (int)(pair >> 32), (int)(uint)pair })
-            {
-                if (!pairsOf.TryGetValue(symbol, out var pairs))
-                {
-                    pairsOf[symbol] = pairs = [];
-                }
+            OfSymbol((int)(pair >> 32)).Add(pair);
+            OfSymbol((int)(uint)pair).Add(pair);
+        }
 
-                pairs.Add(pair);
+        PairList OfSymbol(int symbol)
+        {
+            if (symbol >= pairsOf.Length)
+            {
+                Array.Resize(ref pairsOf, Math.Max(symbol + 1, pairsOf.Length * 2));
             }
+
+            return pairsOf[symbol] ??= new PairList();
         }
 
         for (int i = 0; i < words.Length; i++)
@@ -305,7 +308,7 @@ internal sealed class WordPieceTrainer : ITokenizerTrainer
         }
 
         var changes = new List<(long Pair, int Change)>();
-        var touched = new HashSet<long>();
+        var touched = new List<long>();                                          // sorted and its repeats dropped before use
         while (ids.Count < options.VocabularySize && queue.TryDequeue(out long top, out var priority))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -354,24 +357,72 @@ internal sealed class WordPieceTrainer : ITokenizerTrainer
                 }
             }
 
-            // Every pair of a part whose count changed scores anew.
+            // Every pair of a part whose count changed scores anew, each once, in order.
             foreach (int symbol in new[] { left, right, mergedId })
             {
-                if (pairsOf.TryGetValue(symbol, out var pairs))
+                if (symbol < pairsOf.Length && pairsOf[symbol] is { } pairs)
                 {
-                    touched.UnionWith(pairs);
+                    touched.AddRange(pairs.Distinct());
                 }
             }
 
-            touched.Remove(top);
-            foreach (long pair in touched.Order())
+            touched.Sort();
+            for (int t = 0; t < touched.Count; t++)
             {
-                Push(pair);
+                if (touched[t] != top && (t == 0 || touched[t] != touched[t - 1]))
+                {
+                    Push(touched[t]);
+                }
             }
 
             progress?.Report(new TokenizerTrainingProgress("merges", ids.Count, options.VocabularySize));
         }
 
         return ids;
+    }
+
+    // A symbol's pairs, noted once per word that holds them: sorted and their repeats dropped whenever the list has grown to
+    // twice what it held then (and before it is read), so it stays within twice its distinct pairs.
+    private sealed class PairList
+    {
+        private readonly List<long> _pairs = [];
+        private int _distinct;
+
+        public void Add(long pair)
+        {
+            _pairs.Add(pair);
+            if (_pairs.Count >= 2 * _distinct + 32)
+            {
+                Compact();
+            }
+        }
+
+        // The pairs, each once, in order.
+        public ReadOnlySpan<long> Distinct()
+        {
+            if (_pairs.Count > _distinct)
+            {
+                Compact();
+            }
+
+            return CollectionsMarshal.AsSpan(_pairs);
+        }
+
+        private void Compact()
+        {
+            var span = CollectionsMarshal.AsSpan(_pairs);
+            span.Sort();
+            int kept = 0;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (i == 0 || span[i] != span[kept - 1])
+                {
+                    span[kept++] = span[i];
+                }
+            }
+
+            _pairs.RemoveRange(kept, _pairs.Count - kept);
+            _distinct = kept;
+        }
     }
 }
