@@ -38,18 +38,18 @@ internal static partial class Messages
     /// </summary>
     public static string T(string english, params object?[] args)
     {
-        if (!IsArabic || !Arabic.TryGetValue(english, out string? arabic))
+        if (!IsArabic || !MarkedArabic.Value.TryGetValue(english, out string? text))
         {
             return args.Length == 0 ? english : string.Format(CultureInfo.InvariantCulture, english, args);
         }
 
-        string text = MarkedArabic.GetOrAdd(arabic, MarkLatin);
         return args.Length == 0 ? text : string.Format(CultureInfo.InvariantCulture, text, [.. args.Select(Isolate)]);
     }
 
     private const char Lrm = '‎';
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> MarkedArabic = new(StringComparer.Ordinal);
+    // The catalog with its translations marked (MarkLatin), made once, at the first Arabic message.
+    private static readonly Lazy<OrderedNames<string>> MarkedArabic = new(() => new OrderedNames<string>(Arabic.Select(p => KeyValuePair.Create(p.Key, MarkLatin(p.Value)))));
 
     // An English word in Arabic text that starts or ends with punctuation ("--device", ".NET", "/help", "(Markdown")
     // would have that punctuation moved to its other side by the bidirectional algorithm, as the punctuation sits

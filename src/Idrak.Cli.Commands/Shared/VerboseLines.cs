@@ -29,7 +29,7 @@ internal sealed class VerboseLines : ITelemetryHook, IDisposable
     private readonly TextWriter _error;
     private readonly bool _console;
     private readonly IDisposable _subscription;
-    private readonly HashSet<(string Device, string? Operation, string Message)> _failures = [];
+    private readonly List<(string Device, string? Operation, string Message)> _failures = [];   // each printed once (a handful)
     private long _tokens, _chunks, _flushed = Stopwatch.GetTimestamp();
     private long _rounds, _proposed, _kept;                             // speculative decoding's rounds since the last flush
     private TimeSpan _decoding;
@@ -138,8 +138,10 @@ internal sealed class VerboseLines : ITelemetryHook, IDisposable
         lock (_lock)
         {
             // Each different failure once: an operation retried on the host on every call would repeat it.
-            if (_failures.Add((e.Device, e.Operation, e.Message)))
+            var failure = (e.Device, e.Operation, e.Message);
+            if (!_failures.Contains(failure))
             {
+                _failures.Add(failure);
                 string operation = e.Operation is { } op ? $" ({op})" : "";
                 Line($"{e.Device} failed{operation}: {e.Message}{(e.RetriedOnHost ? "; retried on the CPU" : "")}");
             }
