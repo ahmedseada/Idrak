@@ -398,7 +398,6 @@ public static class DeviceProof
     {
         long start = Stopwatch.GetTimestamp();
         var types = handed ?? (depth == ProofDepth.Open ? s_openTypes : s_ownTypes);
-        ProofCases.t_types = types;                                        // a mixed group's partners (StoredGroup)
 
         // The cases run each lane themselves (StoredProductWay); the products they run besides take the standing or the
         // formula's choice: nothing measured for shapes no model runs (Backend.HoldMeasurements).
@@ -411,7 +410,7 @@ public static class DeviceProof
         {
             foreach (var type in Types(proof, backend, depth, types))
             {
-                var proved = Safely(proof, backend, type, seed++, depth);
+                var proved = Safely(proof, backend, type, seed++, depth, types);
                 cases.Add(proved);
                 progress?.Report(proved);
                 if (proved.Outcome is ProofOutcome.Differs or ProofOutcome.Failed)
@@ -500,13 +499,14 @@ public static class DeviceProof
         }
     }
 
-    // A case's run, a throw kept as its failure.
-    private static ProvedCase Safely(IProofCase proof, Backend backend, IElementType? type, int seed, ProofDepth depth)
+    // A case's run, a throw kept as its failure; the library's own cases are handed the proof's types (a mixed group's
+    // partners, StoredGroup).
+    private static ProvedCase Safely(IProofCase proof, Backend backend, IElementType? type, int seed, ProofDepth depth, IReadOnlyList<IElementType> types)
     {
         try
         {
             using var handled = DeviceException.Handled();
-            return proof.Run(backend, type, seed, depth);
+            return proof is ProofCase own ? own.Run(backend, type, seed, depth, types) : proof.Run(backend, type, seed, depth);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -895,7 +895,11 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
     // Whether a difference refuses the whole device (the copies and the float32 product).
     internal bool Basic { get; } = basic;
 
-    public ProvedCase Run(Backend device, IElementType? type, int seed, ProofDepth depth)
+    public ProvedCase Run(Backend device, IElementType? type, int seed, ProofDepth depth) => Run(device, type, seed, depth, null);
+
+    // The run, `types` the stored types the running proof goes through (a case of two types takes each type's partner among
+    // them), or null outside a proof.
+    internal ProvedCase Run(Backend device, IElementType? type, int seed, ProofDepth depth, IReadOnlyList<IElementType>? types)
     {
         ArgumentNullException.ThrowIfNull(device);
         if (Op is { } op && device.Refused(op.Index))
@@ -919,7 +923,7 @@ internal sealed class ProofCase(string operation, Operation? op, bool basic, boo
         int shapes = depth == ProofDepth.Open ? 1 : int.MaxValue;
         for (int shape = 0; shape < shapes && difference is null; shape++)
         {
-            using var trial = new ProofTrial(device, seed + shape * 7919);
+            using var trial = new ProofTrial(device, seed + shape * 7919, types);
             if (setup(trial, type, shape) is not { } made)
             {
                 break;
@@ -967,11 +971,14 @@ internal readonly record struct ProofPair(Storage Device, Storage Cpu)
 }
 
 // One shape's storages and inputs: the same seeded values on both sides; every storage released at the end.
-internal sealed class ProofTrial(Backend device, int seed) : IDisposable
+internal sealed class ProofTrial(Backend device, int seed, IReadOnlyList<IElementType>? types = null) : IDisposable
 {
     private readonly List<Storage> _made = [];
 
     public Backend Device { get; } = device;
+
+    // The stored types the running proof goes through (DeviceProof.Prove's), or null outside a proof.
+    public IReadOnlyList<IElementType>? Types { get; } = types;
 
     public Backend Cpu => CpuBackend.Instance;
 
@@ -1902,15 +1909,11 @@ internal static class ProofCases
     // The device's own lookup of a table stored as a type (an embedding stored as its checkpoint keeps it): rows of a
     // stored table by int32 indices, each read through the type, against the CPU's described read (within 1e-6 of the
     // rows' rms: the same numbers, an order of a value's factors aside).
-    // The stored types the running proof goes through (DeviceProof.Prove sets them): a case of two types takes each type's
-    // partner among them (Partner).
-    [ThreadStatic]
-    internal static IReadOnlyList<IElementType>? t_types;
-
-    // The type after `type` in the proof's types (round), of another description: a group of mixed types' second, or null.
-    private static IElementType? Partner(IElementType type)
+    // The type after `type` in the proof's types (`types`, the trial's: round), of another description: a group of mixed
+    // types' second, or null.
+    private static IElementType? Partner(IReadOnlyList<IElementType>? types, IElementType type)
     {
-        if (t_types is not { Count: > 1 } types)
+        if (types is not { Count: > 1 })
         {
             return null;
         }
@@ -1941,7 +1944,7 @@ internal static class ProofCases
     // gate/up pair's act(gate) · up.
     public static readonly ProofCase StoredGroup = new("StoredGroup", Ops.StoredMatMulMany, basic: false, typed: true, timedOpen: false, static (t, type, shape) =>
     {
-        if (type is null || Partner(type) is not { } partner)
+        if (type is null || Partner(t.Types, type) is not { } partner)
         {
             return null;
         }
