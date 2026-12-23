@@ -157,7 +157,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
     public static IReadOnlyList<CodeSourceFile> Walk(CodeSource source, IReadOnlyCollection<string>? skippedFolders = null, long? maxFileBytes = null) =>
         Walk(source, skippedFolders, maxFileBytes, excluded: null, skipped: null);
 
-    private static List<CodeSourceFile> Walk(CodeSource source, IReadOnlyCollection<string>? skippedFolders, long? maxFileBytes, string? excluded, Dictionary<string, long>? skipped)
+    private static List<CodeSourceFile> Walk(CodeSource source, IReadOnlyCollection<string>? skippedFolders, long? maxFileBytes, string? excluded, ReasonCounts? skipped)
     {
         ArgumentNullException.ThrowIfNull(source);
         string root = Path.GetFullPath(source.Root);
@@ -166,7 +166,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             throw new DirectoryNotFoundException($"The source '{source.Root}' is not a folder.");
         }
 
-        var folders = new HashSet<string>(skippedFolders ?? source.ReadOptions.SkippedFolders, StringComparer.OrdinalIgnoreCase);
+        var folders = skippedFolders ?? source.ReadOptions.SkippedFolders;             // walked, case ignored
         long largest = maxFileBytes ?? source.ReadOptions.MaxDocumentBytes;
         var files = new List<CodeSourceFile>();
         var head = new byte[SniffBytes];
@@ -212,7 +212,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             for (int i = children.Length - 1; i >= 0; i--)                 // pushed in reverse: walked in name order
             {
                 string child = children[i];
-                if (folders.Contains(Path.GetFileName(child)) || new DirectoryInfo(child).LinkTarget is not null
+                if (Skipped(folders, Path.GetFileName(child)) || new DirectoryInfo(child).LinkTarget is not null
                     || (excluded is not null && Path.GetFullPath(child).Equals(excluded, StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
@@ -240,13 +240,27 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         }
     }
 
-    private static void Count(Dictionary<string, long>? counts, string reason)
+    // Whether `name` is one of the skipped folders' names (case ignored).
+    private static bool Skipped(IReadOnlyCollection<string> folders, string name)
+    {
+        foreach (string folder in folders)
+        {
+            if (string.Equals(folder, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void Count(ReasonCounts? counts, string reason)
     {
         if (counts is not null)
         {
             lock (counts)
             {
-                counts[reason] = counts.GetValueOrDefault(reason) + 1;
+                counts.Add(reason);
             }
         }
     }
@@ -289,7 +303,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         // The walk, once, for every family.
         var progress = Progress;
         progress?.NextStage($"walking {root}", null, ProgressUnit.Items, keepLine: false);
-        var skippedFiles = new Dictionary<string, long>(StringComparer.Ordinal);
+        var skippedFiles = new ReasonCounts();
         string? inside = output.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? output : null;
         var files = Walk(source, options.SkippedFolders, options.MaxFileBytes, inside, skippedFiles);
         progress?.Report(files.Count);
@@ -297,7 +311,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         var filters = RowFilters.ToList();
         var state = new RunState(options.MaxTasks);
         var reports = new JsonArray();
-        var byLanguages = new Dictionary<string, IReadOnlyList<CodeSourceFile>>(StringComparer.OrdinalIgnoreCase);   // one list per language set
+        var byLanguages = new List<(string Key, IReadOnlyList<CodeSourceFile> Files)>();   // one list per language set, walked (case ignored)
         foreach (var family in families)
         {
             var report = new FamilyReport(family);
@@ -322,11 +336,17 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             }
 
             string key = string.Join(",", family.Languages.Order(StringComparer.OrdinalIgnoreCase));
-            if (!byLanguages.TryGetValue(key, out var mine))
+            int known = byLanguages.FindIndex(b => string.Equals(b.Key, key, StringComparison.OrdinalIgnoreCase));
+            IReadOnlyList<CodeSourceFile> mine;
+            if (known >= 0)
+            {
+                mine = byLanguages[known].Files;
+            }
+            else
             {
                 mine = family.Languages.Count == 0 ? files
                     : [.. files.Where(f => f.Language is not null && family.Languages.Contains(f.Language, StringComparer.OrdinalIgnoreCase))];
-                byLanguages[key] = mine;
+                byLanguages.Add((key, mine));
             }
 
             report.Files = mine.Count;
@@ -363,8 +383,8 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             ["files"] = new JsonObject
             {
                 ["walked"] = files.Count,
-                ["skipped"] = Counts(skippedFiles),
-                ["languages"] = Counts(files.Where(f => f.Language is not null).GroupBy(f => f.Language!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => (long)g.Count(), StringComparer.Ordinal)),
+                ["skipped"] = skippedFiles.Json(),
+                ["languages"] = LanguageCounts(files),
             },
             ["rowFilters"] = new JsonArray([.. filters.Select(f => (JsonNode)f.Name)]),
             ["families"] = reports,
@@ -388,15 +408,68 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
 
     private static long Sum(JsonArray reports, string part, string field) => reports.Sum(r => (long?)r![part]![field] ?? 0);
 
-    private static JsonObject Counts(Dictionary<string, long> counts)
+    // The walked files by language: the languages sorted (ordinal), each run of one counted.
+    private static JsonObject LanguageCounts(List<CodeSourceFile> files)
     {
+        var languages = files.Where(f => f.Language is not null).Select(f => f.Language!).ToArray();
+        Array.Sort(languages, StringComparer.Ordinal);
         var json = new JsonObject();
-        foreach (var (key, value) in counts.OrderBy(p => p.Key, StringComparer.Ordinal))
+        for (int i = 0; i < languages.Length;)
         {
-            json[key] = value;
+            int j = i;
+            while (j < languages.Length && string.Equals(languages[j], languages[i], StringComparison.Ordinal))
+            {
+                j++;
+            }
+
+            json[languages[i]] = (long)(j - i);
+            i = j;
         }
 
         return json;
+    }
+
+    // Counts by reason (why a file was skipped, a row or a draft rejected): the reasons in the order first counted, walked
+    // (a few at most), written sorted by name (ordinal).
+    private sealed class ReasonCounts
+    {
+        private readonly List<(string Reason, long Count)> _counts = [];
+
+        public void Add(string reason)
+        {
+            for (int i = 0; i < _counts.Count; i++)
+            {
+                if (string.Equals(_counts[i].Reason, reason, StringComparison.Ordinal))
+                {
+                    _counts[i] = (reason, _counts[i].Count + 1);
+                    return;
+                }
+            }
+
+            _counts.Add((reason, 1));
+        }
+
+        public long Sum()
+        {
+            long sum = 0;
+            foreach (var (_, count) in _counts)
+            {
+                sum += count;
+            }
+
+            return sum;
+        }
+
+        public JsonObject Json()
+        {
+            var json = new JsonObject();
+            foreach (var (reason, count) in _counts.OrderBy(c => c.Reason, StringComparer.Ordinal))
+            {
+                json[reason] = count;
+            }
+
+            return json;
+        }
     }
 
     private static JsonObject OptionsJson(CodeExtractorOptions o) => new()
@@ -481,6 +554,86 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
 
     // ------------------------------------------------------------------ drafts
 
+    // The draft ids used (case ignored): the latest in a batch walked in order, the others in runs sorted (case ignored) and
+    // searched by halving (run r holds 2^r batches, or none). A full batch is sorted and merged, with the full runs below the
+    // first empty one, into that one: each id moves once for each run it climbs, so a repository's hundreds of thousands of
+    // drafts take no insert into one long sorted list each.
+    private sealed class UsedIds
+    {
+        private const int Batch = 16;
+        private readonly string[] _batch = new string[Batch];
+        private int _batched;
+        private string[]?[] _runs = [];
+        private int _full;                                                     // bit r: run r holds its 2^r batches
+
+        // Adds `id`; false where it is used already.
+        public bool Add(string id)
+        {
+            if (Holds(id))
+            {
+                return false;
+            }
+
+            _batch[_batched++] = id;
+            if (_batched == Batch)
+            {
+                Merge();
+            }
+
+            return true;
+        }
+
+        private bool Holds(string id)
+        {
+            for (int i = 0; i < _batched; i++)
+            {
+                if (string.Equals(_batch[i], id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            for (int r = 0; r < _runs.Length; r++)
+            {
+                if ((_full & (1 << r)) != 0 && Array.BinarySearch(_runs[r]!, id, StringComparer.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void Merge()
+        {
+            Array.Sort(_batch, StringComparer.OrdinalIgnoreCase);
+            int target = System.Numerics.BitOperations.TrailingZeroCount(~_full);
+            if (target >= _runs.Length)
+            {
+                Array.Resize(ref _runs, target + 1);
+            }
+
+            var ids = _runs[target] ??= new string[Batch << target];
+            _batch.CopyTo(ids, 0);
+            int length = Batch;
+            for (int r = 0; r < target; r++)                                   // merged from the back: the ids so far first, run r's after
+            {
+                var run = _runs[r]!;
+                int a = length - 1, b = run.Length - 1, w = length + run.Length - 1;
+                for (; b >= 0; w--)
+                {
+                    ids[w] = a >= 0 && StringComparer.OrdinalIgnoreCase.Compare(ids[a], run[b]) > 0 ? ids[a--] : run[b--];
+                }
+
+                length += run.Length;
+            }
+
+            _full = (_full & ~((1 << target) - 1)) | (1 << target);
+            Array.Clear(_batch);
+            _batched = 0;
+        }
+    }
+
     private async Task WriteDraftsAsync(ITaskFamily family, CodeSource source, string output, ITaskVerifier? verifier, FamilyReport report, RunState state,
         IProgressReporter? progress, CancellationTokenSource stop, CancellationToken cancellationToken)
     {
@@ -490,7 +643,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             progress.Detail = () => report.Line;
         }
 
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new UsedIds();
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Options.EffectiveConcurrency, CancellationToken = cancellationToken };
         await Parallel.ForEachAsync(family.DraftAsync(source, cancellationToken), parallel, async (draft, token) =>
         {
@@ -737,7 +890,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
     private sealed class FamilyReport(ITaskFamily family)
     {
         private readonly Lock _gate = new();
-        private readonly Dictionary<string, long> _rowsRejected = new(StringComparer.Ordinal), _rejected = new(StringComparer.Ordinal);
+        private readonly ReasonCounts _rowsRejected = new(), _rejected = new();
         private long _rowsAsked, _rowsWritten, _drafts, _tasks, _unproven;
 
         public string Name => family.Name;
@@ -757,7 +910,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
                 long rejected;
                 lock (_gate)
                 {
-                    rejected = _rejected.Values.Sum();
+                    rejected = _rejected.Sum();
                 }
 
                 return string.Create(CultureInfo.InvariantCulture, $"{Interlocked.Read(ref _tasks)} kept, {Interlocked.Read(ref _unproven)} unproven, {rejected} rejected");
@@ -774,7 +927,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         {
             lock (_gate)
             {
-                _rowsRejected[why] = _rowsRejected.GetValueOrDefault(why) + 1;
+                _rowsRejected.Add(why);
             }
         }
 
@@ -788,7 +941,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         {
             lock (_gate)
             {
-                _rejected[why] = _rejected.GetValueOrDefault(why) + 1;
+                _rejected.Add(why);
             }
         }
 
@@ -803,8 +956,8 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         private void Fill()
         {
             Json["files"] = Files;
-            Json["rows"] = new JsonObject { ["asked"] = _rowsAsked, ["written"] = _rowsWritten, ["rejected"] = Counts(_rowsRejected), ["path"] = RowsPath };
-            Json["drafts"] = new JsonObject { ["asked"] = _drafts, ["tasks"] = _tasks, ["unproven"] = _unproven, ["rejected"] = Counts(_rejected) };
+            Json["rows"] = new JsonObject { ["asked"] = _rowsAsked, ["written"] = _rowsWritten, ["rejected"] = _rowsRejected.Json(), ["path"] = RowsPath };
+            Json["drafts"] = new JsonObject { ["asked"] = _drafts, ["tasks"] = _tasks, ["unproven"] = _unproven, ["rejected"] = _rejected.Json() };
         }
     }
 }
