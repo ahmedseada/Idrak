@@ -240,8 +240,19 @@ public static class PretrainedFamilies
 
         // Qwen: layer i has experts unless listed in mlp_only_layers, and when (i + 1) is a multiple of decoder_sparse_step.
         int step = Math.Max(1, (int?)c["decoder_sparse_step"] ?? 1);
-        var dense = c["mlp_only_layers"] is JsonArray only ? only.Select(l => (int)l!).ToHashSet() : [];
-        bool[] layers = [.. Enumerable.Range(0, spec.Layers).Select(i => !dense.Contains(i) && (i + 1) % step == 0)];
+        var dense = new bool[spec.Layers];                                 // the file's indices: those past the layers mean none
+        if (c["mlp_only_layers"] is JsonArray only)
+        {
+            foreach (var l in only)
+            {
+                if ((int)l! is int index && (uint)index < (uint)dense.Length)
+                {
+                    dense[index] = true;
+                }
+            }
+        }
+
+        bool[] layers = [.. Enumerable.Range(0, spec.Layers).Select(i => !dense[i] && (i + 1) % step == 0)];
         if ((double?)c["router_jitter_noise"] is > 0)
         {
             notes.Add("router_jitter_noise (noise on the router's scores while training) is not applied.");
@@ -657,16 +668,27 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 internal sealed class LoadProgress
 {
     private readonly IProgress<PretrainedLoadProgress> _progress;
-    private readonly Dictionary<string, long> _sizes;
+    private readonly ITensorStore _reader;                                // each tensor's size asked of it as it is begun
+    private readonly int _count;
     private readonly long _total;
     private int _tensors;
     private long _values;
 
-    private LoadProgress(IProgress<PretrainedLoadProgress> progress, Dictionary<string, long> sizes, long total)
+    private LoadProgress(IProgress<PretrainedLoadProgress> progress, ITensorStore reader, int count, long total)
     {
-        _progress = progress;
-        _sizes = sizes;
-        _total = total;
+        (_progress, _reader, _count, _total) = (progress, reader, count, total);
+    }
+
+    // The values of a tensor of `shape` (a dimension below 0 counts as none).
+    private static long Size(int[] shape)
+    {
+        long size = 1;
+        foreach (int dimension in shape)
+        {
+            size *= Math.Max(0, dimension);
+        }
+
+        return size;
     }
 
     /// <summary>The progress of a load from <paramref name="reader"/> told to <paramref name="progress"/>, or null when none listens (no work then).</summary>
@@ -677,34 +699,28 @@ internal sealed class LoadProgress
             return null;
         }
 
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+        int count = 0;
         long total = 0;
         foreach (var name in reader.Names)
         {
-            long size = 1;
-            foreach (int dimension in reader.ShapeOf(name))
-            {
-                size *= Math.Max(0, dimension);
-            }
-
-            sizes[name] = size;
-            total += size;
+            count++;
+            total += Size(reader.ShapeOf(name));
         }
 
-        return new LoadProgress(progress, sizes, total);
+        return new LoadProgress(progress, reader, count, total);
     }
 
     /// <summary>Nothing read yet.</summary>
-    public void Begin() => _progress.Report(new PretrainedLoadProgress(0, _sizes.Count, 0, _total));
+    public void Begin() => _progress.Report(new PretrainedLoadProgress(0, _count, 0, _total));
 
     /// <summary>The stored tensor <paramref name="stored"/> is begun (the ones before it are read).</summary>
     public void Read(string stored)
     {
         _tensors++;
-        _values += _sizes.GetValueOrDefault(stored);
-        _progress.Report(new PretrainedLoadProgress(_tensors, _sizes.Count, _values, _total));
+        _values += _reader.Contains(stored) ? Size(_reader.ShapeOf(stored)) : 0;
+        _progress.Report(new PretrainedLoadProgress(_tensors, _count, _values, _total));
     }
 
     /// <summary>Every tensor read (those the model does not use too).</summary>
-    public void End() => _progress.Report(new PretrainedLoadProgress(_sizes.Count, _sizes.Count, _total, _total));
+    public void End() => _progress.Report(new PretrainedLoadProgress(_count, _count, _total, _total));
 }

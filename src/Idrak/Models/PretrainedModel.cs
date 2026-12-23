@@ -68,7 +68,7 @@ public sealed record ModelFiles
     public bool AddBosToken { get; init; }
 
     /// <summary>More files to copy into the model folder, by the name they get there (preprocessor_config.json, for example).</summary>
-    public IReadOnlyDictionary<string, string> Extra { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Extra { get; init; } = OrderedNames<string>.Empty;
 }
 
 /// <summary>Settings for <see cref="PretrainedModel.Create"/>.</summary>
@@ -656,14 +656,14 @@ public sealed class PretrainedModel : IDisposable
         }
 
         // The parts stored beside the decoder (an audio encoder): each part handed over asked whether the config has it.
-        var partTensors = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        var partTensors = new List<(string Kind, IReadOnlySet<string> Owned)>();   // by kind (a later part of a kind over an earlier), walked
         var partsRead = new List<IModelPart>();
         foreach (var part in options.ModelParts)
         {
             if (part.In(config))
             {
                 var owned = part.StoredTensors(new ModelPartCheckpoint(name, config, reader, folder, () => format.Open(folder), notes));
-                partTensors[part.Kind] = owned;
+                PartTensorNames.Put(partTensors, part.Kind, owned);
                 weights.Used.UnionWith(owned);
                 partsRead.Add(part);
             }
@@ -677,8 +677,8 @@ public sealed class PretrainedModel : IDisposable
 
         // A vision part's and the other parts' trained modules (modules_to_save) are kept beside the merged weights, for
         // CreateVisionEncoder and OpenPart.
-        var partStored = partTensors.Values.SelectMany(t => t).ToHashSet(StringComparer.Ordinal);
-        adapter?.CheckModulesToSave((vision?.StoredTensors ?? Enumerable.Empty<string>()).Concat(partStored).ToHashSet(StringComparer.Ordinal));
+        var partStored = PartTensorNames.Names(partTensors.Select(p => p.Owned));
+        adapter?.CheckModulesToSave([.. vision?.StoredTensors ?? Enumerable.Empty<string>(), .. partStored]);
         var visionTensors = adapter?.Tensors(vision?.StoredTensors);
         var partTrained = adapter?.Tensors(partStored);
         if (adapter is not null)
@@ -708,7 +708,7 @@ public sealed class PretrainedModel : IDisposable
 
         foreach (var (kind, owned) in partTensors)
         {
-            model._partTensors[kind] = owned;
+            PartTensorNames.Put(model._partTensors, kind, owned);
         }
 
         model._modelParts.AddRange(partsRead);
@@ -950,8 +950,11 @@ public sealed class PretrainedModel : IDisposable
     // The trained vision tensors (a vision part's fine-tuned modules), by their checkpoint names, in the checkpoint's layout.
     private readonly Dictionary<string, (int[] Shape, float[] Values)> _vision = new(StringComparer.Ordinal);
 
-    // The parts stored beside the decoder (ModelParts), by kind: the checkpoint tensors each owns.
-    private readonly Dictionary<string, IReadOnlySet<string>> _partTensors = new(StringComparer.Ordinal);
+    // The parts stored beside the decoder (ModelParts), by kind in the order read: the checkpoint tensors each owns (a few, walked).
+    private readonly List<(string Kind, IReadOnlySet<string> Owned)> _partTensors = [];
+
+    // The kinds of the parts read, in their order.
+    private IEnumerable<string> PartKinds => _partTensors.Select(p => p.Kind);
 
     // The parts the model was read with (PretrainedOptions.ModelParts that its config has), in their order.
     private readonly List<IModelPart> _modelParts = [];
@@ -977,7 +980,7 @@ public sealed class PretrainedModel : IDisposable
     /// The kinds of the parts stored beside the decoder that an <see cref="IModelPart"/> read ("audio"): their
     /// tensors count as used, every save carries them, and <see cref="OpenPart"/> opens each as a soft-part source.
     /// </summary>
-    public IReadOnlyCollection<string> Parts => _partTensors.Keys;
+    public IReadOnlyCollection<string> Parts => [.. PartKinds];
 
     /// <summary>The names (as the checkpoint stores them) of the parts' trained tensors the model carries (<see cref="KeepTrainedParts"/>).</summary>
     public IReadOnlyCollection<string> TrainedPartTensors => _parts.Keys;
@@ -994,9 +997,9 @@ public sealed class PretrainedModel : IDisposable
         int kept = 0;
         foreach (var (name, shape, values) in tensors)
         {
-            if (!_partTensors.Values.Any(owned => owned.Contains(name)))
+            if (!_partTensors.Any(p => p.Owned.Contains(name)))
             {
-                throw new ArgumentException($"'{name}' is not a tensor of the model's parts ({(_partTensors.Count == 0 ? "it has none" : string.Join(", ", _partTensors.Keys))}).", nameof(tensors));
+                throw new ArgumentException($"'{name}' is not a tensor of the model's parts ({(_partTensors.Count == 0 ? "it has none" : string.Join(", ", PartKinds))}).", nameof(tensors));
             }
 
             _parts[name] = ([.. shape], values);
@@ -1015,9 +1018,9 @@ public sealed class PretrainedModel : IDisposable
     public ITrainableSoftParts OpenPart(string kind, Device? device = null, IFeatureCache? cache = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(kind);
-        if (!_partTensors.ContainsKey(kind))
+        if (!PartKinds.Contains(kind, StringComparer.Ordinal))
         {
-            throw new InvalidOperationException($"The model has no '{kind}' part ({(_partTensors.Count == 0 ? "none" : string.Join(", ", _partTensors.Keys))}).");
+            throw new InvalidOperationException($"The model has no '{kind}' part ({(_partTensors.Count == 0 ? "none" : string.Join(", ", PartKinds))}).");
         }
 
         var part = PartOfKind(_modelParts, kind);                          // the part the model was read with
@@ -1088,11 +1091,13 @@ public sealed class PretrainedModel : IDisposable
 
     private void ImportVision(IVisionTuningPart tuning, IVisionEncoder encoder)
     {
-        var tensors = _vision.ToDictionary(p => p.Key, p => Tensor.From(p.Value.Values, p.Value.Shape, Idrak.Abstraction.Device.Cpu), StringComparer.Ordinal);
+        // The trained tensors by name in the order kept (IVisionTuningPart.Import's table), the names it took sorted once.
+        var tensors = new OrderedNames<Tensor>(_vision.Select(p => KeyValuePair.Create(p.Key, Tensor.From(p.Value.Values, p.Value.Shape, Idrak.Abstraction.Device.Cpu))));
         try
         {
-            var taken = tuning.Import(encoder, tensors).ToHashSet(StringComparer.Ordinal);
-            var left = _vision.Keys.Where(k => !taken.Contains(k)).Order(StringComparer.Ordinal).ToList();
+            string[] taken = [.. tuning.Import(encoder, tensors)];
+            Array.Sort(taken, StringComparer.Ordinal);
+            var left = _vision.Keys.Where(k => Array.BinarySearch(taken, k, StringComparer.Ordinal) < 0).Order(StringComparer.Ordinal).ToList();
             if (left.Count > 0)
             {
                 throw new InvalidDataException($"{left.Count} trained vision tensors fit no part the vision family {Vision!.Family} trains (for example {string.Join(", ", left.Take(3))}).");
@@ -1146,8 +1151,8 @@ public sealed class PretrainedModel : IDisposable
     /// </summary>
     public int AddAdapters(int rank, float alpha, IEnumerable<string>? targets, int seed = 0, bool dora = false)
     {
-        var names = (targets ?? NetworkParts.AdapterTargets).ToHashSet(StringComparer.Ordinal);
-        Func<IAdaptableLinear, bool> chosen = l => l.Name is { } name && names.Contains(name) && l is not ITiedWeights { WeightsOf: not null };
+        string[] names = [.. targets ?? NetworkParts.AdapterTargets];        // a few projections' names, walked
+        Func<IAdaptableLinear, bool> chosen = l => l.Name is { } name && names.Contains(name, StringComparer.Ordinal) && l is not ITiedWeights { WeightsOf: not null };
         return dora ? Network.AddDora(rank, alpha, chosen, freezeBase: true, new Random(seed))
             : Network.AddLora(rank, alpha, chosen, freezeBase: true, new Random(seed));
     }
@@ -1283,7 +1288,7 @@ public sealed class PretrainedModel : IDisposable
     {
         Directory.CreateDirectory(folder);
         var tensors = new List<(string, int[], float[])>();
-        var modules = new SortedSet<string>(StringComparer.Ordinal);
+        var modules = new List<string>();                                  // sorted and made distinct once, for the config
         int rank = 0;
         float alpha = 0f;
         bool? dora = null;
@@ -1342,7 +1347,7 @@ public sealed class PretrainedModel : IDisposable
         {
             ["peft_type"] = peftType, ["task_type"] = "CAUSAL_LM", ["r"] = rank, ["lora_alpha"] = alpha, ["lora_dropout"] = 0.0,
             ["bias"] = "none", ["fan_in_fan_out"] = false, ["inference_mode"] = true, ["use_dora"] = dora == true,
-            ["target_modules"] = new JsonArray([.. modules.Select(m => (JsonNode)m)]),
+            ["target_modules"] = new JsonArray([.. PartTensorNames.Sorted(modules).Select(m => (JsonNode)m)]),
             ["base_model_name_or_path"] = (string?)Config["_name_or_path"] ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(Folder)),
         };
         if (_vision.Count > 0 || _parts.Count > 0)
@@ -1380,8 +1385,8 @@ public sealed class PretrainedModel : IDisposable
     public int LoadAdapter(string folder)
     {
         var config = PeftAdapterConfig.Read(folder);
-        var partStored = _partTensors.Values.SelectMany(t => t).ToHashSet(StringComparer.Ordinal);
-        config.CheckModulesToSave((Vision?.StoredTensors ?? Enumerable.Empty<string>()).Concat(partStored).ToHashSet(StringComparer.Ordinal));
+        var partStored = PartTensorNames.Names(_partTensors.Select(p => p.Owned));
+        config.CheckModulesToSave([.. Vision?.StoredTensors ?? Enumerable.Empty<string>(), .. partStored]);
         using var reader = SafeTensorsReader.Open(Path.Combine(folder, "adapter_model.safetensors"));
         var found = new List<(Module Module, IAdaptableLinear Layer, string A, string B, string? Magnitude)>();
         var used = new HashSet<string>(StringComparer.Ordinal);
@@ -1503,7 +1508,7 @@ public sealed class PretrainedModel : IDisposable
             : _vision.TryGetValue(name, out var kept) ? Trained(name, kept.Shape, () => kept.Values)
             : FromCheckpoint(name)).ToList();
         // The parts' tensors: the kept trained ones (KeepTrainedParts), else the checkpoint's, as stored.
-        var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
+        var partTensors = _partTensors.SelectMany(p => p.Owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
             _parts.TryGetValue(name, out var kept) ? Trained(name, kept.Shape, () => kept.Values) : FromCheckpoint(name)).ToList();
         WriteTensors(folder, [.. visionTensors, .. partTensors], values, types);
         string target = Path.GetFullPath(folder);
@@ -1675,4 +1680,44 @@ public sealed class PretrainedModel : IDisposable
     /// <summary>The decoder layers on the device now (<see cref="Placement"/> at load; a placement following the memory moves them at step boundaries), or null when not placed.</summary>
     public int? DeviceLayersNow => Network.Children().Select(m => m switch { DecoderBlock b => b.Layers, LazyLayer l => l.Layers, _ => null })
         .FirstOrDefault(l => l is not null)?.DeviceLayers;
+}
+
+// A model's parts' stored tensors kept by kind (a later part of a kind over an earlier one, as a table by kind keeps it), and
+// their names once each: lists walked, a few parts.
+internal static class PartTensorNames
+{
+    // `value` for `kind` in `parts`: in the place of an earlier one of that kind, else after the rest.
+    public static void Put<T>(List<(string, T)> parts, string kind, T value)
+    {
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (string.Equals(parts[i].Item1, kind, StringComparison.Ordinal))
+            {
+                parts[i] = (kind, value);
+                return;
+            }
+        }
+
+        parts.Add((kind, value));
+    }
+
+    // Every name of `sets`, once each, sorted (ordinal).
+    public static string[] Names(IEnumerable<IEnumerable<string>> sets) => Sorted(sets.SelectMany(s => s));
+
+    // `names` once each, sorted (ordinal): sorted once, then each name kept where it differs from the one before.
+    public static string[] Sorted(IEnumerable<string> names)
+    {
+        var all = names.ToArray();
+        Array.Sort(all, StringComparer.Ordinal);
+        int kept = 0;
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (kept == 0 || !string.Equals(all[kept - 1], all[i], StringComparison.Ordinal))
+            {
+                all[kept++] = all[i];
+            }
+        }
+
+        return all[..kept];
+    }
 }

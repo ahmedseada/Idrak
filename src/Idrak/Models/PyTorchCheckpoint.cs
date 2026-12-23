@@ -456,11 +456,9 @@ public sealed class PyTorchCheckpointReader : ITensorStore
     // The restricted pickle machine (protocols 2 to 5, the opcodes torch.save writes).
     private sealed class Unpickler(byte[] data, string path)
     {
-        private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal)
-        {
-            "collections.OrderedDict", "torch._utils._rebuild_tensor_v2", "torch._utils._rebuild_tensor", "torch._utils._rebuild_parameter",
-            "torch._utils._rebuild_parameter_with_state", "builtins.dict", "builtins.list", "builtins.tuple",
-        };
+        // The globals a checkpoint may name (a fixed switch: any other is refused, so a pickle runs nothing else).
+        private static bool Allowed(string global) => global is "collections.OrderedDict" or "torch._utils._rebuild_tensor_v2" or "torch._utils._rebuild_tensor"
+            or "torch._utils._rebuild_parameter" or "torch._utils._rebuild_parameter_with_state" or "builtins.dict" or "builtins.list" or "builtins.tuple";
 
         private readonly List<object?> _stack = [];
         private readonly Dictionary<long, object?> _memo = [];
@@ -533,7 +531,7 @@ public sealed class PyTorchCheckpointReader : ITensorStore
             }
 
             string full = module + "." + name;
-            if (!Allowed.Contains(full))
+            if (!Allowed(full))
             {
                 throw new InvalidDataException($"{path}: the pickle names '{full}', which is not on the reader's allowlist (tensors, their storages and "
                     + "dictionaries); it is not run. Convert the checkpoint to safetensors if it is one you trust.");

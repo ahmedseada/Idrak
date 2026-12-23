@@ -158,10 +158,12 @@ internal sealed record PeftAdapterConfig(int Rank, float Alpha, float Scale, boo
             return tensors;
         }
 
-        var names = stored as IReadOnlySet<string> ?? stored.ToHashSet(StringComparer.Ordinal);
+        // The names asked, sorted once and searched by halving while the file's tensors are walked in its order.
+        var names = stored.ToArray();
+        Array.Sort(names, StringComparer.Ordinal);
         foreach (var (key, info) in reader.Tensors)
         {
-            if (key.StartsWith(Prefix, StringComparison.Ordinal) && names.Contains(key[Prefix.Length..]))
+            if (key.StartsWith(Prefix, StringComparison.Ordinal) && Array.BinarySearch(names, key[Prefix.Length..], StringComparer.Ordinal) >= 0)
             {
                 tensors[key[Prefix.Length..]] = ([.. info.Shape], reader.Read(key));
                 used.Add(key);

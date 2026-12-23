@@ -453,11 +453,8 @@ public sealed class PretrainedEncoderModel : IDisposable
             }
         }
 
-        var byKind = new Dictionary<string, EncoderHead>(StringComparer.Ordinal);
-        foreach (var head in heads)
-        {
-            byKind[head.Kind] = head;
-        }
+        // By kind, in the checkpoint's order (a later head of a kind over an earlier one): a few, walked.
+        var byKind = new OrderedNames<EncoderHead>(heads.Select(head => KeyValuePair.Create(head.Kind, head)));
 
         var tokenizer = PretrainedTokenizers.TryLoad(prepared, options.Tokenizer);
         return new PretrainedEncoderModel(prepared, config, name, encoder, byKind, pooler, tokenizer, notes);
