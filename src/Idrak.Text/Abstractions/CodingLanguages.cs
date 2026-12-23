@@ -303,7 +303,7 @@ public static class CodingLanguages
     {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(match);
-        var skip = new HashSet<string>(skipped ?? [], StringComparer.OrdinalIgnoreCase) { ".git" };
+        string[] skip = [".git", .. skipped ?? []];                  // walked in order, case ignored
         var level = new List<string> { workspace };
         for (int d = 0; d <= depth && level.Count > 0; d++)
         {
@@ -331,12 +331,31 @@ public static class CodingLanguages
                 }
 
                 Array.Sort(folders, StringComparer.Ordinal);
-                next.AddRange(folders.Where(f => !skip.Contains(Path.GetFileName(f))));
+                foreach (string found in folders)
+                {
+                    if (!Skips(skip, Path.GetFileName(found)))
+                    {
+                        next.Add(found);
+                    }
+                }
             }
 
             level = next;
         }
 
         return null;
+
+        static bool Skips(string[] skip, string name)
+        {
+            foreach (string one in skip)
+            {
+                if (one.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

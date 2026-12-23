@@ -219,7 +219,7 @@ public sealed partial class CodingTools
     private readonly string _realRoot;                  // _root with every link along it followed
     private readonly CodingToolOptions _options;
     private readonly CommandLimits _limits;
-    private readonly HashSet<string> _ignored;
+    private readonly string[] _ignored;                 // IgnoredDirectories, walked in order, case ignored
     private readonly Lazy<string?> _notice;
 
     private static readonly ICommandSandbox ProcessSandbox = new ProcessCommandSandbox();
@@ -265,7 +265,7 @@ public sealed partial class CodingTools
         IgnoredDirectories = _options.IgnoredDirectories ?? CodingLanguages.Merge(
             [CodingToolOptions.LanguageFreeIgnoredDirectories.Take(1).ToList(), .. languages.Select(l => l.IgnoredDirectories), .. languages.Select(l => l.LinkedDirectories),
              CodingToolOptions.LanguageFreeIgnoredDirectories.Skip(1).ToList()], StringComparer.OrdinalIgnoreCase);
-        _ignored = new HashSet<string>(IgnoredDirectories, StringComparer.OrdinalIgnoreCase);
+        _ignored = [.. IgnoredDirectories];
         string choice = string.IsNullOrWhiteSpace(_options.Languages) ? CodingLanguages.DefaultChoice : _options.Languages.Trim();
         _notice = new Lazy<string?>(() => choice.Equals(CodingLanguages.None, StringComparison.OrdinalIgnoreCase) ? null
             : CodingLanguages.Notice(_root, languages, _options.AvailableLanguages, _options.DetectionDepth));
@@ -342,13 +342,15 @@ public sealed partial class CodingTools
         All = [.. tools.Select(FailsOnError)];
     }
 
-    // The files the task has read or written (CodingToolOptions.ReadBeforeEdit), by their full paths.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _seen = new(StringComparer.Ordinal);
+    // The files the task has read or written (CodingToolOptions.ReadBeforeEdit), by their full paths, each once.
+    private readonly List<string> _seen = [];
 
     // The files read in the current reply (BeginReply): their text has not reached the model yet. And the edits whose
-    // old_text was not found, by file, this task (the second one leads its error with write_file).
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _readNow = new(StringComparer.Ordinal);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _missed = new(StringComparer.Ordinal);
+    // old_text was not found, by file, this task (the second one leads its error with write_file). Like _seen, the files
+    // one task touches (few), walked in order (paths compared ordinal) under _filesGate.
+    private readonly List<string> _readNow = [];
+    private readonly List<(string Path, int Misses)> _missed = [];
+    private readonly Lock _filesGate = new();
     private volatile bool _replies;
 
     /// <summary>
@@ -357,9 +359,12 @@ public sealed partial class CodingTools
     /// </summary>
     public void ForgetReads()
     {
-        _seen.Clear();
-        _readNow.Clear();
-        _missed.Clear();
+        lock (_filesGate)
+        {
+            _seen.Clear();
+            _readNow.Clear();
+            _missed.Clear();
+        }
     }
 
     /// <summary>
@@ -371,12 +376,24 @@ public sealed partial class CodingTools
     public void BeginReply()
     {
         _replies = true;
-        foreach (var full in _readNow.Keys)
+        lock (_filesGate)
         {
-            _seen[full] = 0;
-        }
+            foreach (var full in _readNow)
+            {
+                AddOnce(_seen, full);
+            }
 
-        _readNow.Clear();
+            _readNow.Clear();
+        }
+    }
+
+    // `full` added to `files` unless it is there (under _filesGate).
+    private static void AddOnce(List<string> files, string full)
+    {
+        if (!files.Contains(full))
+        {
+            files.Add(full);
+        }
     }
 
     // `answer` (read_file's or write_file's), with the file marked as seen when it is not an error: a written file at once
@@ -385,13 +402,9 @@ public sealed partial class CodingTools
     {
         if (!answer.StartsWith(ErrorPrefix, StringComparison.Ordinal) && Resolve(path, out string full) is null)
         {
-            if (read && _replies && !_seen.ContainsKey(full))
+            lock (_filesGate)
             {
-                _readNow[full] = 0;
-            }
-            else
-            {
-                _seen[full] = 0;
+                AddOnce(read && _replies && !_seen.Contains(full) ? _readNow : _seen, full);
             }
         }
 
@@ -401,12 +414,23 @@ public sealed partial class CodingTools
     // The refusal of an edit of a file the task has not read or written (or read only in this reply), or null.
     private string? Unread(string path)
     {
-        if (!_options.ReadBeforeEdit || Resolve(path, out string full) is not null || !File.Exists(full) || _seen.ContainsKey(full))
+        if (!_options.ReadBeforeEdit || Resolve(path, out string full) is not null || !File.Exists(full))
         {
             return null;
         }
 
-        return _readNow.ContainsKey(full)
+        bool seen, readNow;
+        lock (_filesGate)
+        {
+            (seen, readNow) = (_seen.Contains(full), _readNow.Contains(full));
+        }
+
+        if (seen)
+        {
+            return null;
+        }
+
+        return readNow
             ? $"{ErrorPrefix}edit_file was written in the same reply as read_file for {path}, before its text was seen: edit it in your next reply, from read_file's result."
             : $"{ErrorPrefix}read {path} first (read_file): this task has not read it, and edit_file needs its exact text as it is now.";
     }
@@ -644,7 +668,7 @@ public sealed partial class CodingTools
                 string hint = Count(Collapse(text), Collapse(find)) > 0
                     ? " It matches when whitespace is ignored: copy the exact indentation and line breaks from the file."
                     : " That text is not in the file: copy old_text from the file's text, not from memory.";
-                if (_missed.AddOrUpdate(full, 1, (_, n) => n + 1) > 1)
+                if (Missed(full) > 1)
                 {
                     // The second miss on the file this task: writing it whole is the surer way.
                     return $"Error: old_text was not found in {path} again: use write_file with {path}'s complete new content instead (its text is below). "
@@ -682,8 +706,38 @@ public sealed partial class CodingTools
     {
         var write = edit.Write;
         WriteKeepingBom(write.FullPath, write.Content);
-        _missed.TryRemove(write.FullPath, out _);
+        lock (_filesGate)
+        {
+            for (int i = 0; i < _missed.Count; i++)
+            {
+                if (_missed[i].Path == write.FullPath)
+                {
+                    _missed.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+
         return Edited(write.Path, write.FullPath, write.Previous!, edit.At, edit.Replacement, edit.What);
+    }
+
+    // An edit of `full` whose old_text was not found, counted: the misses on the file this task, this one included.
+    private int Missed(string full)
+    {
+        lock (_filesGate)
+        {
+            for (int i = 0; i < _missed.Count; i++)
+            {
+                if (_missed[i].Path == full)
+                {
+                    _missed[i] = (full, _missed[i].Misses + 1);
+                    return _missed[i].Misses;
+                }
+            }
+
+            _missed.Add((full, 1));
+            return 1;
+        }
     }
 
     // The write policy's refusal of `write` as the model reads it, or null when it may be written.
@@ -1208,7 +1262,9 @@ public sealed partial class CodingTools
             yield break;
         }
 
-        var walked = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) { real };
+        // The real paths of the folders walked, sorted (case ignored on Windows), each new one put in its place.
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var walked = new List<string> { real };
         var pending = new Stack<(string Path, string Real)>();
         pending.Push((folder, real));
         while (pending.Count > 0)
@@ -1244,12 +1300,54 @@ public sealed partial class CodingTools
                 {
                     yield return entry.FullName;
                 }
-                else if (!_ignored.Contains(entry.Name) && walked.Add(entryReal))
+                else if (!Ignored(entry.Name) && Walks(walked, entryReal, comparison))
                 {
                     pending.Push((entry.FullName, entryReal));
                 }
             }
         }
+    }
+
+    // Whether a folder of that name is skipped (IgnoredDirectories, case ignored).
+    private bool Ignored(string name)
+    {
+        foreach (string ignored in _ignored)
+        {
+            if (ignored.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether the folder of real path `real` is walked now: false when it was (searched by halving in `walked`, sorted by
+    // `comparison`), else it is put in its place.
+    private static bool Walks(List<string> walked, string real, StringComparison comparison)
+    {
+        int low = 0, high = walked.Count - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            int order = string.Compare(walked[middle], real, comparison);
+            if (order == 0)
+            {
+                return false;
+            }
+
+            if (order < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        walked.Insert(low, real);
+        return true;
     }
 
     private static JsonObject Schema(params (string Name, string Type, string Description, bool Required)[] properties)

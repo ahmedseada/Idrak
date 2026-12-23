@@ -663,7 +663,7 @@ public sealed class CodingAgent(IChatModel model, AgentOptions? options = null)
     public static ToolCallContext CallContext(IChatTemplate? template, IReadOnlyList<ToolDefinition> tools)
     {
         ArgumentNullException.ThrowIfNull(tools);
-        return new ToolCallContext(template ?? UnknownTemplate.Instance, tools, tools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal));
+        return new ToolCallContext(template ?? UnknownTemplate.Instance, tools, tools.Select(t => t.Name).ToArray());   // walked in order, ordinal
     }
 
     /// <summary>
@@ -724,10 +724,10 @@ public sealed class CodingAgent(IChatModel model, AgentOptions? options = null)
             return arguments;
         }
 
-        var required = schema["required"] is JsonArray list ? list.Select(n => n?.ToString()).ToHashSet(StringComparer.Ordinal) : null;
+        var required = schema["required"] as JsonArray;
         foreach (var (name, _) in properties)
         {
-            if (required is null || required.Count == 0 || required.Contains(name))
+            if (required is null || required.Count == 0 || required.Any(n => n?.ToString() == name))
             {
                 arguments[name] = "...";
             }
