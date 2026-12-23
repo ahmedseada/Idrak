@@ -22,7 +22,7 @@ namespace Idrak.Data.Abstractions;
 /// </summary>
 public sealed class DatasetSpec
 {
-    private DatasetSpec(string source, Dictionary<string, string> options)
+    private DatasetSpec(string source, IReadOnlyDictionary<string, string> options)
     {
         Source = source;
         Options = options;
@@ -40,7 +40,7 @@ public sealed class DatasetSpec
     /// <summary>Reads <c>source?name=value&amp;name=value</c>.</summary>
     public static DatasetSpec Parse(string text)
     {
-        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var options = new List<KeyValuePair<string, string>>();                 // in order; a name again (any case) over the earlier
         int question = text.IndexOf('?', StringComparison.Ordinal);
         bool isUrl = text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
         string source = text;
@@ -48,36 +48,39 @@ public sealed class DatasetSpec
         {
             // A URL keeps its own query unless the part after '?' holds only options this class knows.
             var pairs = text[(question + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split('=', 2)).ToList();
-            if (!isUrl || pairs.All(p => Known.Contains(p[0])))
+            if (!isUrl || pairs.All(p => IsKnown(p[0])))
             {
                 source = text[..question];
                 foreach (var pair in pairs)
                 {
-                    options[pair[0]] = pair.Length > 1 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "true";
+                    options.Add(new(pair[0], pair.Length > 1 ? Uri.UnescapeDataString(pair[1].Replace('+', ' ')) : "true"));
                 }
             }
         }
 
-        return new DatasetSpec(source.Trim(), options);
+        return new DatasetSpec(source.Trim(), new CaselessOptions(options));
     }
 
     /// <summary>Reads a JSON object: {"source": "...", "split": "...", "weight": 2, ...}.</summary>
     public static DatasetSpec FromJson(JsonObject json)
     {
-        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var options = new List<KeyValuePair<string, string>>();                 // in order; a name again (any case) over the earlier
         foreach (var (key, value) in json)
         {
             if (key != "source" && value is not null)
             {
-                options[key] = value is JsonValue v && v.TryGetValue<string>(out var s) ? s : value.ToJsonString();
+                options.Add(new(key, value is JsonValue v && v.TryGetValue<string>(out var s) ? s : value.ToJsonString()));
             }
         }
 
-        return new DatasetSpec((string?)json["source"] ?? throw new InvalidDataException("A recipe source needs \"source\"."), options);
+        return new DatasetSpec((string?)json["source"] ?? throw new InvalidDataException("A recipe source needs \"source\"."), new CaselessOptions(options));
     }
 
-    private static readonly HashSet<string> Known = new(["config", "split", "files", "max_files", "revision", "ref", "release", "asset", "take", "skip", "weight",
-        "text", "columns", "system", "user", "assistant", "format", "json_property", "documents"], StringComparer.OrdinalIgnoreCase);
+    // The built-in option names, in order, found ignoring case.
+    private static readonly CaselessNames Known = new(["config", "split", "files", "max_files", "revision", "ref", "release", "asset", "take", "skip", "weight",
+        "text", "columns", "system", "user", "assistant", "format", "json_property", "documents"]);
+
+    private static bool IsKnown(string name) => Known.Contains(name);
 
     /// <summary>The options every source reads (or that the built-in sources read); a source adds its own with <see cref="IDatasetSource.Options"/>.</summary>
     public static IReadOnlyCollection<string> CommonOptions => Known;
