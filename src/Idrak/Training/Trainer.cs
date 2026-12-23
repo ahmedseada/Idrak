@@ -1104,10 +1104,10 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
         }
     }
 
-    private (double Loss, Dictionary<string, double> Metrics) Read(float[] values, int samples)
+    private (double Loss, NamedValues Metrics) Read(float[] values, int samples)
     {
         double n = Math.Max(samples, 1);
-        var metrics = new Dictionary<string, double>(Metrics.Count);
+        var metrics = new NamedValues(Metrics.Count);
         for (int i = 0; i < Metrics.Count; i++)
         {
             double mean = values[i + 1] / n;

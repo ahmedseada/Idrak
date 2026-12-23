@@ -6,6 +6,7 @@ using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
+using Idrak.Training;
 
 namespace Idrak.Text.Reinforcement;
 
@@ -347,7 +348,7 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
 
         var step = Session.Step(sequences, objective);
         int units = chosen.Sum(e => batch.Trajectories[e].Units);
-        var metrics = new Dictionary<string, double>(StringComparer.Ordinal)
+        var metrics = new NamedValues(4)
         {
             ["learning_rate"] = step.LearningRate,
             ["tokens_per_second"] = step.TokensPerSecond,
@@ -554,7 +555,7 @@ public sealed class LanguageModelPolicy : IPreferencePolicy<ChatObservation, Cha
             }
         }
 
-        var metrics = new Dictionary<string, double>(StringComparer.Ordinal) { ["pairs"] = _pairs.Count };
+        var metrics = new NamedValues(6) { ["pairs"] = _pairs.Count };
         if (rewarded > 0)
         {
             metrics["reward-margin"] = rewardSum / rewarded;

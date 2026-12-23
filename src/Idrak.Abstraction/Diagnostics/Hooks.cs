@@ -64,9 +64,12 @@ public sealed class ConsoleLogger(TelemetryLevel levels = TelemetryLevel.Trainin
         if (e.ValidationLoss is { } vl)
         {
             line.Append(CultureInfo.InvariantCulture, $"  val_loss {vl:F6}");
-            foreach (var (name, value) in e.ValidationMetrics ?? new Dictionary<string, double>())
+            if (e.ValidationMetrics is { } validation)
             {
-                line.Append(CultureInfo.InvariantCulture, $"  val_{name} {value:F4}");
+                foreach (var (name, value) in validation)
+                {
+                    line.Append(CultureInfo.InvariantCulture, $"  val_{name} {value:F4}");
+                }
             }
         }
 
