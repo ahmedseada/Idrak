@@ -214,6 +214,37 @@ internal abstract partial class Tests
             CountsLine($"{kernel}, {TiledHeads} heads x {TiledRows} rows (causal), head {TiledDim}, {perBlock} rows a block ({isa}; per row x seen position x dimension)", causal, one);
         }
 
+        // A decoding step's small kernels at a model of 2,048 values a row (16 query and 8 key/value heads of 128, a gated
+        // layer of 6,144), launched as the backend launches them: the residual's add and norm (a block a row), the heads'
+        // norm and rope into a float16 cache (a block a row: 16 query, 8 key and 8 value rows) and the gated activation (a
+        // block a 1,024 values): each one's waves and a wave's memory round trips, barriers, waits and instructions.
+        const int StepHidden = 2048, StepFfn = 6144, StepHeads = 16, StepKvHeads = 8, StepHeadDim = 128, StepCapacity = 64, StepPairs = StepHeadDim / 2;
+        void StepLine(string what, GcnRunResult run)
+        {
+            Check(run.Waves > 0 && run.Instructions > 0, $"{what}: ran no waves");
+            Console.WriteLine(FormattableString.Invariant(
+                $"    {what} ({isa}): {run.Waves} waves; a wave's {run.Counts.MemoryRounds / (double)run.Waves:F1} memory round trips, {run.Counts.Barriers / (double)run.Waves:F1} barriers, {run.Counts.Waits / (double)run.Waves:F1} waits, {run.Instructions / (double)run.Waves:F0} instructions"));
+        }
+
+        _ = RowsOnGcn([RowsRandom(random, StepHidden, 1f), RowsRandom(random, StepHidden, 1f), new float[StepHidden], RowsRandom(random, StepHidden, 0.5f), new float[StepHidden]],
+            (m, a) => one[0] = DecodingDispatch("add_rms_norm_affine_f32", isa, m, (1, 1, 1), 1, a[0], a[1], a[2], a[3], a[4], StepHidden, Bits(1e-6f), Bits(0f), 1));
+        StepLine($"add_rms_norm_affine_f32 1x{StepHidden}, a block", one[0]);
+        int gatedBlocks = (StepFfn + 1023) / 1024;
+        _ = RowsOnGcn([RowsRandom(random, StepFfn, 2f), RowsRandom(random, StepFfn, 1f), new float[StepFfn]],
+            (m, a) => one[0] = DecodingDispatch("gated_silu_f32", isa, m, (gatedBlocks, 1, 1), 1, a[0], a[1], a[2], StepFfn));
+        StepLine($"gated_silu_f32 {StepFfn}, {gatedBlocks} blocks", one[0]);
+        const int StepRows = StepHeads + 2 * StepKvHeads;
+        _ = RowsOnGcn(
+            [
+                RowsRandom(random, StepHeads * StepHeadDim, 2f), RowsRandom(random, StepHeadDim, 0.5f), RowsRandom(random, StepKvHeads * StepHeadDim, 2f),
+                RowsRandom(random, StepHeadDim, 0.5f), RowsRandom(random, StepKvHeads * StepHeadDim, 1f), RowsRandom(random, 4 * StepPairs, 1f), RowsRandom(random, 4 * StepPairs, 1f),
+                [3f], [40f], new float[StepHeads * StepHeadDim], new float[StepKvHeads * StepCapacity * StepPairs], new float[StepKvHeads * StepCapacity * StepPairs],
+            ],
+            (m, a) => one[0] = DecodingPacked("norm_rope_heads_h", isa, m, (StepRows, 1, 1), 1, bytes => GcnKernels.PackNormRopeHeads(bytes, a[0], a[1], a[2], a[3], a[4], a[5],
+                a[6], a[7], a[8], a[9], a[10], a[11], StepHeadDim, 1e-6f, 0f, StepHeads, 1e-6f, 0f, StepKvHeads, 1, StepPairs, false, StepHeads, StepKvHeads, 1u | 4u,
+                StepCapacity, StepPairs)));
+        StepLine($"norm_rope_heads_h {StepHeads}+{StepKvHeads}+{StepKvHeads} rows of {StepHeadDim}, a block a row", one[0]);
+
         // Greedy sampling of 2 rows of 9,000 tokens (5 candidate blocks a row).
         const int Rows = 2, Vocabulary = 9000;
         int candidateBlocks = (Vocabulary + GcnKernels.CandidateSlice - 1) / GcnKernels.CandidateSlice, slots = candidateBlocks * GcnKernels.CandidateSlots;
