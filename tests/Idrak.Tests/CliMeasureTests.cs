@@ -6,6 +6,7 @@ using Idrak;
 using Idrak.Generation;
 using Idrak.Models;
 using Idrak.Text;
+using BenchFill = global::Idrak.Cli.Commands.Measure.BenchFill;
 using BenchSettle = global::Idrak.Cli.Commands.Measure.BenchSettle;
 using BenchTiming = global::Idrak.Cli.Commands.Measure.BenchTiming;
 
@@ -20,6 +21,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli measure: bench without a model runs the kernel benchmarks (JSON shape, cold and warm apart, the cold call's compiling, --save and --compare)", CliBenchKernels),
         ("cli measure: bench warm-up settles on a fake clock: the first call apart with the JIT's share of it, rounds until they agree and nothing compiles, the median", d => { CpuOnly(d); CliBenchSettle(); }),
         ("cli measure: bench usage errors exit with 2", d => { CpuOnly(d); CliBenchErrors(); }),
+        ("cli measure: bench with a model records its fill (the most runs, a whole generation every N runs of the prompt alone, the runs it added): the defaults, --fill-rounds and --fill-full-every, their variables", d => { CpuOnly(d); CliBenchFill(); }),
         ("cli measure: tuning show reads the CPU, CUDA and Vulkan caches; --reset clears one", d => { CpuOnly(d); CliTuningShow(); }),
         ("cli measure: profile --pass prompt holds the KV cache a generator of the model makes for its window (TextGenerator.ChosenCacheLayout: auto the precision gate's choice over the attention layers), the cache bench and run take, and names it", d => { CpuOnly(d); CliProfileCache(); }),
     ];
@@ -220,9 +222,39 @@ internal abstract partial class DesktopTests : Tests
             Check(MeasureIdrak(cache, "bench", "--warmup", "soon").Code == 2, "--warmup without a duration");
             Check(MeasureIdrak(cache, "bench", "--settle-rounds", "0").Code == 2, "--settle-rounds 0");
             Check(MeasureIdrak(cache, "bench", MeasureModel, "--warmup", "1s").Code == 2, "--warmup with a model");
+            Check(MeasureIdrak(cache, "bench", "--fill-rounds", "5").Error.Contains("--fill-rounds", StringComparison.Ordinal), "--fill-rounds without a model");
+            var full = MeasureIdrak(cache, "bench", MeasureModel, "-n", "1", "--tokens", "2", "--prompt-tokens", "4", "--fill-full-every", "0");
+            Check(full.Code == 2 && full.Error.Contains("--fill-full-every", StringComparison.Ordinal), $"--fill-full-every 0: {full.Code} {full.Error}");
             (int Code, string Output, string Error) bad = (0, "", "");
             WithEnvironment(new Dictionary<string, string?> { [BenchSettle.SettleVariable] = "lots" }, () => bad = MeasureIdrak(cache, "bench", "--kernels", "matmul"));
             Check(bad.Code == 2 && bad.Error.Contains(BenchSettle.SettleVariable), $"a bad {BenchSettle.SettleVariable} is a usage error naming it: {bad.Code} {bad.Error}");
+        }
+        finally
+        {
+            Directory.Delete(cache, true);
+        }
+    }
+
+    private static void CliBenchFill()
+    {
+        string cache = MeasureTemp();
+        try
+        {
+            string[] bench = ["bench", MeasureModel, "-n", "1", "--tokens", "2", "--prompt-tokens", "4", "-d", "cpu"];
+            var fill = IdrakJson(cache, bench)["settings"]!["fill"]!;
+            Check((int)fill["rounds"]! == BenchFill.Default.Rounds && (int)fill["full_every"]! == BenchFill.Default.FullEvery && (int)fill["runs"]! >= 0
+                  && (int)fill["prompt_alone"]! <= (int)fill["runs"]!, $"the defaults recorded, with the runs the fill added: {fill.ToJsonString()}");
+
+            JsonObject? set = null;
+            WithEnvironment(new Dictionary<string, string?> { [BenchFill.FullEveryVariable] = "4", [BenchFill.RoundsVariable] = "9" },
+                () => set = IdrakJson(cache, [.. bench, "--fill-rounds", "7"]));
+            var given = set!["settings"]!["fill"]!;
+            Check((int)given["rounds"]! == 7 && (int)given["full_every"]! == 4 && (int)given["runs"]! <= 7,
+                $"--fill-rounds wins over {BenchFill.RoundsVariable}; {BenchFill.FullEveryVariable} sets the other: {given.ToJsonString()}");
+
+            (int Code, string Output, string Error) bad = (0, "", "");
+            WithEnvironment(new Dictionary<string, string?> { [BenchFill.RoundsVariable] = "lots" }, () => bad = MeasureIdrak(cache, bench));
+            Check(bad.Code == 2 && bad.Error.Contains(BenchFill.RoundsVariable, StringComparison.Ordinal), $"a bad {BenchFill.RoundsVariable} is a usage error naming it: {bad.Code} {bad.Error}");
         }
         finally
         {

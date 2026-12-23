@@ -79,6 +79,21 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    /// <summary>
+    /// Whether a decoding step's tie (StepRetimes) is still re-timed in its chunks: a fill decodes for it
+    /// (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
+    /// </summary>
+    public override bool StepChoicesOpen
+    {
+        get
+        {
+            lock (_tuned)
+            {
+                return _steps.Pending(_stepCapture);
+            }
+        }
+    }
+
     // Opens the decoding step's re-time of `lanes` (the replay's winner first) for `key`: its code, or null where no place is
     // free, the device has no timestamps or this backend follows another (the winner then stands). Under the _tuned lock.
     private int? OpenStepLocked(VulkanTuneKey key, int[] lanes)

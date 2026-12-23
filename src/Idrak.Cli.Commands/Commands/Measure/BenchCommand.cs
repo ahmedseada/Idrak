@@ -57,6 +57,11 @@ internal sealed class BenchCommand : Command
         "      --settle-rounds N without a model: how many rounds in a row must agree (default 3; IDRAK_BENCH_SETTLE_ROUNDS)\n" +
         "      --warmup-round T  without a model: the shortest warm-up round, at least one call (default 100ms;\n" +
         "                        IDRAK_BENCH_WARMUP_ROUND)\n" +
+        "      --fill-rounds N   with a model: the most warm-up runs added while the device re-times its measured\n" +
+        "                        choices' ties in the real step or pass (default 1000; 0: none; IDRAK_BENCH_FILL_ROUNDS)\n" +
+        "      --fill-full-every N with a model: while only a prompt's ties are open, a fill run is the prompt alone,\n" +
+        "                        no decoding after it, and every Nth in a row a whole generation (default 32; 1: every\n" +
+        "                        run whole; IDRAK_BENCH_FILL_FULL_EVERY)\n" +
         "      --devices LIST    the same benchmark on several devices in one table: 'all' (every listed device)\n" +
         "                        or names, e.g. cpu,vulkan:0 (instead of --device)\n" +
         "      --draft MODEL     with a model: also time speculative decoding with MODEL drafting (a smaller model of\n" +
@@ -75,10 +80,13 @@ internal sealed class BenchCommand : Command
         "  idrak b big-model --draft small-model -d cuda:0";
 
     public override IReadOnlyCollection<string> ValueOptions =>
-        [.. ModelChoices.ValueOptions, ModelChoices.WeightsOption, "--prompt-tokens", "--tokens", "--num-ctx", "--kernels", "--repeat", "--save", "--compare", "--devices", "--draft", "--draft-tokens", .. WarmupOptions];
+        [.. ModelChoices.ValueOptions, ModelChoices.WeightsOption, "--prompt-tokens", "--tokens", "--num-ctx", "--kernels", "--repeat", "--save", "--compare", "--devices", "--draft", "--draft-tokens", .. WarmupOptions, .. FillOptions];
 
     // The kernel benchmarks' warm-up options (BenchSettle).
     private static readonly string[] WarmupOptions = ["--warmup", "--warmup-calls", "--settle", "--settle-rounds", "--warmup-round"];
+
+    // A model benchmark's fill options (BenchFill).
+    private static readonly string[] FillOptions = ["--fill-rounds", "--fill-full-every"];
 
     public override IReadOnlyCollection<string> Flags => ["--small"];
 
@@ -107,6 +115,11 @@ internal sealed class BenchCommand : Command
         if (model is not null && WarmupOptions.FirstOrDefault(o => context.Option(o) is not null) is { } warmup)
         {
             throw new UsageException($"{warmup} sets the kernel benchmarks' warm-up, which run without a model (a model's runs follow one warm-up generation).");
+        }
+
+        if (model is null && FillOptions.FirstOrDefault(o => context.Option(o) is not null) is { } fillOption)
+        {
+            throw new UsageException($"{fillOption} sets how a model's benchmark fills its device's choices; name a model, or leave it out for the kernel benchmarks.");
         }
 
         if (model is null && (context.Options("--adapter").Count > 0 || context.Option("--context") is not null || context.Option("--kv") is not null
@@ -242,8 +255,21 @@ internal sealed class BenchCommand : Command
         }
     }
 
-    // The most generations a warm-up adds while the device re-times choices (Backend.ChoicesOpen).
-    private const int FillRounds = 1000;
+    // A model benchmark's fill: each option, else its environment variable, else the default (BenchFill).
+    private static BenchFill Fill(CommandContext context)
+    {
+        int Whole(string option, string variable, int least, int otherwise)
+        {
+            (string? Text, string From) given = context.Option(option) is { } text ? (text, option)
+                : Environment.GetEnvironmentVariable(variable) is { } value && value.Trim().Length > 0 ? (value.Trim(), variable) : (null, option);
+            return given.Text is null ? otherwise
+                : int.TryParse(given.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) && number >= least ? number
+                : throw new UsageException($"{given.From} needs a whole number of at least {least}, not '{given.Text}'.");
+        }
+
+        var fallback = BenchFill.Default;
+        return new BenchFill(Whole("--fill-rounds", BenchFill.RoundsVariable, 0, fallback.Rounds), Whole("--fill-full-every", BenchFill.FullEveryVariable, 1, fallback.FullEvery));
+    }
 
     // Loads the model on the run's device, then times the prompt and the generation (median of the runs) and reads the device's memory.
     private static List<BenchResult> BenchModel(CommandContext context, string name, BenchRun run, JsonObject document)
@@ -281,17 +307,29 @@ internal sealed class BenchCommand : Command
 
         // A device that still re-times a measured choice's tie in the real step or pass (a decoding step's in its chunks, a
         // prompt's in its uses: Backend.ChoicesOpen) runs the measured runs' generations on until it has decided them, so the
-        // timed runs time the choices it keeps (at most FillRounds of them, a bound on a device that never settles).
-        int filled = 0;
-        while (device.Backend.ChoicesOpen && filled < FillRounds)
+        // timed runs time the choices it keeps (at most fill.Rounds of them, a bound on a device that never settles). While
+        // no open tie takes its samples in a decoding step (Backend.StepChoicesOpen), a run is the prompt alone (its pass and
+        // first token): the decoded tokens between two prompt passes would only add time. Every fill.FullEvery-th such run
+        // in a row is whole, so a prompt's tie used only while decoding still gets its samples.
+        var fill = Fill(context);
+        int filled = 0, alone = 0, inRow = 0;
+        while (device.Backend.ChoicesOpen && filled < fill.Rounds)
         {
-            generator.Generate(prompt, options);
+            bool promptAlone = !device.Backend.StepChoicesOpen && ++inRow < fill.FullEvery;
+            if (!promptAlone)
+            {
+                inRow = 0;
+            }
+
+            generator.Generate(prompt, promptAlone ? options with { NumPredict = 1 } : options);
+            alone += promptAlone ? 1 : 0;
             filled++;
         }
 
         if (filled > 0)
         {
-            context.Detail(string.Create(CultureInfo.InvariantCulture, $"  {filled} more warm-up run(s) while {device} re-timed choices in the real step{(device.Backend.ChoicesOpen ? " (some still open)" : "")}"));
+            context.Detail(string.Create(CultureInfo.InvariantCulture,
+                $"  {filled} more warm-up run(s), {alone} of them the prompt alone, while {device} re-timed choices in the real step or pass{(device.Backend.ChoicesOpen ? " (some still open)" : "")}"));
         }
 
         var prompts = new List<double>();
@@ -333,6 +371,7 @@ internal sealed class BenchCommand : Command
             ["parameters"] = model.Spec.ParameterCount,
             ["num_ctx"] = window,
             ["kv_grow"] = DecodingContext.DefaultGrowCaches,
+            ["fill"] = new JsonObject { ["rounds"] = fill.Rounds, ["full_every"] = fill.FullEvery, ["runs"] = filled, ["prompt_alone"] = alone },
         };
         document["memory"] = new JsonObject
         {

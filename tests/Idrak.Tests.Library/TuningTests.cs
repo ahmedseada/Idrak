@@ -982,6 +982,13 @@ internal abstract partial class Tests
         Check(close.Decided(c) && !close.GaveUp(c) && close.Value(c) == 12 && taken == 4 && close.Cost(c) is { Chunks: 4, Ending: "decided over every lane's chunks" },
             $"lanes closer than a chunk's halves: every chunk run, the faster lane winning ({close.Value(c)}, {taken} chunks; {close.CostText(c)})");
 
+        // A decoding step's segment set (HIP's ties of a step's size) is marked so a fill decodes for it
+        // (Backend.StepChoicesOpen); the mark changes nothing in its re-time, and no set is pending before its first use.
+        var segments = new PassRetimes();
+        int plainSet = segments.Open([1, 2]), stepSet = segments.Open([3, 4], step: true);
+        Check(!segments[plainSet].Step && segments[stepSet].Step && !segments.StepPending && !segments.Pending,
+            "a step's segment set is marked as one; none pending before its first use");
+
         // A set the latest recording did not ask (its choice left the step): decided with what it has when the chunks move on.
         var gone = new StepRetimes();
         int u = gone.Open([3, 4]), w = gone.Open([5, 6]);

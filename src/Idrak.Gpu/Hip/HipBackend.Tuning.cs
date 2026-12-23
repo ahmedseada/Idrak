@@ -126,7 +126,7 @@ internal sealed unsafe partial class HipBackend
                 // time, which their share test reads (PassSpread).
                 bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
                 int value = retime && tied is { Count: > 1 }
-                    ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)])
+                    ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized)
                     : chosen;
                 table.Record(key, value);
                 table.Retimes.Measured();                                  // inside a prompt's pass: that pass is no sample

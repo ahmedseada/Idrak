@@ -68,9 +68,10 @@ internal sealed class HipRetimes
     /// <paramref name="key"/>: over whole prompt passes where <paramref name="wholePasses"/> and the tie was measured inside
     /// a marked prompt pass, else by its uses' segments. The code its record holds until decided, or the winner itself where
     /// no place is free. <paramref name="runMs"/>: one use's device time from the measurement (NaN or 0: not known), which
-    /// a whole-pass set's share test reads.
+    /// a whole-pass set's share test reads. <paramref name="stepSized"/>: a product of a decoding step's size, whose
+    /// segment set takes its uses in the decoding steps (TieRetime.Step: a fill decodes for it).
     /// </summary>
-    internal int Open(TuneKey key, int[] lanes, bool wholePasses, float runMs = float.NaN)
+    internal int Open(TuneKey key, int[] lanes, bool wholePasses, float runMs = float.NaN, bool stepSized = false)
     {
         ArgumentNullException.ThrowIfNull(lanes);
         if (lanes.Length < 2)
@@ -97,7 +98,7 @@ internal sealed class HipRetimes
                 }
             }
 
-            int index = _sets.Open(lanes);
+            int index = _sets.Open(lanes, step: stepSized);
             if (index < 0)
             {
                 return lanes[0];
@@ -281,6 +282,18 @@ internal sealed class HipRetimes
             lock (_gate)
             {
                 return _sets.Pending || _passSets.Pending(_passes);
+            }
+        }
+    }
+
+    /// <summary>Whether a decoding step's tie (a step-sized product's segment set: TieRetime.Step) is undecided: a fill decodes for it.</summary>
+    internal bool StepPending
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sets.StepPending;
             }
         }
     }

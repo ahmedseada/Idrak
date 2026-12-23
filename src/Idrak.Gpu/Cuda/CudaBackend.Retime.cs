@@ -200,6 +200,21 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    /// <summary>
+    /// Whether a decoding step's tie (StepRetimes) is still re-timed in its chunks, or the token loop's choice is unsettled:
+    /// a fill decodes for those (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
+    /// </summary>
+    public override bool StepChoicesOpen
+    {
+        get
+        {
+            lock (_tuned)
+            {
+                return _steps.Pending(_stepCapture) || _loopUnsettled;
+            }
+        }
+    }
+
     // Opens the decoding step's re-time of `lanes` (the tie set's values, the replay's winner first) for `key`: its code
     // for the record, or that winner where no place is free or this backend follows another. Under the _tuned lock.
     private int OpenStepLocked(TuneKey key, int[] lanes)

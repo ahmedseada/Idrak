@@ -30,6 +30,15 @@ public abstract partial class Backend
     public virtual bool ChoicesOpen => false;
 
     /// <summary>
+    /// Whether an open choice (<see cref="ChoicesOpen"/>) takes its samples in decoding steps, so a fill must decode for it:
+    /// a decoding step's tie re-timed in the step's chunks, or a decoding step's own choice unsettled. Where only a prompt's
+    /// ties are open (re-timed over whole prompt passes, or by their uses' segments in the pass), the prompt's passes alone
+    /// give them their samples, and a fill may run the prompt without the tokens after it. Default:
+    /// <see cref="ChoicesOpen"/> (a fill decodes while any choice is open).
+    /// </summary>
+    public virtual bool StepChoicesOpen => ChoicesOpen;
+
+    /// <summary>
     /// A prompt's pass over <paramref name="positions"/> positions begins (a text generator's, on this thread), and
     /// <see cref="PassEnds"/> ends it: a device that re-times a prompt's ties over whole passes runs one lane of one tie a
     /// pass and times the pass. Default: nothing.

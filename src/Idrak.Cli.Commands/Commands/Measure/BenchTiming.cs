@@ -38,6 +38,29 @@ internal sealed record BenchSettle(double Tolerance, int Rounds, TimeSpan Round,
     public static BenchSettle Default { get; } = new(0.05, 3, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(2), 100_000);
 }
 
+/// <summary>
+/// How a model benchmark fills a device's choices before its timed runs (<c>idrak bench MODEL</c>): while the device
+/// still re-times a measured choice's tie in the real step or pass (Backend.ChoicesOpen), the warm-up runs on, at most
+/// <see cref="Rounds"/> rounds. A round is a whole generation while a tie takes its samples in decoding steps
+/// (Backend.StepChoicesOpen); while only a prompt's ties are open it is the prompt alone (its pass and first token, no
+/// decoding step), except every <see cref="FullEvery"/>-th such round in a row, which is whole. Each is set by an option
+/// and an environment variable (the option wins).
+/// </summary>
+/// <param name="Rounds">The most rounds a fill adds (a bound on a device that never settles); 0: none.</param>
+/// <param name="FullEvery">While only a prompt's ties are open, every this-many-th round in a row is a whole generation
+/// (so a prompt's tie used only while decoding still gets its samples); 1: every round is whole.</param>
+internal sealed record BenchFill(int Rounds, int FullEvery)
+{
+    /// <summary>The variable of <see cref="Rounds"/> (<c>--fill-rounds</c>).</summary>
+    public const string RoundsVariable = "IDRAK_BENCH_FILL_ROUNDS";
+
+    /// <summary>The variable of <see cref="FullEvery"/> (<c>--fill-full-every</c>).</summary>
+    public const string FullEveryVariable = "IDRAK_BENCH_FILL_FULL_EVERY";
+
+    /// <summary>At most 1000 rounds, a whole generation every 32 rounds of the prompt alone.</summary>
+    public static BenchFill Default { get; } = new(1000, 32);
+}
+
 /// <summary>One timed measurement.</summary>
 /// <param name="ColdMicros">The first call, in µs: what a first token pays (compiling methods, building and tuning kernels).</param>
 /// <param name="Micros">The median of the timed calls after the warm-up, in µs.</param>

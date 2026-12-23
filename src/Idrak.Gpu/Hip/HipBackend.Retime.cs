@@ -223,6 +223,12 @@ internal sealed unsafe partial class HipBackend
     public override bool ChoicesOpen => Autotune && Tuning.Retimes.Pending;
 
     /// <summary>
+    /// Whether a decoding step's tie (a step-sized product's segment set, timed in the decoding steps) is still undecided:
+    /// a fill decodes for it (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
+    /// </summary>
+    public override bool StepChoicesOpen => Autotune && Tuning.Retimes.StepPending;
+
+    /// <summary>
     /// A prompt's pass begins: the whole-pass set the passes time (one the latest pass did not ask decided with what it has)
     /// runs its turn's lane through this pass, timed from here on the device's stream.
     /// </summary>

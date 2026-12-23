@@ -124,6 +124,12 @@ internal sealed class TieRetime
     /// <summary>Uses taken in all (refused ones included).</summary>
     internal int Attempts { get; private set; }
 
+    /// <summary>
+    /// Whether it is a decoding step's set (HIP's ties of a step's size): its uses come in the decoding steps, so a fill
+    /// decodes for it (PassRetimes.StepPending, Backend.StepChoicesOpen). It changes nothing in how it is re-timed.
+    /// </summary>
+    internal bool Step { get; init; }
+
     /// <summary>For IDRAK_TUNE_LOG: the time from its first sample taken to its decision (to now while undecided), in seconds.</summary>
     internal double Seconds => _began == 0 ? 0 : ((_ended != 0 ? _ended : Stopwatch.GetTimestamp()) - _began) / (double)Stopwatch.Frequency;
 
@@ -425,13 +431,13 @@ internal sealed class PassRetimes
     /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
     /// taken (the winner of the head to head where it was measured then stands).
     /// </summary>
-    internal int Open(int[] lanes)
+    internal int Open(int[] lanes, bool step = false)
     {
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1 };
+                _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1, Step = step };
                 _open++;
                 return i;
             }
@@ -663,19 +669,25 @@ internal sealed class PassRetimes
     /// is not): a fill runs passes on while one is (a set the pass no longer uses is decided at its next look, Ready, with
     /// what it has).
     /// </summary>
-    internal bool Pending
-    {
-        get
-        {
-            for (int i = 0; i < Capacity; i++)
-            {
-                if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && _recorded - 1 - set.LastPoint < Stale)
-                {
-                    return true;
-                }
-            }
+    internal bool Pending => PendingOf(steps: false);
 
-            return false;
+    /// <summary>
+    /// Whether a decoding step's set (<see cref="TieRetime.Step"/>) is <see cref="Pending"/>: its samples come from the
+    /// decoding steps, so a fill decodes for it (Backend.StepChoicesOpen).
+    /// </summary>
+    internal bool StepPending => PendingOf(steps: true);
+
+    // Pending, of every set or of the decoding step's only.
+    private bool PendingOf(bool steps)
+    {
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && _recorded - 1 - set.LastPoint < Stale && (!steps || set.Step))
+            {
+                return true;
+            }
         }
+
+        return false;
     }
 }
