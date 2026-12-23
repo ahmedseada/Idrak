@@ -488,18 +488,15 @@ internal sealed class CmsCertificate
 
                     break;
                 case CmsOids.CertificatePolicies:
-                    var policies = new List<string>();
+                    var given = new List<string>();
                     var list = CmsAsn.Reader(value).ReadSequence();
                     while (list.HasData)
                     {
                         var information = list.ReadSequence();
-                        string policy = information.ReadObjectIdentifier();
-                        if (!policies.Contains(policy))
-                        {
-                            policies.Add(policy);                              // the qualifiers are not read
-                        }
+                        given.Add(information.ReadObjectIdentifier());              // the qualifiers are not read
                     }
 
+                    var policies = CmsPolicies.FirstOnce(given);                       // each once, in the order first given
                     Policies = policies.Count > 0 ? policies : throw new InvalidDataException("certificate policies naming none (RFC 5280 4.2.1.4: one or more)");
                     break;
                 case CmsOids.PolicyMappings:
