@@ -75,6 +75,7 @@ internal static partial class GcnKernels
         AttentionRows("attention_decode_f32", spans: false),
         AttentionRows("attention_spans_f32", spans: true),
         AttentionRows("attention_decode_h", spans: false, cache: AttentionCache.Half16),
+        AttentionRows(AttentionDecodeDeepName, spans: false, cache: AttentionCache.Half16, deep: true),
         AttentionRows("attention_spans_h", spans: true, cache: AttentionCache.Half16),
         AttentionRows("attention_spans_sb", spans: true, cache: AttentionCache.Brain16),
         AttentionRows("attention_spans_s8", spans: true, cache: AttentionCache.Codes8),
@@ -92,6 +93,17 @@ internal static partial class GcnKernels
         AttentionTiled(4, AttentionCache.Codes8),
         AttentionTiled(8, AttentionCache.Codes8),
     ];
+
+    /// <summary>
+    /// attention_decode_h with its loads deep (AttentionRows' deep): a key's dimensions 32 a batch (four 16-byte loads in
+    /// flight before their products), the values 16 keys a batch, the rest as attention_decode_h takes them; the same
+    /// products in the same order, so the same bits. For head sizes that are a multiple of 8 (rows of whole 16 bytes) up to
+    /// <see cref="AttentionDeepMaxDim"/>.
+    /// </summary>
+    internal const string AttentionDecodeDeepName = "attention_decode_h_deep";
+
+    /// <summary>The largest head size attention_decode_h_deep takes: one dimension a thread of the block.</summary>
+    internal const int AttentionDeepMaxDim = RowThreads;
 
     private static string AttentionText(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 
@@ -221,12 +233,25 @@ internal static partial class GcnKernels
     // slot min(pos + i mod steps, keyrows - 1), its first that one's window back; with bit 0 the tables), and with flags
     // bit 1 a position bias: bias[(row mod biasrows) · biascols + slot] added to the soft-capped scaled score of each slot
     // below biascols.
-    private static GcnKernelSource AttentionRows(string name, bool spans, bool rows = false, AttentionCache cache = AttentionCache.Float32)
+    // With `deep` (attention_decode_h_deep, a float16 cache's decoding only): a key's dot product takes its dimensions 32 a
+    // batch, the batch's four 16-byte loads issued before its first product (a head a multiple of 8: rows of whole 16
+    // bytes), and each slot's values 16 keys a batch, the batch's loads before its first product; the rest of a key (under
+    // 32 dimensions) and of a tile (under 16 keys) as without. The products, their operands and order are the same, so a
+    // wave waits for memory about once a batch, not once every 4 dimensions and every 4 keys: the same bits. It takes heads
+    // up to 256 (one slot of dimensions a thread), and its batches share one set of registers: a register written lane by
+    // lane in the tile loop stays live through it (the allocator keeps its other lanes), so each fresh one would add to the
+    // kernel's peak.
+    private static GcnKernelSource AttentionRows(string name, bool spans, bool rows = false, AttentionCache cache = AttentionCache.Float32, bool deep = false)
     {
         bool half = cache != AttentionCache.Float32, pairs = cache is AttentionCache.Half16 or AttentionCache.Brain16, codes = cache == AttentionCache.Codes8;
         if (!spans && cache is AttentionCache.Brain16 or AttentionCache.Codes8)
         {
             throw new ArgumentException($"{name}: the decoding kernel reads float32 and float16 caches; rows of {cache} are the spans'.", nameof(cache));
+        }
+
+        if (deep && (spans || rows || cache != AttentionCache.Half16))
+        {
+            throw new ArgumentException($"{name}: deep loads are the float16 cache's decoding kernel's alone.", nameof(deep));
         }
 
         var w = new RowWriter(name, arrays: 1, workgroupY: true, extraLds: 4 * AttentionTile + 4 * AttentionMaxDim);
@@ -250,12 +275,13 @@ internal static partial class GcnKernels
             s_mov_b32 {ln2}, {RowWriter.Ln2}
             v_rcp_f32_e32 {capInverse}, {softcap}
             """);
+        int slots = deep ? 1 : AttentionSlots;                                 // the deep form: heads up to 256
         var dims = new string[AttentionSlots];
         var dimBytes = new string[AttentionSlots];
         var queryAt = new string[AttentionSlots];
         var valueAt = new string[AttentionSlots];
         var halfShift = new string[AttentionSlots];
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             (dims[k], dimBytes[k], queryAt[k]) = (w.V(), w.V(), w.V());
             w.L($"v_add_u32_e32 {dims[k]}, 0x{RowThreads * k:x}, {w.Tid}");
@@ -443,7 +469,7 @@ internal static partial class GcnKernels
         string yb = w.ElementAddress(y, outputOffset);
 
         // The query row into LDS.
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             string saved = w.SPair(), value = w.V();
             if (k > 0)
@@ -470,13 +496,20 @@ internal static partial class GcnKernels
         var acc = new string[AttentionSlots];
         w.L($"v_mov_b32_e32 {max}, {RowWriter.NegativeInfinity}");
         w.L($"v_mov_b32_e32 {sum}, 0");
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             acc[k] = w.V();
             w.L($"v_mov_b32_e32 {acc[k]}, 0");
         }
 
         w.L($"s_mov_b32 {c0}, {lo}");
+
+        // Deep: the registers every batch shares (16 words or values in flight, a batch of 4 from the LDS, 4 widened values).
+        int[] pool = deep ? [AttentionFirst(AttentionRange(w, 4)), AttentionFirst(AttentionRange(w, 4)), AttentionFirst(AttentionRange(w, 4)), AttentionFirst(AttentionRange(w, 4))] : [];
+        string batchRange = deep ? AttentionText($"%v[{AttentionRange(w, 4)}]") : "";
+        int batchFirst = deep ? AttentionFirst(batchRange) : 0;
+        string[] widened = deep ? [w.V(), w.V(), w.V(), w.V()] : [];
+        string Pooled(int i) => AttentionText($"%v{pool[i / 4] + i % 4}");
         w.Label(".La_tile");
         string count = w.S(), inTile = w.SPair(), score = w.V();
         w.L($"""
@@ -506,21 +539,58 @@ internal static partial class GcnKernels
             w.L($"v_add_u32_e32 {at4}, 4, {at4}");
         }
 
+        if (deep)
+        {
+            // Deep: 32 dimensions (16 words) a batch, its four 16-byte loads issued first, then each 4 dimensions' products
+            // as below, in order; the rest of the key (under 32) by the loop below.
+            string dim32 = w.S();
+            w.L($"s_and_b32 {dim32}, {dim}, -32");
+            w.Label(".La_dot32");
+            w.L($"s_cmp_ge_u32 {d}, {dim32}");
+            w.L($"s_cbranch_scc1 .La_dot32_end");
+            for (int i = 0; i < 4; i++)
+            {
+                w.L($"global_load_dwordx4 %v[{pool[i]}:{pool[i] + 3}], {at4}, {kb}{AttentionOffset(16 * i)}");
+            }
+
+            for (int g = 0; g < 8; g++)
+            {
+                for (int e = 0; e < 4; e++)
+                {
+                    AttentionWiden(w, cache, widened[e], Pooled(2 * g + e / 2), e % 2 == 1);
+                }
+
+                w.L($"ds_read_b128 {batchRange}, {queryRead}{AttentionOffset(16 * g)}");
+                for (int e = 0; e < 4; e++)
+                {
+                    w.L($"v_fma_f32 {dot}, %v{batchFirst + e}, {widened[e]}, {dot}");
+                }
+            }
+
+            w.L($"""
+                v_add_u32_e32 {at4}, 64, {at4}
+                v_add_u32_e32 {queryRead}, 0x80, {queryRead}
+                s_add_u32 {d}, {d}, 32
+                s_branch .La_dot32
+                """);
+            w.Label(".La_dot32_end");
+        }
+
         w.Label(".La_dot");
         w.L($"s_cmp_ge_u32 {d}, {dim4}");
         w.L($"s_cbranch_scc1 .La_dot_end");
-        string queries = AttentionText($"%v[{AttentionRange(w, 4)}]");
+        string queries = deep ? batchRange : AttentionText($"%v[{AttentionRange(w, 4)}]");
         int qFirst = AttentionFirst(queries);
         var xs = new string[4];
         if (pairs)
         {
             // Two words (four 16-bit values) a step, each widened in a register: the same four products in order.
-            string w0 = w.V(), w1 = w.V();
+            string w0 = deep ? Pooled(0) : w.V(), w1 = deep ? Pooled(1) : w.V();
             w.L($"global_load_dword {w0}, {at4}, {kb}");
             w.L($"global_load_dword {w1}, {at4}, {kb} offset:4");
             for (int e = 0; e < 4; e++)
             {
-                xs[e] = w.V();
+                xs[e] = deep ? widened[e] : w.V();
                 AttentionWiden(w, cache, xs[e], e < 2 ? w0 : w1, e % 2 == 1);
             }
         }
@@ -563,7 +633,8 @@ internal static partial class GcnKernels
         if (pairs)
         {
             // An even head: two dimensions (one word) or none left.
-            string word = w.V(), x0 = w.V(), x1 = w.V(), q0 = w.V(), q1 = w.V();
+            string word = deep ? Pooled(0) : w.V(), x0 = deep ? widened[0] : w.V(), x1 = deep ? widened[1] : w.V(), q0 = deep ? widened[2] : w.V(),
+                q1 = deep ? widened[3] : w.V();
             w.L($"""
                 s_cmp_eq_u32 {rest}, 0
                 s_cbranch_scc1 .La_dot_tail
@@ -672,7 +743,7 @@ internal static partial class GcnKernels
             """);
 
         // Phase 3: each thread's dimensions rescaled, then the tile's weighted values added in key order, four a step.
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             string saved = w.SPair(), o = w.V(), weightRead = w.V(), j = w.S(), count4 = w.S();
             if (k > 0)
@@ -690,6 +761,43 @@ internal static partial class GcnKernels
                 s_mov_b32 {j}, 0
                 s_and_b32 {count4}, {count}, -4
                 """);
+            if (deep)
+            {
+                // Deep: 16 keys a batch, its loads issued first (each key's word a row on), then its products in key order;
+                // the rest of the tile (under 16 keys) by the loops below.
+                string count16 = w.S();
+                w.L($"s_and_b32 {count16}, {count}, -16");
+                w.Label($".La_acc{k}_16");
+                w.L($"s_cmp_ge_u32 {j}, {count16}");
+                w.L($"s_cbranch_scc1 .La_acc{k}_16_end");
+                for (int e = 0; e < 16; e++)
+                {
+                    w.L($"global_load_dword {Pooled(e)}, {o}, {vb}");
+                    w.L($"v_add_u32_e32 {o}, {rowBytes}, {o}");
+                }
+
+                for (int e = 0; e < 16; e++)
+                {
+                    AttentionWidenPart(w, cache, Pooled(e), halfShift[k]);
+                }
+
+                for (int g = 0; g < 4; g++)
+                {
+                    w.L($"ds_read_b128 {batchRange}, {weightRead}{AttentionOffset(16 * g)}");
+                    for (int e = 0; e < 4; e++)
+                    {
+                        w.L($"v_fma_f32 {acc[k]}, %v{batchFirst + e}, {Pooled(4 * g + e)}, {acc[k]}");
+                    }
+                }
+
+                w.L($"""
+                    v_add_u32_e32 {weightRead}, 64, {weightRead}
+                    s_add_u32 {j}, {j}, 16
+                    s_branch .La_acc{k}_16
+                    """);
+                w.Label($".La_acc{k}_16_end");
+            }
+
             w.Label($".La_acc{k}");
             w.L($"s_cmp_ge_u32 {j}, {count4}");
             w.L($"s_cbranch_scc1 .La_acc{k}_tail");
@@ -698,13 +806,13 @@ internal static partial class GcnKernels
             at[0] = o;
             for (int e = 1; e < 4; e++)
             {
-                at[e] = w.V();
+                at[e] = deep ? widened[e - 1] : w.V();
                 w.L($"v_add_u32_e32 {at[e]}, {rowBytes}, {at[e - 1]}");
             }
 
             for (int e = 0; e < 4; e++)
             {
-                vs[e] = w.V();
+                vs[e] = deep ? Pooled(e) : w.V();
                 w.L($"global_load_dword {vs[e]}, {at[e]}, {vb}");
             }
 
@@ -713,7 +821,7 @@ internal static partial class GcnKernels
                 AttentionWidenPart(w, cache, vs[e], halfShift[k]);
             }
 
-            string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
+            string weights = deep ? batchRange : AttentionText($"%v[{AttentionRange(w, 4)}]");
             int wFirst = AttentionFirst(weights);
             w.L($"ds_read_b128 {weights}, {weightRead}");
             for (int e = 0; e < 4; e++)
@@ -728,7 +836,7 @@ internal static partial class GcnKernels
                 s_branch .La_acc{k}
                 """);
             w.Label($".La_acc{k}_tail");
-            string v1 = w.V(), w1 = w.V();
+            string v1 = deep ? Pooled(4) : w.V(), w1 = deep ? widened[3] : w.V();
             w.L($"""
                 s_cmp_ge_u32 {j}, {count}
                 s_cbranch_scc1 .La_acc{k}_end
@@ -762,7 +870,7 @@ internal static partial class GcnKernels
             v_cmp_lt_f32_e32 vcc, 0, {sum}
             v_cndmask_b32_e32 {inverse}, 0, {inverse}, vcc
             """);
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             string saved = w.SPair(), o = w.V();
             if (k > 0)
@@ -808,7 +916,7 @@ internal static partial class GcnKernels
             global_store_dword {w.Zero}, {sum}, {pb} offset:4
             s_or_b64 exec, exec, {first0}
             """);
-        for (int k = 0; k < AttentionSlots; k++)
+        for (int k = 0; k < slots; k++)
         {
             string saved = w.SPair();
             if (k > 0)

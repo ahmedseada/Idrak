@@ -36,6 +36,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef ArgmaxF32 = new("argmax_f32");
         internal static readonly GcnKernelRef AttentionDecodeF32 = new("attention_decode_f32");
         internal static readonly GcnKernelRef AttentionDecodeH = new("attention_decode_h");
+        internal static readonly GcnKernelRef AttentionDecodeHDeep = new(GcnKernels.AttentionDecodeDeepName);
         internal static readonly GcnKernelRef AttentionMergeF32 = new("attention_merge_f32");
         internal static readonly GcnKernelRef AttentionRowsF32 = new("attention_rows_f32");
         internal static readonly GcnKernelRef AttentionSpansF32 = new("attention_spans_f32");

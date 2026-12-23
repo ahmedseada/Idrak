@@ -91,7 +91,11 @@ internal abstract partial class Tests
             (5, 5, 40, 7, 38, 4, 0f, 0, true),                                    // rows of five steps, a window of 4
             (3, 3, 70, 30, 24, 0, 2f, 0, true),                                   // a soft-cap
             (1, 1, 9, 8, 300, 0, 0f, 0, false),                                   // a head past one slot of the block
+            (2, 1, 1024, 520, 128, 0, 0f, 0, true),                               // a decoding step's shape: three tiles, one split
+            (2, 1, 1024, 520, 128, 0, 0f, 256, false),                            // the same over splits of a tile, the last ones empty
+            (2, 3, 300, 200, 136, 50, 2f, 0, true),                               // a head of 32 · 4 + 8, a window, a soft-cap
         ];
+        int deepCases = 0;
         foreach (var (rph, steps, capacity, position, dim, window, softcap, chunk, lse) in cases)
         {
             int rows = Heads * rph;
@@ -119,11 +123,27 @@ internal abstract partial class Tests
                     AttentionMergedAlike(what, inputs, outputs, rows, Launch);
                 }
 
+                // A head of a multiple of 8 up to 256: attention_decode_h_deep (its deep loads) the same bits, its splits merged alike.
+                if (dim % 8 == 0 && dim <= GcnKernels.AttentionDeepMaxDim)
+                {
+                    float[][] deep = RowsOnGcn(inputs, (m, a) => LaunchDeep(m, a, (Math.Min(rows, 2), 1), 3, 0UL));
+                    RowsSameBits(first, deep, $"{what}: {GcnKernels.AttentionDecodeDeepName} against attention_decode_h");
+                    if (splits > 1)
+                    {
+                        AttentionMergedAlike($"{what}, {GcnKernels.AttentionDecodeDeepName}", inputs, outputs, rows, LaunchDeep);
+                    }
+
+                    deepCases++;
+                }
+
+                void Launch(GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed, ulong counters) => LaunchAs("attention_decode_h", m, a, grid, seed, counters);
+                void LaunchDeep(GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed, ulong counters) => LaunchAs(GcnKernels.AttentionDecodeDeepName, m, a, grid, seed, counters);
+
                 // counters: 0 merges the splits by attention_merge_f32; else each row's last split block merges them.
-                void Launch(GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed, ulong counters)
+                void LaunchAs(string kernel, GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed, ulong counters)
                 {
                     ulong part = splits > 1 ? m.Map<float>("part", new float[rows * splits * (dim + 2)]) : 0UL, logSumExp = lse ? a[5] : 0UL;
-                    AttentionDispatch("attention_decode_h", isa, m, (grid.X, splits), seed, a[0], a[1], a[2], a[3], a[4], logSumExp, part, counters,
+                    AttentionDispatch(kernel, isa, m, (grid.X, splits), seed, a[0], a[1], a[2], a[3], a[4], logSumExp, part, counters,
                         (ulong)rph, (ulong)steps, (ulong)capacity, (ulong)dim, Bits(Scale), (ulong)window, Bits(softcap), (ulong)size, (ulong)splits, (ulong)rows);
                     if (splits > 1 && counters == 0)
                     {
@@ -134,6 +154,7 @@ internal abstract partial class Tests
             }
         }
 
+        Check(deepCases == 6 * AttentionIsas.Length, $"{GcnKernels.AttentionDecodeDeepName} ran {deepCases} cases, not the 6 heads of a multiple of 8 on each family");
         RowsReport(worst);
     }
 

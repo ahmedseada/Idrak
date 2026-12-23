@@ -445,6 +445,11 @@ internal abstract partial class Tests
               && HipBackend.SplitKey(38, 6, 1500, 64, tables: true) == new TuneKey(TuneOp.DecodeSplits, 38, Idrak.Gpu.TuneSizes.Class(6), Idrak.Gpu.TuneSizes.Class(1500), 64)
               && HipBackend.SplitKey(0, 4, 1792, 64, tables: false).B == 1792,
             "the split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid; a split's key: its kernel's variant (a window, the log-sum-exp, tables), over tables the key rows' class");
+        Span<int> withDeep = stackalloc int[16];
+        int plainCounts = HipBackend.DecodeSplitCandidates(4, 1792, 64, 4, 65535, withDeep);
+        Check(withDeep[..HipBackend.DeepSplitCandidates(withDeep, plainCounts)].SequenceEqual([1, 2, 3, 4, 7, 65, 66, 67, 68, 71])
+              && HipBackend.HideNames("tile.piped,attention.deep", "attention.deep") && !HipBackend.HideNames("tile.piped", "attention.deep"),
+            "a float16 cache's decoding measures its deep form beside the plain one: each split count again past 64 (attention_decode_h_deep at that count), IDRAK_HIP_HIDE's attention.deep a known name");
         Check(Enum.GetValues<UnaryOp>().Count(op => HipBackend.UnaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)) == 14
               && Enum.GetValues<BinaryOp>().All(op => HipBackend.BinaryKernelName(op) is { } name && GcnKernels.All.Any(k => k.Name == name)),
             "the activations and binary operations CUDA runs on kernels name kernels of the set");

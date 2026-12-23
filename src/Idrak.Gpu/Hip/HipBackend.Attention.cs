@@ -14,7 +14,9 @@ namespace Idrak.Gpu.Hip;
 // in grid y (rule 81): at most 64 splits and 4,096 blocks, chunks of whole tiles. Decoding's split count (the decoding
 // kernels, and the span kernels of a cache of stored rows causal from the position) is measured per shape on the device
 // as CUDA's and Vulkan's are (TuneOp.DecodeSplits: the kernel, the rows' class, the capacity, the head size; timed over a
-// full cache, a tie re-timed in the real pass), and so is the split count of attention over tables of ranges (the span
+// full cache, a tie re-timed in the real pass; a float16 cache's head of a multiple of 8 up to 256 measures each count with
+// attention_decode_h and with attention_decode_h_deep, its deep loads, under a key of its own, IDRAK_HIP_HIDE's
+// attention.deep leaving the deep form out), and so is the split count of attention over tables of ranges (the span
 // kernels over their real tables, keyed by the key rows' class), where IDRAK_HIP_ATTENTION_SPLIT does not give the
 // positions a split. A prompt's lane is measured too (TuneOp.AttentionPath 200: the tiled kernel at 2, 4 or 8 rows a
 // block against the decoding kernel at a block a row, the tie rule's), where IDRAK_HIP_ATTENTION_ROWS does not give the
@@ -68,8 +70,19 @@ internal sealed unsafe partial class HipBackend
     /// </summary>
     internal static int? DecodeSplits { get; set; }
 
-    // The split counts a known choice may hold (it is applied through the shape's limits, AttentionSplitsOf).
-    private static readonly int[] SplitCounts = [.. Enumerable.Range(1, GcnKernels.AttentionMostSplits)];
+    // The split counts a known choice may hold (it is applied through the shape's limits, AttentionSplitsOf): 1 to 64, and
+    // past DeepSplit the same counts with the deep form (a choice of DeepSplit + n: n splits, attention_decode_h_deep).
+    private static readonly int[] SplitCounts = [.. Enumerable.Range(1, 2 * GcnKernels.AttentionMostSplits)];
+
+    // A known choice past it takes the deep form (its count the choice less this); a key's variant + DeepVariant where the
+    // deep form is measured beside the plain one (a key of its own: a choice made without it is not read as made with it).
+    private const int DeepSplit = GcnKernels.AttentionMostSplits, DeepVariant = 128;
+
+    /// <summary>
+    /// Whether IDRAK_HIP_HIDE's "attention.deep" leaves the float16 cache's decoding kernel with deep loads
+    /// (attention_decode_h_deep) out of its split's measurement, every count then attention_decode_h's alone (tests set it).
+    /// </summary>
+    internal static bool AttentionDeepHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "attention.deep");
 
     // The counts decoding's splits are measured among (each taken where the shape's tiles give it splits of its own).
     private static readonly int[] SplitLadder = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
@@ -153,7 +166,7 @@ internal sealed unsafe partial class HipBackend
     private static (double Flops, double Bytes) AttentionShapeCost(string kernel, bool variant) => kernel switch
     {
         "attention_decode_f32" or "attention_spans_f32" => (4, 8),                // per row × position × dimension
-        "attention_decode_h" or "attention_spans_h" or "attention_spans_sb" => (4, 4),   // 16-bit rows: two bytes a key's value and a value's
+        "attention_decode_h" or "attention_decode_h_deep" or "attention_spans_h" or "attention_spans_sb" => (4, 4),   // 16-bit rows: two bytes a key's value and a value's
         "attention_spans_s8" => (4, 2),                                           // int8 rows: a byte each (the rows' scales left out)
         "kv_write_h" or "kv_write_sb" => (0, 24),                                 // per word of keys and of values
         "kv_write_s8" => (3, 5),                                                  // per value of a row: its division, rounding and hold; 4 bytes in, 1 out
@@ -194,9 +207,10 @@ internal sealed unsafe partial class HipBackend
 
     // A launch whose split is chosen (DecodeSplit): its kernels, rows over positions of head size dim, the steps its rows
     // take, where its arguments hold the part pointer (and the counters after it), the position (-1: none, the ranges
-    // from tables) and the chunk (the split count after it), and its output's layout (LaunchAttention's).
+    // from tables) and the chunk (the split count after it), its output's layout (LaunchAttention's), and the kernel's
+    // deep form measured beside it where one is offered (attention_decode_h_deep; null: none).
     private readonly record struct SplitLaunch(GcnFunction Function, GcnFunction Merge, int Rows, int Positions, int Dim, int Steps, int PartArgument,
-        int PositionArgument, int ChunkArgument, ulong Y, ulong LogSumExp, (int Heads, int Rows, int YBatch, int YHead, int YRow) Layout);
+        int PositionArgument, int ChunkArgument, ulong Y, ulong LogSumExp, (int Heads, int Rows, int YBatch, int YHead, int YRow) Layout, GcnFunction? Deep = null);
 
     // The kernel's part of a split's key (TuneOp.DecodeSplits' variant): each kernel its own, + 8 for a window shorter
     // than the capacity (a row then reads the window), + 16 with a log-sum-exp written, + 32 over tables of ranges, + 64
@@ -224,8 +238,14 @@ internal sealed unsafe partial class HipBackend
     // split): the forced count (DecodeSplits), the setting's where it is given, else the count measured for the shape
     // (SplitKey), read without allocating once known; the formula's while nothing can be measured. `values` are the
     // launch's arguments (the formula's split in them), read for a measurement.
-    private (int Splits, int Chunk) DecodeSplit(int variant, in SplitLaunch launch, ReadOnlySpan<ulong> values, (int Splits, int Chunk) formula)
+    private (int Splits, int Chunk) DecodeSplit(int variant, in SplitLaunch launch, ReadOnlySpan<ulong> values, (int Splits, int Chunk) formula) =>
+        DecodeSplit(variant, launch, values, formula, out _);
+
+    // The same, and whether the launch takes its deep form (launch.Deep): measured beside the plain form at every count
+    // where one is offered, under the key's variant + DeepVariant; never where the count is forced, set or not measured.
+    private (int Splits, int Chunk) DecodeSplit(int variant, in SplitLaunch launch, ReadOnlySpan<ulong> values, (int Splits, int Chunk) formula, out bool deep)
     {
+        deep = false;
         if (DecodeSplits is int forced)
         {
             var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, forced);
@@ -237,22 +257,40 @@ internal sealed unsafe partial class HipBackend
             return formula;
         }
 
-        var key = SplitKey(variant, launch.Rows, launch.Positions, launch.Dim, launch.PositionArgument < 0);
+        var key = SplitKey(variant + (launch.Deep is null ? 0 : DeepVariant), launch.Rows, launch.Positions, launch.Dim, launch.PositionArgument < 0);
         if (Tuning.TryKnown(key, SplitCounts, out int known, Turn))
         {
-            var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, known);
+            deep = known > DeepSplit && launch.Deep is not null;
+            var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, known > DeepSplit ? known - DeepSplit : known);
             return split.Splits <= DeviceLimits.MaxGridDimY ? split : formula;
         }
 
-        Span<int> counts = stackalloc int[SplitLadder.Length + 1];
+        Span<int> counts = stackalloc int[2 * (SplitLadder.Length + 1)];
         int count = DecodeSplitCandidates(launch.Rows, launch.Positions, launch.Dim, formula.Splits, DeviceLimits.MaxGridDimY, counts);
-        if (count <= 1 || !CanMeasure)
+        int all = launch.Deep is null ? count : DeepSplitCandidates(counts, count);
+        if (all <= 1 || !CanMeasure)
         {
             return formula;
         }
 
-        int chosen = MeasureDecodeSplit(key, launch, values.ToArray(), counts[..count].ToArray(), counts[..count].IndexOf(formula.Splits));
-        return AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, chosen);
+        int chosen = MeasureDecodeSplit(key, launch, values.ToArray(), counts[..all].ToArray(), counts[..count].IndexOf(formula.Splits));
+        deep = chosen > DeepSplit;
+        return AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, deep ? chosen - DeepSplit : chosen);
+    }
+
+    /// <summary>
+    /// The deep form's candidates beside the plain form's <paramref name="count"/> split counts at the start of
+    /// <paramref name="counts"/>: each count again past them as <c>DeepSplit</c> + count (room for twice the counts); their
+    /// number with the plain ones.
+    /// </summary>
+    internal static int DeepSplitCandidates(Span<int> counts, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            counts[count + i] = DeepSplit + counts[i];
+        }
+
+        return 2 * count;
     }
 
     /// <summary>
@@ -303,11 +341,13 @@ internal sealed unsafe partial class HipBackend
 
             return Tune(key, candidates, formulaAt, count =>
             {
-                var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, count);
+                // A count past DeepSplit: that many splits less DeepSplit, the deep form's.
+                bool deep = count > DeepSplit;
+                var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, deep ? count - DeepSplit : count);
                 values[launch.ChunkArgument] = U(split.Chunk);
                 values[launch.ChunkArgument + 1] = U(split.Splits);
-                LaunchAttention(launch.Function, launch.Merge, launch.Rows, launch.Positions, launch.Dim, split, values, launch.PartArgument, launch.Y, launch.LogSumExp,
-                    launch.Layout);
+                LaunchAttention(deep ? launch.Deep! : launch.Function, launch.Merge, launch.Rows, launch.Positions, launch.Dim, split, values, launch.PartArgument, launch.Y,
+                    launch.LogSumExp, launch.Layout);
             }, inPass: true);
         }
         finally
@@ -359,10 +399,12 @@ internal sealed unsafe partial class HipBackend
     // Attention over a cache up to the device position (attention_decode_f32), its split decoding's (DecodeSplit): false
     // when it cannot run here.
     // With `starts` (attention_rows_*, HipBackend.Decoding.cs), each row also from its sequence's start, headsPerRow heads a
-    // packed row of the table. With `half` (attention_decode_h, HipBackend.Half.cs), a float16 cache's rows of dim / 2 words.
+    // packed row of the table. With `half` (attention_decode_h, HipBackend.Half.cs), a float16 cache's rows of dim / 2 words;
+    // with `deep` too (a float16 cache's decoding, AttentionDecodeHalf: never a prompt's lane), attention_decode_h_deep
+    // measured beside it in the split's choice.
     private bool CacheAttention(GcnKernelRef kernel, Storage q, Storage keys, Storage values, Storage position, Storage y,
         Storage? logSumExp, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant, Storage? starts = null,
-        int headsPerRow = 0, bool half = false)
+        int headsPerRow = 0, bool half = false, bool deep = false)
     {
         long rows = (long)heads * rowsPerHead;
         int rowWords = half ? dim / 2 : dim;
@@ -410,12 +452,17 @@ internal sealed unsafe partial class HipBackend
         }
 
         arguments[at++] = U((int)rows);
+        // A float16 cache's head of a multiple of 8 (rows of whole 16 bytes) up to 256: its deep form measured beside it
+        // (attention.deep).
+        var deepFunction = deep && half && ReferenceEquals(kernel, Kernel.AttentionDecodeH) && dim % 8 == 0 && dim <= GcnKernels.AttentionDeepMaxDim && !AttentionDeepHidden
+            ? AttentionKernel(Kernel.AttentionDecodeHDeep, dim) : null;
         var launch = new SplitLaunch(function, merge, (int)rows, capacity, dim, steps, partArgument, 3, chunkArgument, P(y), logSumExp is null ? 0UL : P(logSumExp),
-            (1, (int)rows, 0, 0, dim));
-        split = DecodeSplit(DecodeSplitVariant(kernel.Name, variant, capacity, logSumExp is not null), launch, arguments[..at], split);
+            (1, (int)rows, 0, 0, dim), deepFunction);
+        split = DecodeSplit(DecodeSplitVariant(kernel.Name, variant, capacity, logSumExp is not null), launch, arguments[..at], split, out bool takesDeep);
         arguments[chunkArgument] = U(split.Chunk);
         arguments[chunkArgument + 1] = U(split.Splits);
-        LaunchAttention(function, merge, (int)rows, capacity, dim, split, arguments[..at], partArgument, launch.Y, launch.LogSumExp, launch.Layout);
+        LaunchAttention(takesDeep && deepFunction is not null ? deepFunction : function, merge, (int)rows, capacity, dim, split, arguments[..at], partArgument, launch.Y,
+            launch.LogSumExp, launch.Layout);
         return true;
     }
 

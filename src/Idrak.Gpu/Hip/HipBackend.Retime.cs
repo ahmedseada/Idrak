@@ -48,9 +48,11 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "stage", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "prefetch", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "digits", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.piped", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "tile.piped2", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "attention.tiled.h", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "attention.tiled.stored", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.gated", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "attention.tiled.stored", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.gated", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "attention.deep", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated)");
+                throw new ArgumentException(
+                    $"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated, attention.deep)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
@@ -173,6 +175,38 @@ internal abstract partial class Tests
         double positions = (double)Heads * Capacity * Dim;
         CountsLine($"attention_decode_f32 {Heads} rows x {Capacity} x {Dim}, {attentionSplits} splits + attention_merge_f32 ({isa}; per row x position x dimension)", positions, two);
         CountsLine($"attention_decode_f32 {Heads} rows x {Capacity} x {Dim}, {attentionSplits} splits, the last blocks merge ({isa}; per row x position x dimension)", positions, one);
+
+        // A float16 cache's decoding step: 8 key/value heads of 2 query rows (16 rows), head 128, 521 positions of a cache of
+        // 1,024, one split and splits of a tile (the last empty), attention_decode_h against attention_decode_h_deep (its deep
+        // loads): a wave's memory round trips (GcnCounts.MemoryRounds: the latencies it sits through in turn), its waits and
+        // instructions, the outputs the same bits.
+        const int KvHeads = 8, Rph = 2, HalfDim = 128, HalfCapacity = 1024, HalfPosition = 520;
+        const int HalfRows = KvHeads * Rph;
+        float[] halfQ = RowsRandom(random, HalfRows * HalfDim, 1f), halfKeys = HalfWords(RowsRandom(random, KvHeads * HalfCapacity * HalfDim, 1f)),
+            halfValues = HalfWords(RowsRandom(random, KvHeads * HalfCapacity * HalfDim, 1f));
+        foreach (int halfChunk in (int[])[HalfCapacity, GcnKernels.AttentionTile])
+        {
+            int halfSplits = HalfCapacity / halfChunk;
+            var rounds = new List<double>();
+            float[]? plainOutput = null;
+            foreach (string kernel in (string[])["attention_decode_h", GcnKernels.AttentionDecodeDeepName])
+            {
+                float[][] got = RowsOnGcn([halfQ, halfKeys, halfValues, [HalfPosition], new float[HalfRows * HalfDim], new float[HalfRows * halfSplits * (HalfDim + 2)], new float[HalfRows]],
+                    (m, a) => one[0] = DecodingDispatch(kernel, isa, m, (HalfRows, halfSplits, 1), 1, a[0], a[1], a[2], a[3], a[4], 0UL, halfSplits > 1 ? a[5] : 0UL,
+                        halfSplits > 1 ? a[6] : 0UL, Rph, 1, HalfCapacity, HalfDim, Bits(0.088388f), 0, 0, (ulong)halfChunk, (ulong)halfSplits, HalfRows));
+                double perWave = one[0].Counts.MemoryRounds / (double)one[0].Waves;
+                rounds.Add(perWave);
+                CountsLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{kernel} {HalfRows} rows x {HalfCapacity} at {HalfPosition} x {HalfDim}, {halfSplits} split(s) ({isa}; {perWave:F1} memory round trips a wave, {one[0].Counts.Waits / (double)one[0].Waves:F1} waits and {one[0].Instructions / (double)one[0].Waves:F0} instructions a wave; per row x position x dimension)"),
+                    (double)HalfRows * HalfCapacity * HalfDim, one);
+                plainOutput ??= got[4];
+                Check(MemoryMarshal.AsBytes(got[4].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(plainOutput.AsSpan())),
+                    $"{kernel}, {halfSplits} split(s): its outputs differ from attention_decode_h's bit for bit");
+            }
+
+            Check(rounds[1] * 2 < rounds[0],
+                $"{GcnKernels.AttentionDecodeDeepName}, {halfSplits} split(s): {rounds[1]:F1} memory round trips a wave, attention_decode_h {rounds[0]:F1} (expected under half)");
+        }
 
         // The tiled form: 2 heads x 128 rows over themselves (causal), head 64, a block a row against 8 rows a block.
         const int TiledHeads = 2, TiledRows = 128, TiledDim = 64;

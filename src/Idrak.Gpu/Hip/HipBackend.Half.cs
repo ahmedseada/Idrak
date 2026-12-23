@@ -80,7 +80,7 @@ internal sealed unsafe partial class HipBackend : IHalfKeyValueBackend
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         HalfFits(dim);
-        if (!CacheAttention(Kernel.AttentionDecodeH, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, half: true))
+        if (!CacheAttention(Kernel.AttentionDecodeH, q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, half: true, deep: true))
         {
             throw new NotSupportedException($"Decoding over a float16 cache of {heads} heads x {rowsPerHead} rows ({steps} steps), capacity {capacity}, head size "
                                             + $"{dim}: no pass on {Name} (no steps or capacity, or past its kernels' 32-bit offsets or grid).");
