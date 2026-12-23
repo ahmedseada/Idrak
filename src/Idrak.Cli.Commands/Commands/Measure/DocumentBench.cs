@@ -28,11 +28,50 @@ internal sealed class DocumentBenchSet(string name, string root, IReadOnlyList<s
     /// <summary>The files the folder's manifest marks hostile (made to fail), left out.</summary>
     public int LeftOut { get; } = leftOut;
 
-    /// <summary>The files no format opens (a password, a file damaged beyond repair), with why: found by the first case that opens them, then left out of every run.</summary>
-    public Dictionary<string, string> Refused { get; } = new(StringComparer.Ordinal);
+    // By each file's place in Files: why no format opens it (null: it opened, or no case has tried yet) and its page count
+    // once a case has opened it (-1 before); a file's place found by halving the places sorted by the files' paths.
+    private readonly string?[] _refused = new string?[files.Count];
+    private readonly int[] _pages = [.. Enumerable.Repeat(-1, files.Count)];
+    private readonly int[] _byPath = [.. Enumerable.Range(0, files.Count).OrderBy(i => files[i], StringComparer.Ordinal)];
 
-    /// <summary>Each file's page count, once a case has opened it.</summary>
-    public Dictionary<string, int> Pages { get; } = new(StringComparer.Ordinal);
+    /// <summary>The files no format opens (a password, a file damaged beyond repair), with why, in the set's order: found by the first case that opens them, then left out of every run.</summary>
+    public IEnumerable<(string File, string Reason)> Refused
+    {
+        get
+        {
+            for (int i = 0; i < _refused.Length; i++)
+            {
+                if (Volatile.Read(ref _refused[i]) is { } reason)
+                {
+                    yield return (Files[i], reason);
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether no format opens the file (a case found it so).</summary>
+    public bool IsRefused(string file) => PlaceOf(file) is >= 0 and var at && Volatile.Read(ref _refused[at]) is not null;
+
+    /// <summary>Notes that no format opens the file, with why.</summary>
+    public void Refuse(string file, string reason) => Volatile.Write(ref _refused[Place(file)], reason);
+
+    /// <summary>Notes the file's page count (a case opened it).</summary>
+    public void Opened(string file, int pages) => Volatile.Write(ref _pages[Place(file)], pages);
+
+    /// <summary>The pages of the files opened so far.</summary>
+    public long PagesOpened
+    {
+        get
+        {
+            long pages = 0;
+            for (int i = 0; i < _pages.Length; i++)
+            {
+                pages += Math.Max(0, Volatile.Read(ref _pages[i]));
+            }
+
+            return pages;
+        }
+    }
 
     /// <summary>What the signing case's last run wrote (each file signed), for the checking case.</summary>
     public List<(string File, byte[] Bytes)>? Signed { get; set; }
@@ -43,10 +82,39 @@ internal sealed class DocumentBenchSet(string name, string root, IReadOnlyList<s
     /// files, whatever an earlier run found it could not open (a spread over the files still open moved with each refusal,
     /// and the runs of one case read other files).
     /// </summary>
-    public IReadOnlyList<string> Take(int most) => [.. DocumentBench.Spread(Files, most).Where(f => !Refused.ContainsKey(f))];
+    public IReadOnlyList<string> Take(int most) => [.. DocumentBench.Spread(Files, most).Where(f => !IsRefused(f))];
 
     /// <summary>A file's path under the set's folder, with / between folders (the key of its output in the results, the same on every system).</summary>
     public string Relative(string file) => Path.GetRelativePath(Root, file).Replace('\\', '/');
+
+    // The file's place in Files (one of them).
+    private int Place(string file) => PlaceOf(file) is >= 0 and var at ? at : throw new InvalidOperationException($"{file} is not one of the set's files.");
+
+    // The file's place in Files, or -1.
+    private int PlaceOf(string file)
+    {
+        int low = 0, high = _byPath.Length - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            int order = string.CompareOrdinal(Files[_byPath[middle]], file);
+            if (order == 0)
+            {
+                return _byPath[middle];
+            }
+
+            if (order < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return -1;
+    }
 }
 
 /// <summary>What <c>idrak bench documents</c> runs: the cases, the drawing resolutions, the caps and the pieces some cases need.</summary>
@@ -155,7 +223,7 @@ internal sealed class DocumentBenchWork
     public List<(string File, string Output)> FileOutputs { get; } = [];
 
     /// <summary>The files that met one of the library's limits in the run: refused by one, or a part of a page left out naming one.</summary>
-    public HashSet<string> LimitFiles { get; } = new(StringComparer.Ordinal);
+    public List<string> LimitFiles { get; } = [];                        // each once (Limited)
 
     /// <summary>Whether this file's work met one of the library's limits (a page's issue, or a part's error, naming one).</summary>
     public bool MetLimit { get; set; }
@@ -179,6 +247,15 @@ internal sealed class DocumentBenchWork
     {
         Refused.Add((file, reason));
         if (metLimit || DocumentBench.NamesLimit(reason))
+        {
+            Limited(file);
+        }
+    }
+
+    // A file that met a limit, noted once.
+    private void Limited(string file)
+    {
+        if (!LimitFiles.Contains(file))
         {
             LimitFiles.Add(file);
         }
@@ -259,7 +336,7 @@ internal sealed class DocumentBenchWork
         ExcludedBytes += part.ExcludedBytes;
         if (part.MetLimit)
         {
-            LimitFiles.Add(file);
+            Limited(file);
         }
 
         if (_hash is not null && part._hash is not null)
@@ -383,34 +460,69 @@ internal static class DocumentBench
     /// </summary>
     public static List<DocumentBenchDifference> Differences(DocumentBenchRun cold, IReadOnlyList<DocumentBenchRun> warm)
     {
+        // A row of outputs per file, by its place in the order the runs first met them: a run's k-th file is the k-th row
+        // when the runs went through the same files (the usual case), else found by halving the rows sorted by file.
         int runs = 1 + warm.Count;
-        var outputs = new Dictionary<string, string?[]>(StringComparer.Ordinal);
         var order = new List<string>();
+        var rows = new List<string?[]>();
+        var byFile = new List<int>();                                    // the rows' places sorted by their files
         for (int r = 0; r < runs; r++)
         {
-            foreach (var (file, output) in (r == 0 ? cold : warm[r - 1]).Work.FileOutputs)
+            var outputs = (r == 0 ? cold : warm[r - 1]).Work.FileOutputs;
+            for (int k = 0; k < outputs.Count; k++)
             {
-                if (!outputs.TryGetValue(file, out var row))
+                var (file, output) = outputs[k];
+                int at = k < order.Count && string.Equals(order[k], file, StringComparison.Ordinal) ? k : RowOf(order, byFile, file);
+                if (at < 0)
                 {
-                    outputs[file] = row = new string?[runs];
+                    at = order.Count;
                     order.Add(file);
+                    rows.Add(new string?[runs]);
+                    byFile.Insert(~RowOf(order, byFile, file, insertAt: true), at);
                 }
 
-                row[r] = output;
+                rows[at][r] = output;
             }
         }
 
         var differing = new List<DocumentBenchDifference>();
-        foreach (string file in order)
+        for (int i = 0; i < order.Count; i++)
         {
-            var row = outputs[file];
+            var row = rows[i];
             if (Array.Exists(row, o => o != row[0]))
             {
-                differing.Add(new DocumentBenchDifference(file, row));
+                differing.Add(new DocumentBenchDifference(order[i], row));
             }
         }
 
         return differing;
+    }
+
+    // The row of `file` (halving `byFile`, the rows sorted by file), or -1; with insertAt, the complement of the place
+    // in byFile a new row of it goes (the file itself just added last to `order`, and not yet in byFile).
+    private static int RowOf(List<string> order, List<int> byFile, string file, bool insertAt = false)
+    {
+        int low = 0, high = byFile.Count - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            int compared = string.CompareOrdinal(order[byFile[middle]], file);
+            if (compared == 0)
+            {
+                return insertAt ? ~middle : byFile[middle];
+            }
+
+            if (compared < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return insertAt ? ~low : -1;
     }
 
     /// <summary>What each case's unit is.</summary>
@@ -684,7 +796,7 @@ internal static class DocumentBench
     {
         foreach (string file in files)
         {
-            if (set.Refused.ContainsKey(file))
+            if (set.IsRefused(file))
             {
                 continue;
             }
@@ -712,19 +824,13 @@ internal static class DocumentBench
         try
         {
             var document = Idrak.Data.DocumentFiles.Open(file, options);
-            lock (set.Pages)
-            {
-                set.Pages[file] = document.PageCount;
-            }
+            set.Opened(file, document.PageCount);
 
             return document;
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
-            lock (set.Refused)
-            {
-                set.Refused[file] = Reason(e);
-            }
+            set.Refuse(file, Reason(e));
 
             throw;
         }
@@ -1041,7 +1147,7 @@ internal static class DocumentBench
             return (files, 0);
         }
 
-        var hostile = new HashSet<string>(StringComparer.Ordinal);
+        var hostile = new List<string>();                                      // sorted once read (SortedFiles)
         try
         {
             if (JsonNode.Parse(File.ReadAllText(manifest))?["samples"] is JsonArray samples)
@@ -1061,7 +1167,8 @@ internal static class DocumentBench
         }
 
         int before = files.Count;
-        files.RemoveAll(f => hostile.Contains(Path.GetRelativePath(folder, f).Replace('\\', '/')));
+        string[] marked = SortedFiles.Of(hostile);
+        files.RemoveAll(f => SortedFiles.Has(marked, Path.GetRelativePath(folder, f).Replace('\\', '/')));
         return (files, before - files.Count);
     }
 

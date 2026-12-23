@@ -572,10 +572,23 @@ internal sealed class BenchCommand : Command
     private static void WritePivot(CommandContext context, List<string> labels, List<(string Label, BenchResult Result)> all)
     {
         var names = all.Select(p => (p.Result.Name, p.Result.Unit)).Distinct().ToList();
-        var byKey = all.GroupBy(p => (p.Label, p.Result.Name)).ToDictionary(g => g.Key, g => g.First().Result);
         bool cold = all.Any(p => p.Result.Cold is not null);                 // kernels: each run's cold value beside its warm one
-        IEnumerable<string> Cells(string label, string name) => !byKey.TryGetValue((label, name), out var r) ? cold ? ["-", "-"] : ["-"]
+        IEnumerable<string> Cells(string label, string name) => First(label, name) is not { } r ? cold ? ["-", "-"] : ["-"]
             : cold ? [Format(r.Value), r.Cold is { } c ? Format(c) : "-"] : [Format(r.Value)];
+
+        // A run's first result of that name, walked in order (the cells are few), or null.
+        BenchResult? First(string label, string name)
+        {
+            foreach (var (given, result) in all)
+            {
+                if (string.Equals(given, label, StringComparison.Ordinal) && string.Equals(result.Name, name, StringComparison.Ordinal))
+                {
+                    return result;
+                }
+            }
+
+            return null;
+        }
         context.Write("");
         if (names.Count >= labels.Count)
         {
@@ -596,8 +609,22 @@ internal sealed class BenchCommand : Command
     {
         var before = (saved["results"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(r => r["name"] is not null && r["value"] is not null)
-            .GroupBy(r => Key((string?)r["run"] ?? "", (string)r["name"]!))
-            .ToDictionary(g => g.Key, g => (Value: (double)g.First()["value"]!, Cold: g.First()["cold"] is JsonValue c && c.TryGetValue(out double cold) ? cold : (double?)null));
+            .Select(r => (Key: Key((string?)r["run"] ?? "", (string)r["name"]!), Result: r))
+            .ToList();                                                       // in order: a key's first result is the one compared
+
+        // The first saved result of a key, walked in order, read as (value, cold); null when none is saved.
+        static (double Value, double? Cold)? FirstSaved(List<(string Key, JsonObject Result)> saved, string key)
+        {
+            foreach (var (given, result) in saved)
+            {
+                if (string.Equals(given, key, StringComparison.Ordinal))
+                {
+                    return ((double)result["value"]!, result["cold"] is JsonValue c && c.TryGetValue(out double cold) ? cold : null);
+                }
+            }
+
+            return null;
+        }
         string? savedTiming = (string?)saved["timing"] ?? ((string?)saved["kind"] == "kernels" ? "mean-after-one-warmup" : null);
         bool sameTiming = savedTiming == timing;
         var rows = new JsonArray();
@@ -607,7 +634,7 @@ internal sealed class BenchCommand : Command
         bool anyCold = false;
         foreach (var (label, r) in results)
         {
-            if (!before.TryGetValue(Key(label, r.Name), out var old))
+            if (FirstSaved(before, Key(label, r.Name)) is not { } old)
             {
                 continue;
             }

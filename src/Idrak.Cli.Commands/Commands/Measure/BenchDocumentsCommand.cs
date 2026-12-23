@@ -144,7 +144,7 @@ internal sealed class BenchDocumentsCommand : Command
         public List<DocumentBenchDifference> Differing { get; } = DocumentBench.Differences(Cold, Warm);
 
         /// <summary>The files whose output a run hashed by what it reads back to (encrypted outputs).</summary>
-        public HashSet<string> ReadBack { get; } = FilesReadBack(Cold, Warm);
+        public string[] ReadBack { get; } = FilesReadBack(Cold, Warm);         // sorted, each once (SortedFiles)
     }
 
     public override int Run(CommandContext context)
@@ -621,16 +621,8 @@ internal sealed class BenchDocumentsCommand : Command
     }
 
     // The files whose output any of a case's runs hashed by what it reads back to.
-    private static HashSet<string> FilesReadBack(DocumentBenchRun cold, IReadOnlyList<DocumentBenchRun> warm)
-    {
-        var files = new HashSet<string>(cold.Work.ReadBackFiles, StringComparer.Ordinal);
-        foreach (var run in warm)
-        {
-            files.UnionWith(run.Work.ReadBackFiles);
-        }
-
-        return files;
-    }
+    private static string[] FilesReadBack(DocumentBenchRun cold, IReadOnlyList<DocumentBenchRun> warm) =>
+        SortedFiles.Of(cold.Work.ReadBackFiles.Concat(warm.SelectMany(run => run.Work.ReadBackFiles)));
 
     // Whether the saved run read under the limits this one does: a line naming each limit that differs (now and saved),
     // and the JSON (both sets, the same or not). Null when the saved results record no limits.
@@ -671,10 +663,24 @@ internal sealed class BenchDocumentsCommand : Command
     // not a change; a case whose only differences are such files is neither the same nor changed.
     private static JsonArray CompareOutputs(CommandContext context, string name, JsonObject saved, List<Measured> measured, bool? sameLimits)
     {
+        // The first saved case of a "label set" key, walked in order (a handful of cases), or null.
+        static JsonObject? FirstCase(List<(string Key, JsonObject Case)> cases, string key)
+        {
+            foreach (var (given, saved) in cases)
+            {
+                if (string.Equals(given, key, StringComparison.Ordinal))
+                {
+                    return saved;
+                }
+            }
+
+            return null;
+        }
+
         var before = (saved["cases"] as JsonArray ?? []).OfType<JsonObject>()
             .Where(c => (string?)c["output"] is not null)
-            .GroupBy(c => $"{(string?)c["label"]} {(string?)c["set"]}")
-            .ToDictionary(g => g.Key, g => g.First());
+            .Select(c => (Key: $"{(string?)c["label"]} {(string?)c["set"]}", Case: c))
+            .ToList();                                                       // in order: a key's first case is the one compared
         var rows = new JsonArray();
         var changed = new List<string>();
         var otherWay = new List<string>();
@@ -683,7 +689,7 @@ internal sealed class BenchDocumentsCommand : Command
         foreach (var m in measured.Where(m => m.Cold.Work.Output is not null))
         {
             string key = $"{m.Label} {m.Set.Name}";
-            if (!before.TryGetValue(key, out var old))
+            if (FirstCase(before, key) is not { } old)
             {
                 continue;
             }
@@ -699,19 +705,19 @@ internal sealed class BenchDocumentsCommand : Command
 
             // How each file was hashed here and when saved: read back (an encrypted output) or by its bytes. Results saved
             // before encrypted outputs were read back hold no read_back_files: every file there was hashed by its bytes.
-            var readBackNow = new HashSet<string>(m.Cold.Work.ReadBackFiles.Select(m.Set.Relative), StringComparer.Ordinal);
-            var readBackThen = new HashSet<string>((old["read_back_files"] as JsonArray ?? []).Select(f => (string?)f).OfType<string>(), StringComparer.Ordinal);
+            string[] readBackNow = SortedFiles.Of(m.Cold.Work.ReadBackFiles.Select(m.Set.Relative));
+            string[] readBackThen = SortedFiles.Of((old["read_back_files"] as JsonArray ?? []).Select(f => (string?)f).OfType<string>());
             if (old["file_outputs"] is not JsonObject savedFiles)
             {
                 row["files"] = null;
                 row["limits_explain"] = false;
-                if (readBackNow.Count > 0 && old["read_back_files"] is null)
+                if (readBackNow.Length > 0 && old["read_back_files"] is null)
                 {
                     row["same"] = null;
                     row["hashed_another_way"] = null;
                     otherWay.Add(key);
                     details.Add(string.Create(CultureInfo.InvariantCulture,
-                        $"    {key}: {readBackNow.Count:N0} encrypted output{(readBackNow.Count == 1 ? "" : "s")} read back here, hashed by their bytes in '{name}', which holds no file's own output: not compared"));
+                        $"    {key}: {readBackNow.Length:N0} encrypted output{(readBackNow.Length == 1 ? "" : "s")} read back here, hashed by their bytes in '{name}', which holds no file's own output: not compared"));
                     continue;
                 }
 
@@ -724,7 +730,7 @@ internal sealed class BenchDocumentsCommand : Command
             // those read by both but hashed another way.
             var files = new List<string>();
             var another = new List<string>();
-            var now = new HashSet<string>(StringComparer.Ordinal);
+            var now = new List<string>();
             foreach (var (file, output) in m.Cold.Work.FileOutputs)
             {
                 string relative = m.Set.Relative(file);
@@ -732,18 +738,19 @@ internal sealed class BenchDocumentsCommand : Command
                 string? then = (string?)savedFiles[relative];
                 if (then != output)
                 {
-                    (then is not null && readBackNow.Contains(relative) != readBackThen.Contains(relative) ? another : files).Add(relative);
+                    (then is not null && SortedFiles.Has(readBackNow, relative) != SortedFiles.Has(readBackThen, relative) ? another : files).Add(relative);
                 }
             }
 
-            files.AddRange(savedFiles.Select(p => p.Key).Where(f => !now.Contains(f)));
+            string[] ran = SortedFiles.Of(now);
+            files.AddRange(savedFiles.Select(p => p.Key).Where(f => !SortedFiles.Has(ran, f)));
             if (another.Count > 0)
             {
                 row["hashed_another_way"] = new JsonArray([.. another.Select(f => (JsonNode)f)]);
             }
 
-            string how = another.All(readBackNow.Contains) ? $"read back here (encrypted), hashed by their bytes in '{name}'"
-                : another.All(readBackThen.Contains) ? $"hashed by their bytes here, read back in '{name}'"
+            string how = another.All(f => SortedFiles.Has(readBackNow, f)) ? $"read back here (encrypted), hashed by their bytes in '{name}'"
+                : another.All(f => SortedFiles.Has(readBackThen, f)) ? $"hashed by their bytes here, read back in '{name}'"
                 : "read back in one of the two runs, hashed by their bytes in the other";
             string anotherText = string.Create(CultureInfo.InvariantCulture,
                 $"{another.Count:N0} file{(another.Count == 1 ? "" : "s")} hashed another way ({string.Join(", ", another.Take(10))}{(another.Count > 10 ? $", and {another.Count - 10:N0} more" : "")}): {how}, not compared");
@@ -762,17 +769,17 @@ internal sealed class BenchDocumentsCommand : Command
 
             // The files that met a limit in either run: in this case, or refused by one when the set's files were opened
             // (left out of every case after it).
-            var limited = new HashSet<string>(m.Cold.Work.LimitFiles.Select(m.Set.Relative), StringComparer.Ordinal);
-            limited.UnionWith(m.Set.Refused.Where(p => DocumentBench.NamesLimit(p.Value)).Select(p => m.Set.Relative(p.Key)));
-            limited.UnionWith((old["limit_files"] as JsonArray ?? []).Select(f => (string?)f).OfType<string>());
-            limited.UnionWith((saved["sets"] as JsonArray ?? []).OfType<JsonObject>().Where(set => (string?)set["name"] == m.Set.Name)
-                .SelectMany(set => (set["refused"] as JsonArray ?? []).OfType<JsonObject>())
-                .Where(r => (string?)r["reason"] is { } reason && DocumentBench.NamesLimit(reason))
-                .Select(r => ((string?)r["file"] ?? "").Replace('\\', '/')));
-            bool explained = sameLimits == false && files.Count > 0 && files.All(limited.Contains);
+            string[] limited = SortedFiles.Of(m.Cold.Work.LimitFiles.Select(m.Set.Relative)
+                .Concat(m.Set.Refused.Where(p => DocumentBench.NamesLimit(p.Reason)).Select(p => m.Set.Relative(p.File)))
+                .Concat((old["limit_files"] as JsonArray ?? []).Select(f => (string?)f).OfType<string>())
+                .Concat((saved["sets"] as JsonArray ?? []).OfType<JsonObject>().Where(set => (string?)set["name"] == m.Set.Name)
+                    .SelectMany(set => (set["refused"] as JsonArray ?? []).OfType<JsonObject>())
+                    .Where(r => (string?)r["reason"] is { } reason && DocumentBench.NamesLimit(reason))
+                    .Select(r => ((string?)r["file"] ?? "").Replace('\\', '/'))));
+            bool explained = sameLimits == false && files.Count > 0 && files.All(f => SortedFiles.Has(limited, f));
             row["files"] = new JsonArray([.. files.Select(f => (JsonNode)f)]);
             row["limits_explain"] = explained;
-            int unexplained = files.Count(f => !limited.Contains(f));
+            int unexplained = files.Count(f => !SortedFiles.Has(limited, f));
             string why = sameLimits switch
             {
                 true => "read under the same limits",
@@ -858,9 +865,9 @@ internal sealed class BenchDocumentsCommand : Command
                 ["root"] = s.Root,
                 ["files"] = s.Files.Count,
                 ["left_out"] = s.LeftOut,
-                ["pages"] = s.Pages.Values.Sum(),
-                ["refused"] = new JsonArray([.. s.Refused.OrderBy(p => p.Key, StringComparer.Ordinal)
-                    .Select(p => (JsonNode)new JsonObject { ["file"] = s.Relative(p.Key), ["reason"] = p.Value })]),
+                ["pages"] = s.PagesOpened,
+                ["refused"] = new JsonArray([.. s.Refused.OrderBy(p => p.File, StringComparer.Ordinal)
+                    .Select(p => (JsonNode)new JsonObject { ["file"] = s.Relative(p.File), ["reason"] = p.Reason })]),
             })]),
             ["cases"] = new JsonArray([.. measured.Select(m => (JsonNode)new JsonObject
             {
@@ -887,7 +894,7 @@ internal sealed class BenchDocumentsCommand : Command
                 ["differing_files"] = m.Differing.Count == 0 ? null : new JsonArray([.. m.Differing.Select(d => (JsonNode)new JsonObject
                 {
                     ["file"] = m.Set.Relative(d.File),
-                    ["read_back"] = m.ReadBack.Contains(d.File),
+                    ["read_back"] = SortedFiles.Has(m.ReadBack, d.File),
                     ["outputs"] = new JsonArray([.. d.Outputs.Select(o => (JsonNode?)o)]),
                 })]),
                 ["cold"] = Run(m.Cold),
