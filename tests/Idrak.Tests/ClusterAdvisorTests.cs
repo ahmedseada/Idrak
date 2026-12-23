@@ -26,7 +26,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("cluster: advisor on a slow link by declaration (the gradients' all-reduce takes 10 s on the virtual clock, most of the step on any device) suggests accumulation, local SGD and top-k where the share is above the threshold", ClusterAdvisorSlowLink),
         ("cluster: advisor on a fast link (a same-device link declared at 1 PB/s) suggests nothing: the network's share is under IDRAK_CLUSTER_SUGGEST_SHARE", ClusterAdvisorFastLink),
-        ("cluster: advisor ring over two nodes of two ranks suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", ClusterAdvisorHierarchicalAndBuckets),
+        ("cluster: advisor ring over two nodes of two ranks (a slow link by declaration between them) suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", ClusterAdvisorHierarchicalAndBuckets),
         ("cluster: advisor the run's losses and weights are the same bit for bit with the advisor on and off; nothing is measured without a listener when it is unset or off, and on it adds its figures' one collective once (the slice of the quantized wire went with its types)", ClusterAdvisorChangesNothing),
         ("cluster: advisor cli cluster sim shows each suggestion once above the progress line, the run's log keeps them and idrak suggest RUN lists them", ClusterAdvisorCli),
     ];
@@ -179,7 +179,8 @@ internal abstract partial class DesktopTests : Tests
     private static void ClusterAdvisorHierarchicalAndBuckets(Device device)
     {
         var options = AdvisorOptions();
-        var (seen, _) = AdvisorRun(NodesOf([2, 2], device.ToString(), "ethernet-1g"), options);
+        using var slow = SlowLinkDeclared();                               // above the threshold on every device (ClusterAdvisorSlowLink)
+        var (seen, _) = AdvisorRun(NodesOf([2, 2], device.ToString(), SlowLink), options);
         var m = seen.Measures.Single();
         Console.WriteLine($"    ring over 2 nodes of 2: {Describe(m)}");
         var hierarchical = seen.Cluster.Where(s => s.Setting == "ClusterOptions.Collective").ToList();
@@ -187,7 +188,7 @@ internal abstract partial class DesktopTests : Tests
             $"hierarchical suggested for ring over 2 nodes: {string.Join(" | ", hierarchical.Select(s => s.Reason))}");
 
         var pinned = AdvisorOptions() with { BucketBytes = 64L << 20 };
-        var (buckets, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), "ethernet-1g"), pinned);
+        var (buckets, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), SlowLink), pinned);
         var b = buckets.Measures.Single();
         Console.WriteLine($"    one pinned bucket: {Describe(b)}");
         var size = buckets.Cluster.Where(s => s.Setting == "ClusterOptions.BucketBytes").ToList();
@@ -196,7 +197,7 @@ internal abstract partial class DesktopTests : Tests
             $"a bucket size under the gradients' {b.GradientBytes} B suggested for one pinned bucket: {string.Join(" | ", size.Select(s => $"{s.Value}: {s.Reason}"))}");
         Console.WriteLine($"    suggested bucket size {size[0].Value}: {size[0].Reason}");
 
-        var flat = AdvisorRun(NodesOf([2, 2], device.ToString(), "ethernet-1g"), AdvisorOptions() with { Collective = "hierarchical" }).Seen;
+        var flat = AdvisorRun(NodesOf([2, 2], device.ToString(), SlowLink), AdvisorOptions() with { Collective = "hierarchical" }).Seen;
         Check(flat.Cluster.All(s => s.Setting != "ClusterOptions.Collective"), "hierarchical set: not suggested again");
     }
 
