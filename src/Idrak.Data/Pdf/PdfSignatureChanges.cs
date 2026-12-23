@@ -95,8 +95,8 @@ internal static class PdfSignatureChanges
                 : new PdfChangeReport(DocumentSignatureChanges.NotAllowed, PdfChangeLevel.Other, "not allowed: bytes that are no revision follow the signed ones");
         }
 
-        var changed = new SortedSet<int>();
-        var freed = new SortedSet<int>();
+        var changed = new List<int>();                                          // sorted, each once, once all are met
+        var freed = new List<int>();
         foreach (var section in later)
         {
             foreach (var (number, item) in section.Entries)
@@ -116,6 +116,9 @@ internal static class PdfSignatureChanges
                 }
             }
         }
+
+        SortOnce(changed);
+        SortOnce(freed);
 
         PdfFile signed;
         Stream prefix;
@@ -145,7 +148,7 @@ internal static class PdfSignatureChanges
         }
     }
 
-    private static PdfChangeReport Compare(PdfSignatureEntry entry, int? permission, PdfDocument document, PdfFile signed, SortedSet<int> changed, SortedSet<int> freed)
+    private static PdfChangeReport Compare(PdfSignatureEntry entry, int? permission, PdfDocument document, PdfFile signed, List<int> changed, List<int> freed)
     {
         var file = document.File;
         var found = new List<(PdfChangeLevel Level, string What)>();
@@ -446,19 +449,99 @@ internal static class PdfSignatureChanges
         return false;
     }
 
-    // The references an array (direct or indirect) lists.
-    private static HashSet<PdfReference> References(PdfFile file, PdfValue value)
+    // The references an array (direct or indirect) lists, each once.
+    private static ReferenceList References(PdfFile file, PdfValue value)
     {
-        var set = new HashSet<PdfReference>();
+        var listed = new List<PdfReference>();
         foreach (var item in file.Resolve(value).AsArray?.Items ?? [])
         {
             if (item.IsReference)
             {
-                set.Add(item.AsReference);
+                listed.Add(item.AsReference);
             }
         }
 
-        return set;
+        return new ReferenceList(listed);
+    }
+
+    // The values sorted, each once.
+    private static void SortOnce(List<int> values)
+    {
+        values.Sort();
+        int kept = 0;
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (kept == 0 || values[i] != values[kept - 1])
+            {
+                values[kept++] = values[i];
+            }
+        }
+
+        values.RemoveRange(kept, values.Count - kept);
+    }
+
+    // An array's references, each once in the order first listed, and the same sorted by number and generation, found
+    // by halving (an array lists as many as a file likes).
+    private sealed class ReferenceList
+    {
+        private readonly PdfReference[] _sorted;
+
+        public ReferenceList(List<PdfReference> listed)
+        {
+            var at = new int[listed.Count];
+            for (int i = 0; i < at.Length; i++)
+            {
+                at[i] = i;
+            }
+
+            Array.Sort(at, (a, b) => Order(listed[a], listed[b]) is var c and not 0 ? c : a.CompareTo(b));
+            var first = new bool[listed.Count];                                  // the first listing of each reference
+            var sorted = new List<PdfReference>(listed.Count);
+            for (int k = 0; k < at.Length; k++)
+            {
+                if (k == 0 || listed[at[k]] != listed[at[k - 1]])
+                {
+                    first[at[k]] = true;
+                    sorted.Add(listed[at[k]]);
+                }
+            }
+
+            _sorted = [.. sorted];
+            Ordered = [.. listed.Where((_, i) => first[i])];
+        }
+
+        // Each reference once, in the order first listed.
+        public PdfReference[] Ordered { get; }
+
+        public bool Contains(PdfReference reference)
+        {
+            int low = 0, high = _sorted.Length - 1;
+            while (low <= high)
+            {
+                int middle = (low + high) >>> 1;
+                int c = Order(_sorted[middle], reference);
+                if (c == 0)
+                {
+                    return true;
+                }
+
+                if (c < 0)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+
+            return false;
+        }
+
+        // This one's references the other does not list, in this one's order.
+        public IEnumerable<PdfReference> Except(ReferenceList other) => Ordered.Where(r => !other.Contains(r));
+
+        private static int Order(PdfReference a, PdfReference b) => a.Number != b.Number ? a.Number.CompareTo(b.Number) : a.Generation.CompareTo(b.Generation);
     }
 
     // The keys whose values differ between two dictionaries (added and removed ones too).
@@ -597,7 +680,8 @@ internal static class PdfSignatureChanges
     private static Dictionary<int, (Role Role, string? Name)> Roles(PdfFile file, List<int> wanted)
     {
         var roles = new Dictionary<int, (Role, string?)>();
-        var want = new HashSet<int>(wanted);
+        var want = new PdfObjectSet(file.Xref.Count);
+        want.UnionWith(wanted);
         int placed = 0;
         bool Done() => placed == want.Count;
 
@@ -676,7 +760,7 @@ internal static class PdfSignatureChanges
                 stack.Push((field, "", 1));
             }
 
-            var seen = new HashSet<int>();
+            var seen = new PdfObjectSet(file.Xref.Count);
             while (stack.Count > 0 && !Done())
             {
                 var (node, prefix, depth) = stack.Pop();
@@ -708,7 +792,7 @@ internal static class PdfSignatureChanges
         var pages = new List<PdfValue>();
         var nodes = new Stack<(PdfValue Node, int Depth)>();
         nodes.Push((catalog["Pages"u8], 1));
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(file.Xref.Count);
         while (nodes.Count > 0)
         {
             var (node, depth) = nodes.Pop();
