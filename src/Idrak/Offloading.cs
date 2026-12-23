@@ -35,24 +35,23 @@ internal static class Offloading
         public void MarkFrozen(Module model) => Offloading.MarkFrozen(model);
     }
 
-    // Module.Forward's hook: a scope only when the layer was entered, from this thread's pool (no allocation per layer once
+    // Module.Forward's hook: a scope only when the layer was entered, the one the layer keeps (no allocation per layer once
     // warm); nothing otherwise.
-    private static IDisposable? EnterForward(Module module, Tensor input) => Enter(module, input) is { Entered: true } scope ? ForwardScope.Of(scope) : null;
+    private static IDisposable? EnterForward(Module module, Tensor input) => Enter(module, input) is { Entered: true } scope ? ForwardScope.Of(StateOf(module), scope) : null;
 
-    // A layer's scope as Module.Forward disposes it: pooled per thread, each given back when its forward ends.
+    // A layer's scope as Module.Forward disposes it: the one kept on the layer's offloading state (LayerState.Spare), taken
+    // for the layer's forward and given back when it ends; a forward of the same layer meanwhile (another thread's) makes
+    // one of its own, which then becomes the spare.
     private sealed class ForwardScope : IDisposable
     {
-        [ThreadStatic]
-        private static Stack<ForwardScope>? t_pool;
-
+        private LayerState? _owner;
         private LayerScope _scope;
         private bool _open;
 
-        public static ForwardScope Of(LayerScope scope)
+        public static ForwardScope Of(LayerState owner, LayerScope scope)
         {
-            var pool = t_pool ??= new Stack<ForwardScope>();
-            var taken = pool.Count > 0 ? pool.Pop() : new ForwardScope();
-            (taken._scope, taken._open) = (scope, true);
+            var taken = Interlocked.Exchange(ref owner.Spare, null) ?? new ForwardScope();
+            (taken._owner, taken._scope, taken._open) = (owner, scope, true);
             return taken;
         }
 
@@ -63,10 +62,13 @@ internal static class Offloading
                 return;
             }
 
-            var scope = _scope;
-            (_scope, _open) = (default, false);
+            var (scope, owner) = (_scope, _owner);
+            (_scope, _owner, _open) = (default, null, false);
             scope.Dispose();
-            (t_pool ??= new Stack<ForwardScope>()).Push(this);
+            if (owner is not null)
+            {
+                Volatile.Write(ref owner.Spare, this);                      // the layer's spare again
+            }
         }
     }
 
@@ -86,6 +88,9 @@ internal static class Offloading
         public LayerWeights? Weights;
         public object? Next;
         public LayerGroup? Group;
+
+        // The scope Module.Forward disposes, kept for the layer's next forward (ForwardScope), or null while one is taken.
+        public ForwardScope? Spare;
     }
 
     // The state of a layer (a module or a fused group), made the first time.
