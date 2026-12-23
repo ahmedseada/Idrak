@@ -25,6 +25,14 @@ internal static class TuneTiming
     /// </summary>
     internal const float Margin = 0.97f;
 
+    /// <summary>
+    /// The formula's band (10%): a tie set (<see cref="TieSet"/>, the candidates within <see cref="Margin"/> of the
+    /// fastest) that leaves the formula's choice out, its median within this much of the set's winner's (the formula's
+    /// median times this at most the winner's), is confirmed head to head against it (<see cref="Choose"/>), so one
+    /// measurement's medians never put a near formula's choice past every later re-time (the set is what the pass re-times).
+    /// </summary>
+    internal const float FormulaBand = 0.90f;
+
     /// <summary>Device time (ms) every candidate runs, in turns, before timing, at the least (Warm)…</summary>
     internal const float WarmMinMs = 25f;
 
@@ -64,10 +72,14 @@ internal static class TuneTiming
     /// <paramref name="rounds"/> new pairs (<paramref name="confirm"/>; its median there goes to
     /// <paramref name="confirmation"/>[0], NaN when nothing needed confirming): kept where it wins by the margin a second
     /// time, the formula's choice where that is faster by the margin, and where the two come within the margin of each
-    /// other they tie, re-timed head to head as above (a lucky first median rarely repeats, while a real gain does).
+    /// other they tie, re-timed head to head as above (a lucky first median rarely repeats, while a real gain does). A tie
+    /// set that leaves the formula's choice out, where the formula's median is within <paramref name="band"/> of the set's
+    /// head to head winner's (<see cref="FormulaBand"/>), is confirmed against it the same way: the two re-timed head to
+    /// head, the faster kept, and the formula's choice joins <paramref name="tied"/> (after the winner) so the pass
+    /// re-times it with the set.
     /// </summary>
     internal static int Choose(ReadOnlySpan<int> candidates, int formula, Func<int, float> time, int rounds = Rounds, float margin = Margin,
-        float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null)
+        float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null, float band = FormulaBand)
     {
         int count = candidates.Length;
         int reference = Math.Max(formula, 0);
@@ -114,7 +126,29 @@ internal static class TuneTiming
         int members = TieSet(medians, margin, set);
         if (members > 1)
         {
-            return Retimed(set[..members], time, rounds, tied);
+            int won = Retimed(set[..members], time, rounds, tied);
+            if (formula < 0 || !confirm || set[..members].Contains(formula) || medians[formula] * band > medians[won])
+            {
+                return won;
+            }
+
+            // The formula's choice near the set's winner but outside the set (its median past the margin, within the band):
+            // the two re-timed head to head, the faster kept; the formula's choice joins the set the pass re-times.
+            Span<int> near = [won, formula];
+            int kept = near[HeadToHead(near, time, rounds)];
+            if (tied is not null)
+            {
+                if (kept == formula)
+                {
+                    tied.Insert(0, formula);
+                }
+                else
+                {
+                    tied.Add(formula);
+                }
+            }
+
+            return kept;
         }
 
         int pick = set[0];

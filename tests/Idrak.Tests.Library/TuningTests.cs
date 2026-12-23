@@ -14,6 +14,7 @@ internal abstract partial class Tests
     [
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
+        ("tuning: a tie set that leaves out the formula's choice is confirmed head to head against it where the formula's median comes within TuneTiming.FormulaBand (10%) of the set's winner: the faster kept, the formula's choice joining the set handed back for the real pass; past the band, without confirmation or without a formula's choice, the set alone as before", TuneFormulaBand),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
@@ -574,6 +575,49 @@ internal abstract partial class Tests
         Check(group.GroupRefusesMixed && group.PassTiesInSegments && !group.SizesEachRows && !group.SizeTiesAlone && !group.ReplayTiesAlone,
             "group.each and retime.passes, nothing else");
         Check(!limits.SizesEachRows, "no name: the counts sharing a kernel share their first two places");
+    }
+
+    internal static void TuneFormulaBand(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // device-independent: once is enough
+        }
+
+        Check(TuneTiming.FormulaBand == 0.90f && TuneTiming.Margin == 0.97f, "the formula's band 10%, beside the 3% tie margin");
+
+        // The formula's choice (0) at 1, two others at 0.95 and 0.96: they tie with each other (within 3%), the formula's choice
+        // just outside the set, within 10% of its winner. Its 24 pairs (2 x 24 x 2 timings), the set's head to head (2 x 24),
+        // then the formula's choice against the set's winner (2 x 24).
+        const int Pairs = 2 * TuneTiming.Rounds * 2, SetRounds = 2 * TuneTiming.Rounds, Confirm = 2 * TuneTiming.Rounds;
+        float[] near = [1f, 0.95f, 0.96f];
+        var tied = new List<int>();
+        int calls = 0;
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, tied: tied) == 1 && tied.SequenceEqual([1, 2, 0]) && calls == Pairs + SetRounds + Confirm,
+            $"within the band: confirmed against the formula's choice, the set's winner kept, the formula's choice joining the set ({string.Join(" ", tied)}; {calls} timings)");
+
+        // The same medians, but the formula's choice runs faster from the set's head to head on (a state the pairs did not see):
+        // the confirmation keeps it, first in the set handed back.
+        int timings = 0;
+        float Turned(int c) => timings++ < Pairs + SetRounds ? near[c] : c == 0 ? 0.90f : near[c];
+        Check(TuneTiming.Choose([1, 2, 3], 0, Turned, tied: tied) == 0 && tied.SequenceEqual([0, 1, 2]),
+            $"the formula's choice faster when confirmed: kept, first in the set ({string.Join(" ", tied)})");
+
+        // Past the band (the set at 0.85 and 0.86): no confirmation, the set alone; without confirmation or a formula's choice: the set alone.
+        float[] far = [1f, 0.85f, 0.86f];
+        calls = 0;
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return far[c]; }, tied: tied) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
+            $"past the band: the set alone, nothing confirmed ({string.Join(" ", tied)}; {calls} timings)");
+        calls = 0;
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, confirm: false, tied: tied) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
+            "without confirmation: the set alone");
+        Check(TuneTiming.Choose([1, 2, 3], -1, c => near[c], tied: tied) == 1 && tied.SequenceEqual([1, 2]), "no formula's choice: the set alone");
+
+        // The formula's choice inside the set: re-timed with it as before (no second head to head).
+        float[] inside = [1f, 0.98f, 0.975f];
+        calls = 0;
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return inside[c]; }, tied: tied) == 2 && tied.Count == 3 && calls == Pairs + 3 * TuneTiming.Rounds,
+            $"the formula's choice in the set: one head to head of all three ({calls} timings)");
     }
 
     internal static void TuneTies(Device device)

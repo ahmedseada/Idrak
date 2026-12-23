@@ -499,7 +499,8 @@ internal sealed unsafe partial class HipBackend
         int rowBytes, double widen)
     {
         int rows = MeasuredRows(LastCache, n, rowBytes);
-        return Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, rows, k, units, rowBytes), inPass: true, widen, rows: m);
+        return Tune(key, runnable, 0, lane => RunDescribed(state, plan, lane, x, weight, y, m, rows, k, units, rowBytes), inPass: true, widen, rows: m,
+            cold: m > GcnKernels.DescribedRows[^1]);                       // a prompt's: each run alone after a read of twice the L2
     }
 
     // A product whose weight reaches past SliceCaches times the device's last cache (its L2, as the device reports it) is

@@ -14,7 +14,11 @@ namespace Idrak.Gpu.Hip;
 // default's choice, medians, a 3% margin and a second confirmation): the candidates within 3% of the fastest tie,
 // whatever their launches, and are re-timed head to head where they are timed, the faster winning (the owner's tie rule);
 // a single faster pick replaces the default where it is clearly faster when timed again, and ties with it, re-timed so,
-// where it comes within 3%; IDRAK_AUTOTUNE=0 keeps the defaults.
+// where it comes within 3%; a tie set that leaves the default out is confirmed against it where the default comes within
+// TuneTiming.FormulaBand; IDRAK_AUTOTUNE=0 keeps the defaults. A prompt's product is timed cold as CUDA's and Vulkan's
+// are (each run alone after a read of twice the L2, its tie re-timed in the pass only so timed), the others warm; with
+// IDRAK_TUNE_BUSY, a measurement made while the device was busy is used in this process only and made again
+// (HipBackend.TuneBusy.cs).
 // Nothing is measured while a profile times the launches or the runtime lacks events. Choices are kept per device (its
 // name, target, compute units, memory), runtime and driver, and library build with its GCN kernels, in the cache folder's
 // tuning/hip/ (TuningCache's format; IDRAK_TUNING_CACHE=0 keeps none), and shared between a cluster's ranks
@@ -92,7 +96,11 @@ internal sealed unsafe partial class HipBackend
     // rows (0: not a product's): one of a decoding step's size (at most the few-row lanes' GemvRows, such as a prompt's last
     // position's head, which every decoding step runs too) has its tie re-timed by its uses' segments, in the decoding
     // steps as in the passes, never over whole prompt passes, where its share of a pass is lost in the pass's own spread.
-    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false, double widen = 0, int rows = 0)
+    // `cold`: a prompt's product, timed as CUDA and Vulkan time it (HipBackend.TuneBusy.cs): each run alone after a read of
+    // twice the L2, its tie re-timed in the real pass only where it was so timed (warm where the read cannot run here).
+    // With IDRAK_TUNE_BUSY, a measurement made while the device was busy is used in this process only (not saved) and
+    // made again, at most TuneTiming.BusyAttempts times, as CUDA's and Vulkan's.
+    private int Tune(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass = false, double widen = 0, int rows = 0, bool cold = false)
     {
         if (TryChosen(key, candidates, formula, out int fallback, widen))
         {
@@ -101,6 +109,8 @@ internal sealed unsafe partial class HipBackend
 
         var table = Tuning;
         int known;
+        var (flush, flushFloats) = cold || BusyCheck ? FlushBlock() : (0UL, 0);   // made before the measurement, outside its timing
+        flush = cold ? flush : 0UL;
         lock (table.Measuring)
         {
             if (table.TryKnown(key, candidates, out known, Turn, widen))
@@ -113,28 +123,13 @@ internal sealed unsafe partial class HipBackend
             long began = TuningBegan();
             try
             {
-                // The tie the head to head settled: for the pass's re-time where it can run, and for the log either way (a
-                // choice outside the pass, such as a convolution's, is re-timed head to head as well, and its log says so).
-                bool retime = inPass && CanRetime;
-                var tied = retime || LogTuning ? new List<int>() : null;
-                var medians = LogTuning ? new float[candidates.Length] : null;
-                var confirmation = LogTuning ? new float[1] : null;
-                var runMs = retime ? new float[candidates.Length] : null;
-                int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs);
-                // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the
-                // set's code until the pass decides, the winner running until then; whole passes carry the winner's run
-                // time, which their share test reads (PassSpread).
-                bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
-                int value = retime && tied is { Count: > 1 }
-                    ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized)
-                    : chosen;
-                table.Record(key, value);
-                table.Retimes.Measured();                                  // inside a prompt's pass: that pass is no sample
-                if (medians is not null)
+                int attempts = BusyCheck ? TuneTiming.BusyAttempts : 1, chosen = candidates[Math.Max(formula, 0)];
+                TuneTiming.Retried(attempt =>
                 {
-                    LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass);
-                }
-
+                    CalibrateBefore();
+                    chosen = MeasureKept(key, candidates, formula, run, inPass, rows, cold, flush, flushFloats, attempt, attempts);
+                    return !_refusedNow;
+                }, attempts);
                 return chosen;
             }
             finally
@@ -143,6 +138,66 @@ internal sealed unsafe partial class HipBackend
             }
         }
     }
+
+    // Whether the latest attempt of a measurement was refused as made on a busy device (MeasureKept; IDRAK_TUNE_BUSY).
+    private bool _refusedNow;
+
+    // One attempt of Tune's measurement, kept: recorded and saved, its tie re-timed in the real pass (a cold choice's only
+    // where it was timed cold); or, made while the device was busy (IDRAK_TUNE_BUSY), used in this process only.
+    private int MeasureKept(TuneKey key, int[] candidates, int formula, Action<int> run, bool inPass, int rows, bool cold, ulong flush, int flushFloats, int attempt,
+        int attempts)
+    {
+        var table = Tuning;
+        // The tie the head to head settled: for the pass's re-time where it can run, and for the log either way (a choice
+        // outside the pass, such as a convolution's, is re-timed head to head as well, and its log says so). A prompt's
+        // product asked cold is re-timed in the pass only where it was timed cold (CUDA's and Vulkan's rule).
+        bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
+        bool retime = RetimedInPass(inPass && CanRetime, cold, flush != 0);
+        var tied = retime || LogTuning ? new List<int>() : null;
+        var medians = LogTuning ? new float[candidates.Length] : null;
+        var confirmation = LogTuning ? new float[1] : null;
+        var runMs = retime ? new float[candidates.Length] : null;
+        int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs, flush, flushFloats);
+        string? busy = CalibrateAfter();
+        _refusedNow = busy is not null;
+        // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the set's code
+        // until the pass decides, the winner running until then; whole passes carry the winner's run time, which their share
+        // test reads (PassSpread).
+        int value = busy is null && retime && tied is { Count: > 1 }
+            ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized)
+            : chosen;
+        if (busy is null)
+        {
+            table.Record(key, value);
+        }
+        else
+        {
+            table.KeepHere(key, chosen);                                   // refused: this process's alone, never saved
+        }
+
+        table.Retimes.Measured();                                          // inside a prompt's pass: that pass is no sample
+        if (medians is not null)
+        {
+            LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm");
+        }
+
+        if (busy is not null)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune busy {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}: {busy}; attempt {attempt + 1} of {attempts}, ") +
+                (attempt + 1 < attempts ? "measured again" : "kept in this process only, not saved"));
+        }
+
+        return chosen;
+    }
+
+    /// <summary>
+    /// Whether a measured tie is re-timed again in the real pass: where the pass can re-time it (<paramref name="pass"/>),
+    /// a choice asked cold (<paramref name="cold"/>: a prompt's product) only where it was timed cold
+    /// (<paramref name="flushed"/>: CUDA's and Vulkan's inPass = pass &amp;&amp; flush != 0), a choice timed warm by design (a
+    /// decoding step's, a few rows' group's, which HIP has no replay to time otherwise) as before.
+    /// </summary>
+    internal static bool RetimedInPass(bool pass, bool cold, bool flushed) => pass && (!cold || flushed);
 
     /// <summary>
     /// Tune's choice where it measures nothing (tuning off, one candidate, the choice known, or nothing measurable: the
@@ -170,11 +225,13 @@ internal sealed unsafe partial class HipBackend
 
     // A measured choice in CUDA's log's words (IDRAK_TUNE_LOG): each candidate's median time to the formula's choice, the
     // confirmation, a tie re-timed head to head and where it is re-timed again (`value`: the record, a set's code there).
-    private static void LogMeasured(TuneKey key, int[] candidates, int formula, int chosen, int value, float[] medians, float confirmed, List<int>? tied, bool inPass)
+    // `how`: as CUDA's log says it ("warm", "cold L2").
+    private static void LogMeasured(TuneKey key, int[] candidates, int formula, int chosen, int value, float[] medians, float confirmed, List<int>? tied, bool inPass,
+        string how)
     {
         bool retimed = HipRetimes.IsCode(value), wholePasses = StepRetimes.IsPassCode(value, out _);
         string where = !retimed ? inPass ? " (no place to re-time it in the pass or step)" : "" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
-        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (warm): ")
+        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): ")
             + string.Join(", ", candidates.Select((c, i) => string.Create(CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
             + string.Create(CultureInfo.InvariantCulture, $" (time / formula {candidates[Math.Max(formula, 0)]}'s)")
             + (float.IsNaN(confirmed) ? "" : string.Create(CultureInfo.InvariantCulture, $", timed again {confirmed:F3}"))
@@ -185,20 +242,14 @@ internal sealed unsafe partial class HipBackend
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
     // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices;
     // `medians` and `confirmation` (where given) each candidate's median time to the formula's and the confirmation (the log's).
-    // `runMs` (where given): each candidate's latest timing's milliseconds a run.
+    // `runMs` (where given): each candidate's latest timing's milliseconds a run. `flush` (not 0): cold timings, each run
+    // timed alone after a read of the block's `flushFloats` floats (HipBackend.TuneBusy.cs), at most 4 a timing.
     private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null,
-        float[]? runMs = null)
+        float[]? runMs = null, ulong flush = 0, int flushFloats = 0)
     {
         using var use = UseStream();                                             // its events and runs: no recording begins among them
         MakeCurrent();
-        if (_tuneEvents.Start == IntPtr.Zero)
-        {
-            IntPtr start, end;
-            Check(hipEventCreate(&start), nameof(hipEventCreate));
-            Check(hipEventCreate(&end), nameof(hipEventCreate));
-            _tuneEvents = (start, end);
-        }
-
+        MakeTuneEvents();
         t_timing = true;
         try
         {
@@ -209,23 +260,14 @@ internal sealed unsafe partial class HipBackend
 
             return MeasureChoice(candidates, formula, (candidate, count) =>
             {
-                Check(hipEventRecord(_tuneEvents.Start, _stream), nameof(hipEventRecord));
-                for (int i = 0; i < count; i++)
-                {
-                    run(candidate);
-                }
-
-                Check(hipEventRecord(_tuneEvents.End, _stream), nameof(hipEventRecord));
-                Check(hipEventSynchronize(_tuneEvents.End), nameof(hipEventSynchronize));
-                float ms;
-                Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
+                float ms = flush != 0 ? TimedCold(candidate, count, run, flush, flushFloats) : TimedWarm(candidate, count, run);
                 if (runMs is not null && Array.IndexOf(candidates, candidate) is int at and >= 0)
                 {
                     runMs[at] = ms / Math.Max(count, 1);
                 }
 
                 return ms;
-            }, tied, medians, confirmation);
+            }, tied, medians, confirmation, cold: flush != 0);
         }
         finally
         {
@@ -233,16 +275,53 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    // Milliseconds of `count` runs of `candidate` back to back between the tuner's events.
+    private float TimedWarm(int candidate, int count, Action<int> run)
+    {
+        Check(hipEventRecord(_tuneEvents.Start, _stream), nameof(hipEventRecord));
+        for (int i = 0; i < count; i++)
+        {
+            run(candidate);
+        }
+
+        Check(hipEventRecord(_tuneEvents.End, _stream), nameof(hipEventRecord));
+        Check(hipEventSynchronize(_tuneEvents.End), nameof(hipEventSynchronize));
+        float ms;
+        Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
+        return ms;
+    }
+
+    // Milliseconds of `count` runs of `candidate`, each timed alone after the read that empties the L2 (CUDA's TimeRuns with
+    // its flush): the read untimed, then the run between the tuner's events.
+    private float TimedCold(int candidate, int count, Action<int> run, ulong flush, int flushFloats)
+    {
+        float total = 0f;
+        for (int i = 0; i < count; i++)
+        {
+            FlushRead(flush, flushFloats);
+            Check(hipEventRecord(_tuneEvents.Start, _stream), nameof(hipEventRecord));
+            run(candidate);
+            Check(hipEventRecord(_tuneEvents.End, _stream), nameof(hipEventRecord));
+            Check(hipEventSynchronize(_tuneEvents.End), nameof(hipEventSynchronize));
+            float once;
+            Check(hipEventElapsedTime(&once, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
+            total += once;
+        }
+
+        return total;
+    }
+
     /// <summary>
     /// The choice among <paramref name="candidates"/>, <paramref name="time"/>(candidate, runs) giving the milliseconds of
     /// that many runs back to back: every candidate in turns until the timings settle (<see cref="TuneTiming.Warm"/>), the
-    /// runs a timing takes from one run's time (about 0.2 ms, at most 16), then CUDA's paired comparison against
+    /// runs a timing takes from one run's time (about 0.2 ms, at most 16; <paramref name="cold"/>: at most 4, each run timed
+    /// alone after a read that empties the L2, CudaBackend.TimingRepeats), then CUDA's paired comparison against
     /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>; <paramref name="tied"/>, where given,
     /// receives the tie its head to head settled: indices into the candidates, the winner first). Pure, so tests run it
     /// with a made-up timer.
     /// </summary>
     internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null, float[]? medians = null,
-        float[]? confirmation = null)
+        float[]? confirmation = null, bool cold = false)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
@@ -260,7 +339,7 @@ internal sealed unsafe partial class HipBackend
         var repeats = new int[candidates.Length];
         for (int i = 0; i < candidates.Length; i++)
         {
-            repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold: false);
+            repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold);
         }
 
         return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i], medians: medians, confirmation: confirmation, tied: tied)];
@@ -498,6 +577,19 @@ internal sealed class HipTuningTable
 
         value = 0;
         return false;
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="value"/> for <paramref name="key"/> in this process only (lent: never saved, exported or lent
+    /// on): a choice measured while the device was busy (IDRAK_TUNE_BUSY), as CUDA's and Vulkan's keep one.
+    /// </summary>
+    internal void KeepHere(TuneKey key, int value)
+    {
+        lock (_gate)
+        {
+            _tuned[key] = value | Lent;
+            _imported.Remove(key);
+        }
     }
 
     /// <summary>Keeps a choice measured here (or a tie's code while the pass re-times it) and writes the file (the choices measured here, merged with what others stored).</summary>

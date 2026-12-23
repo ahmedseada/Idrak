@@ -186,7 +186,7 @@ internal sealed unsafe partial class HipBackend
                 {
                     scratch ??= Allocate((int)(timed * mn), zeroed: true);
                     LaunchFloat(candidate, a, b, scratch, timed, m, n, k, transA, transB, beta, bias);
-                }, inPass: true, rows: batch == 1 ? m : 0);
+                }, inPass: true, rows: batch == 1 ? m : 0, cold: m > GcnKernels.GemvRows);   // a prompt's: each run alone after a read of twice the L2
             }
             finally
             {
