@@ -76,7 +76,7 @@ public sealed class RuleTextHabits : ITextHabits
         Name = name;
         Summary = summary ?? name;
         Rules = rules;
-        Chances = rules.GroupBy(r => r.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Chance, StringComparer.Ordinal);
+        Chances = ChancesOf(rules);
     }
 
     /// <inheritdoc/>
@@ -90,6 +90,20 @@ public sealed class RuleTextHabits : ITextHabits
 
     /// <inheritdoc/>
     public IReadOnlyDictionary<string, double> Chances { get; }
+
+    // Each habit's name once, in the order its first rule comes, with that rule's chance: a table by name (OrderedNames,
+    // its first value kept).
+    private static OrderedNames<double> ChancesOf(IReadOnlyList<TextHabitRule> rules)
+    {
+        var pairs = new KeyValuePair<string, double>[rules.Count];
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            var rule = rules[i] ?? throw new ArgumentNullException(nameof(rules), $"Rule {i} is null.");
+            pairs[i] = KeyValuePair.Create(rule.Name, rule.Chance);
+        }
+
+        return new OrderedNames<double>(pairs, firstWins: true);
+    }
 
     /// <summary>Reads a rules file (JSON).</summary>
     /// <exception cref="InvalidDataException">The file is not a valid rules file: the message names it, the key and what is valid.</exception>
