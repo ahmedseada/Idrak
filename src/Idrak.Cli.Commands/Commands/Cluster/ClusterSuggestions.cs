@@ -14,16 +14,15 @@ namespace Idrak.Cli.Commands.Cluster;
 /// taken off the screen first and drawn again by their next report. Subscribing it is also what turns the cluster
 /// advisor's measurement on (unset <c>IDRAK_CLUSTER_SUGGEST</c> measures while someone listens).
 /// </summary>
-internal sealed class SuggestionLine(TextWriter output, TextWriter progress) : ITelemetryHook
+internal sealed class SuggestionLine(TextWriter output, TextWriter progress, ShownSuggestions shown) : ITelemetryHook
 {
-    // What each output has shown, so a command that trains more than once (a profile's cold and warm runs) shows each once.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextWriter, HashSet<(string Source, string Setting, string Value)>> Shown = new();
-    private readonly HashSet<(string Source, string Setting, string Value)> _shown = Shown.GetValue(output, _ => []);
-
     public TelemetryLevel Levels => TelemetryLevel.Suggestions;
 
-    /// <summary>Shows the suggestions published until disposed.</summary>
-    public static IDisposable Show(TextWriter output, TextWriter progress) => Telemetry.Subscribe(new SuggestionLine(output, progress));
+    /// <summary>
+    /// Shows the suggestions published until disposed, each once among those <paramref name="shown"/> holds (the output's
+    /// owner keeps it, so a command that trains more than once, a profile's cold and warm runs, shows each once).
+    /// </summary>
+    public static IDisposable Show(TextWriter output, TextWriter progress, ShownSuggestions shown) => Telemetry.Subscribe(new SuggestionLine(output, progress, shown));
 
     /// <summary>A suggestion as one line: "suggested: SETTING = VALUE (SOURCE on DEVICE): REASON".</summary>
     public static string Format(string setting, string value, string source, string device, string reason) =>
@@ -31,12 +30,9 @@ internal sealed class SuggestionLine(TextWriter output, TextWriter progress) : I
 
     public void OnSuggestion(in SettingSuggestion e)
     {
-        lock (_shown)
+        if (!shown.Add(e.Source, e.Setting, e.Value))
         {
-            if (!_shown.Add((e.Source, e.Setting, e.Value)))
-            {
-                return;
-            }
+            return;
         }
 
         ProgressLine.EraseOn(progress);
@@ -45,6 +41,33 @@ internal sealed class SuggestionLine(TextWriter output, TextWriter progress) : I
         {
             output.WriteLine(line);
             output.Flush();
+        }
+    }
+}
+
+/// <summary>
+/// The suggestions an output has shown, each source, setting and value once: kept by the output's owner (a command's
+/// context; a dashboard run's own).
+/// </summary>
+internal sealed class ShownSuggestions
+{
+    private readonly List<(string Source, string Setting, string Value)> _shown = [];
+
+    /// <summary>Whether the suggestion is new, now counted as shown.</summary>
+    public bool Add(string source, string setting, string value)
+    {
+        lock (_shown)
+        {
+            foreach (var (s, k, v) in _shown)
+            {
+                if (s == source && k == setting && v == value)
+                {
+                    return false;
+                }
+            }
+
+            _shown.Add((source, setting, value));
+            return true;
         }
     }
 }
@@ -107,8 +130,10 @@ internal static class RunSuggestions
 
     public static List<LoggedSuggestion> Read(string log)
     {
+        // The records in order, the repeats of a setting and value taken out whenever they could have doubled the list:
+        // a log with many suggestions holds at most twice its distinct ones, each sorted a bounded number of times.
         var found = new List<LoggedSuggestion>();
-        var seen = new HashSet<(string, string)>();
+        int limit = 64;
         foreach (string line in File.ReadLines(log))
         {
             if (!line.Contains("\"setting_suggestion\"", StringComparison.Ordinal))
@@ -118,9 +143,14 @@ internal static class RunSuggestions
 
             try
             {
-                if (JsonNode.Parse(line) is JsonObject record && (string?)record["setting"] is { } setting && (string?)record["value"] is { } value && seen.Add((setting, value)))
+                if (JsonNode.Parse(line) is JsonObject record && (string?)record["setting"] is { } setting && (string?)record["value"] is { } value)
                 {
                     found.Add(new LoggedSuggestion(setting, value, (string?)record["reason"] ?? "", (string?)record["device"] ?? "", (string?)record["source"] ?? ""));
+                    if (found.Count >= limit)
+                    {
+                        KeepFirst(found);
+                        limit = Math.Max(64, 2 * found.Count);
+                    }
                 }
             }
             catch (JsonException)
@@ -129,6 +159,37 @@ internal static class RunSuggestions
             }
         }
 
+        KeepFirst(found);
         return found;
+    }
+
+    // Keeps the first of each setting and value, in order: the places sorted by setting, value and place, the first of
+    // each run kept.
+    private static void KeepFirst(List<LoggedSuggestion> found)
+    {
+        var order = new int[found.Count];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (x, y) => string.CompareOrdinal(found[x].Setting, found[y].Setting) is var setting and not 0 ? setting
+            : string.CompareOrdinal(found[x].Value, found[y].Value) is var value and not 0 ? value : x.CompareTo(y));
+        var keep = new bool[found.Count];
+        for (int k = 0; k < order.Length; k++)
+        {
+            keep[order[k]] = k == 0 || found[order[k]].Setting != found[order[k - 1]].Setting || found[order[k]].Value != found[order[k - 1]].Value;
+        }
+
+        int kept = 0;
+        for (int i = 0; i < found.Count; i++)
+        {
+            if (keep[i])
+            {
+                found[kept++] = found[i];
+            }
+        }
+
+        found.RemoveRange(kept, found.Count - kept);
     }
 }

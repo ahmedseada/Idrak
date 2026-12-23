@@ -98,8 +98,21 @@ public sealed class TopologyBuilder
 {
     private const int DefaultPort = 29500;
 
+    // The kinds of key: a fixed question (its place in FixedKeys), a node's name or devices, a device's memory, a cable's addresses.
+    private const int FixedKind = 0, NameKind = 1, DevicesKind = 2, MemoryKind = 3, CableKind = 4;
+
+    // The fixed questions, by their place in _fixed.
+    private const int NodesAt = 0, AddressAt = 1, IntraAt = 2, InterAt = 3, OverridesAt = 4, SeedAt = 5, FailuresAt = 6;
+
     private readonly MachineFacts _facts;
-    private readonly Dictionary<string, string> _answers = new(StringComparer.Ordinal);
+
+    // The answers by their key's slot: the fixed questions' by place; a node's name and devices and a cable's addresses by
+    // the node's or override's number less 1; a device's memory by the node's, then the device's. Every answer is also in
+    // _answered, in the order given (the keys are asked, and so answered, in the order Keys makes them due).
+    private readonly string?[] _fixed = new string?[7];
+    private readonly List<string?> _names = [], _deviceLists = [], _cables = [];
+    private readonly List<List<string?>> _memories = [];
+    private readonly List<KeyValuePair<string, string>> _answered = [];
     private readonly IReadOnlyDictionary<string, string> _given;
 
     private readonly IClusterProviders _providers;
@@ -113,7 +126,7 @@ public sealed class TopologyBuilder
     {
         _facts = facts ?? throw new ArgumentNullException(nameof(facts));
         _providers = providers ?? SimulationProviders.Library;
-        _given = given ?? new Dictionary<string, string>();
+        _given = given ?? OrderedNames<string>.Empty;
         foreach (string key in _given.Keys.Where(k => !KnownKey(k)))
         {
             throw new ArgumentException($"'{key}' is not a question of the topology builder (nodes, node.N.name, node.1.address, node.N.devices, node.N.device.M.memory, intra-node, inter-node, overrides, override.N.address, seed, failures).");
@@ -123,7 +136,7 @@ public sealed class TopologyBuilder
     }
 
     /// <summary>The answers so far, by key.</summary>
-    public IReadOnlyDictionary<string, string> Answers => _answers;
+    public IReadOnlyDictionary<string, string> Answers => new AnswerView(_answered);
 
     /// <summary>The question to answer next, or null when every question is answered.</summary>
     public TopologyQuestion? Next => Question(NextKey());
@@ -131,7 +144,8 @@ public sealed class TopologyBuilder
     /// <summary>Answers <see cref="Next"/> (blank: its default); returns why the answer is refused, or null when taken.</summary>
     public string? Answer(string? text)
     {
-        var question = Next ?? throw new InvalidOperationException("Every question is answered.");
+        var due = NextDue() ?? throw new InvalidOperationException("Every question is answered.");
+        var question = Question(due.Key)!;
         string value = string.IsNullOrWhiteSpace(text) ? question.Default ?? "" : text.Trim();
         if (string.IsNullOrWhiteSpace(text) && question.Default is null)
         {
@@ -143,7 +157,7 @@ public sealed class TopologyBuilder
             return problem;
         }
 
-        _answers[question.Key] = value;
+        Record(due, value);
         TakeGiven();
         return null;
     }
@@ -179,22 +193,22 @@ public sealed class TopologyBuilder
         var specs = new List<ClusterNodeSpec>();
         for (int i = 1; i <= nodes; i++)
         {
-            var devices = Devices(i).Select((d, j) => new ClusterDeviceSpec(d, _answers[$"node.{i}.device.{j + 1}.memory"] is { Length: > 0 } m ? ClusterTopology.ParseMemory(m) : null)).ToList();
-            specs.Add(new ClusterNodeSpec(_answers[$"node.{i}.name"], i == 1 && _answers["node.1.address"] is { Length: > 0 } a ? a : null, devices));
+            var devices = Devices(i).Select((d, j) => new ClusterDeviceSpec(d, Memory(i, j + 1) is { Length: > 0 } m ? ClusterTopology.ParseMemory(m) : null)).ToList();
+            specs.Add(new ClusterNodeSpec(Name(i)!, i == 1 && _fixed[AddressAt] is { Length: > 0 } a ? a : null, devices));
         }
 
-        var overrides = Overrides(_answers.GetValueOrDefault("overrides") ?? "");
+        var overrides = Overrides(_fixed[OverridesAt] ?? "");
         for (int i = 0; i < overrides.Count; i++)
         {
-            if (_answers.GetValueOrDefault($"override.{i + 1}.address") is { Length: > 0 } cable && CableAddresses(cable) is var (first, second))
+            if (At(_cables, i + 1) is { Length: > 0 } cable && CableAddresses(cable) is var (first, second))
             {
                 overrides[i] = overrides[i] with { AddressA = first, AddressB = second };
             }
         }
 
-        return ClusterTopology.Create(specs, _answers.GetValueOrDefault("intra-node") is { Length: > 0 } intra ? intra : null,
-            _answers.GetValueOrDefault("inter-node") is { Length: > 0 } inter ? inter : null, overrides,
-            new ClusterSimulationSpec(int.Parse(_answers["seed"], CultureInfo.InvariantCulture), _answers["failures"])).Resolve(_providers);
+        return ClusterTopology.Create(specs, _fixed[IntraAt] is { Length: > 0 } intra ? intra : null,
+            _fixed[InterAt] is { Length: > 0 } inter ? inter : null, overrides,
+            new ClusterSimulationSpec(int.Parse(_fixed[SeedAt]!, CultureInfo.InvariantCulture), _fixed[FailuresAt]!)).Resolve(_providers);
     }
 
     /// <summary>The topology file, a comment on every key (comments and trailing commas are allowed where it is read).</summary>
@@ -264,74 +278,192 @@ public sealed class TopologyBuilder
         return json;
     }
 
-    private int Nodes => _answers.TryGetValue("nodes", out var n) ? int.Parse(n, CultureInfo.InvariantCulture) : 0;
+    private int Nodes => _fixed[NodesAt] is { } n ? int.Parse(n, CultureInfo.InvariantCulture) : 0;
 
-    private string[] Devices(int node) => _answers.TryGetValue($"node.{node}.devices", out var list)
+    private string[] Devices(int node) => At(_deviceLists, node) is { } list
         ? list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         : [];
 
+    // Node `node`'s name, and its device `device`'s memory cap (both from 1), or null before they are answered.
+    private string? Name(int node) => At(_names, node);
+
+    private string? Memory(int node, int device) => node >= 1 && node <= _memories.Count ? At(_memories[node - 1], device) : null;
+
+    // The answer at `number` (from 1) of a slot list, or null.
+    private static string? At(List<string?> list, int number) => number >= 1 && number <= list.Count ? list[number - 1] : null;
+
+    // A key Keys makes due, with its slot: its kind and, by kind, the fixed question's place, or the node's or override's
+    // number and the device's (from 1).
+    private readonly record struct Due(string Key, int Kind, int Number, int Device = 0);
+
     // Every key the answers so far make due, in order; the first unanswered one is next.
-    private IEnumerable<string> Keys()
+    private IEnumerable<Due> Keys()
     {
-        yield return "nodes";
+        yield return new("nodes", FixedKind, NodesAt);
         int nodes = Nodes;
         for (int i = 1; i <= nodes; i++)
         {
-            yield return $"node.{i}.name";
+            yield return new($"node.{i}.name", NameKind, i);
             if (i == 1)
             {
-                yield return "node.1.address";
+                yield return new("node.1.address", FixedKind, AddressAt);
             }
         }
 
         for (int i = 1; i <= nodes; i++)
         {
-            yield return $"node.{i}.devices";
+            yield return new($"node.{i}.devices", DevicesKind, i);
             for (int j = 1; j <= Devices(i).Length; j++)
             {
-                yield return $"node.{i}.device.{j}.memory";
+                yield return new($"node.{i}.device.{j}.memory", MemoryKind, i, j);
             }
         }
 
-        if (nodes > 0 && Enumerable.Range(1, nodes).All(i => _answers.ContainsKey($"node.{i}.devices")))
+        if (nodes > 0 && Enumerable.Range(1, nodes).All(i => At(_deviceLists, i) is not null))
         {
             if (Enumerable.Range(1, nodes).Any(i => Devices(i).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1))
             {
-                yield return "intra-node";
+                yield return new("intra-node", FixedKind, IntraAt);
             }
 
             if (nodes > 1)
             {
-                yield return "inter-node";
-                yield return "overrides";
-                if (_answers.TryGetValue("overrides", out string? given))
+                yield return new("inter-node", FixedKind, InterAt);
+                yield return new("overrides", FixedKind, OverridesAt);
+                if (_fixed[OverridesAt] is { } given)
                 {
                     int count = Overrides(given).Count;
                     for (int i = 1; i <= count; i++)
                     {
-                        yield return $"override.{i}.address";
+                        yield return new($"override.{i}.address", CableKind, i);
                     }
                 }
             }
 
-            yield return "seed";
-            yield return "failures";
+            yield return new("seed", FixedKind, SeedAt);
+            yield return new("failures", FixedKind, FailuresAt);
         }
     }
 
-    private string? NextKey() => Keys().FirstOrDefault(k => !_answers.ContainsKey(k));
+    // The answer in a key's slot, or null.
+    private string? Answered(Due due) => due.Kind switch
+    {
+        FixedKind => _fixed[due.Number],
+        NameKind => At(_names, due.Number),
+        DevicesKind => At(_deviceLists, due.Number),
+        MemoryKind => Memory(due.Number, due.Device),
+        _ => At(_cables, due.Number),
+    };
+
+    // Puts an answer in its key's slot (the lists grown to it) and in the answers in order (in place of an earlier one).
+    private void Record(Due due, string value)
+    {
+        static void Put(List<string?> list, int number, string value)
+        {
+            while (list.Count < number)
+            {
+                list.Add(null);
+            }
+
+            list[number - 1] = value;
+        }
+
+        bool again = Answered(due) is not null;
+        switch (due.Kind)
+        {
+            case FixedKind:
+                _fixed[due.Number] = value;
+                break;
+            case NameKind:
+                Put(_names, due.Number, value);
+                break;
+            case DevicesKind:
+                Put(_deviceLists, due.Number, value);
+                break;
+            case MemoryKind:
+                while (_memories.Count < due.Number)
+                {
+                    _memories.Add([]);
+                }
+
+                Put(_memories[due.Number - 1], due.Device, value);
+                break;
+            default:
+                Put(_cables, due.Number, value);
+                break;
+        }
+
+        int at = again ? _answered.FindIndex(a => a.Key == due.Key) : -1;
+        if (at >= 0)
+        {
+            _answered[at] = new(due.Key, value);
+        }
+        else
+        {
+            _answered.Add(new(due.Key, value));
+        }
+    }
+
+    private Due? NextDue()
+    {
+        foreach (var due in Keys())
+        {
+            if (Answered(due) is null)
+            {
+                return due;
+            }
+        }
+
+        return null;
+    }
+
+    private string? NextKey() => NextDue()?.Key;
 
     private void TakeGiven()
     {
-        while (NextKey() is { } key && _given.TryGetValue(key, out var value))
+        while (NextDue() is { } due && _given.TryGetValue(due.Key, out var value))
         {
-            if (Validate(key, value.Trim()) is { } problem)
+            if (Validate(due.Key, value.Trim()) is { } problem)
             {
-                throw new ArgumentException($"'{key}={value}': {problem}");
+                throw new ArgumentException($"'{due.Key}={value}': {problem}");
             }
 
-            _answers[key] = value.Trim();
+            Record(due, value.Trim());
         }
+    }
+
+    // The answers as a read-only table by key, in the order given; it sees later answers too.
+    private sealed class AnswerView(List<KeyValuePair<string, string>> answered) : IReadOnlyDictionary<string, string>
+    {
+        public int Count => answered.Count;
+
+        public IEnumerable<string> Keys => answered.Select(a => a.Key);
+
+        public IEnumerable<string> Values => answered.Select(a => a.Value);
+
+        public string this[string key] => TryGetValue(key, out string? value) ? value : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public bool ContainsKey(string key) => TryGetValue(key, out _);
+
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string value)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            foreach (var (name, answer) in answered)
+            {
+                if (string.Equals(name, key, StringComparison.Ordinal))
+                {
+                    value = answer;
+                    return true;
+                }
+            }
+
+            value = null;
+            return false;
+        }
+
+        public IEnumerator<KeyValuePair<string, string>> GetEnumerator() => answered.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static bool KnownKey(string key)
@@ -354,7 +486,7 @@ public sealed class TopologyBuilder
         string first = _facts.Devices.FirstOrDefault(d => d.Type != DeviceType.Cpu)?.Device ?? "cpu";
         if (parts.Length == 3 && parts[0] == "override")
         {
-            var o = Overrides(_answers["overrides"])[int.Parse(parts[1], CultureInfo.InvariantCulture) - 1];
+            var o = Overrides(_fixed[OverridesAt]!)[int.Parse(parts[1], CultureInfo.InvariantCulture) - 1];
             var others = OtherAdapters();
             return new(key, $"Addresses of {o.A} and {o.B} on their own link ({o.A}'s,{o.B}'s; empty for their node addresses)?",
                 "A cable on a subnet of its own reaches each machine at an address the LAN does not use; the direct-link transport\n" +
@@ -416,7 +548,7 @@ public sealed class TopologyBuilder
 
         if (parts[2] == "devices")
         {
-            return new(key, $"Devices of node {_answers[$"node.{node}.name"]}, as a comma list?",
+            return new(key, $"Devices of node {Name(node)}, as a comma list?",
                 "Each entry is one rank: the physical device on this machine its device is carved from (cuda:0, vulkan:0, cpu).\n" +
                 "Naming one device twice makes two ranks on it; they share its compute and each has its own cap.",
                 first, $"{first} ({string.Join("; ", _facts.Devices.Select(d => d.MemoryBytes is { } m ? string.Create(CultureInfo.InvariantCulture, $"{d.Device} {m / (1 << 20):N0} MiB") : d.Device))})");
@@ -428,7 +560,7 @@ public sealed class TopologyBuilder
         string CardOf(string d) => _facts.Devices.FirstOrDefault(f => f.Device.Equals(d, StringComparison.OrdinalIgnoreCase))?.CardKey ?? d;
         int sharing = Devices(node).Count(d => CardOf(d).Equals(CardOf(device), StringComparison.OrdinalIgnoreCase));
         string? split = found?.MemoryBytes is { } total ? ClusterTopology.FormatMemory(total / sharing / (1 << 20) * (1 << 20)) : null;
-        return new(key, $"Memory cap of {_answers[$"node.{node}.name"]}/{device}{(sharing > 1 ? $" (rank {index} of the node)" : "")}?",
+        return new(key, $"Memory cap of {Name(node)}/{device}{(sharing > 1 ? $" (rank {index} of the node)" : "")}?",
             "A hard limit for that rank's device: past it an allocation fails, or spills to pinned host memory where the device can.\n" +
             "A cap above the physical memory is allowed. Use the real card's size when imitating a machine you own; empty for its own.",
             split ?? "",
@@ -469,7 +601,7 @@ public sealed class TopologyBuilder
             if (parts[2] == "name")
             {
                 int node = int.Parse(parts[1], CultureInfo.InvariantCulture);
-                bool taken = Enumerable.Range(1, node - 1).Any(i => _answers.GetValueOrDefault($"node.{i}.name")?.Equals(value, StringComparison.OrdinalIgnoreCase) == true);
+                bool taken = Enumerable.Range(1, node - 1).Any(i => Name(i)?.Equals(value, StringComparison.OrdinalIgnoreCase) == true);
                 return value.Length == 0 || !char.IsAsciiLetterOrDigit(value[0]) || value.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
                     ? "letters, digits, '-', '_' and '.', starting with a letter or digit"
                     : taken ? $"another node is named {value}" : null;
@@ -501,7 +633,7 @@ public sealed class TopologyBuilder
     }
 
     private string Node(string name) =>
-        Enumerable.Range(1, Nodes).Any(i => _answers.GetValueOrDefault($"node.{i}.name")?.Equals(name, StringComparison.OrdinalIgnoreCase) == true)
+        Enumerable.Range(1, Nodes).Any(i => Name(i)?.Equals(name, StringComparison.OrdinalIgnoreCase) == true)
             ? name
             : throw new ArgumentException($"no node is named {name}");
 

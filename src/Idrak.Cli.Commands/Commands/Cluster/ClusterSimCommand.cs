@@ -159,13 +159,13 @@ internal sealed class ClusterSimCommand : Command
     /// rank's exit code and the error text of the ranks after rank 0.
     /// </summary>
     public static (ClusterRunResult Result, int[] Codes, string[] Errors) RunRanks(IClusterTopology topology, ClusterOptions options, IReadOnlyList<string> inner,
-        TextWriter output, TextWriter error, ClusterRunControl? control)
+        TextWriter output, TextWriter error, ClusterRunControl? control, ShownSuggestions? shown = null)
     {
         var inv = CultureInfo.InvariantCulture;
         int world = topology.WorldSize;
         var codes = new int[world];
         var errors = new StringWriter[world];
-        using var shown = SuggestionLine.Show(output, error);           // the settings suggested while the ranks train, once each (decision 4)
+        using var showing = SuggestionLine.Show(output, error, shown ?? new());   // the settings suggested while the ranks train, once each (decision 4)
         var result = InProcessCluster.Run(topology, options, rank =>
         {
             errors[rank.Rank] = new StringWriter(inv);
@@ -544,7 +544,7 @@ internal sealed class ClusterSimCommand : Command
     internal static (int[] Codes, ClusterRunResult Result) Simulate(CommandContext context, ClusterTopology topology, ClusterOptions options, IReadOnlyList<string> inner,
         ClusterRunControl? control = null, TextWriter? output = null)
     {
-        var (result, codes, _) = RunRanks(topology, options, inner, output ?? context.Output, context.ErrorOutput, control);
+        var (result, codes, _) = RunRanks(topology, options, inner, output ?? context.Output, context.ErrorOutput, control, context.SuggestionsShown);
         return (codes, result);
     }
 

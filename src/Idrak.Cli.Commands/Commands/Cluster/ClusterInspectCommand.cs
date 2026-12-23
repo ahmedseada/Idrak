@@ -157,18 +157,27 @@ internal sealed class ClusterInspectCommand : Command
         try
         {
             var plan = TransportPlan.Make(topology, settings);
-            var groups = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            var groups = new List<(string Transport, int Pairs)>();            // the pairs per transport, sorted by name when shown
             for (int a = 0; a < topology.WorldSize; a++)
             {
                 for (int b = a + 1; b < topology.WorldSize; b++)
                 {
                     var (transport, reason) = plan[a, b];
                     pairs.Add(item: new JsonObject { ["a"] = a, ["b"] = b, ["transport"] = transport, ["reason"] = reason });
-                    groups[transport] = groups.GetValueOrDefault(transport) + 1;
+                    int at = groups.FindIndex(g => g.Transport == transport);
+                    if (at < 0)
+                    {
+                        groups.Add((transport, 1));
+                    }
+                    else
+                    {
+                        groups[at] = (transport, groups[at].Pairs + 1);
+                    }
                 }
             }
 
-            planned = string.Join(", ", groups.Select(g => $"{g.Key} for {g.Value.ToString(inv)} pair(s)"));
+            groups.Sort((x, y) => string.CompareOrdinal(x.Transport, y.Transport));
+            planned = string.Join(", ", groups.Select(g => $"{g.Transport} for {g.Pairs.ToString(inv)} pair(s)"));
             context.Write(groups.Count == 0 ? "one rank: no transport is needed." : $"transports (a simulation in this process): {planned}; the reason per pair is in -j.");
         }
         catch (NotSupportedException e)

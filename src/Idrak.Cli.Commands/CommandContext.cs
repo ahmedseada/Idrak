@@ -107,6 +107,9 @@ internal sealed class CommandContext : IDisposable
 
     public TextWriter ErrorOutput { get; }
 
+    /// <summary>The settings' suggestions this command has shown, each once however many times it trains.</summary>
+    internal Idrak.Cli.Commands.Cluster.ShownSuggestions SuggestionsShown { get; } = new();
+
     public CliConfig Config { get; }
 
     public bool Json => Format == OutputFormat.Json;

@@ -179,7 +179,7 @@ internal static class ClusterJoin
     // A rank shows the settings the library suggests while it trains (decision 4; rank 0 publishes them), above its progress
     // line; every rank listens alike, so the ranks' processes agree to measure.
     private static IDisposable? Showing(CommandContext context, IDisposable? joined) =>
-        joined is null ? null : new Both(SuggestionLine.Show(context.Output, context.ErrorOutput), joined);
+        joined is null ? null : new Both(SuggestionLine.Show(context.Output, context.ErrorOutput, context.SuggestionsShown), joined);
 
     private sealed class Both(IDisposable shown, IDisposable joined) : IDisposable
     {

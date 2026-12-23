@@ -142,15 +142,15 @@ internal sealed class ClusterInitCommand : Command
         return ExitCodes.Ok;
     }
 
-    // The options as the builder's keys.
-    private static Dictionary<string, string> Given(CommandContext context)
+    // The options as the builder's keys (each key once).
+    private static IReadOnlyDictionary<string, string> Given(CommandContext context)
     {
-        var given = new Dictionary<string, string>(StringComparer.Ordinal);
+        var given = new List<KeyValuePair<string, string>>();
         void Put(string key, string? value)
         {
             if (value is not null)
             {
-                given[key] = value;
+                given.Add(new(key, value));
             }
         }
 
@@ -166,7 +166,7 @@ internal sealed class ClusterInitCommand : Command
             var list = names.Split(',', StringSplitOptions.TrimEntries);
             for (int i = 0; i < list.Length; i++)
             {
-                given[$"node.{i + 1}.name"] = list[i];
+                given.Add(new($"node.{i + 1}.name", list[i]));
             }
         }
 
@@ -175,7 +175,7 @@ internal sealed class ClusterInitCommand : Command
             var nodes = devices.Split(';', StringSplitOptions.TrimEntries);
             for (int i = 0; i < nodes.Length; i++)
             {
-                given[$"node.{i + 1}.devices"] = nodes[i];
+                given.Add(new($"node.{i + 1}.devices", nodes[i]));
             }
         }
 
@@ -184,7 +184,7 @@ internal sealed class ClusterInitCommand : Command
             var list = cables.Split(';', StringSplitOptions.TrimEntries);
             for (int i = 0; i < list.Length; i++)
             {
-                given[$"override.{i + 1}.address"] = list[i];
+                given.Add(new($"override.{i + 1}.address", list[i]));
             }
         }
 
@@ -196,12 +196,12 @@ internal sealed class ClusterInitCommand : Command
                 var sizes = nodes[i].Split(',', StringSplitOptions.TrimEntries);
                 for (int j = 0; j < sizes.Length; j++)
                 {
-                    given[$"node.{i + 1}.device.{j + 1}.memory"] = sizes[j];
+                    given.Add(new($"node.{i + 1}.device.{j + 1}.memory", sizes[j]));
                 }
             }
         }
 
-        return given;
+        return new OrderedNames<string>(given);
     }
 
     // The option that answers a question key.
