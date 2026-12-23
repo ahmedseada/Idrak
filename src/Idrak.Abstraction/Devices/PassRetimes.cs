@@ -11,7 +11,9 @@ namespace Idrak.Abstraction.Devices;
 /// <summary>
 /// One tie set re-timed head to head inside the real pass (<see cref="PassRetimes"/>): its lanes take the uses of the
 /// choice in turns, forwards then backwards (A B B A, three such groups), each use timed as the segment of the pass it
-/// starts, and the lane whose segments add up to the least time over the complete groups wins by any amount. A use whose
+/// starts. In each complete group a lane's two samples are added and divided by the group's mean of the lanes' sums (a
+/// drift within the group cancels); the lane whose median of those ratios over the groups is the least wins by any amount
+/// (a segment the pass upset in one group does not decide). A use whose
 /// segment did not run as the pass runs it (the device idle within it, a measurement inside it) is refused and taken again
 /// by the same lane, so each group stays whole. Pure: the samples are handed in.
 /// </summary>
@@ -135,6 +137,14 @@ internal sealed class TieRetime
 
     private long _began, _ended;
 
+    /// <summary>
+    /// For IDRAK_TUNE_LOG, once decided: the scores the decision compared (<see cref="Decide"/>'s), "relative a=1.004,
+    /// b=0.996": each lane's median, over the complete groups, of its two samples' sum to the group's mean of the lanes'
+    /// sums, the least winning (the device times beside them are each lane's own median group, which may differ).
+    /// </summary>
+    internal string RelativeText(float[] scores) => "relative " + string.Join(", ",
+        Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={scores[i]:F3}")));
+
     /// <summary>For IDRAK_TUNE_LOG, once decided: "N uses in S s, how it ended".</summary>
     internal string CostText() => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Attempts} uses in {Seconds:F1} s, ")
         + (Complete ? "decided over every group" : Exhausted ? "decided with what its uses gave" : "decided when the pass stopped using it");
@@ -235,13 +245,14 @@ internal sealed class TieRetime
     }
 
     /// <summary>
-    /// Decides the set: of the complete groups (each lane's turns forwards and backwards, every sample timed), the lane
-    /// whose samples add up to the least; where no group is complete (a pass that does not repeat the choice, or does not
-    /// run it queued), the winner of the head to head where it was measured (position 0).
-    /// <paramref name="means"/> receives each lane's mean sample (ms; NaN without a complete group), and the complete
-    /// groups are returned.
+    /// Decides the set: of the complete groups (each lane's turns forwards and backwards, every sample timed), each lane's
+    /// two samples of a group added and divided by the group's mean of the lanes' sums, and the lane whose median of those
+    /// ratios is the least wins; where no group is complete (a pass that does not repeat the choice, or does not run it
+    /// queued), the winner of the head to head where it was measured (position 0). <paramref name="means"/> receives each
+    /// lane's median group mean (ms; NaN without a complete group), <paramref name="scores"/> (where given) the medians of
+    /// the ratios the decision compared (NaN so too), and the complete groups are returned.
     /// </summary>
-    internal int Decide(float[] means)
+    internal int Decide(float[] means, float[]? scores = null)
     {
         _ended = Stopwatch.GetTimestamp();
         int n = Lanes.Length, per = 2 * n, groups = 0;
@@ -263,7 +274,7 @@ internal sealed class TieRetime
 
         // Each group: each lane's two samples added, over the group's mean of them (a drift within the group cancels); a
         // lane's score is the median of its groups' (a segment the pass upset in one group does not decide).
-        var scores = new float[n];
+        var ranked = new float[n];
         var sums = new float[n * Math.Max(groups, 1)];
         for (int g = 0; g < groups; g++)
         {
@@ -284,8 +295,8 @@ internal sealed class TieRetime
         for (int i = 0; i < n; i++)
         {
             var own = sums.AsSpan(i * groups, groups);
-            scores[i] = groups == 0 ? float.NaN : MedianOf(own);
-            if (scores[i] < scores[best])
+            ranked[i] = groups == 0 ? float.NaN : MedianOf(own);
+            if (ranked[i] < ranked[best])
             {
                 best = i;
             }
@@ -304,6 +315,11 @@ internal sealed class TieRetime
             }
 
             means[i] = groups == 0 ? float.NaN : MedianOf(own);
+        }
+
+        if (scores is not null)
+        {
+            ranked.AsSpan(0, Math.Min(n, scores.Length)).CopyTo(scores);
         }
 
         Decided = groups == 0 ? 0 : best;

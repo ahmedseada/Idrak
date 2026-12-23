@@ -150,7 +150,8 @@ internal sealed unsafe partial class CudaBackend
     {
         var set = _retimes.At(index)!;
         var means = new float[set.Lanes.Length];
-        int groups = set.Decide(means);
+        var scores = new float[set.Lanes.Length];
+        int groups = set.Decide(means, scores);
         if (LogTuning)
         {
             var key = _retimeKeys[index];
@@ -159,7 +160,8 @@ internal sealed unsafe partial class CudaBackend
                 (groups == 0
                     ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
                     : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ") +
-                        string.Join(", ", set.Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us")))) +
+                        string.Join(", ", set.Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us"))) +
+                        ", " + set.RelativeText(scores)) +
                 $"; {set.CostText()}) -> {set.Value}");
         }
     }

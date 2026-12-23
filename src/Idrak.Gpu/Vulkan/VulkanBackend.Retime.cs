@@ -506,7 +506,8 @@ internal sealed partial class VulkanBackend
         {
             var decided = _retimes.At(ready)!;
             var means = new float[decided.Lanes.Length];
-            int groups = decided.Decide(means);
+            var scores = new float[decided.Lanes.Length];
+            int groups = decided.Decide(means, scores);
             var key = _retimeKeys[ready];
             if (LogTuning)
             {
@@ -515,7 +516,8 @@ internal sealed partial class VulkanBackend
                     (groups == 0
                         ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {decided.Attempts} uses, the head to head's winner where it was measured")
                         : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's device time ") +
-                            string.Join(", ", decided.Lanes.Select((l, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{l}={1000f * means[i]:F1} us")))) +
+                            string.Join(", ", decided.Lanes.Select((l, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{l}={1000f * means[i]:F1} us"))) +
+                            ", " + decided.RelativeText(scores)) +
                     $"; {decided.CostText()}) -> {decided.Value}");
             }
         }

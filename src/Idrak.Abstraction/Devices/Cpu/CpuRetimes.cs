@@ -179,7 +179,8 @@ internal static class CpuRetimes
             {
                 var decided = s_sets[ready];
                 var means = new float[decided.Lanes.Length];
-                int groups = decided.Decide(means);
+                var scores = new float[decided.Lanes.Length];
+                int groups = decided.Decide(means, scores);
                 var detail = new System.Text.StringBuilder(groups == 0
                     ? $"no complete group in {decided.Attempts} uses, the head to head's winner"
                     : $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's time");
@@ -187,6 +188,11 @@ internal static class CpuRetimes
                 {
                     detail.Append(i == 0 ? " " : ", ").Append(decided.Lanes[i]).Append('=')
                         .Append((1000f * means[i]).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)).Append(" us");
+                }
+
+                if (groups > 0)
+                {
+                    detail.Append(", ").Append(decided.RelativeText(scores));
                 }
 
                 s_how[ready] = detail.ToString();

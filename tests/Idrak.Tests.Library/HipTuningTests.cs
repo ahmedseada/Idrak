@@ -524,6 +524,25 @@ internal abstract partial class Tests
         Check(pairNow.Value == 36 && manyNow.Value == 20 && productNow.Value == 2
               && new[] { pairNow.How, manyNow.How, productNow.How }.All(h => h.Contains("groups of its uses A B B A", StringComparison.Ordinal)),
             $"each decided over its groups of uses, the faster in the step winning ({Hows(now.Log)})");
+
+        // The line gives the scores the decision compared beside the device times: the chosen lane's the least.
+        bool LeastRelative((int Value, string How) entry)
+        {
+            int at = entry.How.IndexOf("relative ", StringComparison.Ordinal);
+            if (at < 0)
+            {
+                return false;
+            }
+
+            var scores = entry.How[(at + "relative ".Length)..].Split(';')[0].Split(", ")
+                .Select(part => part.Split('=')).Select(kv => (Lane: int.Parse(kv[0], System.Globalization.CultureInfo.InvariantCulture), Score: float.Parse(kv[1], System.Globalization.CultureInfo.InvariantCulture)))
+                .ToArray();
+            return scores.Length > 1 && scores.Any(s => s.Lane == entry.Value)
+                   && scores.All(s => s.Score >= scores.First(c => c.Lane == entry.Value).Score);
+        }
+
+        Check(LeastRelative(pairNow) && LeastRelative(manyNow) && LeastRelative(productNow),
+            $"each line gives the relative scores the decision compared, the chosen lane's the least ({Hows(now.Log)})");
         Check(now.Ordered, "a choice inside a composition decided before its outer one took a sample of another arm");
         Check(HipBackend.EpilogueFused(now.Table, pair, pairLanes) == true, "decided: the routing reads the fused pass");
         Check(now.Steps <= 80, $"the three ties one after another in {now.Steps} feed-forwards");

@@ -901,7 +901,7 @@ internal abstract partial class Tests
                     Spin(2000);
                 }
 
-                var samples = how.Split('=').Skip(1).Select(part => double.Parse(part.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+                var samples = how.Split(", relative ")[0].Split('=').Skip(1).Select(part => double.Parse(part.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture)).ToList();
                 Check(decided == 2 && samples.Count == 2 && samples.All(us => us < 1500) && !CpuRetimes.Pending,
                     $"a tie alone at one place a pass is timed to the pass's end, not over the work after it ({decided} after {passes} passes: {how})");
             }
@@ -925,7 +925,7 @@ internal abstract partial class Tests
                 }
 
                 static List<double> Samples(string how) =>
-                    [.. how.Split('=').Skip(1).Select(part => double.Parse(part.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture))];
+                    [.. how.Split(", relative ")[0].Split('=').Skip(1).Select(part => double.Parse(part.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture))];
                 Check(decidedA == 7 && decidedB == 2 && Samples(howA) is { Count: 2 } sa && sa.All(us => us >= 50) && Samples(howB) is { Count: 2 } sb && sb.All(us => us >= 50)
                       && !CpuRetimes.Pending,
                     $"two ties at one point each decide by the group's work ({decidedA}, {decidedB} after {groups} groups: {howA}; {howB})");
