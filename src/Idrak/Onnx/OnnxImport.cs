@@ -121,7 +121,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     private readonly Dictionary<string, List<OnnxNode>> _users = model.Nodes
         .SelectMany(n => n.Inputs.Where(i => i.Length > 0).Distinct().Select(i => (i, n))).GroupBy(p => p.i).ToDictionary(g => g.Key, g => g.Select(p => p.n).ToList());
 
-    private readonly HashSet<OnnxNode> _consumed = [];
+    private readonly bool[] _consumed = new bool[model.Nodes.Count];      // by the node's place in the model's nodes
     private readonly List<Action<Module>?> _loaders = [];
     private readonly List<string> _notes = [];
     private NetworkBuilder _network = null!;
@@ -207,20 +207,20 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
         var node = users[0];
         Consume(node);
-        var translate = HandedOver(node.Op) ?? (BuiltInOps.TryGetValue(node.Op, out var builtIn) ? builtIn : throw UnknownOperator(node));
+        var translate = HandedOver(node.Op) ?? BuiltInOp(node.Op) ?? throw UnknownOperator(node);
         return translate(new ImportContext(this, node, x));
     }
 
-    // The single-node operators (a translator returns the value the chain continues from). A graph uses its own
-    // primitives for these (they build chains).
-    internal static readonly IReadOnlyDictionary<string, OnnxImportTranslator> BuiltInOps = new Dictionary<string, Func<ImportContext, string>>
-    {
-        ["Identity"] = c => c.Output,
-        ["Dropout"] = c => c.Output,
-        ["Relu"] = c => c.Add(b => b.ReLU()),
-        ["Tanh"] = c => c.Add(b => b.Tanh()),
-        ["Sigmoid"] = c => c.Add(b => b.Sigmoid()),
-        ["Softmax"] = c =>
+    // The single-node operators (a translator returns the value the chain continues from), in order, walked; their names
+    // are those the "not registered" message lists. A graph uses its own primitives for these (they build chains).
+    private static readonly (string Op, Func<ImportContext, string> Translate)[] BuiltInOps =
+    [
+        ("Identity", c => c.Output),
+        ("Dropout", c => c.Output),
+        ("Relu", c => c.Add(b => b.ReLU())),
+        ("Tanh", c => c.Add(b => b.Tanh())),
+        ("Sigmoid", c => c.Add(b => b.Sigmoid())),
+        ("Softmax", c =>
         {
             long axis = c.Int("axis", c.Opset >= 13 ? -1 : 1);
             if (axis != -1 && axis != c.CurrentShape.Count)
@@ -229,9 +229,9 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             }
 
             return c.Add(b => b.Softmax());
-        },
-        ["BatchNormalization"] = c => c.Importer.PushMatch(c.Importer.BatchNormLayer(c.Node)),
-        ["LayerNormalization"] = c =>
+        }),
+        ("BatchNormalization", c => c.Importer.PushMatch(c.Importer.BatchNormLayer(c.Node))),
+        ("LayerNormalization", c =>
         {
             if (c.Int("axis", -1) is not (-1) && c.Int("axis", -1) != c.CurrentShape.Count)
             {
@@ -239,21 +239,21 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             }
 
             return c.Importer.PushMatch(c.Importer.LayerNormLayer(c.Node));
-        },
-        ["Conv"] = c => c.Importer.PushMatch(c.Importer.ConvLayer(c.Node)),
-        ["ConvTranspose"] = c => c.Importer.PushMatch(c.Importer.ConvTransposeLayer(c.Node)),
-        ["MaxPool"] = c => c.Importer.PushMatch(c.Importer.MaxPoolLayer(c.Node)),
-        ["AveragePool"] = c => c.Importer.PushMatch(c.Importer.AveragePoolLayer(c.Node)),
-        ["GlobalAveragePool"] = c => c.Importer.GlobalAveragePool(c.Node),
-        ["GlobalMaxPool"] = c => c.Importer.PushMatch(c.Importer.GlobalPoolLayer(c.Node, max: true)),
-        ["Resize"] = c => c.Importer.PushMatch(c.Importer.ResizeLayer(c.Node, null)),
-        ["GroupNormalization"] = c => c.Importer.PushMatch(c.Importer.GroupNormalizationLayer(c.Node, c.CurrentShape[0])),
-        ["InstanceNormalization"] = c => c.Importer.PushMatch(c.Importer.InstanceNormLayer(c.Node)),
-        ["Flatten"] = c => c.Int("axis", 1) == 1 ? c.Add(b => b.Flatten()) : throw c.Unsupported("flatten from an axis other than 1"),
-        ["Cast"] = c => c.Importer.Cast(c.Node),
-        ["Gather"] = c => c.Importer.Gather(c.Node, c.Input),
-        ["Add"] = c => c.Importer.PositionTable(c.Node, c.Input),
-        ["ReduceMean"] = c =>
+        }),
+        ("Conv", c => c.Importer.PushMatch(c.Importer.ConvLayer(c.Node))),
+        ("ConvTranspose", c => c.Importer.PushMatch(c.Importer.ConvTransposeLayer(c.Node))),
+        ("MaxPool", c => c.Importer.PushMatch(c.Importer.MaxPoolLayer(c.Node))),
+        ("AveragePool", c => c.Importer.PushMatch(c.Importer.AveragePoolLayer(c.Node))),
+        ("GlobalAveragePool", c => c.Importer.GlobalAveragePool(c.Node)),
+        ("GlobalMaxPool", c => c.Importer.PushMatch(c.Importer.GlobalPoolLayer(c.Node, max: true))),
+        ("Resize", c => c.Importer.PushMatch(c.Importer.ResizeLayer(c.Node, null))),
+        ("GroupNormalization", c => c.Importer.PushMatch(c.Importer.GroupNormalizationLayer(c.Node, c.CurrentShape[0]))),
+        ("InstanceNormalization", c => c.Importer.PushMatch(c.Importer.InstanceNormLayer(c.Node))),
+        ("Flatten", c => c.Int("axis", 1) == 1 ? c.Add(b => b.Flatten()) : throw c.Unsupported("flatten from an axis other than 1")),
+        ("Cast", c => c.Importer.Cast(c.Node)),
+        ("Gather", c => c.Importer.Gather(c.Node, c.Input)),
+        ("Add", c => c.Importer.PositionTable(c.Node, c.Input)),
+        ("ReduceMean", c =>
         {
             var axes = c.Ints("axes") ?? (c.Inputs.Count > 1 ? c.Importer.Constant(c.Inputs[1])?.AsLongs() : null);
             if (axes is [1] && c.Int("keepdims", 1) == 0)
@@ -262,8 +262,8 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             }
 
             throw c.Unsupported("a mean over axes other than time");
-        },
-        ["Reshape"] = c =>
+        }),
+        ("Reshape", c =>
         {
             var shape = (c.Inputs.Count > 1 ? c.Importer.Constant(c.Inputs[1])?.AsLongs() : null) ?? throw c.Unsupported("a computed shape");
             if (shape.Length < 2 || shape[0] is not (-1 or 0) || shape[1..].Any(d => d <= 0))
@@ -272,8 +272,22 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
             }
 
             return c.Add(b => b.Reshape([.. shape[1..].Select(d => (int)d)]));
-        },
-    }.ToDictionary(p => p.Key, p => (OnnxImportTranslator)(c => p.Value((ImportContext)c)), StringComparer.Ordinal);
+        }),
+    ];
+
+    // The built-in translator of `op` (as the importer's translators take it), or null where none is.
+    private static OnnxImportTranslator? BuiltInOp(string op)
+    {
+        foreach (var (name, translate) in BuiltInOps)
+        {
+            if (string.Equals(name, op, StringComparison.Ordinal))
+            {
+                return c => translate((ImportContext)c);
+            }
+        }
+
+        return null;
+    }
 
     private string GlobalAveragePool(OnnxNode node)
     {
@@ -323,7 +337,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         return output;
     }
 
-    private List<OnnxNode> Users(string value) => _users.TryGetValue(value, out var users) ? [.. users.Where(u => !_consumed.Contains(u))] : [];
+    private List<OnnxNode> Users(string value) => _users.TryGetValue(value, out var users) ? [.. users.Where(u => !_consumed[u.Index])] : [];
 
     private OnnxNode? Only(string value, string op) => Users(value) is [var node] && node.Op == op ? node : null;
 
@@ -335,7 +349,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     {
         foreach (var node in nodes)
         {
-            _consumed.Add(node);
+            _consumed[node.Index] = true;                                  // every node consumed is one of the model's
         }
     }
 
@@ -344,7 +358,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
     private static string UnsupportedText(OnnxNode node, string what) => $"Cannot import {node}: {what} has no Idrak layer.";
 
     private NotSupportedException UnknownOperator(OnnxNode node) =>
-        new($"Cannot import {node}: the {node.Op} operator is not registered: it has no Idrak layer (imported one node at a time: {string.Join(", ", BuiltInOps.Keys)}"
+        new($"Cannot import {node}: the {node.Op} operator is not registered: it has no Idrak layer (imported one node at a time: {string.Join(", ", BuiltInOps.Select(b => b.Op))}"
             + $"{(operators.Count == 0 ? "" : "; handed over: " + string.Join(", ", operators.Select(o => o.Op)))}); give the import a translator for it "
             + $"(OnnxImport.Load's operators: new OnnxImportOperator(\"{node.Op}\", ...)).");
 
@@ -368,17 +382,18 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
     // ------------------------------------------------------------------ graphs
 
-    // ONNX operators and the GraphModule operations they become.
-    private static readonly Dictionary<string, string> Primitives = new()
+    // ONNX operators and the GraphModule operations they become (a fixed switch; null: not a primitive).
+    private static string? PrimitiveOf(string op) => op switch
     {
-        ["Add"] = "add", ["Sub"] = "sub", ["Mul"] = "mul", ["Div"] = "div", ["MatMul"] = "matmul",
-        ["Relu"] = "relu", ["Tanh"] = "tanh", ["Sigmoid"] = "sigmoid", ["Exp"] = "exp", ["Log"] = "log", ["Abs"] = "abs",
-        ["Neg"] = "neg", ["Sqrt"] = "sqrt", ["Pow"] = "pow", ["Clip"] = "clip", ["LeakyRelu"] = "leaky_relu", ["Elu"] = "elu",
-        ["HardSigmoid"] = "hard_sigmoid", ["HardSwish"] = "hard_swish", ["Max"] = "max", ["Min"] = "min",
-        ["Softmax"] = "softmax", ["Flatten"] = "flatten", ["Reshape"] = "reshape", ["Transpose"] = "transpose", ["Concat"] = "concat",
-        ["Shape"] = "shape", ["Gather"] = "gather", ["Slice"] = "slice", ["Unsqueeze"] = "unsqueeze", ["Squeeze"] = "squeeze",
-        ["Identity"] = "identity", ["Cast"] = "cast", ["Dropout"] = "identity", ["ReduceMean"] = "reduce_mean",
-        ["GlobalAveragePool"] = "global_average_pool",
+        "Add" => "add", "Sub" => "sub", "Mul" => "mul", "Div" => "div", "MatMul" => "matmul",
+        "Relu" => "relu", "Tanh" => "tanh", "Sigmoid" => "sigmoid", "Exp" => "exp", "Log" => "log", "Abs" => "abs",
+        "Neg" => "neg", "Sqrt" => "sqrt", "Pow" => "pow", "Clip" => "clip", "LeakyRelu" => "leaky_relu", "Elu" => "elu",
+        "HardSigmoid" => "hard_sigmoid", "HardSwish" => "hard_swish", "Max" => "max", "Min" => "min",
+        "Softmax" => "softmax", "Flatten" => "flatten", "Reshape" => "reshape", "Transpose" => "transpose", "Concat" => "concat",
+        "Shape" => "shape", "Gather" => "gather", "Slice" => "slice", "Unsqueeze" => "unsqueeze", "Squeeze" => "squeeze",
+        "Identity" => "identity", "Cast" => "cast", "Dropout" => "identity", "ReduceMean" => "reduce_mean",
+        "GlobalAveragePool" => "global_average_pool",
+        _ => null,
     };
 
     private readonly List<GraphNode> _graphNodes = [];
@@ -405,7 +420,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
         {
             foreach (var node in model.Nodes)
             {
-                if (_consumed.Contains(node))
+                if (_consumed[node.Index])
                 {
                     continue;
                 }
@@ -426,14 +441,14 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
                 }
 
                 Consume(node);
-                if (Primitives.ContainsKey(node.Op) && node.Domain is "" or "ai.onnx")
+                if (PrimitiveOf(node.Op) is not null && node.Domain is "" or "ai.onnx")
                 {
                     _graphNodes.Add(Primitive(node));
                 }
                 else
                 {
                     // The built-in translators build chains of layers; in a graph their operators are the primitives above.
-                    throw !BuiltInOps.ContainsKey(node.Op) ? UnknownOperator(node)
+                    throw BuiltInOp(node.Op) is null ? UnknownOperator(node)
                         : Unsupported(node, $"the {node.Op} operator in a graph (its built-in translator only imports chains of layers)");
                 }
             }
@@ -591,7 +606,7 @@ internal sealed class Importer(OnnxModel model, Device device, int[]? sampleShap
 
     private GraphNode Primitive(OnnxNode node)
     {
-        var op = Primitives[node.Op];
+        var op = PrimitiveOf(node.Op) ?? throw new KeyNotFoundException($"The {node.Op} operator is not a graph primitive.");
         CheckExtraOutputs(node);
         var attributes = Attributes(node) ?? [];
         List<string> inputs = node.Op == "Dropout" ? [node.Inputs[0]] : [.. node.Inputs];

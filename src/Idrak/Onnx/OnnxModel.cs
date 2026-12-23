@@ -369,6 +369,9 @@ internal sealed class OnnxNode
 
     public string Domain { get; init; } = "";
 
+    // Its place in the model's nodes (OnnxModel.Nodes), or −1 for a node not among them.
+    public int Index { get; set; } = -1;
+
     public List<string> Inputs { get; } = [];
 
     public List<string> Outputs { get; } = [];
@@ -602,6 +605,7 @@ internal sealed class OnnxModel
                     }
                     else
                     {
+                        node.Index = Nodes.Count;
                         Nodes.Add(node);
                     }
 

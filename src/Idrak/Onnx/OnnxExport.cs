@@ -52,7 +52,7 @@ public static class OnnxExport
 public sealed class OnnxExporter
 {
     private readonly Module _model;
-    private readonly Dictionary<string, OnnxTranslator<Module>> _lambdas = new(StringComparer.Ordinal);
+    private readonly List<(string Name, OnnxTranslator<Module> Translate)> _lambdas = [];    // by lambda name (ordinal), walked, as _modules
     private readonly List<(Type Type, OnnxTranslator<Module> Translate)> _modules = [];
     private readonly Dictionary<string, string> _metadata = [];
     private int[]? _sampleShape;
@@ -84,8 +84,32 @@ public sealed class OnnxExporter
     /// <summary>A translator for the lambdas named <paramref name="name"/> (<see cref="INamedLambda.Name"/>) in this export.</summary>
     public OnnxExporter Lambda(string name, OnnxTranslator<Module> translate)
     {
-        _lambdas[name] = translate;
+        ArgumentNullException.ThrowIfNull(name);
+        for (int i = 0; i < _lambdas.Count; i++)
+        {
+            if (string.Equals(_lambdas[i].Name, name, StringComparison.Ordinal))
+            {
+                _lambdas[i] = (name, translate);                           // a later translator for a name replaces the earlier
+                return this;
+            }
+        }
+
+        _lambdas.Add((name, translate));
         return this;
+    }
+
+    // The translator given for the lambdas named `name`, or null.
+    private OnnxTranslator<Module>? LambdaFor(string name)
+    {
+        foreach (var (given, translate) in _lambdas)
+        {
+            if (string.Equals(given, name, StringComparison.Ordinal))
+            {
+                return translate;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>A translator for modules of type <typeparamref name="T"/> in this export.</summary>
@@ -154,7 +178,7 @@ public sealed class OnnxExporter
             }
         }
 
-        return module is INamedLambda named && _lambdas.TryGetValue(named.Name, out var forLambda) ? forLambda(g, module, x, shape)
+        return module is INamedLambda named && LambdaFor(named.Name) is { } forLambda ? forLambda(g, module, x, shape)
             : module is IOnnxExportable exportable ? exportable.ExportOnnx(g, x, shape)
             : throw new NotSupportedException($"{module.GetType().Name} ({module.DisplayName}) has no translator in this export and does not write itself "
                 + $"(IOnnxExportable): give it one with Module<{module.GetType().Name}>(...).");
