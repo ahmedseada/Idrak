@@ -40,6 +40,30 @@ internal static class TuneTiming
     internal const float WarmMaxMs = 250f;
 
     /// <summary>
+    /// A device's warm-up before a process's first measurement on it, or the first after it ran nothing for
+    /// <see cref="DeviceIdleMs"/> (<see cref="DeviceWarm"/>): a fixed workload timed in windows of about this much device
+    /// time (ms), longer than a measurement's own (5 ms), so a clock that holds a while part way up its ramp (an APU's,
+    /// raising its clocks in steps after idling) does not pass for settled…
+    /// </summary>
+    internal const float DeviceWarmWindowMs = 50f;
+
+    /// <summary>… until two windows in a row take the same time a pass within this fraction (tighter than a measurement's 3 %)…</summary>
+    internal const float DeviceWarmTolerance = 0.02f;
+
+    /// <summary>… or this much device time in all (ms), a clock that never settles bounded.</summary>
+    internal const float DeviceWarmMaxMs = 2000f;
+
+    /// <summary>The time (ms) a device ran nothing after which its next measurement warms it up again (<see cref="DeviceWarm"/>).</summary>
+    internal const float DeviceIdleMs = 200f;
+
+    /// <summary>
+    /// The device warm-up: <see cref="Warm"/> with windows of <paramref name="windowMs"/> agreeing within
+    /// <paramref name="tolerance"/>, at least two windows, at most <paramref name="maxMs"/>; the device time spent (ms).
+    /// </summary>
+    internal static float DeviceWarm(Func<float> pass, float windowMs = DeviceWarmWindowMs, float tolerance = DeviceWarmTolerance, float maxMs = DeviceWarmMaxMs) =>
+        Warm(pass, minMs: 2f * windowMs, maxMs: maxMs, windowMs: windowMs, tolerance: tolerance);
+
+    /// <summary>
     /// Where a tuner times from the host's clock (Vulkan's width probe on a device without timestamps), the time its passes
     /// run with the runtime compiling nothing before they count as settled (Warm's quietMs): longer than .NET's tiering
     /// delay (100 ms with no new code compiled before the code in use is recompiled), so the host's code is timed as

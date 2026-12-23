@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart: a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
+        ("tuning: a device's warm-up (TuneTiming.DeviceWarm: windows of 50 ms agreeing within 2 %, at least two, at most 2 s) waits out a clock that holds part way up its ramp and then rises (an APU's after idling), which a measurement's own settle (25 ms of 5 ms windows within 3 %) takes for settled; it stops after two windows on a steady clock and at its cap on one that never settles", TuningDeviceWarm),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
         ("tuning: decoding attention reads at least a measured number of positions per block (short caches on fewer blocks): every least chunk and split count gives the one-block result; lengths 64 ... capacity and chunk candidates", DecodeMinChunks),
         ("tuning: the power source is read as the system reports it (mains or battery)", PowerSourceKeys),
@@ -1446,6 +1447,44 @@ internal abstract partial class Tests
         int n = 0;
         float noisy = TuneTiming.Warm(() => n++ / 5 % 2 == 0 ? 1f : 2f);
         Check(noisy >= TuneTiming.WarmMaxMs && noisy < TuneTiming.WarmMaxMs + 3f, $"never settling: stops at the bound ({noisy} ms)");
+    }
+
+    // Pure: the device warm-up against a made-up clock. A pass is 1 ms of work at full speed; the clock (its speed against
+    // the device time spent so far) climbs from 40 % to 60 % over 10 ms, holds at 60 % until 60 ms, then rises to full speed
+    // by 160 ms.
+    internal static void TuningDeviceWarm(Device device)
+    {
+        _ = device;
+        static float Speed(float t) => t < 10f ? 0.4f + 0.02f * t : t < 60f ? 0.6f : t < 160f ? 0.6f + 0.004f * (t - 60f) : 1f;
+        float spent = 0f;
+        float Pass()
+        {
+            float t = 1f / Speed(spent);
+            spent += t;
+            return t;
+        }
+
+        // A measurement's own settle stops on the plateau: its next pass runs at 60 %.
+        float shortMs = TuneTiming.Warm(Pass), afterShort = 1f / Speed(spent);
+        Check(shortMs < 60f && afterShort > 1.5f, $"the measurement's settle takes the plateau for settled ({shortMs:F0} ms, then {afterShort:F2} ms a pass)");
+
+        // The device warm-up waits it out: it stops at full speed, past the ramp's end, within its cap.
+        spent = 0f;
+        float longMs = TuneTiming.DeviceWarm(Pass), afterLong = 1f / Speed(spent);
+        Check(longMs >= 160f && longMs < TuneTiming.DeviceWarmMaxMs && afterLong <= 1.001f,
+            $"the device warm-up waits out the plateau and the rise ({longMs:F0} ms, then {afterLong:F3} ms a pass)");
+
+        // A steady clock: two windows. A clock that never settles: the cap.
+        float steady = TuneTiming.DeviceWarm(() => 1f);
+        Check(steady >= 2f * TuneTiming.DeviceWarmWindowMs && steady <= 2f * TuneTiming.DeviceWarmWindowMs + 2f, $"a steady clock: two windows ({steady:F0} ms)");
+        float rising = 0f;
+        float unsettled = TuneTiming.DeviceWarm(() =>
+        {
+            float t = 1f + rising / 200f;                                       // a quarter slower every window: never two alike
+            rising += t;
+            return t;
+        });
+        Check(unsettled >= TuneTiming.DeviceWarmMaxMs && unsettled < TuneTiming.DeviceWarmMaxMs + 20f, $"a clock that never settles: the cap ({unsettled:F0} ms)");
     }
 
     // Pure (no device apart from the backend-free helpers): the file format, identity checks, saving and loading.

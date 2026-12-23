@@ -124,6 +124,7 @@ internal sealed unsafe partial class HipBackend
             try
             {
                 int attempts = BusyCheck ? TuneTiming.BusyAttempts : 1, chosen = candidates[Math.Max(formula, 0)];
+                WarmDevice();                                              // the device's warm-up where due (HipBackend.TuneBusy.cs), before every run
                 TuneTiming.Retried(attempt =>
                 {
                     CalibrateBefore();
@@ -158,6 +159,8 @@ internal sealed unsafe partial class HipBackend
         var confirmation = LogTuning ? new float[1] : null;
         var runMs = retime ? new float[candidates.Length] : null;
         int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs, flush, flushFloats);
+        float warmedMs = _deviceWarmedMs;
+        (_deviceWarmedMs, _warmWithCandidates) = (float.NaN, false);      // the warm-up's on this attempt's log line alone
         string? busy = CalibrateAfter();
         _refusedNow = busy is not null;
         // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the set's code
@@ -178,7 +181,7 @@ internal sealed unsafe partial class HipBackend
         table.Retimes.Measured();                                          // inside a prompt's pass: that pass is no sample
         if (medians is not null)
         {
-            LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm");
+            LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm", warmedMs, _deviceWarmCapped);
         }
 
         if (busy is not null)
@@ -225,9 +228,10 @@ internal sealed unsafe partial class HipBackend
 
     // A measured choice in CUDA's log's words (IDRAK_TUNE_LOG): each candidate's median time to the formula's choice, the
     // confirmation, a tie re-timed head to head and where it is re-timed again (`value`: the record, a set's code there).
-    // `how`: as CUDA's log says it ("warm", "cold L2").
+    // `how`: as CUDA's log says it ("warm", "cold L2"). `warmedMs`: the device's warm-up before it (device ms; NaN: none),
+    // `capped` where it ran to TuneTiming.DeviceWarmMaxMs.
     private static void LogMeasured(TuneKey key, int[] candidates, int formula, int chosen, int value, float[] medians, float confirmed, List<int>? tied, bool inPass,
-        string how)
+        string how, float warmedMs = float.NaN, bool capped = false)
     {
         bool retimed = HipRetimes.IsCode(value), wholePasses = StepRetimes.IsPassCode(value, out _);
         string where = !retimed ? inPass ? " (no place to re-time it in the pass or step)" : "" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
@@ -236,7 +240,8 @@ internal sealed unsafe partial class HipBackend
             + string.Create(CultureInfo.InvariantCulture, $" (time / formula {candidates[Math.Max(formula, 0)]}'s)")
             + (float.IsNaN(confirmed) ? "" : string.Create(CultureInfo.InvariantCulture, $", timed again {confirmed:F3}"))
             + (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => candidates[i]))} re-timed head to head{where}")
-            + string.Create(CultureInfo.InvariantCulture, $" -> {chosen}"));
+            + string.Create(CultureInfo.InvariantCulture, $" -> {chosen}")
+            + (float.IsNaN(warmedMs) ? "" : string.Create(CultureInfo.InvariantCulture, $"; the device warmed up first: {warmedMs:F0} ms{(capped ? " (its cap, not settled)" : "")}")));
     }
 
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
@@ -258,7 +263,8 @@ internal sealed unsafe partial class HipBackend
                 run(candidate);
             }
 
-            return MeasureChoice(candidates, formula, (candidate, count) =>
+            var warmed = _warmWithCandidates ? new float[1] : null;
+            int chosen = MeasureChoice(candidates, formula, (candidate, count) =>
             {
                 float ms = flush != 0 ? TimedCold(candidate, count, run, flush, flushFloats) : TimedWarm(candidate, count, run);
                 if (runMs is not null && Array.IndexOf(candidates, candidate) is int at and >= 0)
@@ -267,7 +273,13 @@ internal sealed unsafe partial class HipBackend
                 }
 
                 return ms;
-            }, tied, medians, confirmation, cold: flush != 0);
+            }, tied, medians, confirmation, cold: flush != 0, deviceWarm: _warmWithCandidates, warmed: warmed);
+            if (warmed is not null)
+            {
+                (_deviceWarmedMs, _deviceWarmCapped) = (warmed[0], warmed[0] >= TuneTiming.DeviceWarmMaxMs);
+            }
+
+            return chosen;
         }
         finally
         {
@@ -318,14 +330,16 @@ internal sealed unsafe partial class HipBackend
     /// alone after a read that empties the L2, CudaBackend.TimingRepeats), then CUDA's paired comparison against
     /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>; <paramref name="tied"/>, where given,
     /// receives the tie its head to head settled: indices into the candidates, the winner first). Pure, so tests run it
-    /// with a made-up timer.
+    /// with a made-up timer. <paramref name="deviceWarm"/>: the candidates warm the device up too, their settle the device
+    /// warm-up's (<see cref="TuneTiming.DeviceWarm"/>: where no calibration read can); <paramref name="warmed"/>, where
+    /// given, receives the settle's device time (ms).
     /// </summary>
     internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null, float[]? medians = null,
-        float[]? confirmation = null, bool cold = false)
+        float[]? confirmation = null, bool cold = false, bool deviceWarm = false, float[]? warmed = null)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
-        TuneTiming.Warm(() =>
+        float Pass()
         {
             float total = 0f;
             foreach (int candidate in candidates)
@@ -334,7 +348,13 @@ internal sealed unsafe partial class HipBackend
             }
 
             return total;
-        });
+        }
+
+        float spent = deviceWarm ? TuneTiming.DeviceWarm(Pass) : TuneTiming.Warm(Pass);
+        if (warmed is { Length: > 0 })
+        {
+            warmed[0] = spent;
+        }
 
         var repeats = new int[candidates.Length];
         for (int i = 0; i < candidates.Length; i++)

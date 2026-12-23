@@ -20,7 +20,7 @@ internal abstract partial class Tests
         ("hip attention lanes: a prompt's lanes offered (HipBackend.PromptLanes): the decoding kernel where it takes the shape, then the tiled kernel at 2, 4 and 8 rows a block where it fits (rows of a head, the device's LDS, head sizes up to 256 and even over a float16 cache, 32-bit offsets in the cache's words), alike over float32 and float16 caches and rows of bfloat16 and int8 codes (their head sizes a multiple of 4); IDRAK_HIP_HIDE's attention.tiled.h and attention.tiled.stored (read from the process's setting) leave the float16 cache's and the stored rows' tiled lanes out, each alone and never the float32 cache's; each form's lanes keyed apart (PromptLaneKey's flags 8, 16, 24)", HipPromptLanesOffered),
         ("hip tuning: a fused pass's tie against its composition (the gate/up pair's 7200, its head to head's winner the composition) is re-timed in the real step: the step's routing reads the choice as not known while the tie is open (HipBackend.EpilogueFused: null), so the step asks the fused pass and every arm runs and is timed there, where read as the lane it stood for the step composed, never asked the pair and the tie was decided on no use; a choice inside the composition (the pair's group 7102, the products' own lane 7000) is decided first by its own samples, the outer one holding on the composition meanwhile (HipBackend.SplitArmOpen, PassRetimes.Hold); a choice the step never asks keeps its head to head's winner, its log saying so", HipFusedRetimes),
         ("hip tuning: a prompt's gate/up pair (more than 8 rows) is offered the composition and the fused gate/up tiles (wide and narrow) for every readable built-in type the tiles read with rows of whole steps, the composition alone for rows not whole steps or with IDRAK_HIP_HIDE's tile.gated (read from the process's setting); IDRAK_HIP_HIDE names tile.gated", HipPromptGatedOffered),
-        ("hip tuning: a prompt's product is measured as CUDA's and Vulkan's are: cold (a read of twice the device's L2, CudaBackend.L2FlushFloats, before each run; each run alone, at most 4 a timing), its tie re-timed in the real pass only where it was timed cold, a choice warm by design (a decoding step's) as before; IDRAK_TUNE_BUSY read as CUDA's and Vulkan's", HipColdTimings),
+        ("hip tuning: a prompt's product is measured as CUDA's and Vulkan's are: cold (a read of twice the device's L2, CudaBackend.L2FlushFloats, before each run; each run alone, at most 4 a timing), its tie re-timed in the real pass only where it was timed cold, a choice warm by design (a decoding step's) as before; IDRAK_TUNE_BUSY read as CUDA's and Vulkan's; the device warmed up before a process's first measurement and the first after TuneTiming.DeviceIdleMs with no launch, by the measurement's candidates with the device warm-up's windows where no calibration read can run, its device time given back", HipColdTimings),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -622,6 +622,27 @@ internal abstract partial class Tests
         Check(HipBackend.MeasureChoice([1, 2], 0, Timer) == 2 && most == 16, $"warm: up to 16 runs a timing ({most})");
         most = 0;
         Check(HipBackend.MeasureChoice([1, 2], 0, Timer, cold: true) == 2 && most == 4, $"cold: up to 4 runs a timing ({most})");
+
+        // The device's warm-up: due at the first measurement and after DeviceIdleMs with no launch, not after a recent one.
+        Check(HipBackend.DeviceWarmDue(false, 1000, 999) && !HipBackend.DeviceWarmDue(true, 1000, 900) && HipBackend.DeviceWarmDue(true, 1000, 800)
+              && HipBackend.DeviceWarmDue(true, 10_000, 0),
+            "the device's warm-up: the first measurement, then after 200 ms with no launch, not after a recent launch");
+
+        // Where no calibration read can run, the candidates warm the device with the warm-up's windows, their time given
+        // back: on a clock that holds at 60 % before it rises, past the ramp; without, the measurement's own settle.
+        float clock = 0f;
+        float Ramped(int candidate, int runs)
+        {
+            float speed = clock < 60f ? 0.6f : clock < 160f ? 0.6f + 0.004f * (clock - 60f) : 1f, t = runs * 0.5f * (candidate == 2 ? 0.8f : 1f) / speed;
+            clock += t;
+            return t;
+        }
+
+        var warmed = new float[1];
+        Check(HipBackend.MeasureChoice([1, 2], 0, Ramped, deviceWarm: true, warmed: warmed) == 2 && warmed[0] >= 160f && warmed[0] < TuneTiming.DeviceWarmMaxMs,
+            $"the candidates' device warm-up: past the ramp ({warmed[0]:F0} ms)");
+        clock = 0f;
+        Check(HipBackend.MeasureChoice([1, 2], 0, Ramped, warmed: warmed) == 2 && warmed[0] < 60f, $"the measurement's own settle: on the plateau ({warmed[0]:F0} ms)");
 
         // IDRAK_TUNE_BUSY: the same variable, read the same way, as CUDA's and Vulkan's.
         Check(HipBackend.BusyCheck == CudaBackend.BusyCheck && HipBackend.BusyCheck == Idrak.Gpu.Vulkan.VulkanBackend.BusyCheck,

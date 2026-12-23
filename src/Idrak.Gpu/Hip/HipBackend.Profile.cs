@@ -121,6 +121,7 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
     private void Launch(GcnFunction function, uint blocks, uint blocksY, uint blocksZ, uint blockX, uint blockY, uint blockZ, uint sharedBytes, void** extra)
     {
         Interlocked.Increment(ref _launches);                                   // a pass's point marked where a launch came since the last (HipBackend.Retime.cs)
+        Volatile.Write(ref _lastLaunchMs, Environment.TickCount64);              // the device's latest work (DeviceWarmDue, HipBackend.TuneBusy.cs)
         using var use = UseStream();                                            // no other thread's recording takes it (HipStreamGate)
         if (Volatile.Read(ref _recordingThread) != 0)
         {

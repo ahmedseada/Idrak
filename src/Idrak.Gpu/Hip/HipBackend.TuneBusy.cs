@@ -19,6 +19,12 @@ namespace Idrak.Gpu.Hip;
 //   the device was busy, and the choice is used in this process only (not saved) and measured again, at most
 //   TuneTiming.BusyAttempts times. Past the limit at the start, the device is kept reading the block until it is back
 //   within it, at most SettleMs. The same variable, rule and log words as CUDA's and Vulkan's.
+// - The device's warm-up (WarmDevice): before a process's first measurement on the device, and the first after the device
+//   ran nothing for TuneTiming.DeviceIdleMs (no launch nor replay), the calibration read is run in passes until its time
+//   settles over TuneTiming.DeviceWarm's long windows (or its cap): a device still raising its clocks after idling (an
+//   APU's, in steps) can hold a while part way up, which a measurement's own settle (25 ms, 5 ms windows within 3 %) takes
+//   for settled, its first choices then measured at another clock than they run at. Where the read cannot run here, the
+//   measurement's own candidates warm it with the same windows. Its device time goes on the measurement's log line.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>
@@ -38,6 +44,69 @@ internal sealed unsafe partial class HipBackend
     private float _calibrationIdle = float.NaN, _calibrationLimit, _calibrationStart = float.NaN;
     private long _calibratedAt;
     private const double BusyMs = 200, SettleMs = 2000;
+
+    // The device's warm-up (WarmDevice): when the device last had work queued (Environment.TickCount64: a launch or a
+    // replay), whether a measurement warmed it yet, and the latest measurement's warm-up for its log (device ms, NaN:
+    // none; capped: it ran to TuneTiming.DeviceWarmMaxMs) or whether its candidates warm it (no calibration read here).
+    private long _lastLaunchMs;
+    private bool _deviceWarmedOnce, _deviceWarmCapped, _warmWithCandidates;
+    private float _deviceWarmedMs = float.NaN;
+
+    // Reads of the block a warm-up pass times (after an untimed lead read): enough that the host's wait between passes is
+    // a small part of the device's time.
+    private const int WarmPassReads = 4;
+
+    /// <summary>
+    /// Whether a measurement warms the device up first (<see cref="TuneTiming.DeviceWarm"/>): the first one
+    /// (<paramref name="warmedBefore"/> false), or the first after the device ran nothing for <paramref name="idleMs"/>
+    /// (now <paramref name="nowMs"/>, its latest work at <paramref name="lastLaunchMs"/>, Environment.TickCount64's).
+    /// </summary>
+    internal static bool DeviceWarmDue(bool warmedBefore, long nowMs, long lastLaunchMs, float idleMs = TuneTiming.DeviceIdleMs) =>
+        !warmedBefore || nowMs - lastLaunchMs >= idleMs;
+
+    // The device's warm-up before a measurement, where it is due (DeviceWarmDue): the calibration read in passes until it
+    // settles (TuneTiming.DeviceWarm), or, where the read cannot run here, the measurement's candidates with the same
+    // windows (_warmWithCandidates). Before the busy check's calibration and every run of the measurement.
+    private void WarmDevice()
+    {
+        (_deviceWarmedMs, _deviceWarmCapped, _warmWithCandidates) = (float.NaN, false, false);
+        if (!DeviceWarmDue(_deviceWarmedOnce, Environment.TickCount64, Volatile.Read(ref _lastLaunchMs)))
+        {
+            return;
+        }
+
+        _deviceWarmedOnce = true;
+        using var use = UseStream();
+        MakeCurrent();
+        var (block, floats) = FlushBlock();
+        if (block == 0)
+        {
+            _warmWithCandidates = true;
+            return;
+        }
+
+        MakeTuneEvents();
+        float spent = TuneTiming.DeviceWarm(() => WarmPass(block, floats));
+        (_deviceWarmedMs, _deviceWarmCapped) = (spent, spent >= TuneTiming.DeviceWarmMaxMs);
+    }
+
+    // One pass of the device's warm-up: an untimed lead read of the block, then WarmPassReads reads between the tuner's
+    // events (queued while the lead runs, so the device is kept busy); their device time (ms). The caller holds the stream.
+    private float WarmPass(ulong block, int floats)
+    {
+        FlushRead(block, floats);
+        Check(hipEventRecord(_tuneEvents.Start, _stream), nameof(hipEventRecord));
+        for (int i = 0; i < WarmPassReads; i++)
+        {
+            FlushRead(block, floats);
+        }
+
+        Check(hipEventRecord(_tuneEvents.End, _stream), nameof(hipEventRecord));
+        Check(hipEventSynchronize(_tuneEvents.End), nameof(hipEventSynchronize));
+        float ms;
+        Check(hipEventElapsedTime(&ms, _tuneEvents.Start, _tuneEvents.End), nameof(hipEventElapsedTime));
+        return ms;
+    }
 
     /// <summary>The floats of the flushing read's block for an L2 of <paramref name="l2Bytes"/> (twice the L2, CudaBackend.L2FlushFloats), 0 where none is reported or it would not fit a block; the block holds sum_f32's partials and result after them.</summary>
     internal static long FlushFloats(int l2Bytes)

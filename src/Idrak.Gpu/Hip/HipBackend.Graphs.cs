@@ -277,6 +277,7 @@ internal sealed unsafe partial class HipBackend : IGraphCaptureBackend
     {
         using var hold = StreamGate.Exclusive();                           // the graph's work enters the stream together (HipStreamGate)
         MakeCurrent();
+        Volatile.Write(ref _lastLaunchMs, Environment.TickCount64);        // the device's latest work (DeviceWarmDue)
         Check(hipGraphLaunch(executable, _stream), nameof(hipGraphLaunch));
     }
 
