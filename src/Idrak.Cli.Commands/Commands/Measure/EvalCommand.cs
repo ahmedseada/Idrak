@@ -42,7 +42,7 @@ internal sealed class EvalCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--think", "--no-think"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>(ModelChoices.ShortForms) { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.With(ModelChoices.ShortForms, ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

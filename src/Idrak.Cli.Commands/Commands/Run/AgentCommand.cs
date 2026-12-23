@@ -62,8 +62,7 @@ internal sealed class AgentCommand : Command
 
     public override IReadOnlyCollection<string> Flags => [.. GenerationSettings.Flags, "--yes", "--read-only", "--strict-calls"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
-        new Dictionary<string, string>(ModelChoices.ShortForms.Concat(GenerationSettings.ShortForms).Append(KeyValuePair.Create("-y", "--yes")));
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ModelChoices.ShortForms.Concat(GenerationSettings.ShortForms).Append(KeyValuePair.Create("-y", "--yes")));
 
     public override int Run(CommandContext context)
     {

@@ -42,7 +42,7 @@ internal sealed class MergeCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--force", "--float32", "--dry-run"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {

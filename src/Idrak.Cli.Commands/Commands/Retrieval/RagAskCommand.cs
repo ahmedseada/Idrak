@@ -41,8 +41,7 @@ internal sealed class RagAskCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--think", "--no-think"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
-        new Dictionary<string, string>(ModelChoices.ShortForms) { ["-m"] = "--model", ["-s"] = "--system" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.With(ModelChoices.ShortForms, ("-m", "--model"), ("-s", "--system"));
 
     public override int Run(CommandContext context)
     {

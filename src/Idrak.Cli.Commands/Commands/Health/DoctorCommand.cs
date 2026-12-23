@@ -50,7 +50,7 @@ internal sealed class DoctorCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions => ["--rc"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-e"] = "--explain", ["-y"] = "--yes" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-e", "--explain"), ("-y", "--yes"));
 
     /// <summary>A check's result.</summary>
     internal enum Status

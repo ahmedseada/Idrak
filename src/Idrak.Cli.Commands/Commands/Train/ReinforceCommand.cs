@@ -172,10 +172,7 @@ internal sealed class ReinforceCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--list", "--resume", "--no-think", .. TuneTool.SessionFlags, .. ReinforceNumeric.Flags];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-b"] = "--base", ["-o"] = "--out",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-b", "--base"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

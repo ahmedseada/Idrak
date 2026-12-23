@@ -56,7 +56,7 @@ internal sealed class AudioProcessCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--no-warm"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

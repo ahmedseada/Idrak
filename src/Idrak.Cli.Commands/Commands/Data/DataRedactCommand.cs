@@ -52,7 +52,7 @@ internal sealed class DataRedactCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--marked", "--ignore-case"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

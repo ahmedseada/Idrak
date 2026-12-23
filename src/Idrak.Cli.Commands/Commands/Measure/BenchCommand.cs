@@ -90,8 +90,7 @@ internal sealed class BenchCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--small"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
-        new Dictionary<string, string>(ModelChoices.ShortForms) { ["-n"] = "--repeat", ["-w"] = ModelChoices.WeightsOption };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.With(ModelChoices.ShortForms, ("-n", "--repeat"), ("-w", ModelChoices.WeightsOption));
 
     /// <summary>One benchmark run: a device.</summary>
     private sealed record BenchRun(Device Device)

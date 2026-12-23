@@ -35,7 +35,7 @@ internal sealed class RmCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--yes", "--dry-run", "--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-y"] = "--yes", ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-y", "--yes"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {

@@ -19,7 +19,7 @@ internal static class ServerClient
 {
     public static readonly string[] ValueOptions = ["--host", "--port", "--api-key"];
 
-    public static readonly Dictionary<string, string> ShortForms = new() { ["-H"] = "--host", ["-p"] = "--port" };
+    public static readonly IReadOnlyDictionary<string, string> ShortForms = ShortFormTable.Of(("-H", "--host"), ("-p", "--port"));
 
     public const string OptionsHelp = """
           -H, --host NAME    the server's address (default: the server started last on this machine, else 127.0.0.1)

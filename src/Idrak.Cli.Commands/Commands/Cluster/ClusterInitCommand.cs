@@ -64,7 +64,7 @@ internal sealed class ClusterInitCommand : Command
 
     public override IReadOnlyCollection<string> Flags => Terminal.ConfirmFlags;
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-y"] = "--yes" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-y", "--yes"));
 
     public override int Run(CommandContext context)
     {

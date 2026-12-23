@@ -80,7 +80,7 @@ internal static class ModelChoices
         """;
 
     /// <summary>Their short forms.</summary>
-    public static readonly IReadOnlyDictionary<string, string> ShortForms = new Dictionary<string, string> { ["-k"] = "--kv" };
+    public static readonly IReadOnlyDictionary<string, string> ShortForms = ShortFormTable.Of(("-k", "--kv"));
 
     /// <summary>What an alias or the options say: the model name and its settings.</summary>
     public sealed record ModelChoice(string Model, string? Kv, int? Context, string? Adapter, bool Grayscale = false, VisionOptions? VisionOptions = null,

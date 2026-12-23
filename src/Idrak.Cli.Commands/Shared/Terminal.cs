@@ -27,7 +27,7 @@ internal static class Terminal
     public static readonly string[] ConfirmFlags = ["--yes", "--dry-run"];
 
     /// <summary>The short form of <c>--yes</c> (plans/done/idrak-cli.md: <c>-y</c>, the same in every command).</summary>
-    public static readonly IReadOnlyDictionary<string, string> ConfirmShortForms = new Dictionary<string, string> { ["-y"] = "--yes" };
+    public static readonly IReadOnlyDictionary<string, string> ConfirmShortForms = ShortFormTable.Of(("-y", "--yes"));
 
     /// <summary>Tests: answers questions as a terminal would, reading from this reader (null: the console decides).</summary>
     internal static TextReader? TestInput { get; set; }

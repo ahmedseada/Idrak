@@ -103,7 +103,7 @@ internal sealed class TrainCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--no-scale"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-t"] = "--target", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-t", "--target"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -290,7 +290,7 @@ internal sealed class ResumeCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--epochs", "--steps", "--out", "--teacher", "--temperature", "--alpha", "--top-k", "--teacher-device", "--voices", "--rank", .. ClusterJoin.Options];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -630,7 +630,7 @@ internal sealed class PredictCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--input", "--out", "--top", "--decoder", "--threshold", "--iou", "--max", "--weights", "--batch"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-i", "--input"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -854,7 +854,7 @@ internal sealed class PackageCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--model", "--out", "--checkpoint"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-m"] = "--model", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-m", "--model"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

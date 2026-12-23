@@ -28,9 +28,7 @@ internal abstract class Command
     /// One-letter short forms of this command's options, short to long (e.g. "-p" to "--port"); the common ones
     /// (<see cref="CommandContext.CommonShortForms"/>) apply to every command and may not be given another meaning.
     /// </summary>
-    public virtual IReadOnlyDictionary<string, string> ShortForms => EmptyShortForms;
-
-    private static readonly Dictionary<string, string> EmptyShortForms = [];
+    public virtual IReadOnlyDictionary<string, string> ShortForms => ShortFormTable.Empty;
 
     /// <summary>
     /// Values of the common <c>--format</c> this command reads itself beyond text, json, csv and md (transcribe's srt and
@@ -68,3 +66,40 @@ internal static class ExitCodes
 
 /// <summary>Thrown for a usage error (unknown option, missing argument): the tool prints it and exits with 2.</summary>
 internal sealed class UsageException(string message) : Exception(message);
+
+/// <summary>
+/// A command's short forms (short to long option names), as <see cref="Command.ShortForms"/> reads them: an ordered table
+/// walked in order (<see cref="OrderedNames{TValue}"/>), a later form of a short name over an earlier one in its place.
+/// </summary>
+internal static class ShortFormTable
+{
+    /// <summary>No short forms.</summary>
+    public static IReadOnlyDictionary<string, string> Empty => OrderedNames<string>.Empty;
+
+    /// <summary>The short forms <paramref name="forms"/>.</summary>
+    public static IReadOnlyDictionary<string, string> Of(params ReadOnlySpan<(string Short, string Long)> forms)
+    {
+        var pairs = new KeyValuePair<string, string>[forms.Length];
+        for (int i = 0; i < forms.Length; i++)
+        {
+            pairs[i] = KeyValuePair.Create(forms[i].Short, forms[i].Long);
+        }
+
+        return new OrderedNames<string>(pairs);
+    }
+
+    /// <summary><paramref name="first"/>'s short forms, then <paramref name="more"/> (each over one of the same short name).</summary>
+    public static IReadOnlyDictionary<string, string> With(IEnumerable<KeyValuePair<string, string>> first, params ReadOnlySpan<(string Short, string Long)> more)
+    {
+        var pairs = new List<KeyValuePair<string, string>>(first);
+        foreach (var (shortForm, longForm) in more)
+        {
+            pairs.Add(KeyValuePair.Create(shortForm, longForm));
+        }
+
+        return new OrderedNames<string>(pairs);
+    }
+
+    /// <summary>The short forms <paramref name="forms"/>, in their order (a later form of a short name over an earlier one).</summary>
+    public static IReadOnlyDictionary<string, string> From(IEnumerable<KeyValuePair<string, string>> forms) => new OrderedNames<string>(forms);
+}

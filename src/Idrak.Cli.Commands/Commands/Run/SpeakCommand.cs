@@ -78,7 +78,7 @@ internal sealed class SpeakCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--list-voices", "--no-warm"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-i", "--input"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

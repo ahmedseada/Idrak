@@ -69,7 +69,7 @@ internal sealed class CreateCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--overwrite"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -375,7 +375,7 @@ internal sealed class CreateInitCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--vision"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

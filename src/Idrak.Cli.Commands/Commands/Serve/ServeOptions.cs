@@ -183,7 +183,7 @@ internal static class ServeOptions
     public static readonly TimeSpan ImageUrlTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Their short forms.</summary>
-    public static readonly Dictionary<string, string> ShortForms = new() { ["-p"] = "--port", ["-H"] = "--host" };
+    public static readonly IReadOnlyDictionary<string, string> ShortForms = ShortFormTable.Of(("-p", "--port"), ("-H", "--host"));
 
     /// <summary>
     /// The port a server listens on: <c>--port</c>, else <see cref="PortVariable"/>, else the config's

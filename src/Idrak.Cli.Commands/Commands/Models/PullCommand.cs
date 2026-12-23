@@ -49,7 +49,7 @@ internal sealed class PullCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--force", "--dry-run"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms => new Dictionary<string, string> { ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-f", "--force"));
 
     public override int Run(CommandContext context)
     {

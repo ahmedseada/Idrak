@@ -25,7 +25,7 @@ internal sealed class GenerationSettings
     public static readonly string[] Flags = ["--think", "--no-think"];
 
     /// <summary>Their short forms.</summary>
-    public static readonly IReadOnlyDictionary<string, string> ShortForms = new Dictionary<string, string> { ["-s"] = "--system" };
+    public static readonly IReadOnlyDictionary<string, string> ShortForms = ShortFormTable.Of(("-s", "--system"));
 
     /// <summary>The options' lines for a command's usage text.</summary>
     public const string Help =

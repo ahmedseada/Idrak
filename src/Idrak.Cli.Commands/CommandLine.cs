@@ -266,13 +266,14 @@ internal static class CommandLine
         return best;
     }
 
-    internal static (List<string> Positional, Dictionary<string, List<string>> Options, HashSet<string> Flags) Parse(Command command, IReadOnlyList<string> args)
+    internal static (List<string> Positional, List<(string Name, string Value)> Options, List<string> Flags) Parse(Command command, IReadOnlyList<string> args)
     {
-        var valueOptions = new HashSet<string>(CommandContext.CommonValueOptions.Concat(command.ValueOptions), StringComparer.Ordinal);
-        var knownFlags = new HashSet<string>(CommandContext.CommonFlags.Concat(command.Flags), StringComparer.Ordinal);
+        // The common options and flags, then the command's own, walked (each list a few names).
+        bool IsValueOption(string name) => CommandContext.CommonValueOptions.Contains(name, StringComparer.Ordinal) || command.ValueOptions.Contains(name, StringComparer.Ordinal);
+        bool IsFlag(string name) => CommandContext.CommonFlags.Contains(name, StringComparer.Ordinal) || command.Flags.Contains(name, StringComparer.Ordinal);
         var positional = new List<string>();
-        var options = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var flags = new HashSet<string>(StringComparer.Ordinal);
+        var options = new List<(string Name, string Value)>();                 // in the order given: a later value wins
+        var flags = new List<string>();
         bool optionsEnded = false;
         for (int i = 0; i < args.Count; i++)
         {
@@ -302,22 +303,25 @@ internal static class CommandLine
                         : throw new UsageException(Messages.T("Unknown option {0}.", name));
                 }
 
-                if (valueOptions.Contains(name))
+                if (IsValueOption(name))
                 {
                     if (!inline)
                     {
                         value = i + 1 < args.Count ? args[++i] : throw new UsageException(Messages.T("{0} needs a value.", name));
                     }
 
-                    (options.TryGetValue(name, out var list) ? list : options[name] = []).Add(value);
+                    options.Add((name, value));
                 }
                 else if (inline)
                 {
                     throw new UsageException(Messages.T("{0} takes no value.", name));
                 }
-                else if (knownFlags.Contains(name))
+                else if (IsFlag(name))
                 {
-                    flags.Add(name);
+                    if (!flags.Contains(name, StringComparer.Ordinal))
+                    {
+                        flags.Add(name);
+                    }
                 }
                 else
                 {

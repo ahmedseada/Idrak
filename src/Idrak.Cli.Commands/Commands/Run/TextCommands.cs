@@ -69,7 +69,7 @@ internal sealed class TokenizeCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--chat", "--count", "--offsets", "--special"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-i"] = "--input", ["-s"] = "--system" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-i", "--input"), ("-s", "--system"));
 
     public override int Run(CommandContext context)
     {
@@ -346,8 +346,7 @@ internal sealed class CompleteCommand : Command
     public override IReadOnlyCollection<string> ValueOptions =>
         [.. ModelChoices.ValueOptions, ModelChoices.WeightsOption, "--temperature", "--top-k", "--top-p", "--max-tokens", "--input", "--stop"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
-        new Dictionary<string, string>(ModelChoices.ShortForms.Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)));
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ModelChoices.ShortForms.Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)));
 
     public override int Run(CommandContext context)
     {

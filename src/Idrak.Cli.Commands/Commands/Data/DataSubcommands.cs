@@ -32,7 +32,7 @@ internal sealed class DataPreviewCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--count"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-n"] = "--count" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-n", "--count"));
 
     public override int Run(CommandContext context)
     {
@@ -96,7 +96,7 @@ internal sealed class DataValidateCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--as", "--target", "--show"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-t"] = "--target" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-t", "--target"));
 
     public override int Run(CommandContext context)
     {
@@ -284,7 +284,7 @@ internal sealed class DataStatsCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--model", "--context", "--column"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-m"] = "--model" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-m", "--model"));
 
     public override int Run(CommandContext context)
     {
@@ -490,7 +490,7 @@ internal sealed class DataConvertCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-s"] = "--system", ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-s", "--system"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {
@@ -569,7 +569,7 @@ internal sealed class DataDedupeCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--near", "--dry-run", "--yes"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-y"] = "--yes" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-y", "--yes"));
 
     public override int Run(CommandContext context)
     {
@@ -684,7 +684,7 @@ internal sealed class DataSplitCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--validation", "--test", "--target", "--out"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-t"] = "--target", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-t", "--target"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -775,7 +775,7 @@ internal sealed class DataSampleCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--count", "--target", "--out"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-n"] = "--count", ["-t"] = "--target", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-n", "--count"), ("-t", "--target"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -851,7 +851,7 @@ internal sealed class DataMixCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--out", "--eval", "--eval-fraction"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

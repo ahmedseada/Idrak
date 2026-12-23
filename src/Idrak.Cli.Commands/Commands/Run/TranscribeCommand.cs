@@ -133,8 +133,7 @@ internal sealed partial class TranscribeCommand : Command
     /// </summary>
     internal static TranscriptionOptions Defaults => new() { TemperatureFallback = [0.2f, 0.4f, 0.6f, 0.8f, 1f], NoSpeechThreshold = 0.6f };
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } =
-        new Dictionary<string, string> { ["-l"] = "--language", ["-o"] = "--out", ["-k"] = "--kv" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-l", "--language"), ("-o", "--out"), ("-k", "--kv"));
 
     public override IReadOnlyCollection<string> OwnFormats => ["srt", "vtt"];
 

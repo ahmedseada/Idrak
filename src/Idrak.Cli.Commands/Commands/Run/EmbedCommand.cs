@@ -47,8 +47,7 @@ internal sealed class EmbedCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--whole"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>(
-        ModelChoices.ShortForms.Where(p => p.Key != "-k").Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-o", "--out")));
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ModelChoices.ShortForms.Where(p => p.Key != "-k").Append(KeyValuePair.Create("-i", "--input")).Append(KeyValuePair.Create("-o", "--out")));
 
     public override int Run(CommandContext context)
     {

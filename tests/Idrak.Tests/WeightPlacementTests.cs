@@ -271,7 +271,7 @@ internal abstract partial class DesktopTests : Tests
         string config = Path.Combine(TempFolder(), "config.json");
         IExpertPlacement? Chosen(string experts)
         {
-            var options = new Dictionary<string, List<string>> { ["--config"] = [config], ["--moe-experts"] = [experts] };
+            List<(string Name, string Value)> options = [("--config", config), ("--moe-experts", experts)];
             using var context = new Idrak.Cli.CommandContext(run, [], options, [], new StringWriter(), new StringWriter());
             return Idrak.Cli.Shared.ModelChoices.Choose(context, "model").MoeExperts;
         }

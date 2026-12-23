@@ -24,11 +24,7 @@ internal sealed class CommandContext : IDisposable
     internal static readonly string[] CommonFlags = ["--json", "--quiet", "--verbose", "--help", "--offline", "--plain", "--profile"];
 
     /// <summary>Short forms every command accepts (plans/done/idrak-cli.md, "Short forms").</summary>
-    internal static readonly IReadOnlyDictionary<string, string> CommonShortForms = new Dictionary<string, string>
-    {
-        ["-h"] = "--help", ["-d"] = "--device", ["-j"] = "--json", ["-q"] = "--quiet", ["-v"] = "--verbose",
-        ["-P"] = "--plugin", ["-C"] = "--config", ["-O"] = "--output",
-    };
+    internal static readonly IReadOnlyDictionary<string, string> CommonShortForms = ShortFormTable.Of(("-h", "--help"), ("-d", "--device"), ("-j", "--json"), ("-q", "--quiet"), ("-v", "--verbose"), ("-P", "--plugin"), ("-C", "--config"), ("-O", "--output"));
 
     // Indented, and without escaping characters such as '+' that are safe outside HTML.
     internal static readonly JsonSerializerOptions JsonOutput = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -39,8 +35,10 @@ internal sealed class CommandContext : IDisposable
     // The characters that put a CSV table cell in quotes.
     private static readonly SearchValues<char> CsvQuoted = SearchValues.Create(",\"\n");
 
-    private readonly Dictionary<string, List<string>> _options;
-    private readonly HashSet<string> _flags;
+    // The options given with their values, in the order given (a later value of an option wins), and the flags given:
+    // a few, walked.
+    private readonly IReadOnlyList<(string Name, string Value)> _options;
+    private readonly IReadOnlyCollection<string> _flags;
     private Device? _device;
     private TextWriter? _log;
     private List<object>? _plugins;
@@ -49,7 +47,7 @@ internal sealed class CommandContext : IDisposable
     private TextWriter? _outputFile;
     private CancellationTokenSource? _timeoutSource;
 
-    internal CommandContext(Command command, IReadOnlyList<string> positional, Dictionary<string, List<string>> options, HashSet<string> flags,
+    internal CommandContext(Command command, IReadOnlyList<string> positional, IReadOnlyList<(string Name, string Value)> options, IReadOnlyCollection<string> flags,
         TextWriter output, TextWriter error, CommandHost? host = null, CancellationToken cancellation = default)
     {
         Host = host ?? CommandHost.Console;
@@ -212,13 +210,24 @@ internal sealed class CommandContext : IDisposable
     public Device Device => _device ??= (Option("--device") ?? Config.Get("device")) is { } name ? Commands.Health.Machine.Named(name) : Device.Default;
 
     /// <summary>Whether <paramref name="flag"/> was given.</summary>
-    public bool Flag(string flag) => _flags.Contains(flag);
+    public bool Flag(string flag) => _flags.Contains(flag, StringComparer.Ordinal);
 
     /// <summary>The last value given for <paramref name="option"/>, or null.</summary>
-    public string? Option(string option) => _options.TryGetValue(option, out var values) && values.Count > 0 ? values[^1] : null;
+    public string? Option(string option)
+    {
+        for (int i = _options.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_options[i].Name, option, StringComparison.Ordinal))
+            {
+                return _options[i].Value;                                  // the last one given
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Every value given for a repeatable option.</summary>
-    public IReadOnlyList<string> Options(string option) => _options.TryGetValue(option, out var values) ? values : [];
+    public IReadOnlyList<string> Options(string option) => [.. _options.Where(o => string.Equals(o.Name, option, StringComparison.Ordinal)).Select(o => o.Value)];
 
     /// <summary>An integer option, or <paramref name="fallback"/> when absent.</summary>
     public int IntOption(string option, int fallback) => Option(option) is not { } text ? fallback

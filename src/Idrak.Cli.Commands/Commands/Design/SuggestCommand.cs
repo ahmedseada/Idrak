@@ -59,10 +59,7 @@ internal sealed class SuggestCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--explain"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-t"] = "--target", ["-n"] = "--search", ["-e"] = "--explain", ["-b"] = "--base", ["-o"] = "--out", ["-k"] = "--kv",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-t", "--target"), ("-n", "--search"), ("-e", "--explain"), ("-b", "--base"), ("-o", "--out"), ("-k", "--kv"));
 
     public override int Run(CommandContext context)
     {

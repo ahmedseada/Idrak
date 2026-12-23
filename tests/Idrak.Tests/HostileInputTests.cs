@@ -119,7 +119,7 @@ internal abstract partial class DesktopTests : Tests
         string? saved = Environment.GetEnvironmentVariable(ServeOptions.PrivateImageUrlsVariable);
         ServeSettings Read(params string[] flags)
         {
-            var options = new Dictionary<string, List<string>> { ["--config"] = [Path.Combine(folder, "config.json")], ["--cache"] = [folder] };
+            List<(string Name, string Value)> options = [("--config", Path.Combine(folder, "config.json")), ("--cache", folder)];
             using var context = new CommandContext(serve, [], options, [.. flags], new StringWriter(), new StringWriter());
             return ServeOptions.ReadSettings(context);
         }

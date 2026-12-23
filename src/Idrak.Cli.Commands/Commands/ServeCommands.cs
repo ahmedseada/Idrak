@@ -169,7 +169,7 @@ internal sealed class ServeCommand : Command
 
     public override IReadOnlyCollection<string> Flags => [.. ServeOptions.Flags, "--mcp", .. McpServeCommand.TransportFlags];
 
-    public override IReadOnlyDictionary<string, string> ShortForms => ServeOptions.ShortForms.Concat(ModelChoices.ShortForms).ToDictionary();
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ServeOptions.ShortForms.Concat(ModelChoices.ShortForms));
 
     public override int Run(CommandContext context)
     {
@@ -219,7 +219,7 @@ internal sealed class UiCommand : Command
 
     public override IReadOnlyCollection<string> Flags => [.. ServeOptions.Flags, "--no-browser"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms => ServeOptions.ShortForms.Concat(ModelChoices.ShortForms).ToDictionary();
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ServeOptions.ShortForms.Concat(ModelChoices.ShortForms));
 
     public override int Run(CommandContext context)
     {

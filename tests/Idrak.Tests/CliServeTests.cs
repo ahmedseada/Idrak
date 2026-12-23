@@ -590,11 +590,8 @@ internal abstract partial class DesktopTests : Tests
 
         (int Port, string Url) Chosen(params string[] port)
         {
-            var options = new Dictionary<string, List<string>> { ["--config"] = [config], ["--cache"] = [cache] };
-            if (port.Length > 0)
-            {
-                options["--port"] = [.. port];
-            }
+            var options = new List<(string Name, string Value)> { ("--config", config), ("--cache", cache) };
+            options.AddRange(port.Select(p => ("--port", p)));
 
             using var forServe = new CommandContext(serve, [], options, [], new StringWriter(), new StringWriter());
             using var forClient = new CommandContext(ps, [], options, [], new StringWriter(), new StringWriter());

@@ -49,7 +49,7 @@ internal sealed class DataTokensCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--tokenizer", "--documents", "--separator", "--type", "--workers", "--out"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

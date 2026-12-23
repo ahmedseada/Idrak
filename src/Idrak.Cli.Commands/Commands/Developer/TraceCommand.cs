@@ -86,7 +86,7 @@ internal sealed class TraceCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--sync", .. Stacks.TraceStacks.Flags];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

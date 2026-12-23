@@ -65,7 +65,7 @@ internal sealed class DataCodeCommand : Command
         "--formats", "--concurrency", "--verifier", "--move-wait",
     ];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--list"];
 

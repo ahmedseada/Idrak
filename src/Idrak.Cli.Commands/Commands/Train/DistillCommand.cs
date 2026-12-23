@@ -26,13 +26,13 @@ namespace Idrak.Cli.Commands.Train;
 internal sealed class DistillCommand : Command
 {
     // distill's own names for the tune options it passes on, where they differ (--alpha is distillation's mixing weight).
-    private static readonly Dictionary<string, string> Renamed = new() { ["--lora-alpha"] = "--alpha" };
+    private static readonly (string From, string To)[] Renamed = [("--lora-alpha", "--alpha")];
 
     // The tune options distill passes on as they are: a session's (TuneTool.SessionValueOptions, --alpha as --lora-alpha),
     // then the data's, the epochs and the evaluation.
     private static readonly string[] TuneValues =
     [
-        .. TuneTool.SessionValueOptions.Select(o => Renamed.FirstOrDefault(r => r.Value == o).Key ?? o), "--epochs", "--eval", "--eval-fraction", "--eval-every", "--save-every",
+        .. TuneTool.SessionValueOptions.Select(o => Renamed.FirstOrDefault(r => r.To == o).From ?? o), "--epochs", "--eval", "--eval-fraction", "--eval-every", "--save-every",
         "--system", "--max-rows", "--data-format", "--images", "--image-transform", "--vision", "--parts", "--feature-cache",
     ];
 
@@ -130,10 +130,7 @@ internal sealed class DistillCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--generate", "--reasoning", "--keep-cut-off", "--on-policy", .. TuneFlags];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-b"] = "--base", ["-o"] = "--out",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-b", "--base"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

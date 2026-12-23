@@ -41,7 +41,7 @@ internal sealed class DataCommand : Command
 
     public override IReadOnlyCollection<string> Flags => DataTool.Flags;
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-s"] = "--system" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-s", "--system"));
 
     public override int Run(CommandContext context)
     {

@@ -125,7 +125,7 @@ internal sealed class DataTokenizerCommand : Command
         "--no-whitespace-split", "--no-script-split", "--no-number-split", "--whitespace-suffix", "--whitespace-pieces",
     ];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

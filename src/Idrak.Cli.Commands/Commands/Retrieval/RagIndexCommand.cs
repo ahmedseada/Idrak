@@ -43,10 +43,7 @@ internal sealed class RagIndexCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--force", "--sentences"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-o"] = "--out", ["-f"] = "--force", ["-m"] = "--model",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-f", "--force"), ("-m", "--model"));
 
     public override int Run(CommandContext context)
     {

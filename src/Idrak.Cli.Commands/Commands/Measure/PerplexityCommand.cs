@@ -43,7 +43,7 @@ internal sealed class PerplexityCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions => [.. ModelChoices.ValueOptions, ModelChoices.WeightsOption, "--window", "--max-tokens", "--score-from"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ModelChoices.ShortForms.Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)).ToDictionary();
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.From(ModelChoices.ShortForms.Append(KeyValuePair.Create("-w", ModelChoices.WeightsOption)));
 
     public override int Run(CommandContext context)
     {

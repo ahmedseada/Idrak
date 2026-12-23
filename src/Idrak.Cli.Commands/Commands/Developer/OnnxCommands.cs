@@ -33,7 +33,7 @@ internal sealed class OnnxImportCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {
@@ -104,7 +104,7 @@ internal sealed class OnnxExportCommand : Command
 
     public override IReadOnlyCollection<string> Flags => ["--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {

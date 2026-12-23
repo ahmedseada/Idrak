@@ -120,7 +120,7 @@ internal sealed class VoiceTrainCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--overwrite", "--no-install", "--time-steps", "--checkpointing", "--no-checkpointing"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language", ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-l", "--language"), ("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

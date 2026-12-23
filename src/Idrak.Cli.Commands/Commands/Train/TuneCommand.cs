@@ -71,10 +71,7 @@ internal sealed class TuneCommand : Command
 
     public override IReadOnlyCollection<string> Flags => TuneTool.Flags;
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-o"] = "--out", ["-b"] = "--base", ["-k"] = "--kv", ["-s"] = "--system",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-b", "--base"), ("-k", "--kv"), ("-s", "--system"));
 
     public override int Run(CommandContext context)
     {
@@ -214,10 +211,10 @@ internal sealed class TuneCommand : Command
 
         // Keys written with underscores (image_transform, feature_cache) are the options' names; "vision" may be an object
         // of the family's options.
-        var known = ValueOptions.Append("--seed").Concat(Flags).Select(o => o[2..]).ToHashSet(StringComparer.Ordinal);
+        string[] known = [.. ValueOptions.Append("--seed").Concat(Flags).Select(o => o[2..])];   // tune's own option names, walked
         foreach (string key in json.Select(p => p.Key).ToList())
         {
-            if (!known.Contains(key) && !OwnKeys.Contains(key) && known.Contains(key.Replace('_', '-')) && !json.ContainsKey(key.Replace('_', '-')))
+            if (!known.Contains(key, StringComparer.Ordinal) && !OwnKeys.Contains(key) && known.Contains(key.Replace('_', '-'), StringComparer.Ordinal) && !json.ContainsKey(key.Replace('_', '-')))
             {
                 var value = json[key];
                 json.Remove(key);
@@ -232,7 +229,7 @@ internal sealed class TuneCommand : Command
 
         foreach (var (key, _) in json)
         {
-            if (!known.Contains(key) && !OwnKeys.Contains(key))
+            if (!known.Contains(key, StringComparer.Ordinal) && !OwnKeys.Contains(key))
             {
                 throw new UsageException($"{path}: unknown key '{key}'. The keys are idrak tune's options without the dashes (idrak help tune), and command, model and data.");
             }
@@ -292,10 +289,7 @@ internal sealed class TuneInitCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string>
-    {
-        ["-b"] = "--base", ["-o"] = "--out", ["-f"] = "--force",
-    };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-b", "--base"), ("-o", "--out"), ("-f", "--force"));
 
     public override int Run(CommandContext context)
     {
@@ -453,13 +447,22 @@ internal static class TuneArguments
     }
 
     /// <summary>Adds every value given of <paramref name="values"/> (under tune's name: <paramref name="renamed"/>'s, else its own) and every flag given of <paramref name="flags"/>.</summary>
-    public static void Pass(CommandContext context, List<string> args, IEnumerable<string> values, IEnumerable<string> flags, IReadOnlyDictionary<string, string>? renamed = null)
+    public static void Pass(CommandContext context, List<string> args, IEnumerable<string> values, IEnumerable<string> flags, IReadOnlyList<(string From, string To)>? renamed = null)
     {
         foreach (string option in values)
         {
+            string name = option;
+            foreach (var (from, to) in renamed ?? [])
+            {
+                if (string.Equals(from, option, StringComparison.Ordinal))
+                {
+                    name = to;                                             // under tune's name
+                }
+            }
+
             foreach (string value in context.Options(option))
             {
-                args.AddRange([renamed?.GetValueOrDefault(option, option) ?? option, value]);
+                args.AddRange([name, value]);
             }
         }
 

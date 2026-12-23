@@ -53,7 +53,7 @@ internal sealed class DataTextCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
         ["--count", "--unit", "--language", "--pools", "--words", "--page-lines", "--line-words", "--native-digits", "--diacritics", "--punctuation", "--out"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-n"] = "--count", ["-o"] = "--out", ["-l"] = "--language" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-n", "--count"), ("-o", "--out"), ("-l", "--language"));
 
     public override int Run(CommandContext context)
     {

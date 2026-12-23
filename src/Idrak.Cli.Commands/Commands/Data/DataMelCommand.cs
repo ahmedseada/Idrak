@@ -71,7 +71,7 @@ internal sealed class DataMelCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--no-center", "--transpose"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

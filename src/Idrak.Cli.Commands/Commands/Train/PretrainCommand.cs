@@ -141,7 +141,7 @@ internal sealed class PretrainCommand : Command
     public override IReadOnlyCollection<string> Flags { get; } =
         ["--checkpointing", "--no-checkpointing", "--recompute", "--host-optimizer", "--no-packing", "--no-graphs", .. SpeechPretraining.Flags];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -626,7 +626,7 @@ internal sealed class PretrainInitCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--out"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {

@@ -122,7 +122,7 @@ internal sealed class BenchDocumentsCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--short", "--hash"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-n"] = "--repeat" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-n", "--repeat"));
 
     /// <summary>One case measured on one set: its cold run and its warm runs.</summary>
     private sealed record Measured(string Case, string Label, DocumentBenchSet Set, DocumentBenchRun Cold, IReadOnlyList<DocumentBenchRun> Warm)

@@ -124,7 +124,7 @@ internal sealed class VoiceAddCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--keep-clips", "--no-trim", "--overwrite"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-l", "--language"));
 
     public override int Run(CommandContext context)
     {
@@ -351,7 +351,7 @@ internal sealed class VoiceExportCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--out", "--voices"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"));
 
     public override int Run(CommandContext context)
     {
@@ -459,7 +459,7 @@ internal sealed class VoicePullCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--overwrite", "--force"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-f"] = "--force" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-f", "--force"));
 
     public override int Run(CommandContext context)
     {

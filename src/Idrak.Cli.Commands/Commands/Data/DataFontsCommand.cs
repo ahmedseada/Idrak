@@ -60,7 +60,7 @@ internal sealed class DataFontsCommand : Command
 
     public override IReadOnlyCollection<string> ValueOptions { get; } = ["--language", "--script", "--lines", "--write-lines", "--harfbuzz", .. FontMapSettings.Options];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-l"] = "--language" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-l", "--language"));
 
     public override int Run(CommandContext context)
     {

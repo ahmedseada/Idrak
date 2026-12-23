@@ -144,7 +144,7 @@ internal sealed class DataSynthCommand : Command
 
     public override IReadOnlyCollection<string> Flags { get; } = ["--zip"];
 
-    public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out", ["-n"] = "--count" };
+    public override IReadOnlyDictionary<string, string> ShortForms { get; } = ShortFormTable.Of(("-o", "--out"), ("-n", "--count"));
 
     public override int Run(CommandContext context)
     {
