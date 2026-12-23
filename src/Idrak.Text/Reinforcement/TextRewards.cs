@@ -109,18 +109,12 @@ internal sealed class MetricReward(ITuningMetric metric, string metricName = Tun
 // "regex": 1 when the answer matches the pattern (whole: the whole answer; ignoreCase), else 0.
 internal sealed class RegexReward : IRewardFunction
 {
-    // One matcher per pattern and thread (one Regex shared by threads builds a matcher per match on the others).
-    [ThreadStatic]
-    private static Dictionary<(string, RegexOptions), Regex>? _patterns;
-
-    private readonly string _pattern;
-    private readonly RegexOptions _flags;
+    private readonly RegexMatchers _matchers;
 
     public RegexReward(string pattern, bool whole = false, bool ignoreCase = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(pattern);
-        _pattern = whole ? $"^(?:{pattern})$" : pattern;
-        _flags = RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+        _matchers = RegexMatchers.Of(whole ? $"^(?:{pattern})$" : pattern, RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
     }
 
     public string Name => TextRewards.Pattern;
@@ -129,29 +123,105 @@ internal sealed class RegexReward : IRewardFunction
     {
         ArgumentNullException.ThrowIfNull(inputs);
         TextRewards.NoOptions(Name, options);
-        string pattern = _pattern;
-        var flags = _flags;
-        _patterns ??= [];
-        if (!_patterns.TryGetValue((pattern, flags), out var regex))
-        {
-            _patterns[(pattern, flags)] = regex = new Regex(pattern, flags, TimeSpan.FromSeconds(1));
-        }
-
         cancellationToken.ThrowIfCancellationRequested();
         var scores = new float[inputs.Count];
-        for (int i = 0; i < inputs.Count; i++)
+        var regex = _matchers.Take();
+        try
         {
-            try
+            for (int i = 0; i < inputs.Count; i++)
             {
-                scores[i] = regex.IsMatch(inputs[i].Answer) ? 1f : 0f;
+                try
+                {
+                    scores[i] = regex.IsMatch(inputs[i].Answer) ? 1f : 0f;
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    scores[i] = 0f;                                     // a pattern that does not finish matching does not match
+                }
             }
-            catch (RegexMatchTimeoutException)
-            {
-                scores[i] = 0f;                                         // a pattern that does not finish matching does not match
-            }
+        }
+        finally
+        {
+            _matchers.Give(regex);
         }
 
         return ValueTask.FromResult(scores);
+    }
+}
+
+// The matchers of one pattern and its flags, for the process: Regex instances lent one to a scoring call at a time, so
+// calls on several threads match with their own (one Regex shared by threads makes a new matcher for each match another
+// thread starts), and a reward made again for the same pattern (an expression parsed per call) takes the same ones.
+internal sealed class RegexMatchers
+{
+    // The patterns' matchers, each made once: a few, walked in order; a new one added (the array copied) under the lock.
+    private static RegexMatchers[] s_all = [];
+    private static readonly Lock s_gate = new();
+
+    private readonly string _pattern;
+    private readonly RegexOptions _flags;
+    private readonly Regex?[] _free = new Regex?[Math.Clamp(Environment.ProcessorCount, 1, 64)];   // a free matcher per slot, or null
+
+    private RegexMatchers(string pattern, RegexOptions flags) => (_pattern, _flags) = (pattern, flags);
+
+    /// <summary>The matchers of <paramref name="pattern"/> with <paramref name="flags"/>.</summary>
+    public static RegexMatchers Of(string pattern, RegexOptions flags)
+    {
+        if (Find(Volatile.Read(ref s_all), pattern, flags) is { } known)
+        {
+            return known;
+        }
+
+        lock (s_gate)
+        {
+            if (Find(s_all, pattern, flags) is { } made)
+            {
+                return made;
+            }
+
+            var matchers = new RegexMatchers(pattern, flags);
+            Volatile.Write(ref s_all, [.. s_all, matchers]);
+            return matchers;
+        }
+    }
+
+    /// <summary>A free matcher (taken from its slot), else a new one; give it back with <see cref="Give"/>.</summary>
+    public Regex Take()
+    {
+        for (int i = 0; i < _free.Length; i++)
+        {
+            if (Interlocked.Exchange(ref _free[i], null) is { } regex)
+            {
+                return regex;
+            }
+        }
+
+        return new Regex(_pattern, _flags, TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>A matcher given back into a free slot (dropped when every slot holds one).</summary>
+    public void Give(Regex regex)
+    {
+        for (int i = 0; i < _free.Length; i++)
+        {
+            if (Interlocked.CompareExchange(ref _free[i], regex, null) is null)
+            {
+                return;
+            }
+        }
+    }
+
+    private static RegexMatchers? Find(RegexMatchers[] all, string pattern, RegexOptions flags)
+    {
+        foreach (var matchers in all)
+        {
+            if (matchers._flags == flags && string.Equals(matchers._pattern, pattern, StringComparison.Ordinal))
+            {
+                return matchers;
+            }
+        }
+
+        return null;
     }
 }
 
