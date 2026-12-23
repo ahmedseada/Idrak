@@ -19,8 +19,9 @@ internal sealed class RunCommand : Command
     public override string Usage => """
         MODEL ["prompt"] [options]
 
-        The prompt is the arguments after MODEL, followed by the text of --input files and of piped standard input, so
-        `cat notes.txt | idrak run MODEL "Summarize"` asks about the notes. The answer streams to the output; --json
+        The prompt is the arguments after MODEL, followed by the text of the --input files in their order. Piped standard
+        input is the prompt when neither is given; with them it is read only where -i - stands, so
+        `cat notes.txt | idrak run MODEL "Summarize" -i -` asks about the notes. The answer streams to the output; --json
         prints one document with the text, the token counts and the speed instead; -v adds the figures on the error output, with where the
         device's memory went (weights by part, image encoder, KV cache, activations at the peak; with --json, a "memory" object)
         and what crossed the bus a token (offloaded weights staged or read in place, activations between the GPU's layers
@@ -32,7 +33,8 @@ internal sealed class RunCommand : Command
         --beams N searches N beams; images, sounds, --system, --tools, --mcp and --schema are for chat models.
 
         Options:
-          -i, --input FILE       read (more of) the prompt from FILE (repeatable)
+          -i, --input FILE       read (more of) the prompt from FILE (repeatable); - reads piped standard input there
+                                 (once, at the first -; a file named - is ./-)
           -o, --out FILE         also write the answer (with --json, the JSON document) to FILE as UTF-8 without a BOM,
                                  whatever the console's code page (Arabic stays readable when a shell would garble it)
               --image FILE       an image for the model to read (PNG, JPEG, BMP, PPM/PGM; repeatable), turned upright
@@ -54,7 +56,7 @@ internal sealed class RunCommand : Command
 
         Examples:
           idrak run Qwen/Qwen3-0.6B "Why is the sky blue?"
-          cat notes.txt | idrak r qwen "Summarize in three bullets"
+          cat notes.txt | idrak r qwen "Summarize in three bullets" -i -
           idrak run ./model.gguf -i question.txt --temperature 0 --json
           idrak run qwen "Extract the name and age: Sara is 31." --schema person.json
           idrak run google/gemma-3-4b-it --image scan.jpg --grayscale "Extract the text of this page." -j -o page.json

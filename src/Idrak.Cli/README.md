@@ -39,7 +39,7 @@ idrak dev                                      # the devices: memory, compute un
 idrak pull Qwen/Qwen3-0.6B                     # into the cache, with progress and resume
 idrak alias set qwen Qwen/Qwen3-0.6B
 idrak c qwen -d vulkan:0 -s "Answer briefly."  # chat on the Vulkan GPU
-cat notes.txt | idrak r qwen "Summarize in three bullets"
+cat notes.txt | idrak r qwen "Summarize in three bullets" -i -
 idrak s qwen -p 8080                           # the chat API and the OpenAI-style API on one port
 idrak b qwen --save laptop                     # tokens per second, kept to compare with later
 ```
@@ -153,7 +153,7 @@ Chat, one-off answers, batches and the tools a model may call. Generation uses a
 
 ```bash
 idrak chat Qwen/Qwen3-0.6B -s "Answer briefly." --history talk.json   # /help lists the slash commands
-cat notes.txt | idrak run qwen "Summarize in three bullets"
+cat notes.txt | idrak run qwen "Summarize in three bullets" -i -    # -i -: the piped notes after the prompt
 idrak run qwen "Extract the name and age: Sara is 31." --schema person.json --json
 idrak run ocr --image scan.jpg --grayscale "Extract the text." -j -o page.json   # -o: the answer as a UTF-8 file
 idrak batch qwen -i prompts.jsonl -o answers.jsonl                   # resumable after an interruption

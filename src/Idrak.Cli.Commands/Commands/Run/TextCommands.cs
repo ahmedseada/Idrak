@@ -36,12 +36,14 @@ internal sealed class TokenizeCommand : Command
     public override string Usage => """
         MODEL ["text"] [options]
 
-        The text is the arguments after MODEL, then --input files and piped standard input. Only the tokenizer is read,
-        not the weights. Without --offsets, --pair, --special, --max-length and --truncation, the tokens are the
-        tokenizer's plain encoding (no special tokens, not cut).
+        The text is the arguments after MODEL, then the --input files in their order. Piped standard input is the text
+        when neither is given; with them it is read only where -i - stands. Only the tokenizer is read, not the weights.
+        Without --offsets, --pair, --special, --max-length and --truncation, the tokens are the tokenizer's plain
+        encoding (no special tokens, not cut).
 
         Options:
-          -i, --input FILE      read (more of) the text from FILE (repeatable)
+          -i, --input FILE      read (more of) the text from FILE (repeatable); - reads piped standard input there
+                                (once, at the first -; a file named - is ./-)
               --chat            render the text as a user message in the model's chat template (with the assistant's
                                 turn opened) and tokenize that
           -s, --system TEXT     with --chat: a system message first
@@ -326,11 +328,12 @@ internal sealed class CompleteCommand : Command
         MODEL ["text"] [options]
 
         Continues the text as written (no chat template, no system prompt); the text is the arguments after MODEL, then
-        --input files and piped standard input. The continuation streams to the output; --json prints it with the token
-        counts and speed.
+        the --input files in their order. Piped standard input is the text when neither is given; with them it is read
+        only where -i - stands. The continuation streams to the output; --json prints it with the token counts and speed.
 
         Options:
-          -i, --input FILE      read (more of) the text from FILE (repeatable)
+          -i, --input FILE      read (more of) the text from FILE (repeatable); - reads piped standard input there
+                                (once, at the first -; a file named - is ./-)
               --stop TEXT       end at this text (repeatable)
           -k, --kv FORMAT       KV cache format
               --context N       context window in tokens (default 4096, at most the model's)

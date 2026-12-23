@@ -44,7 +44,7 @@ internal sealed class CompareCommand : Command
     public override int Run(CommandContext context)
     {
         string a = context.Argument(0, "MODEL_A"), b = context.Argument(1, "MODEL_B");
-        string prompt = PromptInput.Read(context, 2);
+        string prompt = PromptInput.Read(context, 2, pipeAlways: true);
         var settings = GenerationSettings.From(context);
         settings.Seed ??= 1;                                      // the same draw for both, so differences come from the models
         int width = context.IntOption("--width", 100);

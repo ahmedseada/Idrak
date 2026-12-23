@@ -24,18 +24,111 @@ internal abstract partial class DesktopTests : Tests
         ("cli run: tokenize --offsets, --pair, --special, --max-length, --truncation give tokenizers' encodings (WordPiece pairs, Unigram Arabic and emoji); plain output unchanged; bad values refused", d => { if (d == Device.Cpu) CliRunTokenizeDetailed(d); }),
         ("cli run: tools list/test on an assembly, run with --tools, agent in a read-only workspace, run --schema", CliRunToolsAndAgent),
         ("cli run: an answer the token limit cuts off while the model is still thinking says so on the error output (run and chat), naming --max-tokens and --no-think; --json keeps it in its fields; a reply with text says nothing of it", CliRunCutOffWhileThinking),
+        ("cli run: run, complete and tokenize read piped input only when asked: a prompt or an --input file leaves an open pipe unread; -i - reads it at its place among the files, once; no prompt reads it; -i - with nothing piped is a usage error", CliRunPipedInput),
     ];
 
     private static string CliModel => TestData("gguf/tiny-llama-hf");
 
     // Runs idrak with args (and input for chat or piped text); a config file that does not exist keeps the user's out.
-    private static (int Code, string Output, string Error) RunIdrakOn(Device device, string? input, params string[] args)
+    private static (int Code, string Output, string Error) RunIdrakOn(Device device, string? input, params string[] args) =>
+        RunIdrakWith(device, new StringReader(input ?? ""), typed: false, args);
+
+    // Runs idrak with `input` as its standard input: piped, or typed at a console when `typed` (nothing piped).
+    private static (int Code, string Output, string Error) RunIdrakWith(Device device, TextReader input, bool typed, params string[] args)
     {
         var output = new StringWriter();
         var error = new StringWriter();
         string[] all = [.. args, "-d", device.ToString(), "-C", Path.Combine(Path.GetTempPath(), "idrak-cli-test-no-config.json")];
-        int code = StandardInput.With(new StringReader(input ?? ""), () => CommandLine.Run(all, output, error));
+        int code = StandardInput.With(input, () => CommandLine.Run(all, output, error), typed);
         return (code, output.ToString(), error.ToString());
+    }
+
+    // Standard input for the piped-input test, each read counted: `text` to read, or none (null), an open pipe that has
+    // sent nothing, which a read would wait on forever; such a read fails instead of hanging the test.
+    private sealed class TestPipe(string? text) : TextReader
+    {
+        private readonly StringReader? _text = text is null ? null : new StringReader(text);
+
+        public int Reads { get; private set; }
+
+        public override int Peek() => Take().Peek();
+
+        public override int Read() => Take().Read();
+
+        public override int Read(char[] buffer, int index, int count) => Take().Read(buffer, index, count);
+
+        public override string? ReadLine() => Take().ReadLine();
+
+        public override string ReadToEnd() => Take().ReadToEnd();
+
+        private StringReader Take()
+        {
+            Reads++;
+            return _text ?? throw new InvalidOperationException("standard input was read: an open pipe that sends nothing would wait here forever");
+        }
+    }
+
+    // run, complete and tokenize with piped input: read only with no prompt and no --input, or where -i - stands (once, at
+    // the first -), its text at that place among the files; a prompt or a file leaves an open pipe unread; -i - with
+    // nothing piped (a console) is a usage error naming the cause, the console not read.
+    private static void CliRunPipedInput(Device device)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-cli-piped-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string first = Path.Combine(folder, "first.txt"), second = Path.Combine(folder, "second.txt");
+            File.WriteAllText(first, "first file\n");
+            File.WriteAllText(second, "second file\n");
+
+            // A prompt or an --input file, and an open pipe that sends nothing: answered without reading it.
+            foreach (string[] args in new string[][]
+                     {
+                         ["run", CliModel, "Hello", "--max-tokens", "1", "--temperature", "0"],
+                         ["complete", CliModel, "Once upon", "--max-tokens", "1"],
+                         ["tokenize", CliModel, "hello world", "--count"],
+                         ["tokenize", CliModel, "-i", first, "--count"],
+                     })
+            {
+                var open = new TestPipe(null);
+                var (code, _, error) = RunIdrakWith(device, open, typed: false, args);
+                Check(code == 0 && open.Reads == 0, $"{args[0]} {string.Join(' ', args.Skip(2))}: exit {code}, the open pipe read {open.Reads} times ({error.Trim()})");
+            }
+
+            // -i - with a prompt: the piped text at its place among the files; a second - adds nothing.
+            var pipe = new TestPipe("piped text\n");
+            var (tokenized, text, tokenizeError) = RunIdrakWith(device, pipe, typed: false, "tokenize", CliModel, "the prompt", "-i", first, "-i", "-", "--input", second, "-i", "-", "-j");
+            Check(tokenized == 0 && (string?)JsonOf(text, "tokenize -i -")["text"] == "the prompt\n\nfirst file\n\npiped text\n\nsecond file" && pipe.Reads == 1,
+                $"tokenize with a prompt, a file, -, a file and - again: exit {tokenized}, {pipe.Reads} reads, {text.Trim()} ({tokenizeError.Trim()})");
+            var (completed, completion, _) = RunIdrakOn(device, "upon a time\n", "complete", CliModel, "Once", "-i", "-", "--max-tokens", "1", "-j");
+            Check(completed == 0 && (string?)JsonOf(completion, "complete -i -")["prompt"] == "Once\n\nupon a time", $"complete with a prompt and -i -: {completion.Trim()}");
+            pipe = new TestPipe("Hello there\n");
+            var (ran, _, runError) = RunIdrakWith(device, pipe, typed: false, "run", CliModel, "Say", "-i", "-", "--max-tokens", "1", "--temperature", "0");
+            Check(ran == 0 && pipe.Reads == 1, $"run with a prompt and -i -: exit {ran}, the pipe read {pipe.Reads} times ({runError.Trim()})");
+
+            // No prompt and no --input: the pipe is the text.
+            (tokenized, text, _) = RunIdrakOn(device, "piped only\n", "tokenize", CliModel, "-j");
+            Check(tokenized == 0 && (string?)JsonOf(text, "tokenize piped")["text"] == "piped only", $"tokenize with only a pipe: {text.Trim()}");
+
+            // Nothing piped (a console): -i - is a usage error naming the cause, and no prompt at all names -i -; neither
+            // reads the console.
+            foreach (string[] args in new string[][] { ["run", CliModel, "Hello", "-i", "-"], ["complete", CliModel, "-i", "-"], ["tokenize", CliModel, "hello", "--input", "-"] })
+            {
+                var console = new TestPipe(null);
+                var (code, _, error) = RunIdrakWith(device, console, typed: true, args);
+                Check(code == 2 && error.Contains("-i - reads piped input, and nothing is piped", StringComparison.Ordinal) && console.Reads == 0,
+                    $"{args[0]} -i - with nothing piped: exit {code}, the console read {console.Reads} times, '{error.Trim()}'");
+            }
+
+            var keyboard = new TestPipe(null);
+            var (missing, _, missingError) = RunIdrakWith(device, keyboard, typed: true, "tokenize", CliModel);
+            Check(missing == 2 && missingError.Contains("Missing the text", StringComparison.Ordinal) && missingError.Contains("-i -", StringComparison.Ordinal) && keyboard.Reads == 0,
+                $"tokenize with no text and nothing piped: exit {missing}, the console read {keyboard.Reads} times, '{missingError.Trim()}'");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     // The tiny model made to think without end: its added token 265 renamed <think> (a plain token, kept in the text),

@@ -143,7 +143,7 @@ for Vulkan devices (core Vulkan reports none).
 |---|---|---|
 | `idrak chat MODEL` | Interactive chat with a Hugging Face id, a folder, a GGUF file or an alias; streaming with tokens per second; `--weights`, `--kv`, `--system`, `--tools FILE.dll`, `--think`, `--temperature`, `--top-k`, `--top-p`, `--max-tokens`, `--seed`, `--history FILE` (save and resume) | 1 |
 | Chat slash commands | Inside `chat`: `/help`, `/system TEXT`, `/reset`, `/save FILE`, `/load FILE`, `/stats` (speed, memory, context used), `/think on\|off`, `/tools`, `/set temperature 0.7`, `/copy` (last answer), `/retry`, `/exit` | 1 |
-| `idrak run MODEL "prompt"` | One answer and exit; reads the prompt from standard input when piped (`cat file \| idrak run m "summarize"`); `--input FILE`; `--json` gives the text, token counts and speed | 1 |
+| `idrak run MODEL "prompt"` | One answer and exit; reads the prompt from standard input when piped and no other is given, and with one where `-i -` stands (`cat file \| idrak run m "summarize" -i -`); `--input FILE`; `--json` gives the text, token counts and speed | 1 |
 | `idrak batch MODEL --input prompts.jsonl --out answers.jsonl` | Answers many prompts with batched generation, resumable after an interruption | 2 |
 | `idrak compare MODEL_A MODEL_B "prompt"` | The same prompt on two models (or two settings of one), answers side by side with speed | 3 |
 | `idrak complete MODEL "text"` | Raw completion without the chat template | 2 |
@@ -671,7 +671,7 @@ idrak dev -j                                   # devices as JSON
 idrak pull Qwen/Qwen3-0.6B
 idrak alias set qwen Qwen/Qwen3-0.6B -w int8 -k int8
 idrak c qwen -d vulkan:0 -s "Answer briefly."  # chat on the Vulkan GPU
-cat notes.txt | idrak r qwen "Summarize in three bullets"
+cat notes.txt | idrak r qwen "Summarize in three bullets" -i -
 idrak batch qwen -i prompts.jsonl -o answers.jsonl
 idrak s qwen phi -p 8080 --api-key $KEY        # serve two models on one port
 idrak memory Qwen/Qwen3-8B --kv int8           # what fits on which device

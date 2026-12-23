@@ -295,33 +295,55 @@ internal static class ChatHistory
     }
 }
 
-/// <summary>Prompt text from arguments, <c>--input</c> files and piped standard input (run, complete, tokenize).</summary>
+/// <summary>Prompt text from arguments, <c>--input</c> files and piped standard input (run, complete, tokenize, compare).</summary>
 internal static class PromptInput
 {
+    /// <summary>The <c>--input</c> value that stands for piped standard input among the files.</summary>
+    public const string Piped = "-";
+
     /// <summary>
-    /// The prompt: the arguments from <paramref name="first"/> on, joined by spaces, followed by the text of the
-    /// <c>--input</c> files and then of piped standard input (each after a blank line). A usage error when all are empty.
+    /// The prompt: the arguments from <paramref name="first"/> on, joined by spaces, followed by the <c>--input</c> parts in
+    /// their order (a file's text, or piped standard input for <c>-</c>), each after a blank line. Piped input is read
+    /// only when asked for, so a launcher that leaves a pipe open never holds a prompt given otherwise: with no arguments
+    /// and no <c>--input</c>, when standard input is redirected; else only at the first <c>-</c> (a later one adds
+    /// nothing), a usage error when nothing is piped. <paramref name="pipeAlways"/> keeps the earlier reading for a command
+    /// not moved to it yet: piped input read after the rest whenever standard input is redirected. A usage error when all
+    /// are empty.
     /// </summary>
-    public static string Read(CommandContext context, int first, string what = "a prompt")
+    public static string Read(CommandContext context, int first, string what = "a prompt", bool pipeAlways = false)
     {
         var parts = new List<string>();
-        if (context.Positional.Count > first)
+        bool given = context.Positional.Count > first;
+        if (given)
         {
             parts.Add(string.Join(' ', context.Positional.Skip(first)));
         }
 
-        foreach (string file in context.Options("--input"))
+        var inputs = context.Options("--input");
+        bool piped = false;
+        foreach (string file in inputs)
         {
-            parts.Add(File.Exists(file) ? File.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
+            if (file != Piped)
+            {
+                parts.Add(File.Exists(file) ? File.ReadAllText(file).TrimEnd() : throw new UsageException($"Input file not found: {file}"));
+            }
+            else if (!piped)
+            {
+                parts.Add(ReadPiped() ?? throw new UsageException("-i - reads piped input, and nothing is piped."));
+                piped = true;
+            }
         }
 
-        if (StandardInput.IsRedirected && StandardInput.Reader.ReadToEnd().TrimEnd() is { Length: > 0 } piped)
+        if (!piped && (pipeAlways || !given && inputs.Count == 0) && ReadPiped() is { } rest)
         {
-            parts.Add(piped);
+            parts.Add(rest);
         }
 
         parts.RemoveAll(p => p.Length == 0);
         return parts.Count > 0 ? string.Join("\n\n", parts)
-            : throw new UsageException($"Missing {what}: give it as an argument, with --input FILE, or pipe it in (cat notes.txt | idrak run MODEL \"Summarize\").");
+            : throw new UsageException($"Missing {what}: give it as an argument, with --input FILE, or pipe it in (cat notes.txt | idrak run MODEL \"Summarize\" -i -).");
     }
+
+    // Piped standard input to its end, trimmed; null when standard input is not redirected (a person at the console).
+    private static string? ReadPiped() => StandardInput.IsRedirected ? StandardInput.Reader.ReadToEnd().TrimEnd() : null;
 }
