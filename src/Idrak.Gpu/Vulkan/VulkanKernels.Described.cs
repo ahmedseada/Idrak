@@ -7,7 +7,7 @@ using System.Numerics;
 namespace Idrak.Gpu.Vulkan;
 
 // The described reader on Vulkan: any type's values decoded in registers from its stored words, by its description alone
-// (TypeDescription: no type's name, nothing widened in memory). VulkanReader is the description compiled once (held by
+// (TypeDescription: no type's name, no widened copy of a weight). VulkanReader is the description compiled once (held by
 // the type's VulkanTypePlan): how a pattern block's values lie (a whole number of the type's units and of 16 values), how
 // its code and each factor become numbers (an integer by the 2^23 add, a float by its bits: bfloat16 shifted, float16
 // unpacked, a small float by bit arithmetic; a table only in its narrowest exact form: int8s at a power of two, four to a

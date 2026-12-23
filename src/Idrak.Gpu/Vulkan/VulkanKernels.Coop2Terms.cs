@@ -19,7 +19,7 @@ internal readonly record struct Coop2TermSpec(TermLaneForm Form, int Threads, in
 
 // The bfloat16 term lanes on NV cooperative_matrix2 (workgroup-scope matrices: the whole workgroup holds each one). A stored
 // float32 operand (a weight, the float32 product's operands, the float32 cache's keys and values) is staged as its float32
-// words, as stored (no wider copy anywhere), loaded a block of 16 values of k at a time as a float32 matrix (an accumulator's
+// words, as stored, loaded a block of 16 values of k at a time as a float32 matrix (an accumulator's
 // use), and split there in registers into its three exact bfloat16 terms (BFloat16Terms: v = hi + mid + lo, 8 + 8 + 8 bits
 // of 24, bfloat16 holding float32's exponent range) by a per-element function a term; each term converted to an A or B
 // operand (exact: each term a bfloat16 number). The kept term products and the float32 block sums are the KHR lanes': the

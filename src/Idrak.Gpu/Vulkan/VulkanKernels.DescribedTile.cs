@@ -29,7 +29,7 @@ internal enum PlainFloat : byte
 // exact lane: x float32 as it is, nothing rounded. A workgroup of 256 invocations (16 × 16) computes Rows rows of x by
 // Columns rows of W, each invocation (tx, ty) the outputs at rows ty + 16 i and columns tx + 16 j. k in steps of 32 values:
 // x's step staged as float32 ([k][row], a word of padding a row), W's step staged as stored ([row][word], 16-bit codes two
-// a word as stored, a word of padding a row: no wider copy of a weight anywhere), each value widened in registers as it is
+// a word as stored, a word of padding a row), each value widened in registers as it is
 // read from workgroup memory (float16 by UnpackHalf2x16, bfloat16 by its bits moved into float32's high half: exact). Each
 // output adds a step's 32 terms in k's order (fma: x's value times W's) into a fresh partial, the partial added to the
 // output's float32 sum at the step's end (split sums: k = 6144 stays within float32 arithmetic). Values past m, n and k
@@ -229,7 +229,7 @@ internal static partial class VulkanKernels
     /// whose values are not plain floats: y [m, n] = x [m, k] · Wᵀ, k a whole number of pattern blocks, x float32 as it is. A
     /// workgroup of 256 invocations computes 4 · TM rows of x by 64 rows of W, invocation (tx, ty) W row tx's outputs at x
     /// rows ty · TM to ty · TM + TM - 1. k a pattern block a step: W's 64 blocks staged as stored (their bytes in whole words,
-    /// joined from the storage's words where a block does not start on one: no wider copy of a weight anywhere), then x in
+    /// joined from the storage's words where a block does not start on one), then x in
     /// chunks of 32 values (16 where the block is not a whole number of 32) staged as float32; each invocation decodes its W
     /// row's values of the chunk in registers (<see cref="DescribedBlock"/>: the reader's arithmetic, float64 for a wide
     /// type, never narrowed) and adds each term (fma: x's value times W's) into a fresh partial a chunk, the partial added

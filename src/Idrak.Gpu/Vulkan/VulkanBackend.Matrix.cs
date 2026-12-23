@@ -11,7 +11,8 @@ namespace Idrak.Gpu.Vulkan;
 // choices' records are kept by it). The float32 product (batched_matmul) has a matrix lane only on NV cooperative_matrix2
 // (VulkanKernels.Coop.cs: each operand staged as its float32 words and split exactly in registers into three bfloat16
 // terms, as precise as the float32 kernels): either operand may be a stored value (a model's float32 weights, the float32
-// cache), and a KHR matrix, its operands only from memory, would need its terms staged, a wider copy. It joins the
+// cache), and a KHR matrix, its operands only from memory, would need its terms staged in workgroup memory a step (working
+// state, not a copy of the operand; VulkanBackend.Described.Prompt.cs). It joins the
 // candidates of the float32 product where the device reports a workgroup-scope bfloat16 shape the kernel tiles and the
 // parts it uses (VulkanBackend.Coop2Terms.cs), measured on the device like every other candidate, used only where faster.
 // A kernel the driver rejects is dropped. Devices without them, and IDRAK_VULKAN_HIDE=coop2, coop.bf16 or coop, keep every

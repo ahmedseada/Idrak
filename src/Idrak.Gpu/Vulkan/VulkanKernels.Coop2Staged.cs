@@ -16,7 +16,7 @@ namespace Idrak.Gpu.Vulkan;
 // each matrix; per step of D values of k (a whole number of blocks) every invocation loads its 16-byte words of the step's x
 // terms and of op(b)'s words as stored (b's rows, or transposed b's columns, whole 16-byte words) into registers while the
 // matrices run over the step before (x's terms loaded as A operands as they are; op(b)'s block loaded as a float32 matrix
-// and made its terms in registers by the per-element functions: a stored float32 operand is never staged wider), then the
+// and made its terms in registers by the per-element functions: a stored float32 operand staged as its words), then the
 // registers are stored as the next step, one barrier a step. Rows past m, columns past n and values past k are zeros.
 //
 // Workgroup memory, each step's half written only between the barrier ending the matrices' reads of it and the barrier

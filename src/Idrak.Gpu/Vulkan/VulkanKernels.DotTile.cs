@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Vulkan;
 // x as int8 digits in XDigitFormat (the digits the type's gate asks for, VulkanReader.Narrow.Digits; written once a call by
 // the digit kernel), W as stored. A workgroup of 256 invocations computes 4 · TM rows of x by 64 rows of W, invocation
 // (tx, ty) W row tx's outputs at x rows ty · TM to ty · TM + TM - 1. k a pattern block a step: W's 64 blocks staged as
-// stored (as the decode tile stages them: their bytes in whole words, no wider copy of a weight anywhere), then x's digits,
+// stored (as the decode tile stages them: their bytes in whole words), then x's digits,
 // block scales (and chunk sums where the description has minimums) a block of 32 values at a time; each invocation reads
 // its W row's codes of the block as int8s in registers (DescribedBlock.Int8), four to a word, and takes 4×8-bit packed dot
 // products with x's digit words (the second digit's sum joined as 254 · s₁ + s₂ in int32), each chunk's factors after:

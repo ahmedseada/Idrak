@@ -18,17 +18,17 @@ internal readonly record struct Coop2Spec(int Threads, bool Grouped = false, int
 // int8s as stored (those take the int8-matrix lane): y [m, n] = x [m, k] · Wᵀ, x as the int8 digits its gate asks for
 // (XDigitFormat, written once a call by the digit kernel). A workgroup computes 64 rows of x by 64 rows of W, or (RowTiles
 // 2) two tiles of 64 rows of x by the same 64 rows of W. k a pattern block a step: W's 64 blocks staged as stored (as the
-// decode tile stages them: no wider copy of a weight, its codes, scales or minimums, anywhere), then a block of 32 values
+// decode tile stages them), then a block of 32 values
 // of x at a time (its digits as written, A, a tile's at a time; its rows' scales and chunk sums). B (32 values of k by W's
 // 64 rows) is made in registers by a per-element function, once a block of 32 for every tile of x: element (r, c) the
 // int8 of value r of the block's run of 32 in W row c, read from the staged words at that run-time position
-// (DescribedBlock.Int8At: nothing widened in memory); where the factors change every 16 values each half of B is kept apart
+// (DescribedBlock.Int8At: B never staged); where the factors change every 16 values each half of B is kept apart
 // (the other half zeros; each code's field read where the description places it, DescribedBlock.Int8InRun: one word a value
 // where a run's fields are affine within words). Each digit's products into an int32 matrix, the digits joined 254 · s₁ + s₂, made float32, and a
 // per-element function multiplies each element by its row's x scale (over 254 for two digits) and its column's scales'
 // product (less, or plus where the minimums are added, its minimums' product times x's scale and chunk sum), added into
 // the tile's float32 sums: W's factors read from the column's staged block and made float32 in registers by that function
-// (DescribedBlock.ScaleProduct, MinProduct over the staged words), none held in memory. Rows past m and n are zeros, staged
+// (DescribedBlock.ScaleProduct, MinProduct over the staged words), none staged decoded. Rows past m and n are zeros, staged
 // so: nothing is read past a storage.
 internal static partial class VulkanKernels
 {

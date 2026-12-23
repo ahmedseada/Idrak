@@ -13,9 +13,9 @@ internal readonly record struct Coop2HalfSpec(int Threads);
 // type with a float16 reading (VulkanReader.Half: its codes exact int8s, every scale one number a pattern block, no minimums,
 // x more than one int8 digit by its gate): y [m, n] = x [m, k] · Wᵀ, x as the float16 terms its gate asks for, each row in its power of
 // two (prompt_xterms_half, written once a call; the proof's float16 row form). A workgroup computes 64 rows of x by 64 rows
-// of W, k a pattern block a step: W's 64 blocks staged as stored (no wider copy of a weight, its codes, scales or minimums,
-// anywhere), then per step of Depth values x's terms (A) and B made in registers by a per-element function: element (r, c)
-// the int8 of value r of the step in W row c as a float16 (exact), its field read where the description places it
+// of W, k a pattern block a step: W's 64 blocks staged as stored, then per step of Depth values x's terms (A) and B made in
+// registers by a per-element function: element (r, c) the int8 of value r of the step in W row c as a float16 (exact),
+// its field read where the description places it
 // (DescribedBlock.Int8InRun: one word a value where the step's fields are affine within words, else placed at run time).
 // The block sum from zero over the pattern block (float32 sums, the matrices' order), then one per-element function a block:
 // P · (the scales' product · 2^-Shift), W's scales read from the column's staged block and made float32 in registers, added

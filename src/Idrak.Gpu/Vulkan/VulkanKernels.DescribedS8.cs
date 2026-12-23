@@ -18,11 +18,11 @@ internal readonly record struct S8Spec(VulkanKernels.CoopShape Shape, int Width,
 // digits its gate asks for (XDigitFormat, written once a call by the digit kernel). A workgroup computes 64 rows of x by 64
 // rows of W as four 32 × 32 subgroup blocks (any number of subgroups takes them in rounds). k a block of 32 values a step:
 // x's digits staged as they are written (A, row-major), W's 32 code bytes of each row staged as stored (B, a row of W a
-// column: no wider copy of a weight anywhere), each row of x's factors staged beside them (its block scale; with minimums,
-// its scale times its chunk sum); each digit's products into an int32 matrix of its own, the digits joined as
-// 254 · s₁ + s₂ (int32), the join made float32 and stored to workgroup memory, where each output adds it times x's block
+// column), each row of x's factors staged beside them (its block scale; with minimums, its scale times its chunk sum);
+// each digit's products into an int32 matrix of its own, the digits joined as 254 · s₁ + s₂ (int32), the join made float32
+// and stored to workgroup memory, where each output adds it times x's block
 // scale (over 254 for two digits) and W's scales' product (less, or plus where the minimums are added, W's minimums'
-// product times x's scale and chunk sum) into its float32 sum in registers. W's factors are never held in memory: each
+// product times x's scale and chunk sum) into its float32 sum in registers. W's factors are read as stored: each
 // invocation reads its outputs' columns' (one, or two where the workgroup is narrower than 64) from their stored blocks
 // and makes them float32 in registers (DescribedBlock.ScaleProduct, MinProduct), as the products of the block are made.
 // Rows past m and n are zeros, staged so: nothing is read past a storage.

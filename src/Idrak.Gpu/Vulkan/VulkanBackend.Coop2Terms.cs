@@ -7,10 +7,11 @@ namespace Idrak.Gpu.Vulkan;
 
 // The bfloat16 term lanes on NV cooperative_matrix2 (VulkanKernels.Coop2Terms.cs): each stages a stored float32 operand as
 // its words and makes its three exact bfloat16 terms in registers, where a KHR matrix (its operands only from memory) would
-// need a wider copy of it. Made where the device reports a workgroup-scope shape of bfloat16 operands and float32 sums whose
-// granularities divide the lanes' blocks of 16 values, and the parts the lanes use (workgroup scope, flexible dimensions,
-// conversions, per-element operations); offered where this backend enables cooperative_matrix2 and bfloat16 matrices
-// (IDRAK_VULKAN_HIDE coop2, coop.bf16 or coop hides them), each a measured candidate after its operation's default.
+// need its terms staged in workgroup memory a step. Made where the device reports a workgroup-scope shape of bfloat16
+// operands and float32 sums whose granularities divide the lanes' blocks of 16 values, and the parts the lanes use
+// (workgroup scope, flexible dimensions, conversions, per-element operations); offered where this backend enables
+// cooperative_matrix2 and bfloat16 matrices (IDRAK_VULKAN_HIDE coop2, coop.bf16 or coop hides them), each a measured
+// candidate after its operation's default.
 internal sealed partial class VulkanBackend
 {
     // cooperative_matrix2's parts the term lanes use (VulkanFeatureSet.Coop2Parts): workgroup scope (bit 0), flexible

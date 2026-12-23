@@ -14,8 +14,9 @@ namespace Idrak.Gpu.Vulkan;
 // and a term lane on the device's matrix units, x in the terms the type's gate asks for: for 16-bit codes the KHR term
 // lane where the device reports the matrices' kind (float16 matrices for float16 codes: IDRAK_VULKAN_HIDE coop.f16;
 // bfloat16 for bfloat16 codes: coop.bf16), W as stored; for float32 codes the cooperative_matrix2 term lane (coop2 and
-// coop.bf16), W staged as its float32 words and its three exact bfloat16 terms made in registers (a KHR matrix, its
-// operands only from memory, would need a wider copy of W: no KHR lane takes a float32 weight). Any other type the reader
+// coop.bf16), W staged as its float32 words and its three exact bfloat16 terms made in registers (a KHR matrix takes its
+// operands only from memory, so a KHR lane would stage W's terms in workgroup memory a step; no KHR lane takes a float32
+// weight now). Any other type the reader
 // reads (VulkanReader: ReaderOf): the decode tile (x exact, the values decoded in
 // registers by the reader) in each of its shapes, k a whole number of its pattern blocks; where its codes read as int8s
 // the integer lanes take (VulkanReader.Narrow) and the device has integer dot products (IDRAK_VULKAN_HIDE dot), the
@@ -32,6 +33,10 @@ namespace Idrak.Gpu.Vulkan;
 // 6000, keyed by the rows' class, n, k, the candidates' count and the description's key number), the measured choice kept. Each type's kernels are made at once, the first time a backend of
 // the device reads the type, and held in the type's plan for the device (VulkanTypePlan, VulkanForm.Prompt): no kernel
 // looked up by name.
+//
+// A weight is kept as stored in device memory, never as a widened copy of the tensor. A tile of it staged or decoded into
+// workgroup memory for one step of one kernel (its codes as int8s, its values as float16 or as terms) is on-chip working
+// state, as a lane's registers are, not a copy of the weight: any lane may make one where it measures faster.
 internal sealed unsafe partial class VulkanBackend
 {
     /// <summary>

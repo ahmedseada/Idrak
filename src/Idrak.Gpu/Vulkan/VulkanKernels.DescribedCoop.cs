@@ -37,10 +37,11 @@ internal readonly record struct TermSpec(TermLaneForm Form, VulkanKernels.CoopSh
 
 // The KHR term lane of the stored product y [m, n] = x [m, k] · Wᵀ of a 16-bit plain float weight (PlainFloat), on the
 // device's matrix units (KHR cooperative matrices, subgroup scope): x carried in terms of the matrices' kind, exactly where
-// the 1e-6 floor asks for it. A KHR matrix takes its operands only from memory, so W enters only as stored: staged as its
-// 16-bit codes two a word (never a wider copy) and loaded as B column by column (a column of B is a row of W). A float32 W
-// would have to be split into terms first, which a KHR matrix cannot do in registers: it is not taken here (the
-// cooperative_matrix2 term lane, VulkanKernels.Coop2Terms.cs, makes its terms in registers from its words as stored). x is
+// the 1e-6 floor asks for it. A KHR matrix takes its operands only from memory: W is staged as its 16-bit codes two a
+// word, as stored, and loaded as B column by column (a column of B is a row of W). A float32 W would have to be split into
+// terms first, which a KHR matrix cannot do in registers: its terms would be staged in workgroup memory a step, which this
+// lane does not do, so it is not taken here (the cooperative_matrix2 term lane, VulkanKernels.Coop2Terms.cs, makes its
+// terms in registers from its words as stored). x is
 // staged as its terms of the kind (ProductPrecision.Terms: float16 2, bfloat16 3), each the rest rounded to nearest even;
 // float16's each row first brought into float16's range by the power of two that puts its largest magnitude in
 // [2^14, 2^15) (exact, undone on the row's outputs: the proof's row form). The products are W by each of x's terms,
