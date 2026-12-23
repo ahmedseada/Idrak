@@ -83,14 +83,18 @@ internal sealed class PdfRedactedContent
 /// A page with redaction areas applied: its content redacted, the annotations removed (by their place in its /Annots, and
 /// by their object numbers, for what else names them), the areas and what was removed.
 /// </summary>
-internal sealed class PdfRedactedPage(PdfRedactedContent content, HashSet<int> annotations, HashSet<int> objects, IReadOnlyList<DocumentRedaction> areas, DocumentRedactionResult result)
+internal sealed class PdfRedactedPage(PdfRedactedContent content, bool[] annotations, IReadOnlyList<int> objects, IReadOnlyList<DocumentRedaction> areas, DocumentRedactionResult result)
 {
     public PdfRedactedContent Content { get; } = content;
 
-    public HashSet<int> Annotations { get; } = annotations;
+    /// <summary>The annotations removed, by their place in the page's /Annots: true for each removed.</summary>
+    public bool[] Annotations { get; } = annotations;
 
-    /// <summary>The removed annotations' object numbers (with the popups they name): a rewrite leaves out every mention of them (<see cref="PdfRedactor.Reach"/>).</summary>
-    public HashSet<int> Objects { get; } = objects;
+    /// <summary>
+    /// The removed annotations' object numbers (with the popups they name), each once in the order met: a rewrite leaves out
+    /// every mention of them (<see cref="PdfRedactor.Reach"/>).
+    /// </summary>
+    public IReadOnlyList<int> Objects { get; } = objects;
 
     public IReadOnlyList<DocumentRedaction> Areas { get; } = areas;
 
@@ -177,10 +181,12 @@ internal static class PdfRedactor
             content.Content = rewriter.Finish(Marks(areas, display));
         }
 
-        // The annotations over an area (a popup leaves with its annotation, not on its own).
-        var removed = new HashSet<int>();
+        // The annotations over an area (a popup leaves with its annotation, not on its own), by their place in /Annots.
         var annots = file.Resolve(page["Annots"u8]).AsArray;
         int count = annots?.Count ?? 0;
+        var removed = new bool[count];
+        int removedCount = 0;
+        var over = new List<int>();                                              // the places over an area, in order
         for (int k = 0; k < count; k++)
         {
             var a = file.Dictionary(annots![k]);
@@ -194,48 +200,81 @@ internal static class PdfRedactor
                 var box = PdfAnnotations.Bounds(display, r[0], r[1], r[2], r[3]);
                 if (boxes.Any(area => Overlap(area, box.X, box.Y, box.Right, box.Bottom)))
                 {
-                    removed.Add(k);
+                    removed[k] = true;
+                    removedCount++;
+                    over.Add(k);
                 }
             }
         }
 
         // What leaves with them on this page: their popups (each one's /Popup, a popup's /Parent) and their replies (an /IRT
-        // naming one, at any depth); what names them elsewhere in the document leaves when it is saved (Reach).
-        var objects = new HashSet<int>();
+        // naming one, at any depth); what names them elsewhere in the document leaves when it is saved (Reach). Each number
+        // that leaves is followed once, to the places it takes out (a page chooses how many there are, and how they chain).
+        var objects = new PdfObjectSet(file.Xref.Count);
+        var numbers = new List<int>();                                           // the same numbers, in the order met
+        void Leaves(int number)
+        {
+            if (objects.Add(number))
+            {
+                numbers.Add(number);
+            }
+        }
+
         void Named(int k)
         {
             if (annots![k].IsReference)
             {
-                objects.Add(annots[k].AsReference.Number);
+                Leaves(annots[k].AsReference.Number);
             }
 
             if (file.Dictionary(annots[k])?["Popup"u8] is { IsReference: true } popup)
             {
-                objects.Add(popup.AsReference.Number);
+                Leaves(popup.AsReference.Number);
             }
         }
 
-        foreach (int k in removed)
+        foreach (int k in over)
         {
             Named(k);
         }
 
-        for (bool grew = objects.Count > 0; grew;)
+        if (numbers.Count > 0)
         {
-            grew = false;
+            // Each place left, by the numbers that take it out with them: its own, and the one it names (a popup's /Parent,
+            // another annotation's /IRT); sorted by number, then place.
+            var takenBy = new List<(int Number, int Place)>();
             for (int k = 0; k < count; k++)
             {
-                if (removed.Contains(k) || file.Dictionary(annots![k]) is not { } a)
+                if (removed[k] || file.Dictionary(annots![k]) is not { } a)
                 {
                     continue;
                 }
 
                 var named = file.Resolve(a["Subtype"u8]).IsName("Popup"u8) ? a["Parent"u8] : a["IRT"u8];
-                if ((annots[k].IsReference && objects.Contains(annots[k].AsReference.Number)) || (named.IsReference && objects.Contains(named.AsReference.Number)))
+                if (annots[k].IsReference)
                 {
-                    removed.Add(k);
-                    Named(k);
-                    grew = true;
+                    takenBy.Add((annots[k].AsReference.Number, k));
+                }
+
+                if (named.IsReference)
+                {
+                    takenBy.Add((named.AsReference.Number, k));
+                }
+            }
+
+            takenBy.Sort();
+            for (int next = 0; next < numbers.Count; next++)
+            {
+                int number = numbers[next];
+                for (int t = FirstOf(takenBy, number); t < takenBy.Count && takenBy[t].Number == number; t++)
+                {
+                    int k = takenBy[t].Place;
+                    if (!removed[k])
+                    {
+                        removed[k] = true;
+                        removedCount++;
+                        Named(k);
+                    }
                 }
             }
         }
@@ -243,9 +282,9 @@ internal static class PdfRedactor
         var result = new DocumentRedactionResult(index)
         {
             Areas = areas.Count, Glyphs = content.Glyphs, Characters = content.Characters, PathsRemoved = content.PathsRemoved, PathsClipped = content.PathsClipped,
-            Images = content.ImagesChanged, Pixels = content.Pixels, Annotations = removed.Count,
+            Images = content.ImagesChanged, Pixels = content.Pixels, Annotations = removedCount,
         };
-        return new PdfRedactedPage(content, removed, objects, areas, result);
+        return new PdfRedactedPage(content, removed, numbers, areas, result);
     }
 
     /// <summary>
@@ -256,19 +295,33 @@ internal static class PdfRedactor
     /// elements left with no kid (each held only such references): written again without their alternate, actual and
     /// expanded texts and their title (<see cref="Emptied"/>), which could describe what was removed.
     /// </summary>
-    public static (HashSet<int> Removed, List<int> Emptied) Reach(PdfDocument document, IEnumerable<int> seeds)
+    public static (IReadOnlyList<int> Removed, List<int> Emptied) Reach(PdfDocument document, IEnumerable<int> seeds)
     {
         var file = document.File;
-        var removed = new HashSet<int>(seeds);
-        if (removed.Count == 0)
+        var removed = new PdfObjectSet(file.Xref.Count);
+        var order = new List<int>();                                             // the removed numbers, each once in the order met (the queues walk it)
+        void Remove(int number)
         {
-            return (removed, []);
+            if (removed.Add(number))
+            {
+                order.Add(number);
+            }
+        }
+
+        foreach (int seed in seeds)
+        {
+            Remove(seed);
+        }
+
+        if (order.Count == 0)
+        {
+            return (order, []);
         }
 
         // Every annotation of every page, by what follows it out: its replies (by their /IRT), its popups (by their
-        // /Parent, and its own /Popup).
-        var followers = new Dictionary<int, List<int>>();
-        void Follow(int leader, int follower) => (followers.TryGetValue(leader, out var list) ? list : followers[leader] = []).Add(follower);
+        // /Parent, and its own /Popup); sorted by the leader, then the order met.
+        var followers = new List<(int Leader, int Met, int Follower)>();
+        void Follow(int leader, int follower) => followers.Add((leader, followers.Count, follower));
         for (int i = 0; i < document.PageCount; i++)
         {
             PdfArray? annots;
@@ -316,22 +369,41 @@ internal static class PdfRedactor
             }
         }
 
-        var queue = new Queue<int>(removed);
-        while (queue.TryDequeue(out int leader))
+        followers.Sort();
+        for (int next = 0; next < order.Count; next++)
         {
-            foreach (int follower in followers.TryGetValue(leader, out var list) ? list : [])
+            int leader = order[next];
+            for (int f = FirstOf(followers, leader); f < followers.Count && followers[f].Leader == leader; f++)
             {
-                if (removed.Add(follower))
-                {
-                    queue.Enqueue(follower);
-                }
+                Remove(followers[f].Follower);
             }
         }
 
         // A form field whose every kid is gone (its widgets redacted) goes too, its value with it; and so up its parents.
-        queue = new Queue<int>(removed);
-        while (queue.TryDequeue(out int number))
+        // Each field keeps how many of its kids are known gone, from the first (the set only grows), so a field is checked
+        // again from there, not from its first kid (a file chooses how many kids a field has).
+        int[]? known = null;
+        bool AllGone(int field, PdfArray kids)
         {
+            if ((uint)field >= (uint)file.Xref.Count)
+            {
+                return kids.Items.All(k => k.IsReference && removed.Contains(k.AsReference.Number));
+            }
+
+            known ??= new int[file.Xref.Count];
+            int at = known[field];
+            while (at < kids.Count && kids.Items[at].IsReference && removed.Contains(kids.Items[at].AsReference.Number))
+            {
+                at++;
+            }
+
+            known[field] = at;
+            return at == kids.Count;
+        }
+
+        for (int next = 0; next < order.Count; next++)
+        {
+            int number = order[next];
             var parent = Object(file, number)?["Parent"u8] ?? PdfValue.Null;
             if (!parent.IsReference || removed.Contains(parent.AsReference.Number) || Object(file, number)?["Subtype"u8] is { } subtype && file.Resolve(subtype).IsName("Popup"u8))
             {
@@ -339,10 +411,9 @@ internal static class PdfRedactor
             }
 
             int field = parent.AsReference.Number;
-            if (file.Resolve(Object(file, field)?["Kids"u8] ?? PdfValue.Null).AsArray is { Count: > 0 } kids && kids.Items.All(k => k.IsReference && removed.Contains(k.AsReference.Number)))
+            if (file.Resolve(Object(file, field)?["Kids"u8] ?? PdfValue.Null).AsArray is { Count: > 0 } kids && AllGone(field, kids))
             {
-                removed.Add(field);
-                queue.Enqueue(field);
+                Remove(field);
             }
         }
 
@@ -352,7 +423,7 @@ internal static class PdfRedactor
         if (file.Dictionary(file.Trailer["Root"u8]) is { } catalog && file.Dictionary(catalog["StructTreeRoot"u8]) is { } tree)
         {
             var elements = new List<(int Number, PdfValue Kids)>();
-            var seen = new HashSet<int>();
+            var seen = new PdfObjectSet(file.Xref.Count);
             var stack = new Stack<PdfValue>();
             stack.Push(tree["K"u8]);
             while (stack.TryPop(out var value))
@@ -395,7 +466,7 @@ internal static class PdfRedactor
                 {
                     if (number >= 0 && removed.Contains(target.AsReference.Number))
                     {
-                        removed.Add(number);                                   // an object reference of its own: gone with what it names
+                        Remove(number);                                        // an object reference of its own: gone with what it names
                     }
 
                     continue;
@@ -419,7 +490,46 @@ internal static class PdfRedactor
             }
         }
 
-        return (removed, emptied);
+        return (order, emptied);
+    }
+
+    // The first entry of `sorted` (by its first value) whose first value is `key`, or where it would be; found by halving.
+    private static int FirstOf(List<(int Number, int Place)> sorted, int key)
+    {
+        int low = 0, high = sorted.Count;
+        while (low < high)
+        {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle].Number < key)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    private static int FirstOf(List<(int Leader, int Met, int Follower)> sorted, int key)
+    {
+        int low = 0, high = sorted.Count;
+        while (low < high)
+        {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle].Leader < key)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return low;
     }
 
     // An object by number, when it is a dictionary (or a stream's); null when it is not, or cannot be read.
@@ -436,7 +546,7 @@ internal static class PdfRedactor
     }
 
     // Whether a structure element's kid is gone: a removed object, or an object reference (its own or written in) to one.
-    private static bool Gone(PdfFile file, HashSet<int> removed, PdfValue kid) =>
+    private static bool Gone(PdfFile file, PdfObjectSet removed, PdfValue kid) =>
         kid.IsReference ? removed.Contains(kid.AsReference.Number) : kid.AsDictionary?["Obj"u8] is { IsReference: true } target && removed.Contains(target.AsReference.Number);
 
     /// <summary>A structure element <see cref="Reach"/> emptied, written again: its kids that are left, without its alternate, actual and expanded texts and its title.</summary>

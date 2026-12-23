@@ -85,7 +85,14 @@ internal sealed class PdfPageEdits
         var removed = new HashSet<int>(Removed);
         if (Redacted is { } redacted)
         {
-            removed.UnionWith(redacted.Annotations);
+            for (int k = 0; k < redacted.Annotations.Length; k++)
+            {
+                if (redacted.Annotations[k])
+                {
+                    removed.Add(k);
+                }
+            }
+
             var added = PdfRedactor.Write(redacted.Content, file, copier, source, Images ?? throw new InvalidOperationException("A redacted page is written with its images."), Link);
             int content = file.Allocate();
             file.BeginStream(content);
