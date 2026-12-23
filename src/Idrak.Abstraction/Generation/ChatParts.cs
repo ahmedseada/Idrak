@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
@@ -223,7 +222,7 @@ public sealed record BinaryPartRecordKeys(string List, string Marker, string? In
     /// The media types of the formats an <see cref="InputPart"/> names ("mp3" to "audio/mpeg"), by format in lower case;
     /// a format not listed is taken as a media type when it holds a '/', else as the kind's own subtype.
     /// </summary>
-    public IReadOnlyDictionary<string, string> Formats { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Formats { get; init; } = OrderedNames<string>.Empty;
 }
 
 /// <summary>
@@ -248,7 +247,7 @@ public static class ChatParts
     public const string Audio = "audio";
 
     /// <summary>The kinds a text-only model or template takes: "text". The default of <see cref="IChatModel.PartKinds"/>.</summary>
-    public static IReadOnlySet<string> TextOnly { get; } = FrozenSet.Create(StringComparer.Ordinal, Text);
+    public static IReadOnlySet<string> TextOnly { get; } = new OrderedNameSet(Text);
 
     /// <summary>The library's own kinds: text and image. Another (Idrak.Audio's audio) is handed over where parts are read or written.</summary>
     public static IReadOnlyList<IChatPartKind> Library { get; } = [new TextKind(), new ImageKind()];

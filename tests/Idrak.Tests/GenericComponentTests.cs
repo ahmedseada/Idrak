@@ -30,6 +30,7 @@ internal abstract partial class DesktopTests : Tests
         ("generic components: keyword index: Bm25Index passes the keyword-index suite, with its settings too; the re-ranker's BM25 ranked the matching passages the same", GenericKeywordIndex),
         ("generic components: network architectures: gpt with the GPT samples' sizes and random is their network weight for weight", GenericNetworkRecipes),
         ("generic components: json numbers: NaN and infinity written as null by the converters (nullable forms too) and the writer helpers, null read back as NaN, finite numbers written as the serializer writes them, and the profile's json writer writing a NaN value as null", GenericJsonNumbers),
+        ("generic components: ordered name set: OrderedNameSet answers every set question as a HashSet<string> (ordinal) does, its empty set's edges, the other collection's repeats, case and outside names included, and enumerates each name once in the order first given", d => { CpuOnly(d); GenericOrderedNameSet(); }),
     ];
 
     // ------------------------------------------------------------------ G1: the renaming tensor store
@@ -283,6 +284,33 @@ internal abstract partial class DesktopTests : Tests
         var terms = WordTokenizer.Split(query).Where(idf.ContainsKey).Distinct().ToArray();
         var scores = documents.Select(doc => terms.Sum(term => doc.Count(w => w == term) is int tf and > 0 ? idf[term] * tf * (k1 + 1) / (tf + k1 * (1 - b + b * doc.Length / average)) : 0)).ToArray();
         return [.. Enumerable.Range(0, scores.Length).Where(d => scores[d] > 0).OrderByDescending(d => scores[d]).ThenBy(d => d).Take(k)];
+    }
+
+    private static void GenericOrderedNameSet()
+    {
+        string[][] sets = [[], ["text"], ["text", "image"], ["image", "text", "audio"], ["a", "A"]];
+        string[][] others = [[], ["text"], ["text", "text"], ["image"], ["text", "image"], ["image", "text", "image"], ["text", "image", "audio"], ["audio"], ["Text"], ["a"],
+                             ["A", "a", "a"], ["x", "y"]];
+        foreach (var names in sets)
+        {
+            var set = new Idrak.Abstraction.OrderedNameSet(names);
+            var hash = new HashSet<string>(names, StringComparer.Ordinal);
+            Check(set.Count == hash.Count && set.SequenceEqual(names), $"[{string.Join(",", names)}]: {set.Count} names in order {string.Join(",", set)}");
+            foreach (var other in others)
+            {
+                bool[] got = [set.IsSubsetOf(other), set.IsProperSubsetOf(other), set.IsSupersetOf(other), set.IsProperSupersetOf(other), set.Overlaps(other), set.SetEquals(other)];
+                bool[] want = [hash.IsSubsetOf(other), hash.IsProperSubsetOf(other), hash.IsSupersetOf(other), hash.IsProperSupersetOf(other), hash.Overlaps(other), hash.SetEquals(other)];
+                Check(got.SequenceEqual(want) && other.All(n => set.Contains(n) == hash.Contains(n)),
+                    $"[{string.Join(",", names)}] against [{string.Join(",", other)}]: subset, proper, superset, proper, overlaps, equals {string.Join(" ", got)}, a hash set's {string.Join(" ", want)}");
+            }
+        }
+
+        var repeated = new Idrak.Abstraction.OrderedNameSet("b", "a", "b", "c", "a");
+        var empty = Idrak.Abstraction.OrderedNameSet.Empty;
+        Check(repeated.SequenceEqual(["b", "a", "c"]) && repeated.Count == 3 && !repeated.Contains(null!) && empty.Count == 0 && empty.IsSubsetOf([]) && empty.SetEquals([])
+              && !empty.IsProperSubsetOf([]) && empty.IsProperSubsetOf(["x"]) && !empty.Overlaps(["x"]) && repeated.IsProperSupersetOf([]),
+            $"a repeat keeps the first place ({string.Join(",", repeated)}); the empty set's edges");
+        Throws<ArgumentNullException>(() => _ = new Idrak.Abstraction.OrderedNameSet(["a", null!]), "a null name");
     }
 
     private static void GenericKeywordIndex(Device device)

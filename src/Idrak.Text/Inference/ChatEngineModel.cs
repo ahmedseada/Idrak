@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using Idrak.Generation;
 using Idrak.Inference;
@@ -87,7 +86,7 @@ internal sealed class ChatEngineModel(GenerativeModelBuilder settings, Func<Devi
         }
 
         kinds.AddRange(settings.PartReaderKinds.Where(rendered.Contains));
-        return kinds.Count == 1 ? ChatParts.TextOnly : kinds.ToFrozenSet(StringComparer.Ordinal);
+        return kinds.Count == 1 ? ChatParts.TextOnly : new OrderedNameSet(kinds);
     }
 
     private IReadOnlySet<string>? _partKinds;

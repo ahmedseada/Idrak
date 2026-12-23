@@ -199,6 +199,6 @@ public sealed class AudioPartKind : IBinaryPartKind
     /// </summary>
     public BinaryPartRecordKeys RecordKeys { get; } = new("audios", "<audio>", "input_audio")
     {
-        Formats = new Dictionary<string, string>(StringComparer.Ordinal) { ["mp3"] = "audio/mpeg", ["mpeg"] = "audio/mpeg", ["wav"] = "audio/wav", ["wave"] = "audio/wav" },
+        Formats = new OrderedNames<string>(("mp3", "audio/mpeg"), ("mpeg", "audio/mpeg"), ("wav", "audio/wav"), ("wave", "audio/wav")),
     };
 }

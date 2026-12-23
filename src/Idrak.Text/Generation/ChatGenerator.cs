@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Diagnostics;
 using Idrak.Data;
@@ -172,14 +171,14 @@ public sealed class ChatGenerator(TextGenerator generator, IChatTemplate? templa
     private IReadOnlyList<ISoftPartSource> _parts = [];
     private IReadOnlySet<string>? _partKinds;
 
-    private static readonly IReadOnlySet<string> TextAndImages = FrozenSet.Create(StringComparer.Ordinal, ChatParts.Text, ChatParts.Image);
+    private static readonly IReadOnlySet<string> TextAndImages = new OrderedNameSet(ChatParts.Text, ChatParts.Image);
 
     /// <summary>
     /// The kinds of message parts it takes: text, images when <see cref="Images"/> is set, and each kind of
     /// <see cref="Parts"/>. A request with another kind throws <see cref="NotSupportedException"/>.
     /// </summary>
     public IReadOnlySet<string> PartKinds => _parts.Count == 0 ? Images is null ? ChatParts.TextOnly : TextAndImages
-        : _partKinds ??= FrozenSet.Create(StringComparer.Ordinal, [ChatParts.Text, .. Images is null ? [] : new[] { ChatParts.Image }, .. _parts.Select(p => p.Kind)]);
+        : _partKinds ??= new OrderedNameSet([ChatParts.Text, .. Images is null ? [] : new[] { ChatParts.Image }, .. _parts.Select(p => p.Kind)]);
 
     /// <summary>
     /// The prompt text for a request (useful for debugging templates), its images' markers expanded to the model's image

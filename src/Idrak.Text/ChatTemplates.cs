@@ -337,7 +337,7 @@ public sealed class JinjaChatTemplate : ChatTemplate
 
             if (kinds.Count > 1)
             {
-                return System.Collections.Frozen.FrozenSet.Create(StringComparer.Ordinal, [.. kinds]);
+                return new OrderedNameSet(kinds);
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException or InvalidCastException)
