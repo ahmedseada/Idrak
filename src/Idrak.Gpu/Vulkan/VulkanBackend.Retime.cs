@@ -7,7 +7,10 @@ namespace Idrak.Gpu.Vulkan;
 // lane a cold measurement ties, whatever its dispatches, re-timed head to head where it is measured (TuneTiming.Choose)
 // and again in the real pass: over whole prompt passes where a text generator marks them (StepRetimes' pass codes), else
 // by its uses' segments (PassRetimes), each use of the choice marked by a timestamp on the queue (VulkanBackend.Timing.cs). The measurement stores the winner of its head to head (run until the pass decides, and where
-// it cannot) and the record holds the set's code; the decision replaces it and is stored.
+// it cannot) and the record holds the set's code; the decision replaces it and is stored. The tie is stored open beside
+// its winner (OpenTies: a line its decision's line closes), and a later process that finds it still open re-opens it at
+// its choice's first use (TakeOpenLocked), no new measurement; one three processes re-opened without deciding keeps its
+// winner.
 internal sealed partial class VulkanBackend
 {
     // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend.

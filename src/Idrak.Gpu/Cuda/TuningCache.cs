@@ -24,7 +24,11 @@ internal sealed record TuningIdentity(string Device, string Driver, string Libra
 /// driver: CUDA ... ; ...
 /// library: 0.1.7+...; kernels 1a2b...
 /// GemvSplits 0 1 2048 1024 0 0 0 = 16
+/// open ProductRoute 6001 512 2048 2048 224 0 0 = 36,20,0 passes 0.85 1
 /// </code>
+/// An "open" line is a tie a process left open (<see cref="OpenTie"/>: its lanes, how it was re-timed, a use's ms, the
+/// processes that re-opened it since); its choice's own line holds the head to head's winner, which an older build reads,
+/// skipping the open line (no operation is named "open"), so the format's version stays.
 /// Pure functions (text in, text out) apart from <see cref="Load"/> and <see cref="Save"/>, so tests check them without a CUDA device.
 /// </summary>
 internal static class TuningCache
@@ -82,8 +86,11 @@ internal static class TuningCache
         return (text.Length > 120 ? text[..120] : text) + ".txt";
     }
 
-    /// <summary>Text of a cache file: the header, then one line per choice in a stable order.</summary>
-    internal static string Serialize(TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries)
+    /// <summary>
+    /// Text of a cache file: the header, then one line per choice in a stable order, then one per tie left open
+    /// (<paramref name="open"/>, in its order).
+    /// </summary>
+    internal static string Serialize(TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries, IReadOnlyList<(TuneKey Key, OpenTie Tie)>? open = null)
     {
         var text = new StringBuilder();
         text.Append(Magic).Append(' ').Append(FormatVersion.ToString(CultureInfo.InvariantCulture)).Append('\n');
@@ -96,15 +103,21 @@ internal static class TuningCache
             text.Append(CultureInfo.InvariantCulture, $"{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} = {value}\n");
         }
 
+        foreach (var (key, tie) in open ?? [])
+        {
+            text.Append(CultureInfo.InvariantCulture, $"{OpenTies.Word} {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} = {OpenTies.Text(tie)}\n");
+        }
+
         return text.ToString();
     }
 
     /// <summary>
     /// The choices in <paramref name="text"/>, or null when it is not a cache file of this format for
     /// <paramref name="expected"/> (another CUDA device, driver, library build or format version). Lines that do not parse (an
-    /// operation this build does not know) are skipped.
+    /// operation this build does not know) are skipped. <paramref name="open"/>, where given, receives the ties left open
+    /// (their "open" lines; null skips them, as an older build does).
     /// </summary>
-    internal static Dictionary<TuneKey, int>? Parse(string text, TuningIdentity expected)
+    internal static Dictionary<TuneKey, int>? Parse(string text, TuningIdentity expected, List<(TuneKey Key, OpenTie Tie)>? open = null)
     {
         var lines = text.Split('\n');
         if (lines.Length < 4 || lines[0].TrimEnd('\r') != $"{Magic} {FormatVersion.ToString(CultureInfo.InvariantCulture)}"
@@ -119,6 +132,14 @@ internal static class TuningCache
         for (int i = 4; i < lines.Length; i++)
         {
             var parts = lines[i].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (open is not null && parts.Length == 14 && parts[0] == OpenTies.Word && parts[9] == "=" && ParseKey(parts.AsSpan(1, 8), out var openKey)
+                && OpenTies.TryParse(parts[10], parts[11], parts[12], parts[13], out var tie))
+            {
+                open.RemoveAll(entry => entry.Key == openKey);
+                open.Add((openKey, tie));
+                continue;
+            }
+
             if (parts.Length != 10 || parts[8] != "=" || !Enum.TryParse(parts[0], ignoreCase: false, out TuneOp op) || !Enum.IsDefined(op))
             {
                 continue;
@@ -142,17 +163,44 @@ internal static class TuningCache
             }
         }
 
+        // An open tie stands only beside its choice's line (the winner it re-opens with).
+        open?.RemoveAll(entry => !entries.ContainsKey(entry.Key));
         return entries;
     }
 
-    /// <summary>The choices kept in <paramref name="path"/> for <paramref name="identity"/>; empty when there are none or the file is another identity's.</summary>
-    internal static Dictionary<TuneKey, int> Load(string path, TuningIdentity identity)
+    // A key's operation and seven numbers (an open line's, after its word); false where one does not parse.
+    private static bool ParseKey(ReadOnlySpan<string> parts, out TuneKey key)
+    {
+        key = default;
+        if (parts.Length != 8 || !Enum.TryParse(parts[0], ignoreCase: false, out TuneOp op) || !Enum.IsDefined(op))
+        {
+            return false;
+        }
+
+        Span<int> n = stackalloc int[7];
+        for (int i = 0; i < 7; i++)
+        {
+            if (!int.TryParse(parts[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out n[i]))
+            {
+                return false;
+            }
+        }
+
+        key = new TuneKey(op, n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+        return true;
+    }
+
+    /// <summary>
+    /// The choices kept in <paramref name="path"/> for <paramref name="identity"/>; empty when there are none or the file is
+    /// another identity's. <paramref name="open"/>, where given, receives the ties left open there.
+    /// </summary>
+    internal static Dictionary<TuneKey, int> Load(string path, TuningIdentity identity, List<(TuneKey Key, OpenTie Tie)>? open = null)
     {
         try
         {
             lock (FileLock)
             {
-                return File.Exists(path) ? Parse(File.ReadAllText(path), identity) ?? [] : [];
+                return File.Exists(path) ? Parse(File.ReadAllText(path), identity, open) ?? [] : [];
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -168,24 +216,40 @@ internal static class TuningCache
     /// both keep their choices; written to a temporary file first and moved into place, so a reader never sees half a
     /// file. False when it could not be written (a read-only folder, or the lock held too long: the choices are then
     /// measured again next time). <paramref name="entries"/> is enumerated once, inside the lock (a table's own entries as
-    /// it filters them, no copy).
+    /// it filters them, no copy). <paramref name="open"/>: the ties this process leaves open (its own and those it carries
+    /// from the file unasked); a tie the file holds open stays where this process neither holds it open nor has its choice
+    /// among <paramref name="entries"/> (decided here, or dropped), so another process's open ties are kept.
     /// </summary>
-    internal static bool Save(string path, TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries)
+    internal static bool Save(string path, TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries, IReadOnlyList<(TuneKey Key, OpenTie Tie)>? open = null)
     {
         try
         {
             lock (FileLock)
             {
                 using var held = Idrak.Abstraction.Devices.TuningFiles.Lock(path);
-                var merged = File.Exists(path) ? Parse(File.ReadAllText(path), identity) ?? [] : [];
+                var kept = new List<(TuneKey Key, OpenTie Tie)>();
+                var merged = File.Exists(path) ? Parse(File.ReadAllText(path), identity, kept) ?? [] : [];
                 foreach (var (key, value) in entries)
                 {
                     merged[key] = value;
+                    if (kept.Count > 0)
+                    {
+                        kept.RemoveAll(entry => entry.Key == key);              // this process speaks for the choice
+                    }
+                }
+
+                foreach (var (key, tie) in open ?? [])
+                {
+                    kept.RemoveAll(entry => entry.Key == key);
+                    if (merged.ContainsKey(key))
+                    {
+                        kept.Add((key, tie));
+                    }
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 string temporary = $"{path}.{Environment.ProcessId}.tmp";
-                File.WriteAllText(temporary, Serialize(identity, merged));
+                File.WriteAllText(temporary, Serialize(identity, merged, kept));
                 File.Move(temporary, path, overwrite: true);
                 return true;
             }

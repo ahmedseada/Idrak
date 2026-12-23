@@ -442,7 +442,7 @@ internal sealed unsafe partial class CudaBackend
 
             if (TryPersistedLocked(key, candidates, out int kept))
             {
-                _tuned[key] = kept;
+                _ = TakePersistedLocked(key, candidates, kept, out _);    // a tie left open re-opened, the winner standing
                 return kept;
             }
         }

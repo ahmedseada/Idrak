@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: a device's warm-up (TuneTiming.DeviceWarm: windows of 50 ms agreeing within 2 %, at least two, at most 2 s) waits out a clock that holds part way up its ramp and then rises (an APU's after idling), which a measurement's own settle (25 ms of 5 ms windows within 3 %) takes for settled; it stops after two windows on a steady clock and at its cap on one that never settles", TuningDeviceWarm),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
+        ("tuning: a tie a process left open in the cache file (OpenTies) is re-opened by CUDA and Vulkan at its choice's first use, no new measurement, its winner standing, each re-opening counted in the file at once; after OpenTies.Reopenings processes that re-opened it without deciding it is dropped, its winner kept", OpenTiesResumed),
         ("tuning: decoding attention reads at least a measured number of positions per block (short caches on fewer blocks): every least chunk and split count gives the one-block result; lengths 64 ... capacity and chunk candidates", DecodeMinChunks),
         ("tuning: the power source is read as the system reports it (mains or battery)", PowerSourceKeys),
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
@@ -1488,6 +1489,111 @@ internal abstract partial class Tests
     }
 
     // Pure (no device apart from the backend-free helpers): the file format, identity checks, saving and loading.
+    // A tie left open in the cache file (OpenTies), re-opened by CUDA's and Vulkan's first use of its choice: each "process"
+    // the backend's choices forgotten and its file read again, a choice of its own key (nothing else asks it) asked.
+    internal static void OpenTiesResumed(Device device)
+    {
+        if (device.Backend is CudaBackend cuda)
+        {
+            bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, inline = CudaBackend.SaveInlineForTests;
+            string? setting = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+            string folder = Path.Combine(Path.GetTempPath(), $"idrak-open-ties-cuda-{Environment.ProcessId}-{Guid.NewGuid():N}");
+            try
+            {
+                (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.SaveInlineForTests) = (true, true, true);
+                Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", folder);
+                cuda.ForgetTuning();
+                string path = cuda.TuningFile!;
+                var key = new TuneKey(TuneOp.ProductRoute, 99991, 1, 2, 3);
+                int[] lanes = [5, 7];
+                TuningCache.Save(path, cuda.TuningIdentity, new Dictionary<TuneKey, int> { [key] = 5 }, [(key, new OpenTie(lanes, OpenTieKind.Segments, float.NaN, 0))]);
+                List<(TuneKey Key, OpenTie Tie)> Open()
+                {
+                    var open = new List<(TuneKey Key, OpenTie Tie)>();
+                    _ = TuningCache.Load(path, cuda.TuningIdentity, open);
+                    return open;
+                }
+
+                for (int process = 1; process <= OpenTies.Reopenings; process++)
+                {
+                    cuda.ForgetTuning();
+                    int lane = cuda.AskForTests(key, lanes);
+                    var open = Open();
+                    Check(lanes.Contains(lane) && cuda.ChoicesOpen && open.Count == 1 && open[0].Tie.Reopened == process,
+                        $"process {process + 1} re-opens the tie at its first use, counted (lane {lane}, open {cuda.ChoicesOpen}; {string.Join(" | ", open.Select(o => OpenTies.Text(o.Tie)))})");
+                }
+
+                cuda.ForgetTuning();
+                int[] kept = [.. Enumerable.Range(0, 4).Select(_ => cuda.AskForTests(key, lanes))];
+                Check(kept.All(lane => lane == 5) && Open().Count == 0 && TuningCache.Load(path, cuda.TuningIdentity)[key] == 5,
+                    $"re-opened {OpenTies.Reopenings} times without a decision: dropped, its winner kept at every use ({string.Join(" ", kept)})");
+            }
+            finally
+            {
+                (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.SaveInlineForTests) = (autotune, persist, inline);
+                Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", setting);
+                cuda.ForgetTuning();
+                try
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+        else if (device.Backend is Idrak.Gpu.Vulkan.VulkanBackend vulkan)
+        {
+            bool autotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+            string? file = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
+            string cache = Path.Combine(Path.GetTempPath(), $"idrak-open-ties-vulkan-{Environment.ProcessId}-{Guid.NewGuid():N}.tsv");
+            try
+            {
+                Idrak.Gpu.Vulkan.VulkanBackend.Autotune = true;
+                Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
+                var key = new Idrak.Gpu.Vulkan.VulkanTuneKey(Idrak.Gpu.Vulkan.VulkanTuneOp.MatMul, 99991, 1, 2, 3);
+                vulkan.ForgetTuning(readAgain: true);
+                vulkan.StoreOpenTieForTests(key, new OpenTie([5, 7], OpenTieKind.Segments, float.NaN, 0));
+                string mark = $"{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t";
+                string[] Lines() => [.. File.ReadAllLines(cache).Where(l => l.Contains(mark, StringComparison.Ordinal))];
+                var stored = Lines();
+                string keyField = stored[^1].Split('\t')[0];
+                string[] words = keyField[(keyField.LastIndexOf('/') + 1)..].Split(' ');    // after the kernels' prefix, as LoadTuning reads it
+                Check(stored.Length == 2 && words.Length == 9 && words[0] == OpenTies.Word && !Enum.TryParse<Idrak.Gpu.Vulkan.VulkanTuneOp>(OpenTies.Word, out _)
+                      && Idrak.Gpu.Vulkan.VulkanBackend.TryOpenLine(words, stored[1].Split('\t')[1], out var readKey, out var readTie) && readKey == key && readTie.Reopened == 0,
+                    $"stored as a measurement stores it: the winner's line, then the open tie's, which an older build skips (its key nine words, no operation) ({string.Join(" | ", stored)})");
+                for (int process = 1; process <= OpenTies.Reopenings; process++)
+                {
+                    vulkan.ForgetTuning(readAgain: true);
+                    int lane = vulkan.AskForTests(key);
+                    if (process == 1 && lane == 5 && !vulkan.ChoicesOpen)
+                    {
+                        Skip($"no timestamps on {device}: a tie is not re-timed in the pass, the winner stands");
+                    }
+
+                    var lines = Lines();
+                    Check(lane is 5 or 7 && vulkan.ChoicesOpen && lines[^1].Split('\t')[1] == OpenTies.Text(new OpenTie([5, 7], OpenTieKind.Segments, float.NaN, process)),
+                        $"process {process + 1} re-opens the tie at its first use, its line written again, counted (lane {lane}; {lines[^1]})");
+                }
+
+                vulkan.ForgetTuning(readAgain: true);
+                int kept = vulkan.AskForTests(key);
+                var closed = Lines();
+                vulkan.ForgetTuning(readAgain: true);
+                int again = vulkan.AskForTests(key);
+                Check(kept == 5 && again == 5 && !closed[^1].Contains(OpenTies.Word + " ", StringComparison.Ordinal) && Lines().Length == closed.Length,
+                    $"re-opened {OpenTies.Reopenings} times without a decision: dropped, its winner's line closing it ({kept}, then {again}; {closed[^1]})");
+            }
+            finally
+            {
+                Idrak.Gpu.Vulkan.VulkanBackend.Autotune = autotune;
+                Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = file;
+                vulkan.ForgetTuning();
+                File.Delete(cache);
+            }
+        }
+    }
+
     internal static void TuningCacheFile(Device device)
     {
         if (device.Type != DeviceType.Cpu)
@@ -1518,6 +1624,30 @@ internal abstract partial class Tests
         var unknown = TuningCache.Parse(text + "NoSuchOp 0 1 2 3 0 0 0 = 4\nDecodeSplits 0 1 x 3 0 0 0 = 4\nDecodeSplits 1 1 2 3 0 0 0 = 8\n", identity);
         Check(unknown?.Count == entries.Count + 1, "lines that do not parse are skipped, the rest kept");
 
+        // A tie left open (OpenTies): an "open" line beside its choice's own (the winner), read back whole; an older build's
+        // read (no open list) skips it and takes the winner; the format's version stays; one without its choice is ignored.
+        var tieKey = new TuneKey(TuneOp.ProductRoute, 7000, 9, 2048, 2048);
+        var withTie = new Dictionary<TuneKey, int>(entries) { [tieKey] = 36 };
+        List<(TuneKey Key, OpenTie Tie)> leftOpen = [(tieKey, new OpenTie([36, 20, 0], OpenTieKind.Passes, 0.85f, 1)), (tieKey with { B = 1 }, new OpenTie([1, 2], OpenTieKind.Segments, float.NaN, 0))];
+        string openText = TuningCache.Serialize(identity, withTie, leftOpen);
+        var readOpen = new List<(TuneKey Key, OpenTie Tie)>();
+        var readBack = TuningCache.Parse(openText, identity, readOpen);
+        Check(readBack is not null && readBack[tieKey] == 36 && readOpen.Count == 1 && readOpen[0].Key == tieKey && readOpen[0].Tie.Lanes.SequenceEqual([36, 20, 0])
+              && readOpen[0].Tie.Kind == OpenTieKind.Passes && readOpen[0].Tie.RunMs == 0.85f && readOpen[0].Tie.Reopened == 1,
+            $"an open tie read back: its lanes, kind, use's time and re-openings; one without its choice's line ignored ({openText.Split('\n').Count(l => l.StartsWith(OpenTies.Word, StringComparison.Ordinal))} open lines)");
+        Check(TuningCache.Parse(openText, identity) is { } olderRead && olderRead.Count == withTie.Count && olderRead[tieKey] == 36
+              && openText.Split('\n').Where(l => l.StartsWith(OpenTies.Word + " ", StringComparison.Ordinal)).All(l => l.Split(' ').Length != 10)
+              && !Enum.TryParse<TuneOp>(OpenTies.Word, out _) && openText.StartsWith($"idrak-tuning {TuningCache.FormatVersion}\n", StringComparison.Ordinal),
+            "an older build reads the winner: the open line is no choice's (its word no operation, its fields not a choice's), the format's version the same");
+        var noneOpen = new List<(TuneKey Key, OpenTie Tie)>();
+        Check(TuningCache.Parse(text, identity, noneOpen)?.Count == entries.Count && noneOpen.Count == 0, "an older file: its choices, no tie open");
+        Check(OpenTies.TryParse("5,7", "step-segments", "-", "2", out var parsedTie) && parsedTie.Lanes.SequenceEqual([5, 7]) && parsedTie.Kind == OpenTieKind.StepSegments
+              && float.IsNaN(parsedTie.RunMs) && parsedTie.Reopened == 2 && OpenTies.Text(parsedTie) == "5,7 step-segments - 2"
+              && !OpenTies.TryParse("5", "segments", "-", "0", out _) && !OpenTies.TryParse("5,7", "other", "-", "0", out _),
+            "an open tie's fields round trip (no use's time: -); one lane or an unknown kind does not parse");
+        Check(OpenTies.Resumes(parsedTie, [5, 7, 9]) && !OpenTies.Resumes(parsedTie, [5, 9]) && !OpenTies.Resumes(parsedTie with { Reopened = OpenTies.Reopenings }, [5, 7]),
+            $"re-opened where every lane is a candidate and fewer than {OpenTies.Reopenings} processes re-opened it");
+
         string name = TuningCache.FileName("Vendor GPU 1 Laptop; compute 8.6; 30 SMs; 6144 MiB");
         Check(name == "Vendor_GPU_1_Laptop_compute_8.6_30_SMs_6144_MiB.txt", $"file name ({name})");
         Check(TuningCache.FileName("a/b\\c:d*e?f\"g<h>i|j") == "a_b_c_d_e_f_g_h_i_j.txt", "characters a file system rejects are replaced");
@@ -1542,6 +1672,16 @@ internal abstract partial class Tests
             Check(TuningCache.Save(path, identity, more), "saved again");
             loaded = TuningCache.Load(path, identity);
             Check(loaded.Count == entries.Count + 1 && loaded[new TuneKey(TuneOp.DecodeSplits, 2, 16, 4096, 128)] == 8, "merged with what the file held");
+
+            // A tie left open stays where a process neither holds it open nor has its choice (another process's save), and
+            // goes where one has its choice and holds it open no more (decided there).
+            Check(TuningCache.Save(path, identity, new Dictionary<TuneKey, int> { [tieKey] = 36 }, [leftOpen[0]]), "a tie left open saved");
+            Check(TuningCache.Save(path, identity, more), "another process's choices saved");
+            var stillOpen = new List<(TuneKey Key, OpenTie Tie)>();
+            Check(TuningCache.Load(path, identity, stillOpen)[tieKey] == 36 && stillOpen.Count == 1 && stillOpen[0].Key == tieKey, "kept by a process that does not speak for it");
+            Check(TuningCache.Save(path, identity, new Dictionary<TuneKey, int> { [tieKey] = 20 }), "its decision saved");
+            stillOpen.Clear();
+            Check(TuningCache.Load(path, identity, stillOpen)[tieKey] == 20 && stillOpen.Count == 0, "decided: its choice the decision, its open line gone");
 
             // A driver update: the old file is ignored and rewritten with the new identity only.
             var updated = identity with { Driver = "CUDA 13010; 590.10" };

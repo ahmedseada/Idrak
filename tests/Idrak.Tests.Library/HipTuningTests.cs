@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("hip tuning: a prompt's product is measured as CUDA's and Vulkan's are: cold (a read of twice the device's L2, CudaBackend.L2FlushFloats, before each run; each run alone, at most 4 a timing), its tie re-timed in the real pass only where it was timed cold, a choice warm by design (a decoding step's) as before; IDRAK_TUNE_BUSY read as CUDA's and Vulkan's; the device warmed up before a process's first measurement and the first after TuneTiming.DeviceIdleMs with no launch, by the measurement's candidates with the device warm-up's windows where no calibration read can run, its device time given back", HipColdTimings),
         ("hip tuning: a measurement whose full rounds would outlast ComputeResources.TuningBudget screens its candidates as Vulkan's does (TuneTiming.Survivors): one run each, the lesser of two, and those past HipBackend.PruneMargin (2.5) times the quickest left out of the rounds, every other one and the formula's choice always timed in full, the choice and medians the full rounds'; within the budget every candidate in full", HipScreening),
         ("hip tuning: a prompt's whole-pass tie opened in a pass that held its measurement (no spread to test it there) is tested again at each clean pass's end while it waits for its passes (PassSpread.TooSmallNow): too small a share of a pass goes to its uses' segments then, not after the passes; the open and the give-up say its share and the passes' spread", HipPassShareRetest),
+        ("hip tuning: a tie a process leaves open (OpenTies: a short run decides few) is saved as its winner beside an open line (its lanes, how it was re-timed, a use's time, its re-openings); the next process re-opens it at its first use, no new measurement, the winner standing, decides it over its passes and saves the decision (the line gone); a tie no use asks is carried as it was; one 3 processes re-opened without deciding is dropped, its winner kept; an older file reads as before and an older reader takes the winner", HipOpenTies),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -763,6 +764,137 @@ internal abstract partial class Tests
         Check(!spread.TooSmall(0, 2, 64, out _, out _) && spread.TooSmallNow(0, 64, out float share, out float spreadNow) && Math.Abs(share - 1f / 102f) < 1e-4f
               && Math.Abs(spreadNow - 4f / 102f) < 1e-4f && !spread.TooSmallNow(0, 32, out _, out _),
             "TooSmallNow tests at any pass of the set's positions, TooSmall only in the pass it opened in");
+    }
+
+    // A tie left open across processes (OpenTies), on HipTuningTable's file in a folder of its own: each "process" a new
+    // table reading the file, its ties re-opened as HipBackend.ResumeTie re-opens them (over whole passes where the pass is
+    // open), its saves inline; the passes made up (lane 2 runs a pass in 100 ms, lane 5 in 102 ms).
+    internal static void HipOpenTies(Device device)
+    {
+        if (!FirstRun(nameof(HipOpenTies)))
+        {
+            return;
+        }
+
+        _ = device;
+        var identity = new TuningIdentity("test device", "test runtime", "test build");
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-open-ties-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        string path = Path.Combine(folder, TuningCache.FileName(identity.Device));
+        var decided = new List<HipRetimes.Decided>();
+        HipTuningTable Process()
+        {
+            HipTuningTable? made = null;
+            made = new HipTuningTable(identity, folder)
+            {
+                Resume = (key, tie) => made!.Retimes.Open(key, tie.Lanes, wholePasses: tie.Kind == OpenTieKind.Passes, tie.RunMs, stepSized: tie.Kind == OpenTieKind.StepSegments),
+                SaveInline = true,
+            };
+            return made;
+        }
+
+        void Keep(HipTuningTable table)
+        {
+            foreach (var (k, v, _) in decided)
+            {
+                table.Keep(k, v);
+            }
+
+            decided.Clear();
+        }
+
+        (Dictionary<TuneKey, int> Values, List<(TuneKey Key, OpenTie Tie)> Open) Read()
+        {
+            var open = new List<(TuneKey Key, OpenTie Tie)>();
+            return (TuningCache.Load(path, identity, open), open);
+        }
+
+        string Lines(List<(TuneKey Key, OpenTie Tie)> open) => string.Join(" | ", open.Select(o => $"{o.Key.B}: {OpenTies.Text(o.Tie)}"));
+
+        var a = new TuneKey(TuneOp.ProductRoute, 7000, 8 + TuneSizes.Class(64), 2048, 2048, 0, 0, 1);
+        var c = a with { B = 1024 };
+        try
+        {
+            // Process 1: a short run measures a's tie (lanes 2 and 5, 2 the head to head's winner) and c's (3 and 6) inside a
+            // prompt's pass and ends before the passes decide them: each saved as its winner, beside its open line.
+            var first = Process();
+            first.Retimes.PassBegins(64, decided);
+            int codeA = first.Retimes.Open(a, [2, 5], wholePasses: true, runMs: 90f), codeC = first.Retimes.Open(c, [3, 6], wholePasses: true, runMs: 80f);
+            first.Record(a, codeA);
+            first.Record(c, codeC);
+            first.Retimes.Measured();
+            first.Retimes.PassEnds(100f, decided);
+            var (values, open) = Read();
+            Check(values.TryGetValue(a, out int winnerA) && winnerA == 2 && values.TryGetValue(c, out int winnerC) && winnerC == 3 && open.Count == 2
+                  && open.Any(o => o.Key == a && o.Tie.Lanes.SequenceEqual([2, 5]) && o.Tie.Kind == OpenTieKind.Passes && o.Tie.RunMs == 90f && o.Tie.Reopened == 0)
+                  && open.Any(o => o.Key == c && o.Tie.Lanes.SequenceEqual([3, 6]) && o.Tie.Reopened == 0),
+                $"process 1 ends with its ties open: each saved as its winner beside its open line ({Lines(open)})");
+            var older = TuningCache.Parse(File.ReadAllText(path), identity);
+            Check(older is { Count: 2 } && older[a] == 2 && older[c] == 3, "an older build's read of the file: the open lines skipped, the winners read");
+
+            // Process 2: a's first use re-opens it in the pass (no measurement), the winner standing; the clean passes then
+            // take its lanes and decide it (lane 2); its decision saved, its line gone. c, never asked, is carried as it was.
+            var second = Process();
+            int passes = 0, resumedLine = -1;
+            bool decidedA = false;
+            for (; passes < 24 && !decidedA; passes++)
+            {
+                second.Retimes.PassBegins(64, decided);
+                Keep(second);
+                int lane = second.TryKnown(a, [2, 5], out int ran, code => second.Retimes.Use(code, 0, null, decided)) ? ran : -1;
+                if (passes == 0)
+                {
+                    var (_, reopened) = Read();
+                    resumedLine = reopened.FirstOrDefault(o => o.Key == a).Tie.Reopened;
+                    Check(lane == 2 && second.Retimes.Undecided == 1 && resumedLine == 1,
+                        $"process 2: a re-opened at its first use, its winner 2 standing, its re-opening counted in the file at once (lane {lane}, {second.Retimes.Undecided} open; {Lines(reopened)})");
+                }
+
+                second.Retimes.PassEnds(lane == 2 ? 100f : lane == 5 ? 102f : float.NaN, decided);
+                decidedA = decided.Any(d => d.Key == a && !HipRetimes.IsCode(d.Value));
+                Keep(second);
+            }
+
+            (values, open) = Read();
+            Check(decidedA && second.TryKnown(a, [2, 5], out int decidedLane) && decidedLane == 2 && values[a] == 2 && open.Count == 1 && open[0].Key == c && open[0].Tie.Reopened == 0,
+                $"process 2 decides a over its passes ({passes} passes) and saves it, the line gone; c carried as it was ({Lines(open)})");
+
+            // Processes 3 to 5 re-open c and end undecided, each counting; process 6 drops it, the winner kept.
+            for (int process = 1; process <= OpenTies.Reopenings; process++)
+            {
+                var later = Process();
+                later.Retimes.PassBegins(64, decided);
+                bool asked = later.TryKnown(c, [3, 6], out int lane, code => later.Retimes.Use(code, 0, null, decided));
+                later.Retimes.PassEnds(100f, decided);
+                (_, open) = Read();
+                Check(asked && lane == 3 && later.Retimes.Undecided == 1 && open.Count == 1 && open[0].Tie.Reopened == process,
+                    $"process {process + 2} re-opens c and ends undecided: re-opened {process} times ({Lines(open)})");
+            }
+
+            var last = Process();
+            last.Retimes.PassBegins(64, decided);
+            bool kept = last.TryKnown(c, [3, 6], out int keptLane, code => last.Retimes.Use(code, 0, null, decided));
+            (values, open) = Read();
+            Check(kept && keptLane == 3 && last.Retimes.Undecided == 0 && open.Count == 0 && values[c] == 3 && values[a] == 2,
+                $"process {OpenTies.Reopenings + 3}: c re-opened {OpenTies.Reopenings} times without a decision, dropped, its winner kept ({Lines(open)})");
+
+            // An older file (no open lines): read as before, nothing re-opened.
+            File.Delete(path);
+            TuningCache.Save(path, identity, new Dictionary<TuneKey, int> { [a] = 5 });
+            var plain = Process();
+            plain.Retimes.PassBegins(64, decided);
+            Check(plain.TryKnown(a, [2, 5], out int plainLane, code => plain.Retimes.Use(code, 0, null, decided)) && plainLane == 5 && plain.Retimes.Undecided == 0,
+                "an older file's choice is read as it is, nothing re-opened");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
     }
 
     internal static void HipColdTimings(Device device)

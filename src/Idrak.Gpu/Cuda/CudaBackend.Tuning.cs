@@ -99,6 +99,11 @@ internal sealed unsafe partial class CudaBackend
     // candidates the shape offers, so a file from a build with other candidates cannot pick an invalid one.
     private Dictionary<TuneKey, int>? _persisted;
     private (string Path, TuningIdentity Identity)? _tuningFile;
+
+    // The ties an earlier process left open in the cache file (OpenTies), read with its choices: those not asked here yet
+    // (written back as they are), and those re-opened here (their re-openings counted, written while undecided).
+    private List<(TuneKey Key, OpenTie Tie)>? _openTies;
+    private readonly List<(TuneKey Key, OpenTie Tie)> _resumedTies = [];
     private (IntPtr Start, IntPtr End) _tuneEvents;
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
@@ -183,6 +188,8 @@ internal sealed unsafe partial class CudaBackend
         {
             _tuned.Clear();
             _persisted = null;
+            _openTies = null;
+            _resumedTies.Clear();
             _tuningFile = null;
             _retimes.Clear();
             _steps.Clear();
@@ -201,8 +208,8 @@ internal sealed unsafe partial class CudaBackend
     {
         lock (_tuned)
         {
-            _persisted ??= TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity) : [];
-            foreach (var table in (Dictionary<TuneKey, int>[])[_tuned, _persisted])
+            _openTies?.RemoveAll(entry => op is null || entry.Key.Op == op);
+            foreach (var table in (Dictionary<TuneKey, int>[])[_tuned, PersistedLocked()])
             {
                 foreach (var key in table.Keys.Where(k => op is null || k.Op == op).ToList())
                 {
@@ -279,10 +286,112 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // A choice read from the cache file for `key`, when it is one of `candidates`. Called under the _tuned lock.
-    private bool TryPersistedLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    private bool TryPersistedLocked(TuneKey key, ReadOnlySpan<int> candidates, out int value) =>
+        PersistedLocked().TryGetValue(key, out value) && candidates.Contains(value);
+
+    // The cache file's choices, read once (with the ties a process left open there). Under the _tuned lock.
+    private Dictionary<TuneKey, int> PersistedLocked()
     {
-        _persisted ??= TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity) : [];
-        return _persisted.TryGetValue(key, out value) && candidates.Contains(value);
+        if (_persisted is null)
+        {
+            _openTies = [];
+            _persisted = TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity, _openTies) : [];
+        }
+
+        return _persisted;
+    }
+
+    // `key`'s choice read from the cache file (`kept`, one of `candidates`) taken into the record at its first use here: a
+    // tie an earlier process left open there (OpenTies) re-opened as it was re-timed (its set's code, the winner standing),
+    // dropped where OpenTies.Reopenings processes re-opened it without deciding (the winner kept), or carried unasked
+    // (written back as it was) where it cannot be re-timed here; false where it cannot be re-opened now but may at a later
+    // use (a recording, a measurement, a profile, the device's proof): the record then left as it is. `value`: what the
+    // record holds. A re-opening or a drop is saved at once. Under the _tuned lock.
+    private bool TakePersistedLocked(TuneKey key, ReadOnlySpan<int> candidates, int kept, out int value)
+    {
+        value = kept;
+        var ties = _openTies ?? [];
+        int at = -1;
+        for (int i = 0; i < ties.Count && at < 0; i++)
+        {
+            at = ties[i].Key == key ? i : -1;
+        }
+
+        if (at >= 0)
+        {
+            var tie = ties[at].Tie;
+            if (tie.Reopened >= OpenTies.Reopenings)
+            {
+                ties.RemoveAt(at);
+                _tuned[key] = kept;                                        // the save speaks for it: its open line goes
+                LogResumedLocked(key, OpenTies.ResumedText(tie, reopened: false), kept);
+                SaveTuningAside();
+                return true;
+            }
+            else if (OpenTies.Resumes(tie, candidates) && tie.Lanes[0] == kept && _leader is null && Autotune)
+            {
+                bool step = tie.Kind == OpenTieKind.Step;
+                if (!step && !CanMeasure || step && (_profile is not null || Timing || MeasurementsHeld))
+                {
+                    return false;                                          // not now: asked again at the next use
+                }
+
+                int code = step ? _limits.ReplayTiesAlone ? kept : OpenStepLocked(key, tie.Lanes)
+                    : (tie.Kind == OpenTieKind.Passes ? OpenPassLocked(key, tie.Lanes, tie.RunMs) : null) ?? OpenRetimeLocked(key, tie.Lanes);
+                if (code != kept)
+                {
+                    ties.RemoveAt(at);
+                    _resumedTies.Add((key, tie with { Reopened = tie.Reopened + 1 }));
+                    LogResumedLocked(key, OpenTies.ResumedText(tie, reopened: true), kept);
+                    value = code;
+                    _tuned[key] = code;
+                    SaveTuningAside();                                     // its re-opening counted in the file at once
+                    return true;
+                }
+            }
+        }
+
+        _tuned[key] = kept;
+        return true;
+    }
+
+    private static void LogResumedLocked(TuneKey key, string text, int lane)
+    {
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({text}) -> {lane}"));
+        }
+    }
+
+    // The ties this backend leaves open as the cache file keeps them: each undecided set its record holds (its re-openings
+    // those counted where an earlier process left it open), and those the file left open that no use asked here. Under
+    // the _tuned lock.
+    private List<(TuneKey Key, OpenTie Tie)> OpenTiesLocked()
+    {
+        var open = new List<(TuneKey Key, OpenTie Tie)>();
+        foreach (var (key, value) in _tuned)
+        {
+            OpenTie? tie = PassRetimes.IsCode(value, out int index) && _retimes.At(index) is { Decided: < 0 } set
+                ? new OpenTie(set.Lanes, OpenTies.SegmentsKind(set), float.NaN, 0)
+                : StepRetimes.IsCode(value, out int step) && _steps.Holds(step) && !_steps.Decided(step) ? new OpenTie(_steps.Lanes(step), OpenTieKind.Step, float.NaN, 0)
+                : StepRetimes.IsPassCode(value, out int pass) && _passSets.Holds(pass) && !_passSets.Decided(pass)
+                    ? new OpenTie(_passSets.Lanes(pass), OpenTieKind.Passes, _passSpread.UseMs(pass), 0)
+                    : null;
+            if (tie is { } found)
+            {
+                int before = 0;
+                foreach (var (resumedKey, resumedTie) in _resumedTies)
+                {
+                    before = resumedKey == key ? resumedTie.Reopened : before;
+                }
+
+                open.Add((key, found with { Reopened = before }));
+            }
+        }
+
+        open.AddRange(_openTies ?? []);
+        return open;
     }
 
     // Writes the measured choices to the cache file (keeping those other processes wrote there).
@@ -290,15 +399,17 @@ internal sealed unsafe partial class CudaBackend
     {
         (string Path, TuningIdentity Identity)? file;
         Dictionary<TuneKey, int> snapshot;
+        List<(TuneKey Key, OpenTie Tie)> open;
         lock (_tuned)
         {
             file = TuningFileLocked();
             snapshot = OwnChoicesLocked();                                 // not what another process's rank 0 gave
+            open = OpenTiesLocked();
         }
 
         if (file is { } f)
         {
-            TuningCache.Save(f.Path, f.Identity, snapshot);
+            TuningCache.Save(f.Path, f.Identity, snapshot, open);
         }
     }
 
@@ -471,8 +582,7 @@ internal sealed unsafe partial class CudaBackend
                 return InPlaceReadings.Rate(kept);
             }
 
-            _persisted ??= TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity) : [];
-            if (_persisted.TryGetValue(key, out kept) && kept > 0)
+            if (PersistedLocked().TryGetValue(key, out kept) && kept > 0)
             {
                 _tuned[key] = kept;
                 return InPlaceReadings.Rate(kept);
@@ -1194,8 +1304,21 @@ internal sealed unsafe partial class CudaBackend
 
             if (candidates.Length > 1 && TryPersistedLocked(key, candidates, out int kept))
             {
-                _tuned[key] = kept;
                 choice = kept;
+                if (TakePersistedLocked(key, candidates, kept, out int held) && held != kept)
+                {
+                    // A tie an earlier process left open, re-opened here: this first use takes its turn.
+                    bool saved = false;
+                    choice = PassRetimes.IsCode(held, out int index) ? RetimedUseLocked(index, ref saved)
+                        : StepRetimes.IsCode(held, out int stepSet) && _steps.Holds(stepSet) ? StepUseLocked(stepSet)
+                        : StepRetimes.IsPassCode(held, out int passSet) && _passSets.Holds(passSet) ? PassUseLocked(passSet) : kept;
+                    choice = candidates.Contains(choice) ? choice : kept;
+                    if (saved)
+                    {
+                        SaveTuningAside();
+                    }
+                }
+
                 return true;
             }
 

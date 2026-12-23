@@ -24,6 +24,8 @@ namespace Idrak.Gpu.Hip;
 // not known to the step's routing while its tie is open (StoredEpilogueFused: null), so the step asks the fused pass every
 // time and its use runs the turn's arm, the composition among them (HipBackend.Compositions.cs); and a choice whose
 // composition asks a choice still re-timed holds on the composition until that inner one is decided (HoldTurn).
+// A tie still open when the process saves is kept beside its winner (OpenTies), and the next process re-opens it at its
+// choice's first use (ResumeTie), no new measurement; one three processes re-opened without deciding keeps its winner.
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated.</summary>
@@ -164,6 +166,27 @@ internal sealed unsafe partial class HipBackend
     }
 
     private int RetimeTurn(int code) => TakeTurn(code, HipRetimes.NoHold);
+
+    // A tie an earlier process left open, re-opened at its choice's first use here (HipTuningTable.Resume) as it was
+    // re-timed: over whole prompt passes where they are marked and open now (else by its uses' segments), by segments,
+    // or by segments in the decoding steps too; the winner standing until it is decided. A lane (carried as it was) where
+    // the re-time is hidden or off here or this backend follows another; null where nothing can be measured now (a
+    // recording, a measurement, a profile), asked again at the next use.
+    private int? ResumeTie(TuneKey key, OpenTie tie)
+    {
+        if (!Autotune || !CanRetime)
+        {
+            return tie.Lanes[0];
+        }
+
+        if (!CanMeasure)
+        {
+            return null;
+        }
+
+        return Tuning.Retimes.Open(key, tie.Lanes, wholePasses: tie.Kind == OpenTieKind.Passes && !PassesHidden, tie.RunMs,
+            stepSized: tie.Kind == OpenTieKind.StepSegments);
+    }
 
     private int RetimeHeld(int code) => TakeTurn(code, Split);
 

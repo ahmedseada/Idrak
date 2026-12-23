@@ -113,6 +113,10 @@ internal sealed unsafe partial class VulkanBackend
     private Dictionary<VulkanTuneKey, int> _tuned = [];
     private bool _tuningLoaded;
 
+    // The ties an earlier process left open in the cache file (OpenTies: an "open" line after the winner's, closed by a
+    // later line of its choice), read with the choices; their choices stay out of the record until first asked here.
+    private List<(VulkanTuneKey Key, OpenTie Tie)>? _openTies;
+
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
     // measurement never starts another inside its timed region (their first runs, before it, measured them). Per thread:
     // nothing serializes measurements on a Vulkan backend (two threads may each be measuring a choice of their own).
@@ -240,17 +244,31 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    /// <summary>Forgets the choices known in this process (tests); the stored file is left as is.</summary>
-    internal void ForgetTuning()
+    /// <summary>
+    /// Forgets the choices known in this process (tests); the stored file is left as is, and read again at the next ask
+    /// where <paramref name="readAgain"/> (a later process's start).
+    /// </summary>
+    internal void ForgetTuning(bool readAgain = false)
     {
         lock (_tuned)
         {
             _tuned.Clear();
+            _openTies = null;
             _retimes.Clear();
             _steps.Clear();
             _passSets.Clear();
-            _tuningLoaded = true;
+            _tuningLoaded = !readAgain;
         }
+    }
+
+    /// <summary>Tests: the lane a use of <paramref name="key"/> runs (TryTuned: a tie left open in the file re-opened at its first use), or −1 where none is known.</summary>
+    internal int AskForTests(VulkanTuneKey key) => TryTuned(key, out int value) ? value : -1;
+
+    /// <summary>Tests: stores <paramref name="tie"/> left open for <paramref name="key"/> as a measurement stores it (the winner's line, then the open tie's).</summary>
+    internal void StoreOpenTieForTests(VulkanTuneKey key, OpenTie tie)
+    {
+        SaveTuning(key, tie.Lanes[0]);
+        SaveOpenTie(key, tie);
     }
 
     // A choice lent to `key` before (TryLent), read without its candidates: the caller checks it fits the shape at hand.
@@ -390,7 +408,7 @@ internal sealed unsafe partial class VulkanBackend
                 LoadTuning();
             }
 
-            if (!OwnLocked(key, out value))
+            if (!OwnLocked(key, out value) && !(_openTies is { Count: > 0 } && TakeOpenLocked(key, out value)))
             {
                 return false;
             }
@@ -1122,6 +1140,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             SaveTuning(key, chosen);
+            SaveOpenTie(key, new OpenTie([.. tied.Select(i => list[i])], OpenTieKind.Step, float.NaN, 0));
             retimed = true;
         }
         else if (inPass && tied.Count > 1 && ((stepSized ? null : OpenPass(key, [.. tied.Select(i => list[i])], runMs)) ?? OpenRetime(key, [.. tied.Select(i => list[i])])) is int code)
@@ -1133,6 +1152,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             SaveTuning(key, chosen);
+            SaveOpenTie(key, new OpenTie([.. tied.Select(i => list[i])], wholePasses ? OpenTieKind.Passes : OpenTieKind.Segments, wholePasses ? runMs : float.NaN, 0));
             retimed = true;
         }
         else
@@ -1291,6 +1311,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             string prefix = KernelTuningPrefix();
+            _openTies = keepKnown ? _openTies : [];
             foreach (string line in File.ReadLines(path))
             {
                 string[] fields = line.Split('\t');
@@ -1300,6 +1321,13 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 string[] parts = fields[0][prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (!keepKnown && TryOpenLine(parts, fields[1], out var openKey, out var tie))
+                {
+                    _openTies!.RemoveAll(entry => entry.Key == openKey);
+                    _openTies.Add((openKey, tie));
+                    continue;
+                }
+
                 if (parts.Length != 8 || !Enum.TryParse(parts[0], out VulkanTuneOp op) || !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
                 {
                     continue;
@@ -1316,12 +1344,145 @@ internal sealed unsafe partial class VulkanBackend
                 if (ok && !(keepKnown && OwnLocked(key, out _)))
                 {
                     _tuned[key] = value;
+                    _openTies?.RemoveAll(entry => entry.Key == key);          // a later line of its choice closes an open tie
                 }
+            }
+
+            // A tie left open: its choice out of the record until its first use here re-opens it (TakeOpenLocked).
+            if (!keepKnown && _openTies is not null)
+            {
+                foreach (var (key, tie) in _openTies)
+                {
+                    if (_tuned.TryGetValue(key, out int winner) && winner == tie.Lanes[0])
+                    {
+                        _tuned.Remove(key);
+                    }
+                }
+
+                _openTies.RemoveAll(entry => _tuned.ContainsKey(entry.Key));  // one whose winner another line replaced
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Measured again.
+        }
+    }
+
+    // An open tie's line ("open op variant a b c d e f", tab, OpenTies.Text): its key and tie; false for any other line.
+    internal static bool TryOpenLine(string[] parts, string fields, out VulkanTuneKey key, out OpenTie tie)
+    {
+        (key, tie) = (default, default);
+        var tieParts = fields.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 9 || parts[0] != OpenTies.Word || !Enum.TryParse(parts[1], out VulkanTuneOp op) || tieParts.Length != 4
+            || !OpenTies.TryParse(tieParts[0], tieParts[1], tieParts[2], tieParts[3], out tie))
+        {
+            return false;
+        }
+
+        Span<int> n = stackalloc int[7];
+        for (int i = 0; i < 7; i++)
+        {
+            if (!int.TryParse(parts[i + 2], NumberStyles.Integer, CultureInfo.InvariantCulture, out n[i]))
+            {
+                return false;
+            }
+        }
+
+        key = new VulkanTuneKey(op, n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+        return true;
+    }
+
+    // `key`'s tie an earlier process left open (OpenTies), at its choice's first use here: re-opened as it was re-timed (its
+    // set's code in the record, the winner standing; its line written again, its re-openings counted), dropped where
+    // OpenTies.Reopenings processes re-opened it without deciding (the winner kept and written, which closes the line), or
+    // carried (the winner in the record, the line left as it is) where it cannot be re-timed here. Not now (a recording,
+    // a measurement, the device's proof): the winner, the record left as it is for a later use. False where `key` has no
+    // open tie. Under the _tuned lock.
+    private bool TakeOpenLocked(VulkanTuneKey key, out int value)
+    {
+        value = 0;
+        var ties = _openTies ?? [];
+        int at = -1;
+        for (int i = 0; i < ties.Count && at < 0; i++)
+        {
+            at = ties[i].Key == key ? i : -1;
+        }
+
+        if (at < 0)
+        {
+            return false;
+        }
+
+        var tie = ties[at].Tie;
+        value = tie.Lanes[0];
+        if (tie.Reopened >= OpenTies.Reopenings || !OpenTies.Resumes(tie, []) || _leader is not null || !DeviceTimestamps)
+        {
+            bool dropped = tie.Reopened >= OpenTies.Reopenings;
+            ties.RemoveAt(at);
+            _tuned[key] = value;
+            if (dropped)
+            {
+                LogResumed(key, OpenTies.ResumedText(tie, reopened: false), value);
+                SaveTuning(key, value);                                    // the winner's line closes the open one
+            }
+
+            return true;
+        }
+
+        // A decoding step's tie is asked while the step is recorded (its recording holds the set's turn, StepUseLocked);
+        // the others take their turns outside a recording.
+        bool now = tie.Kind == OpenTieKind.Step ? Autotune && !t_timing && !MeasurementsHeld : CanTune;
+        if (!now || t_firstRunsOf is not null)
+        {
+            return true;                                                   // not now: asked again at the next use
+        }
+
+        int? code = tie.Kind switch
+        {
+            OpenTieKind.Step => OpenStepLocked(key, tie.Lanes),
+            OpenTieKind.Passes => OpenPass(key, tie.Lanes, tie.RunMs) ?? OpenRetime(key, tie.Lanes),
+            _ => OpenRetime(key, tie.Lanes),
+        };
+        ties.RemoveAt(at);
+        _tuned[key] = code ?? value;
+        if (code is { } held)
+        {
+            var again = tie with { Reopened = tie.Reopened + 1 };
+            LogResumed(key, OpenTies.ResumedText(tie, reopened: true), value);
+            SaveOpenTie(key, again);                                       // its re-opening counted in the file at once
+            value = held;
+        }
+
+        return true;
+    }
+
+    private static void LogResumed(VulkanTuneKey key, string text, int lane)
+    {
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({text}) -> {lane}"));
+        }
+    }
+
+    // Adds a tie left open to the cache file: a line after its winner's (SaveTuning), which a later line of its choice
+    // closes; an older build skips it (no operation is named "open"), reading the winner.
+    private void SaveOpenTie(VulkanTuneKey key, OpenTie tie)
+    {
+        try
+        {
+            if (TuningCacheFile is not { } path)
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            File.AppendAllText(path, string.Create(CultureInfo.InvariantCulture,
+                $"{KernelTuningPrefix()}{OpenTies.Word} {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{OpenTies.Text(tie)}\t{_physical.DeviceName}\n"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Kept in memory only: the next process trusts the winner.
         }
     }
 

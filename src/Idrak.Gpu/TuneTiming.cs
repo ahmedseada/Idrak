@@ -878,6 +878,9 @@ internal sealed class PassSpread
     /// <summary>Whole-pass set <paramref name="place"/> opened in pass <paramref name="pass"/>, one use of it taking <paramref name="useMs"/> (NaN: not known).</summary>
     internal void Opened(int place, long pass, float useMs) => (_openedIn[place], _useMs[place], _uses[place]) = (pass, useMs, 1);
 
+    /// <summary>One use's device time set <paramref name="place"/> opened with (ms; NaN: not known), as a later process re-opens it (OpenTies).</summary>
+    internal float UseMs(int place) => _useMs[place];
+
     /// <summary>A use of whole-pass set <paramref name="place"/> in pass <paramref name="pass"/> (counted in the pass it was opened in).</summary>
     internal void Used(int place, long pass)
     {

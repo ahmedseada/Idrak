@@ -139,6 +139,25 @@ internal sealed class HipRetimes
         }
     }
 
+    /// <summary>
+    /// The tie set <paramref name="code"/> re-times as a later process re-opens it (OpenTies: its lanes, the head to head's
+    /// winner first, how it is re-timed, a whole-pass set's use time), or null where it is decided or released.
+    /// </summary>
+    internal OpenTie? Describe(int code)
+    {
+        lock (_gate)
+        {
+            if (PassRetimes.IsCode(code, out int index))
+            {
+                return _sets.At(index) is { Decided: < 0 } set ? new OpenTie(set.Lanes, OpenTies.SegmentsKind(set), float.NaN, 0) : null;
+            }
+
+            return StepRetimes.IsPassCode(code, out int pass) && _passSets.Holds(pass) && !_passSets.Decided(pass)
+                ? new OpenTie(_passSets.Lanes(pass), OpenTieKind.Passes, _spread.UseMs(pass), 0)
+                : null;
+        }
+    }
+
     /// <summary>The lane set <paramref name="code"/> is saved as and stands for, unmarked (a follower's read, a save): decided, else its head to head's winner.</summary>
     internal int Standing(int code)
     {

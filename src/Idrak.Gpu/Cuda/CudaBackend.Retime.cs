@@ -13,7 +13,9 @@ namespace Idrak.Gpu.Cuda;
 // head to head for the choice (saved, and run until the pass decides, and where it cannot), and the choice's record holds
 // the set's code until then; the decision replaces it and is saved. A decoding-sized choice is short-listed in its replay
 // (MeasureReplayed: TuneTiming.Choose's head to head over the step's graphs) and decided in the real decoding step's
-// chunks (StepRetimes).
+// chunks (StepRetimes). A tie still open when the choices are saved is kept beside its winner (OpenTies), and the next
+// process re-opens it at its choice's first use (TakePersistedLocked), no new measurement; one three processes re-opened
+// without deciding keeps its winner.
 internal sealed unsafe partial class CudaBackend
 {
     // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend.
@@ -83,7 +85,25 @@ internal sealed unsafe partial class CudaBackend
 
     // Saves the choices on a thread of its own, a foreground one (the process waits for it): the pass's decisions are
     // saved without holding up the pass they are made in (a save reads, merges and writes the file under its lock).
-    private void SaveTuningAside() => new Thread(SaveTuning) { IsBackground = false, Name = "idrak tuning save" }.Start();
+    private void SaveTuningAside()
+    {
+        if (SaveInlineForTests)
+        {
+            SaveTuning();
+            return;
+        }
+
+        new Thread(SaveTuning) { IsBackground = false, Name = "idrak tuning save" }.Start();
+    }
+
+    /// <summary>Tests: the pass's saves made on the thread that asks them, so a test reads the file after.</summary>
+    internal static bool SaveInlineForTests { get; set; }
+
+    /// <summary>
+    /// Tests: the lane a use of <paramref name="key"/> runs among <paramref name="candidates"/> (TryTuned: known, read from
+    /// the cache file, a tie left open there re-opened at its first use), or −1 where it would be measured.
+    /// </summary>
+    internal int AskForTests(TuneKey key, int[] candidates) => TryTuned(key, candidates, -1, out int choice) && choice >= 0 ? choice : -1;
 
     // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
     // was measured.

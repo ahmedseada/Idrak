@@ -58,7 +58,7 @@ internal sealed unsafe partial class HipBackend
                 return table;
             }
 
-            var made = new HipTuningTable(TuningIdentity, Autotune && PersistTuning ? TuningCache.Folder(kind: "hip") : null);
+            var made = new HipTuningTable(TuningIdentity, Autotune && PersistTuning ? TuningCache.Folder(kind: "hip") : null) { Resume = ResumeTie };
             return Interlocked.CompareExchange(ref _tuning, made, null) ?? made;
         }
     }
@@ -607,6 +607,11 @@ internal sealed class HipTuningTable
     private readonly string? _path;
     private Dictionary<TuneKey, int>? _persisted;
 
+    // The ties an earlier process left open in the file (OpenTies), read with its choices: those not asked here yet (written
+    // back as they are), and those re-opened here (their re-openings counted, written while undecided).
+    private List<(TuneKey Key, OpenTie Tie)>? _open;
+    private readonly List<(TuneKey Key, OpenTie Tie)> _resumed = [];
+
     /// <summary>A table for <paramref name="identity"/>'s device kept in <paramref name="folder"/> (null: kept in this process only).</summary>
     internal HipTuningTable(TuningIdentity identity, string? folder)
     {
@@ -625,6 +630,13 @@ internal sealed class HipTuningTable
 
     /// <summary>The ties the real pass re-times for this device's choices (followers share them).</summary>
     internal HipRetimes Retimes { get; } = new();
+
+    /// <summary>
+    /// Re-opens a tie an earlier process left open (<see cref="OpenTies"/>) at its choice's first use here: its set's code
+    /// (<see cref="HipRetimes.Open"/>, the winner standing), a lane where it cannot be re-timed in this process (the tie
+    /// then written back as it was), or null where it cannot now but may at a later use. Null (tests): never re-opened.
+    /// </summary>
+    internal Func<TuneKey, OpenTie, int?>? Resume { get; init; }
 
     // Moves whenever a choice is recorded, a tie decided or choices taken (a recorded graph's RecordingEpoch).
     private long _changes;
@@ -661,6 +673,7 @@ internal sealed class HipTuningTable
     {
         int code = 0;
         bool lent = false;
+        string? resumed = null;
         lock (_gate)
         {
             if (_tuned.TryGetValue(key, out value))
@@ -675,14 +688,31 @@ internal sealed class HipTuningTable
             }
             else
             {
-                _persisted ??= _path is null ? [] : TuningCache.Load(_path, Identity);
-                if (_persisted.TryGetValue(key, out value) && candidates.Contains(value))
+                if (PersistedLocked().TryGetValue(key, out value) && candidates.Contains(value))
                 {
-                    _tuned[key] = value;
-                    return true;
+                    // A tie an earlier process left open: re-opened at this first use, its turn taken below.
+                    int held = _open is { Count: > 0 } ? ResumeLocked(key, candidates, value, out resumed) : value;
+                    if (held == int.MaxValue)
+                    {
+                        return true;                                            // not now: the winner, asked again at the next use
+                    }
+
+                    _tuned[key] = held;
+                    if (!HipRetimes.IsCode(held))
+                    {
+                        if (resumed is not null)
+                        {
+                            LogResumed(key, resumed, value);
+                            SaveAside();
+                        }
+
+                        return true;
+                    }
+
+                    code = held;
                 }
 
-                if (candidates.Length > 1 && NearestLocked(key, candidates, widen, out value))
+                if (code == 0 && candidates.Length > 1 && NearestLocked(key, candidates, widen, out value))
                 {
                     _tuned[key] = value | Lent;
                     lent = true;
@@ -701,6 +731,13 @@ internal sealed class HipTuningTable
             return true;
         }
 
+        if (resumed is not null)
+        {
+            Interlocked.Increment(ref _changes);                                // a step recorded before records the set's turns again
+            LogResumed(key, resumed, Retimes.Standing(code));
+            SaveAside();                                                        // its re-opening counted in the file at once
+        }
+
         if (code != 0)
         {
             value = turn is null ? Retimes.Standing(code) : turn(code);
@@ -710,6 +747,115 @@ internal sealed class HipTuningTable
         value = 0;
         return false;
     }
+
+    // The file's choices, read once (with the ties left open there). Under the gate.
+    private Dictionary<TuneKey, int> PersistedLocked()
+    {
+        if (_persisted is null)
+        {
+            _open = [];
+            _persisted = _path is null ? [] : TuningCache.Load(_path, Identity, _open);
+        }
+
+        return _persisted;
+    }
+
+    // A tie an earlier process left open for `key` (`winner` its record's lane), at its choice's first use here: re-opened
+    // as it was re-timed (Resume: its set's code, the winner standing), dropped where OpenTies.Reopenings processes
+    // re-opened it without deciding (the winner kept), or carried unasked (written back as it was) where it cannot be
+    // re-timed in this process; int.MaxValue where it cannot be now but may at a later use (the record left as it is).
+    // `log`: what was done, for IDRAK_TUNE_LOG and the save (null: nothing). Under the gate.
+    private int ResumeLocked(TuneKey key, ReadOnlySpan<int> candidates, int winner, out string? log)
+    {
+        log = null;
+        int at = -1;
+        for (int i = 0; i < _open!.Count && at < 0; i++)
+        {
+            at = _open[i].Key == key ? i : -1;
+        }
+
+        if (at < 0)
+        {
+            return winner;
+        }
+
+        var tie = _open[at].Tie;
+        if (tie.Reopened >= OpenTies.Reopenings)
+        {
+            _open.RemoveAt(at);                                                 // dropped: its line goes at the next save
+            log = OpenTies.ResumedText(tie, reopened: false);
+            return winner;
+        }
+
+        if (!OpenTies.Resumes(tie, candidates) || tie.Lanes[0] != winner || Resume is not { } resume)
+        {
+            return winner;                                                      // carried as it was
+        }
+
+        int? code = resume(key, tie);
+        if (code is null)
+        {
+            return int.MaxValue;
+        }
+
+        if (!HipRetimes.IsCode(code.Value))
+        {
+            return winner;                                                      // not re-timed in this process: carried
+        }
+
+        _open.RemoveAt(at);
+        _resumed.Add((key, tie with { Reopened = tie.Reopened + 1 }));
+        log = OpenTies.ResumedText(tie, reopened: true);
+        return code.Value;
+    }
+
+    private static void LogResumed(TuneKey key, string text, int lane)
+    {
+        if (HipBackend.LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({text}) -> {lane}"));
+        }
+    }
+
+    // The ties this table leaves open as the file keeps them: each undecided set its record holds (its re-openings those
+    // counted where an earlier process left it open), and those the file left open that no use asked here. Under the gate.
+    private List<(TuneKey Key, OpenTie Tie)> OpenNowLocked()
+    {
+        var open = new List<(TuneKey Key, OpenTie Tie)>();
+        foreach (var (key, value) in _tuned)
+        {
+            if (HipRetimes.IsCode(value) && Retimes.Describe(value) is { } tie)
+            {
+                int before = 0;
+                foreach (var (resumedKey, resumedTie) in _resumed)
+                {
+                    before = resumedKey == key ? resumedTie.Reopened : before;
+                }
+
+                open.Add((key, tie with { Reopened = before }));
+            }
+        }
+
+        open.AddRange(_open ?? []);
+        return open;
+    }
+
+    // Saves on a thread of its own, a foreground one (the process waits for it): a tie re-opened inside a pass counts its
+    // re-opening in the file without holding up the pass it is used in.
+    private void SaveAside()
+    {
+        if (SaveInline)
+        {
+            Save();
+            return;
+        }
+
+        new Thread(Save) { IsBackground = false, Name = "idrak tuning save" }.Start();
+    }
+
+    /// <summary>Tests: a re-opened tie's save made on the thread that asks it, so a test reads the file after.</summary>
+    internal bool SaveInline { get; init; }
 
     /// <summary>
     /// Whether <paramref name="key"/>'s record holds a tie the pass still re-times, undecided (HipBackend.SplitArmOpen: a
@@ -742,8 +888,7 @@ internal sealed class HipTuningTable
                 return true;
             }
 
-            _persisted ??= _path is null ? [] : TuningCache.Load(_path, Identity);
-            if (_persisted.TryGetValue(key, out value) && value > 0)
+            if (PersistedLocked().TryGetValue(key, out value) && value > 0)
             {
                 _tuned[key] = value;
                 return true;
@@ -812,7 +957,7 @@ internal sealed class HipTuningTable
 
         lock (_gate)
         {
-            TuningCache.Save(_path, Identity, Own());
+            TuningCache.Save(_path, Identity, Own(), OpenNowLocked());
         }
     }
 
@@ -965,6 +1110,8 @@ internal sealed class HipTuningTable
             _tuned.Clear();
             _imported.Clear();
             _persisted = [];
+            _open = null;
+            _resumed.Clear();
             Retimes.Clear();
             foreach (var (name, text) in entries)
             {
