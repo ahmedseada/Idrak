@@ -160,7 +160,7 @@ internal sealed unsafe partial class CudaBackend
                     ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
                     : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ") +
                         string.Join(", ", set.Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us")))) +
-                $") -> {set.Value}");
+                $"; {set.CostText()}) -> {set.Value}");
         }
     }
 
@@ -364,7 +364,7 @@ internal sealed unsafe partial class CudaBackend
             var medians = _steps.Medians(index);
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the decoding step: chunks a lane forwards then backwards, recorded with it, by halves; a step's median device time ") +
-                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * medians[i]:F1} us"))) + $") -> {value}");
+                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * medians[i]:F1} us"))) + $"; {_steps.CostText(index)}) -> {value}");
         }
 
         bool kept = _tuned.TryGetValue(key, out int held) && StepRetimes.IsCode(held, out int at) && at == index;
@@ -564,7 +564,8 @@ internal sealed unsafe partial class CudaBackend
         if (LogTuning)
         {
             Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (whole passes could not tell its lanes apart ({why}): "
-                + (PassRetimes.IsCode(code, out _) ? "its uses' segments from here" : "the head to head's winner, no segment set free") + $") -> {lanes[0]}");
+                + (PassRetimes.IsCode(code, out _) ? "its uses' segments from here" : "the head to head's winner, no segment set free")
+                + $"; {_passSets.CostText(index, "handed to its uses' segments")}) -> {lanes[0]}");
         }
 
         _passSets.Release(index);
@@ -583,7 +584,7 @@ internal sealed unsafe partial class CudaBackend
             var medians = _passSets.Medians(index);
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time ") +
-                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))) + $") -> {value}");
+                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))) + $"; {_passSets.CostText(index)}) -> {value}");
         }
 
         bool kept = _tuned.TryGetValue(key, out int held) && StepRetimes.IsPassCode(held, out int at) && at == index;

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
+
 namespace Idrak.Abstraction.Devices;
 
 // The real pass's re-time of measured choices' ties (the owner's tie rule), shared by every device's tuner: CUDA's and
@@ -122,6 +124,15 @@ internal sealed class TieRetime
     /// <summary>Uses taken in all (refused ones included).</summary>
     internal int Attempts { get; private set; }
 
+    /// <summary>For IDRAK_TUNE_LOG: the time from its first sample taken to its decision (to now while undecided), in seconds.</summary>
+    internal double Seconds => _began == 0 ? 0 : ((_ended != 0 ? _ended : Stopwatch.GetTimestamp()) - _began) / (double)Stopwatch.Frequency;
+
+    private long _began, _ended;
+
+    /// <summary>For IDRAK_TUNE_LOG, once decided: "N uses in S s, how it ended".</summary>
+    internal string CostText() => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Attempts} uses in {Seconds:F1} s, ")
+        + (Complete ? "decided over every group" : Exhausted ? "decided with what its uses gave" : "decided when the pass stopped using it");
+
     /// <summary>The number of the pass's point of the latest use, or of the last point before the set opened (<see cref="PassRetimes"/>).</summary>
     internal long LastPoint { get; set; } = -1;
 
@@ -169,6 +180,11 @@ internal sealed class TieRetime
 
         LastLane = lane = Lanes[OrderOf(_taken)];
         (_times[_taken], _partial[_taken], _segments[_taken], _need[_taken], _tickets[_taken]) = (float.NaN, 0f, 0, Math.Max(1, segments), ++_ticket);
+        if (_began == 0)
+        {
+            _began = Stopwatch.GetTimestamp();                             // its first sample: the cost the log shows
+        }
+
         return _taken++;
     }
 
@@ -218,6 +234,7 @@ internal sealed class TieRetime
     /// </summary>
     internal int Decide(float[] means)
     {
+        _ended = Stopwatch.GetTimestamp();
         int n = Lanes.Length, per = 2 * n, groups = 0;
         while ((groups + 1) * per <= _times.Length && (groups + 1) * per <= _taken)
         {

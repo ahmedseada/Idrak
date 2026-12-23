@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
+
 namespace Idrak.Gpu;
 
 /// <summary>
@@ -435,6 +437,12 @@ internal sealed class StepRetimes
         public long Asked = -1;
         public bool GaveUp;
 
+        // For the log: when it first took the chunks and when it was decided (Stopwatch ticks; 0: not yet), and how it ended.
+        public long Began, Ended;
+        public string Ending = "";
+
+        public void End(string ending) => (Ended, Ending) = (Stopwatch.GetTimestamp(), ending);
+
         public int OrderOf(int turn)
         {
             int n = Lanes.Length;
@@ -516,7 +524,11 @@ internal sealed class StepRetimes
     }
 
     /// <summary>Set <paramref name="index"/> keeps the replay's winner, decided without chunks (its value unchanged).</summary>
-    internal void Settle(int index) => _sets[index]!.Decided = 0;
+    internal void Settle(int index)
+    {
+        _sets[index]!.Decided = 0;
+        _sets[index]!.End("kept the replay's winner, never asked by the step");
+    }
 
     /// <summary>Whether place <paramref name="index"/> holds a set.</summary>
     internal bool Holds(int index) => (uint)index < Capacity && _sets[index] is not null;
@@ -532,6 +544,24 @@ internal sealed class StepRetimes
     /// which it stands for): its lanes' passes could not tell them apart.
     /// </summary>
     internal bool GaveUp(int index) => _sets[index]!.GaveUp;
+
+    /// <summary>
+    /// What set <paramref name="index"/> cost, for IDRAK_TUNE_LOG: the chunks it timed, the time from its first chunk to its
+    /// decision (to now while undecided), and how it ended.
+    /// </summary>
+    internal (int Chunks, double Seconds, string Ending) Cost(int index)
+    {
+        var set = _sets[index]!;
+        long end = set.Ended != 0 ? set.Ended : Stopwatch.GetTimestamp();
+        return (set.Turn, set.Began == 0 ? 0 : (end - set.Began) / (double)Stopwatch.Frequency, set.Ending.Length > 0 ? set.Ending : "undecided");
+    }
+
+    /// <summary><see cref="Cost"/> as the log's words: "N chunks timed in S s, how it ended" (<paramref name="ending"/> where given).</summary>
+    internal string CostText(int index, string? ending = null)
+    {
+        var (chunks, seconds, ended) = Cost(index);
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{chunks} chunk{(chunks == 1 ? "" : "s")} timed in {seconds:F1} s, {ending ?? ended}");
+    }
 
     /// <summary>
     /// Whether a round of passes cannot tell its lanes apart: <paramref name="samples"/> holds each of
@@ -605,6 +635,7 @@ internal sealed class StepRetimes
         {
             int was = Value(_active);
             Decide(current);
+            current.End("decided with the chunks it had: the step stopped asking it");
             settled = _active;
             _active = -1;
             if (Value(settled) != was)
@@ -622,6 +653,11 @@ internal sealed class StepRetimes
                 {
                     (newest, _active) = (set.Opened, i);
                 }
+            }
+
+            if (_active >= 0 && _sets[_active]!.Began == 0)
+            {
+                _sets[_active]!.Began = Stopwatch.GetTimestamp();             // its first chunk: the cost the log shows
             }
         }
 
@@ -653,11 +689,17 @@ internal sealed class StepRetimes
         int was = set.Lanes[lane];
         set.Turn++;
         int round = 2 * set.Lanes.Length;
-        if (set.Chunks > Halves && set.Turn == round && Indistinct(set.Samples, set.Lanes.Length, round / set.Lanes.Length, set.Chunks * Halves))
+
+        // Whole passes, after their first round (each lane's two passes): the lanes' medians closer than their own passes
+        // are to each other, so more passes would decide by the passes' noise; the head to head's winner stands. A decoding
+        // step's set takes no such look after each lane's first chunk: those chunks run forwards only and carry the step's
+        // drift, which the chunks backwards cancel (measured 2026-12-23: a 7-lane head set read 72 among the slowest after
+        // its forwards chunks, kept the replay's 33, and decoded 2 % slower than with 72, which every chunk chose).
+        bool passes = set.Chunks > Halves;
+        if (passes && set.Turn == round && Indistinct(set.Samples, set.Lanes.Length, round / set.Lanes.Length, set.Chunks * Halves))
         {
-            // Whole passes, after their first round (each lane's two passes): the lanes' medians closer than their own
-            // passes are to each other, so more passes would decide by the passes' noise. The head to head's winner stands.
             (set.GaveUp, set.Decided) = (true, 0);
+            set.End("given up after a round: its lanes' passes closer than each lane's own");
             int gave = _active;
             _active = -1;
             if (set.Lanes[0] != was)
@@ -679,6 +721,7 @@ internal sealed class StepRetimes
         }
 
         Decide(set);
+        set.End(passes ? "decided over every lane's passes" : "decided over every lane's chunks");
         int decided = _active;
         _active = -1;
         if (set.Lanes[set.Decided] != was)

@@ -16,7 +16,7 @@ internal abstract partial class Tests
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
-        ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
+        ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart: a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
@@ -962,6 +962,25 @@ internal abstract partial class Tests
             $"the lane faster in the step wins, by any amount ({steps.Value(s)}, {steps.Value(t)})");
         Check(turns.Take(4).SequenceEqual([1, 2, 2, 1]) && turns.Skip(4).Take(4).SequenceEqual([7, 8, 8, 7]) && chunks == 8,
             $"one set at a time, the newest first, its lanes in whole chunks A B B A ({string.Join(" ", turns)}; {stale} stale chunks)");
+        Check(!steps.GaveUp(s) && !steps.GaveUp(t) && steps.Cost(s) is { Chunks: 4, Ending: "decided over every lane's chunks" } && steps.CostText(t).StartsWith("4 chunks timed in ", StringComparison.Ordinal),
+            $"every lane's chunks run, forwards then backwards, the cost logged ({steps.CostText(s)}; {steps.CostText(t)})");
+
+        // Lanes closer than a chunk's halves do still run every chunk: a step set takes no look after its chunks forwards,
+        // which carry the step's drift the chunks backwards cancel (a 7-lane head set misread so kept a lane 2 % slower).
+        var close = new StepRetimes();
+        int c = close.Open([11, 12]);
+        close.Asked(c, 1);
+        int taken = 0;
+        while (close.Pending(1) && taken < 8)
+        {
+            close.Next(1, out _);
+            float mid = close.Value(c) == 12 ? 0.99f : 1f;                   // lane 12 1 % quicker, a chunk's halves 3 % apart
+            close.Sample(mid * 0.985f, mid * 1.015f);
+            taken++;
+        }
+
+        Check(close.Decided(c) && !close.GaveUp(c) && close.Value(c) == 12 && taken == 4 && close.Cost(c) is { Chunks: 4, Ending: "decided over every lane's chunks" },
+            $"lanes closer than a chunk's halves: every chunk run, the faster lane winning ({close.Value(c)}, {taken} chunks; {close.CostText(c)})");
 
         // A set the latest recording did not ask (its choice left the step): decided with what it has when the chunks move on.
         var gone = new StepRetimes();

@@ -325,7 +325,8 @@ internal sealed class HipRetimes
         var lanes = _passSets.Lanes(index);
         var medians = _passSets.Medians(index);
         string how = "tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time "
-                     + string.Join(", ", lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")));
+                     + string.Join(", ", lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
+                     + $"; {_passSets.CostText(index)}";
         decided.Add(new Decided(_passKeys[index], _passSets.Value(index), how));
         _passSets.Release(index);
     }
@@ -344,7 +345,8 @@ internal sealed class HipRetimes
         }
 
         decided.Add(new Decided(key, slot >= 0 ? PassRetimes.Code(slot) : lanes[0],
-            $"whole passes could not tell its lanes apart ({why}): {(slot >= 0 ? "its uses' segments from here" : "the head to head's winner, no segment place free")}"));
+            $"whole passes could not tell its lanes apart ({why}): {(slot >= 0 ? "its uses' segments from here" : "the head to head's winner, no segment place free")}; "
+            + _passSets.CostText(index, "handed to its uses' segments")));
         _passSets.Release(index);
     }
 
@@ -353,5 +355,6 @@ internal sealed class HipRetimes
         ? string.Create(CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
         : string.Create(CultureInfo.InvariantCulture,
               $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ")
-          + string.Join(", ", set.Lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us"))));
+          + string.Join(", ", set.Lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us"))))
+        + "; " + set.CostText();
 }

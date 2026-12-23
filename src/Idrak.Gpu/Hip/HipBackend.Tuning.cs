@@ -113,16 +113,19 @@ internal sealed unsafe partial class HipBackend
             long began = TuningBegan();
             try
             {
-                var tied = inPass && CanRetime ? new List<int>() : null;
+                // The tie the head to head settled: for the pass's re-time where it can run, and for the log either way (a
+                // choice outside the pass, such as a convolution's, is re-timed head to head as well, and its log says so).
+                bool retime = inPass && CanRetime;
+                var tied = retime || LogTuning ? new List<int>() : null;
                 var medians = LogTuning ? new float[candidates.Length] : null;
                 var confirmation = LogTuning ? new float[1] : null;
-                var runMs = tied is null ? null : new float[candidates.Length];
+                var runMs = retime ? new float[candidates.Length] : null;
                 int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs);
                 // A tie re-timed head to head (its winner first) is re-timed again in the real pass: the record holds the
                 // set's code until the pass decides, the winner running until then; whole passes carry the winner's run
                 // time, which their share test reads (PassSpread).
                 bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
-                int value = tied is { Count: > 1 }
+                int value = retime && tied is { Count: > 1 }
                     ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)])
                     : chosen;
                 table.Record(key, value);
