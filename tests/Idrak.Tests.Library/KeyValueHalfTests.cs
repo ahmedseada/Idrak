@@ -1057,7 +1057,7 @@ internal abstract partial class Tests
                 }
                 else
                 {
-                    var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, false, default, half: true);
+                    var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, false, default, GcnKernels.AttentionCache.Half16);
                     float[] first = HalfPrompt() ?? throw new InvalidOperationException("no tiled pass over the float16 cache");
                     double measured = RelativeRms(first, halved);
                     Check(hip.Tuning.TryKnown(key, [1, 2, 4, 8], out int chosen), "a prompt's lane over a float16 cache: known after its first call (measured, or kept in the cache folder)");

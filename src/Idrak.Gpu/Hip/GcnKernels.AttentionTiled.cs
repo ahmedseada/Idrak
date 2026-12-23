@@ -23,10 +23,19 @@ namespace Idrak.Gpu.Hip;
 // two words (four values) a step of the dot products and a value's word and half for each thread's dimension, the sums in
 // float32 in attention_decode_h's order, so without a window its rows are attention_decode_h's bits. Heads even.
 //
+// attention_tiled_r{R}_sb and _s8 are the same over a cache of stored rows (GcnKernels.Stored.cs, HipBackend.Stored.cs):
+// rows of bfloat16 values two to a word (as the float16 cache's, each value widened as the high half of a float32), and
+// rows of int8 codes after their float32 scale (1 + dim / 4 words: the scale's word, then a word of four codes a step of
+// the dot products, a key's score its scale times the dot of its codes, a value's weight staged as its weight times its
+// scale, 0 past the row's range). Their sums are attention_spans_sb's and _s8's in order, so causal from the position
+// without a window their rows are those span kernels' bits. Heads even (bfloat16) or a multiple of 4 (int8).
+//
 // | Kernel                 | Arguments                                                                            | Launch (blocks of 256)              | Unit                 | Flops | Bytes |
 // |------------------------|--------------------------------------------------------------------------------------|-------------------------------------|----------------------|-------|-------|
 // | attention_tiled_rR_f32 | q, keys, values, pos, y, lse; rph, steps, cap, dim, scale, window, softcap, bph, n   | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 8 / R |
 // | attention_tiled_rR_h   | as attention_tiled_rR_f32's (keys and values a float16 cache's words)                | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
+// | attention_tiled_rR_sb  | as attention_tiled_rR_f32's (keys and values rows of bfloat16 words)                 | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
+// | attention_tiled_rR_s8  | as attention_tiled_rR_f32's (keys and values rows of a scale and int8 codes)         | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 2 / R |
 //
 // bph: a head's blocks, ⌈rph / R⌉; n = heads · bph. Block b takes rows [(b mod bph) · R, … + R) of head b / bph (those
 // below rph); row i of head h sees positions [begin, end), end = min(pos + i mod steps, cap - 1) + 1, begin = end - window
@@ -43,16 +52,25 @@ internal static partial class GcnKernels
     internal static int AttentionTiledLdsBytes(int rows) => 2 * 1024 * rows + 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows;
 
     /// <summary>The tiled attention kernel of <paramref name="rows"/> rows a block (2, 4 or 8), over a float32 cache or, with <paramref name="half"/>, a float16 one.</summary>
-    internal static string AttentionTiledKernel(int rows, bool half = false) => (rows, half) switch
+    internal static string AttentionTiledKernel(int rows, bool half = false) => AttentionTiledKernel(rows, half ? AttentionCache.Half16 : AttentionCache.Float32);
+
+    /// <summary>The tiled attention kernel of <paramref name="rows"/> rows a block (2, 4 or 8) over a cache of <paramref name="cache"/>'s rows.</summary>
+    internal static string AttentionTiledKernel(int rows, AttentionCache cache)
     {
-        (2, false) => "attention_tiled_r2_f32",
-        (4, false) => "attention_tiled_r4_f32",
-        (8, false) => "attention_tiled_r8_f32",
-        (2, true) => "attention_tiled_r2_h",
-        (4, true) => "attention_tiled_r4_h",
-        (8, true) => "attention_tiled_r8_h",
-        _ => throw new ArgumentOutOfRangeException(nameof(rows), rows, "the tiled attention takes 2, 4 or 8 rows a block"),
-    };
+        if (rows is not (2 or 4 or 8))
+        {
+            throw new ArgumentOutOfRangeException(nameof(rows), rows, "the tiled attention takes 2, 4 or 8 rows a block");
+        }
+
+        string form = cache switch
+        {
+            AttentionCache.Float32 => "f32",
+            AttentionCache.Half16 => "h",
+            AttentionCache.Brain16 => "sb",
+            _ => "s8",
+        };
+        return string.Create(CultureInfo.InvariantCulture, $"attention_tiled_r{rows}_{form}");
+    }
 
     // Each row's maximum (RowWriter.Max combines the first array alone).
     private static string MaxOfEach(RowWriter writer, string[] held, string[] other)
@@ -66,22 +84,32 @@ internal static partial class GcnKernels
         return text.ToString();
     }
 
-    // With `half`, attention_tiled_r{R}_h over a float16 cache (see the file's remarks).
-    private static GcnKernelSource AttentionTiled(int rows, bool half = false)
+    // Over a `cache` of stored rows, attention_tiled_r{R}_h, _sb or _s8 (see the file's remarks).
+    private static GcnKernelSource AttentionTiled(int rows, AttentionCache cache = AttentionCache.Float32)
     {
-        var w = new RowWriter(AttentionTiledKernel(rows, half), arrays: rows, extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
+        bool pairs = cache is AttentionCache.Half16 or AttentionCache.Brain16, codes = cache == AttentionCache.Codes8, stored = pairs || codes;
+        var w = new RowWriter(AttentionTiledKernel(rows, cache), arrays: rows, extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
         int weightsLds = w.ExtraLdsBase, queryLds = w.ExtraLdsBase + 4 * AttentionTile * rows;
         var a = w.Arguments(["q", "keys", "values", "pos", "y", "lse"], ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]);
         string dim = a.Scalar("dim"), scale = a.Scalar("scale"), softcap = a.Scalar("softcap"), rph = a.Scalar("rph"), window = a.Scalar("window");
         string q = a.Pointer("q"), keys = a.Pointer("keys"), values = a.Pointer("values"), y = a.Pointer("y"), lse = a.Pointer("lse");
 
-        // Once a call (rule 85): a cached row's bytes (dim floats, or dim / 2 words of float16 pairs), ln 2, 1 / softcap,
-        // this thread's dimension, the device position; the byte of this thread's value in a cached row (its last
-        // dimension's past the head) and, over a float16 cache, the shift that brings its half low.
+        // Once a call (rule 85): a cached row's bytes (dim floats, dim / 2 words of 16-bit pairs, or 1 + dim / 4 words of
+        // a scale and int8 codes), ln 2, 1 / softcap, this thread's dimension, the device position; the byte of this
+        // thread's value in a cached row (its last dimension's past the head) and, over stored rows, the shift that brings
+        // its part low.
         string rowBytes = w.S(), ln2 = w.S(), capInverse = w.V(), dimBytes = w.V(), tid4 = w.V(), bits = w.S(), value = w.V(), position = w.S(), last = w.S();
-        string capRow = w.S(), lastDim = w.S(), valueAt = w.V(), halfShift = half ? w.V() : "";
+        string capRow = w.S(), lastDim = w.S(), valueAt = w.V(), halfShift = stored ? w.V() : "", rowWords = codes ? w.S() : "";
+        if (codes)
+        {
+            w.L($"""
+                s_lshr_b32 {rowWords}, {dim}, 2
+                s_add_u32 {rowWords}, {rowWords}, 1
+                """);
+        }
+
         w.L($"""
-            s_lshl_b32 {rowBytes}, {dim}, {(half ? 1 : 2)}
+            s_lshl_b32 {rowBytes}, {(codes ? rowWords : dim)}, {(pairs ? 1 : 2)}
             s_mov_b32 {ln2}, {RowWriter.Ln2}
             v_rcp_f32_e32 {capInverse}, {softcap}
             v_lshlrev_b32_e32 {dimBytes}, 2, {w.Tid}
@@ -90,11 +118,11 @@ internal static partial class GcnKernels
             v_cvt_u32_f32_e32 {value}, {bits}
             v_readfirstlane_b32 {position}, {value}
             s_sub_u32 {last}, {a.Scalar("cap")}, 1
-            s_mul_i32 {capRow}, {a.Scalar("cap")}, {dim}
+            s_mul_i32 {capRow}, {a.Scalar("cap")}, {(codes ? rowWords : dim)}
             s_sub_u32 {lastDim}, {dim}, 1
             v_min_u32_e32 {valueAt}, {lastDim}, {w.Tid}
             """);
-        if (half)
+        if (pairs)
         {
             // A head's rows of dim / 2 words (dim even); dimension d in word d / 2, its half d mod 2.
             w.L($"""
@@ -105,7 +133,20 @@ internal static partial class GcnKernels
                 """);
         }
 
-        w.L($"v_lshlrev_b32_e32 {valueAt}, 2, {valueAt}");
+        if (codes)
+        {
+            // Dimension d's code: byte d mod 4 of word 1 + d / 4 (after the row's scale), its byte offset in the row.
+            w.L($"""
+                v_and_b32_e32 {halfShift}, 3, {valueAt}
+                v_lshlrev_b32_e32 {halfShift}, 3, {halfShift}
+                v_and_b32_e32 {valueAt}, -4, {valueAt}
+                v_add_u32_e32 {valueAt}, 4, {valueAt}
+                """);
+        }
+        else
+        {
+            w.L($"v_lshlrev_b32_e32 {valueAt}, 2, {valueAt}");
+        }
         string bySteps = AttentionReciprocal(w, a.Scalar("steps")), byBlocks = AttentionReciprocal(w, a.Scalar("bph"));
         w.BeginRows(a.Scalar("n"));
 
@@ -237,20 +278,41 @@ internal static partial class GcnKernels
             w.L($"v_mov_b32_e32 {dot[r]}, 0");
         }
 
+        string keyScale = codes ? w.V() : "", valueScale = codes ? w.V() : "";
+        if (codes)
+        {
+            // An int8 row: its float32 scale, then its codes from the next word; the key's value row's scale too (phase 2's).
+            w.L($"global_load_dword {keyScale}, {at4}, {kb}");
+            w.L($"global_load_dword {valueScale}, {at4}, {vb}");
+            w.L($"v_add_u32_e32 {at4}, 4, {at4}");
+        }
+
         w.Label(".Lt_dot");
         w.L($"s_cmp_ge_u32 {d}, {dim4}");
         w.L($"s_cbranch_scc1 .Lt_dot_end");
         var xs = new string[4];
-        if (half)
+        if (pairs)
         {
-            // Two words (four float16 values) a step, each value widened in a register: attention_decode_h's four products.
+            // Two words (four 16-bit values) a step, each value widened in a register: the decoding kernel's four products.
             string word0 = w.V(), word1 = w.V();
             w.L($"global_load_dword {word0}, {at4}, {kb}");
             w.L($"global_load_dword {word1}, {at4}, {kb} offset:4");
             for (int e = 0; e < 4; e++)
             {
                 xs[e] = w.V();
-                AttentionWiden(w, AttentionCache.Half16, xs[e], e < 2 ? word0 : word1, e % 2 == 1);
+                AttentionWiden(w, cache, xs[e], e < 2 ? word0 : word1, e % 2 == 1);
+            }
+        }
+        else if (codes)
+        {
+            // One word (four int8 codes) a step, each code widened in a register.
+            string word = w.V();
+            w.L($"global_load_dword {word}, {at4}, {kb}");
+            for (int e = 0; e < 4; e++)
+            {
+                xs[e] = w.V();
+                w.L($"v_bfe_i32 {xs[e]}, {word}, {8 * e}, 8");
+                w.L($"v_cvt_f32_i32_e32 {xs[e]}, {xs[e]}");
             }
         }
         else
@@ -274,7 +336,7 @@ internal static partial class GcnKernels
         }
 
         w.L($"""
-            v_add_u32_e32 {at4}, {(half ? 8 : 16)}, {at4}
+            v_add_u32_e32 {at4}, {(codes ? 4 : pairs ? 8 : 16)}, {at4}
             v_add_u32_e32 {queryRead}, 16, {queryRead}
             s_add_u32 {d}, {d}, 4
             s_branch .Lt_dot
@@ -283,7 +345,7 @@ internal static partial class GcnKernels
         string rest = w.S();
         w.L($"s_and_b32 {rest}, {dim}, 3");
         string qe = w.V();
-        if (half)
+        if (pairs)
         {
             // An even head: two dimensions (one word) or none left.
             string word = w.V(), x0 = w.V(), x1 = w.V();
@@ -292,8 +354,8 @@ internal static partial class GcnKernels
                 s_cbranch_scc1 .Lt_dot_tail
                 global_load_dword {word}, {at4}, {kb}
                 """);
-            AttentionWiden(w, AttentionCache.Half16, x0, word, high: false);
-            AttentionWiden(w, AttentionCache.Half16, x1, word, high: true);
+            AttentionWiden(w, cache, x0, word, high: false);
+            AttentionWiden(w, cache, x1, word, high: true);
             for (int r = 0; r < rows; r++)
             {
                 w.L($"ds_read_b32 {qe}, {queryRead} offset:{1024 * r}");
@@ -303,7 +365,7 @@ internal static partial class GcnKernels
             }
         }
 
-        for (int e = 0; !half && e < 3; e++)
+        for (int e = 0; !stored && e < 3; e++)                                // int8 rows: a multiple of 4, none left
         {
             string x = w.V();
             w.L($"s_cmp_le_u32 {rest}, {e}");
@@ -321,6 +383,11 @@ internal static partial class GcnKernels
         w.L($"v_mov_b32_e32 {negInf}, {RowWriter.NegativeInfinity}");
         for (int r = 0; r < rows; r++)
         {
+            if (codes)
+            {
+                w.L($"v_mul_f32_e32 {dot[r]}, {dot[r]}, {keyScale}");        // the key's score: its scale times the dot of its codes
+            }
+
             w.L($"v_mul_f32_e32 {score[r]}, {scale}, {dot[r]}");
         }
 
@@ -377,9 +444,27 @@ internal static partial class GcnKernels
                 v_mul_f32_e32 {alpha[r]}, {RowWriter.Log2E}, {alpha[r]}
                 v_exp_f32_e32 {alpha[r]}, {alpha[r]}
                 {RowWriter.Exp(p, score[r], shift[r])}
-                ds_write_b32 {tid4}, {p} offset:{weightsLds + 1024 * r}
-                v_mov_b32_e32 {total[r]}, {p}
                 """);
+            if (codes)
+            {
+                // An int8 row's value weighs its weight times its scale (staged so; the sum below stays the weights'), 0
+                // past the row's range (as no weight of the span kernel's row is staged there).
+                string weighted = w.V();
+                w.L($"""
+                    v_mul_f32_e32 {weighted}, {p}, {valueScale}
+                    v_cmp_le_u32_e64 {seen}, {begins[r]}, {key}
+                    v_cmp_gt_u32_e64 {below}, {ends[r]}, {key}
+                    s_and_b64 vcc, {seen}, {below}
+                    v_cndmask_b32_e32 {weighted}, 0, {weighted}, vcc
+                    ds_write_b32 {tid4}, {weighted} offset:{weightsLds + 1024 * r}
+                    """);
+            }
+            else
+            {
+                w.L($"ds_write_b32 {tid4}, {p} offset:{weightsLds + 1024 * r}");
+            }
+
+            w.L($"v_mov_b32_e32 {total[r]}, {p}");
         }
 
         w.Reduce(RowWriter.Add, total);
@@ -424,9 +509,9 @@ internal static partial class GcnKernels
             w.L($"global_load_dword {vs[e]}, {ats[e]}, {vb}");
         }
 
-        for (int e = 0; half && e < 4; e++)
+        for (int e = 0; stored && e < 4; e++)
         {
-            AttentionWidenPart(w, AttentionCache.Half16, vs[e], halfShift);    // the word's half of this dimension, widened
+            AttentionWidenPart(w, cache, vs[e], halfShift);                   // the word's part of this dimension, widened
         }
 
         string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
@@ -453,9 +538,9 @@ internal static partial class GcnKernels
             s_cbranch_scc1 .Lt_acc_end
             global_load_dword {v1}, {o}, {vb}
             """);
-        if (half)
+        if (stored)
         {
-            AttentionWidenPart(w, AttentionCache.Half16, v1, halfShift);
+            AttentionWidenPart(w, cache, v1, halfShift);
         }
 
         for (int r = 0; r < rows; r++)

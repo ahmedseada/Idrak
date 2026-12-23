@@ -21,7 +21,7 @@ namespace Idrak.Gpu.Hip;
 // as before; retime.passes: by segments, never over whole passes; retime.group: a point an ask, as before.
 internal sealed unsafe partial class HipBackend
 {
-    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h.</summary>
+    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored.</summary>
     internal const string HideVariable = "IDRAK_HIP_HIDE";
 
     /// <summary>Whether IDRAK_HIP_HIDE's "retime.pass" leaves a tie with its head to head's winner, not re-timed in the real pass (tests set it).</summary>
@@ -43,9 +43,10 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "offload", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "stage", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "prefetch", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "digits", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.piped", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "tile.piped2", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "attention.tiled.h", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "tile.piped2", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "attention.tiled.h", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "attention.tiled.stored", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

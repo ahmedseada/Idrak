@@ -82,9 +82,15 @@ internal static partial class GcnKernels
         AttentionTiled(2),
         AttentionTiled(4),
         AttentionTiled(8),
-        AttentionTiled(2, half: true),
-        AttentionTiled(4, half: true),
-        AttentionTiled(8, half: true),
+        AttentionTiled(2, AttentionCache.Half16),
+        AttentionTiled(4, AttentionCache.Half16),
+        AttentionTiled(8, AttentionCache.Half16),
+        AttentionTiled(2, AttentionCache.Brain16),
+        AttentionTiled(4, AttentionCache.Brain16),
+        AttentionTiled(8, AttentionCache.Brain16),
+        AttentionTiled(2, AttentionCache.Codes8),
+        AttentionTiled(4, AttentionCache.Codes8),
+        AttentionTiled(8, AttentionCache.Codes8),
     ];
 
     private static string AttentionText(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
@@ -130,12 +136,12 @@ internal static partial class GcnKernels
     }
 
     /// <summary>
-    /// The rows of the key/value cache an attention kernel reads (AttentionRows' cache): float32 values; float16 or
+    /// The rows of the key/value cache an attention kernel reads (AttentionRows' and AttentionTiled's): float32 values; float16 or
     /// bfloat16 values two to a word (dimension d in word d / 2, its half d mod 2: the float16 cache, GcnKernels.Half.cs,
     /// and rows of bfloat16, KeyValueLayouts' stored rows); or a row's float32 scale, then its int8 codes four to a word
     /// (dimension d in byte 4 + d), a key's score its scale times the dot of its codes, a value's weight times its scale.
     /// </summary>
-    private enum AttentionCache
+    internal enum AttentionCache
     {
         Float32,
         Half16,

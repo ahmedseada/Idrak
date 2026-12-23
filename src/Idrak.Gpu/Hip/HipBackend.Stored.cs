@@ -12,7 +12,9 @@ namespace Idrak.Gpu.Hip;
 // Each way has its write, rounding each row once bit for bit as KeyValueLayouts.RoundRows does, and its span kernel
 // (attention_spans_sb, attention_spans_s8), which every attention over such a cache runs, reading the rows as stored and
 // widening each value in a register: decoding (no lane of its own: the spans' causal ranges, their keys split over blocks
-// as decoding's), a prompt, the composed paths and image spans. The fused heads' pass writes such a cache, and the float16
+// as decoding's), a prompt, the composed paths and image spans. Causal from the position with no bias, a query head a
+// cache row, the tiled kernels over the rows as stored (attention_tiled_r{R}_sb, _s8: TiledStored) are offered beside
+// the span kernel, the lane measured as a prompt's (PromptLane); IDRAK_HIP_HIDE's attention.tiled.stored leaves them out. The fused heads' pass writes such a cache, and the float16
 // cache, itself (norm_rope_heads_sb, _s8, _h: NormRopeCache), each row rounded as the write rounds it.
 internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
 {
@@ -129,8 +131,41 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
         AttentionVariant variant)
     {
         var (_, spans, words) = StoredFits(row, dim);
+        if (starts is null && ends is null && position is not null && bias is null && kvHeads == heads && variant.Merged == 0
+            && TiledStored(new SpansLane(spans, row.Name, words), q, keys, values, position, y, heads, rows, steps, capacity, dim, scale, variant))
+        {
+            return;
+        }
+
         CacheSpans(spans, row.Name, words, q, keys, values, starts, ends, position, bias, y, heads, kvHeads, headsPerTable, rows, steps, capacity, dim, biasRows,
             biasColumns, scale, variant);
+    }
+
+    // Attention over a cache of stored rows causal from the position, a query head a cache row (a prompt's rows, or a
+    // decoding step's): R rows of a head a block sharing each tile of the rows as stored (attention_tiled_r{R}_sb, _s8),
+    // or the span kernel, a block a row, as the lane says (PromptLane over the rows' form: measured, or
+    // IDRAK_HIP_ATTENTION_ROWS's; the formula's the tiled kernel only where one split takes the keys). False where the span
+    // kernel is the lane or no tiled kernel takes the shape (IDRAK_HIP_HIDE's attention.tiled.stored among them): the
+    // caller then runs the span kernel, as before.
+    private bool TiledStored(SpansLane spans, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rows, int steps, int capacity,
+        int dim, float scale, AttentionVariant variant)
+    {
+        var cache = spans.Kernel == Kernel.AttentionSpansS8 ? GcnKernels.AttentionCache.Codes8 : GcnKernels.AttentionCache.Brain16;
+        Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
+        int offered = OfferedLanes(cache, heads, rows, steps, capacity, dim, lanes);
+        if (offered == 0 || lanes[offered - 1] < 2)
+        {
+            return false;
+        }
+
+        int lane = PromptLane(cache, lanes[..offered], q, keys, values, position, y, null, heads, rows, steps, capacity, dim, scale, variant, spans);
+        if (lane < 2 || TiledKernel(lane, heads, rows, steps, capacity, dim, cache) is not { } tiled)
+        {
+            return false;
+        }
+
+        LaunchTiled(tiled, lane, q, keys, values, position, y, null, heads, rows, steps, capacity, dim, scale, variant);
+        return true;
     }
 
     // No decoding lane of its own: the caller attends through the span kernel (causal from the position), whose keys split
