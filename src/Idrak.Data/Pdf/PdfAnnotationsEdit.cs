@@ -18,8 +18,11 @@ internal sealed class PdfPageEdits
     /// <summary>The annotations added.</summary>
     public List<PdfAnnotationDraft> Added { get; } = [];
 
-    /// <summary>The annotations removed, by their place in the page's /Annots.</summary>
-    public HashSet<int> Removed { get; } = [];
+    /// <summary>The annotations removed, by their place in the page's /Annots (sized by its count on the first), or null for none.</summary>
+    public bool[]? Removed { get; private set; }
+
+    /// <summary>How many places <see cref="Removed"/> marks.</summary>
+    public int RemovedCount { get; private set; }
 
     /// <summary>A page builder whose annotations are added too (content drawn over the page, or a page the editor adds).</summary>
     public PdfPageBuilder? Content { get; set; }
@@ -43,7 +46,24 @@ internal sealed class PdfPageEdits
     public Func<int, int> ImageNumber { get; set; } = n => n;
 
     /// <summary>Whether anything changes.</summary>
-    public bool Any => Added.Count > 0 || Removed.Count > 0 || Redacted is not null || Content?.Drafts.Count > 0;
+    public bool Any => Added.Count > 0 || RemovedCount > 0 || Redacted is not null || Content?.Drafts.Count > 0;
+
+    /// <summary>Marks the annotation at <paramref name="place"/> of the page's <paramref name="count"/> removed.</summary>
+    public void Remove(int place, int count)
+    {
+        var removed = Removed ??= new bool[Math.Max(count, place + 1)];
+        if (place >= removed.Length)
+        {
+            Array.Resize(ref removed, place + 1);
+            Removed = removed;
+        }
+
+        if (!removed[place])
+        {
+            removed[place] = true;
+            RemovedCount++;
+        }
+    }
 
     private IEnumerable<PdfAnnotationDraft> Drafts => Added.Concat(Content?.Drafts ?? []);
 
@@ -82,14 +102,16 @@ internal sealed class PdfPageEdits
         }
 
         PdfValue Link(int number) => Stand(source, number);
-        var removed = new HashSet<int>(Removed);
+        // The places left out: those removed and those redaction removed, each counted once.
+        bool Gone(int k) => (Removed is { } marked && k < marked.Length && marked[k]) || (Redacted is { } r && k < r.Annotations.Length && r.Annotations[k]);
+        int removed = RemovedCount;
         if (Redacted is { } redacted)
         {
             for (int k = 0; k < redacted.Annotations.Length; k++)
             {
-                if (redacted.Annotations[k])
+                if (redacted.Annotations[k] && !(Removed is { } marked && k < marked.Length && marked[k]))
                 {
-                    removed.Add(k);
+                    removed++;
                 }
             }
 
@@ -104,14 +126,14 @@ internal sealed class PdfPageEdits
         }
 
         var drafts = Drafts.ToList();
-        if (removed.Count > 0 || drafts.Count > 0)
+        if (removed > 0 || drafts.Count > 0)
         {
             var items = new List<PdfValue>();
             if (source.File.Resolve(page["Annots"u8]).AsArray is { } annots)
             {
                 for (int k = 0; k < annots.Count; k++)
                 {
-                    if (!removed.Contains(k))
+                    if (!Gone(k))
                     {
                         items.Add(annots[k]);
                     }
@@ -205,14 +227,14 @@ internal sealed partial class PdfEditor
         {
             if (file.Dictionary(annots![k]) is { } a && PdfAnnotations.Id(file, annots[k], a, page.Index, k) == id)
             {
-                edits.Removed.Add(k);
+                edits.Remove(k, annots.Count);
                 if (a["Popup"u8] is { IsReference: true } popup)
                 {
                     for (int p = 0; p < annots.Count; p++)
                     {
                         if (annots[p].IsReference && annots[p].AsReference.Number == popup.AsReference.Number)
                         {
-                            edits.Removed.Add(p);                             // its popup leaves with it
+                            edits.Remove(p, annots.Count);                    // its popup leaves with it
                         }
                     }
                 }

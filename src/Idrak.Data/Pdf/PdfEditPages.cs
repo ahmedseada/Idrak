@@ -16,8 +16,11 @@ internal readonly record struct PdfPageWrite(int Number, int Parent, int Rotatio
 /// <summary>A page's annotations changed by a form edit: widgets removed (the source's objects, by number) and added (new objects, numbered when written).</summary>
 internal sealed class PdfAnnotsEdit
 {
-    /// <summary>The source's annotation objects left out of the page's <c>/Annots</c>.</summary>
-    public HashSet<int> Removed { get; } = [];
+    /// <summary>The source's annotation objects left out of the page's <c>/Annots</c>, by number, or null for none.</summary>
+    public PdfObjectSet? Removed { get; private set; }
+
+    /// <summary>Leaves the source's object <paramref name="number"/> (of a file of <paramref name="count"/> objects) out.</summary>
+    public void Remove(int number, int count) => (Removed ??= new PdfObjectSet(count)).Add(number);
 
     /// <summary>New annotations added to it (each one's number, given when the document is written).</summary>
     public List<Func<int>> Added { get; } = [];
@@ -302,7 +305,7 @@ internal static class PdfEditPages
             // Annotations that cannot be read: the added ones alone.
         }
 
-        var kept = (array?.Items ?? []).Where(a => !(a.IsReference && annots.Removed.Contains(a.AsReference.Number))).ToList();
+        var kept = (array?.Items ?? []).Where(a => !(a.IsReference && annots.Removed is { } removed && removed.Contains(a.AsReference.Number))).ToList();
         if (kept.Count == 0 && annots.Added.Count == 0)
         {
             return;

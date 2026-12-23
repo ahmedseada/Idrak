@@ -715,7 +715,7 @@ internal sealed class PdfFormEditor
 
         foreach (int page in pages)
         {
-            (_editor.Pages[page].Annots ??= new PdfAnnotsEdit()).Removed.Add(widget.Number);
+            (_editor.Pages[page].Annots ??= new PdfAnnotsEdit()).Remove(widget.Number, _source.File.Xref.Count);
         }
 
         RemovedNumber(widget.Number);
