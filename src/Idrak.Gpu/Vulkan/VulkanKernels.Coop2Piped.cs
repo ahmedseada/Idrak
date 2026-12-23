@@ -1,0 +1,557 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+
+namespace Idrak.Gpu.Vulkan;
+
+// The cooperative_matrix2 prompt lanes staged ahead (VulkanBackend.Described.Prompt.cs' Coop2PipedLane, Coop2PipedTallLane and
+// Coop2HalfPipedLane): the int8 lane's products (VulkanKernels.DescribedCoop2.cs) and the float16 lane's
+// (VulkanKernels.Coop2Half.cs), the same operations in the same order (the same bits), each step's loads in flight while the
+// matrices run over the step before (VulkanKernels.Coop2Staged.cs' way). Per step of k (32 values of x's digits, or the
+// float16 lane's step) every invocation loads its words of the next step into registers (x's digits and its rows' factors,
+// or x's float16 terms; W's next pattern block where the next step starts one, its bytes joined into words as the lanes
+// stage them), the matrices run over the current step, then the registers are stored as the next step: x in two stages, one
+// barrier a step. W's pattern block is staged once a block: in two stages where a pattern block is one step (its words then
+// stored beside x's, under the same barrier), else in one, stored after the barrier that ends the block's last reads and
+// followed by a second barrier (once a pattern block). The stages' halves are chosen at run time and passed to the
+// per-element functions as an operand. After the last step the same workgroup words hold each tile's sums on their way to
+// y. Rows past m and n are zeros, staged so: nothing is read past a storage.
+//
+// Workgroup words: two stages of x (the int8 lane's [digit][row][8 words + padding], then its rows' scales, then with
+// minimums its rows' chunk sums; the float16 lane's [term][row][step words + padding]), then W's one or two stages
+// ([row][the block's words + 1]).
+internal static partial class VulkanKernels
+{
+    /// <summary>The cooperative_matrix2 int8 lane staged ahead's kernel name.</summary>
+    internal static string Coop2PipedTileName(VulkanReader reader, Coop2Spec spec) => string.Create(CultureInfo.InvariantCulture,
+        $"prompt_coop2p_s8_{reader.Description.KeyNumber:x8}_{Coop2Edge * spec.RowTiles}x{Coop2Edge}_t{spec.Threads}_d{reader.Narrow?.Digits ?? 0}");
+
+    /// <summary>The cooperative_matrix2 float16 lane staged ahead's kernel name.</summary>
+    internal static string Coop2HalfPipedTileName(VulkanReader reader, Coop2HalfSpec spec) => string.Create(CultureInfo.InvariantCulture,
+        $"prompt_coop2p_h_{reader.Description.KeyNumber:x8}_{Coop2Edge}x{Coop2Edge}_t{spec.Threads}_x{reader.Half?.XTerms ?? 0}_d{reader.Half?.Depth ?? 0}");
+
+    /// <summary>
+    /// The cooperative_matrix2 int8 lane staged ahead (one product's rows; one or two tiles of 64 rows of x): the bindings and
+    /// push constants of <see cref="Coop2Tile"/>, its products' bits.
+    /// </summary>
+    internal static SpirvKernel Coop2PipedTile(VulkanReader reader, Coop2Spec spec)
+    {
+        var narrow = reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader));
+        if (spec.RowTiles is < 1 or > 2 || spec.Grouped)
+        {
+            throw new ArgumentOutOfRangeException(nameof(spec), spec, "One or two tiles of 64 rows of x, of one product's rows.");
+        }
+
+        bool mins = reader.MinStep > 0;
+        int digits = narrow.Digits, chunk = narrow.Chunk, parts = XDigitFormat.Block / chunk, runs = reader.PatternValues / XDigitFormat.Block;
+        int chunks = runs * parts, threads = spec.Threads, pattern = reader.PatternValues, patternBytes = reader.PatternBytes;
+        int blockWords = (patternBytes + 3) / 4, wStride = blockWords + 1, tiles = spec.RowTiles, rows = Coop2Edge * tiles;
+        const int Edge = Coop2Edge, BlockWords = XDigitFormat.Block / 4, Stride = BlockWords + CoopPadWords, Depth = XDigitFormat.Block;
+        int scaleAt = digits * rows * Stride, sumAt = scaleAt + rows, xStage = sumAt + (mins ? rows * parts : 0);
+        int wStages = runs == 1 ? 2 : 1, wAt = 2 * xStage, wWords = Edge * wStride;
+        int xTotal = digits * rows * BlockWords, wTotal = Edge * blockWords;
+        var scope = MatrixScope.Workgroup;
+        var k = new KernelBuilder(Coop2PipedTileName(reader, spec), threads);
+        var (xDigits, xScales) = (k.Buffer("digits"), k.Buffer("scales"));
+        var xSums = mins ? k.Buffer("sums") : null;
+        var (w, y) = (k.Buffer("w"), k.Buffer("y"));
+        var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
+        var rowBytes = k.PushUInt("row_bytes");
+        var rowsOf = ProductRows.Of(k, m, false);
+        var split = KSplit.Of(k, depth / pattern, false);
+        var stages = k.SharedWords("stages", Math.Max(wAt + wStages * wWords, Edge * Edge));
+        var tables = reader.Tables(k, k.LocalX, threads);
+        var places = reader.PlaceTables(k, k.LocalX, threads);
+        uint aType = k.MatrixType(Edge, Depth, MatrixUse.A, MatrixComponent.SByte, scope), bType = k.MatrixType(Depth, Edge, MatrixUse.B, MatrixComponent.SByte, scope);
+        uint intType = k.MatrixType(Edge, Edge, MatrixUse.Accumulator, MatrixComponent.Int, scope), floatType = k.MatrixType(Edge, Edge, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        float unshift = MathF.ScaleB(1f, -narrow.Shift) / (digits == 2 ? 254f : 1f);
+
+        // The per-element functions, Coop2Tile's over the staged words of the current stages (W's first word, and x's
+        // stage for the factors, passed as operands).
+        ScalarKind[] byteElement = [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.SByte, ScalarKind.Int];
+        ScalarKind[] floatElement = [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float, ScalarKind.Int, ScalarKind.Int];
+        var decode = new uint[runs];
+        for (int s = 0; s < runs; s++)
+        {
+            int run = s;
+            decode[s] = k.Function(ScalarKind.SByte, byteElement, p =>
+            {
+                var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], (p[1] * wStride).AsInt() + p[3]), tables, places);
+                return k.Convert(block.Int8InRun(p[0], Depth * run, Depth)!.Value.Code, ScalarKind.SByte);
+            });
+        }
+
+        var halves = new uint[parts > 1 ? parts : 0];
+        for (int part = 0; part < halves.Length; part++)
+        {
+            int half = part;
+            halves[part] = k.Function(ScalarKind.SByte, [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.SByte], p => k.Select((p[0] / chunk).Eq(half), p[2], k.Constant(ScalarKind.SByte, 0L)));
+        }
+
+        var apply = new uint[tiles, chunks];
+        for (int t = 0; t < tiles; t++)
+        {
+            for (int c = 0; c < chunks; c++)
+            {
+                int at = c, part = c % parts, first = t * Edge;
+                apply[t, c] = k.Function(ScalarKind.Float, floatElement, p =>
+                {
+                    var (row, column) = ((first == 0 ? p[0] : p[0] + first).AsInt(), p[1]);
+                    var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], (column * wStride).AsInt() + p[3]), tables);
+                    var term = k.MulRounded(p[2], stages[p[4] + scaleAt + row].AsFloat());
+                    if (block.ScaleProduct(at * chunk) is { } scale)
+                    {
+                        term = k.MulRounded(term, scale);
+                    }
+
+                    if (mins)
+                    {
+                        var shifted = k.MulRounded(block.MinProduct(at * chunk)!.Value, stages[p[4] + sumAt + row * parts + part].AsFloat());
+                        term = reader.Description.MinsAdded ? k.AddRounded(term, shifted) : k.AddRounded(term, -shifted);
+                    }
+
+                    return term;
+                });
+            }
+        }
+
+        uint zero = k.MatrixFilled(intType, k.Int(0)), zeroB = k.MatrixFilled(bType, k.Constant(ScalarKind.SByte, 0L));
+        uint radix = digits > 1 ? k.MatrixFilled(intType, k.Int(254)) : 0;
+        var sums = new uint[tiles];
+        for (int t = 0; t < tiles; t++)
+        {
+            sums[t] = k.MatrixLocal(floatType);
+            k.MatrixSet(sums[t], k.MatrixFilled(floatType, k.Float(0f)));
+        }
+
+        var tid = k.LocalX;
+        var (m0, n0) = (k.GroupY * rows, k.GroupX * Edge);
+        var xRegs = Registers(k, (xTotal + threads - 1) / threads, k.UInt(0));
+        var scaleRegs = Registers(k, (rows + threads - 1) / threads, k.Float(0f));
+        var sumRegs = Registers(k, mins ? scaleRegs.Length * parts : 0, k.Float(0f));
+        var wRegs = Registers(k, (wTotal + threads - 1) / threads, k.UInt(0));
+
+        // x's digits of the step at value `at` of k and its rows' scales (and chunk sums) into the registers (zeros past m).
+        void LoadX(Val at)
+        {
+            for (int p = 0; p < xRegs.Length; p++)
+            {
+                int pp = p;
+                var l = tid + p * threads;
+                var (d, r, j) = (l / (rows * BlockWords), (l / BlockWords) % rows, l % BlockWords);
+                xRegs[p].V = k.UInt(0);
+                k.If(Inside(k, tid, p, threads, xTotal) & (m0 + r < rowsOf.Count), () => xRegs[pp].V = xDigits.UInt(((d * m + rowsOf.Row(m0 + r)) * depth + at) / 4 + j));
+            }
+
+            for (int p = 0; p < scaleRegs.Length; p++)
+            {
+                int pp = p;
+                var r = tid + p * threads;
+                scaleRegs[p].V = k.Float(0f);
+                for (int part = 0; part < (mins ? parts : 0); part++)
+                {
+                    sumRegs[p * parts + part].V = k.Float(0f);
+                }
+
+                k.If(Inside(k, tid, p, threads, rows) & (m0 + r < rowsOf.Count), () =>
+                {
+                    var row = rowsOf.Row(m0 + r);
+                    scaleRegs[pp].V = xScales[row * (depth / Depth) + at / Depth];
+                    for (int part = 0; part < (mins ? parts : 0); part++)
+                    {
+                        sumRegs[pp * parts + part].V = xSums![row * (depth / chunk) + at / chunk + part];
+                    }
+                });
+            }
+        }
+
+        // The registers into x's stage at word `stage`: the digits as loaded, each row's scale times the unshift, and with
+        // minimums its scale times each chunk sum.
+        void StoreX(Val stage)
+        {
+            for (int p = 0; p < xRegs.Length; p++)
+            {
+                int pp = p;
+                var l = tid + p * threads;
+                var (d, r, j) = (l / (rows * BlockWords), (l / BlockWords) % rows, l % BlockWords);
+                k.If(Inside(k, tid, p, threads, xTotal), () => stages[stage + (d * rows + r) * Stride + j] = xRegs[pp].V);
+            }
+
+            for (int p = 0; p < scaleRegs.Length; p++)
+            {
+                int pp = p;
+                var r = tid + p * threads;
+                k.If(Inside(k, tid, p, threads, rows), () =>
+                {
+                    stages[stage + scaleAt + r] = k.MulRounded(scaleRegs[pp].V, k.Float(unshift));
+                    for (int part = 0; part < (mins ? parts : 0); part++)
+                    {
+                        stages[stage + sumAt + r * parts + part] = k.MulRounded(scaleRegs[pp].V, sumRegs[pp * parts + part].V);
+                    }
+                });
+            }
+        }
+
+        void LoadW(Val block) => LoadBlocks(k, wRegs, tid, threads, blockWords, n0, n, rowBytes, block, patternBytes, w);
+
+        void StoreW(Val stage) => StoreBlocks(k, wRegs, tid, threads, blockWords, wStride, stage, stages);
+
+        // The matrices over the step of run `s` of a pattern block: x's stage at word `xStage0`, W's at `wStage0`.
+        void Products(Val xStage0, Val wStage0, int s)
+        {
+            uint b = k.MatrixPerElement(bType, zeroB, decode[s], wStage0.Id);
+            for (int t = 0; t < tiles; t++)
+            {
+                var a = new uint[digits];
+                for (int d = 0; d < digits; d++)
+                {
+                    a[d] = k.MatrixLoad(aType, stages, xStage0 + (d * rows + t * Edge) * Stride, Stride);
+                }
+
+                for (int part = 0; part < parts; part++)
+                {
+                    uint bPart = parts > 1 ? k.MatrixPerElement(bType, b, halves[part]) : b;
+                    uint? joined = null;
+                    for (int d = 0; d < digits; d++)
+                    {
+                        uint product = k.MatrixProduct(intType, a[d], bPart, zero, signedComponents: true);
+                        joined = joined is { } high ? k.MatrixSum(intType, k.MatrixTimes(intType, high, radix, integer: true), product, integer: true) : product;
+                    }
+
+                    uint floats = k.MatrixConvert(floatType, joined!.Value, ScalarKind.Int, ScalarKind.Float);
+                    uint scaled = k.MatrixPerElement(floatType, floats, apply[t, s * parts + part], wStage0.Id, xStage0.Id);
+                    k.MatrixSet(sums[t], k.MatrixSum(floatType, k.MatrixValue(sums[t], floatType), scaled));
+                }
+            }
+        }
+
+        rowsOf.Body(m0, () =>
+        {
+            k.If(split.First < split.Last, () =>
+            {
+                LoadX(split.First * pattern);
+                LoadW(split.First);
+                StoreX(k.Int(0));
+                StoreW(k.Int(wAt));
+                k.Barrier();
+            });
+
+            k.For(split.First, split.Last, 1, block =>
+            {
+                var index = block - split.First;
+                var wStage0 = wStages == 2 ? (index & 1) * wWords + wAt : k.Int(wAt);
+                var more = block + 1 < split.Last;
+                for (int s = 0; s < runs; s++)
+                {
+                    var half = (index * runs + s) & 1;
+                    bool last = s == runs - 1;
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            LoadX((block + 1) * pattern);
+                            LoadW(block + 1);
+                        });
+                    }
+                    else
+                    {
+                        LoadX(block * pattern + Depth * (s + 1));
+                    }
+
+                    Products(half * xStage, wStage0, s);
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreX((half ^ 1) * xStage);
+                            if (wStages == 2)
+                            {
+                                StoreW(((index + 1) & 1) * wWords + wAt);
+                            }
+                        });
+                    }
+                    else
+                    {
+                        StoreX((half ^ 1) * xStage);
+                    }
+
+                    k.Barrier();
+                    if (last && wStages == 1)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreW(k.Int(wAt));                            // after the block's last reads of W
+                            k.Barrier();
+                        });
+                    }
+                }
+            });
+
+            // Each tile's sums through the same workgroup words, consecutive invocations along a row.
+            for (int t = 0; t < tiles; t++)
+            {
+                if (t > 0)
+                {
+                    k.Barrier();                                              // the tile before is written out first
+                }
+
+                int first = t * Edge;
+                k.MatrixStore(sums[t], floatType, stages, k.Int(0), Edge);
+                k.Barrier();
+                k.For(tid, k.Int(Edge * Edge), threads, l =>
+                {
+                    var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
+                    if (first > 0)
+                    {
+                        r = r + first;
+                    }
+
+                    k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = stages[l].AsFloat());
+                });
+            }
+        });
+
+        return k.Build();
+    }
+
+    /// <summary>
+    /// The cooperative_matrix2 float16 lane staged ahead: the bindings and push constants of <see cref="Coop2HalfTile"/>, its
+    /// products' bits.
+    /// </summary>
+    internal static SpirvKernel Coop2HalfPipedTile(VulkanReader reader, Coop2HalfSpec spec)
+    {
+        var half = reader.Half ?? throw new ArgumentException("No float16 reading of the description.", nameof(reader));
+        int step = half.Depth, steps = reader.PatternValues / step, terms = half.XTerms, threads = spec.Threads, pattern = reader.PatternValues;
+        int patternBytes = reader.PatternBytes, blockWords = (patternBytes + 3) / 4, wStride = blockWords + 1;
+        int stepWords = step / 2, xStride = stepWords + CoopPadWords;
+        const int Edge = Coop2Edge;
+        int xStage = terms * Edge * xStride, wStages = steps == 1 ? 2 : 1, wAt = 2 * xStage, wWords = Edge * wStride;
+        int xTotal = terms * Edge * stepWords, wTotal = Edge * blockWords;
+        var scope = MatrixScope.Workgroup;
+        var k = new KernelBuilder(Coop2HalfPipedTileName(reader, spec), threads);
+        var (xTerms, xScales) = (k.Buffer("terms"), k.Buffer("scales"));
+        var (w, y) = (k.Buffer("w"), k.Buffer("y"));
+        var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
+        var rowBytes = k.PushUInt("row_bytes");
+        var rowWords = k.PushInt("row_words");
+        var rowsOf = ProductRows.Of(k, m, false);
+        var split = KSplit.Of(k, depth / pattern, false);
+        var stages = k.SharedWords("stages", Math.Max(wAt + wStages * wWords, Edge * Edge));
+        var tables = reader.Tables(k, k.LocalX, threads);
+        var places = reader.PlaceTables(k, k.LocalX, threads);
+        uint aType = k.MatrixType(Edge, step, MatrixUse.A, MatrixComponent.Half, scope), bType = k.MatrixType(step, Edge, MatrixUse.B, MatrixComponent.Half, scope);
+        uint floatType = k.MatrixType(Edge, Edge, MatrixUse.Accumulator, MatrixComponent.Float, scope);
+        float unshift = MathF.ScaleB(1f, -reader.Narrow!.Shift);
+
+        // The per-element functions, Coop2HalfTile's over the current stage of W (its first word passed as an operand).
+        var decode = new uint[steps];
+        for (int s = 0; s < steps; s++)
+        {
+            int at = s * step;
+            decode[s] = k.Function(ScalarKind.Half, [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Half, ScalarKind.Int], p =>
+            {
+                var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], (p[1] * wStride).AsInt() + p[3]), tables, places);
+                return k.Convert(block.Int8InRun(p[0], at, step)!.Value.Code, ScalarKind.Half);
+            });
+        }
+
+        uint apply = k.Function(ScalarKind.Float, [ScalarKind.UInt, ScalarKind.UInt, ScalarKind.Float, ScalarKind.Int], p =>
+        {
+            var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], (p[1] * wStride).AsInt() + p[3]), tables);
+            return k.MulRounded(p[2], k.MulRounded(block.ScaleProduct(0)!.Value, k.Float(unshift)));
+        });
+
+        uint zero = k.MatrixFilled(floatType, k.Float(0f)), zeroB = k.MatrixFilled(bType, k.Constant(ScalarKind.Half, 0.0));
+        uint sums = k.MatrixLocal(floatType), blockSums = k.MatrixLocal(floatType);
+        k.MatrixSet(sums, zero);
+        var tid = k.LocalX;
+        var (m0, n0) = (k.GroupY * Edge, k.GroupX * Edge);
+        var xRegs = Registers(k, (xTotal + threads - 1) / threads, k.UInt(0));
+        var wRegs = Registers(k, (wTotal + threads - 1) / threads, k.UInt(0));
+
+        // x's terms of the step at value `at` of k into the registers (zeros past m).
+        void LoadX(Val at)
+        {
+            for (int p = 0; p < xRegs.Length; p++)
+            {
+                int pp = p;
+                var l = tid + p * threads;
+                var (q, r, j) = (l / (Edge * stepWords), (l / stepWords) % Edge, l % stepWords);
+                xRegs[p].V = k.UInt(0);
+                k.If(Inside(k, tid, p, threads, xTotal) & (m0 + r < rowsOf.Count), () => xRegs[pp].V = xTerms.UInt((q * m + rowsOf.Row(m0 + r)) * rowWords + at / 2 + j));
+            }
+        }
+
+        void StoreX(Val stage)
+        {
+            for (int p = 0; p < xRegs.Length; p++)
+            {
+                int pp = p;
+                var l = tid + p * threads;
+                var (q, r, j) = (l / (Edge * stepWords), (l / stepWords) % Edge, l % stepWords);
+                k.If(Inside(k, tid, p, threads, xTotal), () => stages[stage + (q * Edge + r) * xStride + j] = xRegs[pp].V);
+            }
+        }
+
+        void LoadW(Val block) => LoadBlocks(k, wRegs, tid, threads, blockWords, n0, n, rowBytes, block, patternBytes, w);
+
+        void StoreW(Val stage) => StoreBlocks(k, wRegs, tid, threads, blockWords, wStride, stage, stages);
+
+        // The matrices over step `s` of a pattern block (x's stage at word `xStage0`, W's at `wStage0`): the block sum from
+        // zero at its first step, the block's scales applied once at its last and added to the sums.
+        void Products(Val xStage0, Val wStage0, int s)
+        {
+            if (s == 0)
+            {
+                k.MatrixSet(blockSums, zero);
+            }
+
+            uint b = k.MatrixPerElement(bType, zeroB, decode[s], wStage0.Id);
+            for (int q = terms - 1; q >= 0; q--)                              // the smallest term first
+            {
+                uint a = k.MatrixLoad(aType, stages, xStage0 + q * Edge * xStride, xStride);
+                k.MatrixSet(blockSums, k.MatrixProduct(floatType, a, b, k.MatrixValue(blockSums, floatType)));
+            }
+
+            if (s == steps - 1)
+            {
+                uint scaled = k.MatrixPerElement(floatType, k.MatrixValue(blockSums, floatType), apply, wStage0.Id);
+                k.MatrixSet(sums, k.MatrixSum(floatType, k.MatrixValue(sums, floatType), scaled));
+            }
+        }
+
+        rowsOf.Body(m0, () =>
+        {
+            k.If(split.First < split.Last, () =>
+            {
+                LoadX(split.First * pattern);
+                LoadW(split.First);
+                StoreX(k.Int(0));
+                StoreW(k.Int(wAt));
+                k.Barrier();
+            });
+
+            k.For(split.First, split.Last, 1, block =>
+            {
+                var index = block - split.First;
+                var wStage0 = wStages == 2 ? (index & 1) * wWords + wAt : k.Int(wAt);
+                var more = block + 1 < split.Last;
+                for (int s = 0; s < steps; s++)
+                {
+                    var stageHalf = (index * steps + s) & 1;
+                    bool last = s == steps - 1;
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            LoadX((block + 1) * pattern);
+                            LoadW(block + 1);
+                        });
+                    }
+                    else
+                    {
+                        LoadX(block * pattern + step * (s + 1));
+                    }
+
+                    Products(stageHalf * xStage, wStage0, s);
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreX((stageHalf ^ 1) * xStage);
+                            if (wStages == 2)
+                            {
+                                StoreW(((index + 1) & 1) * wWords + wAt);
+                            }
+                        });
+                    }
+                    else
+                    {
+                        StoreX((stageHalf ^ 1) * xStage);
+                    }
+
+                    k.Barrier();
+                    if (last && wStages == 1)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreW(k.Int(wAt));                            // after the block's last reads of W
+                            k.Barrier();
+                        });
+                    }
+                }
+            });
+
+            // The sums through the same workgroup words, consecutive invocations along a row, each row's power of two undone.
+            k.MatrixStore(sums, floatType, stages, k.Int(0), Edge);
+            k.Barrier();
+            k.For(tid, k.Int(Edge * Edge), threads, l =>
+            {
+                var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
+                k.If((r < rowsOf.Count) & (c < n), () =>
+                {
+                    var row = rowsOf.Row(r);
+                    y[split.Row(row, m) * n + c] = stages[l].AsFloat() / xScales[row];
+                });
+            });
+        });
+
+        return k.Build();
+    }
+
+    // `count` registers of the invocation, each starting at `initial`.
+    private static Var[] Registers(KernelBuilder k, int count, Val initial)
+    {
+        var registers = new Var[count];
+        for (int i = 0; i < count; i++)
+        {
+            registers[i] = k.Local(initial);
+        }
+
+        return registers;
+    }
+
+    // Whether slot `p` of the invocation (its element tid + p · threads) is among `total` (constant true where every
+    // invocation's slot is).
+    private static Val Inside(KernelBuilder k, Val tid, int p, int threads, int total) =>
+        (p + 1) * threads <= total ? k.Bool(true) : tid + p * threads < total;
+
+    // W's pattern block `block` of the workgroup's 64 rows (from row n0) into the registers, a word a slot ([row][word]): each
+    // word joined from the storage's two where the block does not start on one (as the lanes stage it), zeros past n.
+    private static void LoadBlocks(KernelBuilder k, Var[] registers, Val tid, int threads, int blockWords, Val n0, Val n, Val rowBytes, Val block,
+        int patternBytes, Buf w)
+    {
+        int total = Coop2Edge * blockWords;
+        for (int p = 0; p < registers.Length; p++)
+        {
+            int pp = p;
+            var l = tid + p * threads;
+            var (c, j) = (l / blockWords, l % blockWords);
+            var row = n0 + c;
+            registers[p].V = k.UInt(0);
+            k.If(Inside(k, tid, p, threads, total) & (row < n), () =>
+            {
+                var start = row.ToUInt() * rowBytes + block.ToUInt() * k.UInt((uint)patternBytes);
+                var (first, last) = (start >> 2, (start + k.UInt((uint)(patternBytes - 1))) >> 2);
+                var shift = (start & k.UInt(3u)) << 3;
+                var low = w.UInt(first + j.ToUInt()).ShiftRight(shift);
+                var high = (w.UInt(k.Min(first + j.ToUInt() + k.UInt(1), last)) << 1).ShiftLeft(k.UInt(31) - shift);
+                registers[pp].V = low | high;
+            });
+        }
+    }
+
+    // The registers LoadBlocks filled into W's stage at word `stage` ([row][the block's words + 1]).
+    private static void StoreBlocks(KernelBuilder k, Var[] registers, Val tid, int threads, int blockWords, int wStride, Val stage, SharedWords stages)
+    {
+        int total = Coop2Edge * blockWords;
+        for (int p = 0; p < registers.Length; p++)
+        {
+            int pp = p;
+            var l = tid + p * threads;
+            var (c, j) = (l / blockWords, l % blockWords);
+            k.If(Inside(k, tid, p, threads, total), () => stages[stage + c * wStride + j] = registers[pp].V);
+        }
+    }
+}

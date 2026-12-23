@@ -18,7 +18,127 @@ internal abstract partial class Tests
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
+        ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read; patterns of one and of several steps, rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2PipedLanes),
     ];
+
+    // The cooperative_matrix2 lanes staged ahead (VulkanKernels.Coop2Piped.cs) against the lanes they stage: each staged way
+    // and the unstaged way of its form and splits (the int8 lane over the other tile where its own is not offered: an int8
+    // product's sums are the same integers whatever its tile) over the same x and W, every output the same bits.
+    internal static void VulkanCoop2PipedLanes(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var random = new Random(41);
+        var ran = new List<string>();
+        const int M = 67, N = 72;
+        foreach (var type in BuiltInTypes.All.Types)
+        {
+            if (backend.ReaderOf(type.Description) is not { } reader)
+            {
+                continue;
+            }
+
+            int k = (768 + reader.PatternValues - 1) / reader.PatternValues * reader.PatternValues;
+            var lanes = backend.Coop2LanesForTests(type.Description, k);
+            if (!lanes.Any(l => l.Piped))
+            {
+                continue;
+            }
+
+            var xs = new float[M * k];
+            for (int i = 0; i < xs.Length; i++)
+            {
+                int row = i / k;
+                xs[i] = (float)(random.NextDouble() * 2 - 1) * (row == 1 && i % k % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f);
+            }
+
+            long bytes = type.ByteCount((long)N * k);
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            if (type.Unwritable is null)
+            {
+                var values = new float[N * k];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    values[i] = (float)(random.NextDouble() * 2 - 1);
+                }
+
+                type.Write(values, stored.AsSpan(0, (int)bytes));
+            }
+            else
+            {
+                random.NextBytes(stored.AsSpan(0, (int)bytes));
+            }
+
+            var made = new List<Storage>();
+            try
+            {
+                var xV = backend.Allocate(xs.Length, zeroed: false);
+                made.Add(xV);
+                backend.Upload(xs, xV);
+                var wV = backend.Allocate(type, (long)N * k, zeroed: false);
+                made.Add(wV);
+                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), wV);
+                var yV = backend.Allocate(M * N, zeroed: true);
+                made.Add(yV);
+                float[] Run(int way, string what)
+                {
+                    backend.Upload(new float[M * N], yV);
+                    Check(backend.StoredProductWay(way, xV, wV, yV, M, N, k) is not null, $"{type.Name}: {what} ran");
+                    var got = new float[M * N];
+                    backend.Download(yV, got);
+                    return got;
+                }
+
+                int pairs = 0;
+                foreach (var (way, form, piped, splits) in lanes)
+                {
+                    if (!piped)
+                    {
+                        continue;
+                    }
+
+                    string what = $"the {(form == 3 ? "float16 lane" : $"int8 lane over {form} tile{(form == 1 ? "" : "s")} of x's rows")} staged ahead, k in {splits}";
+                    var unstaged = lanes.Where(l => !l.Piped && l.Splits == splits && (l.Form == form || form < 3 && l.Form < 3)).OrderBy(l => l.Form == form ? 0 : 1).ToArray();
+                    Check(unstaged.Length > 0, $"{type.Name}: {what}: no unstaged lane of its form and splits offered");
+                    if (unstaged.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    var want = Run(unstaged[0].Way, $"the lane {what} stages");
+                    var got = Run(way, what);
+                    int differ = 0;
+                    for (int i = 0; i < got.Length; i++)
+                    {
+                        differ += BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(want[i]) ? 1 : 0;
+                    }
+
+                    Check(differ == 0, $"{type.Name}: {what} differs from the unstaged lane in {differ} of {got.Length} outputs");
+                    pairs++;
+                }
+
+                ran.Add($"{type.Name} ({pairs})");
+            }
+            finally
+            {
+                foreach (var s in made)
+                {
+                    s.Release();
+                }
+            }
+        }
+
+        if (ran.Count == 0)
+        {
+            Skip($"{device}: no cooperative_matrix2 lane staged ahead here (no workgroup-scope int8 or float16 shape, or IDRAK_VULKAN_HIDE coop2 or coop2piped)");
+        }
+
+        Console.WriteLine($"    {device}: the staged lanes gave their lanes' bits for {ran.Count} types (staged ways each): {string.Join(", ", ran)}");
+    }
 
     // A fresh backend of the device measures a prompt shape of a stored type from nothing (no choice known, no file): its
     // candidates' pipelines built side by side before their first runs (counted), every pipeline the measurement built one
