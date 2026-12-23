@@ -331,9 +331,14 @@ internal sealed partial class PdfPageBuilder : IDocumentPageBuilder
     // its colours set unless it is hidden.
     private bool Start(PdfSyntax content, PdfWriterFont font, ReadOnlySpan<DocumentGlyph> glyphs, string text, DocumentTextMode mode, DocumentColour colour)
     {
-        if (!_fonts.Contains(font))
+        if (!ReferenceEquals(font.ListedBy, this))
         {
-            _fonts.Add(font);
+            if (!_fonts.Contains(font))                                        // listed by another page since (or never): walked once here
+            {
+                _fonts.Add(font);
+            }
+
+            font.ListedBy = this;
         }
 
         bool plain = font.Map(glyphs, text);

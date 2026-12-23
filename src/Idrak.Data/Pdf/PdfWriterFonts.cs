@@ -50,6 +50,9 @@ internal sealed class PdfWriterFont
 
     public IFontFace Face { get; }
 
+    /// <summary>The page builder that last listed it among its page's fonts: what a page checks before it walks its list.</summary>
+    public object? ListedBy { get; set; }
+
     /// <summary>The Type0 font's object number (an editor gives it when it saves).</summary>
     public int Number { get; set; }
 

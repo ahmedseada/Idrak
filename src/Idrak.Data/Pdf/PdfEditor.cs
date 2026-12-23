@@ -57,7 +57,9 @@ internal sealed partial class PdfEditor : IDocumentEditor
     private readonly List<PdfEditPage> _pages = [];
     private readonly List<PdfSignRequest> _signatures = [];
     private Stream _destination;
-    private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use (a face found by reference)
+    private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use
+    private readonly PdfRuns<IFontFace, PdfWriterFont> _byFace = PdfRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
+    private PdfWriterFont? _lastFont;                                          // the font last asked for: runs mostly repeat a face
     private readonly List<(ImageData? Image, DocumentImageEncoding Encoding, int Number)> _images = [];
     private DocumentInfo? _info;
     private DocumentEncryption? _encryption;
@@ -357,17 +359,19 @@ internal sealed partial class PdfEditor : IDocumentEditor
     /// <summary>The face's font in the edited document, made on its first use (numbered and written when it is saved).</summary>
     public PdfWriterFont Font(IFontFace face)
     {
-        foreach (var held in _fontOrder)
+        if (_lastFont is { } last && ReferenceEquals(last.Face, face))
         {
-            if (ReferenceEquals(held.Face, face))
-            {
-                return held;
-            }
+            return last;
         }
 
-        var font = new PdfWriterFont(face, 0, _fontOrder.Count + 1);
-        _fontOrder.Add(font);
-        return font;
+        if (!_byFace.TryGetValue(face, out var font))
+        {
+            font = new PdfWriterFont(face, 0, _fontOrder.Count + 1);
+            _byFace.Add(face, font);
+            _fontOrder.Add(font);
+        }
+
+        return _lastFont = font;
     }
 
     /// <summary>Takes <paramref name="image"/> for the document (written when it is saved); the number a page's resources name it by until then.</summary>

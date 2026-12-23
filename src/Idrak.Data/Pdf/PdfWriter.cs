@@ -90,8 +90,9 @@ internal sealed partial class PdfDocumentBuilder : IDocumentBuilder
     private DocumentEncryption? _encryption;
     private readonly bool _classic;
     private readonly List<int> _pages = [];
-    private readonly Dictionary<IFontFace, PdfWriterFont> _fonts = new(ReferenceEqualityComparer.Instance);
-    private readonly List<PdfWriterFont> _fontOrder = [];
+    private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use
+    private readonly PdfRuns<IFontFace, PdfWriterFont> _byFace = PdfRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
+    private PdfWriterFont? _lastFont;                                          // the font last asked for: runs mostly repeat a face
     private readonly List<(string Name, byte[] Key, int Spec)> _attachments = [];
     private PdfPageBuilder? _page;
     private (PdfDocument Document, int Index)? _copied;                       // the page in hand is a copy of this one
@@ -345,14 +346,19 @@ internal sealed partial class PdfDocumentBuilder : IDocumentBuilder
     /// <summary>The face's font in this document, made on its first use (its Type0 font's number taken now, its objects written at the end).</summary>
     internal PdfWriterFont Font(IFontFace face)
     {
-        if (!_fonts.TryGetValue(face, out var font))
+        if (_lastFont is { } last && ReferenceEquals(last.Face, face))
+        {
+            return last;
+        }
+
+        if (!_byFace.TryGetValue(face, out var font))
         {
             font = new PdfWriterFont(face, _file.Allocate(), _fontOrder.Count + 1);
-            _fonts.Add(face, font);
+            _byFace.Add(face, font);
             _fontOrder.Add(font);
         }
 
-        return font;
+        return _lastFont = font;
     }
 
     /// <summary>Writes <paramref name="image"/> to the file now as an image XObject; its object number.</summary>
