@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 
@@ -18,7 +17,10 @@ namespace Idrak.Audio.Plugins.Vits;
 /// </summary>
 public sealed class UromanArabicRomanizer : ITextRomanizer
 {
-    private static readonly FrozenDictionary<int, string> Map = Parse(UromanArabicTable.Entries);
+    // The romanisations by code point, from the start of each block the table holds: the Arabic blocks (U+0600 to U+08FF)
+    // and the presentation forms (U+FB00 to U+FEFF); null where uroman leaves the code point as it is.
+    private const int ArabicStart = 0x600, FormsStart = 0xFB00;
+    private static readonly (string?[] Arabic, string?[] Forms) Map = Parse(UromanArabicTable.Entries);
     private static readonly (int[] Source, string Target, char Where)[] Rules = ParseRules(UromanArabicTable.Rules);
 
     /// <summary>The uroman version the table was made from.</summary>
@@ -28,7 +30,7 @@ public sealed class UromanArabicRomanizer : ITextRomanizer
     public string Name => VitsPlugin.UromanArabic;
 
     /// <inheritdoc />
-    public bool Covers(Rune rune) => Map.ContainsKey(rune.Value);
+    public bool Covers(Rune rune) => Roman(rune.Value) is not null;
 
     /// <inheritdoc />
     public string Romanize(string text)
@@ -52,7 +54,7 @@ public sealed class UromanArabicRomanizer : ITextRomanizer
             }
 
             var rune = runes[i++];
-            if (Map.TryGetValue(rune.Value, out string? roman))
+            if (Roman(rune.Value) is { } roman)
             {
                 builder.Append(roman);
             }
@@ -64,6 +66,12 @@ public sealed class UromanArabicRomanizer : ITextRomanizer
 
         return builder.ToString();
     }
+
+    // What uroman writes for code point `value`, or null where it leaves it as it is.
+    private static string? Roman(int value) =>
+        (uint)(value - ArabicStart) < (uint)Map.Arabic.Length ? Map.Arabic[value - ArabicStart]
+        : (uint)(value - FormsStart) < (uint)Map.Forms.Length ? Map.Forms[value - FormsStart]
+        : null;
 
     // The longest sequence rule that matches at `at` and whose place in the word holds.
     private static (int[] Source, string Target, char Where)? Sequence(List<Rune> runes, int at)
@@ -113,9 +121,10 @@ public sealed class UromanArabicRomanizer : ITextRomanizer
         return [.. parsed];
     }
 
-    private static FrozenDictionary<int, string> Parse(string entries)
+    // The table's lines (a code point in hexadecimal, a tab, its romanisation), a later line over an earlier one.
+    private static (string?[] Arabic, string?[] Forms) Parse(string entries)
     {
-        var map = new Dictionary<int, string>();
+        string?[] arabic = new string?[0x900 - ArabicStart], forms = new string?[0xFF00 - FormsStart];
         foreach (var line in entries.AsSpan().EnumerateLines())
         {
             if (line.IsEmpty)
@@ -124,9 +133,22 @@ public sealed class UromanArabicRomanizer : ITextRomanizer
             }
 
             int tab = line.IndexOf('\t');
-            map[int.Parse(line[..tab], NumberStyles.HexNumber, CultureInfo.InvariantCulture)] = line[(tab + 1)..].ToString();
+            int value = int.Parse(line[..tab], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            string roman = line[(tab + 1)..].ToString();
+            if ((uint)(value - ArabicStart) < (uint)arabic.Length)
+            {
+                arabic[value - ArabicStart] = roman;
+            }
+            else if ((uint)(value - FormsStart) < (uint)forms.Length)
+            {
+                forms[value - FormsStart] = roman;
+            }
+            else
+            {
+                throw new InvalidDataException($"The uroman table romanises U+{value:X4}, outside the Arabic blocks (U+0600 to U+08FF) and the presentation forms (U+FB00 to U+FEFF) it is kept for.");
+            }
         }
 
-        return map.ToFrozenDictionary();
+        return (arabic, forms);
     }
 }

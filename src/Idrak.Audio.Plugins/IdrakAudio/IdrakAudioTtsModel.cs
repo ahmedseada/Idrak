@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -28,7 +27,10 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
 {
     private readonly IReadOnlyList<(string Name, Tensor Tensor, int[] Stored, bool Transposed)> _layout;
     private readonly IdrakAudioTtsNetwork _network;
-    private readonly ConcurrentDictionary<Rune, bool> _readable = new();
+    // Whether the tokenizer reads each character (Readable): 0 not asked yet, 1 it does, -1 it does not, in pages of 256
+    // code points made on first touch. Threads speaking at once share it: two asking at once ask the tokenizer twice and
+    // write the same answer.
+    private sbyte[]?[]? _readable;
     private bool _disposed;
 
     // The config's feature extractor: the library's it names (AudioFeatureExtractors.Of).
@@ -238,15 +240,33 @@ public sealed class IdrakAudioTtsModel : ITrainableSpeechSynthesizer
     private string Readable(string piece)
     {
         var kept = new StringBuilder(piece.Length);
+        Span<char> units = stackalloc char[2];
         foreach (var rune in piece.EnumerateRunes())
         {
-            if (Rune.IsWhiteSpace(rune) || _readable.GetOrAdd(rune, r => CanRead(r.ToString())))
+            if (Rune.IsWhiteSpace(rune) || Reads(rune))
             {
-                kept.Append(rune.ToString());
+                kept.Append(units[..rune.EncodeToUtf16(units)]);
             }
         }
 
         return kept.ToString();
+    }
+
+    // Whether the tokenizer reads `rune`, asked once per character.
+    private bool Reads(Rune rune)
+    {
+        var pages = Volatile.Read(ref _readable) ?? Interlocked.CompareExchange(ref _readable, new sbyte[]?[0x110000 >> 8], null) ?? _readable!;
+        int value = rune.Value;
+        ref var slot = ref pages[value >> 8];
+        var page = Volatile.Read(ref slot) ?? Interlocked.CompareExchange(ref slot, new sbyte[256], null) ?? slot!;
+        sbyte known = Volatile.Read(ref page[value & 255]);
+        if (known == 0)
+        {
+            known = CanRead(rune.ToString()) ? (sbyte)1 : (sbyte)-1;
+            Volatile.Write(ref page[value & 255], known);
+        }
+
+        return known > 0;
     }
 
     private bool CanRead(string character)
