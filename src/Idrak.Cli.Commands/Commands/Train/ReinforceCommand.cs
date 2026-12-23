@@ -561,11 +561,11 @@ internal sealed class ReinforceCommand : Command
     // The environment's options: --reward, --rounds and --no-think (under the keys a rewarded kind declares,
     // IRewardedEnvironmentKind), --suite and --sandbox (a suite kind's, ISuiteEnvironmentKind), --data (for a kind that
     // reads a data file itself) and every --env-option. A kind that does not declare a key gets the flag under its usual name.
-    private static Dictionary<string, string> EnvironmentOptions(CommandContext context, IEnvironmentKind kind, string kindName, bool prompts, IReadOnlyList<string> data)
+    private static IReadOnlyDictionary<string, string> EnvironmentOptions(CommandContext context, IEnvironmentKind kind, string kindName, bool prompts, IReadOnlyList<string> data)
     {
         var rewarded = kind as IRewardedEnvironmentKind;
         var suites = kind as ISuiteEnvironmentKind;
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        var options = new List<KeyValuePair<string, string>>();                  // in order, a later key over an earlier one (OrderedNames)
         foreach (string item in context.Options("--env-option"))
         {
             int equals = item.IndexOf('=', StringComparison.Ordinal);
@@ -574,12 +574,12 @@ internal sealed class ReinforceCommand : Command
                 throw new UsageException($"--env-option {item}: give KEY=VALUE.");
             }
 
-            options[item[..equals].Trim()] = item[(equals + 1)..];
+            options.Add(new(item[..equals].Trim(), item[(equals + 1)..]));
         }
 
         if ((context.Option("--reward") ?? Text(RewardVariable)) is { } reward)
         {
-            options[rewarded?.RewardKey ?? "reward"] = reward;
+            options.Add(new(rewarded?.RewardKey ?? "reward", reward));
         }
 
         if (context.Option("--suite") is { } suite)
@@ -589,13 +589,13 @@ internal sealed class ReinforceCommand : Command
                 throw new UsageException($"The {kindName} environment does not take 'suite': it plays no suite of tasks{(prompts ? " (give --data FILE)" : "")}.");
             }
 
-            options[suites?.SuiteKey ?? "suite"] = suite;
+            options.Add(new(suites?.SuiteKey ?? "suite", suite));
         }
 
         if (context.Option("--rounds") is not null)
         {
-            options[rewarded?.RoundsKey ?? "rounds"] = context.IntOption("--rounds", 1) is > 0 and var rounds ? rounds.ToString(CultureInfo.InvariantCulture)
-                : throw new UsageException("--rounds is a positive whole number.");
+            options.Add(new(rewarded?.RoundsKey ?? "rounds", context.IntOption("--rounds", 1) is > 0 and var rounds ? rounds.ToString(CultureInfo.InvariantCulture)
+                : throw new UsageException("--rounds is a positive whole number.")));
         }
 
         if (context.Option("--sandbox") is { } sandbox)
@@ -607,25 +607,26 @@ internal sealed class ReinforceCommand : Command
                 throw new UsageException($"--sandbox {sandbox}: not registered (the library's: process; the tool's: {string.Join(", ", CodingChoices.Sandboxes.Select(s => s.Name))}).");
             }
 
-            options[suites?.SandboxKey ?? "sandbox"] = sandbox.Trim();
+            options.Add(new(suites?.SandboxKey ?? "sandbox", sandbox.Trim()));
         }
 
         if (context.Flag("--no-think") && rewarded?.ThinkKey is { } think)
         {
-            options[think] = "false";
+            options.Add(new(think, "false"));
         }
 
         if (!prompts && data.Count > 0)
         {
-            options["data"] = data.Count == 1 ? data[0] : throw new UsageException($"The {kindName} environment reads one data file: give --data once.");
+            options.Add(new("data", data.Count == 1 ? data[0] : throw new UsageException($"The {kindName} environment reads one data file: give --data once.")));
         }
 
-        if (suites?.SuiteKey is { } suiteKey && !options.ContainsKey(suiteKey))
+        var given = new OrderedNames<string>(options);
+        if (suites?.SuiteKey is { } suiteKey && !given.ContainsKey(suiteKey))
         {
             throw new UsageException($"The {kindName} environment plays the tasks of a suite: give --suite DIR (folders with task.json).");
         }
 
-        return options;
+        return given;
     }
 
     // The language-model policy's settings: the longest reply, the reasoning mode, the teacher term. The library's defaults
@@ -761,7 +762,7 @@ internal sealed class ReinforceCommand : Command
     }
 
     // A repeatable K=V option as a dictionary; null when not given.
-    private static Dictionary<string, string>? KeyValues(CommandContext context, string option)
+    private static IReadOnlyDictionary<string, string>? KeyValues(CommandContext context, string option)
     {
         var items = context.Options(option);
         if (items.Count == 0)
@@ -769,7 +770,7 @@ internal sealed class ReinforceCommand : Command
             return null;
         }
 
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var values = new List<KeyValuePair<string, string>>();                   // in order, a later key over an earlier one
         foreach (string item in items)
         {
             int equals = item.IndexOf('=', StringComparison.Ordinal);
@@ -778,10 +779,10 @@ internal sealed class ReinforceCommand : Command
                 throw new UsageException($"{option} {item}: give KEY=VALUE.");
             }
 
-            values[item[..equals].Trim()] = item[(equals + 1)..].Trim();
+            values.Add(new(item[..equals].Trim(), item[(equals + 1)..].Trim()));
         }
 
-        return values;
+        return new OrderedNames<string>(values);
     }
 
     // --spread: a RolloutSpread name.

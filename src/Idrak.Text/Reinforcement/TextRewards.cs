@@ -522,16 +522,17 @@ internal sealed class RewardExpression
                 throw new ArgumentException("A reward expression's terms are rewards or metrics, not sum itself.");
             }
 
-            var own = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (key, value) in options ?? new Dictionary<string, string>())
+            // The term's own options (term.key, the term's name in any case), a later key over an earlier one.
+            var own = new List<KeyValuePair<string, string>>(4);
+            foreach (var (key, value) in options ?? OrderedNames<string>.Empty)
             {
-                if (key.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase))
+                if (key.Length > name.Length && key[name.Length] == '.' && key.StartsWith(name, StringComparison.OrdinalIgnoreCase))
                 {
-                    own[key[(name.Length + 1)..]] = value;
+                    own.Add(new(key[(name.Length + 1)..], value));
                 }
             }
 
-            var reward = RewardNamed(name, own, rewards, families, kinds);
+            var reward = RewardNamed(name, own.Count == 0 ? OrderedNames<string>.Empty : new OrderedNames<string>(own), rewards, families, kinds);
             names.Add(name);
             result._terms.Add((reward, weight));
         }

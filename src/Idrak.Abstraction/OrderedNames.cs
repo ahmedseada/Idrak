@@ -24,28 +24,41 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
     public OrderedNames(IEnumerable<KeyValuePair<string, TValue>> pairs)
     {
         ArgumentNullException.ThrowIfNull(pairs);
-        var names = new List<string>();
-        var values = new List<TValue>();
-        foreach (var (name, value) in pairs)
+        int room = pairs.TryGetNonEnumeratedCount(out int known) ? known : 4;
+        string[] names = room == 0 ? [] : new string[room];
+        TValue[] values = room == 0 ? [] : new TValue[room];
+        int count = 0;
+        if (pairs is IReadOnlyList<KeyValuePair<string, TValue>> list)
         {
-            Put(names, values, name, value);
+            for (int i = 0; i < list.Count; i++)                         // by index: no enumerator to make
+            {
+                Put(ref names, ref values, ref count, list[i].Key, list[i].Value);
+            }
+        }
+        else
+        {
+            foreach (var (name, value) in pairs)
+            {
+                Put(ref names, ref values, ref count, name, value);
+            }
         }
 
-        (_names, _values) = ([.. names], [.. values]);
+        (_names, _values) = Trimmed(names, values, count);
     }
 
     /// <summary>The table of <paramref name="pairs"/>, in their order, a later pair of a name over an earlier one.</summary>
     /// <exception cref="ArgumentNullException">A name in <paramref name="pairs"/> is null.</exception>
     public OrderedNames(params ReadOnlySpan<(string Name, TValue Value)> pairs)
     {
-        var names = new List<string>(pairs.Length);
-        var values = new List<TValue>(pairs.Length);
+        string[] names = pairs.Length == 0 ? [] : new string[pairs.Length];
+        TValue[] values = pairs.Length == 0 ? [] : new TValue[pairs.Length];
+        int count = 0;
         foreach (var (name, value) in pairs)
         {
-            Put(names, values, name, value);
+            Put(ref names, ref values, ref count, name, value);
         }
 
-        (_names, _values) = ([.. names], [.. values]);
+        (_names, _values) = Trimmed(names, values, count);
     }
 
     /// <summary>The table with no names.</summary>
@@ -121,11 +134,11 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    // A pair added in order: a name already there takes the value in its place.
-    private static void Put(List<string> names, List<TValue> values, string name, TValue value)
+    // A pair added in order: a name already there takes the value in its place; the arrays grow when full.
+    private static void Put(ref string[] names, ref TValue[] values, ref int count, string name, TValue value)
     {
         ArgumentNullException.ThrowIfNull(name);
-        for (int i = 0; i < names.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             if (string.Equals(names[i], name, StringComparison.Ordinal))
             {
@@ -134,8 +147,26 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
             }
         }
 
-        names.Add(name);
-        values.Add(value);
+        if (count == names.Length)
+        {
+            Array.Resize(ref names, Math.Max(4, names.Length * 2));
+            Array.Resize(ref values, names.Length);
+        }
+
+        names[count] = name;
+        values[count++] = value;
+    }
+
+    // The arrays cut to the names given (a name given twice, or a count not known before).
+    private static (string[] Names, TValue[] Values) Trimmed(string[] names, TValue[] values, int count)
+    {
+        if (count != names.Length)
+        {
+            Array.Resize(ref names, count);
+            Array.Resize(ref values, count);
+        }
+
+        return (names, values);
     }
 
     // The place of `key` among the names, or -1.

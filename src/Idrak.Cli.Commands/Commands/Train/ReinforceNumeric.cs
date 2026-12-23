@@ -466,9 +466,9 @@ internal static class ReinforceNumeric
     }
 
     // --env-option KEY=VALUE.
-    private static Dictionary<string, string> EnvironmentOptions(CommandContext context)
+    private static IReadOnlyDictionary<string, string> EnvironmentOptions(CommandContext context)
     {
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        var options = new List<KeyValuePair<string, string>>();                  // in order, a later key over an earlier one
         foreach (string item in context.Options("--env-option"))
         {
             int equals = item.IndexOf('=', StringComparison.Ordinal);
@@ -477,10 +477,10 @@ internal static class ReinforceNumeric
                 throw new UsageException($"--env-option {item}: give KEY=VALUE.");
             }
 
-            options[item[..equals].Trim()] = item[(equals + 1)..];
+            options.Add(new(item[..equals].Trim(), item[(equals + 1)..]));
         }
 
-        return options;
+        return new OrderedNames<string>(options);
     }
 
     // The schedule's settings: --warmup, --min-lr and --decay over the run's.
@@ -542,7 +542,7 @@ internal static class ReinforceNumeric
         {
             ["format"] = "idrak-reinforce/1",
             ["environment"] = name,
-            ["environmentOptions"] = new JsonObject([.. (environmentOptions ?? new Dictionary<string, string>()).OrderBy(p => p.Key, StringComparer.Ordinal)
+            ["environmentOptions"] = new JsonObject([.. (environmentOptions ?? OrderedNames<string>.Empty).OrderBy(p => p.Key, StringComparer.Ordinal)
                 .Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))]),
             ["algorithm"] = algorithm,
             ["policy"] = policy,

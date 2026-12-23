@@ -67,7 +67,7 @@ public interface IVerificationHooks : ICodingEnvironmentVariant
 public static class CodingEnvironmentVariants
 {
     /// <summary>No options.</summary>
-    public static IReadOnlyDictionary<string, string> NoOptions { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
+    public static IReadOnlyDictionary<string, string> NoOptions { get; } = OrderedNames<string>.Empty;
 
     /// <summary><paramref name="task"/> with <paramref name="language"/>'s setup and verification (<see cref="ICodingLanguage.DefaultSetup"/>, <see cref="ICodingLanguage.DefaultVerify"/>) for what it does not name.</summary>
     public static CodingTask WithLanguageDefaults(CodingTask task, ICodingLanguage language)

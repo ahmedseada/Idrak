@@ -214,9 +214,9 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
 }
 
 // The parsed options of one Create call; equal options share a run (prepared copies, the workspace limit).
-internal sealed record CodingSettings(string? Suite, string? Filter, string Reward, Dictionary<string, string> RewardOptions, int Rounds, TimeSpan Time, string? SystemPrompt,
+internal sealed record CodingSettings(string? Suite, string? Filter, string Reward, IReadOnlyDictionary<string, string> RewardOptions, int Rounds, TimeSpan Time, string? SystemPrompt,
     bool? Think, CodingToolOptions Tools, TimeSpan VerifyTimeout, int Workspaces, bool Keep, string? Work, bool RefuseTestEdits, string Key, string Languages,
-    IReadOnlyList<string> Protect, Dictionary<string, string> VariantOptions)
+    IReadOnlyList<string> Protect, IReadOnlyDictionary<string, string> VariantOptions)
 {
     /// <summary>The most a measured tool command's limit may be (the option command-timeout's old default).</summary>
     public static readonly TimeSpan MostCommand = TimeSpan.FromSeconds(300);
@@ -249,23 +249,16 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
 
     public static CodingSettings Parse(CodingEnvironmentKind kind, IReadOnlyDictionary<string, string>? given)
     {
-        // A variant's defaults for the coding options, under what the caller gives.
-        var options = new Dictionary<string, string>(kind.Variant?.Defaults() ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-        if (kind.Variant is { } defaultsOf && !options.ContainsKey("languages"))
-        {
-            options["languages"] = defaultsOf.Language;
-        }
-
-        foreach (var (key, value) in given ?? new Dictionary<string, string>())
-        {
-            options[key] = value;
-        }
+        // A variant's defaults for the coding options (its language's name when they name none), under what the caller gives.
+        var defaults = kind.Variant?.Defaults() ?? OrderedNames<string>.Empty;
+        var under = kind.Variant is { } defaultsOf && !defaults.ContainsKey("languages") ? defaults.Append(new("languages", defaultsOf.Language)) : defaults;
+        var options = new OrderedNames<string>(under.Concat(given ?? OrderedNames<string>.Empty));
 
         string? suite = null, filter = null, work = null, think = null, system = null;
         string reward = CodingRewards.TestsPassed, sandbox = System.Environment.GetEnvironmentVariable("IDRAK_SANDBOX") is { } named && named.Trim().Length > 0 ? named.Trim() : "process", languages = CodingLanguages.DefaultChoice;
         IReadOnlyList<string> protect = [];
-        var rewardOptions = new Dictionary<string, string>(StringComparer.Ordinal);
-        var variantOptions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rewardOptions = new List<KeyValuePair<string, string>>();               // each key once (the options' are)
+        var variantOptions = new List<KeyValuePair<string, string>>();
         int rounds = 40, processes = 0, workspaces = Positive(kind, CodingEnvironmentKind.WorkspacesVariable, Environment.GetEnvironmentVariable(CodingEnvironmentKind.WorkspacesVariable), allowEmpty: true);
         double time = 1200, cpus = 0, scale = 10, least = 30;
         double? commandTimeout = null, verifyTimeout = null;
@@ -347,7 +340,7 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
                     refuse = Flag(kind, key, value);
                     break;
                 case var own when kind.VariantOptions?.Keys.Contains(own) == true:
-                    variantOptions[own] = value;
+                    variantOptions.Add(new(own, value));
                     break;
                 default:
                     if (!key.Contains('.', StringComparison.Ordinal))
@@ -356,22 +349,23 @@ internal sealed record CodingSettings(string? Suite, string? Filter, string Rewa
                             nameof(options));
                     }
 
-                    rewardOptions[key] = value;
+                    rewardOptions.Add(new(key, value));
                     break;
             }
         }
 
-        kind.VariantOptions?.Check(variantOptions);
+        var variant = new OrderedNames<string>(variantOptions);
+        kind.VariantOptions?.Check(variant);
         var tools = new CodingToolOptions
         {
             Sandbox = sandbox, CommandTimeout = commandTimeout is { } c ? TimeSpan.FromSeconds(c) : MostCommand, MaxMemoryBytes = memory, MaxProcesses = processes, MaxCpus = cpus, Network = network, ReadBeforeEdit = readBeforeEdit,
-            Languages = languages, Environment = kind.VariantOptions?.Variables(variantOptions), AvailableLanguages = kind.AvailableLanguages,
+            Languages = languages, Environment = kind.VariantOptions?.Variables(variant), AvailableLanguages = kind.AvailableLanguages,
             AvailableSandboxes = kind.AvailableSandboxes,
         };
         string identity = string.Join("\n", options.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))
                           + $"\n#sandbox={sandbox}\n#workspaces={workspaces}\n#keep={keep}\n#languages={languages}";
-        return new CodingSettings(suite, filter, reward, rewardOptions, rounds, TimeSpan.FromSeconds(time), system, think is null ? null : think == "true", tools,
-            verifyTimeout is { } v ? TimeSpan.FromSeconds(v) : MostVerify, workspaces, keep, work, refuse, identity, languages, protect, variantOptions)
+        return new CodingSettings(suite, filter, reward, new OrderedNames<string>(rewardOptions), rounds, TimeSpan.FromSeconds(time), system, think is null ? null : think == "true", tools,
+            verifyTimeout is { } v ? TimeSpan.FromSeconds(v) : MostVerify, workspaces, keep, work, refuse, identity, languages, protect, variant)
         {
             GivenCommandTimeout = commandTimeout is { } commandSeconds ? TimeSpan.FromSeconds(commandSeconds) : null,
             GivenVerifyTimeout = verifyTimeout is { } verifySeconds ? TimeSpan.FromSeconds(verifySeconds) : null,

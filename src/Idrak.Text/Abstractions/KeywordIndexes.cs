@@ -15,7 +15,7 @@ public sealed record KeywordIndexOptions
     public double B { get; init; } = 0.75;
 
     /// <summary>Settings of an index of one's own beyond <see cref="K1"/> and <see cref="B"/>, by name (empty for the library's).</summary>
-    public IReadOnlyDictionary<string, double> Parameters { get; init; } = new Dictionary<string, double>();
+    public IReadOnlyDictionary<string, double> Parameters { get; init; } = OrderedNames<double>.Empty;
 }
 
 /// <summary>

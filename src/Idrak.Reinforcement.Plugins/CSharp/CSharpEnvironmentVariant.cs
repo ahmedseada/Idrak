@@ -77,10 +77,8 @@ public sealed class CSharpEnvironmentVariant : IVariantOptions, IVerificationHoo
             : DefaultProtect;
 
     /// <inheritdoc />
-    public IReadOnlyDictionary<string, string> Defaults() => new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["reward"] = CSharpRewards.Tests, ["languages"] = Language, ["protect"] = string.Join(",", Protect),
-    };
+    public IReadOnlyDictionary<string, string> Defaults() =>
+        new OrderedNames<string>(("reward", CSharpRewards.Tests), ("languages", Language), ("protect", string.Join(",", Protect)));
 
     /// <inheritdoc />
     public void Check(IReadOnlyDictionary<string, string> options)

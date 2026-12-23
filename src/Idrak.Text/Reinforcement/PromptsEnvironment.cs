@@ -122,10 +122,10 @@ public sealed class PromptsEnvironmentKind : IPromptDataEnvironmentKind, IReward
     {
         ArgumentNullException.ThrowIfNull(request);
         var options = request.Options;
-        var rewardOptions = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rewardOptions = new List<KeyValuePair<string, string>>();               // each key once (the request's are)
         string reward = "exact", data = "";
         int rounds = 1;
-        foreach (var (key, value) in options ?? new Dictionary<string, string>())
+        foreach (var (key, value) in options ?? OrderedNames<string>.Empty)
         {
             switch (key)
             {
@@ -147,12 +147,12 @@ public sealed class PromptsEnvironmentKind : IPromptDataEnvironmentKind, IReward
                             nameof(request));
                     }
 
-                    rewardOptions[key] = value;
+                    rewardOptions.Add(new(key, value));
                     break;
             }
         }
 
-        var expression = RewardExpression.Parse(reward, rewardOptions, rewards: Rewards, families: Families, kinds: DeviceKinds);
+        var expression = RewardExpression.Parse(reward, new OrderedNames<string>(rewardOptions), rewards: Rewards, families: Families, kinds: DeviceKinds);
         var tasks = _tasks ?? (data.Length > 0 ? [.. ChatTranscript.ReadJsonLines(data).Select(PromptTask.FromTranscript)]
             : throw new ArgumentException($"The {Name} environment reads its tasks from the option data (a chat-transcript JSON-lines file).", nameof(request)));
         if (tasks.Count == 0)

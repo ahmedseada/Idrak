@@ -338,14 +338,14 @@ internal static class Variables
     }
 
     // key=value pairs separated by commas (a value holds no comma), each trimmed.
-    public static Dictionary<string, string>? Pairs(string name)
+    public static IReadOnlyDictionary<string, string>? Pairs(string name)
     {
         if (Text(name) is not { } text)
         {
             return null;
         }
 
-        var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
+        var pairs = new List<KeyValuePair<string, string>>();                    // in order, a later key over an earlier one
         foreach (string item in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             int equals = item.IndexOf('=', StringComparison.Ordinal);
@@ -354,10 +354,10 @@ internal static class Variables
                 throw new ArgumentException($"{name}={text}: '{item}' is not key=value.");
             }
 
-            pairs[item[..equals].Trim()] = item[(equals + 1)..].Trim();
+            pairs.Add(new(item[..equals].Trim(), item[(equals + 1)..].Trim()));
         }
 
-        return pairs;
+        return new OrderedNames<string>(pairs);
     }
 
     // on / off / auto (and true, false, 1, 0): (set, value) with value null for auto.

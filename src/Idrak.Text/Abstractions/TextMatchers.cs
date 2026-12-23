@@ -28,7 +28,7 @@ public sealed record TextMatchOptions
     public double MaxError { get; init; } = 0.5;
 
     /// <summary>Settings of a matcher of one's own, by name (empty for the library's).</summary>
-    public IReadOnlyDictionary<string, double> Parameters { get; init; } = new Dictionary<string, double>();
+    public IReadOnlyDictionary<string, double> Parameters { get; init; } = OrderedNames<double>.Empty;
 }
 
 /// <summary>
