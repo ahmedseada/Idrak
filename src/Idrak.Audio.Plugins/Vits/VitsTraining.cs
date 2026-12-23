@@ -215,12 +215,12 @@ internal sealed class VitsTraining : IDisposable
         string full = Path.GetFullPath(folder);
         if (_model.Folder is { } source && !string.Equals(Path.GetFullPath(source), full, StringComparison.Ordinal))
         {
-            var skipped = new HashSet<string>(AdversarialSynthesisTrainer.StateFiles.Concat(TrainingFiles), StringComparer.OrdinalIgnoreCase);
+            string[] skipped = [.. AdversarialSynthesisTrainer.StateFiles, .. TrainingFiles];          // a few names, walked (case ignored)
             string[] weights = [".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".gguf", ".onnx", ".h5", ".msgpack"];
             foreach (string file in Directory.EnumerateFiles(source))
             {
                 string name = Path.GetFileName(file);
-                if (!skipped.Contains(name) && !weights.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase) && name != "tensors.json")
+                if (!skipped.Contains(name, StringComparer.OrdinalIgnoreCase) && !weights.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase) && name != "tensors.json")
                 {
                     File.Copy(file, Path.Combine(folder, name), overwrite: true);
                 }

@@ -397,17 +397,75 @@ public static class SpeechAlignments
     /// </summary>
     internal static Func<SpeechUtterance, SpeechAlignment?> Index(IReadOnlyList<SpeechAlignment> alignments)
     {
-        var byAudio = new Dictionary<string, SpeechAlignment>(StringComparer.Ordinal);
-        var byName = new Dictionary<(string, string), SpeechAlignment?>();
-        foreach (var a in alignments)
+        // By audio path: the alignments sorted by path (ordinal), the first of each path kept. By file name and text: sorted
+        // by both, a pair that comes once kept and two alike taken by neither. Each searched by halving.
+        int n = alignments.Count;
+        var byAudio = Enumerable.Range(0, n).ToArray();
+        Array.Sort(byAudio, (x, y) => string.CompareOrdinal(alignments[x].Audio, alignments[y].Audio) is var c and not 0 ? c : x.CompareTo(y));
+        var audios = new List<(string Audio, SpeechAlignment Alignment)>();
+        foreach (int i in byAudio)
         {
-            byAudio.TryAdd(a.Audio, a);
-            var key = (FileName(a.Audio), a.Text);
-            byName[key] = byName.ContainsKey(key) ? null : a;                    // two alike: neither is taken by name
+            if (audios.Count == 0 || !string.Equals(audios[^1].Audio, alignments[i].Audio, StringComparison.Ordinal))
+            {
+                audios.Add((alignments[i].Audio, alignments[i]));
+            }
         }
 
-        return utterance => byAudio.TryGetValue(utterance.Audio, out var exact) ? exact
-            : byName.TryGetValue((FileName(utterance.Audio), utterance.Text), out var named) ? named : null;
+        var keyed = new (string Name, string Text, SpeechAlignment Alignment)[n];
+        for (int i = 0; i < n; i++)
+        {
+            keyed[i] = (FileName(alignments[i].Audio), alignments[i].Text, alignments[i]);
+        }
+
+        Array.Sort(keyed, (x, y) => Compare(x.Name, x.Text, y.Name, y.Text));
+        var names = new List<(string Name, string Text, SpeechAlignment? Alignment)>();
+        for (int i = 0; i < n;)
+        {
+            int j = i + 1;
+            while (j < n && Compare(keyed[i].Name, keyed[i].Text, keyed[j].Name, keyed[j].Text) == 0)
+            {
+                j++;
+            }
+
+            names.Add((keyed[i].Name, keyed[i].Text, j - i == 1 ? keyed[i].Alignment : null));   // two alike: neither is taken by name
+            i = j;
+        }
+
+        return utterance =>
+        {
+            int lo = 0, hi = audios.Count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = string.CompareOrdinal(audios[mid].Audio, utterance.Audio);
+                if (c == 0)
+                {
+                    return audios[mid].Alignment;
+                }
+
+                (lo, hi) = c < 0 ? (mid + 1, hi) : (lo, mid - 1);
+            }
+
+            string name = FileName(utterance.Audio);
+            lo = 0;
+            hi = names.Count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = Compare(names[mid].Name, names[mid].Text, name, utterance.Text);
+                if (c == 0)
+                {
+                    return names[mid].Alignment;
+                }
+
+                (lo, hi) = c < 0 ? (mid + 1, hi) : (lo, mid - 1);
+            }
+
+            return null;
+        };
+
+        static int Compare(string name, string text, string otherName, string otherText) =>
+            string.CompareOrdinal(name, otherName) is var c and not 0 ? c : string.CompareOrdinal(text, otherText);
     }
 
     private static string FileName(string audio)

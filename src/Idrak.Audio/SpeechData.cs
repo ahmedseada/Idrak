@@ -147,11 +147,11 @@ internal sealed class FolderSpeechSource : ISpeechSource
                 if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     var archive = reader.Archive(path);
-                    var names = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
-                    foreach (string entry in names.Where(AudioCodecs.CanDecode).Order(StringComparer.Ordinal))
+                    var names = SortedOnce(archive.Entries.Select(e => e.FullName));            // walked in order, searched by halving
+                    foreach (string entry in names.Where(AudioCodecs.CanDecode))
                     {
                         string transcript = Path.ChangeExtension(entry, ".txt");
-                        if (!names.Contains(transcript))
+                        if (Array.BinarySearch(names, transcript, StringComparer.Ordinal) < 0)
                         {
                             untranscribed++;
                             continue;
@@ -206,6 +206,23 @@ internal sealed class FolderSpeechSource : ISpeechSource
 
         return Encoding.UTF8.GetString(span).Trim();
     }
+
+    // `names` sorted (ordinal), each once.
+    private static string[] SortedOnce(IEnumerable<string> names)
+    {
+        var sorted = names.ToArray();
+        Array.Sort(sorted, StringComparer.Ordinal);
+        int kept = 0;
+        for (int i = 0; i < sorted.Length; i++)
+        {
+            if (kept == 0 || !string.Equals(sorted[kept - 1], sorted[i], StringComparison.Ordinal))
+            {
+                sorted[kept++] = sorted[i];
+            }
+        }
+
+        return sorted[..kept];
+    }
 }
 
 // The utterances of an opened source and where their bytes are: files, or entries of zips opened once and read under a
@@ -215,7 +232,7 @@ internal sealed class SpeechReader(SpeechSource source) : ISpeechReader
     private readonly List<SpeechUtterance> _all = [];
     private readonly List<double?> _seconds = [];
     private readonly List<string> _notes = [];
-    private readonly Dictionary<string, ZipArchive> _archives = new(StringComparer.Ordinal);
+    private readonly List<(string Path, ZipArchive Archive)> _archives = [];                // the zips opened, by full path (a source names few)
     private SpeechUtterance[] _kept = [];
     private int _missing;
 
@@ -228,7 +245,17 @@ internal sealed class SpeechReader(SpeechSource source) : ISpeechReader
     public ZipArchive Archive(string path)
     {
         string full = Path.GetFullPath(path);
-        if (!_archives.TryGetValue(full, out var archive))
+        ZipArchive? archive = null;
+        foreach (var (opened, zip) in _archives)
+        {
+            if (string.Equals(opened, full, StringComparison.Ordinal))
+            {
+                archive = zip;
+                break;
+            }
+        }
+
+        if (archive is null)
         {
             if (!File.Exists(full))
             {
@@ -236,7 +263,7 @@ internal sealed class SpeechReader(SpeechSource source) : ISpeechReader
             }
 
             archive = ZipFile.OpenRead(full);
-            _archives[full] = archive;
+            _archives.Add((full, archive));
         }
 
         return archive;
@@ -437,7 +464,7 @@ internal sealed class SpeechReader(SpeechSource source) : ISpeechReader
     {
         lock (_archives)
         {
-            foreach (var archive in _archives.Values)
+            foreach (var (_, archive) in _archives)
             {
                 archive.Dispose();
             }

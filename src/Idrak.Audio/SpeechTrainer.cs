@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -494,13 +493,21 @@ public static class SpeechTrainer
             micro = Math.Min(micro == 0 ? options.BatchSeconds : micro, options.BatchSeconds);
         }
 
-        // Each pass's batches, made once from the seed (the worker reading ahead and the loop both ask), the passes behind dropped.
-        var plans = new ConcurrentDictionary<int, List<int[]>>();
+        // Each pass's batches, made once from the seed (the worker reading ahead and the loop both ask): two slots, one an
+        // epoch's parity, so the pass in hand and the next are kept and the passes behind dropped; under a lock.
+        var plans = new (int Epoch, List<int[]>? Plan)[2];
         List<int[]> PlanFor(int e)
         {
-            var made = plans.GetOrAdd(e, x => Plan(usable, seconds, options, x));
-            plans.TryRemove(e - 2, out _);
-            return made;
+            lock (plans)
+            {
+                ref var slot = ref plans[e & 1];
+                if (slot.Plan is null || slot.Epoch != e)
+                {
+                    slot = (e, Plan(usable, seconds, options, e));
+                }
+
+                return slot.Plan!;
+            }
         }
 
         Telemetry.TrainingStarted(new TrainingStarted(model.Architecture, options.Optimizer, model.Device, 0, usable.Count, evalReader?.Count, 0, PlanFor(epoch).Count,

@@ -102,6 +102,75 @@ public static class AdversarialSynthesisTrainer
         return options.HostOptimizer ? new HostOptimizer(parameters, make) : make(parameters);
     }
 
+    // One step's loss terms by the names a run reports them under, in their fixed order (those of AdversarialTerms.ByName):
+    // the record and the discriminators' loss as they are, a name found by walking the seven.
+    private sealed class NamedTerms(AdversarialTerms terms, float discriminator) : IReadOnlyDictionary<string, float>
+    {
+        private static readonly string[] Names = ["mel", "kl", "duration", "adversarial", "feature_matching", "generator", "discriminator"];
+
+        public int Count => Names.Length;
+
+        public IEnumerable<string> Keys => Names;
+
+        public IEnumerable<float> Values
+        {
+            get
+            {
+                for (int i = 0; i < Names.Length; i++)
+                {
+                    yield return At(i);
+                }
+            }
+        }
+
+        public float this[string key] => IndexOf(key) is var i and >= 0 ? At(i)
+            : throw new KeyNotFoundException($"The loss term '{key}' is not one of {string.Join(", ", Names)}.");
+
+        public bool ContainsKey(string key) => IndexOf(key) >= 0;
+
+        public bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out float value)
+        {
+            int i = IndexOf(key);
+            value = i >= 0 ? At(i) : 0;
+            return i >= 0;
+        }
+
+        public IEnumerator<KeyValuePair<string, float>> GetEnumerator()
+        {
+            for (int i = 0; i < Names.Length; i++)
+            {
+                yield return new KeyValuePair<string, float>(Names[i], At(i));
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private static int IndexOf(string key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            for (int i = 0; i < Names.Length; i++)
+            {
+                if (string.Equals(Names[i], key, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private float At(int i) => i switch
+        {
+            0 => terms.Mel,
+            1 => terms.Kl,
+            2 => terms.Duration,
+            3 => terms.Adversarial,
+            4 => terms.FeatureMatching,
+            5 => terms.Generator,
+            _ => discriminator,
+        };
+    }
+
     // The synthesizer and its discriminators in the speech trainer's loop: the generator is the network the loop's
     // optimizer steps, the discriminators get their own optimizer and schedule here, and a step runs the two halves.
     private sealed class AdversarialTrainee(IAdversarialSpeechSynthesizer model, SpeechTrainingOptions options, AdversarialSynthesisOptions adversarial) : SpeechTrainee
@@ -109,7 +178,7 @@ public static class AdversarialSynthesisTrainer
         private Module? _discriminators;
         private Optimizer? _optimizer;
         private ILearningRateScheduler? _schedule;
-        private Dictionary<string, float>? _terms;
+        private NamedTerms? _terms;
         private int _steppedAt = -1;
         private float _discriminatorLoss;
 
@@ -254,7 +323,7 @@ public static class AdversarialSynthesisTrainer
                 }
 
                 optimizer.ClipAndStep(run.MaxGradientNorm);
-                _terms = terms.ByName(_discriminatorLoss);
+                _terms = new NamedTerms(terms, _discriminatorLoss);
                 return terms.Generator;
             }
             finally

@@ -255,9 +255,8 @@ public sealed class FolderVoiceStore : ICheckpointVoiceStore
         Directory.CreateDirectory(staging);
         try
         {
-            var excluded = new HashSet<string>(options.Exclude, StringComparer.Ordinal);
             string model = Path.Combine(staging, CheckpointFolder);
-            CopyFolder(modelFolder, model, file => !excluded.Contains(Path.GetRelativePath(modelFolder, file).Replace('\\', '/')));
+            CopyFolder(modelFolder, model, file => !options.Exclude.Contains(Path.GetRelativePath(modelFolder, file).Replace('\\', '/'), StringComparer.Ordinal));   // the few left out, walked
             long bytes = Directory.EnumerateFiles(model, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
             var manifest = new JsonObject
             {
