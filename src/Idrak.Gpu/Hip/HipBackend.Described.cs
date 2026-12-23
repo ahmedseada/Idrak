@@ -26,13 +26,14 @@ internal sealed unsafe partial class HipBackend
     // lanes each), the residual and norm pass's (16 lanes), and the stored experts' product's (16 lanes) and gate/up pair's
     // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), the few-row forms whose
     // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits),
-    // the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs), and
-    // the pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2).
+    // the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs), the
+    // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), and a prompt's fused gate/up
+    // tiles of each activation, wide then narrow (GcnKernels.TileGated.cs, HipBackend.TileGated.cs).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
         DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
         DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedTilePipedLane = DescribedXDigitsKernel + 1, DescribedTilePiped2Lane = DescribedTilePipedLane + 1,
-        DescribedKernelSlots = DescribedTilePiped2Lane + 1;
+        DescribedTileGatedFirst = DescribedTilePiped2Lane + 1, DescribedKernelSlots = DescribedTileGatedFirst + 8;
 
     /// <summary>Whether IDRAK_HIP_HIDE's "tile.piped" leaves the pipelined tile out of the stored products' candidates (tests set it).</summary>
     internal static bool TilePipedHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "tile.piped");
@@ -928,6 +929,11 @@ internal sealed unsafe partial class HipBackend
     public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
         Storage hidden)
     {
+        if (m > GcnKernels.DescribedRows[^1])
+        {
+            return PromptGatedPair(activation, x, m, k, products, hidden);   // a prompt's: HipBackend.TileGated.cs
+        }
+
         if (activation is < 0 or > 3 || !GroupShape(x, m, k, products, products.Length == 2 && products[0].Columns == products[1].Columns, out var plan, out var state,
                 out int units, out int rowBytes) || hidden.Length < (long)m * products[0].Columns)
         {
@@ -950,6 +956,11 @@ internal sealed unsafe partial class HipBackend
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
+        if (kind == 0 && m > GcnKernels.DescribedRows[^1])
+        {
+            return PromptEpilogueFused(detail, description, m, n, k);       // a prompt's pair: HipBackend.TileGated.cs
+        }
+
         if (kind is not (0 or 1) || kind == 0 && detail is < 0 or > 3 || m is <= 0 or > 8 || n <= 0 || HipTypePlan.Of(description).For(k) is not { Readable: true } plan
             || !Reads(description))
         {

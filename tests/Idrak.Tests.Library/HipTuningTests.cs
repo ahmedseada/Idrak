@@ -19,6 +19,7 @@ internal abstract partial class Tests
         ("hip tuning: a grouped product's choice (the split against one launch of the group) and the asks its split's products make as it runs share one point of the pass (HipBackend.GroupPoint: one launch for them all): the group's samples hold its whole work whichever candidate runs, a part's tie sampling there only while the group's holds, and each decides by its own cost; the group's launch on its thread alone (HipBackend.PointOf); IDRAK_HIP_HIDE names retime.group", HipGroupRetimes),
         ("hip attention lanes: a prompt's lanes offered (HipBackend.PromptLanes): the decoding kernel where it takes the shape, then the tiled kernel at 2, 4 and 8 rows a block where it fits (rows of a head, the device's LDS, head sizes up to 256 and even over a float16 cache, 32-bit offsets in the cache's words), alike over float32 and float16 caches and rows of bfloat16 and int8 codes (their head sizes a multiple of 4); IDRAK_HIP_HIDE's attention.tiled.h and attention.tiled.stored (read from the process's setting) leave the float16 cache's and the stored rows' tiled lanes out, each alone and never the float32 cache's; each form's lanes keyed apart (PromptLaneKey's flags 8, 16, 24)", HipPromptLanesOffered),
         ("hip tuning: a fused pass's tie against its composition (the gate/up pair's 7200, its head to head's winner the composition) is re-timed in the real step: the step's routing reads the choice as not known while the tie is open (HipBackend.EpilogueFused: null), so the step asks the fused pass and every arm runs and is timed there, where read as the lane it stood for the step composed, never asked the pair and the tie was decided on no use; a choice inside the composition (the pair's group 7102, the products' own lane 7000) is decided first by its own samples, the outer one holding on the composition meanwhile (HipBackend.SplitArmOpen, PassRetimes.Hold); a choice the step never asks keeps its head to head's winner, its log saying so", HipFusedRetimes),
+        ("hip tuning: a prompt's gate/up pair (more than 8 rows) is offered the composition and the fused gate/up tiles (wide and narrow) for every readable built-in type the tiles read with rows of whole steps, the composition alone for rows not whole steps or with IDRAK_HIP_HIDE's tile.gated (read from the process's setting); IDRAK_HIP_HIDE names tile.gated", HipPromptGatedOffered),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -530,6 +531,62 @@ internal abstract partial class Tests
         var productApart = Of(apart.Log, product);
         Check(productApart.Value == 2 && productApart.How.Contains("never asked", StringComparison.Ordinal) && Of(apart.Log, many).How.Contains("groups of its uses", StringComparison.Ordinal),
             $"a choice the step never asks: its head to head's winner, so logged ({Hows(apart.Log)})");
+    }
+
+    internal static void HipPromptGatedOffered(Device device)
+    {
+        if (!FirstRun(nameof(HipPromptGatedOffered)))
+        {
+            return;
+        }
+
+        _ = device;
+        string? setting = Environment.GetEnvironmentVariable(HipBackend.HideVariable);
+        bool hidden = HipBackend.TileGatedHidden;
+        Check(hidden == HipBackend.HideNames(setting, "tile.gated"), $"tile.gated follows IDRAK_HIP_HIDE ('{setting}'): {(hidden ? "hidden" : "offered")}");
+        Console.WriteLine($"    IDRAK_HIP_HIDE '{setting}': the fused gate/up tiles {(hidden ? "hidden" : "offered")}");
+        Check(HipBackend.HideNames("tile.gated", "tile.gated") && HipBackend.HideNames("tile.piped, tile.gated", "tile.gated") && !HipBackend.HideNames("tile.piped", "tile.gated")
+              && !HipBackend.HideNames("tile.gated", "tile.piped") && HipBackend.TileGatedWide == 1 && HipBackend.TileGatedNarrow == 2,
+            "IDRAK_HIP_HIDE names tile.gated; the pair's lanes: 0 the composition, 1 the wide tile, 2 the narrow");
+
+        // Every readable built-in type at rows of three patterns: the tiles where they read it and a row is whole steps.
+        static string Offered(HipTypePlan plan, int k) => string.Join(",", HipBackend.PromptGatedCandidates(plan, k));
+        IElementType[] types = [.. Idrak.BuiltInTypes.All.Types, Idrak.Abstraction.Types.I8.Type.ForRow(256)];
+        try
+        {
+            int fused = 0, composed = 0;
+            foreach (bool hide in new[] { false, true })
+            {
+                HipBackend.TileGatedHidden = hide;
+                foreach (var type in types)
+                {
+                    var plan = HipTypePlan.Of(type.Description);
+                    if (type.Native == NativeKind.Float32 || !plan.Readable)
+                    {
+                        continue;
+                    }
+
+                    int k = 3 * plan.PatternValues;
+                    bool tiles = GcnKernels.DescribedTileGates(plan);
+                    string expected = !hide && tiles && k % GcnKernels.DescribedDepth == 0 ? "0,1,2" : "0";
+                    Check(Offered(plan, k) == expected, $"{type.Name} (tiles {tiles}, rows of {k}){(hide ? ", tile.gated hidden" : "")}: {Offered(plan, k)}, not {expected}");
+                    if (!hide)
+                    {
+                        (fused, composed) = (fused + (expected.Length > 1 ? 1 : 0), composed + (expected.Length > 1 ? 0 : 1));
+                    }
+                }
+            }
+
+            var int8 = HipTypePlan.Of(Idrak.Abstraction.Types.I8.Type.ForRow(256).Description);
+            HipBackend.TileGatedHidden = false;
+            Check(Offered(int8, 768) == "0,1,2" && Offered(int8, 784) == "0", $"int8 rows of 256: rows of 768 the tiles ({Offered(int8, 768)}), of 784 the composition ({Offered(int8, 784)})");
+            Check(fused >= 10, $"the fused tiles offered for {fused} built-in types ({composed} the composition alone)");
+            Console.WriteLine($"    the fused tiles offered for {fused} types, the composition alone for {composed}");
+        }
+        finally
+        {
+            HipBackend.TileGatedHidden = hidden;
+        }
     }
 
     internal static void HipKernelPaths(Device device)

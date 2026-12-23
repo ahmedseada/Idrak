@@ -25,7 +25,7 @@ namespace Idrak.Gpu.Hip;
 // composition asks a choice still re-timed holds on the composition until that inner one is decided (HoldTurn).
 internal sealed unsafe partial class HipBackend
 {
-    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored.</summary>
+    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated.</summary>
     internal const string HideVariable = "IDRAK_HIP_HIDE";
 
     /// <summary>Whether IDRAK_HIP_HIDE's "retime.pass" leaves a tie with its head to head's winner, not re-timed in the real pass (tests set it).</summary>
@@ -48,9 +48,9 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "stage", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "prefetch", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "digits", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.piped", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "tile.piped2", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "attention.tiled.h", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "attention.tiled.stored", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "attention.tiled.stored", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tile.gated", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
