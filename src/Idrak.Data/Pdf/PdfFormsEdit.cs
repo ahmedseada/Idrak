@@ -189,17 +189,20 @@ internal sealed class PdfFormEditor
     private readonly PdfFieldFonts _fonts;
     private readonly Dictionary<int, ObjectEdit> _edits = [];
     private readonly List<PdfMadeAppearance> _made = [];
-    private readonly Dictionary<PdfFormWidget, PdfShownAppearance> _shown = [];
-    private readonly Dictionary<PdfDictionary, ObjectEdit> _moved = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<PdfDictionary> _removedDirect = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<PdfWriterFont, string> _resourceNames = [];
-    private readonly HashSet<string> _flattened = new(StringComparer.Ordinal);
-    private readonly HashSet<int> _removedNodes = [];
+    // What each widget shows, the dictionaries held inside other objects moved to objects of their own and those removed:
+    // by reference, in sorted runs (a file chooses how many widgets and dictionaries there are).
+    private readonly PdfRuns<PdfFormWidget, PdfShownAppearance> _shown = PdfRuns.ByReference<PdfFormWidget, PdfShownAppearance>();
+    private readonly PdfRuns<PdfDictionary, ObjectEdit> _moved = PdfRuns.ByReference<PdfDictionary, ObjectEdit>();
+    private readonly PdfRuns<PdfDictionary, bool> _removedDirect = PdfRuns.ByReference<PdfDictionary, bool>();
+    private readonly List<(PdfWriterFont Font, string Name)> _resourceNames = [];         // the faces' resource names (a few), walked
+    private readonly PdfRuns<string, bool> _flattened = PdfRuns.ByName<bool>();         // the names of the fields flattened
+    private readonly PdfObjectSet _removedNodes;                                        // the field and widget objects removed, by number
+    private readonly List<int> _removedNumbers = [];                                    // the same numbers, in the order removed
     private readonly List<PdfNewField> _added = [];
     private readonly List<PdfNewNode> _addedTop = [];
     private readonly List<PdfNewNode> _addedNodes = [];
     private readonly Dictionary<string, (int Number, int Standard)> _standardFonts = new(StringComparer.Ordinal);
-    private readonly HashSet<PdfWriterFont> _resourceFonts = [];
+    private readonly List<PdfWriterFont> _resourceFonts = [];                        // the fonts /DR must name, each once, in the order met
     private bool _treeChanged, _acroFormInline;
     private int _acroFormNumber;
 
@@ -208,6 +211,7 @@ internal sealed class PdfFormEditor
         (_editor, _source, _options) = (editor, source, options);
         _form = source.Form;
         _fonts = new PdfFieldFonts(options.Forms);
+        _removedNodes = new PdfObjectSet(source.File.Xref.Count);
     }
 
     /// <summary>Whether the catalog's form entry is written again (fields flattened or added; a form held in the catalog whose fields move or whose resources grow).</summary>
@@ -358,7 +362,7 @@ internal sealed class PdfFormEditor
                 edit.Set("AS", (s, _, _) => s.Name(shown));
                 if (PdfForms.AppearanceStream(file, widget.Dictionary, shown) is not null && Reference(file, widget.Dictionary, shown) is { } reference)
                 {
-                    _shown[widget] = new PdfShownAppearance(reference, null, shown);
+                    _shown.Set(widget, new PdfShownAppearance(reference, null, shown));
                     continue;
                 }
 
@@ -367,19 +371,19 @@ internal sealed class PdfFormEditor
                 var made = MakeCheck(look, on: true, widget);
                 var off = MakeCheck(look, on: false, widget);
                 edit.Set("AP", (s, _, _) => s.Raw("<</N<<"u8).Name(on).Space().Reference(made.Number).Raw("/Off "u8).Reference(off.Number).Raw(">>>>"u8));
-                _shown[widget] = new PdfShownAppearance(PdfValue.Null, shown == "Off" ? off : made, shown);
+                _shown.Set(widget, new PdfShownAppearance(PdfValue.Null, shown == "Off" ? off : made, shown));
                 continue;
             }
 
             var appearance = Make(field, look, widget, font ??= Font(field, look));
             edit.Set("AP", (s, _, _) => s.Raw("<</N "u8).Reference(appearance.Number).Raw(">>"u8));
-            _shown[widget] = new PdfShownAppearance(PdfValue.Null, appearance, null);
+            _shown.Set(widget, new PdfShownAppearance(PdfValue.Null, appearance, null));
         }
 
         if (font is { IsSimple: false, Faces: [var face, ..] } && field.Kind is DocumentFieldKind.Text or DocumentFieldKind.List or DocumentFieldKind.Combo)
         {
             var used = _editor.Font(face);
-            _resourceFonts.Add(used);
+            ResourceFont(used);
             byte[] appearance = Named(field.Appearance, ResourceName(used));
             node.Set("DA", (s, _, _) => s.Literal(appearance));
             FormChanged(fields: false, resources: true);
@@ -474,7 +478,10 @@ internal sealed class PdfFormEditor
 
         if (added.Fonts is { } used)
         {
-            _resourceFonts.UnionWith(used);
+            foreach (var font in used)
+            {
+                ResourceFont(font);
+            }
         }
 
         _treeChanged = true;
@@ -545,13 +552,13 @@ internal sealed class PdfFormEditor
         var fields = new List<PdfFormField>();
         if (names.IsEmpty)
         {
-            fields.AddRange(_form.Fields.Where(f => !_flattened.Contains(f.Name)));
+            fields.AddRange(_form.Fields.Where(f => !_flattened.ContainsKey(f.Name)));
         }
 
         foreach (string name in names)
         {
             ArgumentNullException.ThrowIfNull(name);
-            var found = _form.Fields.Where(f => !_flattened.Contains(f.Name) && (f.Name == name || f.Name.StartsWith(name + ".", StringComparison.Ordinal))).ToList();
+            var found = _form.Fields.Where(f => !_flattened.ContainsKey(f.Name) && (f.Name == name || f.Name.StartsWith(name + ".", StringComparison.Ordinal))).ToList();
             if (found.Count == 0)
             {
                 throw NoField(name);
@@ -591,7 +598,7 @@ internal sealed class PdfFormEditor
                 Remove(widget, pages);
             }
 
-            _flattened.Add(field.Name);
+            _flattened.Add(field.Name, true);
             RemoveNode(field.Node, field.Dictionary);
             _treeChanged = true;
         }
@@ -641,11 +648,11 @@ internal sealed class PdfFormEditor
     {
         if (node.IsReference)
         {
-            _removedNodes.Add(node.AsReference.Number);
+            RemovedNumber(node.AsReference.Number);
             return;
         }
 
-        _removedDirect.Add(dictionary);
+        _removedDirect.Add(dictionary, true);
         if (_moved.TryGetValue(dictionary, out var moved))
         {
             foreach (var (page, number) in moved.Listed)
@@ -657,7 +664,7 @@ internal sealed class PdfFormEditor
 
     // Whether a node (a reference, or a dictionary held inside another object) is removed.
     private bool Removed(PdfValue node) =>
-        node.IsReference ? _removedNodes.Contains(node.AsReference.Number) : node.AsDictionary is { } d && _removedDirect.Contains(d);
+        node.IsReference ? _removedNodes.Contains(node.AsReference.Number) : node.AsDictionary is { } d && _removedDirect.ContainsKey(d);
 
     // Whether two nodes are the same object (the same number, or the same dictionary held inside another object).
     private static bool Same(PdfValue a, PdfValue b) =>
@@ -711,7 +718,25 @@ internal sealed class PdfFormEditor
             (_editor.Pages[page].Annots ??= new PdfAnnotsEdit()).Removed.Add(widget.Number);
         }
 
-        _removedNodes.Add(widget.Number);
+        RemovedNumber(widget.Number);
+    }
+
+    // A field or widget object removed, by its number (each once).
+    private void RemovedNumber(int number)
+    {
+        if (_removedNodes.Add(number))
+        {
+            _removedNumbers.Add(number);
+        }
+    }
+
+    // A font /DR must name (each once).
+    private void ResourceFont(PdfWriterFont font)
+    {
+        if (!_resourceFonts.Contains(font))
+        {
+            _resourceFonts.Add(font);
+        }
     }
 
     // The editor's pages that show page `index` of the source.
@@ -747,9 +772,9 @@ internal sealed class PdfFormEditor
             made.Number = file.Allocate();
         }
 
-        foreach (var (dictionary, moved) in _moved)
+        foreach (var (dictionary, moved) in _moved.Pairs)
         {
-            if (!_removedDirect.Contains(dictionary))
+            if (!_removedDirect.ContainsKey(dictionary))
             {
                 moved.Number = file.Allocate();
             }
@@ -783,7 +808,7 @@ internal sealed class PdfFormEditor
             }
         }
 
-        own.Dropped.UnionWith(_removedNodes);
+        own.Dropped.UnionWith(_removedNumbers);
     }
 
     /// <summary>
@@ -812,9 +837,9 @@ internal sealed class PdfFormEditor
             added.Write(file, copier, own, pageNumber, (s, font) => SimpleFont(s, copier, own, font));
         }
 
-        foreach (var (dictionary, moved) in _moved)
+        foreach (var (dictionary, moved) in _moved.Pairs)
         {
-            if (!_removedDirect.Contains(dictionary))
+            if (!_removedDirect.ContainsKey(dictionary))
             {
                 copier.WriteObject(moved.Number, s => moved.Write(s, copier, own));   // held inside another object: one of its own now
             }
@@ -998,21 +1023,21 @@ internal sealed class PdfFormEditor
     // the first F<index>_<n> they do not.
     private string ResourceName(PdfWriterFont font)
     {
-        if (_resourceNames.TryGetValue(font, out var name))
+        if (_resourceNames.Find(r => ReferenceEquals(r.Font, font)).Name is { } known)
         {
-            return name;
+            return known;
         }
 
         var file = _source.File;
         var taken = _form.Resources is { } dr ? file.Dictionary(dr["Font"u8]) : null;
         string first = "F" + font.Index.ToString(CultureInfo.InvariantCulture);
-        name = first;
-        for (int n = 1; taken?.Contains(Encoding.ASCII.GetBytes(name)) == true || _standardFonts.ContainsKey(name) || _resourceNames.ContainsValue(name); n++)
+        string name = first;
+        for (int n = 1; taken?.Contains(Encoding.ASCII.GetBytes(name)) == true || _standardFonts.ContainsKey(name) || _resourceNames.Exists(r => r.Name == name); n++)
         {
             name = string.Create(CultureInfo.InvariantCulture, $"{first}_{n}");
         }
 
-        _resourceNames[font] = name;
+        _resourceNames.Add((font, name));
         return name;
     }
 
@@ -1037,7 +1062,7 @@ internal sealed class PdfFormEditor
 
     private PdfFormField Find(string name)
     {
-        if (_flattened.Contains(name))
+        if (_flattened.ContainsKey(name))
         {
             throw new ArgumentException($"The field '{name}' was flattened: it is no longer a field.", nameof(name));
         }
@@ -1047,7 +1072,7 @@ internal sealed class PdfFormEditor
 
     private ArgumentException NoField(string name)
     {
-        var names = _form.Fields.Select(f => f.Name).Where(n => !_flattened.Contains(n)).ToList();
+        var names = _form.Fields.Select(f => f.Name).Where(n => !_flattened.ContainsKey(n)).ToList();
         string listed = names.Count == 0 ? "it has none" : string.Join(", ", names.Take(12)) + (names.Count > 12 ? $", ... ({names.Count} in all)" : "");
         return new ArgumentException($"{_source.File.Name} has no form field '{name}' ({listed}).", nameof(name));
     }
@@ -2184,7 +2209,7 @@ internal sealed class PdfFormBuilder(PdfFileWriter file, DocumentWriteOptions op
     private readonly List<PdfNewNode> _nodes = [];
     private readonly List<PdfNewNode> _top = [];
     private readonly Dictionary<string, int> _standardFonts = new(StringComparer.Ordinal);
-    private readonly HashSet<PdfWriterFont> _resourceFonts = [];
+    private readonly List<PdfWriterFont> _resourceFonts = [];                        // the fonts /DR must name, each once, in the order met
     private readonly Dictionary<int, int> _pageNumbers = [];
 
     /// <summary>Whether any field was added.</summary>
@@ -2237,7 +2262,13 @@ internal sealed class PdfFormBuilder(PdfFileWriter file, DocumentWriteOptions op
         (parent is null ? _top : parent.Kids).Add(added.Node);
         if (added.Fonts is { } used)
         {
-            _resourceFonts.UnionWith(used);
+            foreach (var font in used)
+            {
+                if (!_resourceFonts.Contains(font))
+                {
+                    _resourceFonts.Add(font);
+                }
+            }
         }
 
         added.WriteAppearances(file, (s, font) => s.Reference(font.Number));
