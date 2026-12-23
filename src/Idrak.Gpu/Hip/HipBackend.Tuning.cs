@@ -18,7 +18,9 @@ namespace Idrak.Gpu.Hip;
 // TuneTiming.FormulaBand; IDRAK_AUTOTUNE=0 keeps the defaults. A prompt's product is timed cold as CUDA's and Vulkan's
 // are (each run alone after a read of twice the L2, its tie re-timed in the pass only so timed), the others warm; with
 // IDRAK_TUNE_BUSY, a measurement made while the device was busy is used in this process only and made again
-// (HipBackend.TuneBusy.cs).
+// (HipBackend.TuneBusy.cs). Where every candidate's full rounds would outlast ComputeResources.TuningBudget
+// (IDRAK_TUNE_BUDGET_MS), those whose run is past PruneMargin times the quickest's are left out of the rounds, as Vulkan's
+// are (TuneTiming.Survivors); the formula's choice and every candidate within the margin are always timed in full.
 // Nothing is measured while a profile times the launches or the runtime lacks events. Choices are kept per device (its
 // name, target, compute units, memory), runtime and driver, and library build with its GCN kernels, in the cache folder's
 // tuning/hip/ (TuningCache's format; IDRAK_TUNING_CACHE=0 keeps none), and shared between a cluster's ranks
@@ -158,7 +160,8 @@ internal sealed unsafe partial class HipBackend
         var medians = LogTuning ? new float[candidates.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
         var runMs = retime ? new float[candidates.Length] : null;
-        int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs, flush, flushFloats);
+        var phases = LogTuning ? new MeasurePhases() : null;
+        int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs, flush, flushFloats, phases);
         float warmedMs = _deviceWarmedMs;
         (_deviceWarmedMs, _warmWithCandidates) = (float.NaN, false);      // the warm-up's on this attempt's log line alone
         string? busy = CalibrateAfter();
@@ -181,7 +184,8 @@ internal sealed unsafe partial class HipBackend
         table.Retimes.Measured();                                          // inside a prompt's pass: that pass is no sample
         if (medians is not null)
         {
-            LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm", warmedMs, _deviceWarmCapped);
+            LogScreened(key, candidates, phases!);
+            LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm", warmedMs, _deviceWarmCapped, phases);
         }
 
         if (busy is not null)
@@ -229,14 +233,18 @@ internal sealed unsafe partial class HipBackend
     // A measured choice in CUDA's log's words (IDRAK_TUNE_LOG): each candidate's median time to the formula's choice, the
     // confirmation, a tie re-timed head to head and where it is re-timed again (`value`: the record, a set's code there).
     // `how`: as CUDA's log says it ("warm", "cold L2"). `warmedMs`: the device's warm-up before it (device ms; NaN: none),
-    // `capped` where it ran to TuneTiming.DeviceWarmMaxMs.
+    // `capped` where it ran to TuneTiming.DeviceWarmMaxMs. `phases` (where given): its parts' times, as Vulkan's line gives
+    // them (first runs, warm runs: the screening's, settled and its device time, timed), and how many of the candidates
+    // were timed in full; a candidate left out (its median NaN) is not listed.
     private static void LogMeasured(TuneKey key, int[] candidates, int formula, int chosen, int value, float[] medians, float confirmed, List<int>? tied, bool inPass,
-        string how, float warmedMs = float.NaN, bool capped = false)
+        string how, float warmedMs = float.NaN, bool capped = false, MeasurePhases? phases = null)
     {
         bool retimed = HipRetimes.IsCode(value), wholePasses = StepRetimes.IsPassCode(value, out _);
         string where = !retimed ? inPass ? " (no place to re-time it in the pass or step)" : "" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
-        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}): ")
-            + string.Join(", ", candidates.Select((c, i) => string.Create(CultureInfo.InvariantCulture, $"{c}={medians[i]:F3}")))
+        string spent = phases is null ? "" : string.Create(CultureInfo.InvariantCulture,
+            $"; first runs {phases.FirstMs:F0} ms, warm runs {phases.ScreenMs:F0} ms, settled {phases.SettleMs:F0} ms{(float.IsNaN(phases.SettledDeviceMs) ? "" : $" ({phases.SettledDeviceMs:F0} ms of device time)")}, timed {phases.TimedMs:F0} ms; {phases.Kept.Length} of {candidates.Length} timed in full");
+        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}{spent}): ")
+            + string.Join(", ", candidates.Select((c, i) => (c, i)).Where(p => !float.IsNaN(medians[p.i])).Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.c}={medians[p.i]:F3}")))
             + string.Create(CultureInfo.InvariantCulture, $" (time / formula {candidates[Math.Max(formula, 0)]}'s)")
             + (float.IsNaN(confirmed) ? "" : string.Create(CultureInfo.InvariantCulture, $", timed again {confirmed:F3}"))
             + (tied is not { Count: > 1 } ? "" : $", tie {string.Join(" ", tied.Select(i => candidates[i]))} re-timed head to head{where}")
@@ -244,13 +252,33 @@ internal sealed unsafe partial class HipBackend
             + (float.IsNaN(warmedMs) ? "" : string.Create(CultureInfo.InvariantCulture, $"; the device warmed up first: {warmedMs:F0} ms{(capped ? " (its cap, not settled)" : "")}")));
     }
 
+    // Logs (IDRAK_TUNE_LOG) a measurement's screening where its full rounds would have outlasted the budget, in Vulkan's
+    // words: each candidate's run (the lesser of two) to the quickest's, and those left out of the full rounds (past
+    // PruneMargin of the quickest, TuneTiming.Survivors; the formula's choice never).
+    private static void LogScreened(TuneKey key, int[] candidates, MeasurePhases phases)
+    {
+        if (!phases.OverBudget || phases.Once.Length != candidates.Length)
+        {
+            return;
+        }
+
+        double quickest = phases.Once.Min();
+        var left = candidates.Where((_, i) => Array.IndexOf(phases.Kept, i) < 0).ToArray();
+        Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (a run each, the lesser of two past the budget, time / the quickest's): ")
+            + string.Join(", ", candidates.Select((c, i) => string.Create(CultureInfo.InvariantCulture, $"{c}={phases.Once[i] / Math.Max(quickest, 1e-9):F3}")))
+            + (left.Length == 0 ? "; all measured in full"
+                : string.Create(CultureInfo.InvariantCulture, $"; past {PruneMargin} of the quickest and over the budget, left out: {string.Join(" ", left)}")));
+    }
+
     // Times the candidates between two HIP events on this device's stream (each first run outside the timing loads its
     // kernel), CUDA's comparison deciding; `tied` (where given) receives the tie its head to head settled, as indices;
     // `medians` and `confirmation` (where given) each candidate's median time to the formula's and the confirmation (the log's).
     // `runMs` (where given): each candidate's latest timing's milliseconds a run. `flush` (not 0): cold timings, each run
-    // timed alone after a read of the block's `flushFloats` floats (HipBackend.TuneBusy.cs), at most 4 a timing.
+    // timed alone after a read of the block's `flushFloats` floats (HipBackend.TuneBusy.cs), at most 4 a timing. `phases`
+    // (where given): what each part spent and what the screening kept (MeasureChoice), the first runs' time here.
     private int MeasureOnDevice(int[] candidates, int formula, Action<int> run, List<int>? tied = null, float[]? medians = null, float[]? confirmation = null,
-        float[]? runMs = null, ulong flush = 0, int flushFloats = 0)
+        float[]? runMs = null, ulong flush = 0, int flushFloats = 0, MeasurePhases? phases = null)
     {
         using var use = UseStream();                                             // its events and runs: no recording begins among them
         MakeCurrent();
@@ -258,9 +286,15 @@ internal sealed unsafe partial class HipBackend
         t_timing = true;
         try
         {
+            long first = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (int candidate in candidates)
             {
                 run(candidate);
+            }
+
+            if (phases is not null)
+            {
+                phases.FirstMs = System.Diagnostics.Stopwatch.GetElapsedTime(first).TotalMilliseconds;
             }
 
             var warmed = _warmWithCandidates ? new float[1] : null;
@@ -273,7 +307,7 @@ internal sealed unsafe partial class HipBackend
                 }
 
                 return ms;
-            }, tied, medians, confirmation, cold: flush != 0, deviceWarm: _warmWithCandidates, warmed: warmed);
+            }, tied, medians, confirmation, cold: flush != 0, deviceWarm: _warmWithCandidates, warmed: warmed, phases: phases);
             if (warmed is not null)
             {
                 (_deviceWarmedMs, _deviceWarmCapped) = (warmed[0], warmed[0] >= TuneTiming.DeviceWarmMaxMs);
@@ -324,25 +358,61 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>
+    /// Where every candidate's full rounds would outlast ComputeResources.TuningBudget (IDRAK_TUNE_BUDGET_MS), a candidate
+    /// whose run (the lesser of two) takes more than this many times the quickest's is clearly slower, and the budget may
+    /// leave it out of the full rounds (TuneTiming.Survivors), as Vulkan's PruneMargin (VulkanBackend.KernelTuning.cs) does
+    /// there. Every other candidate, and the formula's choice always, is measured in full, so the budget never decides the
+    /// choice: it bounds only how many clearly slower ones are timed in full. The same 2.5 as Vulkan's, which in HIP's prompt
+    /// fills lies well above every winner's and tied candidate's run to the quickest one (the screening's line in
+    /// IDRAK_TUNE_LOG gives each candidate's ratio, so HIP's own fills keep it checked).
+    /// </summary>
+    internal const double PruneMargin = 2.5;
+
+    /// <summary>
+    /// What one measurement spent and screened (MeasureChoice fills it, IDRAK_TUNE_LOG prints it, as Vulkan's line does): the
+    /// candidates' first runs, the screening's runs (one each, the lesser of two past the budget), the settle (and its
+    /// device time), the timed rounds (wall ms of the host's clock); each candidate's screening run to the quickest's, which
+    /// were timed in full (indices into the candidates), and whether the budget was passed.
+    /// </summary>
+    internal sealed class MeasurePhases
+    {
+        public double FirstMs, ScreenMs, SettleMs, TimedMs;
+
+        public float SettledDeviceMs = float.NaN;
+
+        public double[] Once = [];
+
+        public int[] Kept = [];
+
+        public bool OverBudget;
+    }
+
+    /// <summary>
     /// The choice among <paramref name="candidates"/>, <paramref name="time"/>(candidate, runs) giving the milliseconds of
-    /// that many runs back to back: every candidate in turns until the timings settle (<see cref="TuneTiming.Warm"/>), the
-    /// runs a timing takes from one run's time (about 0.2 ms, at most 16; <paramref name="cold"/>: at most 4, each run timed
-    /// alone after a read that empties the L2, CudaBackend.TimingRepeats), then CUDA's paired comparison against
-    /// the candidate at <paramref name="formula"/> (<see cref="TuneTiming.Choose"/>; <paramref name="tied"/>, where given,
-    /// receives the tie its head to head settled: indices into the candidates, the winner first). Pure, so tests run it
-    /// with a made-up timer. <paramref name="deviceWarm"/>: the candidates warm the device up too, their settle the device
-    /// warm-up's (<see cref="TuneTiming.DeviceWarm"/>: where no calibration read can); <paramref name="warmed"/>, where
-    /// given, receives the settle's device time (ms).
+    /// that many runs back to back. First one run each; where every candidate's full rounds (2 · TuneTiming.Rounds runs)
+    /// would outlast <paramref name="budgetMs"/> (NaN: ComputeResources.TuningBudget), a second run each, the lesser kept,
+    /// and those past <see cref="PruneMargin"/> times the quickest left out of the full rounds, the quickest of them kept
+    /// while the rounds still fit (TuneTiming.Survivors, as Vulkan's); the formula's choice (the pairs' reference) is always
+    /// kept. Then the kept ones in turns until the timings settle (<see cref="TuneTiming.Warm"/>), the runs a timing takes
+    /// from one run's time (about 0.2 ms, at most 16; <paramref name="cold"/>: at most 4, each run timed alone after a read
+    /// that empties the L2, CudaBackend.TimingRepeats), then CUDA's paired comparison against the formula's choice
+    /// (<see cref="TuneTiming.Choose"/>; <paramref name="tied"/>, where given, receives the tie its head to head settled:
+    /// indices into the candidates, the winner first; <paramref name="medians"/> each candidate's median, NaN for one left
+    /// out). Pure, so tests run it with a made-up timer. <paramref name="deviceWarm"/>: every candidate warms the device up
+    /// first, that settle the device warm-up's (<see cref="TuneTiming.DeviceWarm"/>: where no calibration read can), before
+    /// the screening; <paramref name="warmed"/>, where given, receives the settle's device time (ms).
+    /// <paramref name="phases"/>, where given, receives what each part spent and what the screening kept.
     /// </summary>
     internal static int MeasureChoice(int[] candidates, int formula, Func<int, int, float> time, List<int>? tied = null, float[]? medians = null,
-        float[]? confirmation = null, bool cold = false, bool deviceWarm = false, float[]? warmed = null)
+        float[]? confirmation = null, bool cold = false, bool deviceWarm = false, float[]? warmed = null, double budgetMs = double.NaN, MeasurePhases? phases = null)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(time);
-        float Pass()
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        float Pass(int[] each)
         {
             float total = 0f;
-            foreach (int candidate in candidates)
+            foreach (int candidate in each)
             {
                 total += time(candidate, 1);
             }
@@ -350,19 +420,104 @@ internal sealed unsafe partial class HipBackend
             return total;
         }
 
-        float spent = deviceWarm ? TuneTiming.DeviceWarm(Pass) : TuneTiming.Warm(Pass);
+        // Where no calibration read can, every candidate warms the device up first (the screening then runs on it settled).
+        float spent = deviceWarm ? TuneTiming.DeviceWarm(() => Pass(candidates)) : float.NaN;
+        double settled = clock.Elapsed.TotalMilliseconds;
+
+        // The screening: one run each, a second past the budget (the lesser kept: a run's noise only adds time).
+        clock.Restart();
+        int count = candidates.Length, reference = Math.Max(formula, 0);
+        var once = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            once[i] = time(candidates[i], 1);
+        }
+
+        double budget = double.IsNaN(budgetMs) ? ComputeResources.TuningBudget.TotalMilliseconds : budgetMs;
+        bool over = 2 * TuneTiming.Rounds * once.Sum() > budget;
+        if (over)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                once[i] = Math.Min(once[i], time(candidates[i], 1));
+            }
+        }
+
+        var kept = new int[count + 1];
+        int survivors = TuneTiming.Survivors(once, 2 * TuneTiming.Rounds, budget, PruneMargin, kept);
+        if (Array.IndexOf(kept, reference, 0, survivors) < 0)
+        {
+            // The formula's choice, the pairs' reference, always timed in full: placed in the candidates' order.
+            int at = 0;
+            while (at < survivors && kept[at] < reference)
+            {
+                at++;
+            }
+
+            Array.Copy(kept, at, kept, at + 1, survivors - at);
+            kept[at] = reference;
+            survivors++;
+        }
+
+        var keptAt = kept.AsSpan(0, survivors).ToArray();
+        var timed = keptAt.Select(i => candidates[i]).ToArray();
+        int timedFormula = formula < 0 ? -1 : Array.IndexOf(keptAt, formula);
+        double screened = clock.Elapsed.TotalMilliseconds;
+
+        // The kept ones settle (where the candidates did not warm the device up), their runs a timing, their rounds.
+        clock.Restart();
+        if (!deviceWarm)
+        {
+            spent = TuneTiming.Warm(() => Pass(timed));
+        }
+
         if (warmed is { Length: > 0 })
         {
             warmed[0] = spent;
         }
 
-        var repeats = new int[candidates.Length];
-        for (int i = 0; i < candidates.Length; i++)
+        settled += clock.Elapsed.TotalMilliseconds;
+        clock.Restart();
+        var repeats = new int[timed.Length];
+        for (int i = 0; i < timed.Length; i++)
         {
-            repeats[i] = CudaBackend.TimingRepeats(time(candidates[i], 1), cold);
+            repeats[i] = CudaBackend.TimingRepeats(time(timed[i], 1), cold);
         }
 
-        return candidates[TuneTiming.Choose(candidates, formula, i => time(candidates[i], repeats[i]) / repeats[i], medians: medians, confirmation: confirmation, tied: tied)];
+        var timedMedians = medians is null ? null : new float[timed.Length];
+        var timedTied = tied is null ? null : new List<int>();
+        int pick = timed.Length == 1 ? 0
+            : TuneTiming.Choose(timed, timedFormula, i => time(timed[i], repeats[i]) / repeats[i], medians: timedMedians, confirmation: confirmation, tied: timedTied);
+        if (timed.Length == 1 && confirmation is { Length: > 0 })
+        {
+            confirmation[0] = float.NaN;
+        }
+
+        if (medians is not null)
+        {
+            medians.AsSpan(0, count).Fill(float.NaN);
+            for (int i = 0; i < timed.Length; i++)
+            {
+                medians[keptAt[i]] = timed.Length == 1 ? 1f : timedMedians![i];
+            }
+        }
+
+        if (tied is not null)
+        {
+            tied.Clear();
+            foreach (int i in timedTied ?? [])
+            {
+                tied.Add(keptAt[i]);
+            }
+        }
+
+        if (phases is not null)
+        {
+            (phases.ScreenMs, phases.SettleMs, phases.TimedMs, phases.SettledDeviceMs) = (screened, settled, clock.Elapsed.TotalMilliseconds, spent);
+            (phases.Once, phases.Kept, phases.OverBudget) = (once, keptAt, over);
+        }
+
+        return timed[pick];
     }
 
     // ---- Sharing between a cluster's ranks (ClusterOptions.ShareTuning) -----------------------------------------------------

@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("hip tuning: a fused pass's tie against its composition (the gate/up pair's 7200, its head to head's winner the composition) is re-timed in the real step: the step's routing reads the choice as not known while the tie is open (HipBackend.EpilogueFused: null), so the step asks the fused pass and every arm runs and is timed there, where read as the lane it stood for the step composed, never asked the pair and the tie was decided on no use; a choice inside the composition (the pair's group 7102, the products' own lane 7000) is decided first by its own samples, the outer one holding on the composition meanwhile (HipBackend.SplitArmOpen, PassRetimes.Hold); a choice the step never asks keeps its head to head's winner, its log saying so", HipFusedRetimes),
         ("hip tuning: a prompt's gate/up pair (more than 8 rows) is offered the composition and the fused gate/up tiles (wide and narrow) for every readable built-in type the tiles read with rows of whole steps, the composition alone for rows not whole steps or with IDRAK_HIP_HIDE's tile.gated (read from the process's setting); IDRAK_HIP_HIDE names tile.gated", HipPromptGatedOffered),
         ("hip tuning: a prompt's product is measured as CUDA's and Vulkan's are: cold (a read of twice the device's L2, CudaBackend.L2FlushFloats, before each run; each run alone, at most 4 a timing), its tie re-timed in the real pass only where it was timed cold, a choice warm by design (a decoding step's) as before; IDRAK_TUNE_BUSY read as CUDA's and Vulkan's; the device warmed up before a process's first measurement and the first after TuneTiming.DeviceIdleMs with no launch, by the measurement's candidates with the device warm-up's windows where no calibration read can run, its device time given back", HipColdTimings),
+        ("hip tuning: a measurement whose full rounds would outlast ComputeResources.TuningBudget screens its candidates as Vulkan's does (TuneTiming.Survivors): one run each, the lesser of two, and those past HipBackend.PruneMargin (2.5) times the quickest left out of the rounds, every other one and the formula's choice always timed in full, the choice and medians the full rounds'; within the budget every candidate in full", HipScreening),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -588,6 +589,57 @@ internal abstract partial class Tests
         {
             HipBackend.TileGatedHidden = hidden;
         }
+    }
+
+    internal static void HipScreening(Device device)
+    {
+        if (!FirstRun(nameof(HipScreening)))
+        {
+            return;
+        }
+
+        _ = device;
+        Check(HipBackend.PruneMargin == 2.5, "HIP's prune margin, beside Vulkan's");
+
+        // Four candidates on a made-up clock: the formula's choice (10) at 2 ms a run, 11 the quickest at 1 ms, 12 at 2.4 ms
+        // (within 2.5 times the quickest) and 13 at 5 ms (5 times: clearly slower). Their full rounds, 2 x 24 runs each, would
+        // take 499 ms: past a budget of 100 ms.
+        static float Ms(int c) => c switch { 10 => 2f, 11 => 1f, 12 => 2.4f, _ => 5f };
+        var runs = new int[5];
+        float Time(int c, int n)
+        {
+            runs[c - 10] += n;
+            return n * Ms(c);
+        }
+
+        var phases = new HipBackend.MeasurePhases();
+        var medians = new float[4];
+        int chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, medians: medians, budgetMs: 100, phases: phases);
+        Check(chosen == 11 && phases.OverBudget && phases.Kept.SequenceEqual([0, 1, 2]),
+            $"past the budget: the quickest kept and chosen, the one within 2.5 times it and the formula's choice timed in full, the one 5 times it left out ({chosen}; kept {string.Join(" ", phases.Kept)})");
+        Check(runs[3] == 2 && runs[1] > TuneTiming.Rounds && runs[2] > TuneTiming.Rounds,
+            $"the clearly slower candidate ran its two screening runs alone, the others their full rounds ({string.Join(" ", runs.Take(4))})");
+        Check(float.IsNaN(medians[3]) && medians[0] == 1f && Math.Abs(medians[1] - 0.5f) < 1e-3f && Math.Abs(medians[2] - 1.2f) < 1e-3f,
+            $"the medians of those timed in full, against the formula's; none for the one left out ({string.Join(" ", medians)})");
+
+        // The formula's choice itself clearly slower (13 at 5 ms, the reference): timed in full all the same, 14 at 6 ms left out.
+        Array.Clear(runs);
+        static float Slow(int c) => c switch { 10 => 2f, 11 => 1f, 12 => 2.4f, 13 => 5f, _ => 6f };
+        float TimeSlow(int c, int n)
+        {
+            runs[c - 10] += n;
+            return n * Slow(c);
+        }
+
+        chosen = HipBackend.MeasureChoice([10, 11, 12, 13, 14], 3, TimeSlow, budgetMs: 100, phases: phases);
+        Check(chosen == 11 && phases.Kept.SequenceEqual([0, 1, 2, 3]) && runs[3] > TuneTiming.Rounds && runs[4] == 2,
+            $"the formula's choice always timed in full, the clearly slower other left out (kept {string.Join(" ", phases.Kept)}; runs {string.Join(" ", runs)})");
+
+        // Within the budget (the same candidates, 1,000 ms): every one timed in full, nothing screened.
+        Array.Clear(runs);
+        chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, budgetMs: 1000, phases: phases);
+        Check(chosen == 11 && !phases.OverBudget && phases.Kept.Length == 4 && runs[3] > TuneTiming.Rounds,
+            $"within the budget every candidate in full ({string.Join(" ", runs.Take(4))})");
     }
 
     internal static void HipColdTimings(Device device)

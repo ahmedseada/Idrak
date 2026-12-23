@@ -157,7 +157,7 @@ public static class ComputeResources
 
     /// <summary>
     /// How long the first use of a shape may stall while its kernel choices are measured (a backend that bounds its
-    /// measurement: Vulkan): each candidate runs once, and where every candidate's full rounds would outlast this, those whose
+    /// measurement: Vulkan, HIP): each candidate runs once, and where every candidate's full rounds would outlast this, those whose
     /// single run is clearly slower than the quickest's are left out of the rounds (the quickest of them kept while the rounds
     /// still fit); every other candidate is measured in full all the same, so this bounds only how many clearly slower
     /// candidates are measured and never decides the choice. 500 ms by default; IDRAK_TUNE_BUDGET_MS sets it in milliseconds.
