@@ -602,7 +602,7 @@ public static class SyntheticPages
     {
         ArgumentNullException.ThrowIfNull(style);
         Dictionary<string, string>? options = null;
-        HashSet<string>? listed = null;
+        List<string>? listed = null;                                       // the profile lists given so far, walked in order
         foreach (var (key, value) in PageOptions.Split(settings))
         {
             string what = $"Page setting {key}";
@@ -612,7 +612,16 @@ public static class SyntheticPages
                 CheckOption(key, value);
                 options ??= new Dictionary<string, string>(style.Options, StringComparer.OrdinalIgnoreCase);
                 // A profile list given again adds to the list; any other setting given again replaces it.
-                bool again = ProfileListKeys.Contains(key, StringComparer.Ordinal) && !(listed ??= []).Add(key);
+                bool again = false;
+                if (ProfileListKeys.Contains(key, StringComparer.Ordinal))
+                {
+                    again = (listed ??= []).Contains(key);
+                    if (!again)
+                    {
+                        listed.Add(key);
+                    }
+                }
+
                 options[key] = again ? options[key] + "|" + value : value;
                 continue;
             }
@@ -1137,7 +1146,12 @@ public static class SyntheticPages
         var fonts = FontsFor(style.Fonts, content.ReadingOrder(), where);
         // The shapes from a seed of their own, so the page's other draws stay as they were.
         string shapes = options.Shapes[new Random(PageSeed(seed, ShapesDraw, 0)).Next(options.Shapes.Count)];
-        var pageOptions = new Dictionary<string, string>(style.Options, StringComparer.OrdinalIgnoreCase) { ["shapes"] = shapes };
+        // The style's options with the page's shapes over them: read through them when they ignore case as the library's
+        // do (PageOptions.None, or Style's), else copied as before (options a caller made, whatever their comparer).
+        IReadOnlyDictionary<string, string> pageOptions = ReferenceEquals(style.Options, PageOptions.None)
+                                                          || style.Options is Dictionary<string, string> { Comparer: var comparer } && ReferenceEquals(comparer, StringComparer.OrdinalIgnoreCase)
+            ? new OptionsWith(style.Options, "shapes", shapes)
+            : new Dictionary<string, string>(style.Options, StringComparer.OrdinalIgnoreCase) { ["shapes"] = shapes };
         var pageStyle = style with
         {
             Fonts = fonts, Fallbacks = [.. style.Fallbacks, .. style.Fonts], Color = style.Color && !grey, Options = pageOptions, Vectors = style.Vectors || options.Documents,
@@ -1352,6 +1366,56 @@ public static class SyntheticPages
 }
 
 // An answer: JSON (in a code fence or not) whose page text is one of its keys, or plain text.
+// Options that ignore case, with one key over them: what a copy of them with that key set would hold, in the same order (the
+// key where they have it, else after them), without the copy.
+internal sealed class OptionsWith(IReadOnlyDictionary<string, string> under, string key, string value) : IReadOnlyDictionary<string, string>
+{
+    public string this[string name] => TryGetValue(name, out string? found) ? found : throw new KeyNotFoundException($"No option '{name}'.");
+
+    public IEnumerable<string> Keys => this.Select(p => p.Key);
+
+    public IEnumerable<string> Values => this.Select(p => p.Value);
+
+    public int Count => under.Count + (under.ContainsKey(key) ? 0 : 1);
+
+    public bool ContainsKey(string name) => key.Equals(name, StringComparison.OrdinalIgnoreCase) || under.ContainsKey(name);
+
+    public bool TryGetValue(string name, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out string found)
+    {
+        if (key.Equals(name, StringComparison.OrdinalIgnoreCase))
+        {
+            found = value;
+            return true;
+        }
+
+        return under.TryGetValue(name, out found);
+    }
+
+    public IEnumerator<KeyValuePair<string, string>> GetEnumerator()
+    {
+        bool placed = false;
+        foreach (var pair in under)
+        {
+            if (!placed && key.Equals(pair.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                placed = true;
+                yield return KeyValuePair.Create(pair.Key, value);              // the key as they hold it, as a copy's set keeps it
+            }
+            else
+            {
+                yield return pair;
+            }
+        }
+
+        if (!placed)
+        {
+            yield return KeyValuePair.Create(key, value);
+        }
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 internal sealed class SyntheticAnswer
 {
     private string _fenceOpen = "", _fenceClose = "";

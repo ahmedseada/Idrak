@@ -178,9 +178,12 @@ public static class PageOptions
     /// <exception cref="ArgumentException">A bad list, number or range; the message names <paramref name="what"/>.</exception>
     public static IReadOnlySet<int> Indexes(string what, string value, int least, int most)
     {
-        var set = new SortedSet<int>();
-        foreach (string item in List(what, value))
+        var items = List(what, value);
+        var ranges = new (int From, int To)[items.Count];
+        int low = int.MaxValue, high = int.MinValue;
+        for (int k = 0; k < ranges.Length; k++)
         {
+            string item = items[k];
             int dots = item.IndexOf("..", StringComparison.Ordinal);
             int from = Integer(what, dots < 0 ? item : item[..dots].Trim(), least, most), to = dots < 0 ? from : Integer(what, item[(dots + 2)..].Trim(), least, most);
             if (to < from)
@@ -188,12 +191,83 @@ public static class PageOptions
                 throw new ArgumentException($"{what} has a range {item} whose start is above its end.");
             }
 
-            for (int i = from; i <= to; i++)
+            ranges[k] = (from, to);
+            (low, high) = (Math.Min(low, from), Math.Max(high, to));
+        }
+
+        return new IndexSet(ranges, low, high);
+    }
+
+    // Whole numbers as a flag for each from the least to the most held, walked in order (as a sorted set gives them).
+    private sealed class IndexSet : IReadOnlySet<int>
+    {
+        private readonly bool[] _held;
+        private readonly int _low;
+
+        public IndexSet((int From, int To)[] ranges, int low, int high)
+        {
+            _low = low;
+            _held = new bool[ranges.Length == 0 ? 0 : high - low + 1];
+            foreach (var (from, to) in ranges)
             {
-                set.Add(i);
+                for (int i = from; i <= to; i++)
+                {
+                    Count += _held[i - low] ? 0 : 1;
+                    _held[i - low] = true;
+                }
             }
         }
 
-        return set;
+        public int Count { get; }
+
+        public bool Contains(int item) => (ulong)(item - (long)_low) < (ulong)_held.Length && _held[item - _low];
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            for (int i = 0; i < _held.Length; i++)
+            {
+                if (_held[i])
+                {
+                    yield return _low + i;
+                }
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public bool IsProperSubsetOf(IEnumerable<int> other) => Against(other) is var (held, beyond) && held == Count && beyond;
+
+        public bool IsProperSupersetOf(IEnumerable<int> other) => Against(other) is var (held, beyond) && !beyond && held < Count;
+
+        public bool IsSubsetOf(IEnumerable<int> other) => Against(other).Held == Count;
+
+        public bool IsSupersetOf(IEnumerable<int> other) => !Against(other).Beyond;
+
+        public bool Overlaps(IEnumerable<int> other) => Against(other).Held > 0;
+
+        public bool SetEquals(IEnumerable<int> other) => Against(other) is var (held, beyond) && !beyond && held == Count;
+
+        // How many of these numbers `other` holds (each once), and whether it holds one these do not.
+        private (int Held, bool Beyond) Against(IEnumerable<int> other)
+        {
+            ArgumentNullException.ThrowIfNull(other);
+            var seen = new bool[_held.Length];
+            int held = 0;
+            bool beyond = false;
+            foreach (int item in other)
+            {
+                if (Contains(item))
+                {
+                    held += seen[item - _low] ? 0 : 1;
+                    seen[item - _low] = true;
+                }
+                else
+                {
+                    beyond = true;
+                }
+            }
+
+            return (held, beyond);
+        }
     }
 }
