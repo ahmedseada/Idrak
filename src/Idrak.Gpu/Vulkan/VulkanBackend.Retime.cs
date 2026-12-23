@@ -394,13 +394,21 @@ internal sealed partial class VulkanBackend
                 _passSpread.Passed(_passAt, ms);                            // a clean pass: the passes' own spread
             }
 
-            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now.
+            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now; and those
+            // still waiting for their passes, tested again at a clean pass's end (the pass they opened in held their
+            // measurement: no spread could test them there).
             for (int place = 0; place < StepRetimes.Capacity; place++)
             {
                 if (_passSets.Holds(place) && !_passSets.Decided(place) && _passSpread.TooSmall(place, _passes, _passAt, out float share, out float spread))
                 {
                     ToSegmentsLocked(place, string.Create(System.Globalization.CultureInfo.InvariantCulture,
                         $"its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"));
+                }
+                else if (!_passMeasured && ms > 0 && _passSets.Holds(place) && !_passSets.Decided(place) && !_passSpread.OpenedIn(place, _passes) && _passSets.Untimed(place)
+                         && _passSpread.TooSmallNow(place, _passAt, out share, out spread))
+                {
+                    ToSegmentsLocked(place, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"tested again at a clean pass's end: its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"));
                 }
             }
 

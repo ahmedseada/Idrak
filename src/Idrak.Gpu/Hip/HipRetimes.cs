@@ -251,9 +251,13 @@ internal sealed class HipRetimes
     /// The prompt's pass ended, <paramref name="ms"/> its device time (NaN where it was not timed): the active set's sample
     /// where the pass ran that set's turn whole (it asked the set, no measurement ran inside it, its positions are the
     /// set's); after every lane's passes the lane of the least median pass wins by any amount, its decision added to
-    /// <paramref name="decided"/>.
+    /// <paramref name="decided"/>. A set this pass opened is tested against the clean passes' spread (its share of a pass:
+    /// too small, its uses' segments from here); one still waiting for its passes is tested again at each clean pass's end,
+    /// once the clean passes give a spread (the pass it opened in held its measurement, so it could not be tested there).
+    /// <paramref name="notes"/>, where given, receives what each set opened here was tested on (its share and the spread,
+    /// or that they are not known yet), for the log.
     /// </summary>
-    internal void PassEnds(float ms, List<Decided> decided)
+    internal void PassEnds(float ms, List<Decided> decided, List<(TuneKey Key, string Note)>? notes = null)
     {
         ArgumentNullException.ThrowIfNull(decided);
         lock (_gate)
@@ -264,18 +268,36 @@ internal sealed class HipRetimes
             }
 
             _passOpen = false;
+            bool clean = !_passMeasured && ms > 0;
             if (!_passMeasured)
             {
                 _spread.Passed(_passAt, ms);                                // a clean pass: the passes' own spread
             }
 
-            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now.
+            // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now; and those
+            // still waiting for their passes, tested again now that a clean pass gives the spread.
             for (int place = 0; place < StepRetimes.Capacity; place++)
             {
-                if (_passSets.Holds(place) && !_passSets.Decided(place) && _spread.TooSmall(place, _passes, _passAt, out float share, out float spread))
+                if (!_passSets.Holds(place) || _passSets.Decided(place))
+                {
+                    continue;
+                }
+
+                if (_spread.TooSmall(place, _passes, _passAt, out float share, out float spread))
                 {
                     ToSegments(place, string.Create(CultureInfo.InvariantCulture,
                         $"its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"), decided);
+                }
+                else if (_spread.OpenedIn(place, _passes))
+                {
+                    _spread.TooSmallNow(place, _passAt, out share, out spread);
+                    notes?.Add((_passKeys[place], "over whole prompt passes from here: " + ShareText(share, spread, _passAt)
+                        + (float.IsNaN(spread) ? ", tested again at each clean pass's end" : "")));
+                }
+                else if (clean && _passSets.Untimed(place) && _spread.TooSmallNow(place, _passAt, out share, out spread))
+                {
+                    ToSegments(place, string.Create(CultureInfo.InvariantCulture,
+                        $"tested again at a clean pass's end: its share of a pass {100 * share:0.###} %, the 3 % a tie may differ by below the passes' spread {100 * spread:0.###} %"), decided);
                 }
             }
 
@@ -291,8 +313,10 @@ internal sealed class HipRetimes
             if (done >= 0 && _passSets.GaveUp(done))
             {
                 var medians = _passSets.Medians(done);
+                _spread.TooSmallNow(done, _passAt, out float doneShare, out float doneSpread);
                 ToSegments(done, "after a round, its lanes' passes closer than each lane's own: "
-                    + string.Join(", ", _passSets.Lanes(done).Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))), decided);
+                    + string.Join(", ", _passSets.Lanes(done).Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
+                    + "; " + ShareText(doneShare, doneSpread, _passAt), decided);
             }
             else if (done >= 0)
             {
@@ -400,6 +424,14 @@ internal sealed class HipRetimes
             + _passSets.CostText(index, "handed to its uses' segments")));
         _passSets.Release(index);
     }
+
+    // A whole-pass set's share of a pass and the clean passes' spread at `positions` positions, as the log says them (each
+    // "not known yet" where it is not).
+    private static string ShareText(float share, float spread, int positions) =>
+        (float.IsNaN(share) ? "its share of a pass not known yet" : string.Create(CultureInfo.InvariantCulture, $"its share of a pass {100 * share:0.###} %"))
+        + (float.IsNaN(spread)
+            ? string.Create(CultureInfo.InvariantCulture, $", the passes' spread not known yet (fewer than two clean passes of {positions} positions)")
+            : string.Create(CultureInfo.InvariantCulture, $", the passes' spread {100 * spread:0.###} %"));
 
     // A segment set's decision in CUDA's log's words: its groups of uses and each lane's mean device time a sample. A set the
     // pass never asked after it was measured (a choice inside a composition the step does not run, such as a product's own

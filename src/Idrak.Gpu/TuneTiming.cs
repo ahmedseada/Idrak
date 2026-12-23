@@ -597,6 +597,9 @@ internal sealed class StepRetimes
     /// <summary>Whether set <paramref name="index"/> is decided.</summary>
     internal bool Decided(int index) => _sets[index]!.Decided >= 0;
 
+    /// <summary>Whether set <paramref name="index"/> has taken no chunk yet (a whole-pass set still waiting for its passes).</summary>
+    internal bool Untimed(int index) => _sets[index]!.Turn == 0;
+
     /// <summary>
     /// Whether whole-pass set <paramref name="index"/> gave up after its first round (decided as the head to head's winner,
     /// which it stands for): its lanes' passes could not tell them apart.
@@ -930,6 +933,34 @@ internal sealed class PassSpread
 
         share = _uses[place] * _useMs[place] / median;
         return (1f - TuneTiming.Margin) * share < spread;
+    }
+
+    /// <summary>Whether whole-pass set <paramref name="place"/> was opened in pass <paramref name="pass"/>.</summary>
+    internal bool OpenedIn(int place, long pass) => _openedIn[place] == pass;
+
+    /// <summary>
+    /// <see cref="TooSmall"/>'s test at any pass of <paramref name="positions"/> positions, not only the end of the one the
+    /// set was opened in: for a whole-pass set still waiting for its passes, re-tested at each clean pass's end once the clean
+    /// passes give a spread (the pass it opened in held its measurement, so no spread could test it there). Its share (its
+    /// uses in the pass it opened in, its use's time, over the clean passes' median) and the spread are given back wherever
+    /// they are known (NaN where not), for the log; true where the tie bound's part of the share stays below the spread.
+    /// </summary>
+    internal bool TooSmallNow(int place, int positions, out float share, out float spread)
+    {
+        (share, spread) = (float.NaN, float.NaN);
+        if (float.IsNaN(_useMs[place]))
+        {
+            return false;
+        }
+
+        spread = Spread(positions);
+        float median = MedianMs(positions);
+        if (median > 0)
+        {
+            share = _uses[place] * _useMs[place] / median;
+        }
+
+        return !float.IsNaN(spread) && !float.IsNaN(share) && (1f - TuneTiming.Margin) * share < spread;
     }
 
     private float Min()

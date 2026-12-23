@@ -22,6 +22,7 @@ internal abstract partial class Tests
         ("hip tuning: a prompt's gate/up pair (more than 8 rows) is offered the composition and the fused gate/up tiles (wide and narrow) for every readable built-in type the tiles read with rows of whole steps, the composition alone for rows not whole steps or with IDRAK_HIP_HIDE's tile.gated (read from the process's setting); IDRAK_HIP_HIDE names tile.gated", HipPromptGatedOffered),
         ("hip tuning: a prompt's product is measured as CUDA's and Vulkan's are: cold (a read of twice the device's L2, CudaBackend.L2FlushFloats, before each run; each run alone, at most 4 a timing), its tie re-timed in the real pass only where it was timed cold, a choice warm by design (a decoding step's) as before; IDRAK_TUNE_BUSY read as CUDA's and Vulkan's; the device warmed up before a process's first measurement and the first after TuneTiming.DeviceIdleMs with no launch, by the measurement's candidates with the device warm-up's windows where no calibration read can run, its device time given back", HipColdTimings),
         ("hip tuning: a measurement whose full rounds would outlast ComputeResources.TuningBudget screens its candidates as Vulkan's does (TuneTiming.Survivors): one run each, the lesser of two, and those past HipBackend.PruneMargin (2.5) times the quickest left out of the rounds, every other one and the formula's choice always timed in full, the choice and medians the full rounds'; within the budget every candidate in full", HipScreening),
+        ("hip tuning: a prompt's whole-pass tie opened in a pass that held its measurement (no spread to test it there) is tested again at each clean pass's end while it waits for its passes (PassSpread.TooSmallNow): too small a share of a pass goes to its uses' segments then, not after the passes; the open and the give-up say its share and the passes' spread", HipPassShareRetest),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -640,6 +641,109 @@ internal abstract partial class Tests
         chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, budgetMs: 1000, phases: phases);
         Check(chosen == 11 && !phases.OverBudget && phases.Kept.Length == 4 && runs[3] > TuneTiming.Rounds,
             $"within the budget every candidate in full ({string.Join(" ", runs.Take(4))})");
+    }
+
+    internal static void HipPassShareRetest(Device device)
+    {
+        if (!FirstRun(nameof(HipPassShareRetest)))
+        {
+            return;
+        }
+
+        _ = device;
+        var table = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null);
+        var retimes = table.Retimes;
+        var decided = new List<HipRetimes.Decided>();
+        var notes = new List<(TuneKey Key, string Note)>();
+        void Kept()
+        {
+            foreach (var (k, v, _) in decided)
+            {
+                table.Keep(k, v);
+            }
+        }
+
+        // A prompt's pass of 64 positions measures two ties inside it (no sample, no spread): b a small share of a pass (one
+        // use of 0.1 ms a pass), a a large one (one use of 50 ms), b opened first so a takes the passes first.
+        var a = new TuneKey(TuneOp.ProductRoute, 7000, 8 + TuneSizes.Class(64), 2048, 2048, 0, 0, 1);
+        var b = a with { B = 1024 };
+        retimes.PassBegins(64, decided);
+        int codeB = retimes.Open(b, [3, 6], wholePasses: true, runMs: 0.1f), codeA = retimes.Open(a, [2, 5], wholePasses: true, runMs: 50f);
+        Check(StepRetimes.IsPassCode(codeA, out _) && StepRetimes.IsPassCode(codeB, out _), "both over whole prompt passes");
+        table.Record(b, codeB);
+        table.Record(a, codeA);
+        retimes.Use(codeB, 0, null, decided);
+        retimes.Use(codeA, 0, null, decided);
+        retimes.Measured();
+        retimes.PassEnds(100f, decided, notes);
+        Check(decided.Count == 0 && notes.Count == 2 && notes.All(n => n.Note.Contains("spread not known yet", StringComparison.Ordinal)
+                  && n.Note.Contains("tested again at each clean pass's end", StringComparison.Ordinal)),
+            $"opened in a pass that held its measurement: no spread to test them, said so ({string.Join(" | ", notes.Select(n => n.Note))})");
+
+        // Clean passes: a's lane 2 runs a pass in 100 ms, its lane 5 in 110 ms. After the second clean pass gives a spread, b
+        // (still waiting: a takes the passes) is tested again, its share far below the spread: its uses' segments then.
+        int bAt = -1, passes = 0;
+        for (; passes < 16 && retimes.Undecided > 0 && table.TryKnown(a, [2, 5], out _) && StepRetimes.IsPassCode(codeA, out _); passes++)
+        {
+            decided.Clear();
+            retimes.PassBegins(64, decided);
+            Kept();
+            decided.Clear();
+            int lane = retimes.Use(codeA, 0, null, decided);
+            if (bAt < 0)
+            {
+                retimes.Use(codeB, 0, null, decided);
+            }
+
+            retimes.PassEnds(lane == 2 ? 100f : 110f, decided, notes);
+            if (bAt < 0 && decided.FirstOrDefault(d => d.Key == b) is { How: { } how } && how.Contains("tested again at a clean pass's end", StringComparison.Ordinal))
+            {
+                bAt = passes;
+            }
+
+            Kept();
+            if (decided.Any(d => d.Key == a))
+            {
+                break;
+            }
+        }
+
+        Check(bAt == 1, $"b to its uses' segments at the second clean pass's end, not after a's passes (pass {bAt})");
+        Check(table.TryKnown(a, [2, 5], out int aLane) && aLane == 2, $"a decided over its whole passes, the 100 ms lane ({aLane} after {passes + 1} passes)");
+
+        // A tie whose lanes' passes the passes cannot tell apart (a table of its own: no spread when it opens) gives up after
+        // a round, saying its share and the spread: its lanes 7 and 8 take the passes 7 8 8 7, their medians closer than each
+        // lane's own passes.
+        var other = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null).Retimes;
+        var c = a with { B = 6144 };
+        decided.Clear();
+        other.PassBegins(64, decided);
+        int codeC = other.Open(c, [7, 8], wholePasses: true, runMs: 60f);
+        other.Use(codeC, 0, null, decided);
+        other.Measured();
+        other.PassEnds(100f, decided, notes);
+        float[] close = [100f, 100.6f, 100.2f, 101f];
+        string gave = "";
+        for (int p = 0; p < close.Length && gave.Length == 0; p++)
+        {
+            decided.Clear();
+            other.PassBegins(64, decided);
+            other.Use(codeC, 0, null, decided);
+            other.PassEnds(close[p], decided, notes);
+            gave = decided.FirstOrDefault(d => d.Key == c).How ?? "";
+        }
+
+        Check(gave.Contains("after a round", StringComparison.Ordinal) && gave.Contains("its share of a pass", StringComparison.Ordinal) && gave.Contains("the passes' spread", StringComparison.Ordinal),
+            $"the give-up says its share and the spread ({gave})");
+
+        // PassSpread.TooSmallNow: the test at any pass; TooSmall only at the end of the pass it opened in.
+        var spread = new PassSpread();
+        spread.Opened(0, 1, 1f);
+        spread.Passed(64, 100f);
+        spread.Passed(64, 104f);
+        Check(!spread.TooSmall(0, 2, 64, out _, out _) && spread.TooSmallNow(0, 64, out float share, out float spreadNow) && Math.Abs(share - 1f / 102f) < 1e-4f
+              && Math.Abs(spreadNow - 4f / 102f) < 1e-4f && !spread.TooSmallNow(0, 32, out _, out _),
+            "TooSmallNow tests at any pass of the set's positions, TooSmall only in the pass it opened in");
     }
 
     internal static void HipColdTimings(Device device)

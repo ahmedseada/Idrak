@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Idrak.Abstraction.Devices;
+using Idrak.Gpu.Cuda;
 using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
@@ -304,10 +305,16 @@ internal sealed unsafe partial class HipBackend
             ms = _profile is null ? elapsed : float.NaN;                        // a profile times every launch: not the pass's time
         }
 
+        var notes = LogTuning ? new List<(TuneKey Key, string Note)>() : null;
         lock (_retimeLock)
         {
-            Tuning.Retimes.PassEnds(ms, _decided);
+            Tuning.Retimes.PassEnds(ms, _decided, notes);
             KeepDecided();
+        }
+
+        foreach (var (key, note) in notes ?? [])
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({note})"));
         }
     }
 
