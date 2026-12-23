@@ -233,10 +233,10 @@ public sealed record PretrainingOptions
             throw new InvalidDataException($"Pretraining options in format '{format}', not {Pretrainer.Format}.");
         }
 
-        var known = new HashSet<string>(new PretrainingOptions().ToJson().Select(p => p.Key), StringComparer.Ordinal);
-        if (json.Select(p => p.Key).FirstOrDefault(k => !known.Contains(k)) is { } unknown)
+        var known = new PretrainingOptions().ToJson();                      // the options by name, the defaults' keys
+        if (json.Select(p => p.Key).FirstOrDefault(k => !known.ContainsKey(k)) is { } unknown)
         {
-            throw new InvalidDataException($"Unknown pretraining option \"{unknown}\" (known: {string.Join(", ", known.Order(StringComparer.Ordinal))}).");
+            throw new InvalidDataException($"Unknown pretraining option \"{unknown}\" (known: {string.Join(", ", known.Select(p => p.Key).Order(StringComparer.Ordinal))}).");
         }
 
         var d = new PretrainingOptions();
@@ -712,14 +712,28 @@ public static partial class Pretrainer
     // every rank holds them whole, so each reads them now; the trained ones are read by their owners as the shares are made.
     private static void ReadUntrained(PretrainedModel model, List<Tensor> trained)
     {
-        var mine = new HashSet<Tensor>(trained, ReferenceEqualityComparer.Instance);
         foreach (var tensor in model.Network.Parameters().Concat(model.Network.Buffers()))
         {
-            if (tensor.Storage.Evicted && !mine.Contains(tensor) && tensor.Storage.Recompute is not null)
+            if (tensor.Storage.Evicted && tensor.Storage.Recompute is not null && IndexOf(trained, tensor) < 0)
             {
                 tensor.Backend.Restore(tensor.Storage);
             }
         }
+    }
+
+    // The first place of `tensor` (the same object) in `tensors`, or -1: a model's parameters are a few hundred, walked once
+    // a stage or once a checkpoint's tensor.
+    private static int IndexOf(IReadOnlyList<Tensor> tensors, Tensor tensor)
+    {
+        for (int i = 0; i < tensors.Count; i++)
+        {
+            if (ReferenceEquals(tensors[i], tensor))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     // The transport a sharded run's checkpoint is streamed over (C8b), or null: the shares are joined whole (streaming off,
@@ -879,8 +893,7 @@ public static partial class Pretrainer
             p.RequiresGrad = false;
         }
 
-        var chosen = new List<Tensor>();
-        var seen = new HashSet<Tensor>(ReferenceEqualityComparer.Instance);
+        var chosen = new List<Tensor>();                                       // each parameter once (walked by reference)
         var parts = model.NetworkParts;
         foreach (var (path, module) in model.NamedModules())
         {
@@ -898,7 +911,7 @@ public static partial class Pretrainer
             var own = module.Parameters().Except(module.Children().SelectMany(c => c.Parameters()), ReferenceEqualityComparer.Instance).Cast<Tensor>();
             foreach (var p in own)
             {
-                if (Trains(part) && seen.Add(p))
+                if (Trains(part) && IndexOf(chosen, p) < 0)
                 {
                     p.RequiresGrad = true;
                     chosen.Add(p);
@@ -908,7 +921,7 @@ public static partial class Pretrainer
 
         foreach (var p in (vision?.Parameters ?? []).Concat(partSources.Parameters))
         {
-            if (seen.Add(p))
+            if (IndexOf(chosen, p) < 0)
             {
                 chosen.Add(p);
             }
@@ -1131,16 +1144,10 @@ public static partial class Pretrainer
             }
             else
             {
-                var index = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
-                for (int i = 0; i < trained.Count; i++)
-                {
-                    index.TryAdd(trained[i], i);
-                }
-
                 var ranks = Enumerable.Range(1, sync.WorldSize - 1).ToList();
                 var entries = ranks.Select(rank => StreamedCheckpoint.AskEntries(transport, rank)).ToList();
                 model.SaveHuggingFace(folder, null, stored =>
-                    index.TryGetValue(stored.Tensor, out int i) && sync.Owner(stored.Tensor) is { } owner && owner != 0
+                    IndexOf(trained, stored.Tensor) is >= 0 and int i && sync.Owner(stored.Tensor) is { } owner && owner != 0
                         ? StreamedCheckpoint.AskWeight(transport, owner, i)
                         : stored.Tensor.ToArray(), CheckpointTypes);
                 var own = sync.SaveOwnOptimizerState() ?? optimizer.RequireState().SaveState();

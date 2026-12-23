@@ -299,8 +299,7 @@ public static partial class Pretrainer
     {
         bool all = stage.Trained.Contains("all", StringComparer.OrdinalIgnoreCase);
         bool Trains(string part) => all || stage.Trained.Contains(part, StringComparer.OrdinalIgnoreCase);
-        var held = new HashSet<Tensor>(pipe.Parameters, ReferenceEqualityComparer.Instance);
-        var part = new Dictionary<Tensor, string>(ReferenceEqualityComparer.Instance);
+        var part = new string?[pipe.Parameters.Count];                         // each held parameter's part, at its first place
         var parts = model.NetworkParts;
         foreach (var (path, module) in model.NamedModules())
         {
@@ -312,9 +311,9 @@ public static partial class Pretrainer
             string name = parts.PartOf(path);
             foreach (var p in module.Parameters().Except(module.Children().SelectMany(c => c.Parameters()), ReferenceEqualityComparer.Instance).Cast<Tensor>())
             {
-                if (held.Contains(p))
+                if (IndexOf(pipe.Parameters, p) is >= 0 and int at)
                 {
-                    part.TryAdd(p, name);
+                    part[at] ??= name;
                 }
             }
         }
@@ -322,7 +321,7 @@ public static partial class Pretrainer
         var chosen = new List<Tensor>();
         foreach (var p in pipe.Parameters)
         {
-            p.RequiresGrad = part.TryGetValue(p, out string? name) && Trains(name);
+            p.RequiresGrad = part[IndexOf(pipe.Parameters, p)] is { } name && Trains(name);
             if (p.RequiresGrad)
             {
                 chosen.Add(p);
@@ -500,29 +499,34 @@ public static partial class Pretrainer
         int writer = pipe.Layout.RankOf(0, 0);
         if (pipe.Replica == 0 && pipe.Stage != 0)
         {
-            var mine = new Dictionary<int, Tensor>();
+            var mine = new Tensor?[pipe.ParameterIndices.Count == 0 ? 0 : pipe.ParameterIndices.Max() + 1];   // by global index
             for (int i = 0; i < pipe.Parameters.Count; i++)
             {
                 mine[pipe.ParameterIndices[i]] = pipe.Parameters[i];
             }
 
-            StreamedCheckpoint.Serve(transport, writer, global => mine[global].ToArray(), optimizer.RequireState().SaveState());
+            StreamedCheckpoint.Serve(transport, writer, global => ((uint)global < (uint)mine.Length ? mine[global] : null) is { } held ? held.ToArray()
+                : throw new KeyNotFoundException($"The given key '{global}' was not present in the dictionary."), optimizer.RequireState().SaveState());
         }
         else if (pipe.Replica == 0)
         {
             // By the pipeline's slots (PipelineStage.Slots), as the stages number their tensors: a weight kept as stored and
             // a master take the same place.
-            var global = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
+            var global = new List<Tensor>();                                   // the distinct slots, each at its index
             foreach (var p in PipelineStage.Slots(model.Network))
             {
-                global.TryAdd(p, global.Count);
+                if (IndexOf(global, p) < 0)
+                {
+                    global.Add(p);
+                }
             }
 
             var owners = Enumerable.Range(1, pipe.Layout.Stages - 1).Select(s => pipe.Layout.RankOf(s, 0)).ToList();
             var entries = owners.Select(rank => StreamedCheckpoint.AskEntries(transport, rank)).ToList();
             model.SaveHuggingFace(folder, null, stored =>
             {
-                int index = global[stored.Tensor];
+                int index = IndexOf(global, stored.Tensor) is >= 0 and int at ? at
+                    : throw new KeyNotFoundException($"The given key '{stored.Tensor}' was not present in the dictionary.");
                 int holder = pipe.HolderOf(index);
                 return holder == 0 ? stored.Tensor.ToArray() : StreamedCheckpoint.AskWeight(transport, pipe.Layout.RankOf(holder, 0), index);
             }, CheckpointTypes);
