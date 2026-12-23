@@ -54,6 +54,25 @@ public sealed class ImageInputOptions
     /// <summary>The proxy downloads go through (null unless set: the system's, <see cref="HttpClient.DefaultProxy"/>).</summary>
     public IWebProxy? Proxy { get; set; }
 
+    // The client downloads through Proxy take: made on the first download through it, made anew for another proxy.
+    private (IWebProxy Proxy, HttpClient Client)? _proxied;
+    private readonly Lock _proxiedGate = new();
+
+    internal HttpClient ProxiedClient(IWebProxy proxy)
+    {
+        lock (_proxiedGate)
+        {
+            if (_proxied is { } made && ReferenceEquals(made.Proxy, proxy))
+            {
+                return made.Client;
+            }
+
+            var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, Proxy = proxy, UseProxy = true }) { Timeout = Timeout.InfiniteTimeSpan };
+            _proxied = (proxy, client);
+            return client;
+        }
+    }
+
     /// <summary>
     /// How a host name is looked up (null unless set: the system's DNS, <see cref="Dns.GetHostAddressesAsync(string, CancellationToken)"/>),
     /// for an app with its own resolver. Each download looks its host up once and connects to the address checked.
@@ -75,8 +94,8 @@ internal static class ImageRequests
     })
     { Timeout = Timeout.InfiniteTimeSpan });
 
-    // Downloads that may reach any address (AllowPrivateUrls): through the proxy the options name, else the system's.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IWebProxy, HttpClient> ProxiedDownloads = [];
+    // Downloads that may reach any address (AllowPrivateUrls): through the proxy the options name (ProxiedClient), else
+    // the system's.
     private static readonly Lazy<HttpClient> AnyDownloads = new(() => new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     { Timeout = Timeout.InfiniteTimeSpan });
 
@@ -325,8 +344,7 @@ internal static class ImageRequests
         {
             var pin = await CheckHost(current, url, options, token);
             var client = pin is not null ? PinnedDownloads.Value
-                : options.Proxy is { } proxy ? ProxiedDownloads.GetValue(proxy, p => new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, Proxy = p, UseProxy = true })
-                { Timeout = Timeout.InfiniteTimeSpan })
+                : options.Proxy is { } proxy ? options.ProxiedClient(proxy)
                 : AnyDownloads.Value;
             using var request = new HttpRequestMessage(HttpMethod.Get, current);
             if (pin is not null)

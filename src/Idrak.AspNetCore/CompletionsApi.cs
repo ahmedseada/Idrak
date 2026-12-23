@@ -22,10 +22,10 @@ namespace Idrak.AspNetCore;
 /// </summary>
 public sealed class CompletionsApiOptions
 {
-    internal Dictionary<string, IChatModel> ChatModels { get; } = new(StringComparer.Ordinal);
-    internal Dictionary<string, IEmbedder> Embedders { get; } = new(StringComparer.Ordinal);
+    internal ServedNames<IChatModel> ChatModels { get; } = new();
+    internal ServedNames<IEmbedder> Embedders { get; } = new();
     internal ImageInputOptions ImageSettings { get; } = new();
-    internal Dictionary<string, GenerationOptions> TextDefaultOptions { get; } = new(StringComparer.Ordinal);
+    internal ServedNames<GenerationOptions> TextDefaultOptions { get; } = new();
     internal IReadOnlyList<IBinaryPartKind> BinaryKinds { get; private set; } = [];
 
     /// <summary>
@@ -692,13 +692,28 @@ public static class CompletionsTranslation
     /// </summary>
     public static ChatRequest Chat(JsonObject body, IReadOnlyList<IBinaryPartKind> binaryKinds)
     {
+        static int CallIndex(List<(string Id, string Name)> calls, string id)
+        {
+            for (int i = 0; i < calls.Count; i++)
+            {
+                if (string.Equals(calls[i].Id, id, StringComparison.Ordinal))
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        static string? CallName(List<(string Id, string Name)> calls, string id) => CallIndex(calls, id) is int at and >= 0 ? calls[at].Name : null;
+
         ArgumentNullException.ThrowIfNull(binaryKinds);
         if (body["messages"] is not JsonArray messages || messages.Count == 0)
         {
             throw new ArgumentException("messages is required: a non-empty array.");
         }
 
-        var callNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        var callNames = new List<(string Id, string Name)>();                  // the request's tool calls: a few, walked in order
         var list = new List<ChatMessage>();
         foreach (var node in messages)
         {
@@ -720,7 +735,15 @@ public static class CompletionsTranslation
                     calls.Add(new ToolCall(name, Arguments(function["arguments"])));
                     if ((string?)c!["id"] is { } id)
                     {
-                        callNames[id] = name;
+                        int known = CallIndex(callNames, id);
+                        if (known >= 0)
+                        {
+                            callNames[known] = (id, name);                         // an id given again: its last call names it
+                        }
+                        else
+                        {
+                            callNames.Add((id, name));
+                        }
                     }
                 }
             }
@@ -728,7 +751,7 @@ public static class CompletionsTranslation
             string? toolName = null;
             if (role == "tool")
             {
-                toolName = (string?)m["name"] ?? ((string?)m["tool_call_id"] is { } id && callNames.TryGetValue(id, out var called) ? called : null);
+                toolName = (string?)m["name"] ?? ((string?)m["tool_call_id"] is { } id ? CallName(callNames, id) : null);
             }
 
             list.Add(new ChatMessage(role, content, (string?)m["reasoning_content"], calls, toolName));
