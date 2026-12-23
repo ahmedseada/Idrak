@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Idrak.Mcp.Abstractions;
@@ -95,12 +94,16 @@ internal sealed class StdioServerTransportKind : IMcpServerTransport
 
 // The SDK's transport with its messages watched: a request read is timed to its answer, a session opens at the client's
 // first request and closes with the bytes its streams carried. With no hook at TelemetryLevel.Mcp, each message costs
-// the level's read and an empty-dictionary check; nothing is parsed, timed or kept.
+// the level's read and an empty-list check; nothing is parsed, timed or kept.
 internal sealed class ObservedTransport : ITransport
 {
     private readonly ITransport _inner;
     private readonly CountingStream _input, _output;
-    private readonly ConcurrentDictionary<RequestId, (long Start, string Method, string? Tool)> _pending = new();
+    // The requests read and not answered yet, each id once (a request of an id again takes its place), walked in order
+    // under _pendingGate; _pendingCount, read without it, lets an answer skip the lock when none waits.
+    private readonly List<(RequestId Id, long Start, string Method, string? Tool)> _pending = [];
+    private readonly Lock _pendingGate = new();
+    private int _pendingCount;
     private readonly long _created = Stopwatch.GetTimestamp();
     private int _opened;
 
@@ -116,7 +119,7 @@ internal sealed class ObservedTransport : ITransport
 
     public Task SendMessageAsync(JsonRpcMessage message, CancellationToken cancellationToken = default)
     {
-        if (!_pending.IsEmpty && message is JsonRpcMessageWithId answer and (JsonRpcResponse or JsonRpcError) && _pending.TryRemove(answer.Id, out var asked))
+        if (Volatile.Read(ref _pendingCount) != 0 && message is JsonRpcMessageWithId answer and (JsonRpcResponse or JsonRpcError) && TakePending(answer.Id) is { } asked)
         {
             Answered(asked, (message as JsonRpcError)?.Error.Message);
         }
@@ -145,15 +148,54 @@ internal sealed class ObservedTransport : ITransport
                 McpTelemetry.Emit(McpEventKind.SessionOpened, McpServerTransports.Stdio, address: McpServerTransports.Stdio, client: McpTelemetry.ClientOf(request));
             }
 
-            _pending[request.Id] = (Stopwatch.GetTimestamp(), method, tool);
+            AddPending(request.Id, (Stopwatch.GetTimestamp(), method, tool));
         }
         else if (message is JsonRpcNotification { Method: NotificationMethods.CancelledNotification, Params: { } p }
-                 && p["requestId"] is { } id && _pending.TryRemove(RequestIdOf(id), out var asked))
+                 && p["requestId"] is { } id && TakePending(RequestIdOf(id)) is { } asked)
         {
             Answered(asked, "cancelled by the client");           // a cancelled request is answered with nothing
         }
 
         McpTelemetry.Emit(McpEventKind.RequestReceived, McpServerTransports.Stdio, null, method, tool);
+    }
+
+    // A request read: listed by its id, in the place of one of the same id still listed.
+    private void AddPending(RequestId id, (long Start, string Method, string? Tool) asked)
+    {
+        lock (_pendingGate)
+        {
+            for (int i = 0; i < _pending.Count; i++)
+            {
+                if (_pending[i].Id.Equals(id))
+                {
+                    _pending[i] = (id, asked.Start, asked.Method, asked.Tool);
+                    return;
+                }
+            }
+
+            _pending.Add((id, asked.Start, asked.Method, asked.Tool));
+            Volatile.Write(ref _pendingCount, _pending.Count);
+        }
+    }
+
+    // The request of the id taken off the list, or null when none is listed.
+    private (long Start, string Method, string? Tool)? TakePending(RequestId id)
+    {
+        lock (_pendingGate)
+        {
+            for (int i = 0; i < _pending.Count; i++)
+            {
+                if (_pending[i].Id.Equals(id))
+                {
+                    var (_, start, method, tool) = _pending[i];
+                    _pending.RemoveAt(i);
+                    Volatile.Write(ref _pendingCount, _pending.Count);
+                    return (start, method, tool);
+                }
+            }
+
+            return null;
+        }
     }
 
     private static RequestId RequestIdOf(System.Text.Json.Nodes.JsonNode id) =>
@@ -162,7 +204,11 @@ internal sealed class ObservedTransport : ITransport
     /// <summary>The session ended: its lifetime, its client and the bytes it read and wrote.</summary>
     public void Closed(string reason, Implementation? client)
     {
-        _pending.Clear();
+        lock (_pendingGate)
+        {
+            _pending.Clear();
+            Volatile.Write(ref _pendingCount, 0);
+        }
         if (McpTelemetry.Enabled && Volatile.Read(ref _opened) == 1)
         {
             McpTelemetry.Emit(McpEventKind.SessionClosed, McpServerTransports.Stdio, bytesIn: _input.Count, bytesOut: _output.Count, start: _created,

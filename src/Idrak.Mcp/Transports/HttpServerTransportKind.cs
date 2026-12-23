@@ -3,7 +3,6 @@
 
 using System.Buffers;
 using System.Buffers.Text;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -165,9 +164,20 @@ internal sealed class HttpMcpListener : IMcpListener
     private readonly byte[] _path;
     private readonly byte[]? _token;
     private readonly CancellationTokenSource _stop = new();
-    private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Session>.AlternateLookup<ReadOnlySpan<char>> _sessionsBySpan;
-    private readonly ConcurrentDictionary<NetworkStream, Task> _connections = new();
+
+    // The open sessions by slot. A session's id is its slot's number, '.', then 16 random bytes (base64url): a request's
+    // Mcp-Session-Id finds its slot by its digits and is checked against the whole id there; a closed session's slot is
+    // taken again by a later one, whose random part differs, so the closed one's id finds nothing. Written under
+    // _sessionsGate (the array replaced when it grows), read without it.
+    private Session?[] _slots = new Session?[8];
+    private readonly List<int> _freeSlots = [];
+    private readonly Lock _sessionsGate = new();
+    private int _slotsUsed;                          // slots handed out so far (the free ones are listed)
+    private int _sessionCount;
+
+    // The open connections, each with the task serving it, listed and removed under _connectionsGate.
+    private readonly List<Connection> _connections = [];
+    private readonly Lock _connectionsGate = new();
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Timer? _sweep;
     private readonly Task _accepting;
@@ -175,9 +185,10 @@ internal sealed class HttpMcpListener : IMcpListener
     private int _stopping;
     private int _open;                               // sessions open (and being opened), against MaxSessions
 
-    // The sessionless requests in flight by id (2026-07-28 and later: no session to send a notifications/cancelled to),
-    // so a cancellation finds its call; an id two clients use at once is ambiguous, and cancelled by its connection only.
-    private readonly Dictionary<RequestId, (CancellationTokenSource? Abort, int Count)> _sessionless = [];
+    // The sessionless requests in flight, each id once with its calls (2026-07-28 and later: no session to send a
+    // notifications/cancelled to), walked in order under its lock, so a cancellation finds its call; an id two clients use
+    // at once is ambiguous, and cancelled by its connection only.
+    private readonly List<(RequestId Id, CancellationTokenSource? Abort, int Count)> _sessionless = [];
 
     public HttpMcpListener(Socket socket, McpTransportRequest request, string path, string? token)
     {
@@ -186,7 +197,6 @@ internal sealed class HttpMcpListener : IMcpListener
         _path = Encoding.UTF8.GetBytes(path);
         Token = token;
         _token = token is null ? null : Encoding.UTF8.GetBytes(token);
-        _sessionsBySpan = _sessions.GetAlternateLookup<ReadOnlySpan<char>>();
         var local = (IPEndPoint)socket.LocalEndPoint!;
         string host = local.Address.Equals(IPAddress.Any) ? "127.0.0.1" : local.Address.Equals(IPAddress.IPv6Any) ? "[::1]"
             : local.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{local.Address}]" : local.Address.ToString();
@@ -207,7 +217,7 @@ internal sealed class HttpMcpListener : IMcpListener
     public Task Completion => _completion.Task;
 
     /// <summary>The sessions open now (tests).</summary>
-    internal int SessionCount => _sessions.Count;
+    internal int SessionCount => Volatile.Read(ref _sessionCount);
 
     private async Task AcceptAsync()
     {
@@ -217,9 +227,13 @@ internal sealed class HttpMcpListener : IMcpListener
             {
                 var client = await _socket.AcceptAsync(_stop.Token).ConfigureAwait(false);
                 client.NoDelay = true;
-                var stream = new NetworkStream(client, ownsSocket: true);
-                _connections[stream] = Task.CompletedTask;                       // listed first: it may end before Run returns
-                _connections.TryUpdate(stream, Task.Run(() => ServeConnectionAsync(stream)), Task.CompletedTask);
+                var connection = new Connection(new NetworkStream(client, ownsSocket: true));
+                lock (_connectionsGate)
+                {
+                    _connections.Add(connection);                                  // listed first: it may end before Run returns
+                }
+
+                Volatile.Write(ref connection.Serving, Task.Run(() => ServeConnectionAsync(connection)));
             }
         }
         catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or SocketException && _stop.IsCancellationRequested)
@@ -234,8 +248,9 @@ internal sealed class HttpMcpListener : IMcpListener
 
     // ------------------------------------------------------------------ one connection: requests one after another
 
-    private async Task ServeConnectionAsync(NetworkStream stream)
+    private async Task ServeConnectionAsync(Connection connection)
     {
+        var stream = connection.Stream;
         byte[] buffer = ArrayPool<byte>.Shared.Rent(ReadBuffer);
         int filled = 0;
         Task<int>? pending = null;          // a read started while a request was answered (it tells a client that left)
@@ -306,7 +321,15 @@ internal sealed class HttpMcpListener : IMcpListener
 
             await stream.DisposeAsync().ConfigureAwait(false);
             ArrayPool<byte>.Shared.Return(buffer);
-            _connections.TryRemove(stream, out _);
+            lock (_connectionsGate)
+            {
+                int at = _connections.IndexOf(connection);
+                if (at >= 0)
+                {
+                    _connections[at] = _connections[^1];
+                    _connections.RemoveAt(_connections.Count - 1);
+                }
+            }
         }
     }
 
@@ -658,20 +681,45 @@ internal sealed class HttpMcpListener : IMcpListener
     {
         lock (_sessionless)
         {
-            var (source, count) = _sessionless.GetValueOrDefault(id);
+            int at = SessionlessAt(id);
+            var (source, count) = at < 0 ? (null, 0) : (_sessionless[at].Abort, _sessionless[at].Count);
             if (add)
             {
-                _sessionless[id] = (count == 0 ? abort : null, count + 1);
+                if (at < 0)
+                {
+                    _sessionless.Add((id, abort, 1));
+                }
+                else
+                {
+                    _sessionless[at] = (id, null, count + 1);
+                }
             }
             else if (count <= 1)
             {
-                _sessionless.Remove(id);
+                if (at >= 0)
+                {
+                    _sessionless.RemoveAt(at);
+                }
             }
             else
             {
-                _sessionless[id] = (ReferenceEquals(source, abort) ? null : source, count - 1);
+                _sessionless[at] = (id, ReferenceEquals(source, abort) ? null : source, count - 1);
             }
         }
+    }
+
+    // The place of a sessionless request's id among those in flight, or -1 (under the list's lock).
+    private int SessionlessAt(RequestId id)
+    {
+        for (int i = 0; i < _sessionless.Count; i++)
+        {
+            if (_sessionless[i].Id.Equals(id))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     // notifications/cancelled without a session: the call of that id stops, when exactly one is in flight.
@@ -692,7 +740,8 @@ internal sealed class HttpMcpListener : IMcpListener
         {
             lock (_sessionless)
             {
-                abort = _sessionless.TryGetValue(cancel.RequestId, out var entry) && entry.Count == 1 ? entry.Abort : null;
+                int at = SessionlessAt(cancel.RequestId);
+                abort = at >= 0 && _sessionless[at].Count == 1 ? _sessionless[at].Abort : null;
             }
         }
 
@@ -958,14 +1007,54 @@ internal sealed class HttpMcpListener : IMcpListener
             return null;
         }
 
-        string id = HttpServerTransportKind.NewToken(16);
-        var transport = new StreamableHttpServerTransport(null) { SessionId = id };
-        var server = McpServer.Create(transport, _request.Server);
-        var session = new Session(id, transport, server) { Client = client, Address = address };
-        _sessions[id] = session;
+        int slot;
+        lock (_sessionsGate)
+        {
+            if (_freeSlots.Count > 0)
+            {
+                slot = _freeSlots[^1];
+                _freeSlots.RemoveAt(_freeSlots.Count - 1);
+            }
+            else
+            {
+                slot = _slotsUsed++;
+                if (slot == _slots.Length)
+                {
+                    var grown = new Session?[_slots.Length * 2];
+                    _slots.CopyTo(grown, 0);
+                    Volatile.Write(ref _slots, grown);
+                }
+            }
+        }
+
+        Session session;
+        try
+        {
+            string id = string.Create(CultureInfo.InvariantCulture, $"{slot}.{HttpServerTransportKind.NewToken(16)}");
+            var transport = new StreamableHttpServerTransport(null) { SessionId = id };
+            var server = McpServer.Create(transport, _request.Server);
+            session = new Session(id, slot, transport, server) { Client = client, Address = address };
+        }
+        catch
+        {
+            lock (_sessionsGate)
+            {
+                _freeSlots.Add(slot);
+            }
+
+            Interlocked.Decrement(ref _open);
+            throw;
+        }
+
+        lock (_sessionsGate)
+        {
+            Volatile.Write(ref _slots[slot], session);
+            _sessionCount++;
+        }
+
         if (McpTelemetry.Enabled)
         {
-            McpTelemetry.Emit(McpEventKind.SessionOpened, McpServerTransports.Http, id, address: address, client: client);
+            McpTelemetry.Emit(McpEventKind.SessionOpened, McpServerTransports.Http, session.Id, address: address, client: client);
         }
 
         if (_stop.IsCancellationRequested)
@@ -983,9 +1072,10 @@ internal sealed class HttpMcpListener : IMcpListener
         for (int attempt = 0; attempt < 4; attempt++)
         {
             Session? oldest = null;
-            foreach (var (_, session) in _sessions)
+            foreach (var session in Volatile.Read(ref _slots))
             {
-                if (Volatile.Read(ref session.Active) == 0 && (oldest is null || Volatile.Read(ref session.LastUsed) < Volatile.Read(ref oldest.LastUsed)))
+                if (session is not null && Volatile.Read(ref session.Active) == 0
+                    && (oldest is null || Volatile.Read(ref session.LastUsed) < Volatile.Read(ref oldest.LastUsed)))
                 {
                     oldest = session;
                 }
@@ -1012,10 +1102,13 @@ internal sealed class HttpMcpListener : IMcpListener
         long limit = (long)_request.SessionIdleTimeout.TotalMilliseconds, now = Environment.TickCount64, soonest = long.MaxValue;
         if (limit > 0)
         {
-            foreach (var (_, session) in _sessions)
+            foreach (var session in Volatile.Read(ref _slots))
             {
-                long left = Volatile.Read(ref session.Active) == 0 ? limit - (now - Volatile.Read(ref session.LastUsed)) : limit;
-                soonest = Math.Min(soonest, left);
+                if (session is not null)
+                {
+                    long left = Volatile.Read(ref session.Active) == 0 ? limit - (now - Volatile.Read(ref session.LastUsed)) : limit;
+                    soonest = Math.Min(soonest, left);
+                }
             }
         }
 
@@ -1034,9 +1127,16 @@ internal sealed class HttpMcpListener : IMcpListener
     // Takes a session out of the table and its place out of the count (true for the one caller that did), reported.
     private bool Remove(Session session, string reason)
     {
-        if (!_sessions.TryRemove(new KeyValuePair<string, Session>(session.Id, session)))
+        lock (_sessionsGate)
         {
-            return false;
+            if (session.Slot < 0 || session.Slot >= _slots.Length || !ReferenceEquals(_slots[session.Slot], session))
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _slots[session.Slot], null);
+            _freeSlots.Add(session.Slot);
+            _sessionCount--;
         }
 
         Interlocked.Decrement(ref _open);
@@ -1056,17 +1156,30 @@ internal sealed class HttpMcpListener : IMcpListener
             return false;
         }
 
-        Span<char> chars = stackalloc char[128];
-        int count = Encoding.Latin1.GetChars(id, chars);
-        return _sessionsBySpan.TryGetValue(chars[..count], out session);
+        // The slot's number (the digits before '.'); the whole id is then compared with the one there.
+        int slot = 0, digits = 0;
+        while (digits < id.Length && digits < 9 && id[digits] - (uint)'0' <= 9)
+        {
+            slot = (slot * 10) + (id[digits++] - '0');
+        }
+
+        var slots = Volatile.Read(ref _slots);
+        if (digits == 0 || digits >= id.Length || id[digits] != '.' || slot >= slots.Length || Volatile.Read(ref slots[slot]) is not { } found
+            || !id.SequenceEqual(found.IdBytes))
+        {
+            return false;
+        }
+
+        session = found;
+        return true;
     }
 
     private void CloseIdle()
     {
         long now = Environment.TickCount64, limit = (long)_request.SessionIdleTimeout.TotalMilliseconds;
-        foreach (var (id, session) in _sessions)
+        foreach (var session in Volatile.Read(ref _slots))
         {
-            if (Volatile.Read(ref session.Active) == 0 && now - Volatile.Read(ref session.LastUsed) > limit)
+            if (session is not null && Volatile.Read(ref session.Active) == 0 && now - Volatile.Read(ref session.LastUsed) > limit)
             {
                 _ = CloseSessionAsync(session, string.Create(CultureInfo.InvariantCulture, $"idle for more than {_request.SessionIdleTimeout}"));
             }
@@ -1175,19 +1288,28 @@ internal sealed class HttpMcpListener : IMcpListener
 
             _socket.Dispose();
             await _accepting.ConfigureAwait(false);
-            foreach (var (_, session) in _sessions)
+            foreach (var session in Volatile.Read(ref _slots))
             {
-                await CloseSessionAsync(session, "the server stopped").ConfigureAwait(false);
+                if (session is not null)
+                {
+                    await CloseSessionAsync(session, "the server stopped").ConfigureAwait(false);
+                }
             }
 
-            foreach (var (stream, _) in _connections)
+            Connection[] open;
+            lock (_connectionsGate)
             {
-                stream.Dispose();
+                open = [.. _connections];
+            }
+
+            foreach (var connection in open)
+            {
+                connection.Stream.Dispose();
             }
 
             try
             {
-                await Task.WhenAll(_connections.Values).ConfigureAwait(false);
+                await Task.WhenAll(open.Select(c => Volatile.Read(ref c.Serving))).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -1211,7 +1333,15 @@ internal sealed class HttpMcpListener : IMcpListener
 
     // One client's session: the SDK's transport and server, its run, and how it is used. A sessionless request (2026-07-28
     // and later) gets one of its own, stateless, for as long as it is answered.
-    private sealed class Session(string id, StreamableHttpServerTransport transport, McpServer server) : IAsyncDisposable
+    // An open connection and the task serving it (Task.CompletedTask until it has started).
+    private sealed class Connection(NetworkStream stream)
+    {
+        public Task Serving = Task.CompletedTask;
+
+        public NetworkStream Stream { get; } = stream;
+    }
+
+    private sealed class Session(string id, int slot, StreamableHttpServerTransport transport, McpServer server) : IAsyncDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _run = RunAsync(server, CancellationToken.None);
@@ -1222,6 +1352,10 @@ internal sealed class HttpMcpListener : IMcpListener
         public long LastUsed = Environment.TickCount64;
 
         public string Id => id;
+
+        public byte[] IdBytes { get; } = Encoding.ASCII.GetBytes(id);   // as a request's header carries it
+
+        public int Slot => slot;                                          // its place among the open sessions (-1: stateless)
 
         public long Created { get; } = Stopwatch.GetTimestamp();
 
@@ -1236,7 +1370,7 @@ internal sealed class HttpMcpListener : IMcpListener
         public static Session Stateless(McpServerOptions options)
         {
             var transport = new StreamableHttpServerTransport(null) { Stateless = true };
-            return new Session("", transport, McpServer.Create(transport, options));
+            return new Session("", -1, transport, McpServer.Create(transport, options));
         }
 
         public void Touch() => Volatile.Write(ref LastUsed, Environment.TickCount64);
