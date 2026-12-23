@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -304,6 +305,74 @@ internal sealed class PdfDictionary
 
     public static PdfDictionary Empty { get; } = new([], []);
 
+    /// <summary>
+    /// How many keys a reader holds while it walks them for a repeat of each one it adds; past that it adds them as they come
+    /// and finds the repeats with <see cref="Once"/>.
+    /// </summary>
+    internal const int Walked = 16;
+
+    /// <summary>
+    /// The dictionary of <paramref name="keys"/> and <paramref name="values"/> read in order, in which a key may come
+    /// again: each key once, at its first place, with its last value (its first, when <paramref name="lastValue"/> is
+    /// false). The repeats are found by sorting the places by key, then by place, in pooled buffers: a file holds as many
+    /// keys as it likes.
+    /// </summary>
+    internal static PdfDictionary Once(List<PdfName> keys, List<PdfValue> values, bool lastValue)
+    {
+        int count = keys.Count;
+        int[] places = ArrayPool<int>.Shared.Rent(count);
+        bool[] repeats = ArrayPool<bool>.Shared.Rent(count);
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                places[i] = i;
+                repeats[i] = false;
+            }
+
+            places.AsSpan(0, count).Sort(new ByKey(keys));
+            int kept = count;
+            for (int g = 0; g < count;)
+            {
+                int first = places[g], end = g + 1;
+                var bytes = keys[first].Bytes;
+                for (; end < count && keys[places[end]].Bytes.SequenceEqual(bytes); end++)
+                {
+                    repeats[places[end]] = true;
+                }
+
+                if (end - g > 1)
+                {
+                    kept -= end - g - 1;
+                    if (lastValue)
+                    {
+                        values[first] = values[places[end - 1]];
+                    }
+                }
+
+                g = end;
+            }
+
+            var keptKeys = new PdfName[kept];
+            var keptValues = new PdfValue[kept];
+            for (int i = 0, w = 0; i < count; i++)
+            {
+                if (!repeats[i])
+                {
+                    keptKeys[w] = keys[i];
+                    keptValues[w++] = values[i];
+                }
+            }
+
+            return new PdfDictionary(keptKeys, keptValues);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(places);
+            ArrayPool<bool>.Shared.Return(repeats);
+        }
+    }
+
     public int Count => _keys.Length;
 
     public PdfName KeyAt(int index) => _keys[index];
@@ -335,6 +404,16 @@ internal sealed class PdfDictionary
     }
 
     public bool Contains(ReadOnlySpan<byte> key) => TryGet(key, out var value) && !value.IsNull;
+
+    // Places ordered by their keys' bytes, then by place.
+    private readonly struct ByKey(List<PdfName> keys) : IComparer<int>
+    {
+        public int Compare(int x, int y)
+        {
+            int order = keys[x].Bytes.SequenceCompareTo(keys[y].Bytes);
+            return order != 0 ? order : x.CompareTo(y);
+        }
+    }
 }
 
 /// <summary>

@@ -282,6 +282,7 @@ internal ref struct PdfParser
         Deeper(depth);
         var keys = new List<PdfName>(8);
         var values = new List<PdfValue>(8);
+        bool many = false;                                                     // past PdfDictionary.Walked keys: repeats found at the end
         while (true)
         {
             SkipWhitespace();
@@ -314,28 +315,33 @@ internal ref struct PdfParser
             _position++;
             var key = ReadName();
             var value = ReadValue(depth);
-            int existing = -1;
-            for (int i = 0; i < keys.Count; i++)
+            if (!many)
             {
-                if (keys[i].Bytes.SequenceEqual(key.Bytes))
+                int existing = -1;
+                for (int i = 0; i < keys.Count; i++)
                 {
-                    existing = i;
-                    break;
+                    if (keys[i].Bytes.SequenceEqual(key.Bytes))
+                    {
+                        existing = i;
+                        break;
+                    }
                 }
+
+                if (existing >= 0)
+                {
+                    values[existing] = value;                                  // a key given again: its last value, at its first place
+                    continue;
+                }
+
+                many = keys.Count >= PdfDictionary.Walked;
             }
 
-            if (existing >= 0)
-            {
-                values[existing] = value;
-            }
-            else
-            {
-                keys.Add(key);
-                values.Add(value);
-            }
+            keys.Add(key);
+            values.Add(value);
         }
 
-        return keys.Count == 0 ? PdfValue.Of(PdfDictionary.Empty) : PdfValue.Of(new PdfDictionary([.. keys], [.. values]));
+        return keys.Count == 0 ? PdfValue.Of(PdfDictionary.Empty)
+            : PdfValue.Of(many ? PdfDictionary.Once(keys, values, lastValue: true) : new PdfDictionary([.. keys], [.. values]));
     }
 
     // An array after its "[": objects until "]".

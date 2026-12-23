@@ -438,20 +438,34 @@ internal static class PdfXrefReader
 
         var keys = new List<PdfName>();
         var values = new List<PdfValue>();
+        bool many = false;                                                     // past PdfDictionary.Walked keys: repeats found at the end
         foreach (var trailer in trailers)
         {
             for (int i = 0; i < trailer.Count; i++)
             {
                 var key = trailer.KeyAt(i);
-                if (!keys.Exists(k => k.Bytes.SequenceEqual(key.Bytes)))
+                if (!many)
                 {
-                    keys.Add(key);
-                    values.Add(trailer.ValueAt(i));
+                    bool held = false;
+                    for (int k = 0; k < keys.Count && !held; k++)
+                    {
+                        held = keys[k].Bytes.SequenceEqual(key.Bytes);
+                    }
+
+                    if (held)
+                    {
+                        continue;                                              // an older revision's: the newest's value stays
+                    }
+
+                    many = keys.Count >= PdfDictionary.Walked;
                 }
+
+                keys.Add(key);
+                values.Add(trailer.ValueAt(i));
             }
         }
 
-        return new PdfDictionary([.. keys], [.. values]);
+        return many ? PdfDictionary.Once(keys, values, lastValue: false) : new PdfDictionary([.. keys], [.. values]);
     }
 
     /// <summary>
