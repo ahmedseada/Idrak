@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 
 namespace Idrak.Audio;
 
@@ -15,7 +14,7 @@ namespace Idrak.Audio;
 /// </summary>
 public static partial class Stft
 {
-    private static readonly ConcurrentDictionary<(Device Device, int Window, string Name), Tensor> Bases = new();
+    private static readonly KeptValues<(Device Device, int Window, string Name), Tensor> Bases = new();
 
     /// <summary>The frames a signal of <paramref name="samples"/> samples gives (reflect padding when centred).</summary>
     public static int FramesFor(long samples, AudioFeatureOptions options)
@@ -168,6 +167,6 @@ public static partial class Stft
             var t = Tensor.Empty([size, 2 * bins], key.Device, zeroed: false, track: false);
             t.Load(values);
             return t;
-        });
+        }, static t => t.Dispose());                                   // one made beside the kept one: its memory back
     }
 }

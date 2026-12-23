@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 
 namespace Idrak.Audio;
 
@@ -36,7 +35,7 @@ public sealed class GriffinLimVocoder : IVocoder
     /// <summary>The name, "griffin-lim".</summary>
     public const string DefaultName = "griffin-lim";
 
-    private static readonly ConcurrentDictionary<(int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), float[]> PseudoInverses = new();
+    private static readonly KeptValues<(int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), float[]> PseudoInverses = new();
 
     /// <summary>A vocoder for the mel layout of <paramref name="options"/> with <paramref name="settings"/> (the defaults when null).</summary>
     public GriffinLimVocoder(AudioFeatureOptions? options = null, GriffinLimOptions? settings = null)

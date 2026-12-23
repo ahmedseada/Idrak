@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -20,7 +19,7 @@ namespace Idrak.Audio;
 // in a fixed order and no product is fused into an add: the same bits every run.
 internal sealed class Fft
 {
-    private static readonly ConcurrentDictionary<int, Fft> Plans = new();
+    private static readonly KeptValues<int, Fft> Plans = new();
 
     // cos and sin of 2π/3 and 2π/5, 4π/5 (the radix-3 and radix-5 butterflies), as literals so they are the same on every machine.
     private const double Sin3 = 0.866025403784438646763723170753;

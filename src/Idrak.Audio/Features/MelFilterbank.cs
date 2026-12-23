@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 
 namespace Idrak.Audio;
 
@@ -12,8 +11,8 @@ namespace Idrak.Audio;
 /// </summary>
 public static class MelFilterbank
 {
-    private static readonly ConcurrentDictionary<(int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), float[]> Host = new();
-    private static readonly ConcurrentDictionary<(Device Device, int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), Tensor> Devices = new();
+    private static readonly KeptValues<(int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), float[]> Host = new();
+    private static readonly KeptValues<(Device Device, int Bins, int Mels, int Rate, float Min, float Max, string Scale, string Norm), Tensor> Devices = new();
 
     /// <summary>The filterbank [bins, mels] (row-major) for <paramref name="options"/> (cached; the array is shared: copy it to change it).</summary>
     public static float[] Build(AudioFeatureOptions options)
@@ -35,7 +34,7 @@ public static class MelFilterbank
             var t = Abstraction.Tensor.Empty([k.Bins, k.Mels], k.Device, zeroed: false, track: false);
             t.Load(values);
             return t;
-        });
+        }, static t => t.Dispose());                                   // one made beside the kept one: its memory back
     }
 
     private static float[] Compute(int bins, int mels, int rate, float fmin, float fmax, string scale, string norm)

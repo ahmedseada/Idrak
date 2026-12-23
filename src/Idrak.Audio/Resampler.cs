@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Numerics;
 
 namespace Idrak.Audio;
@@ -28,8 +27,8 @@ public sealed record ResampleOptions
 /// </summary>
 public static class Resampler
 {
-    private static readonly ConcurrentDictionary<(int From, int To, int Width, double Rolloff), Kernel> Kernels = new();
-    private static readonly ConcurrentDictionary<(Device Device, int From, int To, int Width, double Rolloff), Tensor> DeviceKernels = new();
+    private static readonly KeptValues<(int From, int To, int Width, double Rolloff), Kernel> Kernels = new();
+    private static readonly KeptValues<(Device Device, int From, int To, int Width, double Rolloff), Tensor> DeviceKernels = new();
 
     /// <summary>The polyphase kernel of a rate pair: [phases, taps], the reduced rates, and the zeros before the sound.</summary>
     internal sealed record Kernel(float[] Values, int Phases, int Taps, int From, int To, int PadLeft, int PadRight);
@@ -104,7 +103,7 @@ public static class Resampler
             var w = Tensor.Empty([kernel.Phases, 1, 1, kernel.Taps], key.Device, zeroed: false, track: false);
             w.Load(kernel.Values);
             return w;
-        });
+        }, static w => w.Dispose());                                   // one made beside the kept one: its memory back
         var geometry = new ConvGeometry(audio.Channels, 1, 1, padded, 1, kernel.Taps, 1, kernel.From, 0, 0);
         using var convolved = input.Convolution(weight, null, geometry);               // [channels, phases, 1, frames]
         using var byPhase = convolved.Reshape(audio.Channels, kernel.Phases, frames);

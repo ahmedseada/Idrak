@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 
 namespace Idrak.Audio;
 
@@ -29,7 +28,7 @@ internal sealed class SpeedAugmentation : ISoundAugmentation
 internal sealed class NoiseAugmentation : ISoundAugmentation
 {
     // Noise files decoded once per (path, rate), one channel.
-    private static readonly ConcurrentDictionary<(string Path, int Rate), float[]> Decoded = new();
+    private static readonly KeptValues<(string Path, int Rate), float[]> Decoded = new();
 
     public string Name => AudioAugmentations.Noise;
 

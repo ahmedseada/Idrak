@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Formats;
@@ -102,7 +101,8 @@ internal sealed record VitsDraws(float[] Posterior, float[] Duration, int Start)
 internal sealed class VitsTraining : IDisposable
 {
     private readonly VitsSynthesizer _model;
-    private readonly ConcurrentDictionary<(Device, int, float, float), (Tensor Mel, Tensor Basis)> _filters = new();
+    // The filters of each device and mel setting the run used (one, as a rule), walked under the lock.
+    private readonly List<((Device, int, float, float) Key, (Tensor Mel, Tensor Basis) Filters)> _filters = [];
     private HifiGanDiscriminators? _discriminators;
 
     private readonly StoredLayers _weights;
@@ -251,7 +251,7 @@ internal sealed class VitsTraining : IDisposable
     public void Dispose()
     {
         _discriminators?.Dispose();
-        foreach (var (mel, basis) in _filters.Values)
+        foreach (var (_, (mel, basis)) in _filters)
         {
             mel.Dispose();
             basis.Dispose();
@@ -418,13 +418,24 @@ internal sealed class VitsTraining : IDisposable
     internal (Tensor Mel, Tensor Basis) Filters(AdversarialSynthesisOptions options)
     {
         var device = _model.Device;
-        return _filters.GetOrAdd((device, options.Mels, options.MelMinFrequency, options.MelMaxFrequency ?? -1f), key =>
+        var key = (device, options.Mels, options.MelMinFrequency, options.MelMaxFrequency ?? -1f);
+        lock (_filters)
         {
+            foreach (var (made, filters) in _filters)
+            {
+                if (EqualityComparer<(Device, int, float, float)>.Default.Equals(made, key))                // the table's own equality
+                {
+                    return filters;
+                }
+            }
+
             var mel = MelFilterbank.Build(Features.Options with { Mels = options.Mels, MinFrequency = options.MelMinFrequency, MaxFrequency = options.MelMaxFrequency });
             int size = Features.Options.WindowSize, bins = Features.Bins;
             var basis = DifferentiableLogMel.Basis(size, Stft.Window("hann", size));
-            return (Tensor.Persistent(mel, [bins, options.Mels], device), Tensor.Persistent(basis, [2 * bins, size], device));
-        });
+            var built = (Tensor.Persistent(mel, [bins, options.Mels], device), Tensor.Persistent(basis, [2 * bins, size], device));
+            _filters.Add((key, built));
+            return built;
+        }
     }
 
     // The seeded draws of an utterance: one generator per (seed, step, utterance), so a step's draws do not depend on how it is split.
