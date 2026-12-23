@@ -172,7 +172,7 @@ internal sealed class ModelTeacher(PretrainedModel model, int topK, int batchTok
     private TeacherVocabulary? _identity;
     private Linear? _head;
     private TuningVision? _vision;
-    private readonly Dictionary<string, ISoftPartSource> _parts = new(StringComparer.Ordinal);
+    private readonly List<(string Kind, ISoftPartSource Source)> _parts = [];                     // a kind or two, walked
 
     // The teacher's own vision side, made when the first sequence with images comes.
     private TuningVision Vision() => _vision ??= model.Vision is null
@@ -182,22 +182,26 @@ internal sealed class ModelTeacher(PretrainedModel model, int topK, int batchTok
     // The teacher's own source of a kind of soft part (its audio part), opened when the first sequence with one comes.
     private ISoftPartSource Part(string kind)
     {
-        if (!_parts.TryGetValue(kind, out var source))
+        foreach (var (opened, source) in _parts)
         {
-            source = model.Parts.Contains(kind)
-                ? model.OpenPart(kind)
-                : throw new NotSupportedException($"The sequences hold '{kind}' parts and the teacher reads none (it has no such part): distil from a teacher that has one.");
-            _parts[kind] = source;
+            if (string.Equals(opened, kind, StringComparison.Ordinal))
+            {
+                return source;
+            }
         }
 
-        return source;
+        var made = model.Parts.Contains(kind)
+            ? model.OpenPart(kind)
+            : throw new NotSupportedException($"The sequences hold '{kind}' parts and the teacher reads none (it has no such part): distil from a teacher that has one.");
+        _parts.Add((kind, made));
+        return made;
     }
 
     public void Dispose()
     {
         _vision?.Dispose();
         _vision = null;
-        foreach (var source in _parts.Values)
+        foreach (var (_, source) in _parts)
         {
             (source as IDisposable)?.Dispose();
         }

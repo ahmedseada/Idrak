@@ -1569,7 +1569,7 @@ public static class FineTuner
         // recorded once its shape ran twice as an ordinary step; another only while the device's measured free memory
         // leaves room for one more of the largest so far.
         private readonly List<TrainingGraph> _recorded = [];
-        private readonly Dictionary<(int Rows, int Length, int ImageTokens), int> _seen = [];
+        private readonly List<((int Rows, int Length, int ImageTokens) Shape, int Times)> _seen = [];    // the shapes that ran, walked (a few)
         private bool? _graphs;
         private bool _toldImages;
 
@@ -1677,7 +1677,7 @@ public static class FineTuner
 
         // The shapes (rows × positions) estimated, whether the rung was said, and the estimate of the step about to run
         // (said by the out-of-memory line when it was short).
-        private readonly HashSet<(int Rows, int Length)> _estimated = [];
+        private readonly List<(int Rows, int Length)> _estimated = [];             // walked (a few shapes)
         private bool _toldRung;
         private (long Bytes, long Room)? _estimate;
 
@@ -1692,10 +1692,12 @@ public static class FineTuner
             var batch = group.MaxBy(b => (long)b.Rows.Length * b.Length)!;
             int rows = batch.Rows.Length, length = batch.Length;
             var backend = model.Device.Backend;
-            if (!_estimated.Add((rows, length)) || Room() is not { } room)
+            if (_estimated.Contains((rows, length)) || Room() is not { } room)
             {
                 return;
             }
+
+            _estimated.Add((rows, length));
 
             long pending = 0;
             foreach (var parameter in optimizer.Parameters)
@@ -1888,6 +1890,34 @@ public static class FineTuner
             _seen.Clear();
         }
 
+        // The times a batch shape ran as an ordinary step (int.MinValue once refused a graph), 0 for one not seen.
+        private int Seen((int, int, int) shape)
+        {
+            foreach (var (seen, times) in _seen)
+            {
+                if (seen == shape)
+                {
+                    return times;
+                }
+            }
+
+            return 0;
+        }
+
+        private void SetSeen((int, int, int) shape, int times)
+        {
+            for (int i = 0; i < _seen.Count; i++)
+            {
+                if (_seen[i].Shape == shape)
+                {
+                    _seen[i] = (shape, times);
+                    return;
+                }
+            }
+
+            _seen.Add((shape, times));
+        }
+
         private void DropGraphs()
         {
             _recorded.ForEach(g => g.Dispose());
@@ -1905,7 +1935,7 @@ public static class FineTuner
             if (graphs && _graphs == true && Custom is null && group.Count == 1 && batch.Packed && (shape.Item3 == 0 || options.Vision is { Parameters.Count: 0 }) && !batch.HasParts(_train))
             {
                 var graph = _recorded.Where(g => g.Fits(batch, _train)).MinBy(g => g.ImageTokens);
-                if (graph is null && _seen.GetValueOrDefault(shape) >= 2 && RoomForAnother(shape))
+                if (graph is null && Seen(shape) >= 2 && RoomForAnother(shape))
                 {
                     if (_checkGradients && optimizer.Parameters.Any(p => p.RequiresGrad && p.Grad is null))
                     {
@@ -1918,7 +1948,7 @@ public static class FineTuner
                     if (graph is null)
                     {
                         _graphs = _recorded.Count > 0;                       // the first failed: none; a later one: not this shape
-                        _seen[shape] = int.MinValue;
+                        SetSeen(shape, int.MinValue);
                     }
                     else
                     {
@@ -1957,7 +1987,7 @@ public static class FineTuner
 
         private (float Loss, long Tokens) Ordinary(IReadOnlyList<Batch> group, (int, int, int) shape, CancellationToken cancellationToken, Func<int, string> label)
         {
-            _seen[shape] = _seen.GetValueOrDefault(shape) + 1;
+            SetSeen(shape, Seen(shape) + 1);
             return RunStep(model, _train, group, optimizer, _options, Custom, cancellationToken, trace, label, sync, _sharded, StepTotals);
         }
 
@@ -1978,7 +2008,7 @@ public static class FineTuner
                 return true;
             }
 
-            _seen[shape] = int.MinValue;
+            SetSeen(shape, int.MinValue);
             trace?.Invoke($"no graph for {shape.Rows} × {shape.Length} positions with {shape.ImageTokens} image tokens: "
                           + (free is long f ? $"{f / 1048576.0:F0} MB free on the device, " : "the device reports no free memory, ")
                           + $"{_recorded.Count} recorded graphs hold up to {largest / 1048576.0:F0} MB each; that shape runs ordinary steps");
@@ -2297,8 +2327,15 @@ public static class FineTuner
     // gradients, then the divergence over the same rows weighted by their gradient g (d loss / d θ = Σ_t g_t · d KL_t / d θ).
     internal sealed class CustomLoss(IFineTuningLoss loss, bool pairs, IDistillationTeacher? teacher = null)
     {
-        private readonly Dictionary<TrainingSequence, float[]> _reference = [];
         private readonly IFineTuningLoss _loss = Checked(loss, pairs, teacher);   // what the loss needs, checked once before any step
+
+        // The reference log-probabilities, by the place of their sequence in the list the batches index (a run's sequences,
+        // or a session step's): each place reads the values of its list's first place holding an equal sequence (the same
+        // record: a sequence repeated, or made again from the same parts), as one entry by sequence did.
+        private IReadOnlyList<TrainingSequence>? _list;
+        private int[] _first = [];
+        private float[]?[] _references = [];
+        private bool _held;
 
         // The loss, refused when it needs pairs or a teacher it is not given.
         private static IFineTuningLoss Checked(IFineTuningLoss loss, bool pairs, IDistillationTeacher? teacher)
@@ -2312,9 +2349,16 @@ public static class FineTuner
             return !loss.NeedsTeacher || teacher is not null ? loss : throw new InvalidOperationException(FineTuningLossInput.NoTeacher);
         }
 
-        public Tensor BatchLoss(PretrainedModel model, Tensor tokens, Tensor hidden, OutputHead head, IReadOnlyList<TrainingSequence> sequences, BatchData data,
+        public Tensor BatchLoss(PretrainedModel model, Tensor tokens, Tensor hidden, OutputHead head, IReadOnlyList<TrainingSequence> all, int[] places, BatchData data,
             int stepTokens, int stepSequences, int chunkRows, StepImages? images = null)
         {
+            Bind(all);
+            var sequences = new TrainingSequence[places.Length];
+            for (int i = 0; i < places.Length; i++)
+            {
+                sequences[i] = all[places[i]];
+            }
+
             int[] targets = [.. data.Targets.Select(t => (int)t)];
             var values = Losses.TokenLogProbabilities(hidden, h => head.Forward(h), data.Trained, targets, chunkRows);
             bool training = Autograd.IsEnabled;
@@ -2332,7 +2376,7 @@ public static class FineTuner
                     : (temperature, kind, beta) => Tensor.TokenDivergences(hidden, h => head.Forward(h), data.Trained, Teacher(temperature), temperature, chunkRows,
                         TeacherDivergences.Rule(kind, beta));
                 var input = new FineTuningLossInput(probabilities, [.. sequences.Select(s => s.TrainedTokens)], sequences,
-                    () => Reference(model, tokens, sequences, data, targets, chunkRows, images), pairs, stepTokens, stepSequences, divergence);
+                    () => Reference(model, tokens, sequences, places, data, targets, chunkRows, images), pairs, stepTokens, stepSequences, divergence);
                 var value = _loss.Compute(input) ?? throw new InvalidOperationException("FineTuningOptions.Loss returned no tensor.");
                 if (value.Size != 1)
                 {
@@ -2389,28 +2433,111 @@ public static class FineTuner
 
         // A session's step (FineTuningSession.Step): the references kept for sequences this step does not train are dropped,
         // so a run that brings new sequences every step holds one step's references, not every step's.
-        internal void Keep(IReadOnlyList<TrainingSequence> sequences)
+        internal void Keep(IReadOnlyList<TrainingSequence> sequences) => Bind(sequences);
+
+        // The references by the places of `list`: the list's first place of each sequence (sorted by the records' hash, equal
+        // records found within equal hashes), and the values kept for an equal sequence of the list before carried over; those
+        // of sequences no longer in it dropped.
+        private void Bind(IReadOnlyList<TrainingSequence> list)
         {
-            if (_reference.Count == 0)
+            if (ReferenceEquals(list, _list))
             {
                 return;
             }
 
-            var kept = new HashSet<TrainingSequence>(sequences);
-            foreach (var sequence in _reference.Keys.Where(s => !kept.Contains(s)).ToList())
+            int n = list.Count;
+            var hashes = new int[n];
+            var order = new int[n];
+            for (int i = 0; i < n; i++)
             {
-                _reference.Remove(sequence);
+                (hashes[i], order[i]) = (list[i].GetHashCode(), i);
             }
+
+            Array.Sort(order, (x, y) => hashes[x] != hashes[y] ? hashes[x].CompareTo(hashes[y]) : x.CompareTo(y));
+            var first = new int[n];
+            for (int s = 0; s < n;)
+            {
+                int e = s;
+                while (e < n && hashes[order[e]] == hashes[order[s]])
+                {
+                    e++;
+                }
+
+                for (int a = s; a < e; a++)                                    // within equal hashes: each place's first equal place
+                {
+                    int place = order[a];
+                    first[place] = place;
+                    for (int b = s; b < a; b++)
+                    {
+                        if (first[order[b]] == order[b] && list[order[b]].Equals(list[place]))
+                        {
+                            first[place] = order[b];
+                            break;
+                        }
+                    }
+                }
+
+                s = e;
+            }
+
+            var references = new float[]?[n];
+            if (_held && _list is { } before)
+            {
+                // The values kept before, for the sequences of the new list: the earlier list's held places matched by hash.
+                var kept = new List<(int Hash, int Place)>();
+                for (int i = 0; i < before.Count; i++)
+                {
+                    if (_first[i] == i && _references[i] is not null)
+                    {
+                        kept.Add((before[i].GetHashCode(), i));
+                    }
+                }
+
+                kept.Sort((x, y) => x.Hash.CompareTo(y.Hash));
+                for (int i = 0; i < n; i++)
+                {
+                    if (first[i] != i)
+                    {
+                        continue;
+                    }
+
+                    int lo = 0, hi = kept.Count;
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi) >>> 1;
+                        if (kept[mid].Hash < hashes[i])
+                        {
+                            lo = mid + 1;
+                        }
+                        else
+                        {
+                            hi = mid;
+                        }
+                    }
+
+                    for (int k = lo; k < kept.Count && kept[k].Hash == hashes[i]; k++)
+                    {
+                        if (before[kept[k].Place].Equals(list[i]))
+                        {
+                            references[i] = _references[kept[k].Place];
+                            break;
+                        }
+                    }
+                }
+            }
+
+            (_list, _first, _references) = (list, first, references);
+            _held = Array.Exists(references, r => r is not null);
         }
 
         // The trained tokens' log-probabilities under the base model (adapters disabled, no gradients, dropout off), one
         // forward pass of the batch the first time its sequences are seen.
-        private float[] Reference(PretrainedModel model, Tensor tokens, IReadOnlyList<TrainingSequence> sequences, BatchData data, int[] targets, int chunkRows,
+        private float[] Reference(PretrainedModel model, Tensor tokens, IReadOnlyList<TrainingSequence> sequences, int[] places, BatchData data, int[] targets, int chunkRows,
             StepImages? images)
         {
-            if (sequences.All(_reference.ContainsKey))
+            if (Array.TrueForAll(places, p => _references[_first[p]] is not null))
             {
-                return [.. sequences.SelectMany(s => _reference[s])];
+                return [.. places.SelectMany(p => _references[_first[p]]!)];
             }
 
             var network = model.Network;
@@ -2433,9 +2560,10 @@ public static class FineTuner
 
             for (int s = 0, at = 0; s < sequences.Count; at += sequences[s].TrainedTokens, s++)
             {
-                _reference[sequences[s]] = values[at..(at + sequences[s].TrainedTokens)];
+                _references[_first[places[s]]] = values[at..(at + sequences[s].TrainedTokens)];
             }
 
+            _held = true;
             return values;
         }
     }
@@ -2673,7 +2801,7 @@ public static class FineTuner
         var loss = custom is null
             ? NetworkLoss(model, tokens, (hidden, head) => Losses.TokenCrossEntropyRows(hidden, h => head.Forward(h), data.Trained, data.Targets,
                 data.Weights, normalizer, chunkRows), checkpointing, images)
-            : NetworkLoss(model, tokens, (hidden, head) => custom.BatchLoss(model, tokens, hidden, head, [.. batch.Sequences.Select(i => sequences[i])], data,
+            : NetworkLoss(model, tokens, (hidden, head) => custom.BatchLoss(model, tokens, hidden, head, sequences, [.. batch.Sequences], data,
                 (int)normalizer, stepSequences, chunkRows, images), checkpointing, images);
         return (loss, data.Tokens);
     }
@@ -2732,11 +2860,24 @@ public static class FineTuner
         // Each image's features (once per distinct image and preparation) at its blocks' positions.
         private static void PlaceImages(IReadOnlyList<TrainingSequence> sequences, Batch batch, TuningVision vision, bool checkpointing, List<PromptImage> images)
         {
+            // The batch's distinct images (by their hash and preparation), walked: a batch holds a few.
             var distinct = new List<TrainingImage>();
-            var index = new Dictionary<(string, TuningImages), int>();
+            int Index(TrainingImage image)
+            {
+                for (int d = 0; d < distinct.Count; d++)
+                {
+                    if (string.Equals(distinct[d].Image.Hash, image.Image.Hash, StringComparison.Ordinal) && EqualityComparer<TuningImages>.Default.Equals(distinct[d].Preparation, image.Preparation))
+                    {
+                        return d;
+                    }
+                }
+
+                return -1;
+            }
+
             foreach (var image in batch.Sequences.SelectMany(i => sequences[i].Images))
             {
-                if (index.TryAdd((image.Image.Hash, image.Preparation), distinct.Count))
+                if (Index(image) < 0)
                 {
                     distinct.Add(image);
                 }
@@ -2750,7 +2891,7 @@ public static class FineTuner
                 {
                     foreach (var image in sequences[sequence].Images)
                     {
-                        var all = features[index[(image.Image.Hash, image.Preparation)]];
+                        var all = features[Index(image)];
                         int at = 0, b = 0;
                         foreach (var (position, count) in image.Blocks)
                         {
@@ -2776,29 +2917,60 @@ public static class FineTuner
         private static IImageAttentionRule PlaceParts(IReadOnlyList<TrainingSequence> sequences, Batch batch, IReadOnlyList<ISoftPartSource> sources, bool checkpointing,
             List<PromptImage> images, IImageAttentionRule? attention)
         {
-            var kinds = new Dictionary<string, (ISoftPartSource Source, List<ChatPart> Distinct, Dictionary<ChatPart, int> Index)>(StringComparer.Ordinal);
+            // The batch's kinds of part in the order first met (a kind or two), each with its distinct parts in that order
+            // (walked: a batch holds a few), and each distinct part's blocks of features by (kind's place, part's place).
+            var kinds = new List<(string Kind, ISoftPartSource Source, List<ChatPart> Distinct)>();
+            int KindAt(string kind)
+            {
+                for (int k = 0; k < kinds.Count; k++)
+                {
+                    if (string.Equals(kinds[k].Kind, kind, StringComparison.Ordinal))
+                    {
+                        return k;
+                    }
+                }
+
+                return -1;
+            }
+
+            static int PartAt(List<ChatPart> distinct, ChatPart part)
+            {
+                for (int p = 0; p < distinct.Count; p++)
+                {
+                    if (EqualityComparer<ChatPart>.Default.Equals(distinct[p], part))
+                    {
+                        return p;
+                    }
+                }
+
+                return -1;
+            }
+
             foreach (int i in batch.Sequences)
             {
                 foreach (var part in sequences[i].Parts)
                 {
-                    if (!kinds.TryGetValue(part.Kind, out var entry))
+                    int k = KindAt(part.Kind);
+                    if (k < 0)
                     {
                         var source = sources.FirstOrDefault(s => s.Kind == part.Kind) ?? throw new InvalidOperationException(
                             $"Sequence {i} holds a '{part.Kind}' part and the step has no source for it: give it in FineTuningOptions.Parts (the Pretrainer opens the model's parts itself).");
-                        entry = (source, [], []);
-                        kinds[part.Kind] = entry;
+                        kinds.Add((part.Kind, source, []));
+                        k = kinds.Count - 1;
                     }
 
-                    if (entry.Index.TryAdd(part.Part, entry.Distinct.Count))
+                    if (PartAt(kinds[k].Distinct, part.Part) < 0)
                     {
-                        entry.Distinct.Add(part.Part);
+                        kinds[k].Distinct.Add(part.Part);
                     }
                 }
             }
 
-            var features = new Dictionary<(string Kind, int Part), List<Tensor>>();
-            foreach (var (kind, (source, distinct, _)) in kinds)
+            var features = new List<Tensor>[kinds.Count][];
+            for (int k = 0; k < kinds.Count; k++)
             {
+                var (kind, source, distinct) = kinds[k];
+                features[k] = new List<Tensor>[distinct.Count];
                 if (attention is not null && attention.Name != source.Attention.Name)
                 {
                     throw new NotSupportedException($"The batch's '{kind}' parts attend by '{source.Attention.Name}' and its other soft tokens by '{attention.Name}': one rule per step.");
@@ -2810,7 +2982,7 @@ public static class FineTuner
                 for (int p = 0; p < distinct.Count; p++)
                 {
                     int blocks = source.Blocks(distinct[p]).Count;
-                    features[(kind, p)] = [.. encoded.Skip(at).Take(blocks).Select(f => f.Features)];
+                    features[k][p] = [.. encoded.Skip(at).Take(blocks).Select(f => f.Features)];
                     at += blocks;
                 }
 
@@ -2827,7 +2999,8 @@ public static class FineTuner
                 {
                     foreach (var part in sequences[sequence].Parts)
                     {
-                        var blocks = features[(part.Kind, kinds[part.Kind].Index[part.Part])];
+                        int k = KindAt(part.Kind);
+                        var blocks = features[k][PartAt(kinds[k].Distinct, part.Part)];
                         if (blocks.Count != part.Blocks.Count)
                         {
                             throw new InvalidOperationException($"A '{part.Kind}' part was laid out in {part.Blocks.Count} blocks and its source encodes {blocks.Count}.");
