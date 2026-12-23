@@ -40,13 +40,10 @@ internal static class CmsPath
     private const int TriesPerPlace = 64;
 
     // Extensions a path is checked by, or whose meaning does not limit a signature's path; any other critical one fails it.
-    private static readonly HashSet<string> Known =
-    [
-        CmsOids.BasicConstraints, CmsOids.KeyUsage, CmsOids.ExtendedKeyUsage, CmsOids.SubjectKeyId, CmsOids.AuthorityKeyId, CmsOids.CertificatePolicies,
-        CmsOids.SubjectAltName, CmsOids.IssuerAltName, CmsOids.CrlDistributionPoints, CmsOids.AuthorityInfoAccess, CmsOids.SubjectInfoAccess,
-        CmsOids.FreshestCrl, CmsOids.PrivateKeyUsagePeriod, CmsOids.OcspNoCheck, CmsOids.NameConstraints, CmsOids.PolicyConstraints,
-        CmsOids.PolicyMappings, CmsOids.InhibitAnyPolicy,
-    ];
+    private static bool Known(string oid) => oid is CmsOids.BasicConstraints or CmsOids.KeyUsage or CmsOids.ExtendedKeyUsage or CmsOids.SubjectKeyId
+        or CmsOids.AuthorityKeyId or CmsOids.CertificatePolicies or CmsOids.SubjectAltName or CmsOids.IssuerAltName or CmsOids.CrlDistributionPoints
+        or CmsOids.AuthorityInfoAccess or CmsOids.SubjectInfoAccess or CmsOids.FreshestCrl or CmsOids.PrivateKeyUsagePeriod or CmsOids.OcspNoCheck
+        or CmsOids.NameConstraints or CmsOids.PolicyConstraints or CmsOids.PolicyMappings or CmsOids.InhibitAnyPolicy;
 
     /// <summary>Whether <paramref name="issuer"/>'s key verifies <paramref name="certificate"/>'s signature; null when it does, else why not.</summary>
     public static string? VerifiedBy(CmsCertificate certificate, CmsCertificate issuer)
@@ -70,7 +67,7 @@ internal static class CmsPath
         }
 
         var search = new Search(pool, anchors, at, usage, options, policy ?? CmsPolicyInputs.Default);
-        var found = search.Walk([first]);
+        var found = search.Walk([first], [search.PlaceOf(first)]);
         if (found is not null)
         {
             string chain = string.Join(" < ", found.Select(c => c.Named));
@@ -91,7 +88,10 @@ internal static class CmsPath
     private sealed class Search(IReadOnlyList<CmsCertificate> pool, IReadOnlyList<CmsCertificate> anchors, DateTimeOffset at, CmsUsage usage, SignatureCheckOptions options,
         CmsPolicyInputs policy)
     {
-        private readonly Dictionary<(CmsCertificate Certificate, CmsCertificate Issuer), string?> _links = [];
+        // The links verified in this search, by the certificate's place in the parsed set (the pool's, then the anchors',
+        // then one for a first certificate in neither): each place's issuers by their places, with the result, walked in
+        // order. A place holds at most one entry per issuer of the set, so a lookup walks only that certificate's links.
+        private readonly List<(int Issuer, string? Broken)>?[] _links = new List<(int, string?)>?[pool.Count + anchors.Count + 1];
         private int _tried;
         private bool _stopped;
 
@@ -101,7 +101,31 @@ internal static class CmsPath
         /// <summary>The policies the path found is valid for.</summary>
         public IReadOnlyList<string> Policies { get; private set; } = [];
 
-        public List<CmsCertificate>? Walk(List<CmsCertificate> path)
+        // The place of `certificate` in the parsed set: its place in the pool, else among the anchors after the pool, else
+        // the last place (a first certificate in neither).
+        public int PlaceOf(CmsCertificate certificate)
+        {
+            for (int i = 0; i < pool.Count; i++)
+            {
+                if (ReferenceEquals(pool[i], certificate))
+                {
+                    return i;
+                }
+            }
+
+            for (int i = 0; i < anchors.Count; i++)
+            {
+                if (ReferenceEquals(anchors[i], certificate))
+                {
+                    return pool.Count + i;
+                }
+            }
+
+            return pool.Count + anchors.Count;
+        }
+
+        // `places`: each certificate of `path`'s place in the parsed set.
+        public List<CmsCertificate>? Walk(List<CmsCertificate> path, List<int> places)
         {
             var current = path[^1];
             if (anchors.Any(a => a.Same(current)))
@@ -125,8 +149,11 @@ internal static class CmsPath
 
             foreach (bool trusted in (ReadOnlySpan<bool>)[true, false])
             {
-                foreach (var candidate in trusted ? anchors : pool)
+                var candidates = trusted ? anchors : pool;
+                for (int index = 0; index < candidates.Count; index++)
                 {
+                    var candidate = candidates[index];
+                    int place = trusted ? pool.Count + index : index;
                     if (!current.NamesIssuer(candidate) || (!trusted && anchors.Any(a => a.Same(candidate))))
                     {
                         continue;
@@ -154,15 +181,17 @@ internal static class CmsPath
                         return null;
                     }
 
-                    if (Link(current, candidate) is { } broken)
+                    if (Link(places[^1], place, current, candidate) is { } broken)
                     {
                         Best ??= $"{current.Named}'s certificate does not verify with {candidate.Named}'s key: {broken}";
                         continue;
                     }
 
                     path.Add(candidate);
-                    var found = Walk(path);
+                    places.Add(place);
+                    var found = Walk(path, places);
                     path.RemoveAt(path.Count - 1);
+                    places.RemoveAt(places.Count - 1);
                     if (found is not null)
                     {
                         return found;
@@ -179,14 +208,19 @@ internal static class CmsPath
         }
 
         // Each link verified once a search, however many paths pass through it.
-        private string? Link(CmsCertificate certificate, CmsCertificate issuer)
+        private string? Link(int place, int issuerPlace, CmsCertificate certificate, CmsCertificate issuer)
         {
-            if (!_links.TryGetValue((certificate, issuer), out string? broken))
+            var known = _links[place] ??= [];
+            foreach (var (by, result) in known)
             {
-                broken = VerifiedBy(certificate, issuer);
-                _links[(certificate, issuer)] = broken;
+                if (by == issuerPlace)
+                {
+                    return result;
+                }
             }
 
+            string? broken = VerifiedBy(certificate, issuer);
+            known.Add((issuerPlace, broken));
             return broken;
         }
     }
@@ -211,7 +245,7 @@ internal static class CmsPath
 
             foreach (var (oid, critical, _) in certificate.Extensions)
             {
-                if (critical && !Known.Contains(oid))
+                if (critical && !Known(oid))
                 {
                     return $"{certificate.Named}'s certificate has the critical extension {oid}, which this check does not read";
                 }

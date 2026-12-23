@@ -294,15 +294,82 @@ internal sealed class CmsCertificate
         }
 
         Extensions = extensions;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (oid, _, value) in extensions)
+        int repeated = FirstRepeat(extensions);
+        for (int i = 0; i < extensions.Count; i++)
         {
-            if (!seen.Add(oid))
+            var (oid, _, value) = extensions[i];
+            if (i == repeated)
             {
                 Problem ??= $"the extension {oid} twice (a certificate holds each at most once, RFC 5280 4.2)";
             }
 
             ReadExtension(oid, value);
+        }
+
+        // The place of the first extension whose identifier an earlier one has (-1: none). A few (the usual dozen) are
+        // walked; more (a hostile certificate may hold any number) have their identifiers sorted with their places in pooled
+        // buffers, and each run of one identifier gives its second place; the least of those.
+        static int FirstRepeat(List<(string, bool, ReadOnlyMemory<byte>)> extensions)
+        {
+            int n = extensions.Count;
+            if (n <= 16)
+            {
+                for (int i = 1; i < n; i++)
+                {
+                    for (int j = 0; j < i; j++)
+                    {
+                        if (string.Equals(extensions[j].Item1, extensions[i].Item1, StringComparison.Ordinal))
+                        {
+                            return i;
+                        }
+                    }
+                }
+
+                return -1;
+            }
+
+            string[] oids = System.Buffers.ArrayPool<string>.Shared.Rent(n);
+            int[] places = System.Buffers.ArrayPool<int>.Shared.Rent(n);
+            try
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    oids[i] = extensions[i].Item1;
+                    places[i] = i;
+                }
+
+                Array.Sort(oids, places, 0, n, StringComparer.Ordinal);
+                int first = -1;
+                for (int start = 0, end; start < n; start = end)
+                {
+                    int least = places[start], second = int.MaxValue;
+                    for (end = start + 1; end < n && string.Equals(oids[end], oids[start], StringComparison.Ordinal); end++)
+                    {
+                        int place = places[end];
+                        if (place < least)
+                        {
+                            (least, second) = (place, least);
+                        }
+                        else if (place < second)
+                        {
+                            second = place;
+                        }
+                    }
+
+                    if (second != int.MaxValue && (first < 0 || second < first))
+                    {
+                        first = second;
+                    }
+                }
+
+                return first;
+            }
+            finally
+            {
+                Array.Clear(oids, 0, n);
+                System.Buffers.ArrayPool<string>.Shared.Return(oids);
+                System.Buffers.ArrayPool<int>.Shared.Return(places);
+            }
         }
     }
 

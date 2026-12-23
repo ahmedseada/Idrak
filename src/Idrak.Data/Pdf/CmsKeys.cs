@@ -50,15 +50,25 @@ internal static class CmsKeys
 
     // The orders of the named curves (SEC 2: P-256, P-384, P-521, secp256k1; RFC 5639: Brainpool P256r1, P384r1, P512r1), by
     // their object identifiers: an ECDSA signature's r and s are checked against them here, not by the platform.
-    private static readonly Dictionary<string, BigInteger> CurveOrders = new(StringComparer.Ordinal)
+    private static readonly BigInteger P256 = Order("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551"),
+        P384 = Order("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973"),
+        P521 = Order("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409"),
+        Secp256K1 = Order("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141"),
+        BrainpoolP256 = Order("A9FB57DBA1EEA9BC3E660A909D838D718C397AA3B561A6F7901E0E82974856A7"),
+        BrainpoolP384 = Order("8CB91E82A3386D280F5D6F7E50E641DF152F7109ED5456B31F166E6CAC0425A7CF3AB6AF6B7FC3103B883202E9046565"),
+        BrainpoolP512 = Order("AADD9DB8DBE9C48B3FD4E6AE33C9FC07CB308DB3B3C9D20ED6639CCA70330870553E5C414CA92619418661197FAC10471DB1D381085DDADDB58796829CA90069");
+
+    // The order of the named curve `oid` names, or null for another.
+    private static BigInteger? CurveOrderOf(string oid) => oid switch
     {
-        ["1.2.840.10045.3.1.7"] = Order("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551"),
-        ["1.3.132.0.34"] = Order("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973"),
-        ["1.3.132.0.35"] = Order("01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409"),
-        ["1.3.132.0.10"] = Order("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141"),
-        ["1.3.36.3.3.2.8.1.1.7"] = Order("A9FB57DBA1EEA9BC3E660A909D838D718C397AA3B561A6F7901E0E82974856A7"),
-        ["1.3.36.3.3.2.8.1.1.11"] = Order("8CB91E82A3386D280F5D6F7E50E641DF152F7109ED5456B31F166E6CAC0425A7CF3AB6AF6B7FC3103B883202E9046565"),
-        ["1.3.36.3.3.2.8.1.1.13"] = Order("AADD9DB8DBE9C48B3FD4E6AE33C9FC07CB308DB3B3C9D20ED6639CCA70330870553E5C414CA92619418661197FAC10471DB1D381085DDADDB58796829CA90069"),
+        "1.2.840.10045.3.1.7" => P256,
+        "1.3.132.0.34" => P384,
+        "1.3.132.0.35" => P521,
+        "1.3.132.0.10" => Secp256K1,
+        "1.3.36.3.3.2.8.1.1.7" => BrainpoolP256,
+        "1.3.36.3.3.2.8.1.1.11" => BrainpoolP384,
+        "1.3.36.3.3.2.8.1.1.13" => BrainpoolP512,
+        _ => null,
     };
 
     private static BigInteger Order(string hex) => new(Convert.FromHexString(hex), isUnsigned: true, isBigEndian: true);
@@ -315,7 +325,7 @@ internal static class CmsKeys
         try
         {
             var reader = CmsAsn.Reader(key.Parameters);
-            return CmsAsn.Next(reader, Asn1Tag.ObjectIdentifier) && CurveOrders.TryGetValue(reader.ReadObjectIdentifier(), out var order) ? order : null;
+            return CmsAsn.Next(reader, Asn1Tag.ObjectIdentifier) ? CurveOrderOf(reader.ReadObjectIdentifier()) : null;
         }
         catch (Exception e) when (CmsAsn.IsDamage(e))
         {
