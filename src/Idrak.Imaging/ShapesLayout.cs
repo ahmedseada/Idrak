@@ -324,25 +324,30 @@ public sealed class ShapesLayout : IPageLayout
             return groups;
         }
 
-        var numbers = new SortedSet<int>();
-        foreach (var r in made)
+        // The plan's group numbers sorted, each once; a group's new number is the groups so far plus its place among them.
+        var numbers = new int[made.Count];
+        for (int i = 0; i < made.Count; i++)
         {
-            numbers.Add(r.Group);
+            numbers[i] = made[i].Group;
         }
 
-        var renumber = new Dictionary<int, int>(numbers.Count);
-        foreach (int g in numbers)
+        Array.Sort(numbers);
+        int distinct = 0;
+        for (int i = 0; i < numbers.Length; i++)
         {
-            renumber[g] = groups + renumber.Count;
+            if (distinct == 0 || numbers[distinct - 1] != numbers[i])
+            {
+                numbers[distinct++] = numbers[i];
+            }
         }
 
         foreach (var r in made)
         {
             next.Add(regions.Count);
-            regions.Add(r with { Group = renumber[r.Group] });
+            regions.Add(r with { Group = groups + Array.BinarySearch(numbers, 0, distinct, r.Group) });
         }
 
-        return groups + numbers.Count;
+        return groups + distinct;
     }
 
     // The text set on one line at the body's size, or smaller so that its ink (and its advance box), with a pixel round
@@ -991,12 +996,24 @@ internal sealed class RoundText
     private readonly bool _rtl;
     private readonly float _lineHeight;
     private readonly float _spill;
-    private readonly Dictionary<(int Paragraph, int Next, int Count), (TextBlock Block, float Left, float Top, float Width, float Height, float Need)> _runs = [];
+    // The runs laid out, by first word (a paragraph's first words from _starts[paragraph], lists made when first asked),
+    // each first word's counts walked: the placement's bisect asks a few counts for each line's first word.
+    private readonly int[] _starts;
+    private readonly List<(int Count, (TextBlock Block, float Left, float Top, float Width, float Height, float Need) Run)>?[] _runs;
 
     /// <summary>The paragraphs (each one line of the text) in <paramref name="style"/>, drawn by <paramref name="glyphs"/>.</summary>
     public RoundText(IReadOnlyList<string> paragraphs, TextStyle style, GlyphPainter glyphs, bool rtl)
     {
         _words = [.. paragraphs.Select(t => t.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))];
+        _starts = new int[_words.Length];
+        int firstWords = 0;
+        for (int p = 0; p < _words.Length; p++)
+        {
+            _starts[p] = firstWords;
+            firstWords += _words[p].Length + 1;
+        }
+
+        _runs = new List<(int, (TextBlock, float, float, float, float, float))>?[firstWords];
         _style = style;
         _glyphs = glyphs;
         _rtl = rtl;
@@ -1096,14 +1113,19 @@ internal sealed class RoundText
     // The words `next` .. `next + count` of a paragraph on one line: the block, its ink box and the width it needs.
     private (TextBlock Block, float Left, float Top, float Width, float Height, float Need) Run(int paragraph, int next, int count)
     {
-        if (!_runs.TryGetValue((paragraph, next, count), out var run))
+        var counts = _runs[_starts[paragraph] + next] ??= [];
+        foreach (var (made, kept) in counts)
         {
-            var block = TextLayout.Layout(string.Join(" ", _words[paragraph], next, count), _style, float.PositiveInfinity, TextAlignment.Start, _rtl);
-            var ink = ShapesLayout.InkBox(block, out float reach);
-            run = (block, ink.Left, ink.Top, ink.Width, ink.Height, ink.Width + 2 * _glyphs.Reach(_style.Size, reach));
-            _runs[(paragraph, next, count)] = run;
+            if (made == count)
+            {
+                return kept;
+            }
         }
 
+        var block = TextLayout.Layout(string.Join(" ", _words[paragraph], next, count), _style, float.PositiveInfinity, TextAlignment.Start, _rtl);
+        var ink = ShapesLayout.InkBox(block, out float reach);
+        var run = (block, ink.Left, ink.Top, ink.Width, ink.Height, ink.Width + 2 * _glyphs.Reach(_style.Size, reach));
+        counts.Add((count, run));
         return run;
     }
 }

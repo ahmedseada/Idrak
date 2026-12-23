@@ -85,28 +85,33 @@ public sealed class SequenceBinding : ITextBinding
         Array.Fill(texts, "");
         var label = new List<string>();
 
-        // The groups in the order of their numbers, each group's regions in the order of their indexes.
-        var groups = new SortedDictionary<int, List<int>>();
-        for (int i = 0; i < regions.Count; i++)
+        // The groups in the order of their numbers, each group's regions in the order of their indexes: the regions sorted
+        // once by (group, index, place), each group a run.
+        var order = new int[regions.Count];
+        for (int i = 0; i < order.Length; i++)
         {
-            if (!groups.TryGetValue(regions[i].Group, out var members))
-            {
-                groups[regions[i].Group] = members = [];
-            }
-
-            members.Add(i);
+            order[i] = i;
         }
 
+        Array.Sort(order, (a, b) => regions[a].Group != regions[b].Group ? regions[a].Group.CompareTo(regions[b].Group)
+            : regions[a].Index != regions[b].Index ? regions[a].Index.CompareTo(regions[b].Index) : a.CompareTo(b));
         var random = new Random(seed);
         int line = 0;
-        foreach (var (_, members) in groups)
+        for (int start = 0; start < order.Length;)
         {
+            int end = start + 1;
+            while (end < order.Length && regions[order[end]].Group == regions[order[start]].Group)
+            {
+                end++;
+            }
+
+            var members = new ArraySegment<int>(order, start, end - start);
+            start = end;
             if (line >= lines.Count)
             {
                 break;
             }
 
-            members.Sort((a, b) => regions[a].Index != regions[b].Index ? regions[a].Index.CompareTo(regions[b].Index) : a.CompareTo(b));
             string[] units = lines[line++].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             var assigned = Assign(units, members.Count, s);
             var drawn = new List<string>(members.Count);

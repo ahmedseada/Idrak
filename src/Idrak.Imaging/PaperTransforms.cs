@@ -19,14 +19,20 @@ namespace Idrak.Imaging;
 internal static class PaperTransforms
 {
     // The number options the paper effects take: what each is when not given, and its range.
-    private static readonly Dictionary<string, (double Otherwise, double Min, double Max)> Options = new()
+    private static (double Otherwise, double Min, double Max) Options(string key) => key switch
     {
-        ["length"] = (30, 2, 200), ["size"] = (5, 1, 30), ["gap"] = (3, 0, 12), ["shift"] = (3, 0, 12),
+        "length" => (30, 2, 200),
+        "size" => (5, 1, 30),
+        "gap" => (3, 0, 12),
+        "shift" => (3, 0, 12),
+        _ => throw new KeyNotFoundException($"The paper effects' number option '{key}' is not registered (length, size, gap, shift)."),
     };
+
+    private static bool IsNumberOption(string key) => key is "length" or "size" or "gap" or "shift";
 
     private static double Option(ImageTransformStep step, string key)
     {
-        var (otherwise, min, max) = Options[key];
+        var (otherwise, min, max) = Options(key);
         return OptionNumber(step, key, otherwise, min, max);
     }
 
@@ -90,7 +96,7 @@ internal static class PaperTransforms
                     TapeKind(s);
                 }
 
-                foreach (string key in keys.Where(Options.ContainsKey))
+                foreach (string key in keys.Where(IsNumberOption))
                 {
                     _ = Option(s, key);
                 }
@@ -848,12 +854,17 @@ internal static partial class PaperImageOps
         double[] room = [ink.Top - 6, w - 1 - ink.Right - 6, h - 1 - ink.Bottom - 6, ink.Left - 6];   // the blank margin of each side
         var cut = new double[4][];
         int torn = 1 + random.Next(3);
-        var sides = Enumerable.Range(0, 4).OrderBy(_ => random.Next()).Take(torn).ToHashSet();
+        var sides = new bool[4];                                                // the torn sides, from the same draws
+        foreach (int chosen in Enumerable.Range(0, 4).OrderBy(_ => random.Next()).Take(torn))
+        {
+            sides[chosen] = true;
+        }
+
         for (int s = 0; s < 4; s++)
         {
             int length = s % 2 == 0 ? w : h;
             cut[s] = new double[length];
-            if (!sides.Contains(s))
+            if (!sides[s])
             {
                 continue;
             }

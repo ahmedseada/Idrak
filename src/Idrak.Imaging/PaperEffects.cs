@@ -139,12 +139,17 @@ internal static partial class PaperImageOps
         var rooms = Rooms(planes, w, h);
         var cut = new double[4][];
         var scorch = new double[4];
-        var sides = Enumerable.Range(0, 4).OrderBy(_ => random.Next()).Take(1 + random.Next(3)).ToHashSet();
+        var sides = new bool[4];                                                // the sides that burn, from the same draws
+        foreach (int chosen in Enumerable.Range(0, 4).OrderBy(_ => random.Next()).Take(1 + random.Next(3)))
+        {
+            sides[chosen] = true;
+        }
+
         for (int s = 0; s < 4; s++)
         {
             double most = Math.Min(depth * side, rooms[s] * 0.4);
             scorch[s] = Math.Min(side * (0.01 + 0.02 * random.NextDouble()), rooms[s] - most - 4);
-            if (!sides.Contains(s) || scorch[s] < 2)
+            if (!sides[s] || scorch[s] < 2)
             {
                 continue;
             }
