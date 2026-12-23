@@ -74,7 +74,8 @@ internal sealed class PretrainCommand : Command
               --alpha A            the teacher's share of the loss, 0 to 1 (0.5)
               --top-k K            keep the teacher's K most likely tokens per position (all)
               --teacher-device D   the teacher's device (the model's)
-              --weight NAME=W      a source's share of each step: tokens=3, data=1 (1 each)
+              --weight NAME=W      a source's share of each step: tokens=3 (--tokens), data=1 (--data); 1 each; a name the
+                                   run has no source for fails
               --steps N            the stage's optimizer steps (1000)
               --trained PARTS      what trains: decoder, embeddings, head, tower, projector, the model's parts'
                                    (audio-encoder, audio-projector), all (decoder,embeddings,head)
@@ -363,6 +364,18 @@ internal sealed class PretrainCommand : Command
             options = new PretrainingOptions();
         }
 
+        // The sources the options give, by the names --weight takes.
+        var named = new List<string>(2);
+        if (context.Options("--tokens").Count > 0)
+        {
+            named.Add("tokens");
+        }
+
+        if (context.Options("--data").Count > 0)
+        {
+            named.Add("data");
+        }
+
         var weights = new List<(string Source, double Share)>();               // as given: a later share of a source wins (case ignored)
         foreach (string pair in context.Options("--weight"))
         {
@@ -372,7 +385,16 @@ internal sealed class PretrainCommand : Command
                 throw new UsageException($"--weight is NAME=SHARE (tokens=3, data=1), not '{pair}'.");
             }
 
-            weights.Add((pair[..eq], w));
+            string source = pair[..eq];
+            if (!named.Exists(n => string.Equals(n, source, StringComparison.OrdinalIgnoreCase)))
+            {
+                // A share for a source the run does not have would change nothing: a typo would give another mix unnoticed.
+                throw new UsageException(named.Count == 0
+                    ? $"--weight {pair}: --weight sets the share of --tokens and --data, and this run gives neither (a --config's sources take \"weight\")."
+                    : $"--weight {pair}: the source '{source}' is not one of this run's (here: {string.Join(", ", named)}).");
+            }
+
+            weights.Add((source, w));
         }
 
         // The share given for `source` (its last), else 1.

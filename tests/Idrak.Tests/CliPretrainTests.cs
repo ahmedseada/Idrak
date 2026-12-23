@@ -113,6 +113,15 @@ internal abstract partial class DesktopTests : Tests
             var (madeCode, madeAnswer, madeError) = RunIdrakOn(device, null, "run", model, "read the scan", "--max-tokens", "3", "--temperature", "0");
             Check(madeCode == 0, $"run on the made model, before training (inference on {device}): {madeAnswer} {madeError}");
 
+            // A --weight naming a source the run does not have fails before any training, naming it and the run's sources.
+            string unused = Path.Combine(folder, "unused");
+            var (typoCode, _, typoError) = TrainCli("pretrain", model, "--tokens", PretrainData("tokens.bin"), "--weight", "tokns=3", "--steps", "1", "-o", unused, "-d", device.ToString());
+            Check(typoCode == 2 && typoError.Contains("'tokns'", StringComparison.Ordinal) && typoError.Contains("(here: tokens)", StringComparison.Ordinal) && !Directory.Exists(unused),
+                $"a misspelt --weight source fails, naming it and the run's sources: {typoCode} {typoError}");
+            var (missingCode, _, missingError) = TrainCli("pretrain", model, "--tokens", PretrainData("tokens.bin"), "--weight", "data=2", "--weight", "TOKENS=3", "--steps", "1", "-o", unused, "-d", device.ToString());
+            Check(missingCode == 2 && missingError.Contains("'data'", StringComparison.Ordinal) && missingError.Contains("(here: tokens)", StringComparison.Ordinal),
+                $"a --weight for a source the run was not given (no --data) fails: {missingCode} {missingError}");
+
             // pretrain 6 steps, stopped by --timeout's interrupt? A run is stopped after 2 steps with --steps 2 and resumed with --steps 4.
             string run = Path.Combine(folder, "run");
             var first = TrainCliJson("pretrain", model, "--tokens", PretrainData("tokens.bin"), "--steps", "2", "--max-length", "32", "--batch-tokens", "64",
