@@ -19,11 +19,12 @@ internal sealed class CompareCommand : Command
 
         Loads each model in turn (one in memory at a time), answers the prompt with the same settings and seed, and
         prints both answers with their speed. MODEL_B may be the same model as MODEL_A with other settings: aliases carry
-        their own --kv, and --kv-b changes B only. The prompt may also come from --input or
-        standard input.
+        their own --kv, and --kv-b changes B only. The prompt is the arguments after MODEL_B, then the --input files in
+        their order. Piped standard input is the prompt when neither is given; with them it is read only where -i - stands.
 
         Options:
-          -i, --input FILE       read (more of) the prompt from FILE (repeatable)
+          -i, --input FILE       read (more of) the prompt from FILE (repeatable); - reads piped standard input there
+                                 (once, at the first -; a file named - is ./-)
           -k, --kv FORMAT        KV cache format of both; --kv-b FORMAT: of B only
               --context N        context window in tokens (default 4096, at most the model's)
               --adapter DIR      merge a LoRA adapter into the weights of both
@@ -44,7 +45,7 @@ internal sealed class CompareCommand : Command
     public override int Run(CommandContext context)
     {
         string a = context.Argument(0, "MODEL_A"), b = context.Argument(1, "MODEL_B");
-        string prompt = PromptInput.Read(context, 2, pipeAlways: true);
+        string prompt = PromptInput.Read(context, 2);
         var settings = GenerationSettings.From(context);
         settings.Seed ??= 1;                                      // the same draw for both, so differences come from the models
         int width = context.IntOption("--width", 100);

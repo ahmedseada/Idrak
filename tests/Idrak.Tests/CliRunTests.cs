@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli run: tokenize --offsets, --pair, --special, --max-length, --truncation give tokenizers' encodings (WordPiece pairs, Unigram Arabic and emoji); plain output unchanged; bad values refused", d => { if (d == Device.Cpu) CliRunTokenizeDetailed(d); }),
         ("cli run: tools list/test on an assembly, run with --tools, agent in a read-only workspace, run --schema", CliRunToolsAndAgent),
         ("cli run: an answer the token limit cuts off while the model is still thinking says so on the error output (run and chat), naming --max-tokens and --no-think; --json keeps it in its fields; a reply with text says nothing of it", CliRunCutOffWhileThinking),
-        ("cli run: run, complete and tokenize read piped input only when asked: a prompt or an --input file leaves an open pipe unread; -i - reads it at its place among the files, once; no prompt reads it; -i - with nothing piped is a usage error", CliRunPipedInput),
+        ("cli run: run, complete, tokenize and compare read piped input only when asked: a prompt or an --input file leaves an open pipe unread; -i - reads it at its place among the files, once; no prompt reads it; -i - with nothing piped is a usage error", CliRunPipedInput),
     ];
 
     private static string CliModel => TestData("gguf/tiny-llama-hf");
@@ -68,9 +68,10 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // run, complete and tokenize with piped input: read only with no prompt and no --input, or where -i - stands (once, at
-    // the first -), its text at that place among the files; a prompt or a file leaves an open pipe unread; -i - with
-    // nothing piped (a console) is a usage error naming the cause, the console not read.
+    // run, complete, tokenize and compare (the tiny model as both of its models, as its other tests run it) with piped
+    // input: read only with no prompt and no --input, or where -i - stands (once, at the first -), its text at that place
+    // among the files; a prompt or a file leaves an open pipe unread; -i - with nothing piped (a console) is a usage error
+    // naming the cause, the console not read.
     private static void CliRunPipedInput(Device device)
     {
         string folder = Path.Combine(Path.GetTempPath(), $"idrak-cli-piped-{Guid.NewGuid():N}");
@@ -88,6 +89,7 @@ internal abstract partial class DesktopTests : Tests
                          ["complete", CliModel, "Once upon", "--max-tokens", "1"],
                          ["tokenize", CliModel, "hello world", "--count"],
                          ["tokenize", CliModel, "-i", first, "--count"],
+                         ["compare", CliModel, CliModel, "Hello", "--max-tokens", "1"],
                      })
             {
                 var open = new TestPipe(null);
@@ -105,6 +107,10 @@ internal abstract partial class DesktopTests : Tests
             pipe = new TestPipe("Hello there\n");
             var (ran, _, runError) = RunIdrakWith(device, pipe, typed: false, "run", CliModel, "Say", "-i", "-", "--max-tokens", "1", "--temperature", "0");
             Check(ran == 0 && pipe.Reads == 1, $"run with a prompt and -i -: exit {ran}, the pipe read {pipe.Reads} times ({runError.Trim()})");
+            pipe = new TestPipe("Hello there\n");
+            var (compared, comparison, compareError) = RunIdrakWith(device, pipe, typed: false, "compare", CliModel, CliModel, "Say", "-i", "-", "--max-tokens", "1", "-j");
+            Check(compared == 0 && (string?)JsonOf(comparison, "compare -i -")["prompt"] == "Say\n\nHello there" && pipe.Reads == 1,
+                $"compare with a prompt and -i -: exit {compared}, the pipe read {pipe.Reads} times, {comparison.Trim()} ({compareError.Trim()})");
 
             // No prompt and no --input: the pipe is the text.
             (tokenized, text, _) = RunIdrakOn(device, "piped only\n", "tokenize", CliModel, "-j");
@@ -112,7 +118,11 @@ internal abstract partial class DesktopTests : Tests
 
             // Nothing piped (a console): -i - is a usage error naming the cause, and no prompt at all names -i -; neither
             // reads the console.
-            foreach (string[] args in new string[][] { ["run", CliModel, "Hello", "-i", "-"], ["complete", CliModel, "-i", "-"], ["tokenize", CliModel, "hello", "--input", "-"] })
+            foreach (string[] args in new string[][]
+                     {
+                         ["run", CliModel, "Hello", "-i", "-"], ["complete", CliModel, "-i", "-"], ["tokenize", CliModel, "hello", "--input", "-"],
+                         ["compare", CliModel, CliModel, "Hello", "-i", "-"],
+                     })
             {
                 var console = new TestPipe(null);
                 var (code, _, error) = RunIdrakWith(device, console, typed: true, args);

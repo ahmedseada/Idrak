@@ -306,11 +306,9 @@ internal static class PromptInput
     /// their order (a file's text, or piped standard input for <c>-</c>), each after a blank line. Piped input is read
     /// only when asked for, so a launcher that leaves a pipe open never holds a prompt given otherwise: with no arguments
     /// and no <c>--input</c>, when standard input is redirected; else only at the first <c>-</c> (a later one adds
-    /// nothing), a usage error when nothing is piped. <paramref name="pipeAlways"/> keeps the earlier reading for a command
-    /// not moved to it yet: piped input read after the rest whenever standard input is redirected. A usage error when all
-    /// are empty.
+    /// nothing), a usage error when nothing is piped. A usage error when all are empty.
     /// </summary>
-    public static string Read(CommandContext context, int first, string what = "a prompt", bool pipeAlways = false)
+    public static string Read(CommandContext context, int first, string what = "a prompt")
     {
         var parts = new List<string>();
         bool given = context.Positional.Count > first;
@@ -334,7 +332,7 @@ internal static class PromptInput
             }
         }
 
-        if (!piped && (pipeAlways || !given && inputs.Count == 0) && ReadPiped() is { } rest)
+        if (!given && inputs.Count == 0 && ReadPiped() is { } rest)
         {
             parts.Add(rest);
         }
