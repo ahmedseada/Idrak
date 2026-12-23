@@ -45,8 +45,9 @@ internal sealed class MemoryFeatureCache : IFeatureCache
     }
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<FeatureCacheKey, LinkedListNode<Entry>> _map = [];
-    private readonly LinkedList<Entry> _recent = new();                   // the most recently used first
+    private readonly HashSortedTable<FeatureCacheKey, Entry> _entries = new();
+    private int[] _newer = [], _older = [];                                // recency by slot: each entry's neighbours, -1 for none
+    private int _newest = -1, _oldest = -1;
     private long _bytes;
 
     public MemoryFeatureCache(FeatureCacheOptions options)
@@ -67,7 +68,7 @@ internal sealed class MemoryFeatureCache : IFeatureCache
         {
             lock (_gate)
             {
-                return _map.Count;
+                return _entries.Count;
             }
         }
     }
@@ -79,7 +80,7 @@ internal sealed class MemoryFeatureCache : IFeatureCache
         ArgumentNullException.ThrowIfNull(key);
         lock (_gate)
         {
-            return _map.ContainsKey(key);
+            return _entries.Find(key) >= 0;
         }
     }
 
@@ -90,15 +91,16 @@ internal sealed class MemoryFeatureCache : IFeatureCache
         Entry entry;
         lock (_gate)
         {
-            if (!_map.TryGetValue(key, out var node))
+            int slot = _entries.Find(key);
+            if (slot < 0)
             {
                 value = null;
                 return false;
             }
 
-            _recent.Remove(node);
-            _recent.AddFirst(node);
-            entry = node.Value;
+            Unlink(slot);
+            LinkNewest(slot);
+            entry = _entries.ValueAt(slot);
         }
 
         value = Tensor.From(entry.Values, entry.Shape, device);                 // entries are never changed: read outside the lock
@@ -117,19 +119,29 @@ internal sealed class MemoryFeatureCache : IFeatureCache
 
         lock (_gate)
         {
-            if (_map.Remove(key, out var old))
+            int old = _entries.Find(key);
+            if (old >= 0)
             {
-                _recent.Remove(old);
-                Interlocked.Add(ref _bytes, -old.Value.Bytes);
+                Unlink(old);
+                Interlocked.Add(ref _bytes, -_entries.ValueAt(old).Bytes);
+                _entries.Remove(old);
             }
 
-            _map[key] = _recent.AddFirst(entry);
-            Interlocked.Add(ref _bytes, entry.Bytes);
-            while (_bytes > Budget && _recent.Last is { } last)
+            int slot = _entries.Add(key, entry);
+            if (_newer.Length < _entries.Capacity)
             {
-                _recent.RemoveLast();
-                _map.Remove(last.Value.Key);
-                Interlocked.Add(ref _bytes, -last.Value.Bytes);
+                Array.Resize(ref _newer, _entries.Capacity);
+                Array.Resize(ref _older, _entries.Capacity);
+            }
+
+            LinkNewest(slot);
+            Interlocked.Add(ref _bytes, entry.Bytes);
+            while (_bytes > Budget && _oldest >= 0)
+            {
+                int last = _oldest;
+                Unlink(last);
+                Interlocked.Add(ref _bytes, -_entries.ValueAt(last).Bytes);
+                _entries.Remove(last);
             }
         }
 
@@ -140,8 +152,8 @@ internal sealed class MemoryFeatureCache : IFeatureCache
     {
         lock (_gate)
         {
-            _map.Clear();
-            _recent.Clear();
+            _entries.Clear();
+            (_newest, _oldest) = (-1, -1);
             Interlocked.Exchange(ref _bytes, 0);
         }
     }
@@ -149,6 +161,45 @@ internal sealed class MemoryFeatureCache : IFeatureCache
     public void Dispose() => Clear();
 
     public override string ToString() => $"memory feature cache: {Count} entries, {Bytes:N0} of {Budget:N0} bytes";
+
+    // Takes `slot` out of the recency order.
+    private void Unlink(int slot)
+    {
+        int newer = _newer[slot], older = _older[slot];
+        if (newer >= 0)
+        {
+            _older[newer] = older;
+        }
+        else
+        {
+            _newest = older;
+        }
+
+        if (older >= 0)
+        {
+            _newer[older] = newer;
+        }
+        else
+        {
+            _oldest = newer;
+        }
+    }
+
+    // Puts `slot` first in the recency order: the most recently used.
+    private void LinkNewest(int slot)
+    {
+        (_newer[slot], _older[slot]) = (-1, _newest);
+        if (_newest >= 0)
+        {
+            _newer[_newest] = slot;
+        }
+
+        _newest = slot;
+        if (_oldest < 0)
+        {
+            _oldest = slot;
+        }
+    }
 
     // Half of the system memory available now, as the CPU device reports it (within ComputeResources.CpuMemoryLimit).
     private static long MeasuredBudget()

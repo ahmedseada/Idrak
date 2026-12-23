@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Idrak.Data;
@@ -44,7 +43,8 @@ namespace Idrak.Text;
 /// </example>
 public sealed class TuningVision : IDisposable
 {
-    private readonly ConcurrentDictionary<(string Image, TuningImages Preparation), IReadOnlyList<ImageTokenLayout>> _blocks = new();
+    private readonly HashSortedTable<(string Image, TuningImages Preparation), IReadOnlyList<ImageTokenLayout>> _blocks = new();
+    private readonly Lock _blocksGate = new();                   // _blocks, the layouts kept per image and preparation
     private readonly bool _ownsCache;
     private readonly bool _projects;                             // the projector runs each step on the cached tower output
     private readonly ITrainableVisionEncoder? _trainable;        // the encoder's training members, taken once (rule 75) when a part trains or was trained
@@ -53,8 +53,9 @@ public sealed class TuningVision : IDisposable
 
     // Pixel values a coming step will compute, made on a worker while the device runs the step before (Prefetch); the
     // keys of the last two prefetches, so a step's own images are not dropped by the prefetch made just before it runs.
-    private readonly ConcurrentDictionary<(string Image, TuningImages Preparation), Task<Tensor>> _ahead = new();
-    private HashSet<(string, TuningImages)> _aheadLast = [];
+    private readonly List<((string Image, TuningImages Preparation) Key, Task<Tensor> Made)> _ahead = [];   // under _aheadGate
+    private readonly Lock _aheadGate = new();
+    private List<(string, TuningImages)> _aheadLast = [];
 
     private TuningVision(PretrainedModel model, IVisionEncoder encoder, TuningImages images, IReadOnlyList<string> parts, IVisionTuningPart? tuning,
         IReadOnlyList<Tensor> parameters, IFeatureCache cache, bool ownsCache, string checkpoint)
@@ -184,34 +185,68 @@ public sealed class TuningVision : IDisposable
             return;
         }
 
-        var wanted = new HashSet<(string, TuningImages)>();
+        var wanted = new List<(string, TuningImages)>();                     // this prefetch's keys, each once
         foreach (var image in images)
         {
             var key = (image.Image.Hash, image.Preparation);
-            if (!wanted.Add(key) || _ahead.ContainsKey(key) || Cache.Contains(Key(image.Image, image.Preparation, CachedStage)))
+            if (wanted.Contains(key))
             {
                 continue;
             }
 
-            _ahead[key] = Task.Run(() =>
+            wanted.Add(key);
+            bool ahead;
+            lock (_aheadGate)
             {
-                var pixels = Read(image.Image, image.Preparation);
-                lock (_family)
+                ahead = Ahead(key) >= 0;
+            }
+
+            if (ahead || Cache.Contains(Key(image.Image, image.Preparation, CachedStage)))
+            {
+                continue;                                                    // the cache asked outside the lock
+            }
+
+            lock (_aheadGate)
+            {
+                _ahead.Add((key, Task.Run(() =>
                 {
-                    return stages.PixelValues(pixels, Options(image.Preparation));
-                }
-            });
+                    var pixels = Read(image.Image, image.Preparation);
+                    lock (_family)
+                    {
+                        return stages.PixelValues(pixels, Options(image.Preparation));
+                    }
+                })));
+            }
         }
 
-        foreach (var key in _ahead.Keys)
+        lock (_aheadGate)
         {
-            if (!wanted.Contains(key) && !_aheadLast.Contains(key) && _ahead.TryRemove(key, out var stale))
+            for (int i = _ahead.Count - 1; i >= 0; i--)
             {
-                Drop(stale);
+                var (key, stale) = _ahead[i];
+                if (!wanted.Contains(key) && !_aheadLast.Contains(key))
+                {
+                    _ahead.RemoveAt(i);
+                    Drop(stale);
+                }
             }
         }
 
         _aheadLast = wanted;
+    }
+
+    // Where `key`'s prefetch is in _ahead, or -1 (under _aheadGate).
+    private int Ahead((string, TuningImages) key)
+    {
+        for (int i = 0; i < _ahead.Count; i++)
+        {
+            if (_ahead[i].Key.Equals(key))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     // A prefetch no step takes: its values are disposed once made (a failed one is dropped with its error).
@@ -222,7 +257,18 @@ public sealed class TuningVision : IDisposable
     // them (copied as OnDevice copies, the host's freed), else made here.
     private Tensor PixelsOnDevice(IVisionEncoderStages stages, TrainingImage image)
     {
-        if (_ahead.TryRemove((image.Image.Hash, image.Preparation), out var made))
+        Task<Tensor>? made = null;
+        lock (_aheadGate)
+        {
+            int at = Ahead((image.Image.Hash, image.Preparation));
+            if (at >= 0)
+            {
+                made = _ahead[at].Made;
+                _ahead.RemoveAt(at);
+            }
+        }
+
+        if (made is not null)
         {
             using var host = made.GetAwaiter().GetResult();              // made outside every scope: freed here
             Interlocked.Increment(ref _prefetched);
@@ -260,14 +306,32 @@ public sealed class TuningVision : IDisposable
     {
         ArgumentNullException.ThrowIfNull(image);
         var prepared = preparation ?? Images;
-        return _blocks.GetOrAdd((image.Hash, prepared), _ =>
+        var key = (image.Hash, prepared);
+        lock (_blocksGate)
         {
-            var pixels = Read(image, prepared);
-            lock (_family)
+            if (_blocks.Find(key) is int known and >= 0)
             {
-                return Encoder.Blocks(pixels, Options(prepared));             // the family's call one at a time
+                return _blocks.ValueAt(known);
             }
-        });
+        }
+
+        var pixels = Read(image, prepared);
+        IReadOnlyList<ImageTokenLayout> made;
+        lock (_family)
+        {
+            made = Encoder.Blocks(pixels, Options(prepared));                 // the family's call one at a time
+        }
+
+        lock (_blocksGate)
+        {
+            if (_blocks.Find(key) is int kept and >= 0)
+            {
+                return _blocks.ValueAt(kept);                                  // another thread's, made meanwhile: the first kept
+            }
+
+            _blocks.Add(key, made);
+            return made;
+        }
     }
 
     // The rendered prompt with each image's marker expanded by the family's prompt format, one call at a time (the
@@ -285,26 +349,48 @@ public sealed class TuningVision : IDisposable
     // `done` counts the images finished; a failing image fails the call with its own exception.
     internal void PrepareBlocks(IReadOnlyList<ChatImage> images, Action<int>? done, CancellationToken cancellationToken)
     {
-        var distinct = images.DistinctBy(i => i.Hash).Where(i => !_blocks.ContainsKey((i.Hash, Images))).ToList();
+        List<ChatImage> distinct;
+        lock (_blocksGate)
+        {
+            distinct = [.. images.DistinctBy(i => i.Hash).Where(i => _blocks.Find((i.Hash, Images)) < 0)];
+        }
+
+        var layouts = new IReadOnlyList<ImageTokenLayout>?[distinct.Count];  // each image's, kept all together once made
         int finished = 0;
         try
         {
-            Parallel.ForEach(distinct, new ParallelOptions { CancellationToken = cancellationToken }, image =>
+            Parallel.For(0, distinct.Count, new ParallelOptions { CancellationToken = cancellationToken }, i =>
             {
-                var pixels = Read(image, Images);                          // the heavy part, in parallel
-                IReadOnlyList<ImageTokenLayout> layout;
+                var pixels = Read(distinct[i], Images);                    // the heavy part, in parallel
                 lock (_family)
                 {
-                    layout = Encoder.Blocks(pixels, Options(Images));       // the family's call one at a time (no promise it is thread-safe)
+                    layouts[i] = Encoder.Blocks(pixels, Options(Images));   // the family's call one at a time (no promise it is thread-safe)
                 }
 
-                _blocks.TryAdd((image.Hash, Images), layout);
                 done?.Invoke(Interlocked.Increment(ref finished));
             });
         }
         catch (AggregateException ex) when (ex.InnerExceptions.Count > 0)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerExceptions[0]).Throw();
+        }
+        finally
+        {
+            // The layouts made (all of them, or those finished before a failure), but for an image another call kept meanwhile.
+            lock (_blocksGate)
+            {
+                var made = new List<((string, TuningImages), IReadOnlyList<ImageTokenLayout>)>(distinct.Count);
+                for (int i = 0; i < distinct.Count; i++)
+                {
+                    var key = (distinct[i].Hash, Images);
+                    if (layouts[i] is { } layout && _blocks.Find(key) < 0)
+                    {
+                        made.Add((key, layout));
+                    }
+                }
+
+                _blocks.AddRange(made);
+            }
         }
     }
 
@@ -532,12 +618,14 @@ public sealed class TuningVision : IDisposable
     /// <summary>Disposes the encoder, and the cache when this made it.</summary>
     public void Dispose()
     {
-        foreach (var key in _ahead.Keys)
+        lock (_aheadGate)
         {
-            if (_ahead.TryRemove(key, out var made))
+            foreach (var (_, made) in _ahead)
             {
                 Drop(made);
             }
+
+            _ahead.Clear();
         }
 
         Encoder.Dispose();
