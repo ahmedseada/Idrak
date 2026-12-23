@@ -53,6 +53,15 @@ public sealed record CodeExtractorOptions
     /// <summary>The variable of <see cref="Verifier"/>: "IDRAK_CODE_VERIFIER" (a verifier's name, or "none").</summary>
     public const string VerifierVariable = "IDRAK_CODE_VERIFIER";
 
+    /// <summary>The variable of <see cref="MoveWait"/>: "IDRAK_CODE_MOVE_WAIT" (seconds, at least 0; 0: one attempt).</summary>
+    public const string MoveWaitVariable = "IDRAK_CODE_MOVE_WAIT";
+
+    /// <summary>
+    /// How long a staged task folder's move into its place is tried again unless set: 5 seconds, long against a real-time
+    /// scanner or an indexer holding a file just written, short against a run's own pace.
+    /// </summary>
+    public const double DefaultMoveWaitSeconds = 5;
+
     /// <summary>
     /// The near-duplicate threshold unless set: 0.85, the similarity (Jaccard over shingles) above which code
     /// deduplication commonly counts two files as one; 1 keeps all but exact copies.
@@ -113,6 +122,14 @@ public sealed record CodeExtractorOptions
     /// becomes a task only when proven.
     /// </summary>
     public string? Verifier { get; init; }
+
+    /// <summary>
+    /// How long a task folder written in the staging area is tried again (<see cref="DefaultMoveWaitSeconds"/>) when its move
+    /// into the output fails because another process holds a file in it (on Windows a real-time scanner or an indexer opens
+    /// what was just written): tried again after a short pause, longer each time, until this much time has passed; then the
+    /// run fails naming the folder. Zero: one attempt.
+    /// </summary>
+    public TimeSpan MoveWait { get; init; } = TimeSpan.FromSeconds(DefaultMoveWaitSeconds);
 
     /// <summary>
     /// <paramref name="defaults"/> (or the defaults) with what the <c>IDRAK_CODE_*</c> variables set; a variable that is
@@ -208,6 +225,16 @@ public sealed record CodeExtractorOptions
         if (Set(variable, VerifierVariable) is { } verifier)
         {
             options = options with { Verifier = verifier };
+        }
+
+        if (Set(variable, MoveWaitVariable) is { } wait)
+        {
+            options = options with
+            {
+                MoveWait = double.TryParse(wait, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds) && seconds >= 0 && seconds <= int.MaxValue / 1000.0
+                    ? TimeSpan.FromSeconds(seconds)
+                    : throw Bad(MoveWaitVariable, wait, "seconds, at least 0 (0: one attempt)"),
+            };
         }
 
         return options;

@@ -47,6 +47,8 @@ internal sealed class DataCodeCommand : Command
               --formats A,B         the row formats (IDRAK_CODE_FORMATS; JsonLines, the one Idrak.Data writes)
               --concurrency N       drafts proven at once; 0 for the CPU threads (IDRAK_CODE_CONCURRENCY)
               --verifier NAME       the verifier that proves drafts, or none (IDRAK_CODE_VERIFIER; coding)
+              --move-wait SECONDS   how long a task folder's move is tried again while another process holds a file in it
+                                    (a scanner); 0 for one attempt (IDRAK_CODE_MOVE_WAIT; 5)
               --list                the task families and verifiers (nothing is run)
 
         The split settings are recorded in the manifest; the group splits and the leakage check come with plan 36's G2.
@@ -60,7 +62,7 @@ internal sealed class DataCodeCommand : Command
     public override IReadOnlyCollection<string> ValueOptions { get; } =
     [
         "--out", "--families", "--skip", "--max-file-bytes", "--dedupe", "--split-by", "--eval-fraction", "--eval-groups", "--max-tasks", "--max-time",
-        "--formats", "--concurrency", "--verifier",
+        "--formats", "--concurrency", "--verifier", "--move-wait",
     ];
 
     public override IReadOnlyDictionary<string, string> ShortForms { get; } = new Dictionary<string, string> { ["-o"] = "--out" };
@@ -205,6 +207,15 @@ internal sealed class DataCodeCommand : Command
         if (context.Option("--verifier") is { } verifier)
         {
             options = options with { Verifier = verifier };
+        }
+
+        if (context.Option("--move-wait") is { } wait)
+        {
+            options = options with
+            {
+                MoveWait = double.TryParse(wait, NumberStyles.Float, CultureInfo.InvariantCulture, out double s) && s >= 0 && s <= int.MaxValue / 1000.0
+                    ? TimeSpan.FromSeconds(s) : throw new UsageException($"--move-wait is seconds, at least 0 (0 for one attempt), not '{wait}'."),
+            };
         }
 
         return options;

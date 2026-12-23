@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Idrak.Data;
@@ -17,7 +18,53 @@ internal abstract partial class DesktopTests : Tests
         ("data code contracts: a repository history reads the roots it says, its commits, diff and files as its contract says; a row filter handed over is applied in order", d => { if (d == Device.Cpu) HistoriesAndFiltersHandedOver(); }),
         ("data code contracts: an unknown task family or verifier is refused with \"not registered\", naming it, the library's and those handed over", d => { if (d == Device.Cpu) CodeContractsNotRegistered(); }),
         ("data code contracts: CodeExtractorOptions' defaults are the documented ones, each IDRAK_CODE_* variable sets its setting (0 or all for no limit), a bad value is refused naming the variable, and the records hold their values (a file as bytes, a removal, a draft's defaults)", d => { if (d == Device.Cpu) CodeExtractorOptionsRead(); }),
+        ("data code contracts: a staged task folder another process holds a file in is moved once it is released within the wait (CodeExtractorOptions.MoveWait); held past it, the move fails naming the folder, its attempts and the cause (Windows)", d => { if (d == Device.Cpu) StagedFolderHeld(); }),
     ];
+
+    private static void StagedFolderHeld()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip("a file held open stops a folder's move on Windows only (elsewhere the move renames the folder whatever is open in it)");
+        }
+
+        string root = TempFolder();
+        try
+        {
+            // Held for part of the wait (as a scanner holds a file just written): the move waits, then succeeds once released.
+            string from = Path.Combine(root, "staged"), to = Path.Combine(root, "out", "drafts", "task");
+            Directory.CreateDirectory(from);
+            string file = Path.Combine(from, "task.json");
+            File.WriteAllText(file, "{}");
+            var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None);
+            var release = Task.Run(async () =>
+            {
+                await Task.Delay(400).ConfigureAwait(false);
+                await held.DisposeAsync().ConfigureAwait(false);
+            });
+            var clock = Stopwatch.StartNew();
+            CodeExtractor.MoveAsync(from, to, TimeSpan.FromSeconds(5), CancellationToken.None).GetAwaiter().GetResult();
+            release.GetAwaiter().GetResult();
+            Check(File.Exists(Path.Combine(to, "task.json")) && !Directory.Exists(from) && clock.ElapsedMilliseconds >= 300,
+                $"held for 0.4 s of a 5 s wait: the folder moved once the file was released ({clock.ElapsedMilliseconds} ms)");
+
+            // Held past the wait: the move fails naming the folder, its attempts and the cause, the folder left where it was.
+            string from2 = Path.Combine(root, "staged2"), to2 = Path.Combine(root, "out", "drafts", "task2");
+            Directory.CreateDirectory(from2);
+            File.WriteAllText(Path.Combine(from2, "task.json"), "{}");
+            using (new FileStream(Path.Combine(from2, "task.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                ThrowsNaming<IOException>(() => CodeExtractor.MoveAsync(from2, to2, TimeSpan.FromMilliseconds(300), CancellationToken.None).GetAwaiter().GetResult(),
+                    "held past a 0.3 s wait", from2, " attempts ", "held by another process", CodeExtractorOptions.MoveWaitVariable);
+            }
+
+            Check(File.Exists(Path.Combine(from2, "task.json")) && !Directory.Exists(to2), "the staged folder is left where it was");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 
     private static void TaskFamiliesHandedOver()
     {
@@ -113,9 +160,9 @@ internal abstract partial class DesktopTests : Tests
             CodeExtractorOptions.FamiliesVariable, CodeExtractorOptions.SkippedFoldersVariable, CodeExtractorOptions.MaxFileBytesVariable, CodeExtractorOptions.DedupeVariable,
             CodeExtractorOptions.SeedVariable, CodeExtractorOptions.SplitByVariable, CodeExtractorOptions.EvalFractionVariable, CodeExtractorOptions.EvalGroupsVariable,
             CodeExtractorOptions.MaxTasksVariable, CodeExtractorOptions.MaxTimeVariable, CodeExtractorOptions.FormatsVariable, CodeExtractorOptions.ConcurrencyVariable,
-            CodeExtractorOptions.VerifierVariable,
+            CodeExtractorOptions.VerifierVariable, CodeExtractorOptions.MoveWaitVariable,
         ];
-        Check(variables.All(v => v.StartsWith("IDRAK_CODE_", StringComparison.Ordinal)) && variables.Distinct().Count() == 13, "thirteen IDRAK_CODE_* variables");
+        Check(variables.All(v => v.StartsWith("IDRAK_CODE_", StringComparison.Ordinal)) && variables.Distinct().Count() == 14, "fourteen IDRAK_CODE_* variables");
 
         var unset = variables.ToDictionary(v => v, _ => (string?)null);
         WithEnvironment(unset, () =>
@@ -124,8 +171,8 @@ internal abstract partial class DesktopTests : Tests
             Check(defaults == new CodeExtractorOptions() || defaults is { Families: null, SkippedFolders: null, Seed: 0, EvalGroups.Count: 0, MaxTasks: null, MaxTime: null, Concurrency: 0, Verifier: null },
                 "unset: the defaults");
             Check(defaults is { MaxFileBytes: 1L << 20, DedupeThreshold: CodeExtractorOptions.DefaultDedupeThreshold, SplitBy: "project", EvalFraction: CodeExtractorOptions.DefaultEvalFraction }
-                  && defaults.Formats.SequenceEqual(["JsonLines"]) && defaults.EffectiveConcurrency == ComputeResources.MaxCpuThreads,
-                $"the documented defaults (the reader's largest file, 0.85, project, 0.1, JSON Lines, the CPU threads): {defaults}");
+                  && defaults.Formats.SequenceEqual(["JsonLines"]) && defaults.EffectiveConcurrency == ComputeResources.MaxCpuThreads && defaults.MoveWait == TimeSpan.FromSeconds(5),
+                $"the documented defaults (the reader's largest file, 0.85, project, 0.1, JSON Lines, the CPU threads, a 5 s move wait): {defaults}");
         });
 
         var set = new Dictionary<string, string?>
@@ -134,14 +181,15 @@ internal abstract partial class DesktopTests : Tests
             [CodeExtractorOptions.DedupeVariable] = "0.9", [CodeExtractorOptions.SeedVariable] = "7", [CodeExtractorOptions.SplitByVariable] = "test-group",
             [CodeExtractorOptions.EvalFractionVariable] = "0.25", [CodeExtractorOptions.EvalGroupsVariable] = "g1,g2", [CodeExtractorOptions.MaxTasksVariable] = "50",
             [CodeExtractorOptions.MaxTimeVariable] = "90", [CodeExtractorOptions.FormatsVariable] = "JsonLines, Parquet", [CodeExtractorOptions.ConcurrencyVariable] = "3",
-            [CodeExtractorOptions.VerifierVariable] = "none",
+            [CodeExtractorOptions.VerifierVariable] = "none", [CodeExtractorOptions.MoveWaitVariable] = "2.5",
         };
         WithEnvironment(set, () =>
         {
             var o = CodeExtractorOptions.FromEnvironment();
             Check(o.Families!.SequenceEqual(["a", "b"]) && o.SkippedFolders!.SequenceEqual(["bin", "obj"]) && o.MaxFileBytes == 4096 && o.DedupeThreshold == 0.9 && o.Seed == 7
                   && o.SplitBy == "test-group" && o.EvalFraction == 0.25 && o.EvalGroups.SequenceEqual(["g1", "g2"]) && o.MaxTasks == 50 && o.MaxTime == TimeSpan.FromSeconds(90)
-                  && o.Formats.SequenceEqual(["JsonLines", "Parquet"]) && o.Concurrency == 3 && o.EffectiveConcurrency == 3 && o.Verifier == "none", $"each variable sets its setting: {o}");
+                  && o.Formats.SequenceEqual(["JsonLines", "Parquet"]) && o.Concurrency == 3 && o.EffectiveConcurrency == 3 && o.Verifier == "none"
+                  && o.MoveWait == TimeSpan.FromSeconds(2.5), $"each variable sets its setting: {o}");
         });
 
         WithEnvironment(new Dictionary<string, string?>(unset) { [CodeExtractorOptions.FamiliesVariable] = "all", [CodeExtractorOptions.MaxTasksVariable] = "0", [CodeExtractorOptions.MaxTimeVariable] = "0" }, () =>
@@ -153,6 +201,7 @@ internal abstract partial class DesktopTests : Tests
                      (CodeExtractorOptions.MaxFileBytesVariable, "0", "above 0"), (CodeExtractorOptions.DedupeVariable, "1.5", "at most 1"), (CodeExtractorOptions.SeedVariable, "x", "whole number"),
                      (CodeExtractorOptions.EvalFractionVariable, "1", "below 1"), (CodeExtractorOptions.MaxTasksVariable, "-1", "0 for no limit"), (CodeExtractorOptions.MaxTimeVariable, "soon", "seconds"),
                      (CodeExtractorOptions.FormatsVariable, ",", "data format names"), (CodeExtractorOptions.ConcurrencyVariable, "-2", "CPU threads"),
+                     (CodeExtractorOptions.MoveWaitVariable, "-1", "at least 0"),
                  })
         {
             WithEnvironment(new Dictionary<string, string?>(unset) { [variable] = value }, () =>

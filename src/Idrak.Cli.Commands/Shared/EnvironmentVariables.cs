@@ -548,6 +548,7 @@ internal static class EnvironmentVariables
         new("IDRAK_CODE_FORMATS", Code, "JsonLines", "The formats a code extraction writes rows in (data format names, such as JsonLines,Parquet)", CodeData),
         new("IDRAK_CODE_CONCURRENCY", Code, "the CPU threads (ComputeResources)", "How many files or tasks a code extraction works on at once (0: the CPU threads)", CodeData),
         new("IDRAK_CODE_VERIFIER", Code, "coding", "The verifier that proves a code extraction's drafts (its name), or none to write them unproven", CodeData),
+        new("IDRAK_CODE_MOVE_WAIT", Code, "5", "How long, in seconds, a code extraction tries again to move a task folder into its place while another process holds a file in it (a scanner; 0: one attempt)", CodeData),
         new("IDRAK_FLAC_VERIFY_MD5", Audio, "off", "1: a FLAC file's samples are checked against the MD5 its stream info holds (FlacOptions.VerifyMd5); off by default, as it costs more than the decode", OnDevice),
         new("IDRAK_TEMPLATE_MAX_STEPS", Sources, "10000000", "The most steps a chat template's render takes (each statement and expression is one); more stops it with an error naming the template (JinjaOptions.MaxSteps)", Models),
         new("IDRAK_TEMPLATE_MAX_OUTPUT", Sources, "67108864", "The most characters a chat template's render writes or builds in one string; more stops it with an error naming the template (JinjaOptions.MaxOutputChars)", Models),

@@ -487,6 +487,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         ["formats"] = new JsonArray([.. o.Formats.Select(f => (JsonNode)f)]),
         ["concurrency"] = o.EffectiveConcurrency,
         ["verifier"] = o.Verifier,
+        ["moveWait"] = o.MoveWait.TotalSeconds,
     };
 
     // ------------------------------------------------------------------ rows
@@ -679,7 +680,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
                 WriteTaskFolder(staging, draft, source, proven: verifier is not null);
                 if (verifier is null)
                 {
-                    Move(staging, Path.Combine(output, "drafts", folder, id));
+                    await MoveAsync(staging, Path.Combine(output, "drafts", folder, id), Options.MoveWait, token).ConfigureAwait(false);
                     report.Unproven();
                     kept = true;
                     return;
@@ -706,7 +707,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
 
                 if (proof.Proven)
                 {
-                    Move(staging, Path.Combine(output, "tasks", folder, id));
+                    await MoveAsync(staging, Path.Combine(output, "tasks", folder, id), Options.MoveWait, token).ConfigureAwait(false);
                     report.Kept();
                     kept = true;
                 }
@@ -788,11 +789,37 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         }
     }
 
-    private static void Move(string from, string to)
+    // Moves the staged folder `from` into its place `to`. Another process may hold a file just written in it (on Windows a
+    // real-time scanner or an indexer opens it, and the move is refused): the move is tried again after a pause, doubled each
+    // time up to a quarter second, until `wait` has passed (CodeExtractorOptions.MoveWait); then it fails naming the folder,
+    // the attempts and the cause. A folder that is not there is not tried again.
+    internal static async Task MoveAsync(string from, string to, TimeSpan wait, CancellationToken cancellationToken)
     {
         TryDelete(to);
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-        Directory.Move(from, to);
+        var clock = Stopwatch.StartNew();
+        int attempts = 0, pause = 10;
+        while (true)
+        {
+            attempts++;
+            try
+            {
+                Directory.Move(from, to);
+                return;
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException and not DirectoryNotFoundException and not FileNotFoundException)
+            {
+                var left = wait - clock.Elapsed;
+                if (left <= TimeSpan.Zero)
+                {
+                    throw new IOException(string.Create(CultureInfo.InvariantCulture,
+                        $"The staged folder '{from}' could not be moved to '{to}' in {attempts} attempt{(attempts == 1 ? "" : "s")} over {clock.Elapsed.TotalSeconds:0.##} s: held by another process (a file in it still open, such as a scanner's; {CodeExtractorOptions.MoveWaitVariable} or --move-wait waits longer). {e.Message}"), e);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(pause, Math.Max(1, left.TotalMilliseconds))), cancellationToken).ConfigureAwait(false);
+                pause = Math.Min(pause * 2, 250);
+            }
+        }
     }
 
     private static void TryDelete(string folder)

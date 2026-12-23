@@ -195,7 +195,7 @@ internal abstract partial class DesktopTests : Tests
             [
                 "data", "code", TestData("code-repo"), "-o", output, "--families", string.Join(",", CodeFamilies), "--verifier", "none", "--skip", ".git,bin,obj",
                 "--max-file-bytes", "200000", "--dedupe", "0.9", "--seed", "3", "--split-by", "test-group", "--eval-fraction", "0.2", "--eval-groups", "area",
-                "--max-tasks", "0", "--max-time", "0", "--formats", "JsonLines", "--concurrency", "1",
+                "--max-tasks", "0", "--max-time", "0", "--formats", "JsonLines", "--concurrency", "1", "--move-wait", "2",
             ];
             int code = CommandLine.Run(args, stdout, stderr);
             Check(code == 0 && File.Exists(Path.Combine(output, "manifest.json")), $"idrak data code ran: exit {code}\n{stdout}\n{stderr}");
@@ -203,7 +203,7 @@ internal abstract partial class DesktopTests : Tests
             var options = manifest["options"]!;
             Check((long?)options["maxFileBytes"] == 200000 && (double?)options["dedupe"] == 0.9 && (long?)options["seed"] == 3 && (string?)options["splitBy"] == "test-group"
                   && (double?)options["evalFraction"] == 0.2 && options["evalGroups"]!.AsArray().Select(g => (string)g!).SequenceEqual(["area"]) && options["maxTasks"] is null
-                  && options["maxTime"] is null && (long?)options["concurrency"] == 1 && (string?)options["verifier"] == "none"
+                  && options["maxTime"] is null && (long?)options["concurrency"] == 1 && (string?)options["verifier"] == "none" && (double?)options["moveWait"] == 2
                   && options["skippedFolders"]!.AsArray().Select(f => (string)f!).SequenceEqual([".git", "bin", "obj"]),
                 $"every flag reaches the run (the manifest records it): {options.ToJsonString()}");
             Check((long?)manifest["totals"]!["rows"] == 5 && (long?)manifest["totals"]!["unproven"] == 4 && stdout.ToString().Contains("4 unproven", StringComparison.Ordinal),
