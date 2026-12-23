@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -53,15 +52,26 @@ public enum RowKind
 /// </summary>
 public static partial class ChatRows
 {
-    // Role names as datasets spell them (matched ignoring case), as user, assistant, system or tool.
-    private static readonly FrozenDictionary<string, string> Roles = new Dictionary<string, string>
+    // Role names as datasets spell them (an ASCII name, matched ignoring case), as user, assistant, system or tool; null
+    // for another.
+    private static string? KnownRole(string name)
     {
-        ["human"] = "user", ["user"] = "user", ["prompter"] = "user",
-        ["gpt"] = "assistant", ["assistant"] = "assistant", ["model"] = "assistant", ["bot"] = "assistant", ["chatgpt"] = "assistant", ["bard"] = "assistant",
-        ["system"] = "system",
-        ["tool"] = "tool", ["function"] = "tool", ["observation"] = "tool", ["function_response"] = "tool", ["ipython"] = "tool",
-        ["function_call"] = "assistant",
-    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        Span<char> lower = stackalloc char[24];
+        if (name.Length > lower.Length)
+        {
+            return null;                                                       // longer than every spelling
+        }
+
+        Ascii.ToLower(name, lower, out int written);
+        return lower[..written] switch
+        {
+            "human" or "user" or "prompter" => "user",
+            "gpt" or "assistant" or "model" or "bot" or "chatgpt" or "bard" or "function_call" => "assistant",
+            "system" => "system",
+            "tool" or "function" or "observation" or "function_response" or "ipython" => "tool",
+            _ => null,
+        };
+    }
 
     private static readonly string[] MessageFields = ["reasoning_content", "thinking", "reasoning", "tool_calls", "name", "tool_call_id"];
 
@@ -329,13 +339,13 @@ public static partial class ChatRows
     // A known role's name, or the name in lower case. Ignoring case matches lowering it for ASCII names, the usual ones.
     private static string Role(string name)
     {
-        if (Ascii.IsValid(name) && Roles.TryGetValue(name, out var role))
+        if (Ascii.IsValid(name) && KnownRole(name) is { } role)
         {
             return role;
         }
 
         string lower = name.ToLowerInvariant();
-        return Ascii.IsValid(lower) && Roles.TryGetValue(lower, out role) ? role : lower;
+        return Ascii.IsValid(lower) && KnownRole(lower) is { } known ? known : lower;
     }
 
     private static JsonArray Mapped(JsonObject row, ChatMapping mapping)
