@@ -52,19 +52,21 @@ public sealed class AugmentationContext(Random random, Func<Random, AnnotatedIma
 /// </summary>
 public sealed class AugmentationOptions
 {
-    private readonly Dictionary<string, string> _values;
+    private readonly CaselessNames _values;                              // in the order given, a name given again taking the new value
 
     /// <summary>The options <paramref name="values"/> of the augmentation <paramref name="name"/>.</summary>
     public AugmentationOptions(string name, IEnumerable<KeyValuePair<string, string>>? values = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name;
-        _values = new(StringComparer.OrdinalIgnoreCase);
+        var given = new List<KeyValuePair<string, string>>(values is not null && values.TryGetNonEnumeratedCount(out int known) ? known : 0);
         foreach (var (key, value) in values ?? [])
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
-            _values[key.Trim()] = value?.Trim() ?? throw new ArgumentException($"The option '{key}' of {name} has no value.", nameof(values));
+            given.Add(KeyValuePair.Create(key.Trim(), value?.Trim() ?? throw new ArgumentException($"The option '{key}' of {name} has no value.", nameof(values))));
         }
+
+        _values = CaselessNames.InOrder(given);
     }
 
     /// <summary>The augmentation's name.</summary>
