@@ -2233,13 +2233,7 @@ internal sealed partial class CpuBackend
                     lanes[i] = product.Candidate(tie[i]);
                 }
 
-                string name = ShapeName(product.Description, m, n, k);
-                int code = CpuRetimes.Open(lanes, (lane, how) =>
-                {
-                    CpuChoices.Keep(file, variant, lane.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    settled.Keep(rows, generation, Interlocked.Increment(ref s_productTiesDecided), lane);
-                    ProductRoutes.Chose("cpu", name, $"{LaneName(lane)} (a tie re-timed in the pass: {how})");
-                });
+                int code = CpuRetimes.Open(lanes, TieKeep(file, variant, settled, rows, generation, ShapeName(product.Description, m, n, k)));
                 if (CpuRetimes.IsCode(code))
                 {
                     CpuChoices.KeepHere(file, variant, TieEntry(code));         // this process's record alone, never the file
@@ -2253,6 +2247,18 @@ internal sealed partial class CpuBackend
         settled.Keep(rows, generation, Volatile.Read(ref s_productTiesDecided), best);
         return best;
     }
+
+    // What a product's open tie does once the pass decides it (CpuRetimes.Open's keep): the decided lane kept in the machine's
+    // record and on the weight's lanes, and recorded as chosen. Made here, apart from the measuring, so its closure holds
+    // these alone: one made inside Measure shares the closure of Measure's other lambdas, which holds the product and so its
+    // weight's array, and a tie the pass never decides (a weight disposed before its pass, a test's) kept that array alive
+    // in CpuRetimes for the rest of the process.
+    private static Action<int, string> TieKeep(string file, string variant, ProductLanes settled, int rows, int generation, string name) => (lane, how) =>
+    {
+        CpuChoices.Keep(file, variant, lane.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        settled.Keep(rows, generation, Interlocked.Increment(ref s_productTiesDecided), lane);
+        ProductRoutes.Chose("cpu", name, $"{LaneName(lane)} (a tie re-timed in the pass: {how})");
+    };
 
     // An open tie's code as this process's record keeps it while the pass re-times it (CpuChoices.KeepHere: never saved).
     internal static string TieEntry(int code) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"retime {code}");
