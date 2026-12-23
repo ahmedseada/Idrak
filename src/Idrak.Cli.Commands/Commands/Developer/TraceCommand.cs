@@ -16,21 +16,21 @@ namespace Idrak.Cli.Commands.Developer;
 internal sealed class TraceCommand : Command
 {
     /// <summary>The telemetry kinds by the names <c>--levels</c> takes.</summary>
-    public static readonly IReadOnlyDictionary<string, TelemetryLevel> Levels = new Dictionary<string, TelemetryLevel>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["training"] = TelemetryLevel.Training,
-        ["batches"] = TelemetryLevel.Batches,
-        ["gradients"] = TelemetryLevel.Gradients,
-        ["layers"] = TelemetryLevel.Layers,
-        ["operations"] = TelemetryLevel.Operations,
-        ["inference"] = TelemetryLevel.Inference,
-        ["tools"] = TelemetryLevel.Tools,
-        ["engine"] = TelemetryLevel.Engine,
-        ["devices"] = TelemetryLevel.Devices,
-        ["network"] = TelemetryLevel.Network,
-        ["mcp"] = TelemetryLevel.Mcp,
-        ["all"] = TelemetryLevel.All,
-    };
+    public static readonly (string Name, TelemetryLevel Level)[] Levels =
+    [
+        ("training", TelemetryLevel.Training),
+        ("batches", TelemetryLevel.Batches),
+        ("gradients", TelemetryLevel.Gradients),
+        ("layers", TelemetryLevel.Layers),
+        ("operations", TelemetryLevel.Operations),
+        ("inference", TelemetryLevel.Inference),
+        ("tools", TelemetryLevel.Tools),
+        ("engine", TelemetryLevel.Engine),
+        ("devices", TelemetryLevel.Devices),
+        ("network", TelemetryLevel.Network),
+        ("mcp", TelemetryLevel.Mcp),
+        ("all", TelemetryLevel.All),
+    ];
 
     /// <summary>What is traced without <c>--levels</c>: everything but the per-operation events and gradient norms.</summary>
     public const TelemetryLevel DefaultLevels = TelemetryLevel.Training | TelemetryLevel.Batches | TelemetryLevel.Layers
@@ -144,7 +144,7 @@ internal sealed class TraceCommand : Command
             session.Dispose();
         }
 
-        string counts = string.Join(", ", counter.Counts.Where(c => c.Value > 0).Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Value:N0} {c.Key}")));
+        string counts = string.Join(", ", counter.Counts.Where(c => c.Count > 0).Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.Count:N0} {c.Kind}")));
         context.Write($"trace: {inner.Name} exited with {exit}; {(counts.Length == 0 ? "no events" : counts)}{(path is null ? "" : $"; events in {path}")}");
         if (context.Json)
         {
@@ -164,7 +164,7 @@ internal sealed class TraceCommand : Command
                 ["command"] = string.Join(' ', context.Positional),
                 ["exitCode"] = exit,
                 ["levels"] = levels.ToString(),
-                ["events"] = new JsonObject([.. counter.Counts.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value))]),
+                ["events"] = new JsonObject([.. counter.Counts.Select(c => KeyValuePair.Create(c.Kind, (JsonNode?)c.Count))]),
                 ["out"] = path,
                 ["result"] = result,
             });
@@ -190,6 +190,20 @@ internal sealed class TraceCommand : Command
         return args;
     }
 
+    // The level `name` names (case ignored), or null.
+    private static TelemetryLevel? LevelNamed(string name)
+    {
+        foreach (var (known, level) in Levels)
+        {
+            if (string.Equals(known, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return level;
+            }
+        }
+
+        return null;
+    }
+
     internal static TelemetryLevel ParseLevels(string? text)
     {
         if (text is null)
@@ -200,8 +214,7 @@ internal sealed class TraceCommand : Command
         var levels = TelemetryLevel.None;
         foreach (string name in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            levels |= Levels.TryGetValue(name, out var level) ? level
-                : throw new UsageException($"Unknown telemetry level '{name}'; choose from {string.Join(", ", Levels.Keys)}.");
+            levels |= LevelNamed(name) ?? throw new UsageException($"Unknown telemetry level '{name}'; choose from {string.Join(", ", Levels.Select(l => l.Name))}.");
         }
 
         return levels == TelemetryLevel.None ? throw new UsageException("--levels needs at least one level.") : levels;
@@ -218,14 +231,15 @@ internal sealed class TraceCommand : Command
 
         public TelemetryLevel Levels { get; } = levels;
 
-        public IReadOnlyDictionary<string, int> Counts
+        // Each kind's count, in the kinds' order.
+        public IReadOnlyList<(string Kind, int Count)> Counts
         {
             get
             {
-                var counts = new Dictionary<string, int>(Kinds.Length);
+                var counts = new (string, int)[Kinds.Length];
                 for (int i = 0; i < Kinds.Length; i++)
                 {
-                    counts[Kinds[i]] = Volatile.Read(ref _counts[i]);
+                    counts[i] = (Kinds[i], Volatile.Read(ref _counts[i]));
                 }
 
                 return counts;

@@ -22,13 +22,11 @@ namespace Idrak.Cli.Commands.Developer;
 internal sealed class DemoCommand : Command
 {
     /// <summary>The demos, with what each trains.</summary>
-    public static readonly IReadOnlyDictionary<string, string> Demos = new Dictionary<string, string>
-    {
-        ["xor"] = "a 2-8-1 network learns XOR (full batch, 600 steps)",
-        ["spirals"] = "an MLP separates three interleaved spirals (600 points, 40 epochs)",
-        ["shapes"] = "a small CNN tells circles, squares, triangles and crosses apart (16 x 16 images, 4 epochs)",
-        ["gpt"] = "a one-layer character GPT learns a sentence and writes it back (200 steps)",
-    };
+    public static readonly IReadOnlyDictionary<string, string> Demos = new OrderedNames<string>(
+        ("xor", "a 2-8-1 network learns XOR (full batch, 600 steps)"),
+        ("spirals", "an MLP separates three interleaved spirals (600 points, 40 epochs)"),
+        ("shapes", "a small CNN tells circles, squares, triangles and crosses apart (16 x 16 images, 4 epochs)"),
+        ("gpt", "a one-layer character GPT learns a sentence and writes it back (200 steps)"));
 
     public override string Name => "demo";
 

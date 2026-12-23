@@ -16,13 +16,11 @@ namespace Idrak.Cli.Commands.Developer;
 internal sealed partial class NewCommand : Command
 {
     /// <summary>The templates, with what each writes.</summary>
-    public static readonly IReadOnlyDictionary<string, string> Kinds = new Dictionary<string, string>
-    {
-        ["console"] = "a console app that trains a small network, saves a model package and predicts from it",
-        ["webapi"] = "a Web API serving a model package through the inference engine (Idrak.AspNetCore)",
-        ["rag"] = "retrieval over a folder of text files, answered with citations by a chat model (Idrak.Text)",
-        ["plugin"] = "a plug-in bringing a differentiable function, with tests on the public API only",
-    };
+    public static readonly IReadOnlyDictionary<string, string> Kinds = new OrderedNames<string>(
+        ("console", "a console app that trains a small network, saves a model package and predicts from it"),
+        ("webapi", "a Web API serving a model package through the inference engine (Idrak.AspNetCore)"),
+        ("rag", "retrieval over a folder of text files, answered with citations by a chat model (Idrak.Text)"),
+        ("plugin", "a plug-in bringing a differentiable function, with tests on the public API only"));
 
     public override string Name => "new";
 
@@ -80,12 +78,7 @@ internal sealed partial class NewCommand : Command
         }
 
         string version = PackageVersion();
-        var values = new Dictionary<string, string>
-        {
-            ["__NAME__"] = name,
-            ["__NAMESPACE__"] = Namespace(name),
-            ["__FORMAT__"] = FormatName(name),
-        };
+        (string Placeholder, string Value)[] values = [("__NAME__", name), ("__NAMESPACE__", Namespace(name)), ("__FORMAT__", FormatName(name))];
         var written = new List<string>();
         foreach (var (path, text) in Template(kind))
         {
@@ -147,8 +140,8 @@ internal sealed partial class NewCommand : Command
     // The name of the plug-in's format: lower case, words joined by dashes.
     internal static string FormatName(string name) => NonWord().Replace(name.ToLowerInvariant(), "-").Trim('-');
 
-    private static string Fill(string text, Dictionary<string, string> values) =>
-        values.Aggregate(text, (t, p) => t.Replace(p.Key, p.Value, StringComparison.Ordinal));
+    private static string Fill(string text, IReadOnlyList<(string Placeholder, string Value)> values) =>
+        values.Aggregate(text, (t, p) => t.Replace(p.Placeholder, p.Value, StringComparison.Ordinal));
 
     // A package reference, or a project reference into the checkout: relative when the two folders are close, else absolute.
     private static string Reference(string package, string? source, string projectFolder, string version)

@@ -886,22 +886,17 @@ internal sealed class PackageCommand : Command
         var network = JsonNode.Parse(File.ReadAllText(networkFile)) as JsonObject ?? throw new InvalidDataException($"{networkFile} is not a JSON object.");
         using var model = Network.FromJson(network).Build();
         model.Load(weights);
-        var scalers = new Dictionary<string, IScaler>();
-        foreach (string name in new[] { "features", "targets" })
-        {
-            string file = Path.Combine(folder, name + ".txt");
-            if (File.Exists(file))
-            {
-                scalers[name] = Scaler(file);
-            }
-        }
+        // The two scalers, where their files are there.
+        IScaler? ScalerIn(string name) => File.Exists(Path.Combine(folder, name + ".txt")) ? Scaler(Path.Combine(folder, name + ".txt")) : null;
+        var features = ScalerIn("features");
+        var targets = ScalerIn("targets");
 
         string metaFile = Path.Combine(folder, "training.json");
         var meta = File.Exists(metaFile) ? JsonNode.Parse(File.ReadAllText(metaFile)) as JsonObject : null;
         string tokenizerFile = Path.Combine(folder, "tokenizer.json");
         var tokenizer = File.Exists(tokenizerFile) ? Tokenizers.Load(tokenizerFile) : null;
-        TrainSession.Package(model, network, scalers.GetValueOrDefault("features"), scalers.GetValueOrDefault("targets"), meta, output, tokenizer);
-        List<string> included = ["network.json", Path.GetFileName(weights), .. scalers.Keys.Select(k => k + ".txt")];
+        TrainSession.Package(model, network, features, targets, meta, output, tokenizer);
+        List<string> included = ["network.json", Path.GetFileName(weights), .. features is null ? [] : new[] { "features.txt" }, .. targets is null ? [] : new[] { "targets.txt" }];
         if (meta is not null)
         {
             included.Add("training.json");

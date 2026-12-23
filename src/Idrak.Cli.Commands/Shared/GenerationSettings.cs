@@ -116,7 +116,10 @@ internal sealed class GenerationSettings
         string? error = SetValue(name, value);
         if (error is null)
         {
-            _given.Add(name);
+            if (Array.IndexOf(Names, name) is int given and >= 0)
+            {
+                _given[given] = true;
+            }
         }
 
         return error;
@@ -126,16 +129,19 @@ internal sealed class GenerationSettings
     public float MinP { get; set; }
 
     // The settings the user gave (the command line, /set): the model's recommended sampling never replaces them.
-    private HashSet<string> _given = new(StringComparer.Ordinal);
+    // The settings given, by their place in Names.
+    private bool[] _given = new bool[Names.Length];
+
+    private bool WasGiven(string name) => Array.IndexOf(Names, name) is int at and >= 0 && _given[at];
 
     /// <summary>The sampling values the user gave (the command line or <c>/set</c>), as <see cref="SamplingSettings"/>.</summary>
     public SamplingSettings Given => new()
     {
-        Temperature = _given.Contains("temperature") ? Temperature : null,
-        TopK = _given.Contains("top-k") ? TopK : null,
-        TopP = _given.Contains("top-p") ? TopP : null,
-        MinP = _given.Contains("min-p") ? MinP : null,
-        RepeatPenalty = _given.Contains("repeat-penalty") ? RepeatPenalty : null,
+        Temperature = WasGiven("temperature") ? Temperature : null,
+        TopK = WasGiven("top-k") ? TopK : null,
+        TopP = WasGiven("top-p") ? TopP : null,
+        MinP = WasGiven("min-p") ? MinP : null,
+        RepeatPenalty = WasGiven("repeat-penalty") ? RepeatPenalty : null,
     };
 
     /// <summary>
@@ -161,7 +167,7 @@ internal sealed class GenerationSettings
 
         var options = resolved.Options;
         bool greedy = taken.Any(s => s.Name == "greedy");
-        bool keep = greedy || Temperature <= 0 && _given.Contains("temperature");   // greedy decoding: the CLI's temperature 0
+        bool keep = greedy || Temperature <= 0 && WasGiven("temperature");   // greedy decoding: the CLI's temperature 0
         Temperature = greedy ? 0f : keep ? Temperature : options.Temperature;
         TopK = keep ? TopK : options.TopK;
         TopP = keep ? TopP : options.TopP;
@@ -284,7 +290,7 @@ internal sealed class GenerationSettings
     public GenerationSettings Clone()
     {
         var copy = (GenerationSettings)MemberwiseClone();
-        copy._given = new HashSet<string>(_given, StringComparer.Ordinal);
+        copy._given = (bool[])_given.Clone();
         return copy;
     }
 }

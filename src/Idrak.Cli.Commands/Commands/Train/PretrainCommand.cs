@@ -363,7 +363,7 @@ internal sealed class PretrainCommand : Command
             options = new PretrainingOptions();
         }
 
-        var weights = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var weights = new List<(string Source, double Share)>();               // as given: a later share of a source wins (case ignored)
         foreach (string pair in context.Options("--weight"))
         {
             int eq = pair.IndexOf('=');
@@ -372,7 +372,21 @@ internal sealed class PretrainCommand : Command
                 throw new UsageException($"--weight is NAME=SHARE (tokens=3, data=1), not '{pair}'.");
             }
 
-            weights[pair[..eq]] = w;
+            weights.Add((pair[..eq], w));
+        }
+
+        // The share given for `source` (its last), else 1.
+        double ShareOf(string source)
+        {
+            for (int i = weights.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(weights[i].Source, source, StringComparison.OrdinalIgnoreCase))
+                {
+                    return weights[i].Share;
+                }
+            }
+
+            return 1;
         }
 
         var sources = new List<PretrainingSource>();
@@ -384,14 +398,14 @@ internal sealed class PretrainCommand : Command
 
         if (context.Options("--tokens") is { Count: > 0 } tokens)
         {
-            sources.Add(new PretrainingSource(PretrainingSources.Tokens, tokens) { Weight = weights.GetValueOrDefault("tokens", 1), TokenType = tokenType });
+            sources.Add(new PretrainingSource(PretrainingSources.Tokens, tokens) { Weight = ShareOf("tokens"), TokenType = tokenType });
         }
 
         if (context.Options("--data") is { Count: > 0 } data)
         {
             sources.Add(new PretrainingSource(PretrainingSources.Records, data)
             {
-                Weight = weights.GetValueOrDefault("data", 1), Images = context.Option("--images"), Audios = context.Option("--audio"), PartKinds = RecordPartKinds,
+                Weight = ShareOf("data"), Images = context.Option("--images"), Audios = context.Option("--audio"), PartKinds = RecordPartKinds,
             });
         }
 

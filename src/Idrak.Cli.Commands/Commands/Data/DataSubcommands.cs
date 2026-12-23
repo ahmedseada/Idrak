@@ -701,15 +701,15 @@ internal sealed class DataSplitCommand : Command
         string format = RowFiles.FormatName(path);
         string extension = format is "csv" or "tsv" or "jsonl" or "json" ? format : "jsonl";
         string prefix = context.Option("--out") ?? Path.Combine(Path.GetDirectoryName(path) ?? "", Path.GetFileNameWithoutExtension(path));
-        var parts = new Dictionary<string, List<JsonObject>> { ["train"] = [], ["validation"] = [], ["test"] = [] };
+        (string Name, List<JsonObject> Rows)[] parts = [("train", []), ("validation", []), ("test", [])];   // the three parts, in this order
         var random = new Random(seed);
         foreach (var group in Groups(rows, target))
         {
             var shuffled = group.OrderBy(_ => random.Next()).ToList();
             int testCount = (int)Math.Round(shuffled.Count * test), validationCount = (int)Math.Round(shuffled.Count * validation);
-            parts["test"].AddRange(shuffled.Take(testCount));
-            parts["validation"].AddRange(shuffled.Skip(testCount).Take(validationCount));
-            parts["train"].AddRange(shuffled.Skip(testCount + validationCount));
+            parts[2].Rows.AddRange(shuffled.Take(testCount));
+            parts[1].Rows.AddRange(shuffled.Skip(testCount).Take(validationCount));
+            parts[0].Rows.AddRange(shuffled.Skip(testCount + validationCount));
         }
 
         var written = new JsonObject();
