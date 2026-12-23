@@ -54,22 +54,55 @@ public sealed class ImageInputOptions
     /// <summary>The proxy downloads go through (null unless set: the system's, <see cref="HttpClient.DefaultProxy"/>).</summary>
     public IWebProxy? Proxy { get; set; }
 
-    // The client downloads through Proxy take: made on the first download through it, made anew for another proxy.
-    private (IWebProxy Proxy, HttpClient Client)? _proxied;
+    // The client downloads through Proxy take: made on the first download through it, made anew for another proxy; the
+    // one replaced is disposed when the last download through it has ended (at once when none is).
+    private ProxiedClient? _proxied;
     private readonly Lock _proxiedGate = new();
 
-    internal HttpClient ProxiedClient(IWebProxy proxy)
+    // The client for downloads through the proxy, taken by one download until it gives it back (ReturnProxied).
+    internal ProxiedClient TakeProxied(IWebProxy proxy)
     {
+        ProxiedClient taken;
+        HttpClient? unused = null;
         lock (_proxiedGate)
         {
-            if (_proxied is { } made && ReferenceEquals(made.Proxy, proxy))
+            if (_proxied is not { } made || !ReferenceEquals(made.Proxy, proxy))
             {
-                return made.Client;
+                if (_proxied is { } replaced)
+                {
+                    replaced.Replaced = true;
+                    unused = replaced.Users == 0 ? replaced.Client : null;
+                }
+
+                made = _proxied = new ProxiedClient(proxy,
+                    new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, Proxy = proxy, UseProxy = true }) { Timeout = Timeout.InfiniteTimeSpan });
             }
 
-            var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, Proxy = proxy, UseProxy = true }) { Timeout = Timeout.InfiniteTimeSpan };
-            _proxied = (proxy, client);
-            return client;
+            made.Users++;
+            taken = made;
+        }
+
+        unused?.Dispose();
+        return taken;
+    }
+
+    // A download's client given back (null: it took none); a replaced client is disposed with its last download.
+    internal void ReturnProxied(ProxiedClient? taken)
+    {
+        if (taken is null)
+        {
+            return;
+        }
+
+        bool last;
+        lock (_proxiedGate)
+        {
+            last = --taken.Users == 0 && taken.Replaced;
+        }
+
+        if (last)
+        {
+            taken.Client.Dispose();
         }
     }
 
@@ -78,6 +111,24 @@ public sealed class ImageInputOptions
     /// for an app with its own resolver. Each download looks its host up once and connects to the address checked.
     /// </summary>
     public Func<string, CancellationToken, Task<IPAddress[]>>? Resolver { get; set; }
+}
+
+/// <summary>A client for downloads through one proxy and the downloads using it now (counted under the options' gate).</summary>
+internal sealed class ProxiedClient(IWebProxy proxy, HttpClient client)
+{
+    public IWebProxy Proxy { get; } = proxy;
+
+    public HttpClient Client { get; } = client;
+
+    public int Users;                                // the downloads using the client now
+
+    public bool Replaced;                            // another proxy's client has taken its place
+
+    /// <summary>Gives the client back to <paramref name="options"/> when disposed (a download's whole use of it).</summary>
+    public readonly struct Use(ImageInputOptions options, ProxiedClient? taken) : IDisposable
+    {
+        public void Dispose() => options.ReturnProxied(taken);
+    }
 }
 
 /// <summary>The checks every chat endpoint applies to a request's images, and the downloads of http(s) image URLs.</summary>
@@ -94,7 +145,7 @@ internal static class ImageRequests
     })
     { Timeout = Timeout.InfiniteTimeSpan });
 
-    // Downloads that may reach any address (AllowPrivateUrls): through the proxy the options name (ProxiedClient), else
+    // Downloads that may reach any address (AllowPrivateUrls): through the proxy the options name (TakeProxied), else
     // the system's.
     private static readonly Lazy<HttpClient> AnyDownloads = new(() => new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     { Timeout = Timeout.InfiniteTimeSpan });
@@ -336,45 +387,57 @@ internal static class ImageRequests
         + "(loopback, link-local, private, multicast and reserved addresses are refused). The server's owner can allow them "
         + "(ImageInputOptions.AllowPrivateUrls; idrak serve --allow-private-image-urls).";
 
-    // The answer of the URL after its redirects (at most MaxRedirects, each hop's host checked and pinned).
-    private static async Task<HttpResponseMessage> Fetch(string url, ImageInputOptions options, CancellationToken token)
+    // The answer of the URL after its redirects (at most MaxRedirects, each hop's host checked and pinned), with the
+    // proxy's client its last hop took (null: none), which the caller gives back once it has read the answer.
+    private static async Task<(HttpResponseMessage Response, ProxiedClient? Taken)> Fetch(string url, ImageInputOptions options, CancellationToken token)
     {
         var current = new Uri(url);
         for (int hop = 0; ; hop++)
         {
             var pin = await CheckHost(current, url, options, token);
-            var client = pin is not null ? PinnedDownloads.Value
-                : options.Proxy is { } proxy ? options.ProxiedClient(proxy)
-                : AnyDownloads.Value;
-            using var request = new HttpRequestMessage(HttpMethod.Get, current);
-            if (pin is not null)
-            {
-                request.Options.Set(PinKey, pin);
-            }
-
-            HttpResponseMessage response;
+            var taken = pin is null && options.Proxy is { } proxy ? options.TakeProxied(proxy) : null;
+            bool handed = false;
             try
             {
-                response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            }
-            catch (HttpRequestException e) when (e.InnerException is ProxyTunnelException tunnel)
-            {
-                throw new ArgumentException($"image_url: {Shorten(url)}{Hop(current, url)} could not be downloaded: {tunnel.Message}.");
-            }
-
-            if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
-            {
-                response.Dispose();
-                if (hop >= MaxRedirects)
+                var client = pin is not null ? PinnedDownloads.Value : taken?.Client ?? AnyDownloads.Value;
+                using var request = new HttpRequestMessage(HttpMethod.Get, current);
+                if (pin is not null)
                 {
-                    throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"image_url: {Shorten(url)} redirects more than {MaxRedirects} times."));
+                    request.Options.Set(PinKey, pin);
                 }
 
-                current = location.IsAbsoluteUri ? location : new Uri(current, location);
-                continue;
-            }
+                HttpResponseMessage response;
+                try
+                {
+                    response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                }
+                catch (HttpRequestException e) when (e.InnerException is ProxyTunnelException tunnel)
+                {
+                    throw new ArgumentException($"image_url: {Shorten(url)}{Hop(current, url)} could not be downloaded: {tunnel.Message}.");
+                }
 
-            return response;
+                if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is { } location)
+                {
+                    response.Dispose();
+                    if (hop >= MaxRedirects)
+                    {
+                        throw new ArgumentException(string.Create(CultureInfo.InvariantCulture, $"image_url: {Shorten(url)} redirects more than {MaxRedirects} times."));
+                    }
+
+                    current = location.IsAbsoluteUri ? location : new Uri(current, location);
+                    continue;
+                }
+
+                handed = true;
+                return (response, taken);
+            }
+            finally
+            {
+                if (!handed)
+                {
+                    options.ReturnProxied(taken);
+                }
+            }
         }
     }
 
@@ -426,7 +489,9 @@ internal static class ImageRequests
         timeout.CancelAfter(options.UrlTimeout);
         try
         {
-            using var response = await Fetch(url, options, timeout.Token);
+            var (fetched, taken) = await Fetch(url, options, timeout.Token);
+            using var use = new ProxiedClient.Use(options, taken);         // given back after the answer is disposed
+            using var response = fetched;
             if (!response.IsSuccessStatusCode)
             {
                 // The status alone: the remote reason phrase and body are not repeated to the client.

@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -48,23 +47,48 @@ internal sealed class ServeHost
 
     private readonly CommandContext _context;
     private readonly object _print = new();
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastUsed = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, long> _memory = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, long> _requests = new(StringComparer.Ordinal);
+    private readonly ModelFigures[] _figures;                    // by the model's place in Served
     private StreamWriter? _requestLog;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextGenerator, PretrainedModel> _loaded = [];
     private bool _mcp;
 
-    // The explicit origins of --cors and --control-origins, normalized (--cors * lets any page read answers, not drive the server).
-    private readonly Lazy<HashSet<string>> _allowedOrigins;
+    // The explicit origins of --cors and --control-origins, normalized, each once (--cors * lets any page read answers, not
+    // drive the server); walked in order, case ignored.
+    private readonly Lazy<string[]> _allowedOrigins;
+
+    // A served model's figures: when it last answered (UTC ticks; -1 before), the requests it answered, and the memory its
+    // load took (-1 while it is not loaded).
+    private sealed class ModelFigures
+    {
+        public long LastUsed = -1;
+        public long Requests;
+        public long Memory = -1;
+    }
+
+    // The figures of `model` (one of Served).
+    private ModelFigures FiguresOf(ServedModel model)
+    {
+        for (int i = 0; i < Served.Count; i++)
+        {
+            if (ReferenceEquals(Served[i], model))
+            {
+                return _figures[i];
+            }
+        }
+
+        throw new InvalidOperationException($"{model.Name} is not one of the served models.");
+    }
+
+    private static long MemoryOf(ModelFigures figures) => Math.Max(0, Volatile.Read(ref figures.Memory));
 
     public ServeHost(CommandContext context, ServeSettings settings, IReadOnlyList<ServedModel> models)
     {
         _context = context;
         Settings = settings;
         Served = models;
-        _allowedOrigins = new(() => new HashSet<string>(
-            settings.ControlOrigins.Concat(settings.Cors).Where(o => o != "*").Select(o => NormalizeOrigin(o)).OfType<string>(), StringComparer.OrdinalIgnoreCase));
+        _figures = [.. models.Select(_ => new ModelFigures())];
+        _allowedOrigins = new(() => [.. settings.ControlOrigins.Concat(settings.Cors).Where(o => o != "*").Select(o => NormalizeOrigin(o)).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)]);
     }
 
     public ServeSettings Settings { get; }
@@ -364,7 +388,7 @@ internal sealed class ServeHost
         var pretrained = ModelChoices.Load(_context, model.Choice with { Model = model.Path });
         var generator = pretrained.CreateGenerator(ModelChoices.CacheLayout(model.Choice), model.Choice.Context);   // --kv, else the run's type
         _loaded.AddOrUpdate(generator, pretrained);
-        _memory[model.Name] = Math.Max(0, ComputeResources.GetMemoryUsage(device).InUse - before);
+        Volatile.Write(ref FiguresOf(model).Memory, Math.Max(0, ComputeResources.GetMemoryUsage(device).InUse - before));
         Print($"loaded {model.Name} in {watch.Elapsed.TotalSeconds:F1} s on {device}");
         return generator;
     }
@@ -388,7 +412,7 @@ internal sealed class ServeHost
             throw;
         }
 
-        _memory[model.Name] = Math.Max(0, ComputeResources.GetMemoryUsage(device).InUse - before);
+        Volatile.Write(ref FiguresOf(model).Memory, Math.Max(0, ComputeResources.GetMemoryUsage(device).InUse - before));
         Print($"loaded {model.Name} ({model.EncoderDecoder}, an encoder-decoder) in {watch.Elapsed.TotalSeconds:F1} s on {device}");
         return generator;
     }
@@ -463,9 +487,10 @@ internal sealed class ServeHost
     /// </summary>
     internal static string? Alias(string path)
     {
-        if (KnownRoutes.Contains(path))
+        if (path is "/" or "/ui" or "/api/chat" or "/api/tags" or "/api/ps" or "/api/version" or "/v1/chat/completions" or "/v1/chat/upload" or "/v1/completions"
+            or "/v1/embeddings" or "/v1/models")
         {
-            return null;
+            return null;                                                       // a route of ours as it is
         }
 
         foreach (var (suffix, route) in Suffixes)
@@ -478,11 +503,6 @@ internal sealed class ServeHost
 
         return null;
     }
-
-    private static readonly HashSet<string> KnownRoutes = new(StringComparer.Ordinal)
-    {
-        "/", "/ui", "/api/chat", "/api/tags", "/api/ps", "/api/version", "/v1/chat/completions", "/v1/chat/upload", "/v1/completions", "/v1/embeddings", "/v1/models",
-    };
 
     // Longest first: "/chat/completions" before "/completions".
     private static readonly (string Suffix, string Route)[] Suffixes =
@@ -571,9 +591,12 @@ internal sealed class ServeHost
 
         if (NormalizeOrigin(origin) is { } normalized)
         {
-            if (_allowedOrigins.Value.Contains(normalized))
+            foreach (string allowed in _allowedOrigins.Value)
             {
-                return null;
+                if (allowed.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
             }
 
             var uri = new Uri(normalized);
@@ -718,8 +741,9 @@ internal sealed class ServeHost
             gate?.Release();
             if (served is not null)
             {
-                _lastUsed[served.Name] = DateTimeOffset.UtcNow;
-                _requests.AddOrUpdate(served.Name, 1, (_, n) => n + 1);
+                var figures = FiguresOf(served);
+                Interlocked.Exchange(ref figures.LastUsed, DateTimeOffset.UtcNow.UtcTicks);
+                Interlocked.Increment(ref figures.Requests);
             }
 
             if (tail is not null)
@@ -895,7 +919,7 @@ internal sealed class ServeHost
         var models = new JsonArray();
         foreach (var (model, status, description) in Loaded(engine))
         {
-            long memory = _memory.GetValueOrDefault(model.Name);
+            long memory = MemoryOf(FiguresOf(model));
             models.Add(new JsonObject
             {
                 ["name"] = model.Name,
@@ -952,13 +976,14 @@ internal sealed class ServeHost
                 ["loaded"] = status.Loaded,
                 ["device"] = description?.Device.ToString() ?? _context.Device.ToString(),
                 ["parameters"] = description?.Parameters,
-                ["memory_bytes"] = status.Loaded ? _memory.GetValueOrDefault(model.Name) : 0,
+                ["memory_bytes"] = status.Loaded ? MemoryOf(FiguresOf(model)) : 0,
                 ["context_length"] = description?.ContextLength,
                 ["running"] = status.Running,
                 ["queued"] = status.Queued,
                 ["expires_at"] = status.ExpiresAt?.ToString("O", CultureInfo.InvariantCulture),
-                ["last_used"] = _lastUsed.TryGetValue(model.Name, out var used) ? used.ToString("O", CultureInfo.InvariantCulture) : null,
-                ["requests"] = _requests.GetValueOrDefault(model.Name),
+                ["last_used"] = Interlocked.Read(ref FiguresOf(model).LastUsed) is long used and >= 0
+                    ? new DateTimeOffset(used, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture) : null,
+                ["requests"] = Interlocked.Read(ref FiguresOf(model).Requests),
             });
         }
 
@@ -994,12 +1019,12 @@ internal sealed class ServeHost
         if (load)
         {
             await engine.LoadAsync(model.Name, token);
-            _lastUsed[model.Name] = DateTimeOffset.UtcNow;
+            Interlocked.Exchange(ref FiguresOf(model).LastUsed, DateTimeOffset.UtcNow.UtcTicks);
         }
         else
         {
             await engine.UnloadAsync(model.Name);
-            _memory.TryRemove(model.Name, out _);
+            Volatile.Write(ref FiguresOf(model).Memory, -1);
             Print($"unloaded {model.Name}");
         }
 
@@ -1036,7 +1061,7 @@ internal sealed class ServeHost
         Family("idrak_requests_queued", "gauge", "Requests waiting for the model.", rows.Select(r => (r.Name, (double)r.Status.Queued)));
         Family("idrak_model_loaded", "gauge", "1 when the model is loaded.", rows.Select(r => (r.Name, r.Status.Loaded ? 1.0 : 0.0)));
         Family("idrak_model_memory_bytes", "gauge", "Device memory the model took when it loaded.",
-            rows.Select(r => (r.Name, r.Status.Loaded ? (double)_memory.GetValueOrDefault(r.Model.Name) : 0)));
+            rows.Select(r => (r.Name, r.Status.Loaded ? (double)MemoryOf(FiguresOf(r.Model)) : 0)));
         var memory = ComputeResources.GetMemoryUsage(_context.Device);
         string device = Label("device", _context.Device.ToString());
         Family("idrak_device_memory_in_use_bytes", "gauge", "Memory in use on the serving device.", [(device, memory.InUse)]);
