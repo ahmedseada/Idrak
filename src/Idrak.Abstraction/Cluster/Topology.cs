@@ -108,8 +108,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
     private readonly int[] _rankNode;
     private readonly int[] _rankLocal;
     private readonly int[][] _nodeRanks;
-    private readonly Dictionary<(int Node, int Peer), string> _cableAddresses = [];
-    private readonly Dictionary<string, int> _byName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string?[] _cableAddresses;                          // a node's address for a peer, at node · nodes + peer (null: its own)
 
     // The links as profiles, resolved through the providers handed over (Resolve): the intra-node link, two ranks on one
     // device's, and each pair of nodes' (its override, else the inter-node link, a shared adapter's share already taken) at
@@ -126,6 +125,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
         }
 
         Nodes = nodes;
+        _cableAddresses = new string?[nodes.Count * nodes.Count];
         IntraNode = intraNode;
         InterNode = interNode;
         Overrides = overrides;
@@ -141,7 +141,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
                 throw new InvalidDataException($"Node {n + 1} has no name.");
             }
 
-            if (!_byName.TryAdd(node.Name, n))
+            if (IndexOfName(nodes, node.Name, n) >= 0)
             {
                 throw new InvalidDataException($"Two nodes are named '{node.Name}' (names are host names, compared ignoring case).");
             }
@@ -151,7 +151,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
                 throw new InvalidDataException($"Node '{node.Name}' has no devices (\"gpus\"); each device is one rank.");
             }
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new List<string>();                              // the node's devices, each once, case ignored
             foreach (var device in node.Devices)
             {
                 if (string.IsNullOrWhiteSpace(device.Device))
@@ -164,8 +164,9 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
                     throw new InvalidDataException($"Node '{node.Name}', device {device.Device}: the memory cap must be more than 0.");
                 }
 
-                if (!seen.Add(device.Device))
+                if (!seen.Exists(d => d.Equals(device.Device, StringComparison.OrdinalIgnoreCase)))
                 {
+                    seen.Add(device.Device);
                 }
             }
 
@@ -201,7 +202,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
 
         foreach (var o in overrides)
         {
-            if (!_byName.TryGetValue(o.A, out int a) || !_byName.TryGetValue(o.B, out int b))
+            if (IndexOfName(nodes, o.A) is not (>= 0 and var a) || IndexOfName(nodes, o.B) is not (>= 0 and var b))
             {
                 throw new InvalidDataException($"The link override between '{o.A}' and '{o.B}' names a node the topology does not have (nodes: {string.Join(", ", nodes.Select(x => x.Name))}).");
             }
@@ -215,7 +216,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
             {
                 if (address is not null)
                 {
-                    _cableAddresses[(node, peer)] = string.IsNullOrWhiteSpace(address)
+                    _cableAddresses[node * nodes.Count + peer] = string.IsNullOrWhiteSpace(address)
                         ? throw new InvalidDataException($"The link override between '{o.A}' and '{o.B}' gives an empty address.")
                         : address.Trim();
                 }
@@ -259,7 +260,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
         var between = new ILinkProfile?[count * count];
         foreach (var o in Overrides)
         {
-            int a = _byName[o.A], b = _byName[o.B];
+            int a = IndexOfName(Nodes, o.A), b = IndexOfName(Nodes, o.B);
             if (between[a * count + b] is not null)
             {
                 throw new InvalidDataException($"Two link overrides join '{o.A}' and '{o.B}'.");
@@ -361,7 +362,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
         CheckRank(rank);
         CheckRank(from);
         int node = _rankNode[rank], peer = _rankNode[from];
-        return node != peer && _cableAddresses.TryGetValue((node, peer), out var cable) ? cable : Nodes[node].Address;
+        return node != peer && _cableAddresses[node * Nodes.Count + peer] is { } cable ? cable : Nodes[node].Address;
     }
 
     /// <inheritdoc />
@@ -380,7 +381,25 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
     }
 
     /// <inheritdoc />
-    public int? NodeOf(string hostName) => _byName.TryGetValue(hostName, out int n) ? n : null;
+    public int? NodeOf(string hostName)
+    {
+        ArgumentNullException.ThrowIfNull(hostName);
+        return IndexOfName(Nodes, hostName) is >= 0 and var n ? n : null;
+    }
+
+    // The place of the node named `name` (case ignored) among the first `count` of `nodes` (all by default), or -1.
+    private static int IndexOfName(IReadOnlyList<ClusterNodeSpec> nodes, string name, int count = int.MaxValue)
+    {
+        for (int i = 0; i < nodes.Count && i < count; i++)
+        {
+            if (string.Equals(nodes[i].Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 
     private void CheckRank(int rank)
     {

@@ -192,17 +192,19 @@ public sealed class PipelinePlan
         double Share(int stage) => (capacities is null ? 1.0 : capacities[stage]) / total;
 
         // cost[j, i]: the distinct bytes of modules [j, i), made once (a model has tens to hundreds of top-level modules).
+        // A tensor is counted once per start j: its stamp says the last j that counted it.
         var cost = new long[n + 1, n + 1];
+        var counted = new int[tensorBytes.Count];
         for (int j = 0; j < n; j++)
         {
-            var seen = new HashSet<int>();
             long bytes = 0;
             for (int i = j; i < n; i++)
             {
                 foreach (int t in modules[i].Tensors)
                 {
-                    if (seen.Add(t))
+                    if (counted[t] != j + 1)
                     {
+                        counted[t] = j + 1;
                         bytes += tensorBytes[t];
                     }
                 }
@@ -399,14 +401,15 @@ public sealed class PipelinePlan
 
     private long Bytes(int start, int end)
     {
-        var seen = new HashSet<int>();
+        var counted = new bool[TensorBytes.Count];                      // each tensor counted once
         long bytes = 0;
         for (int i = start; i < end; i++)
         {
             foreach (int t in Modules[i].Tensors)
             {
-                if (seen.Add(t))
+                if (!counted[t])
                 {
+                    counted[t] = true;
                     bytes += TensorBytes[t];
                 }
             }

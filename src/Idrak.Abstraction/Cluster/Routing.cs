@@ -230,16 +230,17 @@ internal sealed class SubsetTopology : IClusterTopology
         _whole = whole;
         _members = members;
         var nodes = new List<ClusterNodeSpec>();
-        var nodeOf = new Dictionary<int, int>();
+        var nodeOf = new int[whole.Nodes.Count];                         // the whole's node -> this subset's node + 1 (0: not yet)
         var devices = new List<List<ClusterDeviceSpec>>();
         _places = new (int, int)[members.Length];
         for (int i = 0; i < members.Length; i++)
         {
             var (node, local) = whole.Place(members[i]);
-            if (!nodeOf.TryGetValue(node, out int at))
+            int at = nodeOf[node] - 1;
+            if (at < 0)
             {
                 at = nodes.Count;
-                nodeOf[node] = at;
+                nodeOf[node] = at + 1;
                 nodes.Add(whole.Nodes[node]);
                 devices.Add([]);
             }
