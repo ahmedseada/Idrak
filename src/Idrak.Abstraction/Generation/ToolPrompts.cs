@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -19,7 +18,53 @@ public static class ToolPrompts
     // A tool no template knows: a template renders tools when its prompt with this tool differs and names it.
     private const string ProbeName = "idrak_probe_tool_4f9c";
 
-    private static readonly ConditionalWeakTable<IChatTemplate, StrongBox<bool>> Probed = new();
+    // What each template answered, held weakly (a template that is gone drops out): a few, walked under the gate.
+    private static readonly List<(WeakReference<IChatTemplate> Template, bool Answer)> Probed = [];
+    private static readonly List<(WeakReference<IChatTemplate> Template, bool Answer)> ProbedCalls = [];
+    private static readonly Lock ProbeGate = new();
+
+    // `memo`'s answer for `template`, else `probe`'s (run outside the gate, then kept once).
+    private static bool Remembered(List<(WeakReference<IChatTemplate> Template, bool Answer)> memo, IChatTemplate template, Func<IChatTemplate, bool> probe)
+    {
+        if (Known(memo, template) is { } known)
+        {
+            return known;
+        }
+
+        bool answer = probe(template);
+        lock (ProbeGate)
+        {
+            if (Known(memo, template) is { } meanwhile)
+            {
+                return meanwhile;                                          // another thread probed it meanwhile: its answer stands
+            }
+
+            memo.Add((new WeakReference<IChatTemplate>(template), answer));
+        }
+
+        return answer;
+    }
+
+    // The answer `memo` holds for `template`, or null; the entries of templates that are gone are dropped on the way.
+    private static bool? Known(List<(WeakReference<IChatTemplate> Template, bool Answer)> memo, IChatTemplate template)
+    {
+        lock (ProbeGate)
+        {
+            for (int i = memo.Count - 1; i >= 0; i--)
+            {
+                if (!memo[i].Template.TryGetTarget(out var held))
+                {
+                    memo.RemoveAt(i);
+                }
+                else if (ReferenceEquals(held, template))
+                {
+                    return memo[i].Answer;
+                }
+            }
+
+            return null;
+        }
+    }
 
     /// <summary>
     /// Whether <paramref name="template"/> renders the tools it is given: a one-message conversation rendered with a probe
@@ -29,7 +74,7 @@ public static class ToolPrompts
     public static bool RendersTools(IChatTemplate template)
     {
         ArgumentNullException.ThrowIfNull(template);
-        return Probed.GetValue(template, t => new StrongBox<bool>(Probe(t))).Value;
+        return Remembered(Probed, template, Probe);
     }
 
     private static bool Probe(IChatTemplate template)
@@ -47,8 +92,6 @@ public static class ToolPrompts
         }
     }
 
-    private static readonly ConditionalWeakTable<IChatTemplate, StrongBox<bool>> ProbedCalls = new();
-
     /// <summary>
     /// Whether <paramref name="template"/> renders an assistant message holding two tool calls (each with its result
     /// after it): false when it renders one call but fails on two (a template that allows a single call at once), true
@@ -57,7 +100,7 @@ public static class ToolPrompts
     public static bool RendersSeveralCalls(IChatTemplate template)
     {
         ArgumentNullException.ThrowIfNull(template);
-        return ProbedCalls.GetValue(template, t => new StrongBox<bool>(ProbeCalls(t))).Value;
+        return Remembered(ProbedCalls, template, ProbeCalls);
     }
 
     private static bool ProbeCalls(IChatTemplate template)

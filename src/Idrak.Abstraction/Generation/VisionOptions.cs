@@ -19,14 +19,17 @@ namespace Idrak.Abstraction.Generation;
 /// </summary>
 public sealed class VisionOptions : IReadOnlyDictionary<string, string>
 {
-    private readonly SortedDictionary<string, string> _values;
+    // The keys sorted (ordinal), each once, and their values beside them: a key found by halving.
+    private readonly string[] _keys;
+    private readonly string[] _texts;
 
     /// <summary>The options <paramref name="values"/> (a later duplicate key wins).</summary>
     /// <exception cref="ArgumentException">A key is empty or has spaces around it, or a value is null.</exception>
     public VisionOptions(IEnumerable<KeyValuePair<string, string>> values)
     {
         ArgumentNullException.ThrowIfNull(values);
-        _values = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var keys = new List<string>();
+        var texts = new List<string>();
         foreach (var (key, value) in values)
         {
             if (string.IsNullOrWhiteSpace(key) || key.Trim() != key)
@@ -34,8 +37,21 @@ public sealed class VisionOptions : IReadOnlyDictionary<string, string>
                 throw new ArgumentException($"A vision option needs a name without spaces around it, not '{key}'.", nameof(values));
             }
 
-            _values[key] = value ?? throw new ArgumentException($"The vision option '{key}' has no value.", nameof(values));
+            string text = value ?? throw new ArgumentException($"The vision option '{key}' has no value.", nameof(values));
+            int at = keys.IndexOf(key);                                    // ordinal: a later duplicate key wins
+            if (at >= 0)
+            {
+                texts[at] = text;
+            }
+            else
+            {
+                keys.Add(key);
+                texts.Add(text);
+            }
         }
+
+        (_keys, _texts) = ([.. keys], [.. texts]);
+        Array.Sort(_keys, _texts, StringComparer.Ordinal);
     }
 
     /// <summary>No options: the family's defaults throughout.</summary>
@@ -96,7 +112,7 @@ public sealed class VisionOptions : IReadOnlyDictionary<string, string>
 
     /// <summary>These options with <paramref name="over"/>'s on top (its keys win); this when it is null or empty.</summary>
     public VisionOptions With(VisionOptions? over) =>
-        over is null || over.Count == 0 ? this : Count == 0 ? over : new VisionOptions(_values.Concat(over._values));
+        over is null || over.Count == 0 ? this : Count == 0 ? over : new VisionOptions(this.Concat(over));
 
     /// <summary>
     /// Throws unless every key is one <paramref name="family"/> takes (<paramref name="accepted"/>), naming them; a family
@@ -106,7 +122,7 @@ public sealed class VisionOptions : IReadOnlyDictionary<string, string>
     public void ThrowIfUnknown(string family, IReadOnlyCollection<string> accepted)
     {
         ArgumentNullException.ThrowIfNull(accepted);
-        var unknown = _values.Keys.Where(k => !accepted.Contains(k, StringComparer.Ordinal)).ToList();
+        var unknown = _keys.Where(k => !accepted.Contains(k, StringComparer.Ordinal)).ToList();
         if (unknown.Count == 0)
         {
             return;
@@ -120,7 +136,7 @@ public sealed class VisionOptions : IReadOnlyDictionary<string, string>
 
     /// <summary>The option <paramref name="key"/> as true or false (true, false, 1, 0, yes, no, on, off), or <paramref name="otherwise"/> when not given.</summary>
     /// <exception cref="ArgumentException">The value is none of those.</exception>
-    public bool Flag(string key, bool otherwise) => !_values.TryGetValue(key, out var text) ? otherwise : text.Trim().ToLowerInvariant() switch
+    public bool Flag(string key, bool otherwise) => !TryGetValue(key, out var text) ? otherwise : text.Trim().ToLowerInvariant() switch
     {
         "true" or "1" or "yes" or "on" => true,
         "false" or "0" or "no" or "off" => false,
@@ -129,42 +145,60 @@ public sealed class VisionOptions : IReadOnlyDictionary<string, string>
 
     /// <summary>The option <paramref name="key"/> as a whole number, or <paramref name="otherwise"/> when not given.</summary>
     /// <exception cref="ArgumentException">The value is not a whole number.</exception>
-    public int Integer(string key, int otherwise) => !_values.TryGetValue(key, out var text) ? otherwise
+    public int Integer(string key, int otherwise) => !TryGetValue(key, out var text) ? otherwise
         : int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value
         : throw new ArgumentException($"The vision option {key} is a whole number, not '{text}'.");
 
     /// <summary>The option <paramref name="key"/> as a number, or <paramref name="otherwise"/> when not given.</summary>
     /// <exception cref="ArgumentException">The value is not a finite number.</exception>
-    public double Number(string key, double otherwise) => !_values.TryGetValue(key, out var text) ? otherwise
+    public double Number(string key, double otherwise) => !TryGetValue(key, out var text) ? otherwise
         : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && double.IsFinite(value) ? value
         : throw new ArgumentException($"The vision option {key} is a number, not '{text}'.");
 
     /// <summary>The options as a JSON object of strings.</summary>
-    public JsonObject ToJson() => new([.. _values.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))]);
+    public JsonObject ToJson() => new([.. this.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value))]);
 
     /// <inheritdoc />
-    public string this[string key] => _values[key];
+    public string this[string key] => IndexOf(key) is int at and >= 0 ? _texts[at] : throw new KeyNotFoundException($"The vision option '{key}' was not given.");
 
     /// <inheritdoc />
-    public IEnumerable<string> Keys => _values.Keys;
+    public IEnumerable<string> Keys => _keys;
 
     /// <inheritdoc />
-    public IEnumerable<string> Values => _values.Values;
+    public IEnumerable<string> Values => _texts;
 
     /// <inheritdoc />
-    public int Count => _values.Count;
+    public int Count => _keys.Length;
 
     /// <inheritdoc />
-    public bool ContainsKey(string key) => _values.ContainsKey(key);
+    public bool ContainsKey(string key) => IndexOf(key) >= 0;
 
     /// <inheritdoc />
-    public bool TryGetValue(string key, out string value) => _values.TryGetValue(key, out value!);
+    public bool TryGetValue(string key, out string value)
+    {
+        int at = IndexOf(key);
+        value = at >= 0 ? _texts[at] : null!;
+        return at >= 0;
+    }
 
     /// <inheritdoc />
-    public IEnumerator<KeyValuePair<string, string>> GetEnumerator() => _values.GetEnumerator();
+    public IEnumerator<KeyValuePair<string, string>> GetEnumerator()
+    {
+        for (int i = 0; i < _keys.Length; i++)
+        {
+            yield return KeyValuePair.Create(_keys[i], _texts[i]);
+        }
+    }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     /// <summary>"KEY=VALUE, KEY=VALUE" in key order; "none" when empty.</summary>
-    public override string ToString() => Count == 0 ? "none" : string.Join(", ", _values.Select(p => $"{p.Key}={p.Value}"));
+    public override string ToString() => Count == 0 ? "none" : string.Join(", ", this.Select(p => $"{p.Key}={p.Value}"));
+
+    // The place of `key` among the sorted keys, or a negative number; a null key is refused, as a table by key refuses it.
+    private int IndexOf(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Array.BinarySearch(_keys, key, StringComparer.Ordinal);
+    }
 }

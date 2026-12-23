@@ -3,7 +3,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 
 namespace Idrak.Abstraction.Generation;
 
@@ -36,8 +35,10 @@ public sealed class ToolProviderAttribute([DynamicallyAccessedMembers(Dynamicall
 /// <summary>The tools an assembly declares (<see cref="ToolProviderAttribute"/>), and the tools of an object's <see cref="ToolAttribute"/> methods.</summary>
 public static class ToolProviders
 {
-    // Each assembly's tools, its attributes read and its providers made once.
-    private static readonly ConditionalWeakTable<Assembly, IReadOnlyList<ITool>> Declared = new();
+    // Each assembly's tools, its attributes read and its providers made once: held weakly (a collectible assembly that is
+    // unloaded drops out), a few, walked under the gate.
+    private static readonly List<(WeakReference<Assembly> Assembly, IReadOnlyList<ITool> Tools)> Declared = [];
+    private static readonly Lock DeclaredGate = new();
 
     /// <summary>
     /// The tools <paramref name="assembly"/> declares: those of each provider its <see cref="ToolProviderAttribute"/>s
@@ -48,7 +49,24 @@ public static class ToolProviders
     public static IReadOnlyList<ITool> Of(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);
-        return Declared.GetValue(assembly, static a => Read(a));
+        lock (DeclaredGate)
+        {
+            for (int i = Declared.Count - 1; i >= 0; i--)
+            {
+                if (!Declared[i].Assembly.TryGetTarget(out var held))
+                {
+                    Declared.RemoveAt(i);
+                }
+                else if (ReferenceEquals(held, assembly))
+                {
+                    return Declared[i].Tools;
+                }
+            }
+
+            var tools = Read(assembly);                                    // under the gate: its providers made once
+            Declared.Add((new WeakReference<Assembly>(assembly), tools));
+            return tools;
+        }
     }
 
     /// <summary>

@@ -376,7 +376,7 @@ public sealed class ChatOutputParser
     /// <param name="tools">The request's tools; null when it has none (calls may then name anything).</param>
     /// <param name="separateThinking">false: reasoning is returned as answer text.</param>
     public ChatOutputParser(IChatTemplate template, IReadOnlyList<ToolDefinition>? tools, bool separateThinking = true)
-        : this(template, tools, tools?.Select(t => t.Name).ToHashSet(), separateThinking)
+        : this(template, tools, tools is null ? null : new OrderedNameSet(tools.Select(t => t.Name)), separateThinking)
     {
     }
 

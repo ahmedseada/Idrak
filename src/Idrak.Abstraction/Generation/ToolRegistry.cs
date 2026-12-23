@@ -47,20 +47,37 @@ public interface IToolRegistry
 /// </summary>
 public sealed class ToolRegistry : IToolRegistry
 {
-    private readonly Dictionary<string, ITool> _tools;
-    private readonly Dictionary<string, Func<JsonObject, bool>> _allow;
-    private readonly Dictionary<string, Func<ToolCall, CancellationToken, ValueTask<bool>>> _approval;
+    // The tools and the rules by tool name (ordinal), in the order added: a few, walked.
+    private readonly (string Name, ITool Tool)[] _tools;
+    private readonly (string Name, Func<JsonObject, bool> Allowed)[] _allow;
+    private readonly (string Name, Func<ToolCall, CancellationToken, ValueTask<bool>> Approve)[] _approval;
     private readonly TimeSpan? _timeout;
 
-    internal ToolRegistry(Dictionary<string, ITool> tools, Dictionary<string, Func<JsonObject, bool>> allow,
-        Dictionary<string, Func<ToolCall, CancellationToken, ValueTask<bool>>> approval, TimeSpan? timeout, bool parallel)
+    internal ToolRegistry(IReadOnlyList<(string Name, ITool Tool)> tools, IReadOnlyList<(string Name, Func<JsonObject, bool> Allowed)> allow,
+        IReadOnlyList<(string Name, Func<ToolCall, CancellationToken, ValueTask<bool>> Approve)> approval, TimeSpan? timeout, bool parallel)
     {
-        _tools = tools;
-        _allow = allow;
-        _approval = approval;
+        _tools = [.. tools];
+        _allow = [.. allow];
+        _approval = [.. approval];
         _timeout = timeout;
         Parallel = parallel;
-        Definitions = [.. tools.Values.Select(t => t.Definition)];
+        Definitions = [.. _tools.Select(t => t.Tool.Definition)];
+    }
+
+    // The value for `name` among `items` (ordinal), or the default; a null name is refused, as a table by name refuses it.
+    internal static T? Named<T>(IReadOnlyList<(string Name, T Value)> items, string name)
+        where T : class
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (string.Equals(items[i].Name, name, StringComparison.Ordinal))
+            {
+                return items[i].Value;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Starts a registry.</summary>
@@ -81,19 +98,20 @@ public sealed class ToolRegistry : IToolRegistry
         var arguments = call.Arguments;
         try
         {
-            if (!_tools.TryGetValue(call.Name, out var tool))
+            var tool = Named(_tools, call.Name);
+            if (tool is null)
             {
-                error = $"unknown tool '{call.Name}'; available: {string.Join(", ", _tools.Keys)}";
+                error = $"unknown tool '{call.Name}'; available: {string.Join(", ", _tools.Select(t => t.Name))}";
             }
             else if (ToolSchema.Validate(tool.Definition.Parameters, arguments = ToolSchema.Coerce(tool.Definition.Parameters, call.Arguments)) is { } invalid)
             {
                 error = invalid;                                         // after "true", "false" and numbers in strings were read as the schema asks
             }
-            else if (_allow.TryGetValue(call.Name, out var allowed) && !allowed(arguments))
+            else if (Named(_allow, call.Name) is { } allowed && !allowed(arguments))
             {
                 error = $"these arguments are not allowed for '{call.Name}'";
             }
-            else if (_approval.TryGetValue(call.Name, out var approve) && !await approve(arguments == call.Arguments ? call : call with { Arguments = arguments }, cancellationToken).ConfigureAwait(false))
+            else if (Named(_approval, call.Name) is { } approve && !await approve(arguments == call.Arguments ? call : call with { Arguments = arguments }, cancellationToken).ConfigureAwait(false))
             {
                 error = $"the call to '{call.Name}' was not approved";
             }
@@ -167,9 +185,26 @@ public sealed class ToolRegistry : IToolRegistry
 /// <summary>Collects tools and rules for a <see cref="ToolRegistry"/>. Nothing is restricted unless a rule is added.</summary>
 public sealed class ToolRegistryBuilder
 {
-    private readonly Dictionary<string, ITool> _tools = [];
-    private readonly Dictionary<string, Func<JsonObject, bool>> _allow = [];
-    private readonly Dictionary<string, Func<ToolCall, CancellationToken, ValueTask<bool>>> _approval = [];
+    // The tools and the rules by tool name (ordinal), in the order added: walked; a later rule for a name replaces the earlier.
+    private readonly List<(string Name, ITool Tool)> _tools = [];
+    private readonly List<(string Name, Func<JsonObject, bool> Allowed)> _allow = [];
+    private readonly List<(string Name, Func<ToolCall, CancellationToken, ValueTask<bool>> Approve)> _approval = [];
+
+    // `value` for `name` in `items`: in the place of an earlier one for that name, else after the rest.
+    private static void Put<T>(List<(string Name, T Value)> items, string name, T value)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (string.Equals(items[i].Name, name, StringComparison.Ordinal))
+            {
+                items[i] = (name, value);
+                return;
+            }
+        }
+
+        items.Add((name, value));
+    }
     private TimeSpan? _timeout;
     private bool _parallel;
 
@@ -181,10 +216,12 @@ public sealed class ToolRegistryBuilder
     public ToolRegistryBuilder Add(ITool tool)
     {
         ArgumentNullException.ThrowIfNull(tool);
-        if (!_tools.TryAdd(tool.Definition.Name, tool))
+        if (ToolRegistry.Named(_tools, tool.Definition.Name) is not null)
         {
             throw new ArgumentException($"A tool named '{tool.Definition.Name}' was already added.", nameof(tool));
         }
+
+        _tools.Add((tool.Definition.Name, tool));
 
         return this;
     }
@@ -237,14 +274,14 @@ public sealed class ToolRegistryBuilder
     /// <summary>Runs <paramref name="name"/> only when <paramref name="allowed"/> accepts the arguments (for example an allowlist of URLs).</summary>
     public ToolRegistryBuilder Allow(string name, Func<JsonObject, bool> allowed)
     {
-        _allow[name] = allowed;
+        Put(_allow, name, allowed);
         return this;
     }
 
     /// <summary>Asks <paramref name="approve"/> before every call of <paramref name="name"/>; a false answer sends an error back to the model.</summary>
     public ToolRegistryBuilder RequireApproval(string name, Func<ToolCall, CancellationToken, ValueTask<bool>> approve)
     {
-        _approval[name] = approve;
+        Put(_approval, name, approve);
         return this;
     }
 
@@ -265,11 +302,11 @@ public sealed class ToolRegistryBuilder
     /// <summary>Creates the registry; rules must name tools that were added.</summary>
     public ToolRegistry Build()
     {
-        foreach (var name in _allow.Keys.Concat(_approval.Keys).Where(n => !_tools.ContainsKey(n)))
+        foreach (var name in _allow.Select(r => r.Name).Concat(_approval.Select(r => r.Name)).Where(n => ToolRegistry.Named(_tools, n) is null))
         {
             throw new InvalidOperationException($"A rule names '{name}', but no tool with that name was added.");
         }
 
-        return new ToolRegistry(new(_tools), new(_allow), new(_approval), _timeout, _parallel);
+        return new ToolRegistry(_tools, _allow, _approval, _timeout, _parallel);
     }
 }
