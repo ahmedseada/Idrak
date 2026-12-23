@@ -78,9 +78,11 @@ internal sealed class McpProbe : IProfileProbe
     private sealed class Sums : ITelemetryHook
     {
         private readonly Lock _gate = new();
-        private readonly Dictionary<(string Transport, string Method, string Tool), Row> _requests = [];
-        private readonly Dictionary<string, Row> _tools = new(StringComparer.Ordinal);
-        private readonly Dictionary<(int Status, string Reason), long> _refused = [];
+        // The rows by request (transport, method, tool), by tool and by refusal, each in the order first seen, walked in
+        // order (they are few: one per kind of request a run makes) under _gate.
+        private readonly List<(string Transport, string Method, string Tool, Row Row)> _requests = [];
+        private readonly List<(string Tool, Row Row)> _tools = [];
+        private readonly List<(int Status, string Reason, long Count)> _refused = [];
         private readonly Histogram _all = new();
         private long _sessions, _closed, _cancelsSent, _sessionBytesIn, _sessionBytesOut;
 
@@ -94,11 +96,7 @@ internal sealed class McpProbe : IProfileProbe
                 {
                     case McpEventKind.RequestAnswered:
                     {
-                        var key = (e.Transport, e.Method ?? "", e.Tool ?? "");
-                        if (!_requests.TryGetValue(key, out var row))
-                        {
-                            _requests[key] = row = new Row();
-                        }
+                        var row = RequestRow(e.Transport, e.Method ?? "", e.Tool ?? "");
 
                         row.Calls++;
                         row.Errors += e.Status >= 400 || e.Reason is not null ? 1 : 0;
@@ -112,11 +110,7 @@ internal sealed class McpProbe : IProfileProbe
 
                     case McpEventKind.ToolCallFinished or McpEventKind.ToolCallFailed or McpEventKind.ToolCallCancelled:
                     {
-                        string tool = e.Tool ?? "";
-                        if (!_tools.TryGetValue(tool, out var row))
-                        {
-                            _tools[tool] = row = new Row();
-                        }
+                        var row = ToolRow(e.Tool ?? "");
 
                         row.Calls++;
                         row.Errors += e.Kind == McpEventKind.ToolCallFailed ? 1 : 0;
@@ -127,8 +121,7 @@ internal sealed class McpProbe : IProfileProbe
                     }
 
                     case McpEventKind.Refused:
-                        var refusal = (e.Status, e.Reason ?? "");
-                        _refused[refusal] = _refused.GetValueOrDefault(refusal) + 1;
+                        Refused(e.Status, e.Reason ?? "");
                         break;
                     case McpEventKind.SessionOpened:
                         _sessions++;
@@ -148,6 +141,54 @@ internal sealed class McpProbe : IProfileProbe
             }
         }
 
+        // The row of a request kind, added in order the first time (under _gate).
+        private Row RequestRow(string transport, string method, string tool)
+        {
+            foreach (var (t, m, k, row) in _requests)
+            {
+                if (string.Equals(t, transport, StringComparison.Ordinal) && string.Equals(m, method, StringComparison.Ordinal)
+                    && string.Equals(k, tool, StringComparison.Ordinal))
+                {
+                    return row;
+                }
+            }
+
+            var made = new Row();
+            _requests.Add((transport, method, tool, made));
+            return made;
+        }
+
+        // The row of a tool, added in order the first time (under _gate).
+        private Row ToolRow(string tool)
+        {
+            foreach (var (t, row) in _tools)
+            {
+                if (string.Equals(t, tool, StringComparison.Ordinal))
+                {
+                    return row;
+                }
+            }
+
+            var made = new Row();
+            _tools.Add((tool, made));
+            return made;
+        }
+
+        // A refusal counted with the others of its status and reason (under _gate).
+        private void Refused(int status, string reason)
+        {
+            for (int i = 0; i < _refused.Count; i++)
+            {
+                if (_refused[i].Status == status && string.Equals(_refused[i].Reason, reason, StringComparison.Ordinal))
+                {
+                    _refused[i] = (status, reason, _refused[i].Count + 1);
+                    return;
+                }
+            }
+
+            _refused.Add((status, reason, 1));
+        }
+
         public void Record(ProfileRun run)
         {
             lock (_gate)
@@ -160,13 +201,13 @@ internal sealed class McpProbe : IProfileProbe
                 run.Record("mcp requests", _all.Count, "calls");
                 run.Record("mcp request p50", _all.Quantile(0.5), "ms");
                 run.Record("mcp request p99", _all.Quantile(0.99), "ms");
-                run.Record("mcp request time", _requests.Values.Sum(r => r.Ms), "ms");
-                run.Record("mcp bytes in", (_requests.Values.Sum(r => r.BytesIn) + _sessionBytesIn) / 1024.0, "KB");
-                run.Record("mcp bytes out", (_requests.Values.Sum(r => r.BytesOut) + _sessionBytesOut) / 1024.0, "KB");
-                run.Record("mcp tool calls", _tools.Values.Sum(r => r.Calls), "calls");
+                run.Record("mcp request time", _requests.Sum(r => r.Row.Ms), "ms");
+                run.Record("mcp bytes in", (_requests.Sum(r => r.Row.BytesIn) + _sessionBytesIn) / 1024.0, "KB");
+                run.Record("mcp bytes out", (_requests.Sum(r => r.Row.BytesOut) + _sessionBytesOut) / 1024.0, "KB");
+                run.Record("mcp tool calls", _tools.Sum(r => r.Row.Calls), "calls");
                 run.Record("mcp sessions", _sessions);
                 run.Record("mcp sessions closed", _closed);
-                run.Record("mcp refused", _refused.Values.Sum(), "calls");
+                run.Record("mcp refused", _refused.Sum(r => r.Count), "calls");
                 if (_cancelsSent > 0)
                 {
                     run.Record("mcp cancels sent", _cancelsSent, "calls");
@@ -175,21 +216,21 @@ internal sealed class McpProbe : IProfileProbe
                 if (_requests.Count > 0)
                 {
                     run.Add(new ProfileTable("mcp requests", ["transport", "method", "tool", "calls", "errors", "p50 ms", "p99 ms", "total ms", "B in", "B out"],
-                        [.. _requests.OrderByDescending(r => r.Value.Ms).Select(r => (IReadOnlyList<string>)[r.Key.Transport, r.Key.Method, r.Key.Tool, Text(r.Value.Calls),
-                            Text(r.Value.Errors), Text(r.Value.Times.Quantile(0.5)), Text(r.Value.Times.Quantile(0.99)), Text(r.Value.Ms), Text(r.Value.BytesIn), Text(r.Value.BytesOut)])]));
+                        [.. _requests.OrderByDescending(r => r.Row.Ms).Select(r => (IReadOnlyList<string>)[r.Transport, r.Method, r.Tool, Text(r.Row.Calls),
+                            Text(r.Row.Errors), Text(r.Row.Times.Quantile(0.5)), Text(r.Row.Times.Quantile(0.99)), Text(r.Row.Ms), Text(r.Row.BytesIn), Text(r.Row.BytesOut)])]));
                 }
 
                 if (_tools.Count > 0)
                 {
                     run.Add(new ProfileTable("mcp tool calls", ["tool", "calls", "failed", "cancelled", "p50 ms", "p99 ms", "total ms"],
-                        [.. _tools.OrderByDescending(t => t.Value.Ms).Select(t => (IReadOnlyList<string>)[t.Key, Text(t.Value.Calls), Text(t.Value.Errors), Text(t.Value.Cancelled),
-                            Text(t.Value.Times.Quantile(0.5)), Text(t.Value.Times.Quantile(0.99)), Text(t.Value.Ms)])]));
+                        [.. _tools.OrderByDescending(t => t.Row.Ms).Select(t => (IReadOnlyList<string>)[t.Tool, Text(t.Row.Calls), Text(t.Row.Errors), Text(t.Row.Cancelled),
+                            Text(t.Row.Times.Quantile(0.5)), Text(t.Row.Times.Quantile(0.99)), Text(t.Row.Ms)])]));
                 }
 
                 if (_refused.Count > 0)
                 {
                     run.Add(new ProfileTable("mcp refused", ["status", "reason", "count"],
-                        [.. _refused.OrderByDescending(r => r.Value).Select(r => (IReadOnlyList<string>)[Text(r.Key.Status), r.Key.Reason, Text(r.Value)])]));
+                        [.. _refused.OrderByDescending(r => r.Count).Select(r => (IReadOnlyList<string>)[Text(r.Status), r.Reason, Text(r.Count)])]));
                 }
             }
         }

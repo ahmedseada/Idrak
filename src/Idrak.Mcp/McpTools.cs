@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -174,7 +173,7 @@ public sealed class McpToolSource : IAsyncDisposable
 
     // The ids this source gives its calls: a string the SDK's own (numbers) never equal, unique within the connection.
     private readonly string _idPrefix = "idrak-" + Transports.HttpServerTransportKind.NewToken(6) + "-";
-    private readonly ConcurrentDictionary<Task, byte> _cancels = new();
+    private readonly List<Task> _cancels = [];                 // the notifications/cancelled being sent, each off once sent (under its lock)
     private long _nextId;
 
     internal McpToolSource(McpClient client) => Client = client;
@@ -221,9 +220,19 @@ public sealed class McpToolSource : IAsyncDisposable
             // The SDK's client may not tell the server (its own cancellation callback is unregistered when the wait it
             // races ends first); this always does. Sent in the background: the caller's cancellation does not wait for it.
             var cancel = SendCancelAsync(request.Id, name, start);
-            _cancels.TryAdd(cancel, 0);
-            _ = cancel.ContinueWith(static (t, s) => ((ConcurrentDictionary<Task, byte>)s!).TryRemove(t, out _), _cancels, CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            lock (_cancels)
+            {
+                _cancels.Add(cancel);
+            }
+
+            _ = cancel.ContinueWith(static (t, s) =>
+            {
+                var cancels = (List<Task>)s!;
+                lock (cancels)
+                {
+                    cancels.Remove(t);
+                }
+            }, _cancels, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             throw;
         }
 
@@ -255,9 +264,15 @@ public sealed class McpToolSource : IAsyncDisposable
     /// <summary>Disconnects (and stops a server started with <see cref="McpTools.ConnectStdioAsync"/>), once the cancellations in flight are sent.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (!_cancels.IsEmpty)
+        Task[] sending;
+        lock (_cancels)
         {
-            await Task.WhenAll(_cancels.Keys).ConfigureAwait(false);
+            sending = [.. _cancels];
+        }
+
+        if (sending.Length > 0)
+        {
+            await Task.WhenAll(sending).ConfigureAwait(false);
         }
 
         await Client.DisposeAsync().ConfigureAwait(false);
