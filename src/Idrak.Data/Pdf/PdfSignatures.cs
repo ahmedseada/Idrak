@@ -107,12 +107,38 @@ internal sealed class PdfValidationData
 
     public IReadOnlyList<CmsOcsp> Ocsps { get; init; } = [];
 
-    /// <summary>The VRI keys (upper-case hex SHA-1 of the signatures they validate).</summary>
-    public IReadOnlySet<string> Vri { get; init; } = new HashSet<string>();
+    /// <summary>The VRI keys (upper-case hex SHA-1 of the signatures they validate), sorted by ordinal.</summary>
+    public string[] Vri { get; init; } = [];
 
     public IReadOnlyList<string> Problems { get; init; } = [];
 
     public bool Present { get; init; }
+
+    /// <summary>Whether <paramref name="key"/> is one of the VRI keys: found by halving them (a file holds as many as it likes).</summary>
+    public bool HasVri(string key)
+    {
+        int low = 0, high = Vri.Length - 1;
+        while (low <= high)
+        {
+            int middle = (int)((uint)(low + high) >> 1);
+            int order = string.CompareOrdinal(Vri[middle], key);
+            if (order == 0)
+            {
+                return true;
+            }
+
+            if (order < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return false;
+    }
 
     public static PdfValidationData Read(PdfDocument document)
     {
@@ -120,9 +146,9 @@ internal sealed class PdfValidationData
         var certificates = new List<CmsCertificate>();
         var crls = new List<CmsCrl>();
         var ocsps = new List<CmsOcsp>();
-        var vri = new HashSet<string>(StringComparer.Ordinal);
+        var vri = new List<string>();
         var problems = new List<string>();
-        var seen = new HashSet<int>();
+        var seen = new PdfObjectSet(file.Xref.Count);                       // the DSS streams met, by object number
         PdfDictionary? dss;
         try
         {
@@ -205,7 +231,9 @@ internal sealed class PdfValidationData
             }
         }
 
-        return new PdfValidationData { Certificates = certificates, Crls = crls, Ocsps = ocsps, Vri = vri, Problems = problems, Present = true };
+        var keys = vri.ToArray();
+        Array.Sort(keys, StringComparer.Ordinal);
+        return new PdfValidationData { Certificates = certificates, Crls = crls, Ocsps = ocsps, Vri = keys, Problems = problems, Present = true };
     }
 }
 
@@ -315,8 +343,8 @@ internal static class PdfSignatures
                 }
 
                 var data = context.Dss;
-                bool validated = data.Present && (data.Vri.Contains(Convert.ToHexString(SHA1.HashData(Trimmed(entry.Contents))))
-                                                  || (data.Vri.Count == 0 && (data.Crls.Count > 0 || data.Ocsps.Count > 0)));
+                bool validated = data.Present && (data.HasVri(Convert.ToHexString(SHA1.HashData(Trimmed(entry.Contents))))
+                                                  || (data.Vri.Length == 0 && (data.Crls.Count > 0 || data.Ocsps.Count > 0)));
                 if (!validated)
                 {
                     return DocumentSignatureKind.BaselineT;
@@ -583,7 +611,7 @@ internal static class PdfFormFields
     /// </summary>
     public static void Walk(PdfFile file, PdfDictionary form, Action<string, PdfValue, PdfDictionary, string?> visit)
     {
-        var seen = new HashSet<int>();
+        var seen = new PdfObjectSet(file.Xref.Count);
         var stack = new Stack<(PdfValue Node, string Prefix, string? Type, int Depth)>();
         var fields = file.Resolve(form["Fields"u8]).AsArray?.Items ?? [];
         for (int i = fields.Length - 1; i >= 0; i--)

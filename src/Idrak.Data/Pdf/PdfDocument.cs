@@ -538,7 +538,7 @@ internal sealed partial class PdfDocument : IDocument
     private static PageNode[] Pages(PdfFile file, PdfDictionary catalog)
     {
         var pages = new List<PageNode>();
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(file.Xref.Count);
         var stack = new Stack<(PdfValue Node, Inherited Inherited, int Depth)>();
         stack.Push((catalog["Pages"u8], Inherited.None, 1));
         while (stack.Count > 0)

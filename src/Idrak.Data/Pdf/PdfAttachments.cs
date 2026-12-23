@@ -21,7 +21,7 @@ internal static class PdfAttachments
     public static IReadOnlyList<DocumentAttachment> Read(PdfFile file, IReadOnlyList<PdfValue> pages)
     {
         var found = new List<DocumentAttachment>();
-        var listed = new HashSet<int>();   // the embedded file streams listed, by object number
+        var listed = new PdfObjectSet(file.Xref.Count);                     // the embedded file streams listed, by object number
         if (Damaged(() => file.Dictionary(file.Dictionary(file.Trailer["Root"u8])?["Names"u8] ?? PdfValue.Null)) is { } names)
         {
             Tree(file, names["EmbeddedFiles"u8], (key, specification) => Add(file, key, specification, null, found, listed));
@@ -47,7 +47,7 @@ internal static class PdfAttachments
     // cycle) is passed over, and nesting past MaxDepth fails as the other limits do.
     internal static void Tree(PdfFile file, PdfValue root, Action<byte[]?, PdfValue> leaf)
     {
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(file.Xref.Count);
         var stack = new Stack<(PdfValue Node, int Depth)>();
         stack.Push((root, 1));
         while (stack.Count > 0)
@@ -92,12 +92,12 @@ internal static class PdfAttachments
     internal static DocumentAttachment? Of(PdfFile file, PdfValue specification, PdfDictionary annotation)
     {
         var found = new List<DocumentAttachment>(1);
-        Add(file, null, specification, annotation, found, []);
+        Add(file, null, specification, annotation, found, new PdfObjectSet(0));   // one file: nothing listed before it
         return found.Count > 0 ? found[0] : null;
     }
 
     // One file specification's embedded file, unless it has none or it is listed already.
-    private static void Add(PdfFile file, byte[]? key, PdfValue value, PdfDictionary? annotation, List<DocumentAttachment> found, HashSet<int> listed)
+    private static void Add(PdfFile file, byte[]? key, PdfValue value, PdfDictionary? annotation, List<DocumentAttachment> found, PdfObjectSet listed)
     {
         if (Damaged(() => file.Dictionary(value)) is not { } specification || Damaged(() => file.Dictionary(specification["EF"u8])) is not { } embedded)
         {
