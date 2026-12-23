@@ -57,8 +57,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
     private readonly List<PdfEditPage> _pages = [];
     private readonly List<PdfSignRequest> _signatures = [];
     private Stream _destination;
-    private readonly Dictionary<IFontFace, PdfWriterFont> _fonts = new(ReferenceEqualityComparer.Instance);
-    private readonly List<PdfWriterFont> _fontOrder = [];
+    private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use (a face found by reference)
     private readonly List<(ImageData? Image, DocumentImageEncoding Encoding, int Number)> _images = [];
     private DocumentInfo? _info;
     private DocumentEncryption? _encryption;
@@ -152,20 +151,56 @@ internal sealed partial class PdfEditor : IDocumentEditor
     public void RemovePages(params ReadOnlySpan<int> pages)
     {
         ThrowIfDone();
-        var removed = new SortedSet<int>();
-        foreach (int page in pages)
+        // The pages named, sorted with their places (a place after the first of its page is a repeat), checked in the order
+        // named; their contents released from the last page down, then the pages kept closed up in one pass.
+        int count = pages.Length;
+        long[] order = ArrayPool<long>.Shared.Rent(Math.Max(count, 1));
+        bool[] repeat = ArrayPool<bool>.Shared.Rent(Math.Max(count, 1));
+        try
         {
-            CheckIndex(page, nameof(pages));
-            if (!removed.Add(page))
+            for (int k = 0; k < count; k++)
             {
-                throw new ArgumentException($"Page {page} is named twice.", nameof(pages));
+                order[k] = ((long)pages[k] << 32) | (uint)k;
             }
-        }
 
-        foreach (int page in removed.Reverse())
+            Array.Sort(order, 0, count);                                       // by page, then place
+            for (int k = 0; k < count; k++)
+            {
+                repeat[(int)(uint)order[k]] = k > 0 && (int)(order[k] >> 32) == (int)(order[k - 1] >> 32);
+            }
+
+            for (int k = 0; k < count; k++)
+            {
+                CheckIndex(pages[k], nameof(pages));
+                if (repeat[k])
+                {
+                    throw new ArgumentException($"Page {pages[k]} is named twice.", nameof(pages));
+                }
+            }
+
+            for (int k = count - 1; k >= 0; k--)
+            {
+                _pages[(int)(order[k] >> 32)].Content?.Release();
+            }
+
+            int write = 0;
+            for (int read = 0, next = 0; read < _pages.Count; read++)
+            {
+                if (next < count && (int)(order[next] >> 32) == read)
+                {
+                    next++;
+                    continue;
+                }
+
+                _pages[write++] = _pages[read];
+            }
+
+            _pages.RemoveRange(write, _pages.Count - write);
+        }
+        finally
         {
-            _pages[page].Content?.Release();
-            _pages.RemoveAt(page);
+            ArrayPool<long>.Shared.Return(order);
+            ArrayPool<bool>.Shared.Return(repeat);
         }
     }
 
@@ -322,13 +357,16 @@ internal sealed partial class PdfEditor : IDocumentEditor
     /// <summary>The face's font in the edited document, made on its first use (numbered and written when it is saved).</summary>
     public PdfWriterFont Font(IFontFace face)
     {
-        if (!_fonts.TryGetValue(face, out var font))
+        foreach (var held in _fontOrder)
         {
-            font = new PdfWriterFont(face, 0, _fontOrder.Count + 1);
-            _fonts.Add(face, font);
-            _fontOrder.Add(font);
+            if (ReferenceEquals(held.Face, face))
+            {
+                return held;
+            }
         }
 
+        var font = new PdfWriterFont(face, 0, _fontOrder.Count + 1);
+        _fontOrder.Add(font);
         return font;
     }
 
@@ -418,7 +456,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
         // With the source's pages as they were, none comes twice: no set of those met is kept.
         var numbers = new int[_pages.Count];
         var generations = new int[_pages.Count];
-        var first = changed ? new HashSet<(PdfDocument, int)>() : null;
+        var first = changed ? new PagesMet() : null;
         for (int i = 0; i < _pages.Count; i++)
         {
             var page = _pages[i];
@@ -429,7 +467,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
             }
 
             var node = page.Document.PageObject(page.Index).Node;
-            bool once = node.IsReference && (first is null || first.Add((page.Document, node.AsReference.Number)));
+            bool once = node.IsReference && (first is null || first.Add(page.Document, node.AsReference.Number));
             if (once && page.Document == _source)
             {
                 (numbers[i], generations[i]) = (node.AsReference.Number, node.AsReference.Generation);
@@ -625,12 +663,12 @@ internal sealed partial class PdfEditor : IDocumentEditor
 
             var source = copier.For(_source);
             RemoveRedacted(copier);
-            var first = new HashSet<(PdfDocument, int)>();
+            var first = new PagesMet();
             for (int i = 0; i < _pages.Count; i++)
             {
                 var page = _pages[i];
                 var node = page.Document?.PageObject(page.Index).Node ?? PdfValue.Null;
-                if (node.IsReference && first.Add((page.Document!, node.AsReference.Number)))
+                if (node.IsReference && first.Add(page.Document!, node.AsReference.Number))
                 {
                     PdfEditCopier.MapPage(copier.For(page.Document!), node.AsReference.Number, numbers[i]);
                 }
@@ -946,6 +984,28 @@ internal sealed partial class PdfEditor : IDocumentEditor
         catch (InvalidDataException e) when (!PdfLimit.Is(e))
         {
             return PdfDictionary.Empty;
+        }
+    }
+
+    // The pages met in a save, by their document (a few, found by reference) and object number (a set for each).
+    private sealed class PagesMet
+    {
+        private readonly List<(PdfDocument Document, PdfObjectSet Numbers)> _met = [];
+
+        // Whether the page `number` of `document` was not met before (it is now).
+        public bool Add(PdfDocument document, int number)
+        {
+            foreach (var (held, numbers) in _met)
+            {
+                if (ReferenceEquals(held, document))
+                {
+                    return numbers.Add(number);
+                }
+            }
+
+            var set = new PdfObjectSet(document.File.Xref.Count);
+            _met.Add((document, set));
+            return set.Add(number);
         }
     }
 

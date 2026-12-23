@@ -381,7 +381,18 @@ internal sealed partial class PdfEditor
             return 0;
         }
 
-        var placed = new Dictionary<int, int>();
+        // Each source page's first place in the result, by its index in the source (-1: not placed).
+        int length = 0;
+        foreach (var page in _pages)
+        {
+            if (page.Document == _source)
+            {
+                length = Math.Max(length, page.Index + 1);
+            }
+        }
+
+        var placed = new int[length];
+        placed.AsSpan().Fill(-1);
         for (int i = _pages.Count - 1; i >= 0; i--)
         {
             if (_pages[i].Document == _source)
@@ -392,7 +403,9 @@ internal sealed partial class PdfEditor
 
         DocumentOutline Moved(DocumentOutline item) => item with
         {
-            Destination = item.Destination is { Page: >= 0 } d ? placed.TryGetValue(d.Page, out int now) ? d with { Page = now } : null : item.Destination,
+            Destination = item.Destination is { Page: >= 0 } d
+                ? (uint)d.Page < (uint)placed.Length && placed[d.Page] is >= 0 and var now ? d with { Page = now } : null
+                : item.Destination,
             Children = [.. item.Children.Select(Moved)],
         };
 
