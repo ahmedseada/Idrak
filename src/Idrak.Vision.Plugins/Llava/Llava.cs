@@ -515,14 +515,16 @@ public sealed class ClipVisionTower : Module
         var patches = _patches.Forward(pixels).Reshape(n, d, p).Permute(0, 2, 1);                // [n, patches, d]
         var classes = Tensor.Concat([.. Enumerable.Repeat(_class, n)], 0);                       // [n, 1, d]
         var x = _preNorm.Forward(Tensor.Concat([classes, patches], 1) + _positions);
-        var states = new Dictionary<int, Tensor> { [0] = x };
+        var states = new Tensor[_layers.Length + 1];                          // by layer (0: the embeddings)
+        states[0] = x;
         for (int i = 0; i < _layers.Length; i++)
         {
             x = _layers[i].Forward(x);
             states[i + 1] = x;
         }
 
-        return indices.Count == 1 ? states[indices[0]] : Tensor.Concat([.. indices.Select(i => states[i])], 2);
+        Tensor State(int i) => (uint)i < (uint)states.Length ? states[i] : throw new KeyNotFoundException($"The given key '{i}' was not present in the dictionary.");
+        return indices.Count == 1 ? State(indices[0]) : Tensor.Concat([.. indices.Select(State)], 2);
     }
 
     /// <inheritdoc />

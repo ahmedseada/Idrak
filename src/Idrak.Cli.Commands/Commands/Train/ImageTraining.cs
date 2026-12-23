@@ -690,7 +690,7 @@ internal static class ImageTraining
             }
 
             network.Train();
-            return metric?.Compute() ?? new Dictionary<string, double> { [Accuracy] = right / (double)Math.Max(1, count) };
+            return metric?.Compute() ?? new global::Idrak.Abstraction.OrderedNames<double>((Accuracy, right / (double)Math.Max(1, count)));
         }
     }
 

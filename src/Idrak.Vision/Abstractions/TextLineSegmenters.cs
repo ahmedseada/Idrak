@@ -58,7 +58,7 @@ public sealed record LineSegmentationOptions
     public double MarkShare { get; init; } = 0.5;
 
     /// <summary>Settings of a segmenter of one's own, by name (empty for the library's).</summary>
-    public IReadOnlyDictionary<string, double> Parameters { get; init; } = new Dictionary<string, double>();
+    public IReadOnlyDictionary<string, double> Parameters { get; init; } = Idrak.Abstraction.OrderedNames<double>.Empty;
 }
 
 /// <summary>

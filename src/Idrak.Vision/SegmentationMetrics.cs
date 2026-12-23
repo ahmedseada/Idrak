@@ -120,19 +120,19 @@ public sealed class SegmentationMetrics(int classCount, int? ignoreClass = null,
     public IReadOnlyDictionary<string, double> Compute()
     {
         var score = Score();
-        var result = new Dictionary<string, double>
+        var result = new List<KeyValuePair<string, double>>(4 + classCount)
         {
-            ["miou"] = score.MeanIoU,
-            ["pixel_accuracy"] = _pixels > 0 ? score.PixelAccuracy : double.NaN,
-            ["mean_accuracy"] = score.MeanAccuracy,
-            ["fwiou"] = score.FrequencyWeightedIoU,
+            new("miou", score.MeanIoU),
+            new("pixel_accuracy", _pixels > 0 ? score.PixelAccuracy : double.NaN),
+            new("mean_accuracy", score.MeanAccuracy),
+            new("fwiou", score.FrequencyWeightedIoU),
         };
         for (int c = 0; c < classCount; c++)
         {
-            result["iou/" + CocoAveragePrecision.ClassName(classNames, c)] = score.ClassIoU[c];
+            result.Add(new("iou/" + CocoAveragePrecision.ClassName(classNames, c), score.ClassIoU[c]));
         }
 
-        return result;
+        return new Idrak.Abstraction.OrderedNames<double>(result);         // a name given again takes the later value in its place
     }
 
     /// <summary>The score of one pair.</summary>

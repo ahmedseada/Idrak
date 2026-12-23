@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak.Abstraction;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision;
@@ -31,7 +32,7 @@ public sealed class CocoAveragePrecision : IDetectionMetric
     internal const double MachineEpsilon = 2.220446049250313e-16;
 
     private readonly VisionMetricOptions _options;
-    private readonly Dictionary<int, ClassRecord> _classes = [];
+    private readonly ClassTable<ClassRecord> _classes = new();               // by class, in class order
 
     // Per class and area range: each kept detection's score (in the order pycocotools concatenates them) and its outcome
     // per threshold as bits (bit t: matched at threshold t; bit 16 + t: ignored at threshold t), and the number of truths
@@ -61,22 +62,27 @@ public sealed class CocoAveragePrecision : IDetectionMetric
     {
         ArgumentNullException.ThrowIfNull(predictions);
         ArgumentNullException.ThrowIfNull(truths);
-        var detectionsByClass = new Dictionary<int, List<Detection>>();
-        for (int i = 0; i < predictions.Count; i++)
+        // Each class of the image once (its detections and truths each in the order given: places sorted stably by class,
+        // walked in runs); each class's record is its own, so the classes' order here changes nothing.
+        int[] byDetection = ByClass(predictions.Count, i => predictions[i].Class), byTruth = ByClass(truths.Count, j => truths[j].Class);
+        int di = 0, ti = 0;
+        while (di < byDetection.Length || ti < byTruth.Length)
         {
-            (detectionsByClass.TryGetValue(predictions[i].Class, out var list) ? list : detectionsByClass[predictions[i].Class] = []).Add(predictions[i]);
-        }
+            int c = ti >= byTruth.Length || di < byDetection.Length && predictions[byDetection[di]].Class <= truths[byTruth[ti]].Class
+                ? predictions[byDetection[di]].Class : truths[byTruth[ti]].Class;
+            var dts = new List<Detection>();
+            for (; di < byDetection.Length && predictions[byDetection[di]].Class == c; di++)
+            {
+                dts.Add(predictions[byDetection[di]]);
+            }
 
-        var truthsByClass = new Dictionary<int, List<ObjectAnnotation>>();
-        foreach (var t in truths)
-        {
-            (truthsByClass.TryGetValue(t.Class, out var list) ? list : truthsByClass[t.Class] = []).Add(t);
-        }
+            var gts = new List<ObjectAnnotation>();
+            for (; ti < byTruth.Length && truths[byTruth[ti]].Class == c; ti++)
+            {
+                gts.Add(truths[byTruth[ti]]);
+            }
 
-        foreach (int c in detectionsByClass.Keys.Union(truthsByClass.Keys))
-        {
-            var record = _classes.TryGetValue(c, out var r) ? r : _classes[c] = new ClassRecord();
-            var dts = detectionsByClass.GetValueOrDefault(c) ?? [];
+            var record = _classes.GetOrAdd(c, static () => new ClassRecord());
             if (dts.Count > 1)
             {
                 // The best first, equal scores in the order given (numpy's stable mergesort), at most MaxDetections.
@@ -85,8 +91,22 @@ public sealed class CocoAveragePrecision : IDetectionMetric
                 dts = [.. order.Take(_options.MaxDetections).Select(i => dts[i])];
             }
 
-            Evaluate(record, dts, truthsByClass.GetValueOrDefault(c) ?? []);
+            Evaluate(record, dts, gts);
         }
+    }
+
+    // The places 0 .. count - 1 sorted stably by `classOf` (of one class, in the order given).
+    internal static int[] ByClass(int count, Func<int, int> classOf)
+    {
+        var places = new int[count];
+        var classes = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            (places[i], classes[i]) = (i, classOf(i));
+        }
+
+        Array.Sort(places, (a, b) => classes[a].CompareTo(classes[b]) is var c && c != 0 ? c : a.CompareTo(b));
+        return places;
     }
 
     // pycocotools' evaluateImg for one image and class, every area range, the overlaps computed once.
@@ -202,7 +222,7 @@ public sealed class CocoAveragePrecision : IDetectionMetric
     /// <inheritdoc />
     public IReadOnlyDictionary<string, double> Compute()
     {
-        var classes = _classes.Keys.Order().ToList();
+        var classes = _classes.Classes;                                     // in class order
         // [area][class][threshold]: precision at 101 recall points averaged (AP), and the final recall; NaN when no truth counts.
         var ap = new double[Areas.Length][][];
         var recall = new double[Areas.Length][][];
@@ -212,7 +232,7 @@ public sealed class CocoAveragePrecision : IDetectionMetric
             recall[a] = new double[classes.Count][];
             for (int k = 0; k < classes.Count; k++)
             {
-                (ap[a][k], recall[a][k]) = Accumulate(_classes[classes[k]], a);
+                (ap[a][k], recall[a][k]) = Accumulate(_classes.Records[k], a);
             }
         }
 
@@ -222,22 +242,22 @@ public sealed class CocoAveragePrecision : IDetectionMetric
             return valid.Count == 0 ? double.NaN : valid.Average();
         }
 
-        var result = new Dictionary<string, double>
+        var result = new List<KeyValuePair<string, double>>
         {
-            ["map"] = Mean(ap[0].SelectMany(t => t)),
-            ["map50"] = Mean(ap[0].Select(t => t[0])),
-            ["map75"] = Mean(ap[0].Select(t => t[5])),
-            ["map_small"] = Mean(ap[1].SelectMany(t => t)),
-            ["map_medium"] = Mean(ap[2].SelectMany(t => t)),
-            ["map_large"] = Mean(ap[3].SelectMany(t => t)),
-            ["mar100"] = Mean(recall[0].SelectMany(t => t)),
+            new("map", Mean(ap[0].SelectMany(t => t))),
+            new("map50", Mean(ap[0].Select(t => t[0]))),
+            new("map75", Mean(ap[0].Select(t => t[5]))),
+            new("map_small", Mean(ap[1].SelectMany(t => t))),
+            new("map_medium", Mean(ap[2].SelectMany(t => t))),
+            new("map_large", Mean(ap[3].SelectMany(t => t))),
+            new("mar100", Mean(recall[0].SelectMany(t => t))),
         };
         for (int k = 0; k < classes.Count; k++)
         {
-            result["ap/" + ClassName(_options.ClassNames, classes[k])] = Mean(ap[0][k]);
+            result.Add(new("ap/" + ClassName(_options.ClassNames, classes[k]), Mean(ap[0][k])));
         }
 
-        return result;
+        return new OrderedNames<double>(result);                           // a name given again takes the later value in its place
     }
 
     internal static string ClassName(IReadOnlyList<string>? names, int c) =>
@@ -326,7 +346,7 @@ public sealed class VocAveragePrecision : IDetectionMetric
 {
     private readonly VisionMetricOptions _options;
     private readonly bool _elevenPoints;
-    private readonly Dictionary<int, (List<(double Score, int Outcome)> Detections, int Truths)> _classes = [];
+    private readonly ClassTable<(List<(double Score, int Outcome)> Detections, int Truths)> _classes = new();   // by class, in class order
 
     /// <summary>A VOC metric with <paramref name="options"/>; <paramref name="elevenPoints"/> for VOC 2007's AP.</summary>
     public VocAveragePrecision(VisionMetricOptions? options = null, bool elevenPoints = false)
@@ -354,7 +374,7 @@ public sealed class VocAveragePrecision : IDetectionMetric
         {
             var gts = truths.Where(t => t.Class == c).ToList();
             var taken = new bool[gts.Count];
-            var entry = _classes.TryGetValue(c, out var e) ? e : ([], 0);
+            var entry = _classes.TryGet(c, out var e) ? e : ([], 0);
             entry.Truths += gts.Count(g => !g.Difficult && !g.Crowd);
             foreach (var d in predictions.Where(p => p.Class == c).Select((p, i) => (p, i)).OrderByDescending(x => x.p.Score).ThenBy(x => x.i).Select(x => x.p))
             {
@@ -379,27 +399,28 @@ public sealed class VocAveragePrecision : IDetectionMetric
                 entry.Detections.Add((d.Score, outcome));
             }
 
-            _classes[c] = entry;
+            _classes.Set(c, entry);
         }
     }
 
     /// <inheritdoc />
     public IReadOnlyDictionary<string, double> Compute()
     {
-        var perClass = new SortedDictionary<int, double>();
-        foreach (var (c, (detections, truths)) in _classes)
+        var perClass = new double[_classes.Classes.Count];                 // in class order
+        for (int k = 0; k < perClass.Length; k++)
         {
-            perClass[c] = truths == 0 ? double.NaN : AveragePrecision(detections, truths);
+            var (detections, truths) = _classes.Records[k];
+            perClass[k] = truths == 0 ? double.NaN : AveragePrecision(detections, truths);
         }
 
-        var valid = perClass.Values.Where(v => !double.IsNaN(v)).ToList();
-        var result = new Dictionary<string, double> { ["map"] = valid.Count == 0 ? double.NaN : valid.Average() };
-        foreach (var (c, ap) in perClass)
+        var valid = perClass.Where(v => !double.IsNaN(v)).ToList();
+        var result = new List<KeyValuePair<string, double>> { new("map", valid.Count == 0 ? double.NaN : valid.Average()) };
+        for (int k = 0; k < perClass.Length; k++)
         {
-            result["ap/" + CocoAveragePrecision.ClassName(_options.ClassNames, c)] = ap;
+            result.Add(new("ap/" + CocoAveragePrecision.ClassName(_options.ClassNames, _classes.Classes[k]), perClass[k]));
         }
 
-        return result;
+        return new OrderedNames<double>(result);
     }
 
     private double AveragePrecision(List<(double Score, int Outcome)> detections, int truths)
@@ -448,5 +469,80 @@ public sealed class VocAveragePrecision : IDetectionMetric
         }
 
         return sum;
+    }
+}
+
+// A metric's records by class: the classes in ascending order beside their records, found by halving (a dataset's
+// classes are tens to thousands; a class new to the table goes into its place).
+internal sealed class ClassTable<T>
+{
+    private readonly List<int> _classes = [];
+    private readonly List<T> _records = [];
+
+    // The classes, ascending.
+    public IReadOnlyList<int> Classes => _classes;
+
+    // Each class's record, in the classes' order.
+    public IReadOnlyList<T> Records => _records;
+
+    public void Clear()
+    {
+        _classes.Clear();
+        _records.Clear();
+    }
+
+    public bool TryGet(int c, out T record)
+    {
+        int at = Find(c);
+        record = at >= 0 ? _records[at] : default!;
+        return at >= 0;
+    }
+
+    // The record of `c`, made by `make` and put in its place when the table has none.
+    public T GetOrAdd(int c, Func<T> make)
+    {
+        int at = Find(c);
+        if (at >= 0)
+        {
+            return _records[at];
+        }
+
+        var made = make();
+        _classes.Insert(~at, c);
+        _records.Insert(~at, made);
+        return made;
+    }
+
+    public void Set(int c, T record)
+    {
+        int at = Find(c);
+        if (at >= 0)
+        {
+            _records[at] = record;
+        }
+        else
+        {
+            _classes.Insert(~at, c);
+            _records.Insert(~at, record);
+        }
+    }
+
+    // The place of `c`, or the complement of the place it would take.
+    private int Find(int c)
+    {
+        int low = 0, high = _classes.Count - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            int here = _classes[middle];
+            if (here == c)
+            {
+                return middle;
+            }
+
+            (low, high) = here < c ? (middle + 1, high) : (low, middle - 1);
+        }
+
+        return ~low;
     }
 }
