@@ -33,31 +33,61 @@ internal readonly record struct CmsStatusAnswer(CmsStatus Status, string Detail,
 /// responder's link) once a check, however many certificates ask about it; never kept across checks, whose trust is their own.
 /// A source is a <see cref="CmsCrl"/>, a <see cref="CmsOcsp"/> or a <see cref="CmsCertificate"/> (verified by its issuer's key).
 /// </summary>
+/// <summary>Identities for the parsed lists, responses and certificates, unique in the process: what to sort them by.</summary>
+internal static class CmsSerials
+{
+    private static long s_next;
+
+    public static long Next() => Interlocked.Increment(ref s_next);
+}
+
 internal sealed class CmsVerifications
 {
-    [ThreadStatic]
-    private static int t_made;
+    // The (source, signer) pairs verified, by their identities (CmsSerials), sorted and searched by halving: a hostile file
+    // chooses how many lists, responses and certificates a check meets, so no lookup walks them.
+    private readonly List<(long Source, long Signer, string? Result)> _done = [];
 
-    private readonly Dictionary<(object Source, CmsCertificate Signer), string?> _done = [];
-
-    /// <summary>How many signatures of sources this thread has verified (a test reads it around one check).</summary>
-    public static int Made
-    {
-        get => t_made;
-        set => t_made = value;
-    }
+    /// <summary>How many signatures of sources this check has verified (a test reads it through the check).</summary>
+    public int Made { get; private set; }
 
     /// <summary>Why <paramref name="signer"/>'s key does not verify <paramref name="source"/> (null when it does), verified the first time only.</summary>
     public string? Verify(object source, CmsCertificate signer)
     {
-        if (!_done.TryGetValue((source, signer), out string? found))
+        long key = IdentityOf(source);
+        int low = 0, high = _done.Count - 1;
+        while (low <= high)
         {
-            found = Counted(source, signer);
-            _done[(source, signer)] = found;
+            int middle = low + ((high - low) >> 1);
+            var (s, k, result) = _done[middle];
+            int order = s != key ? s.CompareTo(key) : k.CompareTo(signer.Identity);
+            if (order == 0)
+            {
+                return result;
+            }
+
+            if (order < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
         }
 
+        Made++;
+        string? found = Counted(source, signer);
+        _done.Insert(low, (key, signer.Identity, found));
         return found;
     }
+
+    private static long IdentityOf(object source) => source switch
+    {
+        CmsCrl crl => crl.Identity,
+        CmsOcsp ocsp => ocsp.Identity,
+        CmsCertificate certificate => certificate.Identity,
+        _ => throw new ArgumentException($"{source.GetType().Name} is not a source a check verifies", nameof(source)),
+    };
 
     /// <summary>Verifies through <paramref name="verified"/> when a check gives one, else once, here.</summary>
     public static string? Once(CmsVerifications? verified, object source, CmsCertificate signer) =>
@@ -65,7 +95,6 @@ internal sealed class CmsVerifications
 
     private static string? Counted(object source, CmsCertificate signer)
     {
-        t_made++;
         return source switch
         {
             CmsCrl crl => crl.VerifyWith(signer),
@@ -259,6 +288,9 @@ internal sealed class CmsCrl
 {
     /// <summary>Every revocation reason (ReasonFlags' bits 1, keyCompromise, to 8, aACompromise).</summary>
     public const int AllReasons = 0x1FE;
+
+    /// <summary>The list's identity in this process (CmsSerials): what a check keys its verifications by.</summary>
+    public long Identity { get; } = CmsSerials.Next();
 
     private readonly List<ReadOnlyMemory<byte>> _issuers = [];                // the entries' certificates' issuers, the list's own first
     private readonly Dictionary<(int Issuer, BigInteger Serial), (DateTimeOffset Date, int? Reason)> _revoked = [];
@@ -656,6 +688,9 @@ internal sealed class CmsCrl
 internal sealed class CmsOcsp
 {
     private CmsOcsp(ReadOnlyMemory<byte> raw) => Raw = raw;
+
+    /// <summary>The response's identity in this process (CmsSerials): what a check keys its verifications by.</summary>
+    public long Identity { get; } = CmsSerials.Next();
 
     public ReadOnlyMemory<byte> Raw { get; }
 

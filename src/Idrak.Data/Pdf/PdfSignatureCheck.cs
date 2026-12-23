@@ -75,6 +75,7 @@ internal static class PdfSignatureCheck
         steps.Add(stampStep);
         steps.Add(revocations.Step(path, at));
         steps.Add(new SignatureCheckStep(SignatureCheck.Changes, entry.Changes.Changes != DocumentSignatureChanges.NotAllowed, entry.Changes.Detail));
+        entry.LastVerifications = revocations.Verified;
         return new SignatureCheck(steps) { Policies = policies };
     }
 

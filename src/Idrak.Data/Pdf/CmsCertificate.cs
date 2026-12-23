@@ -19,6 +19,9 @@ internal sealed class CmsCertificate
     // Key usage bits (RFC 5280, 4.2.1.3).
     public const int DigitalSignature = 0, NonRepudiation = 1, KeyCertSign = 5, CrlSign = 6;
 
+    /// <summary>The certificate's identity in this process (CmsSerials): what a check keys its verifications by.</summary>
+    public long Identity { get; } = CmsSerials.Next();
+
     private readonly byte[] _raw;
     private X509Certificate2? _certificate;
     private byte[]? _sha256;

@@ -24,7 +24,7 @@ internal sealed class CmsRevocationCheck
     private readonly long _maxBytes;
     private readonly CmsVerifications _verified = new();
     private readonly List<CmsCertificate> _asking = new(4);
-    private HashSet<object>? _fetched;
+    private int _ownOcsps, _ownCrls;                               // the sources the check was given: those after them were fetched
 
     public CmsRevocationCheck(IEnumerable<CmsCrl> crls, IEnumerable<CmsOcsp> ocsps, List<string> notes, IReadOnlyList<CmsCertificate> pool, SignatureCheckOptions options,
         long maxBytes)
@@ -36,7 +36,11 @@ internal sealed class CmsRevocationCheck
 
         _ocsps.AddRange(ocsps);
         (_notes, _pool, _options, _maxBytes) = (notes, pool, options, maxBytes);
+        (_ownOcsps, _ownCrls) = (_ocsps.Count, _crls.Count);
     }
+
+    /// <summary>How many signatures of sources the check has verified.</summary>
+    public int Verified => _verified.Made;
 
     private void Add(CmsCrl crl) => (crl.IsDelta ? _deltas : _crls).Add(crl);
 
@@ -149,7 +153,7 @@ internal sealed class CmsRevocationCheck
         var tally = new Tally();
         for (int i = 0; i < _ocsps.Count; i++)
         {
-            if (tally.Add(_ocsps[i].StatusOf(certificate, issuer, at, _options.FreshnessGrace, _verified), _fetched?.Contains(_ocsps[i]) == true))
+            if (tally.Add(_ocsps[i].StatusOf(certificate, issuer, at, _options.FreshnessGrace, _verified), i >= _ownOcsps))
             {
                 return (CmsStatus.Revoked, tally.Revoked!, false, tally.Online);
             }
@@ -157,7 +161,7 @@ internal sealed class CmsRevocationCheck
 
         for (int i = 0; i < _crls.Count; i++)
         {
-            if (tally.Add(ListStatus(_crls[i], certificate, issuer, anchor, at), _fetched?.Contains(_crls[i]) == true))
+            if (tally.Add(ListStatus(_crls[i], certificate, issuer, anchor, at), i >= _ownCrls))
             {
                 return (CmsStatus.Revoked, tally.Revoked!, false, tally.Online);
             }
@@ -302,8 +306,7 @@ internal sealed class CmsRevocationCheck
                     Body = CmsRevocation.Request(certificate, issuer), Timeout = _options.Timeout, MaxResponseBytes = _maxBytes,
                 });
                 var parsed = CmsOcsp.Parse(answer);
-                _ocsps.Add(parsed);
-                (_fetched ??= []).Add(parsed);
+                _ocsps.Add(parsed);                                        // after the check's own: fetched
 
                 return $"asked {address}";
             }
@@ -318,8 +321,7 @@ internal sealed class CmsRevocationCheck
             try
             {
                 var list = CmsCrl.Parse(Get(address));
-                Add(list);
-                (_fetched ??= []).Add(list);
+                Add(list);                                                 // after the check's own: fetched
 
                 // The list's deltas (the certificate's and the list's freshest-CRL addresses): a delta that cannot be had
                 // leaves the complete list's answer.
@@ -329,7 +331,6 @@ internal sealed class CmsRevocationCheck
                     {
                         var fetched = CmsCrl.Parse(Get(delta));
                         Add(fetched);
-                        (_fetched ??= []).Add(fetched);
                     }
                     catch (Exception e) when (Failed(e))
                     {

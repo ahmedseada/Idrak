@@ -418,11 +418,10 @@ internal abstract partial class Tests
         // five times between the timestamp authority's path and the signer's; the next check verifies them again.
         using var document = PdfEditOpen(File.ReadAllBytes(PdfEditSample("pades-blt").Path), "pades-blt");
         var signature = document.Signatures[0];
-        CmsVerifications.Made = 0;
         var first = signature.Check(pki.Trust() with { RequireRevocation = true });
-        int once = CmsVerifications.Made;
+        int once = document.SignatureEntries[0].LastVerifications;
         var second = signature.Check(pki.Trust() with { RequireRevocation = true });
-        int again = CmsVerifications.Made - once;
+        int again = document.SignatureEntries[0].LastVerifications;
         Check(first.Valid && second.Valid && once == 3 && again == 3, $"the sources' signatures verified {once} times in a check and {again} in the next (3 each expected): {PdfDescribe(first)}");
     }
 

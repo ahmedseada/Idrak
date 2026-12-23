@@ -15,6 +15,9 @@ internal sealed class PdfSignatureEntry
 {
     public required PdfSignatureContext Context { get; init; }
 
+    /// <summary>How many signatures of revocation sources the entry's last check verified (a test reads it).</summary>
+    public int LastVerifications { get; set; }
+
     public required string Field { get; init; }
 
     public required PdfDictionary Dictionary { get; init; }
@@ -249,6 +252,7 @@ internal static class PdfSignatures
 
         entries.Sort((a, b) => a.SignedEnd.CompareTo(b.SignedEnd));
         var certifying = entries.FirstOrDefault(e => e.Certification);
+        document.SignatureEntries = entries;                                // in the signatures' order (a test reads their checks' counts)
         var result = new List<DocumentSignature>(entries.Count);
         for (int k = 0; k < entries.Count; k++)
         {

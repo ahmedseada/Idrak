@@ -182,6 +182,9 @@ internal sealed partial class PdfDocument : IDocument
     /// The signatures (D12): every signature field's signature, in the order they were made, each with its byte range read
     /// against the file, what changed after it, and its check (<see cref="PdfSignatureCheck"/>); found on the first call.
     /// </summary>
+    /// <summary>The signatures' entries, in the order of <see cref="Signatures"/> (read with them).</summary>
+    internal IReadOnlyList<PdfSignatureEntry> SignatureEntries { get; set; } = [];
+
     public IReadOnlyList<DocumentSignature> Signatures
     {
         get
