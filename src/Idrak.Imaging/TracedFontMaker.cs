@@ -69,12 +69,13 @@ internal sealed class TracedFontMaker : IFontMaker
     internal const string ThreadsKey = "threads";
 
     // The forms a ligature's components take inside a whole of each form: the first, the middle ones, the last.
-    private static readonly Dictionary<string, (string First, string Middle, string Last)> LigatureForms = new(StringComparer.Ordinal)
+    private static (string First, string Middle, string Last)? LigatureForms(string form) => form switch
     {
-        ["isol"] = ("init", "medi", "fina"),
-        ["init"] = ("init", "medi", "medi"),
-        ["medi"] = ("medi", "medi", "medi"),
-        ["fina"] = ("medi", "medi", "fina"),
+        "isol" => ("init", "medi", "fina"),
+        "init" => ("init", "medi", "medi"),
+        "medi" => ("medi", "medi", "medi"),
+        "fina" => ("medi", "medi", "fina"),
+        _ => null,
     };
 
     private static readonly string Own = string.Join(", ", UnitsKey, SideBearingKey, JoinedFormsKey, InkShareKey, LineGapKey, SpaceKey, ScriptsKey, LigatureFeatureKey, AlternatesKey,
@@ -187,8 +188,7 @@ internal sealed class TracedFontMaker : IFontMaker
         }
 
         // The glyphs by role, in the order their first was found: the first fill, then the others.
-        var groups = new Dictionary<(string Text, string? Form), List<int>>();
-        var order = new List<(string Text, string? Form)>();
+        var keyed = new List<((string Text, string? Form) Key, int Glyph)>(found.Count);
         for (int i = 0; i < found.Count; i++)
         {
             if (outlines[i].IsEmpty)
@@ -197,40 +197,38 @@ internal sealed class TracedFontMaker : IFontMaker
                 continue;
             }
 
-            var key = (roles[i].Text, roles[i].Form);
-            if (!groups.TryGetValue(key, out var fills))
-            {
-                groups[key] = fills = [];
-                order.Add(key);
-            }
-
-            fills.Add(i);
+            keyed.Add(((roles[i].Text, roles[i].Form), i));
         }
+
+        var table = new RoleTable(keyed);
+        var groups = table.Groups;
 
         // Which roles a font map can shape: plain characters and marks, a plain letter's positional forms, ligatures whose
         // letters have the forms they take.
-        var usable = new Dictionary<(string Text, string? Form), string?>();       // the role and why it is not usable (null: it is)
-        foreach (var key in order)
+        var usable = new string?[table.Count];                                  // by role: why it is not usable (null: it is)
+        for (int r = 0; r < table.Count; r++)
         {
-            var role = roles[groups[key][0]];
-            usable[key] = role.Codes.Length == 1
+            var role = roles[groups[r][0]];
+            usable[r] = role.Codes.Length == 1
                 ? role.Form is null ? null
                 : role.Mark ? "a mark takes no joining form"
                 : !FontMap.Forms.Contains(role.Form) ? $"'{role.Form}' is not a positional form a font map shapes ({string.Join(", ", FontMap.Forms)})"
-                : groups.ContainsKey((role.Text, null)) ? null : "the character has no plain glyph its forms are substituted from"
+                : table.IndexOf(role.Text, null) >= 0 ? null : "the character has no plain glyph its forms are substituted from"
                 : null;
         }
 
-        var components = new Dictionary<(string Text, string? Form), FontMapComponent[]>();
-        foreach (var key in order.Where(k => roles[groups[k][0]].Codes.Length > 1))
+        var components = new FontMapComponent[]?[table.Count];                // by role: a ligature's components
+        for (int r = 0; r < table.Count; r++)
         {
-            var role = roles[groups[key][0]];
-            var (parts, why) = Components(role, groups, roles);
-            usable[key] = why;
-            if (parts is not null)
+            var role = roles[groups[r][0]];
+            if (role.Codes.Length <= 1)
             {
-                components[key] = parts;
+                continue;
             }
+
+            var (parts, why) = Components(role, table, roles);
+            usable[r] = why;
+            components[r] = parts;
         }
 
         // The face: each usable role's fills added (the plain glyph of a character by its code, every other glyph by id).
@@ -246,12 +244,12 @@ internal sealed class TracedFontMaker : IFontMaker
             builder.Name(kind, value);
         }
 
-        var ids = new Dictionary<(string Text, string? Form), List<int>>();
+        var ids = new List<int>?[table.Count];                                 // by role: the glyph ids made (null: none)
         var made = new List<(int Index, MadeGlyph Glyph)>(found.Count);
-        foreach (var key in order)
+        for (int r = 0; r < table.Count; r++)
         {
-            var fills = groups[key];
-            if (usable[key] is { } why)
+            var fills = groups[r];
+            if (usable[r] is { } why)
             {
                 fills.ForEach(i => leftOut.Add(new GlyphLeftOut(found[i].Text, found[i].Form, why)));
                 continue;
@@ -275,21 +273,22 @@ internal sealed class TracedFontMaker : IFontMaker
                 made.Add((i, new MadeGlyph(glyph, found[i].Text, found[i].Form, k)));
             }
 
-            ids[key] = glyphs;
+            ids[r] = glyphs;
         }
 
         // A space when none was written: no ink, its advance measured (or set); a no-break space shares it.
-        if (!ids.ContainsKey((" ", null)))
+        bool Made(string text) => table.IndexOf(text, null) is int at && at >= 0 && ids[at] is not null;
+        if (!Made(" "))
         {
             int space = builder.Add(' ', GlyphOutline.Empty, metrics.Space);
-            if (!ids.ContainsKey(("\u00A0", null)))
+            if (!Made("\u00A0"))
             {
                 builder.Map(0xA0, space);
             }
         }
 
         var face = builder.Build();
-        var map = FontMap.Parse(MapJson(request, own, metrics, order, roles, groups, ids, components, inks), $"{family} (made)");
+        var map = FontMap.Parse(MapJson(request, own, metrics, table, roles, ids, components, inks), $"{family} (made)");
         made.Sort((a, b) => a.Index.CompareTo(b.Index));
         return new MadeFont(Apply(face, map), map, metrics, [.. made.Select(m => m.Glyph)], leftOut);
     }
@@ -362,7 +361,7 @@ internal sealed class TracedFontMaker : IFontMaker
     // A ligature's components, each its letter in the form it takes inside the whole (by the ligature's form: a name the
     // rule reads, or each component's form between '+'; none: the letters' plain glyphs); null and why when one of its
     // letters has no plain glyph or not that form.
-    private static (FontMapComponent[]? Parts, string? Why) Components(Role role, Dictionary<(string Text, string? Form), List<int>> groups, Role[] roles)
+    private static (FontMapComponent[]? Parts, string? Why) Components(Role role, RoleTable table, Role[] roles)
     {
         int n = role.Codes.Length;
         var forms = new string?[n];
@@ -378,7 +377,7 @@ internal sealed class TracedFontMaker : IFontMaker
 
                 each.CopyTo(forms, 0);
             }
-            else if (LigatureForms.TryGetValue(form, out var rule))
+            else if (LigatureForms(form) is { } rule)
             {
                 for (int c = 0; c < n; c++)
                 {
@@ -401,12 +400,13 @@ internal sealed class TracedFontMaker : IFontMaker
                 return (null, $"'{forms[c]}' is not a positional form a font map shapes ({string.Join(", ", FontMap.Forms)})");
             }
 
-            if (!groups.TryGetValue((letter, null), out var plain) || roles[plain[0]].Mark)
+            int plain = table.IndexOf(letter, null);
+            if (plain < 0 || roles[table.Groups[plain][0]].Mark)
             {
                 return (null, $"its letter U+{role.Codes[c]:X4} has no plain glyph");
             }
 
-            if (part is not null && !groups.ContainsKey((letter, part)))
+            if (part is not null && table.IndexOf(letter, part) < 0)
             {
                 return (null, $"its letter U+{role.Codes[c]:X4} has no {part} form");
             }
@@ -419,10 +419,10 @@ internal sealed class TracedFontMaker : IFontMaker
 
     // The font map of the face, as JSON: the letters by their plain glyph and forms, the marks with their place, the
     // ligatures, the alternates, the anchors and the characters measured for the drawn glyphs.
-    private static ReadOnlyMemory<byte> MapJson(FontMakerRequest request, Settings own, MadeFontMetrics metrics, List<(string Text, string? Form)> order, Role[] roles,
-        Dictionary<(string Text, string? Form), List<int>> groups, Dictionary<(string Text, string? Form), List<int>> ids,
-        Dictionary<(string Text, string? Form), FontMapComponent[]> components, InkStats?[] inks)
+    private static ReadOnlyMemory<byte> MapJson(FontMakerRequest request, Settings own, MadeFontMetrics metrics, RoleTable table, Role[] roles,
+        List<int>?[] ids, FontMapComponent[]?[] components, InkStats?[] inks)
     {
+        var groups = table.Groups;
         static string Id(int glyph) => "#" + glyph.ToString(CultureInfo.InvariantCulture);
         static string Code(int code) => string.Create(CultureInfo.InvariantCulture, $"U+{code:X4}");
 
@@ -440,16 +440,16 @@ internal sealed class TracedFontMaker : IFontMaker
 
             w.WriteEndArray();
 
-            bool IsMark((string Text, string? Form) key) => roles[groups[key][0]].Mark;
+            bool IsMark(int r) => roles[groups[r][0]].Mark;
             w.WriteStartObject("letters");
             int letters = 0;
-            foreach (var key in order.Where(k => k.Form is null && ids.ContainsKey(k) && roles[groups[k][0]].Codes.Length == 1 && !IsMark(k)))
+            foreach (int key in Enumerable.Range(0, table.Count).Where(k => table.Keys[k].Form is null && ids[k] is not null && roles[groups[k][0]].Codes.Length == 1 && !IsMark(k)))
             {
                 w.WriteStartObject(Code(roles[groups[key][0]].Codes[0]));
-                w.WriteString("isol", Id(ids[key][0]));
+                w.WriteString("isol", Id(ids[key]![0]));
                 foreach (string form in FontMap.Forms.Skip(1))
                 {
-                    if (ids.TryGetValue((key.Text, form), out var formed))
+                    if (table.IndexOf(table.Keys[key].Text, form) is int at && at >= 0 && ids[at] is { } formed)
                     {
                         w.WriteString(form, Id(formed[0]));
                     }
@@ -465,7 +465,7 @@ internal sealed class TracedFontMaker : IFontMaker
                 throw new ArgumentException("A font is made from characters: the glyphs given hold marks and nothing else (a font map shapes letters).");
             }
 
-            var marks = order.Where(k => ids.ContainsKey(k) && IsMark(k)).ToList();
+            var marks = Enumerable.Range(0, table.Count).Where(k => ids[k] is not null && IsMark(k)).ToList();
             if (marks.Count > 0)
             {
                 w.WriteStartObject("marks");
@@ -475,7 +475,7 @@ internal sealed class TracedFontMaker : IFontMaker
                     var ink = inks[groups[key][0]];
                     bool above = ink is { } i && (i.MinY + i.MaxY) / 2 >= metrics.XHeight / 2.0;
                     w.WriteStartObject(Code(roles[groups[key][0]].Codes[0]));
-                    w.WriteString("glyph", Id(ids[key][0]));
+                    w.WriteString("glyph", Id(ids[key]![0]));
                     w.WriteString("place", above ? "above" : "below");
                     w.WriteEndObject();
                 }
@@ -483,7 +483,7 @@ internal sealed class TracedFontMaker : IFontMaker
                 w.WriteEndObject();
             }
 
-            var ligatures = order.Where(k => ids.ContainsKey(k) && components.ContainsKey(k)).ToList();
+            var ligatures = Enumerable.Range(0, table.Count).Where(k => ids[k] is not null && components[k] is not null).ToList();
             if (ligatures.Count > 0)
             {
                 w.WriteStartArray("ligatures");
@@ -492,27 +492,27 @@ internal sealed class TracedFontMaker : IFontMaker
                     w.WriteStartObject();
                     w.WriteString("feature", own.LigatureFeature);
                     w.WriteStartArray("components");
-                    foreach (var part in components[key])
+                    foreach (var part in components[key]!)
                     {
                         w.WriteStringValue(part.ToString());
                     }
 
                     w.WriteEndArray();
-                    w.WriteString("glyph", Id(ids[key][0]));
+                    w.WriteString("glyph", Id(ids[key]![0]));
                     w.WriteEndObject();
                 }
 
                 w.WriteEndArray();
             }
 
-            var alternates = order.Where(k => ids.TryGetValue(k, out var g) && g.Count > 1).ToList();
+            var alternates = Enumerable.Range(0, table.Count).Where(k => ids[k] is { Count: > 1 }).ToList();
             if (alternates.Count > 0)
             {
                 w.WriteStartObject("alternates");
                 foreach (var key in alternates)
                 {
-                    w.WriteStartArray(Id(ids[key][0]));
-                    foreach (int glyph in ids[key].Skip(1))
+                    w.WriteStartArray(Id(ids[key]![0]));
+                    foreach (int glyph in ids[key]!.Skip(1))
                     {
                         w.WriteStringValue(Id(glyph));
                     }
@@ -558,6 +558,85 @@ internal sealed class TracedFontMaker : IFontMaker
 
     // A glyph's role: its text (composed), its code points, its form (null: plain) and whether it is a combining mark.
     private readonly record struct Role(string Text, int[] Codes, string? Form, bool Mark);
+
+    // The roles of the glyphs traced, each once, by an index in the order its first glyph was found, with its glyphs in
+    // order; a role is found by its text and form by halving its keys sorted (ordinal; no form first).
+    private sealed class RoleTable
+    {
+        private readonly int[] _sorted;                                       // the roles' indices, by key
+
+        public RoleTable(List<((string Text, string? Form) Key, int Glyph)> keyed)
+        {
+            var at = new int[keyed.Count];
+            for (int i = 0; i < at.Length; i++)
+            {
+                at[i] = i;
+            }
+
+            Array.Sort(at, (a, b) => Compare(keyed[a].Key, keyed[b].Key) is var c and not 0 ? c : a.CompareTo(b));
+            var runs = new List<(int First, (string Text, string? Form) Key, List<int> Glyphs)>();
+            for (int k = 0; k < at.Length; k++)
+            {
+                var (key, glyph) = keyed[at[k]];
+                if (k > 0 && Compare(key, keyed[at[k - 1]].Key) == 0)
+                {
+                    runs[^1].Glyphs.Add(glyph);
+                }
+                else
+                {
+                    runs.Add((at[k], key, [glyph]));
+                }
+            }
+
+            runs.Sort((a, b) => a.First.CompareTo(b.First));                      // the order the roles' first glyphs were found
+            Keys = [.. runs.Select(r => r.Key)];
+            Groups = [.. runs.Select(r => r.Glyphs)];
+            _sorted = new int[Keys.Length];
+            for (int i = 0; i < _sorted.Length; i++)
+            {
+                _sorted[i] = i;
+            }
+
+            Array.Sort(_sorted, (a, b) => Compare(Keys[a], Keys[b]));
+        }
+
+        // Each role's text and form, by index.
+        public (string Text, string? Form)[] Keys { get; }
+
+        // Each role's glyphs (indices of the glyphs traced), in the order found.
+        public List<int>[] Groups { get; }
+
+        public int Count => Keys.Length;
+
+        // The index of the role of `text` and `form`, or -1.
+        public int IndexOf(string text, string? form)
+        {
+            int low = 0, high = _sorted.Length - 1;
+            while (low <= high)
+            {
+                int middle = (low + high) >>> 1;
+                int order = Compare(Keys[_sorted[middle]], (text, form));
+                if (order == 0)
+                {
+                    return _sorted[middle];
+                }
+
+                if (order < 0)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+
+            return -1;
+        }
+
+        private static int Compare((string Text, string? Form) a, (string Text, string? Form) b) =>
+            string.CompareOrdinal(a.Text, b.Text) is var c and not 0 ? c : string.CompareOrdinal(a.Form, b.Form);
+    }
 
     // The settings read once from a maker's options.
     private sealed class Settings : FontMakerSettings

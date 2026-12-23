@@ -65,7 +65,7 @@ internal sealed class TrueTypeFont
     private readonly int _recordCount;
     private readonly bool _hinting;
     private readonly GlyphRecords.Layout?[] _layouts;
-    private readonly Dictionary<int, (int Points, int Contours, int Depth)> _flattened = [];
+    private (int Points, int Contours, int Depth)?[]? _flattened;      // by glyph: a composite's sizes, once known
     private bool[]? _kept;
 
     public TrueTypeFont(IFontFace face, FontWriteOptions options)
@@ -134,7 +134,8 @@ internal sealed class TrueTypeFont
             return kept;
         }
 
-        var glyphs = new HashSet<int> { 0 };
+        var glyphs = new GlyphBits(_count);
+        glyphs.Add(0);
         foreach (int g in _options.Glyphs)
         {
             if ((uint)g >= (uint)_count)
@@ -147,10 +148,10 @@ internal sealed class TrueTypeFont
 
         if (_options.KeepLayout)
         {
-            LayoutClosure.Close(_face.Table("GSUB"), glyphs, _count);
+            LayoutClosure.Close(_face.Table("GSUB"), glyphs);
         }
 
-        var pending = new Queue<int>(glyphs.Order());
+        var pending = new Queue<int>(glyphs.ToArray());
         var parts = new List<int>();
         while (pending.TryDequeue(out int g))
         {
@@ -463,7 +464,7 @@ internal sealed class TrueTypeFont
     // A composite's points and contours with its parts resolved, and how deep its parts nest (1: parts that are simple).
     private (int Points, int Contours, int Depth) Flattened(int g, int depth)
     {
-        if (_flattened.TryGetValue(g, out var known))
+        if (_flattened is not null && (uint)g < (uint)_flattened.Length && _flattened[g] is { } known)
         {
             return known;
         }
@@ -495,7 +496,9 @@ internal sealed class TrueTypeFont
             deepest = Math.Max(deepest, d);
         }
 
-        return _flattened[g] = (points, contours, deepest + 1);
+        _flattened ??= new (int, int, int)?[_recordCount];                 // g is below it: a glyph past the records returned above
+        _flattened[g] = (points, contours, deepest + 1);
+        return (points, contours, deepest + 1);
     }
 
     private byte[] Maxp(Written[] glyphs)
@@ -576,13 +579,15 @@ internal sealed class TrueTypeFont
         w.U16(0);
         w.U16(encodings.Count);
         int at = 4 + 8 * encodings.Count;
-        var placed = new Dictionary<byte[], int>(ReferenceEqualityComparer.Instance);
+        var placed = new List<(byte[] Table, int Offset)>();                  // each subtable once, by reference (two or three)
         var order = new List<byte[]>();
         foreach (var (platform, encoding, table) in encodings)
         {
-            if (!placed.TryGetValue(table, out int offset))
+            int found = placed.FindIndex(p => ReferenceEquals(p.Table, table));
+            int offset = found >= 0 ? placed[found].Offset : at;
+            if (found < 0)
             {
-                placed[table] = offset = at;
+                placed.Add((table, at));
                 at += table.Length;
                 order.Add(table);
             }
@@ -777,15 +782,29 @@ internal sealed class TrueTypeFont
         }
 
         var sorted = records.OrderBy(r => r.Platform).ThenBy(r => r.Encoding).ThenBy(r => r.Language).ThenBy(r => r.Id).ToList();
-        var strings = new FontBuffer();
-        var stored = new Dictionary<string, int>(StringComparer.Ordinal);
-        var places = new List<(int Offset, int Length)>(sorted.Count);
-        foreach (var r in sorted)
+        // Each string stored once, where it first comes: the records sorted by their bytes (then by place) name, for each,
+        // the first record of the same bytes.
+        var byBytes = new int[sorted.Count];
+        for (int i = 0; i < byBytes.Length; i++)
         {
-            string key = Encoding.Latin1.GetString(r.Text);
-            if (!stored.TryGetValue(key, out int offset))
+            byBytes[i] = i;
+        }
+
+        Array.Sort(byBytes, (a, b) => sorted[a].Text.AsSpan().SequenceCompareTo(sorted[b].Text) is var c and not 0 ? c : a.CompareTo(b));
+        var first = new int[sorted.Count];
+        for (int k = 0; k < byBytes.Length; k++)
+        {
+            first[byBytes[k]] = k > 0 && sorted[byBytes[k]].Text.AsSpan().SequenceEqual(sorted[byBytes[k - 1]].Text) ? first[byBytes[k - 1]] : byBytes[k];
+        }
+
+        var strings = new FontBuffer();
+        var places = new List<(int Offset, int Length)>(sorted.Count);
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            var r = sorted[i];
+            int offset = first[i] < i ? places[first[i]].Offset : strings.Length;
+            if (first[i] == i)
             {
-                stored[key] = offset = strings.Length;
                 strings.Bytes(r.Text);
             }
 
@@ -839,10 +858,14 @@ internal sealed class TrueTypeFont
         }
 
         var used = new HashSet<string>(names.OfType<string>(), StringComparer.Ordinal);
-        var firstCode = new Dictionary<int, int>();
+        var firstCode = new int[_count];                                     // by glyph: its first code, -1 for none
+        Array.Fill(firstCode, -1);
         foreach (var (code, glyph) in characters)
         {
-            firstCode.TryAdd(glyph, code);
+            if ((uint)glyph < (uint)firstCode.Length && firstCode[glyph] < 0)
+            {
+                firstCode[glyph] = code;
+            }
         }
 
         for (int g = 0; g < _count; g++)
@@ -852,7 +875,7 @@ internal sealed class TrueTypeFont
                 continue;
             }
 
-            string name = firstCode.TryGetValue(g, out int c) ? (c <= 0xFFFF ? $"uni{c:X4}" : $"u{c:X}") : $"glyph{g}";
+            string name = firstCode[g] is int c and >= 0 ? (c <= 0xFFFF ? $"uni{c:X4}" : $"u{c:X}") : $"glyph{g}";
             for (int k = 1; !used.Add(name); k++)
             {
                 name = k == 1 ? $"glyph{g}" : $"glyph{g}.{k}";
@@ -930,14 +953,14 @@ internal sealed class TrueTypeFont
 
         var widths = advances.Where(a => a > 0).ToList();
         BinaryPrimitives.WriteInt16BigEndian(o[2..], (short)(widths.Count == 0 ? 0 : (int)Math.Floor(widths.Average() + 0.5)));
-        var codes = characters.Select(c => c.Code).ToHashSet();
+        int[] codes = FontRanges.SortedOnce(characters.Select(c => c.Code));
         var (r1, r2, r3, r4) = FontRanges.Unicode(codes);
         BinaryPrimitives.WriteUInt32BigEndian(o[42..], r1);
         BinaryPrimitives.WriteUInt32BigEndian(o[46..], r2);
         BinaryPrimitives.WriteUInt32BigEndian(o[50..], r3);
         BinaryPrimitives.WriteUInt32BigEndian(o[54..], r4);
-        BinaryPrimitives.WriteUInt16BigEndian(o[64..], (ushort)(codes.Count == 0 ? 0 : Math.Min(codes.Min(), 0xFFFF)));
-        BinaryPrimitives.WriteUInt16BigEndian(o[66..], (ushort)(codes.Count == 0 ? 0 : Math.Min(codes.Max(), 0xFFFF)));
+        BinaryPrimitives.WriteUInt16BigEndian(o[64..], (ushort)(codes.Length == 0 ? 0 : Math.Min(codes[0], 0xFFFF)));
+        BinaryPrimitives.WriteUInt16BigEndian(o[66..], (ushort)(codes.Length == 0 ? 0 : Math.Min(codes[^1], 0xFFFF)));
         var (c1, c2) = FontRanges.CodePages(codes);
         BinaryPrimitives.WriteUInt32BigEndian(o[78..], c1);
         BinaryPrimitives.WriteUInt32BigEndian(o[82..], c2);
@@ -1057,8 +1080,51 @@ internal static class FontRanges
         (0xE0000, 0xE007F, 92), (0xE0100, 0xE01EF, 91), (0xF0000, 0xFFFFD, 90), (0x100000, 0x10FFFD, 90),
     ];
 
+    /// <summary>The values sorted, each once.</summary>
+    internal static int[] SortedOnce(IEnumerable<int> values)
+    {
+        var list = values.ToList();
+        list.Sort();
+        int kept = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (kept == 0 || list[i] != list[kept - 1])
+            {
+                list[kept++] = list[i];
+            }
+        }
+
+        list.RemoveRange(kept, list.Count - kept);
+        return [.. list];
+    }
+
+    // Whether `sorted` (ascending, each once) holds `value`, found by halving.
+    private static bool Holds(int[] sorted, int value)
+    {
+        int low = 0, high = sorted.Length - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle] == value)
+            {
+                return true;
+            }
+
+            if (sorted[middle] < value)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>ulUnicodeRange1 to 4: the bit of every block a code point falls in, and bit 57 for any past the basic plane.</summary>
-    public static (uint, uint, uint, uint) Unicode(HashSet<int> codes)
+    public static (uint, uint, uint, uint) Unicode(int[] codes)
     {
         Span<uint> bits = stackalloc uint[4];
         bits.Clear();
@@ -1097,18 +1163,18 @@ internal static class FontRanges
     /// ulCodePageRange1 and 2 from the characters (the rule FontForge and fontTools use: a code page's telling character,
     /// with ASCII and box drawing where it asks for them); Latin 1 when none is found.
     /// </summary>
-    public static (uint, uint) CodePages(HashSet<int> codes)
+    public static (uint, uint) CodePages(int[] codes)
     {
         Span<uint> bits = stackalloc uint[2];
         bits.Clear();
         bool ascii = true;
         for (int c = 0x20; c < 0x7E && ascii; c++)
         {
-            ascii = codes.Contains(c);
+            ascii = Holds(codes, c);
         }
 
-        bool lines = codes.Contains('┤'), root = codes.Contains('√');
-        bool Has(char c) => codes.Contains(c);
+        bool lines = Holds(codes, '┤'), root = Holds(codes, '√');
+        bool Has(char c) => Holds(codes, c);
         if (Has('Þ') && ascii)
         {
             Set(bits, 0);

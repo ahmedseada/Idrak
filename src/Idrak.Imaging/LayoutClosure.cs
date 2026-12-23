@@ -17,30 +17,33 @@ internal sealed class LayoutClosure
     private const int MaxNesting = 64;
 
     private readonly ReadOnlyMemory<byte> _table;
-    private readonly HashSet<int> _glyphs;
-    private readonly int _glyphCount, _lookupList;
-    private readonly Dictionary<int, (int Count, HashSet<int> Covered)> _done = [];
-    private readonly Dictionary<int, bool> _nonOneToOne = [];
+    private readonly GlyphBits _glyphs;
+    private readonly int _glyphCount, _lookupList, _lookupCount;
+    private readonly (int Count, GlyphBits? Covered)[] _done;          // by lookup index: the glyphs it was run on since the set had Count
+    private readonly sbyte[] _nonOneToOne;                              // by lookup index: 1 it can change the glyph count, -1 not, 0 not asked yet
 
-    private LayoutClosure(ReadOnlyMemory<byte> table, HashSet<int> glyphs, int glyphCount)
+    private LayoutClosure(ReadOnlyMemory<byte> table, GlyphBits glyphs)
     {
         _table = table;
         _glyphs = glyphs;
-        _glyphCount = glyphCount;
+        _glyphCount = glyphs.Bound;
         _lookupList = Bytes.U16(table.Span, 8);
+        _lookupCount = _lookupList == 0 ? 0 : Bytes.U16(table.Span, _lookupList);
+        _done = new (int, GlyphBits?)[_lookupCount];
+        _nonOneToOne = new sbyte[_lookupCount];
     }
 
     private ReadOnlySpan<byte> T => _table.Span;
 
-    /// <summary>Adds to <paramref name="glyphs"/> every glyph (below <paramref name="glyphCount"/>) the GSUB table <paramref name="gsub"/> can make from them.</summary>
-    public static void Close(ReadOnlyMemory<byte> gsub, HashSet<int> glyphs, int glyphCount)
+    /// <summary>Adds to <paramref name="glyphs"/> every glyph (below its bound, the font's glyph count) the GSUB table <paramref name="gsub"/> can make from them.</summary>
+    public static void Close(ReadOnlyMemory<byte> gsub, GlyphBits glyphs)
     {
         if (gsub.Length < 10)
         {
             return;
         }
 
-        var closure = new LayoutClosure(gsub, glyphs, glyphCount);
+        var closure = new LayoutClosure(gsub, glyphs);
         int[] lookups = closure.FeatureLookups();
         while (true)
         {
@@ -66,19 +69,19 @@ internal sealed class LayoutClosure
     {
         var t = T;
         int scriptList = Bytes.U16(t, 4), featureList = Bytes.U16(t, 6);
-        var features = new SortedSet<int>();
+        var features = new bool[0x10000];                                   // by feature index, walked in order
         void LanguageSystem(int at)
         {
             int required = Bytes.U16(T, at + 2);
             if (required != 0xFFFF)
             {
-                features.Add(required);
+                features[required] = true;
             }
 
             int count = Bytes.U16(T, at + 4);
             for (int i = 0; i < count; i++)
             {
-                features.Add(Bytes.U16(T, at + 6 + 2 * i));
+                features[Bytes.U16(T, at + 6 + 2 * i)] = true;
             }
         }
 
@@ -101,20 +104,20 @@ internal sealed class LayoutClosure
             }
         }
 
-        var lookups = new SortedSet<int>();
+        var lookups = new bool[0x10000];                                    // by lookup index, walked in order
         void Feature(int at)
         {
             int count = Bytes.U16(T, at + 2);
             for (int i = 0; i < count; i++)
             {
-                lookups.Add(Bytes.U16(T, at + 4 + 2 * i));
+                lookups[Bytes.U16(T, at + 4 + 2 * i)] = true;
             }
         }
 
         int featureCount = featureList == 0 ? 0 : Bytes.U16(t, featureList);
-        foreach (int f in features)
+        for (int f = 0; f < featureCount; f++)
         {
-            if (f < featureCount)
+            if (features[f])
             {
                 Feature(featureList + Bytes.U16(t, featureList + 2 + 6 * f + 4));
             }
@@ -135,7 +138,7 @@ internal sealed class LayoutClosure
                 int at = variations + substitution, count = Bytes.U16(t, at + 4);
                 for (int i = 0; i < count; i++)
                 {
-                    if (features.Contains(Bytes.U16(t, at + 6 + 6 * i)) && Bytes.U32(t, at + 6 + 6 * i + 2) is int alternate and > 0)
+                    if (features[Bytes.U16(t, at + 6 + 6 * i)] && Bytes.U32(t, at + 6 + 6 * i + 2) is int alternate and > 0)
                     {
                         Feature(at + alternate);
                     }
@@ -143,7 +146,16 @@ internal sealed class LayoutClosure
             }
         }
 
-        return [.. lookups];
+        var listed = new List<int>();
+        for (int l = 0; l < lookups.Length; l++)
+        {
+            if (lookups[l])
+            {
+                listed.Add(l);
+            }
+        }
+
+        return [.. listed];
     }
 
     // The lookup's table offset and its subtables' offsets and types (an extension's unwrapped).
@@ -151,7 +163,7 @@ internal sealed class LayoutClosure
     {
         var t = T;
         var list = new List<(int, int)>();
-        if (_lookupList == 0 || index >= Bytes.U16(t, _lookupList))
+        if (index >= _lookupCount)
         {
             return list;
         }
@@ -176,37 +188,47 @@ internal sealed class LayoutClosure
     // Whether the lookup can change the number of glyphs (multiple, ligature and contextual substitutions).
     private bool NonOneToOne(int index)
     {
-        if (!_nonOneToOne.TryGetValue(index, out bool answer))
+        if ((uint)index >= (uint)_lookupCount)
         {
-            answer = Subtables(index).Exists(s => s.Type is 2 or 4 or 5 or 6);
-            _nonOneToOne[index] = answer;
+            return false;                                                   // no such lookup: no subtables
         }
 
-        return answer;
+        if (_nonOneToOne[index] == 0)
+        {
+            _nonOneToOne[index] = Subtables(index).Exists(s => s.Type is 2 or 4 or 5 or 6) ? (sbyte)1 : (sbyte)-1;
+        }
+
+        return _nonOneToOne[index] > 0;
     }
 
-    // One lookup over `current` (null: every glyph there is), each lookup once for the glyphs it was given since the set
-    // last grew.
-    private void Lookup(int index, HashSet<int>? current, int depth)
+    // One lookup over `current` (sorted, each glyph once; null: every glyph there is), each lookup once for the glyphs it
+    // was given since the set last grew.
+    private void Lookup(int index, int[]? current, int depth)
     {
-        if (depth > MaxNesting)
+        if (depth > MaxNesting || (uint)index >= (uint)_lookupCount)
+        {
+            return;                                                         // past the nesting, or no such lookup (no subtables)
+        }
+
+        current ??= _glyphs.ToArray();
+        var (count, covered) = _done[index];
+        if (covered is null)
+        {
+            covered = new GlyphBits(_glyphCount);
+            _done[index] = (_glyphs.Count, covered);
+        }
+        else if (count != _glyphs.Count)
+        {
+            covered.Clear();
+            _done[index] = (_glyphs.Count, covered);
+        }
+
+        if (covered.HoldsAll(current))
         {
             return;
         }
 
-        current ??= [.. _glyphs];
-        if (!_done.TryGetValue(index, out var done) || done.Count != _glyphs.Count)
-        {
-            done = (_glyphs.Count, new HashSet<int>());
-            _done[index] = done;
-        }
-
-        if (current.IsSubsetOf(done.Covered))
-        {
-            return;
-        }
-
-        done.Covered.UnionWith(current);
+        covered.AddAll(current);
         foreach (var (type, at) in Subtables(index))
         {
             Subtable(type, at, current, depth);
@@ -221,7 +243,7 @@ internal sealed class LayoutClosure
         }
     }
 
-    private void Subtable(int type, int at, HashSet<int> current, int depth)
+    private void Subtable(int type, int at, int[] current, int depth)
     {
         var t = T;
         int format = Bytes.U16(t, at);
@@ -232,7 +254,7 @@ internal sealed class LayoutClosure
                     int delta = Bytes.I16(t, at + 4), count = Bytes.U16(t, at + 4);
                     foreach (var (index, glyph) in Coverage(at + Bytes.U16(t, at + 2)))
                     {
-                        if (!current.Contains(glyph))
+                        if (!Has(current, glyph))
                         {
                             continue;
                         }
@@ -256,7 +278,7 @@ internal sealed class LayoutClosure
                     int count = Bytes.U16(t, at + 4);
                     foreach (var (index, glyph) in Coverage(at + Bytes.U16(t, at + 2)))
                     {
-                        if (index < count && current.Contains(glyph))
+                        if (index < count && Has(current, glyph))
                         {
                             int sequence = at + Bytes.U16(T, at + 6 + 2 * index), n = Bytes.U16(T, sequence);
                             for (int k = 0; k < n; k++)
@@ -274,7 +296,7 @@ internal sealed class LayoutClosure
                     int count = Bytes.U16(t, at + 4);
                     foreach (var (index, glyph) in Coverage(at + Bytes.U16(t, at + 2)))
                     {
-                        if (index >= count || !current.Contains(glyph))
+                        if (index >= count || !Has(current, glyph))
                         {
                             continue;
                         }
@@ -310,7 +332,7 @@ internal sealed class LayoutClosure
     }
 
     // GSUB 8: the substitutes of the covered glyphs here, when every backtrack and lookahead coverage can match.
-    private void Reverse(int at, HashSet<int> current)
+    private void Reverse(int at, int[] current)
     {
         var t = T;
         if (Bytes.U16(t, at) != 1)
@@ -318,7 +340,7 @@ internal sealed class LayoutClosure
             return;
         }
 
-        var indices = Coverage(at + Bytes.U16(t, at + 2)).Where(c => current.Contains(c.Glyph)).Select(c => c.Index).ToList();
+        var indices = Coverage(at + Bytes.U16(t, at + 2)).Where(c => Has(current, c.Glyph)).Select(c => c.Index).ToList();
         if (indices.Count == 0)
         {
             return;
@@ -352,7 +374,7 @@ internal sealed class LayoutClosure
     }
 
     // GSUB 5 and 6 (contextual and chained contextual), formats 1 to 3.
-    private void Context(int at, bool chain, HashSet<int> current, int depth)
+    private void Context(int at, bool chain, int[] current, int depth)
     {
         var t = T;
         int format = Bytes.U16(t, at);
@@ -361,7 +383,7 @@ internal sealed class LayoutClosure
             int count = Bytes.U16(t, at + 4);
             foreach (var (index, glyph) in Coverage(at + Bytes.U16(t, at + 2)))
             {
-                int setOffset = index < count && current.Contains(glyph) ? Bytes.U16(T, at + 6 + 2 * index) : 0;
+                int setOffset = index < count && Has(current, glyph) ? Bytes.U16(T, at + 6 + 2 * index) : 0;
                 if (setOffset == 0)
                 {
                     continue;
@@ -382,7 +404,7 @@ internal sealed class LayoutClosure
                         continue;
                     }
 
-                    Apply(rule.Records, rule.Input.Length + 1, seq => seq == 0 ? new HashSet<int> { glyph } : seq - 1 < rule.Input.Length ? new HashSet<int> { rule.Input[seq - 1] } : null, depth);
+                    Apply(rule.Records, rule.Input.Length + 1, seq => seq == 0 ? [glyph] : seq - 1 < rule.Input.Length ? [rule.Input[seq - 1]] : null, depth);
                 }
             }
 
@@ -394,13 +416,13 @@ internal sealed class LayoutClosure
             int coverage = at + Bytes.U16(t, at + 2);
             int backtrackClasses = chain ? Offset(at, at + 4) : 0, inputClasses = Offset(at, at + (chain ? 6 : 4)), lookaheadClasses = chain ? Offset(at, at + 8) : 0;
             int count = Bytes.U16(t, at + (chain ? 10 : 6)), sets = at + (chain ? 12 : 8);
-            var here = Coverage(coverage).Where(c => current.Contains(c.Glyph)).Select(c => c.Glyph).ToHashSet();
-            if (here.Count == 0)
+            int[] here = SortedOnce(Coverage(coverage).Where(c => Has(current, c.Glyph)).Select(c => c.Glyph));
+            if (here.Length == 0)
             {
                 return;
             }
 
-            foreach (int cls in here.Select(g => Bytes.Class(T, inputClasses, g)).Distinct().Order())
+            foreach (int cls in SortedOnce(here.Select(g => Bytes.Class(T, inputClasses, g))))
             {
                 int setOffset = cls < count ? Bytes.U16(T, sets + 2 * cls) : 0;
                 if (setOffset == 0)
@@ -480,42 +502,43 @@ internal sealed class LayoutClosure
         }
     }
 
-    private void Format3(int[] backtrack, int[] input, int[] lookahead, (int Sequence, int Lookup)[] records, HashSet<int> current, int depth)
+    private void Format3(int[] backtrack, int[] input, int[] lookahead, (int Sequence, int Lookup)[] records, int[] current, int depth)
     {
         if (input.Length == 0)
         {
             return;
         }
 
-        var here = Coverage(input[0]).Where(c => current.Contains(c.Glyph)).Select(c => c.Glyph).ToHashSet();
-        if (here.Count == 0 || !backtrack.All(Intersects) || !input.All(Intersects) || !lookahead.All(Intersects))
+        int[] here = SortedOnce(Coverage(input[0]).Where(c => Has(current, c.Glyph)).Select(c => c.Glyph));
+        if (here.Length == 0 || !backtrack.All(Intersects) || !input.All(Intersects) || !lookahead.All(Intersects))
         {
             return;
         }
 
         Apply(records, input.Length, seq => seq == 0 ? here
-            : seq < input.Length ? Coverage(input[seq]).Where(c => _glyphs.Contains(c.Glyph)).Select(c => c.Glyph).ToHashSet() : null, depth);
+            : seq < input.Length ? SortedOnce(Coverage(input[seq]).Where(c => _glyphs.Contains(c.Glyph)).Select(c => c.Glyph)) : null, depth);
     }
 
     // A rule's nested lookups, in order, each on the glyphs its place can hold; a place an earlier lookup there may have
     // changed the length before (multiple, ligature, contextual) takes every glyph.
-    private void Apply((int Sequence, int Lookup)[] records, int inputLength, Func<int, HashSet<int>?> place, int depth)
+    private void Apply((int Sequence, int Lookup)[] records, int inputLength, Func<int, int[]?> place, int depth)
     {
-        var chaos = new HashSet<int>();
+        var chaos = new bool[inputLength + 1];                              // by place: changed before (a place past the input never is)
         foreach (var (sequence, lookup) in records)
         {
-            HashSet<int>? glyphs = chaos.Contains(sequence) ? null : place(sequence);
-            if (!chaos.Contains(sequence) && glyphs is null)
+            bool chaotic = (uint)sequence <= (uint)inputLength && chaos[sequence];
+            int[]? glyphs = chaotic ? null : place(sequence);
+            if (!chaotic && glyphs is null)
             {
                 continue;                                                       // a place past the rule's input: a damaged rule
             }
 
-            chaos.Add(sequence);
+            chaos[sequence] = true;
             if (NonOneToOne(lookup))
             {
                 for (int s = sequence; s <= inputLength; s++)
                 {
-                    chaos.Add(s);
+                    chaos[s] = true;
                 }
             }
 
@@ -635,7 +658,7 @@ internal sealed class LayoutClosure
     private bool Intersects(int coverage) => Coverage(coverage).Exists(c => _glyphs.Contains(c.Glyph));
 
     // Whether some glyph of `glyphs` has class `cls` (class 0: no class) in the class definition at `at` (0: none, every glyph class 0).
-    private bool ClassHas(int at, int cls, HashSet<int> glyphs)
+    private bool ClassHas(int at, int cls, GlyphBits glyphs)
     {
         foreach (int g in glyphs)
         {
@@ -648,9 +671,10 @@ internal sealed class LayoutClosure
         return false;
     }
 
-    private HashSet<int> OfClass(int at, HashSet<int> glyphs, int cls)
+    // The glyphs of `glyphs` (sorted, each once) of class `cls`, in their order.
+    private int[] OfClass(int at, int[] glyphs, int cls)
     {
-        var set = new HashSet<int>();
+        var set = new List<int>();
         foreach (int g in glyphs)
         {
             if (Bytes.Class(T, at, g) == cls)
@@ -659,7 +683,65 @@ internal sealed class LayoutClosure
             }
         }
 
-        return set;
+        return [.. set];
+    }
+
+    // The glyphs of the set of class `cls`, ascending.
+    private int[] OfClass(int at, GlyphBits glyphs, int cls)
+    {
+        var set = new List<int>();
+        foreach (int g in glyphs)
+        {
+            if (Bytes.Class(T, at, g) == cls)
+            {
+                set.Add(g);
+            }
+        }
+
+        return [.. set];
+    }
+
+    // Whether `sorted` (ascending, each once) holds `glyph`, found by halving.
+    private static bool Has(int[] sorted, int glyph)
+    {
+        int low = 0, high = sorted.Length - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) >>> 1;
+            if (sorted[middle] == glyph)
+            {
+                return true;
+            }
+
+            if (sorted[middle] < glyph)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return false;
+    }
+
+    // The values sorted, each once.
+    private static int[] SortedOnce(IEnumerable<int> values)
+    {
+        var list = values.ToList();
+        list.Sort();
+        int kept = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (kept == 0 || list[i] != list[kept - 1])
+            {
+                list[kept++] = list[i];
+            }
+        }
+
+        list.RemoveRange(kept, list.Count - kept);
+        return [.. list];
     }
 
     // The longest context of one table's lookups.

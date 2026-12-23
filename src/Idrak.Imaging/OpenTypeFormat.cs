@@ -248,13 +248,29 @@ internal sealed class OpenTypeFace : IFontFace
     {
         if (_groups is { } groups)
         {
-            var codes = new SortedSet<int>();
+            // The groups' ranges (clipped to the last code point) sorted by start and joined where they overlap or touch,
+            // so each code is listed once however the groups repeat (a font chooses them).
+            var ranges = new List<(uint Start, uint End)>(groups.Length);
             foreach (var (start, end, _) in groups)
             {
-                for (uint c = start; c <= Math.Min(end, 0x10FFFFu); c++)
+                uint last = Math.Min(end, 0x10FFFFu);
+                if (start <= last)
+                {
+                    ranges.Add((start, last));
+                }
+            }
+
+            ranges.Sort((a, b) => a.Start.CompareTo(b.Start));
+            var codes = new List<int>();
+            long next = 0;                                                  // the first code not listed yet
+            foreach (var (start, end) in ranges)
+            {
+                for (long c = Math.Max(start, next); c <= end; c++)
                 {
                     codes.Add((int)c);
                 }
+
+                next = Math.Max(next, (long)end + 1);
             }
 
             return [.. codes];
