@@ -16,27 +16,114 @@ namespace Idrak.Data;
 /// <summary>Reads data files into rows.</summary>
 public static class DataFiles
 {
-    internal static readonly Dictionary<string, string> CodeLanguages = new(StringComparer.OrdinalIgnoreCase)
+    // The source files' extensions and each one's language, in the table's order (the code format's extensions).
+    private static readonly (string Extension, string Language)[] CodeTable =
+    [
+        (".cs", "csharp"), (".csx", "csharp"), (".razor", "razor"), (".cshtml", "razor"), (".xaml", "xml"),
+        (".csproj", "xml"), (".props", "xml"), (".ts", "typescript"), (".tsx", "typescript"), (".mts", "typescript"),
+        (".cts", "typescript"), (".js", "javascript"), (".jsx", "javascript"), (".mjs", "javascript"),
+        (".cjs", "javascript"), (".html", "html"), (".htm", "html"), (".css", "css"), (".scss", "scss"),
+        (".sass", "sass"), (".less", "less"), (".py", "python"), (".java", "java"), (".kt", "kotlin"), (".go", "go"),
+        (".rs", "rust"), (".rb", "ruby"), (".php", "php"), (".c", "c"), (".h", "c"), (".cpp", "cpp"), (".cc", "cpp"),
+        (".hpp", "cpp"), (".swift", "swift"), (".scala", "scala"), (".fs", "fsharp"), (".vb", "vb"), (".sql", "sql"),
+        (".sh", "shell"), (".ps1", "powershell"), (".yml", "yaml"), (".yaml", "yaml"), (".xml", "xml"),
+        (".toml", "toml"), (".dockerfile", "dockerfile"), (".vue", "vue"), (".svelte", "svelte"), (".dart", "dart"),
+        (".lua", "lua"),
+    ];
+
+    // The extensions, in the table's order.
+    internal static readonly string[] CodeExtensions = [.. CodeTable.Select(e => e.Extension)];
+
+    // The extensions of eight characters at most packed (Packed), sorted, with each one's language.
+    private static readonly (ulong[] Keys, string[] Languages) CodeKeys = PackedTable();
+
+    // The language of a source file's extension (case ignored as ordinal comparison ignores it: the table's extensions are
+    // ASCII, and no other character equals an ASCII one ignoring case), or null for an extension the table does not hold.
+    internal static string? CodeLanguage(ReadOnlySpan<char> extension)
     {
-        [".cs"] = "csharp", [".csx"] = "csharp", [".razor"] = "razor", [".cshtml"] = "razor", [".xaml"] = "xml", [".csproj"] = "xml", [".props"] = "xml",
-        [".ts"] = "typescript", [".tsx"] = "typescript", [".mts"] = "typescript", [".cts"] = "typescript",
-        [".js"] = "javascript", [".jsx"] = "javascript", [".mjs"] = "javascript", [".cjs"] = "javascript",
-        [".html"] = "html", [".htm"] = "html", [".css"] = "css", [".scss"] = "scss", [".sass"] = "sass", [".less"] = "less",
-        [".py"] = "python", [".java"] = "java", [".kt"] = "kotlin", [".go"] = "go", [".rs"] = "rust", [".rb"] = "ruby", [".php"] = "php",
-        [".c"] = "c", [".h"] = "c", [".cpp"] = "cpp", [".cc"] = "cpp", [".hpp"] = "cpp", [".swift"] = "swift", [".scala"] = "scala",
-        [".fs"] = "fsharp", [".vb"] = "vb", [".sql"] = "sql", [".sh"] = "shell", [".ps1"] = "powershell", [".yml"] = "yaml", [".yaml"] = "yaml",
-        [".xml"] = "xml", [".toml"] = "toml", [".dockerfile"] = "dockerfile", [".vue"] = "vue", [".svelte"] = "svelte", [".dart"] = "dart", [".lua"] = "lua",
-    };
+        if (extension.Length > 8)
+        {
+            return extension.Equals(".dockerfile", StringComparison.OrdinalIgnoreCase) ? "dockerfile" : null;   // the one longer
+        }
+
+        if (Packed(extension) is not { } key)
+        {
+            return null;
+        }
+
+        var keys = CodeKeys.Keys;
+        int lo = 0, hi = keys.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (int)((uint)(lo + hi) >> 1);
+            if (keys[mid] == key)
+            {
+                return CodeKeys.Languages[mid];
+            }
+
+            if (keys[mid] < key)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return null;
+    }
+
+    // An extension of eight characters at most as a number: each character's ASCII lower case a byte, the first highest,
+    // the rest zero; null when one is not ASCII or is U+0000 (so a shorter one could match), as no key holds such.
+    private static ulong? Packed(ReadOnlySpan<char> extension)
+    {
+        ulong key = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            char c = i < extension.Length ? extension[i] : '\0';
+            if (i < extension.Length && (c is '\0' or > '\x7F'))
+            {
+                return null;
+            }
+
+            key = key << 8 | (byte)(c is >= 'A' and <= 'Z' ? c | 0x20 : c);
+        }
+
+        return key;
+    }
+
+    private static (ulong[] Keys, string[] Languages) PackedTable()
+    {
+        var packed = CodeTable.Where(e => e.Extension.Length <= 8).Select(e => (Key: Packed(e.Extension)!.Value, e.Language)).ToArray();
+        Array.Sort(packed, static (a, b) => a.Key.CompareTo(b.Key));
+        return ([.. packed.Select(e => e.Key)], [.. packed.Select(e => e.Language)]);
+    }
 
     /// <summary>
     /// The language a source file of <paramref name="path"/>'s extension is in, as the <c>code</c> format labels its rows
     /// ("csharp", "typescript", "python", …: a table of file extensions, data with no behaviour for any language), or null
     /// for an extension the table does not hold.
     /// </summary>
-    public static string? LanguageOf(string path) => CodeLanguages.TryGetValue(Path.GetExtension(path), out var language) ? language : null;
+    public static string? LanguageOf(string path) => CodeLanguage(Path.GetExtension(path.AsSpan()));
 
-    // The folders reading skips (ReadOptions.SkippedFolders), as a set ignoring case.
-    private static HashSet<string> Skipped(ReadOptions options) => new(options.SkippedFolders ?? ReadOptions.DefaultSkippedFolders, StringComparer.OrdinalIgnoreCase);
+    // The folders reading skips (ReadOptions.SkippedFolders), walked in order, case ignored.
+    private static Func<string, bool> Skipped(ReadOptions options)
+    {
+        var folders = options.SkippedFolders ?? ReadOptions.DefaultSkippedFolders;
+        return name =>
+        {
+            foreach (string folder in folders)
+            {
+                if (folder.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+    }
 
     private static readonly IDataFileFormat JsonLinesFormat = new BuiltIn(nameof(DataFormat.JsonLines), [".jsonl", ".ndjson"], (open, path, _) => JsonLines(open, path));
     private static readonly IDataFileFormat JsonFormat = new BuiltIn(nameof(DataFormat.Json), [".json"], Json);
@@ -44,7 +131,7 @@ public static class DataFiles
     private static readonly IDataFileFormat TsvFormat = new BuiltIn(nameof(DataFormat.Tsv), [".tsv"], (open, _, options) => Delimited(open, '\t', options));
     private static readonly IDataFileFormat ParquetFormat = new BuiltIn(nameof(DataFormat.Parquet), [".parquet"], (open, _, options) => ParquetRows(open, options)) { Kind = DataFileKind.Binary };
     private static readonly IDataFileFormat TextFormat = new BuiltIn(nameof(DataFormat.Text), [".txt", ".text", ".md", ".markdown", ".rst"], Text);
-    private static readonly IDataFileFormat CodeFormat = new BuiltIn(nameof(DataFormat.Code), [.. CodeLanguages.Keys], Code) { Kind = DataFileKind.Code };
+    private static readonly IDataFileFormat CodeFormat = new BuiltIn(nameof(DataFormat.Code), [.. CodeExtensions], Code) { Kind = DataFileKind.Code };
 
     /// <summary>The library's data file formats, in the order of <see cref="DataFormat"/>: JsonLines, Json, Csv, Tsv, Parquet, Text, Code.</summary>
     public static IReadOnlyList<IDataFileFormat> Formats { get; } = Array.AsReadOnly([JsonLinesFormat, JsonFormat, CsvFormat, TsvFormat, ParquetFormat, TextFormat, CodeFormat]);
@@ -151,7 +238,7 @@ public static class DataFiles
             ".tsv" => TsvFormat,
             ".parquet" => ParquetFormat,
             ".txt" or ".text" or ".md" or ".markdown" or ".rst" => TextFormat,
-            _ => CodeLanguages.GetAlternateLookup<ReadOnlySpan<char>>().ContainsKey(extension) ? CodeFormat : null,
+            _ => CodeLanguage(extension) is not null ? CodeFormat : null,
         };
     }
 
@@ -206,7 +293,7 @@ public static class DataFiles
             string folder = pending.Pop();
             foreach (var sub in Directory.EnumerateDirectories(folder))
             {
-                if (!skipped.Contains(Path.GetFileName(sub)))
+                if (!skipped(Path.GetFileName(sub)))
                 {
                     pending.Push(sub);
                 }
@@ -266,7 +353,7 @@ public static class DataFiles
         var skipped = Skipped(options);
         bool Wanted(string name)
         {
-            if (match is not null && !match.IsMatch(name) && !match.IsMatch(Path.GetFileName(name)) || name.Split('/').Any(skipped.Contains))
+            if (match is not null && !match.IsMatch(name) && !match.IsMatch(Path.GetFileName(name)) || name.Split('/').Any(skipped))
             {
                 return false;
             }
@@ -912,7 +999,7 @@ public static class DataFiles
         {
             ["text"] = text,
             ["path"] = path,
-            ["language"] = CodeLanguages.TryGetValue(Path.GetExtension(path), out var language) ? language : "text",
+            ["language"] = CodeLanguage(Path.GetExtension(path.AsSpan())) ?? "text",
         };
     }
 
