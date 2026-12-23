@@ -309,6 +309,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
         progress?.Report(files.Count);
 
         var filters = RowFilters.ToList();
+        using var run = new CodeRun();                                         // the families' views of the files, for this run only
         var state = new RunState(options.MaxTasks);
         var reports = new JsonArray();
         var byLanguages = new List<(string Key, IReadOnlyList<CodeSourceFile> Files)>();   // one list per language set, walked (case ignored)
@@ -350,7 +351,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             }
 
             report.Files = mine.Count;
-            var familySource = source with { Root = root, Files = mine };
+            var familySource = source with { Root = root, Files = mine, Run = run };
             try
             {
                 await WriteRowsAsync(family, familySource, output, filters, report, progress, stop.Token).ConfigureAwait(false);
@@ -364,6 +365,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
             report.Finish();
         }
 
+        run.Dispose();                                                         // the run's views dropped before the manifest
         cancellationToken.ThrowIfCancellationRequested();
         stopped ??= state.Full ? "max tasks" : null;
         TryDelete(Path.Combine(output, ".staging"));

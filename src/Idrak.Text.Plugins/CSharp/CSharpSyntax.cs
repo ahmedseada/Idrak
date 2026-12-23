@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -53,7 +54,8 @@ internal sealed record CSharpTestEntry(string Name, CSharpTestKind Kind, SyntaxN
 /// </summary>
 internal sealed class CSharpSyntax
 {
-    private static readonly HashSet<string> TestAttributes = new(StringComparer.Ordinal) { "Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod" };
+    // The test frameworks' attributes that mark a test.
+    private static bool IsTestAttribute(string name) => name is "Fact" or "Theory" or "Test" or "TestCase" or "TestMethod" or "DataTestMethod";
 
     private static readonly CSharpParseOptions Options = new(LanguageVersion.Preview, DocumentationMode.Parse);
 
@@ -75,7 +77,7 @@ internal sealed class CSharpSyntax
                 case MethodDeclarationSyntax method when method.Body is not null || method.ExpressionBody is not null:
                     var found = new CSharpMethod(method, method.Identifier.ValueText, TypePath(method), NamespacePath(method));
                     methods.Add(found);
-                    if (method.AttributeLists.SelectMany(l => l.Attributes).Any(a => TestAttributes.Contains(AttributeName(a))))
+                    if (method.AttributeLists.SelectMany(l => l.Attributes).Any(a => IsTestAttribute(AttributeName(a))))
                     {
                         tests.Add(new CSharpTestEntry(found.FullName, CSharpTestKind.Attribute, (SyntaxNode?)method.Body ?? method.ExpressionBody!, method.Identifier.ValueText));
                     }
@@ -107,30 +109,21 @@ internal sealed class CSharpSyntax
     public static IReadOnlyList<string> CalledNames(SyntaxNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
-        var names = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        void Add(string name)
-        {
-            if (seen.Add(name))
-            {
-                names.Add(name);
-            }
-        }
-
+        var names = new NamesOnce();
         if (node is IdentifierNameSyntax group)
         {
-            Add(group.Identifier.ValueText);                                 // a method group: the method it names
+            names.Add(group.Identifier.ValueText);                           // a method group: the method it names
         }
 
         foreach (var invocation in node.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
         {
             if (Called(invocation.Expression) is { } name)
             {
-                Add(name);
+                names.Add(name);
             }
         }
 
-        return names;
+        return names.Take();
     }
 
     private static string? Called(ExpressionSyntax expression) => expression switch
@@ -266,5 +259,81 @@ internal sealed class CSharpSyntax
         ArgumentNullException.ThrowIfNull(method);
         var bare = method.WithAttributeLists(default).WithBody(null).WithExpressionBody(null).WithSemicolonToken(default).WithoutTrivia();
         return bare.NormalizeWhitespace().ToString().Trim();
+    }
+}
+
+// Names collected as they are found into a pooled buffer, then each kept once in the order first found: their places
+// sorted once by (name, place), the first place of each name kept, those put back in order. Not quadratic in a body's
+// calls; Take returns the buffers.
+internal sealed class NamesOnce
+{
+    private string[] _found = ArrayPool<string>.Shared.Rent(64);
+    private int _count;
+
+    public void Add(string name)
+    {
+        if (_count == _found.Length)
+        {
+            var bigger = ArrayPool<string>.Shared.Rent(_count * 2);
+            _found.AsSpan(0, _count).CopyTo(bigger);
+            ArrayPool<string>.Shared.Return(_found, clearArray: true);
+            _found = bigger;
+        }
+
+        _found[_count++] = name;
+    }
+
+    public void AddRange(IEnumerable<string> names)
+    {
+        foreach (string name in names)
+        {
+            Add(name);
+        }
+    }
+
+    // Each name once, in the order first found; the buffers go back to the pool.
+    public List<string> Take()
+    {
+        var found = _found;
+        int n = _count;
+        int[] places = ArrayPool<int>.Shared.Rent(Math.Max(n, 1));
+        try
+        {
+            var span = places.AsSpan(0, n);
+            for (int i = 0; i < n; i++)
+            {
+                span[i] = i;
+            }
+
+            span.Sort(new ByNameThenPlace(found));
+            int kept = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (kept == 0 || !string.Equals(found[span[i]], found[span[kept - 1]], StringComparison.Ordinal))
+                {
+                    span[kept++] = span[i];
+                }
+            }
+
+            span[..kept].Sort();
+            var names = new List<string>(kept);
+            foreach (int place in span[..kept])
+            {
+                names.Add(found[place]);
+            }
+
+            return names;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(places);
+            ArrayPool<string>.Shared.Return(found, clearArray: true);
+            (_found, _count) = ([], 0);
+        }
+    }
+
+    private readonly struct ByNameThenPlace(string[] found) : IComparer<int>
+    {
+        public int Compare(int x, int y) => string.CompareOrdinal(found[x], found[y]) is var c and not 0 ? c : x.CompareTo(y);
     }
 }

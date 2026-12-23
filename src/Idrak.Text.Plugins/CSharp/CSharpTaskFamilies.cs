@@ -133,11 +133,9 @@ public static class CSharpTaskFamilies
 }
 
 // A C# repository as the families see it: its files read and parsed once per walk (shared by both families through the
-// list of files the extractor gives them), each file's project, the tests and the methods they reach.
+// extractor's run, CodeSource.Run), each file's project, the tests and the methods they reach.
 internal sealed class CSharpRepository
 {
-    private static readonly ConditionalWeakTable<IReadOnlyList<CodeSourceFile>, CSharpRepository> Cache = new();
-
     internal sealed record SourceFile(string Path, CSharpSyntax Syntax, Project? Project)
     {
         public bool IsTest => Project?.IsTest ?? false;
@@ -148,31 +146,49 @@ internal sealed class CSharpRepository
     internal sealed record Test(SourceFile File, CSharpTestEntry Entry, string RunProject, IReadOnlyList<string> Reached);
 
     private readonly string _root;
-    private readonly Dictionary<string, (SourceFile File, CSharpMethod Method)?> _unique = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Test>> _reaching = new(StringComparer.Ordinal);
+    // The source methods' names sorted (ordinal), each with its method when it is the only one of that name.
+    private readonly (string Name, (SourceFile File, CSharpMethod Method)? Only)[] _unique;
+
+    // (name, test) for every name each test reaches, sorted by name, the tests of a name in the order they were read.
+    private readonly (string Name, Test Test)[] _reaching;
 
     private CSharpRepository(CodeSource source)
     {
         _root = Path.GetFullPath(source.Root);
         var files = source.Files.Count > 0 ? source.Files : CodeExtractor.Walk(source);
-        var projects = new Dictionary<string, Project?>(StringComparer.OrdinalIgnoreCase);
+        var projects = new List<(string Folder, Project? Project)>();             // each folder's project as read, walked (case ignored)
         var parsed = new List<SourceFile>();
+        string? lastFolder = null;                                                // the walk gives a folder's files together
+        Project? lastProject = null;
         foreach (var file in files.Where(f => f.Language == CSharpLanguagePlugin.LanguageName && f.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
         {
             string full = Path.Combine(_root, file.Path);
-            parsed.Add(new SourceFile(file.Path, CSharpSyntax.Read(File.ReadAllBytes(full)), ProjectOf(Path.GetDirectoryName(full)!, projects)));
+            var syntax = CSharpSyntax.Read(File.ReadAllBytes(full));
+            string folder = Path.GetDirectoryName(full)!;
+            if (lastFolder is null || !string.Equals(folder, lastFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                (lastFolder, lastProject) = (folder, ProjectOf(folder, projects));
+            }
+
+            parsed.Add(new SourceFile(file.Path, syntax, lastProject));
         }
 
         Files = parsed;
         SourceMethods = [.. parsed.Where(f => !f.IsTest).SelectMany(f => f.Syntax.Methods.Select(m => (f, m)))];
-        foreach (var group in SourceMethods.GroupBy(p => p.Method.Name, StringComparer.Ordinal))
+        var byName = Sorted(SourceMethods, p => p.Method.Name);
+        var unique = new List<(string, (SourceFile, CSharpMethod)?)>();
+        for (int i = 0; i < byName.Length;)
         {
-            _unique[group.Key] = group.Count() == 1 ? group.First() : null;
+            int j = Run(byName, i, p => p.Method.Name);
+            unique.Add((byName[i].Method.Name, j - i == 1 ? byName[i] : null));
+            i = j;
         }
 
+        _unique = [.. unique];
+
         // Test helpers by name: a named entry that runs a method group, and the helpers a test calls, are read through them.
-        var helpers = parsed.Where(f => f.IsTest).SelectMany(f => f.Syntax.Methods.Select(m => (File: f, Method: m)))
-            .GroupBy(p => p.Method.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        var helpers = Sorted(parsed.Where(f => f.IsTest).SelectMany(f => f.Syntax.Methods.Select(m => (File: f, Method: m))).ToList(), p => p.Method.Name);
+        var reaching = new List<(string Name, Test Test)>();
         var tests = new List<Test>();
         foreach (var file in parsed.Where(f => f.IsTest))
         {
@@ -184,17 +200,64 @@ internal sealed class CSharpRepository
                 tests.Add(test);
                 foreach (string name in reached)
                 {
-                    if (!_reaching.TryGetValue(name, out var list))
-                    {
-                        _reaching[name] = list = [];
-                    }
-
-                    list.Add(test);
+                    reaching.Add((name, test));
                 }
             }
         }
 
         Tests = tests;
+        _reaching = Sorted(reaching, r => r.Name);
+    }
+
+    // `items` sorted by `name` (ordinal), those of one name in their order.
+    private static T[] Sorted<T>(IReadOnlyList<T> items, Func<T, string> name)
+    {
+        var order = new int[items.Count];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (x, y) => string.CompareOrdinal(name(items[x]), name(items[y])) is var c and not 0 ? c : x.CompareTo(y));
+        var sorted = new T[order.Length];
+        for (int i = 0; i < order.Length; i++)
+        {
+            sorted[i] = items[order[i]];
+        }
+
+        return sorted;
+    }
+
+    // The end of the run of `sorted`'s items of one name from `start`.
+    private static int Run<T>(T[] sorted, int start, Func<T, string> name)
+    {
+        int end = start + 1;
+        while (end < sorted.Length && string.Equals(name(sorted[end]), name(sorted[start]), StringComparison.Ordinal))
+        {
+            end++;
+        }
+
+        return end;
+    }
+
+    // The run of `sorted`'s items named `key`, found by halving (empty when none is).
+    private static ArraySegment<T> Named<T>(T[] sorted, string key, Func<T, string> name)
+    {
+        int lo = 0, hi = sorted.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (string.CompareOrdinal(name(sorted[mid]), key) < 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo < sorted.Length && string.Equals(name(sorted[lo]), key, StringComparison.Ordinal) ? new ArraySegment<T>(sorted, lo, Run(sorted, lo, name) - lo) : ArraySegment<T>.Empty;
     }
 
     public IReadOnlyList<SourceFile> Files { get; }
@@ -203,13 +266,15 @@ internal sealed class CSharpRepository
 
     public IReadOnlyList<Test> Tests { get; }
 
+    // The repository of the source's files: kept in the extractor's run (CodeSource.Run) for the run's other C# family,
+    // which the run drops when it ends; outside a run, read for the caller alone.
     public static CSharpRepository For(CodeSource source) =>
-        source.Files.Count > 0 ? Cache.GetValue(source.Files, _ => new CSharpRepository(source)) : new CSharpRepository(source);
+        source.Run is { } run && source.Files.Count > 0 ? run.Keep(source.Files, () => new CSharpRepository(source)) : new CSharpRepository(source);
 
     // The source method of that name when it is the only one; null otherwise.
-    public (SourceFile File, CSharpMethod Method)? Unique(string name) => _unique.TryGetValue(name, out var found) ? found : null;
+    public (SourceFile File, CSharpMethod Method)? Unique(string name) => Named(_unique, name, u => u.Name) is { Count: > 0 } found ? found[0].Only : null;
 
-    public IEnumerable<Test> TestsReaching(string name) => _reaching.TryGetValue(name, out var tests) ? tests : [];
+    public IEnumerable<Test> TestsReaching(string name) => Named(_reaching, name, r => r.Name).Select(r => r.Test);
 
     // A method worth a task: the only one of its name, with a body that does something and does not already throw.
     public bool IsSubject(SourceFile file, CSharpMethod method, CSharpTaskOptions options) =>
@@ -257,48 +322,36 @@ internal sealed class CSharpRepository
     }
 
     // The names a test calls: its own code's, then (one level) those of the test helpers it calls or runs by name.
-    private static List<string> Reached(SourceFile file, CSharpTestEntry entry, Dictionary<string, List<(SourceFile File, CSharpMethod Method)>> helpers)
+    private static List<string> Reached(SourceFile file, CSharpTestEntry entry, (SourceFile File, CSharpMethod Method)[] helpers)
     {
-        var names = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        void Add(IEnumerable<string> found)
-        {
-            foreach (string name in found)
-            {
-                if (seen.Add(name))
-                {
-                    names.Add(name);
-                }
-            }
-        }
-
-        var direct = entry.Method is { } runs && entry.Kind == CSharpTestKind.Named && helpers.TryGetValue(runs, out var bodies)
+        var names = new NamesOnce();                                            // each once, in the order first found
+        var direct = entry.Method is { } runs && entry.Kind == CSharpTestKind.Named && Named(helpers, runs, h => h.Method.Name) is { Count: > 0 } bodies
             ? bodies.OrderBy(b => b.File == file ? 0 : 1).Take(1).SelectMany(b => CSharpSyntax.CalledNames(BodyOf(b.Method))).ToList()
             : [.. CSharpSyntax.CalledNames(entry.Body)];
-        Add(direct);
+        names.AddRange(direct);
         foreach (string name in direct)
         {
-            if (helpers.TryGetValue(name, out var helper))
+            foreach (var (_, method) in Named(helpers, name, h => h.Method.Name).Take(4))
             {
-                foreach (var (_, method) in helper.Take(4))
-                {
-                    Add(CSharpSyntax.CalledNames(BodyOf(method)));
-                }
+                names.AddRange(CSharpSyntax.CalledNames(BodyOf(method)));
             }
         }
 
-        return names;
+        return names.Take();
     }
 
     private static Microsoft.CodeAnalysis.SyntaxNode BodyOf(CSharpMethod method) => (Microsoft.CodeAnalysis.SyntaxNode?)method.Node.Body ?? method.Node.ExpressionBody!;
 
     // The nearest project above a folder (its .csproj), read once: a test project by its name or its test SDK, a program by
     // its output type, and the projects it references.
-    private Project? ProjectOf(string folder, Dictionary<string, Project?> projects)
+    private Project? ProjectOf(string folder, List<(string Folder, Project? Project)> projects)
     {
-        if (projects.TryGetValue(folder, out var known))
+        foreach (var (read, known) in projects)
         {
-            return known;
+            if (string.Equals(read, folder, StringComparison.OrdinalIgnoreCase))
+            {
+                return known;
+            }
         }
 
         Project? project = null;
@@ -329,12 +382,12 @@ internal sealed class CSharpRepository
             project = ProjectOf(parent, projects);
         }
 
-        projects[folder] = project;
+        projects.Add((folder, project));
         return project;
     }
 
     // The project that runs a test project's named entries: itself when it is a program, else a program that references it.
-    private static string RunProject(Project? project, Dictionary<string, Project?> projects)
+    private static string RunProject(Project? project, List<(string Folder, Project? Project)> projects)
     {
         if (project is null)
         {
@@ -346,7 +399,7 @@ internal sealed class CSharpRepository
             return project.Path;
         }
 
-        var runner = projects.Values.OfType<Project>().Where(p => p.IsExe && p.References.Contains(project.FullPath, StringComparer.OrdinalIgnoreCase))
+        var runner = projects.Select(p => p.Project).OfType<Project>().Where(p => p.IsExe && p.References.Contains(project.FullPath, StringComparer.OrdinalIgnoreCase))
             .OrderBy(p => p.Path, StringComparer.Ordinal).FirstOrDefault();
         return runner?.Path ?? project.Path;
     }

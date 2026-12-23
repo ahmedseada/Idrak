@@ -28,6 +28,74 @@ public sealed record CodeSource(string Root)
     /// family walks <see cref="Root"/> itself (<c>CodeExtractor.Walk</c> in Idrak.Data walks as the extractor does).
     /// </summary>
     public IReadOnlyList<CodeSourceFile> Files { get; init; } = [];
+
+    /// <summary>
+    /// The extraction run it is read in, or null. A family keeps there the views it builds once from <see cref="Files"/>
+    /// (a language's parsed files, its methods and tests by name: <see cref="CodeRun.Keep{T}"/>), and the run's other
+    /// families read them; the run disposes them when it ends. Null when a family is called outside a run: it builds
+    /// what it needs for itself.
+    /// </summary>
+    public CodeRun? Run { get; init; }
+}
+
+/// <summary>
+/// What one extraction run holds for its families (<see cref="CodeSource.Run"/>): views built once from the run's files
+/// (a language's parsed repository, its methods and tests by name), made by the first family that asks and read by the
+/// next. A family keeps only such views here, never state of its own across runs. Nothing outlives the run: the extractor
+/// disposes it when the run ends, which drops every view (disposing those that are <see cref="IDisposable"/>).
+/// </summary>
+public sealed class CodeRun : IDisposable
+{
+    private readonly List<(Type Type, IReadOnlyList<CodeSourceFile> Files, object View)> _kept = [];   // a run keeps a few: walked
+    private bool _disposed;
+
+    /// <summary>
+    /// The <typeparamref name="T"/> built once from <paramref name="files"/> in this run: the first call runs
+    /// <paramref name="make"/> and keeps what it returns; a later call with the same type and the same list (compared by
+    /// reference: the extractor hands the families of one language set the same list) gets it. Keep only a view of the
+    /// run's files (what a family parsed or indexed from them); the run disposes it when it ends.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The run has ended.</exception>
+    public T Keep<T>(IReadOnlyList<CodeSourceFile> files, Func<T> make) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(make);
+        lock (_kept)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            foreach (var (type, kept, view) in _kept)
+            {
+                if (type == typeof(T) && ReferenceEquals(kept, files))
+                {
+                    return (T)view;
+                }
+            }
+
+            var made = make() ?? throw new InvalidOperationException($"A run keeps no null view ({typeof(T).Name}).");
+            _kept.Add((typeof(T), files, made));
+            return made;
+        }
+    }
+
+    /// <summary>Ends the run: drops every view it kept, disposing those that are <see cref="IDisposable"/>. The extractor calls it when the run ends.</summary>
+    public void Dispose()
+    {
+        lock (_kept)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            foreach (var (_, _, view) in _kept)
+            {
+                (view as IDisposable)?.Dispose();
+            }
+
+            _kept.Clear();
+        }
+    }
 }
 
 /// <summary>A file of a <see cref="CodeSource"/>: where it is, what it is in, and its size; its bytes are read by whoever needs them.</summary>

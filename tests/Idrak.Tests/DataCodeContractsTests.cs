@@ -19,7 +19,73 @@ internal abstract partial class DesktopTests : Tests
         ("data code contracts: an unknown task family or verifier is refused with \"not registered\", naming it, the library's and those handed over", d => { if (d == Device.Cpu) CodeContractsNotRegistered(); }),
         ("data code contracts: CodeExtractorOptions' defaults are the documented ones, each IDRAK_CODE_* variable sets its setting (0 or all for no limit), a bad value is refused naming the variable, and the records hold their values (a file as bytes, a removal, a draft's defaults)", d => { if (d == Device.Cpu) CodeExtractorOptionsRead(); }),
         ("data code contracts: a staged task folder another process holds a file in is moved once it is released within the wait (CodeExtractorOptions.MoveWait); held past it, the move fails naming the folder, its attempts and the cause (Windows)", d => { if (d == Device.Cpu) StagedFolderHeld(); }),
+        ("data code contracts: a CodeRun keeps a view once for a type and a list of files (another list or type its own) and its end disposes them and refuses more; an extraction hands its families one run, two families of one language set sharing one view that the run's end drops", d => { if (d == Device.Cpu) CodeRunShared(); }),
     ];
+
+    private static void CodeRunShared()
+    {
+        // A run keeps a view once for a type and a list of files; another list or type is its own; its end disposes them.
+        IReadOnlyList<CodeSourceFile> files = [new CodeSourceFile("a.cs", "csharp", 1)], other = [new CodeSourceFile("a.cs", "csharp", 1)];
+        var run = new CodeRun();
+        int made = 0;
+        var first = run.Keep(files, () => new RunView(++made));
+        var again = run.Keep(files, () => new RunView(++made));
+        var apart = run.Keep(other, () => new RunView(++made));
+        var typed = run.Keep(files, () => new List<string>());
+        Check(ReferenceEquals(first, again) && made == 2 && !ReferenceEquals(first, apart) && typed.Count == 0,
+            $"one view a type and list: {made} made, the same list's again the first, another list's its own");
+        run.Dispose();
+        run.Dispose();
+        Check(first.Disposed && apart.Disposed, "the run's end disposes its views (a second end changes nothing)");
+        ThrowsNaming<ObjectDisposedException>(() => run.Keep(files, () => new RunView(0)), "a view asked of an ended run", nameof(CodeRun));
+
+        // An extraction hands its families one run: two families of one language set share the view the first made, and the
+        // run's end drops it.
+        string root = TempFolder();
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "a.cs"), "class A { }\n");
+            var seen = new List<(CodeRun Run, RunView View)>();
+            ITaskFamily[] families = [new RunFamily("code-run-a", seen), new RunFamily("code-run-b", seen)];
+            new CodeExtractor(new CodeExtractorOptions { Families = ["code-run-a", "code-run-b"], Verifier = TaskVerifiers.None, Concurrency = 1 }) { AvailableFamilies = families }
+                .RunAsync(new CodeSource(root), Path.Combine(root, "out")).GetAwaiter().GetResult();
+            Check(seen.Count == 2 && ReferenceEquals(seen[0].Run, seen[1].Run) && ReferenceEquals(seen[0].View, seen[1].View) && seen[0].View.Number == 1,
+                $"the families' views: {string.Join(", ", seen.Select(s => s.View.Number))}, one run: {seen.Count == 2 && ReferenceEquals(seen[0].Run, seen[1].Run)}");
+            Check(seen.Count > 0 && seen[0].View.Disposed, "the view dropped when the run ended");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // A view a family keeps in a run, telling when the run disposed it.
+    private sealed class RunView(int number) : IDisposable
+    {
+        public int Number => number;
+
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    // A family of the test that keeps one view in its run for its (C#) files and drafts nothing.
+    private sealed class RunFamily(string name, List<(CodeRun Run, RunView View)> seen) : ITaskFamily
+    {
+        public string Name => name;
+
+        public string Summary => "keeps one view in its run";
+
+        public IReadOnlyList<string> Languages => ["csharp"];
+
+        public async IAsyncEnumerable<TaskDraft> DraftAsync(CodeSource source, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            var run = source.Run ?? throw new InvalidOperationException($"{name}: the extractor handed over no run");
+            seen.Add((run, run.Keep(source.Files, () => new RunView(seen.Count + 1))));
+            yield break;
+        }
+    }
 
     private static void StagedFolderHeld()
     {
@@ -214,7 +280,7 @@ internal abstract partial class DesktopTests : Tests
         var draft = new TaskDraft("t1", "f", "Fix it");
         Check(draft is { Language: null, Workspace.Count: 0, Verify.Count: 0, Solution.Count: 0, Setup.Count: 0, VerifyCommands.Count: 0, Tags.Count: 0, Provenance.Path: null },
             "a draft's defaults are empty");
-        Check(new CodeSource("/r") is { Languages.Count: 0, History: null } source && source.ReadOptions == ReadOptions.Default && new HistoryQuery() is { From: "HEAD", MaxCount: null, Merges: false },
+        Check(new CodeSource("/r") is { Languages.Count: 0, History: null, Run: null } source && source.ReadOptions == ReadOptions.Default && new HistoryQuery() is { From: "HEAD", MaxCount: null, Merges: false },
             "a source's and a query's defaults");
     }
 
