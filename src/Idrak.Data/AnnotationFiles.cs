@@ -583,12 +583,81 @@ public sealed class VocFormat : IAnnotationFormat
 
         var classes = options?.Classes?.ToList() ?? AnnotationFiles.ClassesFile(path)
             ?? [.. parsed.SelectMany(p => p.Objects.Select(o => o.Name)).Distinct().Order(StringComparer.Ordinal)];
-        var index = classes.Select((c, i) => (c, i)).GroupBy(x => x.c).ToDictionary(g => g.Key, g => g.First().i, StringComparer.Ordinal);
+        var places = Places(classes);
         var result = parsed.Select(p => new ImageAnnotations(p.File, p.Width, p.Height, [.. p.Objects.Select(o => o.Object with
         {
-            Class = index.TryGetValue(o.Name, out int c) ? c : throw new InvalidDataException($"{p.File}: the class '{o.Name}' is not among the classes ({string.Join(", ", classes)})."),
+            Class = Place(places, o.Name) is int c and >= 0 ? c
+                : throw new InvalidDataException($"{p.File}: the class '{o.Name}' is not among the classes ({string.Join(", ", classes)})."),
         })])).ToList();
         return new AnnotatedDataset(classes, result) { ImagesRoot = images };
+
+        // The class names sorted (Order), each with its first place in the list.
+        static (string Name, int Place)[] Places(List<string> classes)
+        {
+            var named = new (string Name, int Place)[classes.Count];
+            for (int i = 0; i < named.Length; i++)
+            {
+                named[i] = (classes[i], i);
+            }
+
+            Array.Sort(named, static (a, b) => Order(a.Name, b.Name) is var c and not 0 ? c : a.Place.CompareTo(b.Place));
+            var kept = new List<(string Name, int Place)>(named.Length);
+            foreach (var entry in named)
+            {
+                if (kept.Count == 0 || Order(kept[^1].Name, entry.Name) != 0)
+                {
+                    kept.Add(entry);                                           // a name given again keeps its first place
+                }
+            }
+
+            return [.. kept];
+        }
+
+        // The place of class `name`, or -1.
+        static int Place((string Name, int Place)[] places, string name)
+        {
+            int lo = 0, hi = places.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (int)((uint)(lo + hi) >> 1);
+                int order = Order(places[mid].Name, name);
+                if (order == 0)
+                {
+                    return places[mid].Place;
+                }
+
+                if (order < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            return -1;
+        }
+
+        // An order of names for the search, not for show: the shorter first, then by their characters from the last (names
+        // of one list often share a beginning), so a compare mostly stops at once; equal only when the names are.
+        static int Order(string a, string b)
+        {
+            if (a.Length != b.Length)
+            {
+                return a.Length.CompareTo(b.Length);
+            }
+
+            for (int i = a.Length - 1; i >= 0; i--)
+            {
+                if (a[i] != b[i])
+                {
+                    return a[i].CompareTo(b[i]);
+                }
+            }
+
+            return 0;
+        }
 
         static float Value(XElement? element, string file, float? otherwise = null) => element is null
             ? otherwise ?? throw new InvalidDataException($"{file}: a box needs xmin, ymin, xmax and ymax.")
