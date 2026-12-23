@@ -132,6 +132,9 @@ internal static unsafe partial class CudaDriver
     public static partial int cuCtxSetCurrent(IntPtr context);
 
     [LibraryImport(Library)]
+    public static partial int cuCtxGetCurrent(out IntPtr context);
+
+    [LibraryImport(Library)]
     public static partial int cuCtxSynchronize();
 
     [LibraryImport(Library)]

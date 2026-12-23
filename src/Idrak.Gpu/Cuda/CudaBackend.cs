@@ -65,9 +65,6 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     private static readonly Lazy<(int Count, string Reason)> Probe = new(ProbeDriver);
     private static readonly Lazy<CudaBackend>[] Instances = CreateInstances();
 
-    [ThreadStatic]
-    private static IntPtr t_currentContext;
-
     private readonly IntPtr _context;
 
     /// <summary>
@@ -712,13 +709,15 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         Bind();
     }
 
-    // Binds the context without the disposed check (the dispose itself).
+    // Binds the context without the disposed check (the dispose itself): the context current on the calling thread read
+    // from the driver (cuCtxGetCurrent), bound only where it is another; nothing kept on the thread, so it is exact
+    // whichever backends share the thread.
     private void Bind()
     {
-        if (t_currentContext != _context)
+        Check(cuCtxGetCurrent(out IntPtr current), nameof(cuCtxGetCurrent));
+        if (current != _context)
         {
             Check(cuCtxSetCurrent(_context), nameof(cuCtxSetCurrent));
-            t_currentContext = _context;
         }
     }
 
