@@ -24,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] ClusterAdvisorGroup =
     [
-        ("cluster: advisor on a slow link (ethernet-1g, a model whose all-reduce is most of the step) suggests accumulation, local SGD and top-k where the share is above the threshold", ClusterAdvisorSlowLink),
+        ("cluster: advisor on a slow link by declaration (the gradients' all-reduce takes 10 s on the virtual clock, most of the step on any device) suggests accumulation, local SGD and top-k where the share is above the threshold", ClusterAdvisorSlowLink),
         ("cluster: advisor on a fast link (a same-device link declared at 1 PB/s) suggests nothing: the network's share is under IDRAK_CLUSTER_SUGGEST_SHARE", ClusterAdvisorFastLink),
         ("cluster: advisor ring over two nodes of two ranks suggests the hierarchical collective; one bucket pinned for every gradient gets a bucket size that lets the network go during the backward pass", ClusterAdvisorHierarchicalAndBuckets),
         ("cluster: advisor the run's losses and weights are the same bit for bit with the advisor on and off; nothing is measured without a listener when it is unset or off, and on it adds its figures' one collective once (the slice of the quantized wire went with its types)", ClusterAdvisorChangesNothing),
@@ -96,6 +96,25 @@ internal abstract partial class DesktopTests : Tests
     }
 
 
+    // A link slow by declaration, not by a built-in's rate: a built-in such as ethernet-1g carries this tiny model's
+    // gradients in a few ms, which a slow device's backward (or a slow tuning) can match, leaving the network under the
+    // threshold. Declared from the model's own gradient bytes, the all-reduce takes SlowLinkSeconds on the virtual clock
+    // (no real time), far above any device's backward of the model, so the network is most of the step on every device.
+    // Card-agnostic: the test fixes the link, the advisor measures the rest.
+    private const string SlowLink = "slow-by-declaration";
+    private const double SlowLinkSeconds = 10;
+
+    private static IDisposable SlowLinkDeclared()
+    {
+        long bytes;
+        using (var model = OverlapModel(Device.Cpu, width: 256, layers: 3))
+        {
+            bytes = model.Parameters().Sum(p => (long)p.Size * sizeof(float));
+        }
+
+        return HandOver(new LinkProfile(SlowLink, bytes / SlowLinkSeconds, TimeSpan.Zero) { Summary = "a test's link, slow by declaration" });
+    }
+
     private static string AdvicePct(double share) => (share * 100).ToString("F0", CultureInfo.InvariantCulture) + "%";
 
     private static string Describe(ClusterStepMeasure m) => string.Create(CultureInfo.InvariantCulture,
@@ -105,10 +124,11 @@ internal abstract partial class DesktopTests : Tests
     private static void ClusterAdvisorSlowLink(Device device)
     {
         var options = AdvisorOptions();
-        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), "ethernet-1g"), options);
+        using var slow = SlowLinkDeclared();                               // the run's providers walk it first
+        var (seen, _) = AdvisorRun(NodesOf([1, 1], device.ToString(), SlowLink), options);
         Check(seen.Measures.Count == 1, $"rank 0 asked the advisors once: {seen.Measures.Count} measurement(s)");
         var m = seen.Measures[0];
-        Console.WriteLine($"    slow link: {Describe(m)}");
+        Console.WriteLine($"    a slow link by declaration: {Describe(m)}");
         foreach (var s in seen.Cluster)
         {
             Console.WriteLine($"    suggested {s.Setting} = {s.Value}: {s.Reason}");
@@ -182,7 +202,8 @@ internal abstract partial class DesktopTests : Tests
 
     private static void ClusterAdvisorChangesNothing(Device device)
     {
-        var topology = NodesOf([1, 1], device.ToString(), "ethernet-1g");
+        using var slow = SlowLinkDeclared();                               // suggestions on every device (ClusterAdvisorSlowLink)
+        var topology = NodesOf([1, 1], device.ToString(), SlowLink);
         var (on, onRanks) = AdvisorRun(topology, AdvisorOptions());
         var (off, offRanks) = AdvisorRun(topology, AdvisorOptions() with { Suggest = false });
         Check(on.Measures.Count == 1 && on.Cluster.Count > 0 && off.Measures.Count == 0 && off.Suggestions.Count == 0,
