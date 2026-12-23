@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+
 namespace Idrak.Abstraction.Data;
 
 // "tagged": the order a tagged document's author gave. The runs of each structure element (DocumentTextRun.Tag's Element)
@@ -31,34 +33,56 @@ internal sealed class TaggedLayout(IReadingOrder order) : IDocumentTextLayout
             return _lines.Arrange(runs, width, height, options);
         }
 
-        // The blocks: an element's runs (its key the element), then the runs no element holds (one block, last).
-        var blocks = new Dictionary<int, (int First, List<int> Runs)>();
-        for (int r = 0; r < runs.Count; r++)
+        // The blocks: an element's runs (its key the element), then the runs no element holds (one block, last). The runs
+        // are sorted by (element, place), so each element's stand together in the order they come; each block keeps the
+        // least structure order of its runs.
+        var blocks = new List<(int Key, int First, int[] Members)>();
+        long[] keyed = ArrayPool<long>.Shared.Rent(runs.Count);
+        try
         {
-            var tag = runs[r].Tag;
-            if (tag is { IsArtifact: true })
+            int count = 0;
+            for (int r = 0; r < runs.Count; r++)
             {
-                continue;
+                var tag = runs[r].Tag;
+                if (tag is not { IsArtifact: true })
+                {
+                    keyed[count++] = (long)(tag is { } t ? t.Element : int.MaxValue) << 32 | (uint)r;
+                }
             }
 
-            int key = tag is { } t ? t.Element : int.MaxValue;
-            int order = tag is { } u ? u.Order : int.MaxValue;
-            if (blocks.TryGetValue(key, out var block))
+            var sorted = keyed.AsSpan(0, count);
+            sorted.Sort();
+            for (int i = 0; i < count;)
             {
-                block.Runs.Add(r);
-                blocks[key] = (Math.Min(block.First, order), block.Runs);
-            }
-            else
-            {
-                blocks[key] = (order, [r]);
+                int key = (int)(sorted[i] >> 32), start = i, first = int.MaxValue;
+                for (; i < count && (int)(sorted[i] >> 32) == key; i++)
+                {
+                    first = Math.Min(first, runs[(int)(uint)sorted[i]].Tag is { } u ? u.Order : int.MaxValue);
+                }
+
+                var members = new int[i - start];
+                for (int m = 0; m < members.Length; m++)
+                {
+                    members[m] = (int)(uint)sorted[start + m];
+                }
+
+                blocks.Add((key, first, members));
             }
         }
-
-        var lines = new List<DocumentLine>();
-        foreach (var (_, (_, members)) in blocks.OrderBy(b => b.Key == int.MaxValue ? 1 : 0).ThenBy(b => b.Value.First).ThenBy(b => b.Key))
+        finally
         {
-            members.Sort((a, b) => (runs[a].Tag?.Order ?? int.MaxValue).CompareTo(runs[b].Tag?.Order ?? int.MaxValue) is var c && c != 0 ? c : runs[a].Order.CompareTo(runs[b].Order));
-            var own = new DocumentTextRun[members.Count];
+            ArrayPool<long>.Shared.Return(keyed);
+        }
+
+        // The elements in the structure's order (their least order, then the element), the runs no element holds last; an
+        // element's runs in the structure's order, then the content's.
+        blocks.Sort(static (a, b) => (a.Key == int.MaxValue).CompareTo(b.Key == int.MaxValue) is var c and not 0 ? c : a.First != b.First ? a.First.CompareTo(b.First) : a.Key.CompareTo(b.Key));
+        Comparison<int> inStructure = (a, b) => (runs[a].Tag?.Order ?? int.MaxValue).CompareTo(runs[b].Tag?.Order ?? int.MaxValue) is var c && c != 0 ? c : runs[a].Order.CompareTo(runs[b].Order);
+        var lines = new List<DocumentLine>();
+        foreach (var (_, _, members) in blocks)
+        {
+            Array.Sort(members, inStructure);                                // the sort the list's was, over the runs in the same order
+            var own = new DocumentTextRun[members.Length];
             for (int i = 0; i < own.Length; i++)
             {
                 own[i] = runs[members[i]];
