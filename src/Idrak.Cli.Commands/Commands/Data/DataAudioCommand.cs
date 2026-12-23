@@ -243,7 +243,7 @@ internal sealed class DataAudioCommand : Command
                 }
 
                 string stem = Path.ChangeExtension(relative, null);
-                string? text = transcripts is null ? null : Text(transcripts, relative);
+                string? text = transcripts?.Of(relative);
                 bool whole = splitter is null || cuts.Count == 1 && cuts[0].Start == 0 && cuts[0].Length == audio.Length;
                 if (text is not null)
                 {
@@ -430,8 +430,8 @@ internal sealed class DataAudioCommand : Command
     private static List<(string Path, string Relative)> Inputs(IEnumerable<string> arguments)
     {
         var inputs = new List<(string, string)>();
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var names = new NameRuns(StringComparer.OrdinalIgnoreCase);
+        var seen = new NameRuns(StringComparer.Ordinal);
         foreach (string argument in arguments)
         {
             bool folder = Directory.Exists(argument);
@@ -457,14 +457,14 @@ internal sealed class DataAudioCommand : Command
     }
 
     // The texts by file name: JSON Lines rows, or NAME<tab>TEXT / NAME|TEXT lines.
-    private static Dictionary<string, string> Transcripts(string path)
+    private static TranscriptTable Transcripts(string path)
     {
         if (!File.Exists(path))
         {
             throw new UsageException($"Transcripts file not found: {path}");
         }
 
-        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var texts = new List<(string Name, string Text)>();
         int number = 0;
         foreach (string raw in File.ReadLines(path, Encoding.UTF8))
         {
@@ -485,7 +485,7 @@ internal sealed class DataAudioCommand : Command
                     throw new UsageException($"{path}:{number}: a row needs \"file\" (or audio, path, name, id) and \"text\" (or transcript, sentence).");
                 }
 
-                texts[Path.GetFileName(name)] = text;
+                texts.Add((Path.GetFileName(name), text));
                 continue;
             }
 
@@ -495,10 +495,10 @@ internal sealed class DataAudioCommand : Command
                 throw new UsageException($"{path}:{number}: expected NAME<tab>TEXT or NAME|TEXT.");
             }
 
-            texts[Path.GetFileName(line[..cut].Trim())] = line[(cut + 1)..].Trim();
+            texts.Add((Path.GetFileName(line[..cut].Trim()), line[(cut + 1)..].Trim()));
         }
 
-        return texts;
+        return new TranscriptTable(texts);
     }
 
     private static string? First(JsonObject row, params ReadOnlySpan<string> keys)
@@ -514,24 +514,90 @@ internal sealed class DataAudioCommand : Command
         return null;
     }
 
-    // A file's text: by its name, then by its name without the extension (either side).
-    private static string? Text(Dictionary<string, string> texts, string relative)
+    // The texts by file name, case ignored, a later row of a name over an earlier one in its place: the names in the order
+    // first given with their last text, found by halving a copy sorted by name and one sorted by name without the
+    // extension (then by place).
+    private sealed class TranscriptTable
     {
-        string name = Path.GetFileName(relative), stem = Path.GetFileNameWithoutExtension(relative);
-        if (texts.TryGetValue(name, out var text) || texts.TryGetValue(stem, out text))
-        {
-            return text;
-        }
+        private readonly string[] _names, _nameTexts, _stems, _texts;
+        private readonly int[] _stemPlaces;
 
-        foreach (var (key, value) in texts)
+        public TranscriptTable(List<(string Name, string Text)> rows)
         {
-            if (string.Equals(Path.GetFileNameWithoutExtension(key), stem, StringComparison.OrdinalIgnoreCase))
+            var order = new int[rows.Count];
+            for (int i = 0; i < order.Length; i++)
             {
-                return value;
+                order[i] = i;
             }
+
+            Array.Sort(order, (x, y) => string.Compare(rows[x].Name, rows[y].Name, StringComparison.OrdinalIgnoreCase) is var c and not 0 ? c : x.CompareTo(y));
+            var entries = new List<(int First, string Name, string Text)>();     // each name once: its first row's place and spelling, its last row's text
+            for (int k = 0; k < order.Length; k++)
+            {
+                int first = order[k];
+                while (k + 1 < order.Length && string.Equals(rows[order[k + 1]].Name, rows[first].Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    k++;
+                }
+
+                entries.Add((first, rows[first].Name, rows[order[k]].Text));
+            }
+
+            _names = [.. entries.Select(e => e.Name)];                          // sorted by name: the entries are made in that order
+            _nameTexts = [.. entries.Select(e => e.Text)];
+            entries.Sort((a, b) => a.First.CompareTo(b.First));                   // the order the names were first given
+            _texts = [.. entries.Select(e => e.Text)];
+            var stems = entries.Select((e, place) => (Stem: Path.GetFileNameWithoutExtension(e.Name), Place: place)).ToArray();
+            Array.Sort(stems, (a, b) => string.Compare(a.Stem, b.Stem, StringComparison.OrdinalIgnoreCase) is var c and not 0 ? c : a.Place.CompareTo(b.Place));
+            _stems = [.. stems.Select(s => s.Stem)];
+            _stemPlaces = [.. stems.Select(s => s.Place)];
         }
 
-        return null;
+        // A file's text: by its name, then by its name without the extension (either side).
+        public string? Of(string relative)
+        {
+            string name = Path.GetFileName(relative), stem = Path.GetFileNameWithoutExtension(relative);
+            int at = Find(_names, name);
+            if (at < 0)
+            {
+                at = Find(_names, stem);
+            }
+
+            if (at >= 0)
+            {
+                return _nameTexts[at];
+            }
+
+            int stemAt = Find(_stems, stem);                                 // the first name of that stem in the order given
+            return stemAt >= 0 ? _texts[_stemPlaces[stemAt]] : null;
+        }
+
+        // The first place in `sorted` holding `name` (case ignored), or -1.
+        private static int Find(string[] sorted, string name)
+        {
+            int at = First(sorted, name);
+            return at < sorted.Length && string.Equals(sorted[at], name, StringComparison.OrdinalIgnoreCase) ? at : -1;
+        }
+
+        // The first place in `sorted` whose name is not before `name` (case ignored), found by halving.
+        private static int First(string[] sorted, string name)
+        {
+            int low = 0, high = sorted.Length;
+            while (low < high)
+            {
+                int middle = (low + high) >>> 1;
+                if (string.Compare(sorted[middle], name, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            return low;
+        }
     }
 
     private static string Total(IEnumerable<double> seconds) => Units.Duration(TimeSpan.FromSeconds(seconds.Sum()));

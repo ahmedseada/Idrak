@@ -64,12 +64,12 @@ internal sealed class BatchCommand : Command
 
         var settings = GenerationSettings.From(context);
         var prompts = ReadPrompts(input, settings.System);
-        var done = Answered(output);
-        var pending = prompts.Where(p => !done.Contains(p.Index)).ToList();
-        context.Write($"{prompts.Count} prompts, {done.Count} already answered in {output}, {pending.Count} to go.");
+        var (done, doneCount) = Answered(output, prompts.Count);
+        var pending = prompts.Where(p => !done[p.Index]).ToList();
+        context.Write($"{prompts.Count} prompts, {doneCount} already answered in {output}, {pending.Count} to go.");
         if (pending.Count == 0)
         {
-            context.WriteJson(Result(prompts.Count, done.Count, 0, 0, 0, output));
+            context.WriteJson(Result(prompts.Count, doneCount, 0, 0, 0, output));
             return ExitCodes.Ok;
         }
 
@@ -112,12 +112,12 @@ internal sealed class BatchCommand : Command
             }
 
             writer.Flush();
-            context.Write($"  {done.Count + answered}/{prompts.Count} answered, {tokens / Math.Max(watch.Elapsed.TotalSeconds, 1e-9):F1} tokens/s");
+            context.Write($"  {doneCount + answered}/{prompts.Count} answered, {tokens / Math.Max(watch.Elapsed.TotalSeconds, 1e-9):F1} tokens/s");
         }
 
         double seconds = watch.Elapsed.TotalSeconds;
         context.Write($"Wrote {answered} answers to {output} in {seconds:F1} s ({tokens} tokens, {tokens / Math.Max(seconds, 1e-9):F1} tokens/s).");
-        context.WriteJson(Result(prompts.Count, done.Count, answered, tokens, seconds, output));
+        context.WriteJson(Result(prompts.Count, doneCount, answered, tokens, seconds, output));
         return ExitCodes.Ok;
     }
 
@@ -179,15 +179,17 @@ internal sealed class BatchCommand : Command
         return prompts;
     }
 
-    // The indexes already in the output (a torn last line from an interruption is dropped and answered again).
-    private static HashSet<int> Answered(string path)
+    // The prompts already in the output, a flag by prompt index, and how many indexes it holds, each once (a torn last line
+    // from an interruption is dropped and answered again).
+    private static (bool[] Done, int Count) Answered(string path, int prompts)
     {
-        var done = new HashSet<int>();
+        var done = new bool[prompts];
         if (!File.Exists(path))
         {
-            return done;
+            return (done, 0);
         }
 
+        var indexes = new List<int>();
         var good = new List<string>();
         bool torn = false;
         foreach (string line in File.ReadLines(path))
@@ -196,7 +198,12 @@ internal sealed class BatchCommand : Command
             {
                 if (JsonNode.Parse(line)?["index"] is JsonValue v && v.TryGetValue(out int index))
                 {
-                    done.Add(index);
+                    indexes.Add(index);
+                    if ((uint)index < (uint)prompts)
+                    {
+                        done[index] = true;
+                    }
+
                     good.Add(line);
                     continue;
                 }
@@ -213,6 +220,13 @@ internal sealed class BatchCommand : Command
             File.WriteAllLines(path, good);
         }
 
-        return done;
+        indexes.Sort();
+        int count = 0;
+        for (int i = 0; i < indexes.Count; i++)
+        {
+            count += i == 0 || indexes[i] != indexes[i - 1] ? 1 : 0;
+        }
+
+        return (done, count);
     }
 }

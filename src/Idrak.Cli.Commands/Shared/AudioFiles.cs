@@ -159,7 +159,7 @@ internal static class AudioFiles
     public static IReadOnlyList<string> Expand(IEnumerable<string> inputs, bool standardInput = false)
     {
         var files = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new NameRuns(StringComparer.Ordinal);
         foreach (string input in inputs)
         {
             IEnumerable<string> found;

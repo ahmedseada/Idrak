@@ -126,19 +126,47 @@ internal static class LineTraining
         }
 
         var reader = new ModelLineReader(network, labels, lines, channels, device: device, readingOrders: orders);
-        var unknown = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        // The characters no label holds, counted: added as met, sorted (ordinal) with their counts summed whenever they could
+        // have doubled, so they take at most twice the distinct ones.
+        var unknown = new List<(string Character, int Count)>();
+        int sortAt = 64;
+        void SortUnknown()
+        {
+            unknown.Sort((a, b) => string.CompareOrdinal(a.Character, b.Character));
+            int kept = 0;
+            for (int i = 0; i < unknown.Count; i++)
+            {
+                if (kept > 0 && unknown[kept - 1].Character == unknown[i].Character)
+                {
+                    unknown[kept - 1] = (unknown[i].Character, unknown[kept - 1].Count + unknown[i].Count);
+                }
+                else
+                {
+                    unknown[kept++] = unknown[i];
+                }
+            }
+
+            unknown.RemoveRange(kept, unknown.Count - kept);
+        }
+
         int[][] Encode(IReadOnlyList<LineSample> samples) => [.. samples.Select(s =>
         {
             var (ids, missing) = reader.Encode(s.Text);
             foreach (string c in missing)
             {
-                unknown[c] = unknown.GetValueOrDefault(c) + 1;
+                unknown.Add((c, 1));
+                if (unknown.Count >= sortAt)
+                {
+                    SortUnknown();
+                    sortAt = Math.Max(64, 2 * unknown.Count);
+                }
             }
 
             return ids;
         })];
         var trainLabels = Encode(train);
         var evalLabels = evaluation is null ? null : Encode(evaluation);
+        SortUnknown();
         var trainLines = Prepare(reader, train);
         var evalLines = evaluation is null ? null : Prepare(reader, evaluation);
         context.Write($"Data      {train.Count:N0} lines from {settings.Data}{(evaluation is null ? "" : $" · {evaluation.Count:N0} for evaluation{(options.Eval is null ? " (held out)" : $" from {options.Eval}")}")} "
@@ -147,7 +175,7 @@ internal static class LineTraining
                       + $"{(lines.RightToLeft ? "right to left" : "left to right")}{(lines.ReadingOrder is null ? "" : $" ({lines.ReadingOrder})")}");
         if (unknown.Count > 0)
         {
-            context.Write($"          characters no label holds (left out of the targets): {string.Join(" ", unknown.Select(u => $"'{u.Key}'×{u.Value}"))}");
+            context.Write($"          characters no label holds (left out of the targets): {string.Join(" ", unknown.Select(u => $"'{u.Character}'×{u.Count}"))}");
         }
 
         IReadOnlyList<IAugmentation> pipeline;
@@ -382,7 +410,7 @@ internal static class LineTraining
             ["seconds"] = Math.Round(seconds, 3),
             ["metric"] = TuningMetrics.CharacterErrorRate,
             ["metrics"] = metrics.DeepClone(),
-            ["unknownCharacters"] = new JsonObject([.. unknown.Select(u => KeyValuePair.Create(u.Key, (JsonNode?)u.Value))]),
+            ["unknownCharacters"] = new JsonObject([.. unknown.Select(u => KeyValuePair.Create(u.Character, (JsonNode?)u.Count))]),
         });
         return ExitCodes.Ok;
     }

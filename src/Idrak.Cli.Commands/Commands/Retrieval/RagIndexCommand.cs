@@ -150,10 +150,11 @@ internal sealed class RagIndexCommand : Command
             throw new UsageException($"No folder or file {source}.");
         }
 
-        var wanted = extensions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(e => e == "*" ? e : e.StartsWith('.') ? e : "." + e).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string[] wanted = [.. extensions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(e => e == "*" ? e : e.StartsWith('.') ? e : "." + e)];
+        bool every = wanted.Contains("*", StringComparer.OrdinalIgnoreCase);
         return [.. Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
-            .Where(f => wanted.Contains("*") || wanted.Contains(Path.GetExtension(f)))
+            .Where(f => every || wanted.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
             .Where(f => !Path.GetRelativePath(source, f).Split(Path.DirectorySeparatorChar).Any(p => p.StartsWith('.')))   // .git and other hidden folders
             .Order(StringComparer.Ordinal)
             .Select(f => new Document(Path.GetRelativePath(source, f).Replace('\\', '/'), File.ReadAllText(f)))

@@ -807,15 +807,42 @@ internal static class ImageTraining
         };
     }
 
+    // Each image's mask (null for none): the mask of its name without the extension, a .png first, else the first listed.
+    // The images and the masks are sorted by that name and walked together.
+    private static string?[] MasksOf(IReadOnlyList<string> images, string[] masks)
+    {
+        static int ByStem((string Stem, int Rank, int Place) a, (string Stem, int Rank, int Place) b) =>
+            string.CompareOrdinal(a.Stem, b.Stem) is var c and not 0 ? c : a.Rank != b.Rank ? a.Rank.CompareTo(b.Rank) : a.Place.CompareTo(b.Place);
+
+        var maskKeys = masks.Select((f, i) => (Stem: Path.GetFileNameWithoutExtension(f), Rank: f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? 0 : 1, Place: i)).ToArray();
+        Array.Sort(maskKeys, ByStem);
+        var imageKeys = images.Select((f, i) => (Stem: Path.GetFileNameWithoutExtension(f), Rank: 0, Place: i)).ToArray();
+        Array.Sort(imageKeys, ByStem);
+        var maskOf = new string?[images.Count];
+        int m = 0;
+        foreach (var (stem, _, place) in imageKeys)
+        {
+            while (m < maskKeys.Length && string.CompareOrdinal(maskKeys[m].Stem, stem) < 0)
+            {
+                m++;
+            }
+
+            if (m < maskKeys.Length && maskKeys[m].Stem == stem)
+            {
+                maskOf[place] = masks[maskKeys[m].Place];                     // the first of the stem's run: a .png, else the first listed
+            }
+        }
+
+        return maskOf;
+    }
+
     // folder/images/NAME.* with folder/masks/NAME.* (a grey image whose level is each pixel's class); the class names from
     // folder/classes.txt (one a line), else the network's outputs numbered.
     private static ImageSet MaskFolders(string path, int? outputs, string option)
     {
         var images = Directory.EnumerateFiles(Path.Combine(path, "images")).Where(ImageFiles.IsDecoded).Order(StringComparer.Ordinal).ToList();
-        var masks = Directory.EnumerateFiles(Path.Combine(path, "masks")).Where(ImageFiles.IsDecoded)
-            .GroupBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.OrderBy(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? 0 : 1).First(), StringComparer.Ordinal);
-        string? missing = images.FirstOrDefault(f => !masks.ContainsKey(Path.GetFileNameWithoutExtension(f)));
+        var maskOf = MasksOf(images, [.. Directory.EnumerateFiles(Path.Combine(path, "masks")).Where(ImageFiles.IsDecoded)]);
+        string? missing = images.Where((_, i) => maskOf[i] is null).FirstOrDefault();
         if (missing is not null)
         {
             throw new InvalidDataException($"{missing} has no mask in {Path.Combine(path, "masks")} (the same name, any image extension).");
@@ -836,7 +863,7 @@ internal static class ImageTraining
             Read = i =>
             {
                 var image = ImageFileFormats.Decode(images[i]);
-                string maskFile = masks[Path.GetFileNameWithoutExtension(images[i])];
+                string maskFile = maskOf[i]!;
                 var mask = ImageFileFormats.Decode(maskFile);
                 if (mask.Width != image.Width || mask.Height != image.Height)
                 {

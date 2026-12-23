@@ -20,14 +20,25 @@ internal static class ModelWork
     /// <summary>Bytes the model's parameters and buffers take on its device (tied tensors once).</summary>
     public static long Bytes(Module network)
     {
-        var seen = new HashSet<Tensor>(ReferenceEqualityComparer.Instance);
-        long bytes = 0;
-        foreach (var tensor in network.Parameters().Concat(network.Buffers()))
+        // Each tensor once by reference: sorted by its identity hash, the same tensor found within a run of equal hashes.
+        var tensors = network.Parameters().Concat(network.Buffers()).ToArray();
+        var hashes = new int[tensors.Length];
+        for (int i = 0; i < tensors.Length; i++)
         {
-            if (seen.Add(tensor))
+            hashes[i] = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tensors[i]);
+        }
+
+        Array.Sort(hashes, tensors);
+        long bytes = 0;
+        for (int i = 0; i < tensors.Length; i++)
+        {
+            bool again = false;
+            for (int j = i - 1; j >= 0 && hashes[j] == hashes[i] && !again; j--)
             {
-                bytes += tensor.Size * 4L;
+                again = ReferenceEquals(tensors[j], tensors[i]);
             }
+
+            bytes += again ? 0 : tensors[i].Size * 4L;
         }
 
         return bytes;

@@ -96,8 +96,7 @@ internal sealed class DataFontsCommand : Command
 
         using var fontMaps = FontMapSettings.Apply(context);
         var references = context.Option("--harfbuzz") is { } hb ? Read(hb) : null;
-        var needed = new SortedSet<int>(lines.SelectMany(l => l.EnumerateRunes()).Where(r => !Rune.IsWhiteSpace(r) && !Rune.IsControl(r)
-            && Rune.GetUnicodeCategory(r) != UnicodeCategory.Format).Select(r => r.Value));
+        var needed = Needed(lines);
         bool joining = TextLayout.Shaper(script).Name == "arabic";
 
         var reports = new JsonArray();
@@ -184,6 +183,34 @@ internal sealed class DataFontsCommand : Command
     }
 
     // The font files a target names: the file itself, or every file under the folder whose extension is one of `extensions`.
+    // The characters the sample needs (not spaces, controls or format characters), each once in code point order: a bit
+    // set per code point, then read back in order.
+    private static List<int> Needed(IEnumerable<string> lines)
+    {
+        var marked = new ulong[(0x10FFFF >> 6) + 1];
+        foreach (string line in lines)
+        {
+            foreach (var r in line.EnumerateRunes())
+            {
+                if (!Rune.IsWhiteSpace(r) && !Rune.IsControl(r) && Rune.GetUnicodeCategory(r) != UnicodeCategory.Format)
+                {
+                    marked[r.Value >> 6] |= 1UL << (r.Value & 63);
+                }
+            }
+        }
+
+        var needed = new List<int>();
+        for (int word = 0; word < marked.Length; word++)
+        {
+            for (ulong bits = marked[word]; bits != 0; bits &= bits - 1)
+            {
+                needed.Add((word << 6) + System.Numerics.BitOperations.TrailingZeroCount(bits));
+            }
+        }
+
+        return needed;
+    }
+
     private static IEnumerable<(string Root, string Path)> Files(string target, IReadOnlyCollection<string> extensions)
     {
         if (File.Exists(target))

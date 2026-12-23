@@ -77,11 +77,11 @@ internal sealed class SearchCommand : Command
         foreach (var item in found.OfType<JsonObject>())
         {
             string id = (string?)item["id"] ?? (string?)item["modelId"] ?? "?";
-            var tags = (item["tags"] as JsonArray ?? []).Select(t => (string?)t).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string[] tags = [.. (item["tags"] as JsonArray ?? []).Select(t => (string?)t).OfType<string>()];
             string? family = (string?)item["config"]?["architectures"]?[0];
             string? ggufArchitecture = (string?)item["gguf"]?["architecture"];
-            bool isGguf = tags.Contains("gguf") || ggufArchitecture is not null;
-            bool isSafetensors = tags.Contains("safetensors") && !isGguf;
+            bool isGguf = tags.Contains("gguf", StringComparer.OrdinalIgnoreCase) || ggufArchitecture is not null;
+            bool isSafetensors = tags.Contains("safetensors", StringComparer.OrdinalIgnoreCase) && !isGguf;
             string kind = isGguf ? "gguf" : isSafetensors ? "safetensors" : "other";
             if (format is not null && kind != format)
             {

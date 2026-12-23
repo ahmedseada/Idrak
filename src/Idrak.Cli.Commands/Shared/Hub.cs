@@ -67,10 +67,38 @@ internal static class Hub
             return null;
         }
 
-        var byPath = files.ToDictionary(f => f.Path, StringComparer.Ordinal);
+        // The listing sorted by path, found by halving for each file chosen (a path listed twice is refused, as before).
+        var byPath = files.OrderBy(f => f.Path, StringComparer.Ordinal).ToArray();
+        for (int i = 1; i < byPath.Length; i++)
+        {
+            if (byPath[i].Path == byPath[i - 1].Path)
+            {
+                throw new ArgumentException($"An item with the same key has already been added. Key: {byPath[i].Path}");
+            }
+        }
+
+        HubFile Listed(string path)
+        {
+            int low = 0, high = byPath.Length;
+            while (low < high)
+            {
+                int middle = (low + high) >>> 1;
+                if (string.CompareOrdinal(byPath[middle].Path, path) < 0)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            return low < byPath.Length && byPath[low].Path == path ? byPath[low] : throw new KeyNotFoundException($"The given key '{path}' was not present in the dictionary.");
+        }
+
         try
         {
-            return [.. HuggingFaceModels.ChooseFiles(repo, [.. files.Select(f => new RepoFile(f.Path, f.Size))], subfolder).Select(f => byPath[f.Path])];
+            return [.. HuggingFaceModels.ChooseFiles(repo, [.. files.Select(f => new RepoFile(f.Path, f.Size))], subfolder).Select(f => Listed(f.Path))];
         }
         catch (FileNotFoundException e)
         {

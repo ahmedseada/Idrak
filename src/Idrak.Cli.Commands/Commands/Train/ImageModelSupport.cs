@@ -158,7 +158,7 @@ internal static class ImageModelFiles
     public static IReadOnlyList<string> Expand(IEnumerable<string> inputs)
     {
         var files = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new NameRuns(StringComparer.Ordinal);
         foreach (string input in inputs)
         {
             IEnumerable<string> found;
