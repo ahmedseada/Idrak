@@ -257,7 +257,7 @@ internal sealed partial class PdfDocument
     // The bookmarks under an item (its /First, then each /Next), each with its own; a bookmark met again ends its list.
     private List<DocumentOutline> Items(PdfValue root)
     {
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(_file.Xref.Count);
         int count = 0;
         List<DocumentOutline> Level(PdfValue first, int depth)
         {
@@ -312,8 +312,8 @@ internal sealed partial class PdfDocument
             return null;
         }
 
-        var ranges = new SortedDictionary<int, DocumentPageLabel>();
-        var visited = new HashSet<int>();
+        var ranges = new DocumentPageLabel?[_pages.Length];                   // by start page (below the page count), a later range over an earlier
+        var visited = new PdfObjectSet(_file.Xref.Count);
         var stack = new Stack<(PdfValue Node, int Depth)>();
         stack.Push((root, 1));
         while (stack.Count > 0)
@@ -359,7 +359,7 @@ internal sealed partial class PdfDocument
             }
         }
 
-        return [.. ranges.Values];
+        return [.. ranges.OfType<DocumentPageLabel>()];                     // by start
     }
 
     // The structure tree walked once in its order: each element numbered, each marked content (an /MCID under an element,
@@ -374,7 +374,7 @@ internal sealed partial class PdfDocument
         }
 
         var marks = new Dictionary<(int Page, int Mcid), DocumentTag>();
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(_file.Xref.Count);
         var stack = new Stack<(PdfValue Node, int Page, string Type, int Element, int Depth)>();
         Push(stack, root["K"u8], -1, "", -1, 1);
         int elements = 0, order = 0;

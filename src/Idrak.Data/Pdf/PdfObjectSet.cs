@@ -5,7 +5,8 @@ namespace Idrak.Data.Pdf;
 
 /// <summary>
 /// A set of one file's object numbers: a bit for each number its cross-reference lists (made on the first one added),
-/// and a list walked in order for any other (a damaged file's reference past its count). Not safe from several threads.
+/// and a sorted list searched by halving for any other (a damaged or hostile file's references past its count, as many
+/// as it holds). Not safe from several threads.
 /// </summary>
 /// <param name="count">One past the highest object number the file lists (<see cref="PdfXref.Count"/>).</param>
 internal sealed class PdfObjectSet(int count)
@@ -46,12 +47,13 @@ internal sealed class PdfObjectSet(int count)
         }
         else
         {
-            if (Beyond(number))
+            int at = Place(number);
+            if (at >= 0)
             {
                 return false;
             }
 
-            (_beyond ??= []).Add(number);
+            (_beyond ??= []).Insert(~at, number);
         }
 
         Count++;
@@ -67,19 +69,36 @@ internal sealed class PdfObjectSet(int count)
         }
     }
 
-    private bool Beyond(int number)
+    private bool Beyond(int number) => Place(number) >= 0;
+
+    // The place of `number` among the sorted numbers past the count, or the complement of where it goes.
+    private int Place(int number)
     {
-        if (_beyond is { } beyond)
+        if (_beyond is not { } beyond)
         {
-            foreach (int held in beyond)
+            return ~0;
+        }
+
+        int low = 0, high = beyond.Count - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            int held = beyond[middle];
+            if (held == number)
             {
-                if (held == number)
-                {
-                    return true;
-                }
+                return middle;
+            }
+
+            if (held < number)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
             }
         }
 
-        return false;
+        return ~low;
     }
 }
