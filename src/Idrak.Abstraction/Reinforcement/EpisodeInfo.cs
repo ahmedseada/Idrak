@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Idrak.Abstraction.Reinforcement;
 
@@ -176,16 +177,20 @@ internal readonly record struct EpisodeInfoValue(EpisodeInfoType Type, long Bits
 /// </summary>
 public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, string>>
 {
-    private readonly Dictionary<string, EpisodeInfoValue> _values = new(StringComparer.Ordinal);
+    // The values by name, names compared ordinally and found by walking them (an episode's info holds a handful), in the
+    // order a dictionary keeps them: a name set again keeps its place, a removed value leaves a hole (a null name) that
+    // the next new name takes, the last left first (`_holes`), so every walk and write keeps that order.
+    private readonly List<(string? Name, EpisodeInfoValue Value)> _values = [];
+    private readonly Stack<int> _holes = [];
 
     /// <summary>How many values it holds.</summary>
-    public int Count => _values.Count;
+    public int Count => _values.Count - _holes.Count;
 
     /// <summary>Sets <paramref name="key"/> to <paramref name="value"/> (replacing what it held); returns this info, to chain.</summary>
     public EpisodeInfo Set<T>(EpisodeInfoKey<T> key, T value)
     {
         ArgumentNullException.ThrowIfNull(key);
-        _values[key.Name] = key.Store(value);
+        Put(key.Name, key.Store(value));
         return this;
     }
 
@@ -193,7 +198,7 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
     public bool Contains(EpisodeInfoKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return _values.ContainsKey(key.Name);
+        return IndexOf(key.Name) >= 0;
     }
 
     /// <summary>The value of <paramref name="key"/>, when one is set.</summary>
@@ -201,9 +206,9 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
     public bool TryGet<T>(EpisodeInfoKey<T> key, out T value)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (_values.TryGetValue(key.Name, out var stored))
+        if (IndexOf(key.Name) is >= 0 and int at)
         {
-            value = key.Load(stored);
+            value = key.Load(_values[at].Value);
             return true;
         }
 
@@ -224,16 +229,28 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
     public bool Remove(EpisodeInfoKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return _values.Remove(key.Name);
+        int at = IndexOf(key.Name);
+        if (at < 0)
+        {
+            return false;
+        }
+
+        _values[at] = (null, default);
+        _holes.Push(at);
+        return true;
     }
 
     /// <summary>A copy of this info (an environment's next step adds to its own).</summary>
     public EpisodeInfo Copy()
     {
         var copy = new EpisodeInfo();
+        copy._values.Capacity = Count;
         foreach (var (name, value) in _values)
         {
-            copy._values[name] = value;
+            if (name is not null)
+            {
+                copy._values.Add((name, value));
+            }
         }
 
         return copy;
@@ -241,7 +258,7 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
 
     /// <summary>Each value by name as a report prints it (flags true or false, numbers in the invariant culture), sorted by name.</summary>
     public IEnumerable<KeyValuePair<string, string>> Entries =>
-        _values.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new KeyValuePair<string, string>(p.Key, p.Value.Format()));
+        SortedEntries();
 
     /// <summary>The values as "name=value", sorted by name and joined by ", ".</summary>
     public override string ToString() => string.Join(", ", Entries.Select(p => $"{p.Key}={p.Value}"));
@@ -253,8 +270,8 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
     public void Write(BinaryWriter writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        writer.Write(_values.Count);
-        foreach (var (name, value) in _values)
+        writer.Write(Count);
+        foreach (var (name, value) in Held())
         {
             writer.Write(name);
             writer.Write((byte)value.Type);
@@ -284,13 +301,13 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
         {
             string name = reader.ReadString();
             var type = (EpisodeInfoType)reader.ReadByte();
-            info._values[name] = type switch
+            info.Put(name, type switch
             {
                 EpisodeInfoType.Single or EpisodeInfoType.Double => new EpisodeInfoValue(type, 0, reader.ReadDouble(), null),
                 EpisodeInfoType.String => new EpisodeInfoValue(type, 0, 0, reader.ReadString()),
                 EpisodeInfoType.Boolean or EpisodeInfoType.Int32 or EpisodeInfoType.Int64 => new EpisodeInfoValue(type, reader.ReadInt64(), 0, null),
                 _ => throw new InvalidDataException($"The info '{name}' has the type {(byte)type}, which an episode's info does not hold."),
-            };
+            });
         }
 
         return info;
@@ -301,7 +318,78 @@ public sealed class EpisodeInfo : IReadOnlyCollection<KeyValuePair<string, strin
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    private string Names() => _values.Count == 0 ? "nothing" : string.Join(", ", _values.Keys.Order(StringComparer.Ordinal));
+    private string Names() => Count == 0 ? "nothing" : string.Join(", ", Held().Select(p => p.Name).Order(StringComparer.Ordinal));
+
+    // Entries' pairs, sorted as they are walked.
+    private IEnumerable<KeyValuePair<string, string>> SortedEntries()
+    {
+        foreach (var (name, value) in Sorted())
+        {
+            yield return new KeyValuePair<string, string>(name, value.Format());
+        }
+    }
+
+    // The values held, sorted by name (ordinal).
+    private (string Name, EpisodeInfoValue Value)[] Sorted()
+    {
+        var held = new (string Name, EpisodeInfoValue Value)[Count];
+        int at = 0;
+        foreach (var (name, value) in _values)
+        {
+            if (name is not null)
+            {
+                held[at++] = (name, value);
+            }
+        }
+
+        Array.Sort(held, static (a, b) => string.CompareOrdinal(a.Name, b.Name));   // names unique: the sort's order is theirs
+        return held;
+    }
+
+    // The values held, in their order (the holes left out).
+    private IEnumerable<(string Name, EpisodeInfoValue Value)> Held()
+    {
+        for (int i = 0; i < _values.Count; i++)
+        {
+            if (_values[i].Name is { } name)
+            {
+                yield return (name, _values[i].Value);
+            }
+        }
+    }
+
+    // The place of the value named `name`, or -1.
+    private int IndexOf(string name)
+    {
+        var values = CollectionsMarshal.AsSpan(_values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (string.Equals(values[i].Name, name, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // Sets `name` to `value`: in its place where it is set, else in the last hole left, else after the others.
+    private void Put(string name, EpisodeInfoValue value)
+    {
+        int at = IndexOf(name);
+        if (at >= 0)
+        {
+            _values[at] = (_values[at].Name, value);
+        }
+        else if (_holes.TryPop(out int hole))
+        {
+            _values[hole] = (name, value);
+        }
+        else
+        {
+            _values.Add((name, value));
+        }
+    }
 }
 
 /// <summary>
