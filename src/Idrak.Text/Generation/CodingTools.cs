@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -585,37 +586,83 @@ public sealed partial class CodingTools
         var nameFilter = glob is null ? null : GlobRegex(glob);
         var results = new List<string>();
         int total = 0;
-        foreach (var file in files.Where(f => nameFilter is null || nameFilter.IsMatch(Path.GetFileName(f))).Order(StringComparer.Ordinal))
+
+        // Each file read once into a pooled buffer and decoded as File.ReadAllText decodes it into another, its lines
+        // walked in place (as SplitLines cuts them); only the hits kept become strings. The buffers grow to the largest
+        // file read and go back to the pool when the search ends.
+        byte[] bytes = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        char[] chars = ArrayPool<char>.Shared.Rent(64 * 1024);
+        try
         {
-            if (IsBinary(file))
+            foreach (var file in files.Where(f => nameFilter is null || nameFilter.IsMatch(Path.GetFileName(f))).Order(StringComparer.Ordinal))
             {
-                continue;
-            }
-
-            string text = File.ReadAllText(file);
-            var lines = SplitLines(text);
-            for (int i = 0; i < lines.Count; i++)
-            {
-                var (start, length) = lines[i];
-                try
+                if (ReadText(file, ref bytes) is not { } read)
                 {
-                    if (!regex.IsMatch(text.AsSpan(start, length)))
+                    continue;                                   // not opened, or binary (a zero in its first 512 bytes)
+                }
+
+                ReadOnlySpan<char> text;
+                if (read < 4 && read > 0 && bytes[0] is 0xEF or 0xFE or 0xFF)
+                {
+                    text = File.ReadAllText(file);              // a few bytes that may begin a byte-order mark: as File.ReadAllText reads them
+                }
+                else
+                {
+                    var (encoding, skip) = EncodingOf(bytes.AsSpan(0, read));
+                    int most = encoding.GetMaxCharCount(read - skip);
+                    if (chars.Length < most)
                     {
-                        continue;
+                        ArrayPool<char>.Shared.Return(chars);
+                        chars = ArrayPool<char>.Shared.Rent(most);
                     }
-                }
-                catch (RegexMatchTimeoutException)
-                {
-                    return "Error: the regular expression took too long; make it more specific.";
+
+                    text = chars.AsSpan(0, encoding.GetChars(bytes.AsSpan(skip, read - skip), chars));
                 }
 
-                total++;
-                if (results.Count < _options.MaxSearchResults)
+                for (int start = 0, number = 1; ; number++)
                 {
-                    var line = text.AsSpan(start, length).Trim();
-                    results.Add(line.Length > 200 ? $"{Relative(file)}:{i + 1}: {line[..200]} …" : $"{Relative(file)}:{i + 1}: {line}");
+                    int newline = text[start..].IndexOf('\n');
+                    if (newline < 0 && start >= text.Length)
+                    {
+                        break;                                  // no line after a final newline
+                    }
+
+                    int end = newline < 0 ? text.Length : start + newline;
+                    int length = newline >= 0 && end > start && text[end - 1] == '\r' ? end - 1 - start : end - start;
+                    var line = text.Slice(start, length);
+                    bool hit;
+                    try
+                    {
+                        hit = regex.IsMatch(line);
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        return "Error: the regular expression took too long; make it more specific.";
+                    }
+
+                    if (hit)
+                    {
+                        total++;
+                        if (results.Count < _options.MaxSearchResults)
+                        {
+                            var shown = line.Trim();
+                            results.Add(shown.Length > 200 ? $"{Relative(file)}:{number}: {shown[..200]} …" : $"{Relative(file)}:{number}: {shown}");
+                        }
+                    }
+
+                    if (newline < 0)
+                    {
+                        break;
+                    }
+
+                    start = end + 1;
                 }
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bytes);
+            ArrayPool<char>.Shared.Return(chars);
         }
 
         if (total == 0)
@@ -1410,20 +1457,72 @@ public sealed partial class CodingTools
         new("^" + Regex.Escape(glob).Replace(@"\*", ".*", StringComparison.Ordinal).Replace(@"\?", ".", StringComparison.Ordinal) + "$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool IsBinary(string file)
+    // The file's bytes read once into `bytes` (a larger pooled array taken for a larger file, the smaller given back), and
+    // their count; null when it cannot be opened (an IOException) or its first 512 bytes hold a zero (a binary file).
+    private static int? ReadText(string file, ref byte[] bytes)
     {
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle;
+        int read;
         try
         {
-            using var stream = File.OpenRead(file);
-            Span<byte> head = stackalloc byte[512];
-            int read = stream.Read(head);
-            return head[..read].Contains((byte)0);
+            handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.Read);
         }
         catch (IOException)
         {
-            return true;
+            return null;
+        }
+
+        using (handle)
+        {
+            try
+            {
+                read = RandomAccess.Read(handle, bytes.AsSpan(0, 512), 0);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+
+            if (bytes.AsSpan(0, read).Contains((byte)0))
+            {
+                return null;
+            }
+
+            long size = RandomAccess.GetLength(handle);
+            while (true)
+            {
+                if (read == bytes.Length || bytes.Length <= size)       // room for the read that finds the end
+                {
+                    var larger = ArrayPool<byte>.Shared.Rent((int)Math.Min(Array.MaxLength, Math.Max(size + 1, 2L * bytes.Length)));
+                    bytes.AsSpan(0, read).CopyTo(larger);
+                    ArrayPool<byte>.Shared.Return(bytes);
+                    bytes = larger;
+                }
+
+                int more = RandomAccess.Read(handle, bytes.AsSpan(read), read);
+                if (more == 0)
+                {
+                    return read;
+                }
+
+                read += more;
+            }
         }
     }
+
+    // The encoding File.ReadAllText reads `bytes` with (StreamReader's detection: a UTF-8, UTF-16 or UTF-32 byte-order
+    // mark, else UTF-8, invalid bytes read as U+FFFD) and the mark's length, for four bytes or more.
+    private static (Encoding Encoding, int Skip) EncodingOf(ReadOnlySpan<byte> bytes) => bytes switch
+    {
+        [0xEF, 0xBB, 0xBF, ..] => (Encoding.UTF8, 3),
+        [0xFE, 0xFF, ..] => (Encoding.BigEndianUnicode, 2),
+        [0xFF, 0xFE, 0, 0, ..] => (Encoding.UTF32, 4),
+        [0xFF, 0xFE, ..] => (Encoding.Unicode, 2),
+        [0, 0, 0xFE, 0xFF, ..] => (BigEndianUtf32, 4),
+        _ => (Encoding.UTF8, 0),
+    };
+
+    private static readonly Encoding BigEndianUtf32 = new UTF32Encoding(bigEndian: true, byteOrderMark: true);
 
     // Words of a command line: spaces separate, double or single quotes group (without the quotes).
     private static List<string> SplitCommandLine(string command)
