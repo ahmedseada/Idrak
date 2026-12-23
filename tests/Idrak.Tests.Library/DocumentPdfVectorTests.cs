@@ -3,8 +3,10 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Idrak.Abstraction;
 using Idrak.Abstraction.Testing;
 using Idrak.Data.Pdf;
 using Idrak.Imaging;
@@ -872,7 +874,11 @@ internal abstract partial class Tests
             }
         }
 
-        // A large page at a high resolution: the pixels themselves, and a band's buffers besides.
+        // A large page at a high resolution: the pixels themselves, and besides them the buffers of the bands in flight, not
+        // the page's. Each worker drawing a band holds the drawer's surface (RGBA floats of the band) and what the scene rents
+        // for it: a fill's colour and coverage, a group's pixels and shape, a soft mask's surface and values, under four
+        // more RGBA bands; each rented from the pool, so rounded up to a power of two. At most min(MaxCpuThreads, bands)
+        // workers draw at once.
         using (var document = new PdfFormat().Open(new MemoryStream(File.ReadAllBytes(vector.Path)), "vector-transparency.pdf", new DocumentOptions()))
         {
             var options = new DocumentDrawOptions { Dpi = 1200, Fonts = fonts };
@@ -886,9 +892,14 @@ internal abstract partial class Tests
             long pixels = (long)drawing.Image.Width * drawing.Image.Height * drawing.Image.Channels;
             var info = GC.GetGCMemoryInfo();
             long beyond = allocated - pixels;
+            int width = drawing.Image.Width, rows = CoverageDocumentDrawer.BandRows(width, options.BandPixels, options.MinBandRows, options.MaxBandRows);
+            int bands = (drawing.Image.Height + rows - 1) / rows, workers = Math.Min(ComputeResources.MaxCpuThreads, bands);
+            long bandBytes = 4L * (long)BitOperations.RoundUpToPowerOf2((ulong)(4L * width * rows));  // a band's RGBA floats, as the pool rents them
+            long bound = (8L << 20) + workers * 5L * bandBytes;
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"    a large page (vector-transparency at 1200 dpi, {drawing.Image.Width} x {drawing.Image.Height}): {ms:F0} ms, {allocated / 1048576.0:F1} MiB allocated of which {pixels / 1048576.0:F1} MiB its pixels, {beyond / 1048576.0:F1} MiB besides; heap before {heapBefore / 1048576.0:F1} MiB, the GC's peak heap {info.HeapSizeBytes / 1048576.0:F1} MiB"));
-            Check(beyond < 96L << 20, string.Create(CultureInfo.InvariantCulture, $"a large page allocated {beyond / 1048576.0:F1} MiB besides its pixels: not bounded by a band"));
+                $"    a large page (vector-transparency at 1200 dpi, {width} x {drawing.Image.Height}): {ms:F0} ms, {allocated / 1048576.0:F1} MiB allocated of which {pixels / 1048576.0:F1} MiB its pixels, {beyond / 1048576.0:F1} MiB besides (bound {bound / 1048576.0:F1} MiB: {workers} workers of {bands} bands of {rows} rows, 5 x {bandBytes / 1048576.0:F1} MiB each, and 8 MiB); heap before {heapBefore / 1048576.0:F1} MiB, the GC's peak heap {info.HeapSizeBytes / 1048576.0:F1} MiB"));
+            Check(beyond < bound, string.Create(CultureInfo.InvariantCulture,
+                $"a large page allocated {beyond / 1048576.0:F1} MiB besides its pixels, more than the bands in flight hold: {bound / 1048576.0:F1} MiB for {workers} workers (MaxCpuThreads {ComputeResources.MaxCpuThreads}, {bands} bands of {rows} rows), each 5 x {bandBytes / 1048576.0:F1} MiB of band buffers, and 8 MiB"));
             GC.KeepAlive(drawing);
         }
     }
