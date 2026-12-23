@@ -676,46 +676,46 @@ internal sealed class ClusterSimCommand : Command
     }
 
     /// <summary>The settings a localhost run's processes take from this command beside the environment they inherit.</summary>
-    public static Dictionary<string, string> LocalhostEnvironment(ClusterOptions options)
+    public static IReadOnlyDictionary<string, string> LocalhostEnvironment(ClusterOptions options)
     {
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        var environment = new List<KeyValuePair<string, string>>();          // each variable once, in this order
         if (options.Collective is { } collective)
         {
-            environment["IDRAK_CLUSTER_COLLECTIVE"] = collective;
+            environment.Add(new("IDRAK_CLUSTER_COLLECTIVE", collective));
         }
 
         if (options.Simulation.Seed is { } seed)
         {
-            environment["IDRAK_CLUSTER_SEED"] = seed.ToString(CultureInfo.InvariantCulture);
+            environment.Add(new("IDRAK_CLUSTER_SEED", seed.ToString(CultureInfo.InvariantCulture)));
         }
 
         if (options.LocalSgdEvery > 0)
         {
-            environment["IDRAK_CLUSTER_LOCAL_SGD"] = options.LocalSgdEvery.ToString(CultureInfo.InvariantCulture);
+            environment.Add(new("IDRAK_CLUSTER_LOCAL_SGD", options.LocalSgdEvery.ToString(CultureInfo.InvariantCulture)));
         }
 
         if (options.BucketBytes is { } bucketBytes)
         {
-            environment["IDRAK_CLUSTER_BUCKET_BYTES"] = bucketBytes.ToString(CultureInfo.InvariantCulture) + "B";
+            environment.Add(new("IDRAK_CLUSTER_BUCKET_BYTES", bucketBytes.ToString(CultureInfo.InvariantCulture) + "B"));
         }
 
         if (options.TopK > 0)
         {
-            environment["IDRAK_CLUSTER_TOPK"] = options.TopK.ToString("R", CultureInfo.InvariantCulture);
+            environment.Add(new("IDRAK_CLUSTER_TOPK", options.TopK.ToString("R", CultureInfo.InvariantCulture)));
         }
 
-        environment["IDRAK_CLUSTER_PLACEMENT"] = options.Placement;
+        environment.Add(new("IDRAK_CLUSTER_PLACEMENT", options.Placement));
         if (options.Stages is { } stages)
         {
-            environment["IDRAK_CLUSTER_STAGES"] = stages.ToString(CultureInfo.InvariantCulture);
+            environment.Add(new("IDRAK_CLUSTER_STAGES", stages.ToString(CultureInfo.InvariantCulture)));
         }
 
         if (options.PipelineStageLayers is { } layers)
         {
-            environment["IDRAK_CLUSTER_STAGE_LAYERS"] = string.Join(",", layers.Select(l => l.ToString(CultureInfo.InvariantCulture)));
+            environment.Add(new("IDRAK_CLUSTER_STAGE_LAYERS", string.Join(",", layers.Select(l => l.ToString(CultureInfo.InvariantCulture)))));
         }
 
-        return environment;
+        return new OrderedNames<string>(environment);
     }
 
     // --mode localhost: every rank a process of its own (this tool again), joined by the real transports.

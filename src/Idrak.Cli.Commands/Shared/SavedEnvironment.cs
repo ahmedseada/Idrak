@@ -19,32 +19,30 @@ internal static class SavedEnvironment
 
     // Variables that cannot be saved: the config's own path (read before the config), and the ones the terminal, the
     // system or the .NET runtime set or read before the tool starts, where a value set during the run does nothing.
-    private static readonly HashSet<string> NotSaveable = new(StringComparer.Ordinal)
-    {
-        "IDRAK_CONFIG", "PATH", "PATHEXT", "PROCESSOR_IDENTIFIER", "TERM", "TERM_PROGRAM", "VTE_VERSION", "KONSOLE_VERSION", "MLTERM",
-        "WT_SESSION", "CI", "DOTNET_GCHeapHardLimit",
-    };
+    private static bool NotSaveable(string name) => name is "IDRAK_CONFIG" or "PATH" or "PATHEXT" or "PROCESSOR_IDENTIFIER" or "TERM" or "TERM_PROGRAM"
+        or "VTE_VERSION" or "KONSOLE_VERSION" or "MLTERM" or "WT_SESSION" or "CI" or "DOTNET_GCHeapHardLimit";
 
     /// <summary>The variables applied from the config in this run (the environment did not set them).</summary>
-    public static IReadOnlySet<string> Applied => _applied;
+    public static IReadOnlyList<string> Applied => _applied;
 
-    private static HashSet<string> _applied = new(StringComparer.Ordinal);
+    private static List<string> _applied = [];
 
     /// <summary>Why <paramref name="variable"/> cannot be saved, or null when it can.</summary>
     public static string? WhyNot(EnvironmentVariables.Variable variable) =>
         variable.Secret ? $"{variable.Name} is a token or key; idrak login stores tokens without printing them"
-        : NotSaveable.Contains(variable.Name) ? $"{variable.Name} is read before idrak starts (or set by the terminal), so a saved value would do nothing"
+        : NotSaveable(variable.Name) ? $"{variable.Name} is read before idrak starts (or set by the terminal), so a saved value would do nothing"
         : variable.Group == EnvironmentVariables.ChildGroup ? $"{variable.Name} is set by the tool itself for the commands the coding tools run"
         : null;
 
     /// <summary>The saved variables (top level, then the active profile's over them).</summary>
     public static IReadOnlyDictionary<string, string> Read(CliConfig? config)
     {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (config is null)
         {
-            return values;
+            return OrderedNames<string>.Empty;
         }
+
+        var values = new List<KeyValuePair<string, string>>();               // the profile's after the top level's: a later value of a name wins in its place
 
         var sources = new List<JsonObject?> { config.Root[Key] as JsonObject };
         if (config.Profile is { } profile)
@@ -58,16 +56,16 @@ internal static class SavedEnvironment
             {
                 if (node is JsonValue value && value.TryGetValue(out string? text))
                 {
-                    values[name] = text;
+                    values.Add(new(name, text));
                 }
                 else if (node is not null)
                 {
-                    values[name] = node.ToJsonString();
+                    values.Add(new(name, node.ToJsonString()));
                 }
             }
         }
 
-        return values;
+        return new OrderedNames<string>(values);
     }
 
     /// <summary>
@@ -76,7 +74,7 @@ internal static class SavedEnvironment
     /// </summary>
     public static IDisposable Apply(CliConfig? config)
     {
-        var applied = new HashSet<string>(StringComparer.Ordinal);
+        var applied = new List<string>();                                     // each name once, as Read gives each once
         foreach (var (name, value) in Read(config))
         {
             if (Environment.GetEnvironmentVariable(name) is not { Length: > 0 } && value.Length > 0 && name != "IDRAK_CONFIG")
@@ -91,7 +89,7 @@ internal static class SavedEnvironment
         return new Undo(applied, previous);
     }
 
-    private sealed class Undo(HashSet<string> applied, HashSet<string> previous) : IDisposable
+    private sealed class Undo(List<string> applied, List<string> previous) : IDisposable
     {
         public void Dispose()
         {
