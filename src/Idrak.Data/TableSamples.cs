@@ -85,7 +85,8 @@ public static class TableSamples
     private sealed class Layout
     {
         private readonly (string Column, int Width)[] _features, _targets;
-        private readonly Dictionary<string, int>? _classes;
+        private readonly (string Name, int Label)[]? _classes;                  // sorted by Order, each name's first label
+        private readonly string[] _classNames = [];                            // the class names as given, each once
         private readonly string _source;
 
         public Layout(JsonObject first, IReadOnlyList<string> features, IReadOnlyList<string> targets, IReadOnlyList<string>? classes, string source)
@@ -114,11 +115,24 @@ public static class TableSamples
                     throw new ArgumentException("Classes need exactly one target column and at least one class name.");
                 }
 
-                _classes = [];
-                for (int i = 0; i < classes.Count; i++)
+                var named = new (string Name, int Label)[classes.Count];
+                for (int i = 0; i < named.Length; i++)
                 {
-                    _classes.TryAdd(classes[i], i);
+                    named[i] = (classes[i], i);
                 }
+
+                Array.Sort(named, static (a, b) => Order(a.Name, b.Name) is var c and not 0 ? c : a.Label.CompareTo(b.Label));
+                var kept = new List<(string Name, int Label)>(named.Length);
+                foreach (var entry in named)
+                {
+                    if (kept.Count == 0 || !string.Equals(kept[^1].Name, entry.Name, StringComparison.Ordinal))
+                    {
+                        kept.Add(entry);                                       // a name given again keeps its first label
+                    }
+                }
+
+                _classes = [.. kept];
+                _classNames = [.. classes.Distinct(StringComparer.Ordinal)];
 
                 Column(targets[0]);
                 _targets = [(targets[0], classes.Count)];
@@ -155,8 +169,55 @@ public static class TableSamples
             string column = _targets[0].Column;
             string key = Key(row[column]) ?? throw Missing(index, column);
             targets.Clear();
-            targets[_classes.TryGetValue(key, out int label) ? label
-                : throw new FormatException($"{_source} row {index + 1}, column '{column}': '{key}' is not one of the classes ({string.Join(", ", _classes.Keys)}).")] = 1f;
+            targets[Label(_classes, key) is int label and >= 0 ? label
+                : throw new FormatException($"{_source} row {index + 1}, column '{column}': '{key}' is not one of the classes ({string.Join(", ", _classNames)}).")] = 1f;
+        }
+
+        // An order of names for the search, not for show: the shorter first, then by their characters from the last (names
+        // of one list often share a beginning, "class-07", "class-12"), so a compare mostly stops at once; equal only when
+        // the names are.
+        private static int Order(string a, string b)
+        {
+            if (a.Length != b.Length)
+            {
+                return a.Length.CompareTo(b.Length);
+            }
+
+            for (int i = a.Length - 1; i >= 0; i--)
+            {
+                if (a[i] != b[i])
+                {
+                    return a[i].CompareTo(b[i]);
+                }
+            }
+
+            return 0;
+        }
+
+        // The label of class `key`, or -1.
+        private static int Label((string Name, int Label)[] classes, string key)
+        {
+            int lo = 0, hi = classes.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (int)((uint)(lo + hi) >> 1);
+                int order = Order(classes[mid].Name, key);
+                if (order == 0)
+                {
+                    return classes[mid].Label;
+                }
+
+                if (order < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            return -1;
         }
 
         private void Values(JsonObject row, int index, (string Column, int Width)[] columns, Span<float> destination)
