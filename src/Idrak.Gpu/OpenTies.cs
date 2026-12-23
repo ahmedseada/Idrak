@@ -26,9 +26,10 @@ internal enum OpenTieKind
 /// A tie a process left open: re-timed in the real pass or step and still undecided when the process saved its choices.
 /// Its <see cref="Lanes"/> (the head to head's winner first: the lane its record holds, which an older build reads), how it
 /// was re-timed, one use's device time from its measurement (ms, which whole passes' share test reads; NaN: not known),
-/// and how many later processes re-opened it without deciding it.
+/// how many later processes re-opened it without deciding it, and how many in a row loaded the file and saved it without
+/// asking the tie (<see cref="Carried"/>: a choice no later run asks, such as a measurement's inner choice).
 /// </summary>
-internal readonly record struct OpenTie(int[] Lanes, OpenTieKind Kind, float RunMs, int Reopened);
+internal readonly record struct OpenTie(int[] Lanes, OpenTieKind Kind, float RunMs, int Reopened, int Carried = 0);
 
 /// <summary>
 /// The ties a process leaves open, kept beside its choices in the tuning file so a later process resumes their re-time in
@@ -37,7 +38,9 @@ internal readonly record struct OpenTie(int[] Lanes, OpenTieKind Kind, float Run
 /// open tie's line, reads it); a process that asks the choice re-opens the tie at its first use, no new measurement, the
 /// winner standing until it is decided; the decision replaces the winner and the line goes. A tie that
 /// <see cref="Reopenings"/> processes re-opened without deciding (one no step reaches often enough) is dropped, its winner
-/// kept. Pure: the text in and out, so tests check it without a device.
+/// kept; so is one that <see cref="Carryings"/> processes in a row loaded and saved without asking it (a choice asked only
+/// inside another's measurement, as the few-row lanes' two-step search asks its lanes and warps). Pure: the text in and
+/// out, so tests check it without a device.
 /// </summary>
 internal static class OpenTies
 {
@@ -46,6 +49,18 @@ internal static class OpenTies
 
     /// <summary>The processes that may re-open a tie without deciding it; the next one drops it, the winner kept.</summary>
     internal const int Reopenings = 3;
+
+    /// <summary>
+    /// The processes in a row that may load and save the file without asking a tie: the one that makes it this many drops it
+    /// at its save, the winner kept (each counts it once, where it loads the file; a use that asks it re-opens it instead).
+    /// </summary>
+    internal const int Carryings = 3;
+
+    /// <summary>A tie carried unasked by one more process: dropped at this process's save where that makes <see cref="Carryings"/>.</summary>
+    internal static OpenTie CarriedOnce(OpenTie tie) => tie with { Carried = tie.Carried + 1 };
+
+    /// <summary>Whether a tie this process carried unasked is dropped at its save (<see cref="Carryings"/> processes in a row).</summary>
+    internal static bool CarriedOut(OpenTie tie) => tie.Carried >= Carryings;
 
     /// <summary>A kind as its line writes it.</summary>
     internal static string KindText(OpenTieKind kind) => kind switch
@@ -56,14 +71,21 @@ internal static class OpenTies
         _ => "passes",
     };
 
-    /// <summary>The tie's fields as its line writes them after its key: "36,20,0 passes 0.850 1" (lanes, kind, a use's ms or "-", re-openings).</summary>
+    /// <summary>
+    /// The tie's fields as its line writes them after its key: "36,20,0 passes 0.850 1 0" (lanes, kind, a use's ms or "-",
+    /// re-openings, processes that carried it unasked).
+    /// </summary>
     internal static string Text(OpenTie tie) => string.Join(",", tie.Lanes.Select(lane => lane.ToString(CultureInfo.InvariantCulture)))
         + " " + KindText(tie.Kind)
         + " " + (float.IsNaN(tie.RunMs) ? "-" : tie.RunMs.ToString("R", CultureInfo.InvariantCulture))
-        + " " + tie.Reopened.ToString(CultureInfo.InvariantCulture);
+        + " " + tie.Reopened.ToString(CultureInfo.InvariantCulture)
+        + " " + tie.Carried.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>The tie of <see cref="Text"/>'s four fields; false where one does not parse (the line is then skipped).</summary>
-    internal static bool TryParse(string lanes, string kind, string runMs, string reopened, out OpenTie tie)
+    /// <summary>
+    /// The tie of <see cref="Text"/>'s fields (<paramref name="carried"/> left out: an earlier line's four fields, carried by
+    /// none); false where one does not parse (the line is then skipped).
+    /// </summary>
+    internal static bool TryParse(string lanes, string kind, string runMs, string reopened, out OpenTie tie, string carried = "0")
     {
         tie = default;
         var parts = lanes.Split(',', StringSplitOptions.RemoveEmptyEntries);
@@ -86,13 +108,21 @@ internal static class OpenTies
         };
         float ms = float.NaN;
         if (values.Length < 2 || named is null || runMs != "-" && !float.TryParse(runMs, NumberStyles.Float, CultureInfo.InvariantCulture, out ms)
-            || !int.TryParse(reopened, NumberStyles.None, CultureInfo.InvariantCulture, out int count))
+            || !int.TryParse(reopened, NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+            || !int.TryParse(carried, NumberStyles.None, CultureInfo.InvariantCulture, out int carries))
         {
             return false;
         }
 
-        tie = new OpenTie(values, named.Value, ms, count);
+        tie = new OpenTie(values, named.Value, ms, count, carries);
         return true;
+    }
+
+    /// <summary>The tie of a line's fields after its key: four (an earlier line's) or five; false for any other count.</summary>
+    internal static bool TryParse(ReadOnlySpan<string> fields, out OpenTie tie)
+    {
+        tie = default;
+        return fields.Length is 4 or 5 && TryParse(fields[0], fields[1], fields[2], fields[3], out tie, fields.Length == 5 ? fields[4] : "0");
     }
 
     /// <summary>
@@ -126,4 +156,8 @@ internal static class OpenTies
             $"a tie an earlier process left open, re-opened at its first use ({KindText(tie.Kind)}; lanes {string.Join(" ", tie.Lanes)}, {tie.Lanes[0]} standing until it is decided; re-opened {tie.Reopened + 1} of at most {Reopenings} times)")
         : string.Create(CultureInfo.InvariantCulture,
             $"a tie {Reopenings} processes re-opened without deciding it, dropped: {tie.Lanes[0]}, the head to head's winner, kept");
+
+    /// <summary>For IDRAK_TUNE_LOG: a tie dropped as <see cref="Carryings"/> processes in a row carried it unasked.</summary>
+    internal static string CarriedOutText(OpenTie tie) => string.Create(CultureInfo.InvariantCulture,
+        $"a tie left open that {Carryings} processes in a row did not ask, dropped: {tie.Lanes[0]}, the head to head's winner, kept");
 }

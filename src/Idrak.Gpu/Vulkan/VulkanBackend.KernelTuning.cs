@@ -114,8 +114,10 @@ internal sealed unsafe partial class VulkanBackend
     private bool _tuningLoaded;
 
     // The ties an earlier process left open in the cache file (OpenTies: an "open" line after the winner's, closed by a
-    // later line of its choice), read with the choices; their choices stay out of the record until first asked here.
+    // later line of its choice), read with the choices; their choices stay out of the record until first asked here. Those
+    // still unasked are carried once more by this process, written with its first line (FlushCarried).
     private List<(VulkanTuneKey Key, OpenTie Tie)>? _openTies;
+    private bool _carryDue;
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
     // measurement never starts another inside its timed region (their first runs, before it, measured them). Per thread:
@@ -254,6 +256,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             _tuned.Clear();
             _openTies = null;
+            _carryDue = false;
             _retimes.Clear();
             _steps.Clear();
             _passSets.Clear();
@@ -1360,6 +1363,12 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 _openTies.RemoveAll(entry => _tuned.ContainsKey(entry.Key));  // one whose winner another line replaced
+                for (int i = 0; i < _openTies.Count; i++)
+                {
+                    _openTies[i] = (_openTies[i].Key, OpenTies.CarriedOnce(_openTies[i].Tie));   // carried here, until a use asks it
+                }
+
+                _carryDue = _openTies.Count > 0;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -1373,8 +1382,7 @@ internal sealed unsafe partial class VulkanBackend
     {
         (key, tie) = (default, default);
         var tieParts = fields.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 9 || parts[0] != OpenTies.Word || !Enum.TryParse(parts[1], out VulkanTuneOp op) || tieParts.Length != 4
-            || !OpenTies.TryParse(tieParts[0], tieParts[1], tieParts[2], tieParts[3], out tie))
+        if (parts.Length != 9 || parts[0] != OpenTies.Word || !Enum.TryParse(parts[1], out VulkanTuneOp op) || !OpenTies.TryParse(tieParts, out tie))
         {
             return false;
         }
@@ -1447,7 +1455,7 @@ internal sealed unsafe partial class VulkanBackend
         _tuned[key] = code ?? value;
         if (code is { } held)
         {
-            var again = tie with { Reopened = tie.Reopened + 1 };
+            var again = tie with { Reopened = tie.Reopened + 1, Carried = 0 };
             LogResumed(key, OpenTies.ResumedText(tie, reopened: true), value);
             SaveOpenTie(key, again);                                       // its re-opening counted in the file at once
             value = held;
@@ -1469,40 +1477,78 @@ internal sealed unsafe partial class VulkanBackend
     // closes; an older build skips it (no operation is named "open"), reading the winner.
     private void SaveOpenTie(VulkanTuneKey key, OpenTie tie)
     {
-        try
-        {
-            if (TuningCacheFile is not { } path)
-            {
-                return;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            File.AppendAllText(path, string.Create(CultureInfo.InvariantCulture,
-                $"{KernelTuningPrefix()}{OpenTies.Word} {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{OpenTies.Text(tie)}\t{_physical.DeviceName}\n"));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Kept in memory only: the next process trusts the winner.
-        }
+        FlushCarried();
+        AppendKernelLine(OpenLine(key, tie));
     }
 
     // Adds one choice to the cache file (a line appended; the runtime's rewrite of its own lines keeps it).
     private void SaveTuning(VulkanTuneKey key, int value)
     {
+        FlushCarried();
+        AppendKernelLine(ChoiceLine(key, value));
+    }
+
+    private string ChoiceLine(VulkanTuneKey key, int value) => string.Create(CultureInfo.InvariantCulture,
+        $"{KernelTuningPrefix()}{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{value}\t{_physical.DeviceName}\n");
+
+    private string OpenLine(VulkanTuneKey key, OpenTie tie) => string.Create(CultureInfo.InvariantCulture,
+        $"{KernelTuningPrefix()}{OpenTies.Word} {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{OpenTies.Text(tie)}\t{_physical.DeviceName}\n");
+
+    // The ties this process carries unasked (read from the file, no use asked them yet), written once with its first line:
+    // each open line again, carried once more, or its winner's line (closing it, the winner back in the record) where that
+    // makes OpenTies.Carryings processes in a row.
+    private void FlushCarried()
+    {
+        if (!Volatile.Read(ref _carryDue))
+        {
+            return;
+        }
+
+        var text = new System.Text.StringBuilder();
+        lock (_tuned)
+        {
+            if (!_carryDue || _openTies is not { } ties)
+            {
+                return;
+            }
+
+            _carryDue = false;
+            for (int i = ties.Count - 1; i >= 0; i--)
+            {
+                var (key, tie) = ties[i];
+                if (OpenTies.CarriedOut(tie))
+                {
+                    LogResumed(key, OpenTies.CarriedOutText(tie), tie.Lanes[0]);
+                    text.Append(ChoiceLine(key, tie.Lanes[0]));
+                    _tuned[key] = tie.Lanes[0];
+                    ties.RemoveAt(i);
+                }
+                else
+                {
+                    text.Append(OpenLine(key, tie));
+                }
+            }
+        }
+
+        AppendKernelLine(text.ToString());
+    }
+
+    // Appends lines to the cache file (best effort: a read-only or busy cache only means measuring again).
+    private void AppendKernelLine(string lines)
+    {
         try
         {
-            if (TuningCacheFile is not { } path)
+            if (lines.Length == 0 || TuningCacheFile is not { } path)
             {
                 return;
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            File.AppendAllText(path, string.Create(CultureInfo.InvariantCulture,
-                $"{KernelTuningPrefix()}{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{value}\t{_physical.DeviceName}\n"));
+            File.AppendAllText(path, lines);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Kept in memory only.
+            // Kept in memory only: the next process measures again or trusts the winner.
         }
     }
 }

@@ -24,10 +24,10 @@ internal sealed record TuningIdentity(string Device, string Driver, string Libra
 /// driver: CUDA ... ; ...
 /// library: 0.1.7+...; kernels 1a2b...
 /// GemvSplits 0 1 2048 1024 0 0 0 = 16
-/// open ProductRoute 6001 512 2048 2048 224 0 0 = 36,20,0 passes 0.85 1
+/// open ProductRoute 6001 512 2048 2048 224 0 0 = 36,20,0 passes 0.85 1 0
 /// </code>
 /// An "open" line is a tie a process left open (<see cref="OpenTie"/>: its lanes, how it was re-timed, a use's ms, the
-/// processes that re-opened it since); its choice's own line holds the head to head's winner, which an older build reads,
+/// processes that re-opened it since, those that carried it unasked); its choice's own line holds the head to head's winner, which an older build reads,
 /// skipping the open line (no operation is named "open"), so the format's version stays.
 /// Pure functions (text in, text out) apart from <see cref="Load"/> and <see cref="Save"/>, so tests check them without a CUDA device.
 /// </summary>
@@ -132,8 +132,8 @@ internal static class TuningCache
         for (int i = 4; i < lines.Length; i++)
         {
             var parts = lines[i].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (open is not null && parts.Length == 14 && parts[0] == OpenTies.Word && parts[9] == "=" && ParseKey(parts.AsSpan(1, 8), out var openKey)
-                && OpenTies.TryParse(parts[10], parts[11], parts[12], parts[13], out var tie))
+            if (open is not null && parts.Length is 14 or 15 && parts[0] == OpenTies.Word && parts[9] == "=" && ParseKey(parts.AsSpan(1, 8), out var openKey)
+                && OpenTies.TryParse(parts.AsSpan(10), out var tie))
             {
                 open.RemoveAll(entry => entry.Key == openKey);
                 open.Add((openKey, tie));
@@ -219,8 +219,11 @@ internal static class TuningCache
     /// it filters them, no copy). <paramref name="open"/>: the ties this process leaves open (its own and those it carries
     /// from the file unasked); a tie the file holds open stays where this process neither holds it open nor has its choice
     /// among <paramref name="entries"/> (decided here, or dropped), so another process's open ties are kept.
+    /// <paramref name="closed"/>: ties this process dropped unasked (OpenTies.Carryings), their open lines gone, their
+    /// winners kept.
     /// </summary>
-    internal static bool Save(string path, TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries, IReadOnlyList<(TuneKey Key, OpenTie Tie)>? open = null)
+    internal static bool Save(string path, TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries, IReadOnlyList<(TuneKey Key, OpenTie Tie)>? open = null,
+        IReadOnlyList<TuneKey>? closed = null)
     {
         try
         {
@@ -236,6 +239,11 @@ internal static class TuningCache
                     {
                         kept.RemoveAll(entry => entry.Key == key);              // this process speaks for the choice
                     }
+                }
+
+                foreach (var key in closed ?? [])
+                {
+                    kept.RemoveAll(entry => entry.Key == key);
                 }
 
                 foreach (var (key, tie) in open ?? [])

@@ -608,9 +608,11 @@ internal sealed class HipTuningTable
     private Dictionary<TuneKey, int>? _persisted;
 
     // The ties an earlier process left open in the file (OpenTies), read with its choices: those not asked here yet (written
-    // back as they are), and those re-opened here (their re-openings counted, written while undecided).
+    // back carried once more), those re-opened here (their re-openings counted, written while undecided), and those this
+    // process dropped as carried unasked OpenTies.Carryings times (their lines gone at every save).
     private List<(TuneKey Key, OpenTie Tie)>? _open;
     private readonly List<(TuneKey Key, OpenTie Tie)> _resumed = [];
+    private readonly List<TuneKey> _carriedOut = [];
 
     /// <summary>A table for <paramref name="identity"/>'s device kept in <paramref name="folder"/> (null: kept in this process only).</summary>
     internal HipTuningTable(TuningIdentity identity, string? folder)
@@ -755,6 +757,10 @@ internal sealed class HipTuningTable
         {
             _open = [];
             _persisted = _path is null ? [] : TuningCache.Load(_path, Identity, _open);
+            for (int i = 0; i < _open.Count; i++)
+            {
+                _open[i] = (_open[i].Key, OpenTies.CarriedOnce(_open[i].Tie));     // this process carries it, until a use asks it
+            }
         }
 
         return _persisted;
@@ -804,7 +810,7 @@ internal sealed class HipTuningTable
         }
 
         _open.RemoveAt(at);
-        _resumed.Add((key, tie with { Reopened = tie.Reopened + 1 }));
+        _resumed.Add((key, tie with { Reopened = tie.Reopened + 1, Carried = 0 }));
         log = OpenTies.ResumedText(tie, reopened: true);
         return code.Value;
     }
@@ -819,9 +825,21 @@ internal sealed class HipTuningTable
     }
 
     // The ties this table leaves open as the file keeps them: each undecided set its record holds (its re-openings those
-    // counted where an earlier process left it open), and those the file left open that no use asked here. Under the gate.
+    // counted where an earlier process left it open), and those the file left open that no use asked here, carried once
+    // more; one that makes OpenTies.Carryings processes in a row is dropped (into _carriedOut), its winner kept. Under the
+    // gate.
     private List<(TuneKey Key, OpenTie Tie)> OpenNowLocked()
     {
+        for (int i = (_open?.Count ?? 0) - 1; i >= 0; i--)
+        {
+            if (OpenTies.CarriedOut(_open![i].Tie))
+            {
+                LogResumed(_open[i].Key, OpenTies.CarriedOutText(_open[i].Tie), _open[i].Tie.Lanes[0]);
+                _carriedOut.Add(_open[i].Key);
+                _open.RemoveAt(i);
+            }
+        }
+
         var open = new List<(TuneKey Key, OpenTie Tie)>();
         foreach (var (key, value) in _tuned)
         {
@@ -957,7 +975,7 @@ internal sealed class HipTuningTable
 
         lock (_gate)
         {
-            TuningCache.Save(_path, Identity, Own(), OpenNowLocked());
+            TuningCache.Save(_path, Identity, Own(), OpenNowLocked(), _carriedOut);
         }
     }
 
@@ -1112,6 +1130,7 @@ internal sealed class HipTuningTable
             _persisted = [];
             _open = null;
             _resumed.Clear();
+            _carriedOut.Clear();
             Retimes.Clear();
             foreach (var (name, text) in entries)
             {

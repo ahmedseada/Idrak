@@ -101,9 +101,11 @@ internal sealed unsafe partial class CudaBackend
     private (string Path, TuningIdentity Identity)? _tuningFile;
 
     // The ties an earlier process left open in the cache file (OpenTies), read with its choices: those not asked here yet
-    // (written back as they are), and those re-opened here (their re-openings counted, written while undecided).
+    // (written back carried once more), those re-opened here (their re-openings counted, written while undecided), and those
+    // this process dropped as carried unasked OpenTies.Carryings times (their lines gone at every save).
     private List<(TuneKey Key, OpenTie Tie)>? _openTies;
     private readonly List<(TuneKey Key, OpenTie Tie)> _resumedTies = [];
+    private readonly List<TuneKey> _carriedOut = [];
     private (IntPtr Start, IntPtr End) _tuneEvents;
 
     // While candidates are timed, choices they need themselves use what is already known (or the formula), so one
@@ -190,6 +192,7 @@ internal sealed unsafe partial class CudaBackend
             _persisted = null;
             _openTies = null;
             _resumedTies.Clear();
+            _carriedOut.Clear();
             _tuningFile = null;
             _retimes.Clear();
             _steps.Clear();
@@ -296,6 +299,10 @@ internal sealed unsafe partial class CudaBackend
         {
             _openTies = [];
             _persisted = TuningFileLocked() is { } file ? TuningCache.Load(file.Path, file.Identity, _openTies) : [];
+            for (int i = 0; i < _openTies.Count; i++)
+            {
+                _openTies[i] = (_openTies[i].Key, OpenTies.CarriedOnce(_openTies[i].Tie));   // this process carries it, until a use asks it
+            }
         }
 
         return _persisted;
@@ -341,7 +348,7 @@ internal sealed unsafe partial class CudaBackend
                 if (code != kept)
                 {
                     ties.RemoveAt(at);
-                    _resumedTies.Add((key, tie with { Reopened = tie.Reopened + 1 }));
+                    _resumedTies.Add((key, tie with { Reopened = tie.Reopened + 1, Carried = 0 }));
                     LogResumedLocked(key, OpenTies.ResumedText(tie, reopened: true), kept);
                     value = code;
                     _tuned[key] = code;
@@ -365,10 +372,21 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // The ties this backend leaves open as the cache file keeps them: each undecided set its record holds (its re-openings
-    // those counted where an earlier process left it open), and those the file left open that no use asked here. Under
+    // those counted where an earlier process left it open), and those the file left open that no use asked here, carried
+    // once more; one that makes OpenTies.Carryings processes in a row is dropped (into _carriedOut), its winner kept. Under
     // the _tuned lock.
     private List<(TuneKey Key, OpenTie Tie)> OpenTiesLocked()
     {
+        for (int i = (_openTies?.Count ?? 0) - 1; i >= 0; i--)
+        {
+            if (OpenTies.CarriedOut(_openTies![i].Tie))
+            {
+                LogResumedLocked(_openTies[i].Key, OpenTies.CarriedOutText(_openTies[i].Tie), _openTies[i].Tie.Lanes[0]);
+                _carriedOut.Add(_openTies[i].Key);
+                _openTies.RemoveAt(i);
+            }
+        }
+
         var open = new List<(TuneKey Key, OpenTie Tie)>();
         foreach (var (key, value) in _tuned)
         {
@@ -400,16 +418,18 @@ internal sealed unsafe partial class CudaBackend
         (string Path, TuningIdentity Identity)? file;
         Dictionary<TuneKey, int> snapshot;
         List<(TuneKey Key, OpenTie Tie)> open;
+        TuneKey[] closed;
         lock (_tuned)
         {
             file = TuningFileLocked();
             snapshot = OwnChoicesLocked();                                 // not what another process's rank 0 gave
             open = OpenTiesLocked();
+            closed = [.. _carriedOut];
         }
 
         if (file is { } f)
         {
-            TuningCache.Save(f.Path, f.Identity, snapshot, open);
+            TuningCache.Save(f.Path, f.Identity, snapshot, open, closed);
         }
     }
 
