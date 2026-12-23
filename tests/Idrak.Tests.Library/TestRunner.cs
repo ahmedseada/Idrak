@@ -129,6 +129,13 @@ public sealed class TestRunOptions
     /// <summary>One profile report per test (--profile), written as the runner's lines; null for none.</summary>
     public ProfileOptions? Profile { get; init; }
 
+    /// <summary>
+    /// After each test, a line with the CPU tensors in use, how much more than at its start, what the CPU pool keeps
+    /// cached, and the memory the counted tensors do not show (the console runner sets it from <c>IDRAK_TEST_MEMORY=1</c>;
+    /// a run a test makes of its own leaves it off).
+    /// </summary>
+    public bool MemoryReport { get; init; }
+
     /// <summary>Each test's events (started, passed, failed, skipped, not run here, hung), as they happen, on the thread that runs the tests (the watchdog's for hung).</summary>
     public Action<TestEvent>? Events { get; init; }
 
@@ -181,9 +188,6 @@ public static class TestRunner
     /// (from its start, or from the last step it reported done: <see cref="Progressed"/>) is reported as HANG. A CUDA
     /// context lost in a test (an illegal address, a launch failure) counts that device's later tests as failed.
     /// </summary>
-    // Whether each test's end reports the CPU tensors in use (IDRAK_TEST_MEMORY=1).
-    private static readonly bool MemoryReport = Environment.GetEnvironmentVariable("IDRAK_TEST_MEMORY") is "1";
-
     // The devices a test carved (SimulatedDevices.Carve), given back as it ends. Each is a separate backend of its
     // physical device, a device of the driver's own on Vulkan, with its pools, pipelines and staging. An in-process
     // cluster run releases its ranks' devices itself, but a test that carves directly would keep them for the rest of the
@@ -428,7 +432,7 @@ public static class TestRunner
                     }
 
                     var sw = Stopwatch.StartNew();
-                    long cpuBefore = MemoryReport ? Device.Cpu.Backend.GetMemoryUsage().InUse : 0;
+                    long cpuBefore = options.MemoryReport ? Device.Cpu.Backend.GetMemoryUsage().InUse : 0;
                     current = device;
                     currentName = name;
                     runningSince.Restart();
@@ -493,7 +497,7 @@ public static class TestRunner
                     // IDRAK_TEST_MEMORY=1: the CPU tensors in use after each test, how much more than at its start (a test
                     // holding tensors past its scope leaves them counted as in use for every test after it) and what the CPU
                     // pool keeps cached; then what the counted tensors do not show (MemoryBeyondTensors).
-                    if (MemoryReport)
+                    if (options.MemoryReport)
                     {
                         // The CPU pool's whole usage: what tensors hold, and what it keeps cached for reuse (freed storages,
                         // given back after its idle time, ComputeResources.CpuPoolIdle), which counts in the heap too.

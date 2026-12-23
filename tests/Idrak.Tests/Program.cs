@@ -247,6 +247,7 @@ var summary = TestRunner.Run(DesktopTests.All, new TestRunOptions
     TestOutput = inPlace is null ? null : new Tests.ProgressAwareWriter(Console.Out, screen, inPlace),
     Header = runHeader,
     FullErrors = Environment.GetEnvironmentVariable("IDRAK_TRACE") == "1",
+    MemoryReport = Environment.GetEnvironmentVariable("IDRAK_TEST_MEMORY") is "1",
     Verbose = verbose ? lines => new Idrak.Cli.Shared.VerboseLines(lines) : null,
     Profile = profileOptions,
     Hung = _ => Environment.Exit(3),
