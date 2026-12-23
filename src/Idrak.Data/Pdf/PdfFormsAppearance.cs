@@ -14,12 +14,14 @@ namespace Idrak.Data.Pdf;
 /// </summary>
 internal sealed class PdfFieldFont
 {
-    private readonly Dictionary<int, byte>? _codes;
+    private readonly int[]? _characters;                                       // a simple font's characters, sorted
+    private readonly byte[]? _codes;                                           // each one's code
     private readonly double[]? _widths;
 
-    private PdfFieldFont(byte[]? resource, Dictionary<int, byte>? codes, double[]? widths, IReadOnlyList<IFontFace>? faces, double ascent, double descent, double capHeight)
+    private PdfFieldFont(byte[]? resource, (int[] Characters, byte[] Codes)? codes, double[]? widths, IReadOnlyList<IFontFace>? faces, double ascent, double descent,
+        double capHeight)
     {
-        (Resource, _codes, _widths, Faces) = (resource, codes, widths, faces);
+        (Resource, _characters, _codes, _widths, Faces) = (resource, codes?.Characters, codes?.Codes, widths, faces);
         (Ascent, Descent, CapHeight) = (ascent, descent, capHeight);
     }
 
@@ -50,7 +52,8 @@ internal sealed class PdfFieldFont
     /// </summary>
     public static PdfFieldFont Simple(byte[] resource, PdfFont font, PdfValue source)
     {
-        var codes = new Dictionary<int, byte>();
+        Span<long> codes = stackalloc long[256];                               // each character found, by its code
+        int found = 0;
         var widths = new double[256];
         Span<char> text = stackalloc char[8];
         bool embedded = font.Face is not null;
@@ -61,17 +64,18 @@ internal sealed class PdfFieldFont
             int codePoint = n == 1 && !char.IsSurrogate(text[0]) ? text[0] : n == 2 && char.IsSurrogatePair(text[0], text[1]) ? char.ConvertToUtf32(text[0], text[1]) : -1;
             if (codePoint > 0 && (!embedded || font.GlyphId((uint)code, 1) > 0))
             {
-                codes[codePoint] = (byte)code;                                // the lowest code giving the character wins (walked down)
+                codes[found++] = (long)codePoint << 8 | (uint)code;
             }
         }
 
-        return new PdfFieldFont(resource, codes, widths, null, font.Ascent, font.Descent, font.Ascent) { Source = source };
+        return new PdfFieldFont(resource, Sorted(codes[..found]), widths, null, font.Ascent, font.Descent, font.Ascent) { Source = source };
     }
 
     /// <summary>A standard font (its index in the standard 14) written in the WinAnsi encoding as object <paramref name="number"/>, named <paramref name="resource"/>.</summary>
     public static PdfFieldFont Standard(byte[] resource, int standard, int number)
     {
-        var codes = new Dictionary<int, byte>();
+        Span<long> codes = stackalloc long[256];                               // each character found, by its code
+        int found = 0;
         var widths = new double[256];
         Span<char> text = stackalloc char[PdfFontTables.MaxGlyphText];
         for (int code = 255; code >= 0; code--)
@@ -83,14 +87,65 @@ internal sealed class PdfFieldFont
                 int width = PdfFontTables.StandardWidth(standard, text[0]);
                 if (width >= 0)
                 {
-                    codes[text[0]] = (byte)code;
+                    codes[found++] = (long)text[0] << 8 | (uint)code;
                     widths[code] = width / 1000.0;
                 }
             }
         }
 
         var (ascent, descent) = PdfFontTables.StandardExtents(standard);
-        return new PdfFieldFont(resource, codes, widths, null, ascent / 1000.0, descent / 1000.0, ascent / 1000.0) { Number = number };
+        return new PdfFieldFont(resource, Sorted(codes[..found]), widths, null, ascent / 1000.0, descent / 1000.0, ascent / 1000.0) { Number = number };
+    }
+
+    // The characters found (each a character above its code), sorted, each with the lowest code giving it.
+    private static (int[] Characters, byte[] Codes) Sorted(Span<long> found)
+    {
+        found.Sort();
+        int count = 0;
+        for (int i = 0; i < found.Length; i++)
+        {
+            count += i == 0 || found[i] >> 8 != found[i - 1] >> 8 ? 1 : 0;
+        }
+
+        var characters = new int[count];
+        var codes = new byte[count];
+        for (int i = 0, k = 0; i < found.Length; i++)
+        {
+            if (i == 0 || found[i] >> 8 != found[i - 1] >> 8)
+            {
+                (characters[k], codes[k]) = ((int)(found[i] >> 8), (byte)found[i]);
+                k++;
+            }
+        }
+
+        return (characters, codes);
+    }
+
+    // Where `character` is among a simple font's characters, or -1.
+    private int Find(int character)
+    {
+        var characters = _characters!;
+        int lo = 0, hi = characters.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (int)((uint)(lo + hi) >> 1);
+            int at = characters[mid];
+            if (at == character)
+            {
+                return mid;
+            }
+
+            if (at < character)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return -1;
     }
 
     /// <summary>Faces text is set in: their first one's extents (its capitals' height from its OS/2 table when it states it).</summary>
@@ -125,7 +180,7 @@ internal sealed class PdfFieldFont
 
         foreach (var rune in text.EnumerateRunes())
         {
-            if (rune.Value is not ('\n' or '\r') && !_codes.ContainsKey(rune.Value))
+            if (rune.Value is not ('\n' or '\r') && Find(rune.Value) < 0)
             {
                 return false;
             }
@@ -140,7 +195,8 @@ internal sealed class PdfFieldFont
         var bytes = new List<byte>(text.Length);
         foreach (var rune in text.EnumerateRunes())
         {
-            bytes.Add(_codes![rune.Value]);
+            int at = Find(rune.Value);
+            bytes.Add(at >= 0 ? _codes![at] : throw new KeyNotFoundException($"U+{rune.Value:X4} has no code in the field's simple font."));
         }
 
         return [.. bytes];
@@ -152,9 +208,9 @@ internal sealed class PdfFieldFont
         double width = 0;
         foreach (var rune in text.EnumerateRunes())
         {
-            if (_codes!.TryGetValue(rune.Value, out byte code))
+            if (Find(rune.Value) is int at and >= 0)
             {
-                width += _widths![code];
+                width += _widths![_codes![at]];
             }
         }
 
