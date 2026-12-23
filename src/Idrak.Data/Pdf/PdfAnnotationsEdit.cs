@@ -24,6 +24,9 @@ internal sealed class PdfPageEdits
     /// <summary>How many places <see cref="Removed"/> marks.</summary>
     public int RemovedCount { get; private set; }
 
+    /// <summary>The page's annotations by Id and by object number, made on its first removal, or null.</summary>
+    public PdfAnnotsIds? Ids { get; set; }
+
     /// <summary>A page builder whose annotations are added too (content drawn over the page, or a page the editor adds).</summary>
     public PdfPageBuilder? Content { get; set; }
 
@@ -223,24 +226,17 @@ internal sealed partial class PdfEditor
         var node = page.Document.PageObject(page.Index).Node;
         var annots = file.Resolve(file.Dictionary(node)?["Annots"u8] ?? PdfValue.Null).AsArray;
         var edits = page.Edits ??= new PdfPageEdits();
-        for (int k = 0; k < (annots?.Count ?? 0); k++)
+        var ids = edits.Ids ??= new PdfAnnotsIds(annots);
+        int k = ids.Find(file, annots, page.Index, id);
+        if (k >= 0)
         {
-            if (file.Dictionary(annots![k]) is { } a && PdfAnnotations.Id(file, annots[k], a, page.Index, k) == id)
+            edits.Remove(k, annots!.Count);
+            if (file.Dictionary(annots[k])!["Popup"u8] is { IsReference: true } popup)
             {
-                edits.Remove(k, annots.Count);
-                if (a["Popup"u8] is { IsReference: true } popup)
-                {
-                    for (int p = 0; p < annots.Count; p++)
-                    {
-                        if (annots[p].IsReference && annots[p].AsReference.Number == popup.AsReference.Number)
-                        {
-                            edits.Remove(p, annots.Count);                    // its popup leaves with it
-                        }
-                    }
-                }
-
-                return;
+                ids.Places(popup.AsReference.Number, place => edits.Remove(place, annots.Count));   // its popup leaves with it
             }
+
+            return;
         }
 
         throw new ArgumentException($"Page {annotation.Page + 1} holds no annotation '{id}' (an annotation is removed by the Id it was read with).", nameof(annotation));
@@ -440,5 +436,85 @@ internal sealed partial class PdfEditor
         }
 
         return PdfNavigationWriter.Outline(writer, items, i => (uint)i < (uint)targets.Length ? targets[i] : null);
+    }
+}
+
+/// <summary>
+/// A page's annotations by Id and by object number, made on its first removal and kept while it is edited (its places do
+/// not move until it is saved), in place of a walk of the page's /Annots for each removal. The Ids are read in order only
+/// as far as a search needs, as a removal read them (an entry that cannot be read fails each search that reaches it), and
+/// kept by Id (PdfRuns, a repeated Id's first place); the references' numbers are (number, place) pairs sorted once.
+/// </summary>
+internal sealed class PdfAnnotsIds
+{
+    private readonly PdfRuns<string, int> _ids = PdfRuns.ByName<int>();       // the Ids read, each at its first place
+    private readonly long[] _numbers;                                          // each reference's number, then place
+    private int _read;                                                         // the entries read for their Ids, in order
+
+    public PdfAnnotsIds(PdfArray? annots)
+    {
+        int count = annots?.Count ?? 0;
+        var numbers = new List<long>(count);
+        for (int k = 0; k < count; k++)
+        {
+            if (annots![k].IsReference)
+            {
+                numbers.Add(((long)annots[k].AsReference.Number << 32) | (uint)k);
+            }
+        }
+
+        _numbers = [.. numbers];
+        Array.Sort(_numbers);
+    }
+
+    /// <summary>The first place whose annotation's Id is <paramref name="id"/>, or -1.</summary>
+    public int Find(PdfFile file, PdfArray? annots, int page, string id)
+    {
+        if (_ids.TryGetValue(id, out int place))
+        {
+            return place;
+        }
+
+        for (int count = annots?.Count ?? 0; _read < count;)
+        {
+            int k = _read;
+            var entry = annots![k];
+            string? read = file.Dictionary(entry) is { } a ? PdfAnnotations.Id(file, entry, a, page, k) : null;   // fails here as a removal did
+            _read++;
+            if (read is not null)
+            {
+                _ids.Add(read, k);
+                if (read == id)
+                {
+                    return k;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Gives <paramref name="each"/> every place whose entry refers to object <paramref name="number"/>.</summary>
+    public void Places(int number, Action<int> each)
+    {
+        long first = (long)number << 32;
+        int low = 0, high = _numbers.Length;
+        while (low < high)
+        {
+            int middle = (int)((uint)(low + high) >> 1);
+            if (_numbers[middle] < first)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        for (int i = low; i < _numbers.Length && (int)(_numbers[i] >> 32) == number; i++)
+        {
+            each((int)(uint)_numbers[i]);
+        }
     }
 }
