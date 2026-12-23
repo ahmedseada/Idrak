@@ -120,16 +120,17 @@ internal sealed partial class StackProfile
 
     private void Build(double? from, double? to)
     {
-        var frames = new Dictionary<ulong[], int[]>(ReferenceEqualityComparer.Instance);
-        var trimmed = new Dictionary<int[], int[]>(ReferenceEqualityComparer.Instance);
-        int[] Trimmed(int[] raw)
+        // Each stack's methods, and without a GC poll's frames at the leaf, made once, by the stack's number.
+        var frames = new int[]?[Trace.Stacks];
+        var trimmed = new int[]?[Trace.Stacks];
+        int[] Trimmed(int stack, int[] raw)
         {
             if (raw.Length == 0 || _role[raw[0]] != 4)
             {
                 return raw;
             }
 
-            if (!trimmed.TryGetValue(raw, out var kept))
+            if (trimmed[stack] is not { } kept)
             {
                 // The poll's frames, then the runtime's helper that called it (code with no name) above the polling method.
                 int skip = 0;
@@ -145,26 +146,32 @@ internal sealed partial class StackProfile
                 }
 
                 // Through the return stub: the moment is the returning call's, whose method the stack no longer holds.
-                trimmed[raw] = kept = skip > polls ? [Returning, .. raw[skip..]] : raw[skip..];
+                trimmed[stack] = kept = skip > polls ? [Returning, .. raw[skip..]] : raw[skip..];
             }
 
             return kept;
         }
 
-        var methods = new Dictionary<ulong, int>();
-        int[] Frames(ulong[] stack)
+        // Each stack's methods, resolved once. The methods of the addresses met lately sit in a fixed
+        // array by the address's bits, before the search of the code's ranges (a frame recurs across stacks): a slot holding
+        // another address is searched again and takes this one (the method one more, 0 an empty slot).
+        var recent = new (ulong Address, int Method)[1 << 16];
+        int[] Frames(int stack)
         {
-            if (!frames.TryGetValue(stack, out var resolved))
+            if (frames[stack] is not { } resolved)
             {
-                resolved = new int[stack.Length];
-                for (int i = 0; i < stack.Length; i++)
+                var addresses = Trace.Addresses(stack);
+                resolved = new int[addresses.Length];
+                for (int i = 0; i < addresses.Length; i++)
                 {
-                    if (!methods.TryGetValue(stack[i], out int m))
+                    ulong address = addresses[i];
+                    ref var slot = ref recent[(int)((address * 0x9E3779B97F4A7C15UL) >> 48)];
+                    if (slot.Address != address || slot.Method == 0)
                     {
-                        methods[stack[i]] = m = Trace.MethodAt(stack[i]);
+                        slot = (address, Trace.MethodAt(address) + 1);
                     }
 
-                    resolved[i] = m;
+                    resolved[i] = slot.Method - 1;
                 }
 
                 frames[stack] = resolved;
@@ -227,7 +234,7 @@ internal sealed partial class StackProfile
                 // Until the thread's next observation (its last lasts nothing), cut at the window's end.
                 long next = i + 1 < list.Count ? list[i + 1].Time : o.Time;
                 var resolved = Frames(o.Stack);
-                Moments.Add(new Moment(o.Thread, o.Time, Math.Max(0, Math.Min(next, end) - o.Time), Classify(o, resolved, collections), Trimmed(resolved), resolved));
+                Moments.Add(new Moment(o.Thread, o.Time, Math.Max(0, Math.Min(next, end) - o.Time), Classify(o, resolved, collections), Trimmed(o.Stack, resolved), resolved));
                 if (o.Kind == ObservationKind.Event)
                 {
                     events++;

@@ -20,11 +20,11 @@ internal enum ObservationKind : byte
     Managed = 2,
 }
 
-/// <summary>A thread's stack at one time: its return addresses, leaf first.</summary>
-internal readonly record struct Observation(long Thread, long Time, ObservationKind Kind, ulong[] Stack);
+/// <summary>A thread's stack at one time: the number of its stack in the trace (<see cref="NetTrace.Addresses"/>: its return addresses, leaf first).</summary>
+internal readonly record struct Observation(long Thread, long Time, ObservationKind Kind, int Stack);
 
-/// <summary>An allocation report (the runtime's, about one each 100 KB a thread allocates): the bytes since the last, their type and the stack.</summary>
-internal readonly record struct AllocationReport(long Thread, long Time, string Type, long Bytes, ulong[] Stack);
+/// <summary>An allocation report (the runtime's, about one each 100 KB a thread allocates): the bytes since the last, their type and the stack's number.</summary>
+internal readonly record struct AllocationReport(long Thread, long Time, string Type, long Bytes, int Stack);
 
 /// <summary>A time the runtime stopped every thread running .NET code (Reason 1 or 6: a garbage collection).</summary>
 internal readonly record struct Suspension(long Start, long End, int Reason)
@@ -55,7 +55,8 @@ internal sealed class NetTrace
     private const string SampleProfiler = "Microsoft-DotNETCore-SampleProfiler", Runtime = "Microsoft-Windows-DotNETRuntime",
         Rundown = "Microsoft-Windows-DotNETRuntimeRundown";
 
-    private static readonly ulong[] NoStack = [];
+    // The stacks read, by number: each stack the trace gives is kept once, its observations holding its number (0: none).
+    private readonly List<ulong[]> _stacks = [[]];
 
     private NetTrace(string path)
     {
@@ -79,6 +80,12 @@ internal sealed class NetTrace
 
     /// <summary>Every stack observation, in file order (times are ticks since the session started).</summary>
     public List<Observation> Observations { get; } = [];
+
+    /// <summary>The stacks read, counting the empty one (number 0): every observation's stack number is below it.</summary>
+    public int Stacks => _stacks.Count;
+
+    /// <summary>The return addresses of the stack numbered <paramref name="stack"/>, leaf first (none for 0).</summary>
+    public ulong[] Addresses(int stack) => _stacks[stack];
 
     /// <summary>The allocation reports.</summary>
     public List<AllocationReport> Allocations { get; } = [];
@@ -179,7 +186,61 @@ internal sealed class NetTrace
         }
 
         var metadata = new Dictionary<uint, (string Provider, int Event, int Version)>();
-        var stacks = new Dictionary<uint, ulong[]>();
+        // The runtime's stack ids to the numbers of the stacks they name now (an id names another stack after a sequence
+        // point): an array by id while the ids run densely from 1, as the runtime gives them; an id far past them in a list.
+        // (Walked by loops, no lambda: one over `id` would make each call allocate.)
+        var byId = new int[1024];
+        var sparse = new List<(uint Id, int Number)>();
+        int Sparse(uint id)
+        {
+            for (int i = 0; i < sparse.Count; i++)
+            {
+                if (sparse[i].Id == id)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        void Name(uint id, int number)
+        {
+            int at = sparse.Count > 0 ? Sparse(id) : -1;
+            if (id < (uint)byId.Length * 4L + 4096)
+            {
+                if (id >= (uint)byId.Length)
+                {
+                    Array.Resize(ref byId, (int)Math.Max(id + 1L, byId.Length * 2L));
+                }
+
+                byId[id] = number;
+                if (at >= 0)
+                {
+                    sparse.RemoveAt(at);
+                }
+            }
+            else if (at >= 0)
+            {
+                sparse[at] = (id, number);
+            }
+            else
+            {
+                sparse.Add((id, number));
+            }
+        }
+
+        int Numbered(uint id)
+        {
+            int number = id < (uint)byId.Length ? byId[id] : 0;
+            if (number == 0 && id != 0 && sparse.Count > 0 && Sparse(id) is var at and >= 0)
+            {
+                number = sparse[at].Number;
+            }
+
+            return number;
+        }
+
         var code = new List<MethodCode>();
         var names = new Dictionary<(string, string), int>();
         var begins = new List<(long Time, int Reason)>();
@@ -245,7 +306,8 @@ internal sealed class NetTrace
                             }
                         }
 
-                        stacks[first + i] = addresses;
+                        _stacks.Add(addresses);
+                        Name(first + i, _stacks.Count - 1);
                         at += bytes;
                     }
 
@@ -256,7 +318,7 @@ internal sealed class NetTrace
                     Events(content, block, (meta, thread, stackId, time, payload) =>
                     {
                         long when = time - start;
-                        var stack = stackId != 0 && stacks.TryGetValue(stackId, out var s) ? s : NoStack;
+                        int stack = stackId != 0 ? Numbered(stackId) : 0;
                         var (provider, eventId, eventVersion) = metadata.TryGetValue(meta, out var m) ? m : ("", -1, 0);
                         var kind = ObservationKind.Event;
                         if (provider == SampleProfiler && eventId == 0 && payload.Length >= 4)
@@ -268,7 +330,7 @@ internal sealed class NetTrace
                             RuntimeEvent(provider, eventId, eventVersion, thread, when, stack, payload, code, names, begins, ends, pointer, block);
                         }
 
-                        if (stack.Length > 0)
+                        if (_stacks[stack].Length > 0)
                         {
                             Observations.Add(new Observation(thread, when, kind, stack));
                         }
@@ -297,7 +359,7 @@ internal sealed class NetTrace
 
     // The runtime's events this reader reads: compiled methods (143, and the listing's 144), allocation reports (10), and
     // the suspensions' begin (9) and end (3).
-    private void RuntimeEvent(string provider, int eventId, int version, long thread, long when, ulong[] stack, ReadOnlySpan<byte> payload, List<MethodCode> code,
+    private void RuntimeEvent(string provider, int eventId, int version, long thread, long when, int stack, ReadOnlySpan<byte> payload, List<MethodCode> code,
         Dictionary<(string, string), int> names, List<(long, int)> begins, List<long> ends, int pointer, string block)
     {
         if (eventId == 143 && provider == Runtime || eventId == 144 && provider == Rundown)

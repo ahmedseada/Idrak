@@ -46,13 +46,21 @@ internal static class StackReport
         bool Counted(TimeKind k) => o.Waits || Busy(k);
 
         // ------------------------------------------------------------ where the time went
+        // The threads: each run of moments of one thread gives its id once (a thread's moments come together), the ids then
+        // counted once each.
         var byKind = new long[5];
-        var threads = new HashSet<long>();
-        foreach (var m in p.Moments)
+        var threadIds = new List<long>();
+        for (int i = 0; i < p.Moments.Count; i++)
         {
+            var m = p.Moments[i];
             byKind[(int)m.Kind] += m.Length;
-            threads.Add(m.Thread);
+            if (i == 0 || p.Moments[i - 1].Thread != m.Thread)
+            {
+                threadIds.Add(m.Thread);
+            }
         }
+
+        int threads = Distinct([.. threadIds]);
 
         long all = byKind.Sum(), busy = byKind[(int)TimeKind.Running] + byKind[(int)TimeKind.Outside] + byKind[(int)TimeKind.Spinning];
         double span = trace.Seconds(p.Window.End - p.Window.Start);
@@ -60,7 +68,7 @@ internal static class StackReport
         long stoppedTicks = collections.Sum(s => s.End - s.Start), longest = collections.Count == 0 ? 0 : collections.Max(s => s.End - s.Start);
         var (median, slow) = p.Interval;
         string header = string.Create(Invariant,
-            $"stacks: {threads.Count} threads over {span:N2} s ({trace.Seconds(p.Window.Start):N2} to {trace.Seconds(p.Window.End):N2} s); {p.Counts.Samples:N0} samples and {p.Counts.Events:N0} other events with stacks; a sampling round every {median * 1000.0 / freq:N1} ms (the slowest tenth {slow * 1000.0 / freq:N1} ms)");
+            $"stacks: {threads} threads over {span:N2} s ({trace.Seconds(p.Window.Start):N2} to {trace.Seconds(p.Window.End):N2} s); {p.Counts.Samples:N0} samples and {p.Counts.Events:N0} other events with stacks; a sampling round every {median * 1000.0 / freq:N1} ms (the slowest tenth {slow * 1000.0 / freq:N1} ms)");
         string busyLine = string.Create(Invariant,
             $"busy: {(span > 0 ? trace.Seconds(busy) / span : 0):N1} threads on average of {trace.Processors} processors; garbage collections: {collections.Count:N0}, every thread stopped {trace.Seconds(stoppedTicks):N2} s in all (the longest {longest * 1000.0 / freq:N1} ms)");
         if (json is null)
@@ -78,7 +86,7 @@ internal static class StackReport
         }
         else
         {
-            json["threads"] = threads.Count;
+            json["threads"] = threads;
             json["seconds"] = span;
             json["window"] = new JsonArray(trace.Seconds(p.Window.Start), trace.Seconds(p.Window.End));
             json["samples"] = p.Counts.Samples;
@@ -151,19 +159,18 @@ internal static class StackReport
 
         // ------------------------------------------------------------ allocations
         // By type, the program's frame that allocated and the program's frame that called it.
-        var allocations = new Dictionary<(string Type, int Method, int Caller), long>();
+        var reports = new List<((string Type, int Method, int Caller) Key, long Bytes)>(p.Allocations.Count);
         long allocated = 0;
         foreach (var (report, frames) in p.Allocations)
         {
             int first = Array.FindIndex(frames, f => !p.IsLibrary(f));
             int at = first >= 0 ? frames[first] : frames.Length > 0 ? frames[0] : 0;
             int next = first >= 0 ? Array.FindIndex(frames, first + 1, f => !p.IsLibrary(f) && f != at) : -1;
-            var key = (report.Type, at, next >= 0 ? frames[next] : -1);
-            allocations[key] = allocations.GetValueOrDefault(key) + report.Bytes;
+            reports.Add(((report.Type, at, next >= 0 ? frames[next] : -1), report.Bytes));
             allocated += report.Bytes;
         }
 
-        var allocTop = allocations.OrderByDescending(a => a.Value).Take(o.Top).ToList();
+        var allocTop = Summed(reports).OrderByDescending(a => a.Value).Take(o.Top).ToList();
         if (json is null)
         {
             context.Write(string.Create(Invariant, $"allocations ({allocated / 1048576.0:N0} MiB reported, a report each ~100 KB; by type and the program's code that made them):"));
@@ -212,10 +219,10 @@ internal static class StackReport
             matches[i] = p.Names[i].Contains(focus, StringComparison.OrdinalIgnoreCase) || p.Display[i].Contains(focus, StringComparison.OrdinalIgnoreCase);
         }
 
-        var callers = new Dictionary<int, long>();
-        var callees = new Dictionary<int, long>();
-        var inside = new Dictionary<int, long>();
-        var matched = new Dictionary<int, long>();
+        var callers = new ById(n);
+        var callees = new ById(n);
+        var inside = new ById(n);
+        var matched = new ById(n);
         long through = 0;
         foreach (var m in p.Moments)
         {
@@ -240,15 +247,15 @@ internal static class StackReport
             }
 
             through += m.Length;
-            matched[m.Frames[r]] = matched.GetValueOrDefault(m.Frames[r]) + m.Length;
+            matched.Add(m.Frames[r], m.Length);
             int caller = r + 1 < m.Frames.Length ? m.Frames[r + 1] : -1, callee = r > 0 ? m.Frames[r - 1] : -2;
-            callers[caller] = callers.GetValueOrDefault(caller) + m.Length;
-            callees[callee] = callees.GetValueOrDefault(callee) + m.Length;
-            inside[m.Frames[0]] = inside.GetValueOrDefault(m.Frames[0]) + m.Length;
+            callers.Add(caller, m.Length);
+            callees.Add(callee, m.Length);
+            inside.Add(m.Frames[0], m.Length);
         }
 
         string Name(int i) => i == -1 ? "(the thread's start)" : i == -2 ? "(its own code)" : p.Display[i];
-        var top = (Dictionary<int, long> d) => d.OrderByDescending(x => x.Value).Take(o.Top).ToList();
+        var top = (ById d) => d.Pairs().OrderByDescending(x => x.Value).Take(o.Top).ToList();
         if (json is null)
         {
             context.Write(string.Create(Invariant, $"focus \"{focus}\": {ms(through)} ms, {pct(through, counted)} of the counted time, through {matched.Count} matching methods"));
@@ -266,7 +273,7 @@ internal static class StackReport
         }
         else
         {
-            JsonArray Rows(Dictionary<int, long> d) => new([.. top(d).Select(x => (JsonNode)new JsonObject
+            JsonArray Rows(ById d) => new([.. top(d).Select(x => (JsonNode)new JsonObject
             {
                 ["method"] = x.Key < 0 ? Name(x.Key) : p.Names[x.Key], ["ms"] = x.Value * 1000.0 / p.Trace.Frequency,
             })]);
@@ -280,23 +287,24 @@ internal static class StackReport
 
     private static void ThreadTable(CommandContext context, StackProfile p, StackReportOptions o, Func<long, string> ms, Func<long, long, string> pct, JsonObject? json)
     {
+        var leaves = new ById(p.Names.Length);                              // one thread's at a time
         var rows = p.Moments.GroupBy(m => m.Thread).Select(g =>
         {
             var kinds = new long[5];
-            var leaves = new Dictionary<int, long>();
+            leaves.Clear();
             foreach (var m in g)
             {
                 kinds[(int)m.Kind] += m.Length;
                 if (Busy(m.Kind) && m.Frames.Length > 0)
                 {
-                    leaves[m.Frames[0]] = leaves.GetValueOrDefault(m.Frames[0]) + m.Length;
+                    leaves.Add(m.Frames[0], m.Length);
                 }
             }
 
             long busy = kinds[0] + kinds[1] + kinds[2];
-            int topLeaf = leaves.Count == 0 ? 0 : leaves.MaxBy(x => x.Value).Key;
+            int topLeaf = leaves.Count == 0 ? 0 : leaves.Pairs().MaxBy(x => x.Value).Key;
             return (Thread: g.Key, Kinds: kinds, Busy: busy, All: kinds.Sum(), Top: topLeaf);
-        }).OrderByDescending(r => r.Busy).Take(o.Top).ToList();
+        }).ToList().OrderByDescending(r => r.Busy).Take(o.Top).ToList();
         if (json is null)
         {
             context.Write("threads (the busiest first):");
@@ -322,10 +330,13 @@ internal static class StackReport
         long width = Math.Max(1, (end - start + o.Slices - 1) / o.Slices);
         var busy = new long[o.Slices];
         var stopped = new long[o.Slices];
-        var leaves = new Dictionary<int, long>[o.Slices];
-        foreach (var m in p.Moments)
+        var slice = new int[p.Moments.Count];
+        var counts = new int[o.Slices + 1];
+        for (int k = 0; k < p.Moments.Count; k++)
         {
+            var m = p.Moments[k];
             int i = (int)Math.Clamp((m.Time - start) / width, 0, o.Slices - 1);
+            slice[k] = i;
             if (Busy(m.Kind))
             {
                 busy[i] += m.Length;
@@ -337,15 +348,47 @@ internal static class StackReport
 
             if (isCounted(m.Kind) && m.Frames.Length > 0)
             {
-                (leaves[i] ??= [])[m.Frames[0]] = leaves[i].GetValueOrDefault(m.Frames[0]) + m.Length;
+                counts[i + 1]++;
             }
+        }
+
+        // Each slice's counted moments in their order (placed by slice), then each slice's leaves summed in one table by
+        // method used slice after slice: the method most often running, the first met of equal ones.
+        for (int i = 0; i < o.Slices; i++)
+        {
+            counts[i + 1] += counts[i];
+        }
+
+        var bySlice = new int[counts[o.Slices]];
+        var place = counts[..o.Slices];
+        for (int k = 0; k < p.Moments.Count; k++)
+        {
+            var m = p.Moments[k];
+            if (isCounted(m.Kind) && m.Frames.Length > 0)
+            {
+                bySlice[place[slice[k]]++] = k;
+            }
+        }
+
+        var leaves = new ById(p.Names.Length);
+        var tops = new int[o.Slices];
+        for (int i = 0; i < o.Slices; i++)
+        {
+            leaves.Clear();
+            for (int at = counts[i]; at < counts[i + 1]; at++)
+            {
+                var m = p.Moments[bySlice[at]];
+                leaves.Add(m.Frames[0], m.Length);
+            }
+
+            tops[i] = leaves.Count > 0 ? leaves.Pairs().MaxBy(x => x.Value).Key : 0;
         }
 
         double seconds = p.Trace.Seconds(width);
         var rows = Enumerable.Range(0, o.Slices).Select(i =>
         {
-            int top = leaves[i] is { Count: > 0 } l ? l.MaxBy(x => x.Value).Key : 0;
-            return (From: p.Trace.Seconds(start + i * width), Busy: p.Trace.Seconds(busy[i]) / seconds, Stopped: p.Trace.Seconds(stopped[i]) / seconds, Top: top, Any: leaves[i] is { Count: > 0 });
+            bool any = counts[i + 1] > counts[i];
+            return (From: p.Trace.Seconds(start + i * width), Busy: p.Trace.Seconds(busy[i]) / seconds, Stopped: p.Trace.Seconds(stopped[i]) / seconds, Top: tops[i], Any: any);
         }).ToList();
         if (json is null)
         {
@@ -366,38 +409,76 @@ internal static class StackReport
     // The kinds of time, and the methods whose own time changed most, against an earlier trace.
     private static void Compare(CommandContext context, StackProfile p, StackProfile old, StackReportOptions o, Func<TimeKind, bool> isCounted, JsonObject? json)
     {
-        static (long[] Kinds, Dictionary<string, long> Own) Sums(StackProfile q, Func<TimeKind, bool> counted)
+        // A trace's kinds of time, and its own time by method name (methods of one name summed): the names in order, each
+        // with its sum and the place its first moment had.
+        static (long[] Kinds, List<(string Name, long Own, int First)> Own) Sums(StackProfile q, Func<TimeKind, bool> counted)
         {
             var kinds = new long[5];
-            var own = new Dictionary<string, long>(StringComparer.Ordinal);
+            var own = new ById(q.Names.Length);
             foreach (var m in q.Moments)
             {
                 kinds[(int)m.Kind] += m.Length;
                 if (counted(m.Kind) && m.Frames.Length > 0)
                 {
-                    string name = q.Names[m.Frames[0]];
-                    own[name] = own.GetValueOrDefault(name) + m.Length;
+                    own.Add(m.Frames[0], m.Length);
                 }
             }
 
-            return (kinds, own);
+            var methods = own.Pairs().Select((x, first) => (Name: q.Names[x.Key], Own: x.Value, First: first)).ToList();
+            methods.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name) is var c and not 0 ? c : a.First.CompareTo(b.First));
+            var names = new List<(string Name, long Own, int First)>();
+            for (int i = 0; i < methods.Count;)
+            {
+                long sum = 0;
+                int j = i;
+                for (; j < methods.Count && string.Equals(methods[j].Name, methods[i].Name, StringComparison.Ordinal); j++)
+                {
+                    sum += methods[j].Own;
+                }
+
+                names.Add((methods[i].Name, sum, methods[i].First));
+                i = j;
+            }
+
+            return (kinds, names);
         }
 
         var (nowKinds, nowOwn) = Sums(p, isCounted);
         var (oldKinds, oldOwn) = Sums(old, isCounted);
         double Sec(StackProfile q, long t) => q.Trace.Seconds(t);
-        var display = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var q in new[] { old, p })
+
+        // The names of either trace, joined in their order: now's first (in the order their first moments came), then the
+        // ones only then had (in theirs).
+        var joined = new List<(string Name, long Old, long Now, int Order, int First)>();
+        for (int a = 0, b = 0; a < oldOwn.Count || b < nowOwn.Count;)
         {
-            for (int i = 0; i < q.Names.Length; i++)
+            int c = a == oldOwn.Count ? 1 : b == nowOwn.Count ? -1 : string.CompareOrdinal(oldOwn[a].Name, nowOwn[b].Name);
+            if (c == 0)
             {
-                display[q.Names[i]] = q.Display[i];
+                joined.Add((nowOwn[b].Name, oldOwn[a].Own, nowOwn[b].Own, 0, nowOwn[b].First));
+                a++;
+                b++;
+            }
+            else if (c < 0)
+            {
+                joined.Add((oldOwn[a].Name, oldOwn[a].Own, 0, 1, oldOwn[a].First));
+                a++;
+            }
+            else
+            {
+                joined.Add((nowOwn[b].Name, 0, nowOwn[b].Own, 0, nowOwn[b].First));
+                b++;
             }
         }
 
-        var changes = nowOwn.Keys.Union(oldOwn.Keys)
-            .Select(k => (Name: k, Old: Sec(old, oldOwn.GetValueOrDefault(k)) * 1000, Now: Sec(p, nowOwn.GetValueOrDefault(k)) * 1000))
+        var changes = joined.OrderBy(j => j.Order).ThenBy(j => j.First)
+            .Select(j => (j.Name, Old: Sec(old, j.Old) * 1000, Now: Sec(p, j.Now) * 1000))
             .OrderByDescending(c => Math.Abs(c.Now - c.Old)).Take(o.Top).ToList();
+
+        // A name's printed form: now's (its last method of that name), else then's.
+        var nowNames = ByName(p);
+        var oldNames = ByName(old);
+        string Display(string name) => LastDisplay(p, nowNames, name) ?? LastDisplay(old, oldNames, name) ?? name;
         double oldSpan = old.Trace.Seconds(old.Window.End - old.Window.Start), nowSpan = p.Trace.Seconds(p.Window.End - p.Window.Start);
         if (json is null)
         {
@@ -409,7 +490,7 @@ internal static class StackReport
             }));
             context.Write("  the methods whose own time changed most:");
             context.Table(["Then ms", "Now ms", "Change", "Method"], changes.Select(c => (IReadOnlyList<string>)[c.Old.ToString("N1", Invariant), c.Now.ToString("N1", Invariant),
-                (c.Now - c.Old).ToString("+0.0;-0.0;0", Invariant), display.GetValueOrDefault(c.Name, c.Name)]));
+                (c.Now - c.Old).ToString("+0.0;-0.0;0", Invariant), Display(c.Name)]));
         }
         else
         {
@@ -419,6 +500,118 @@ internal static class StackReport
                 ["timeThen"] = new JsonObject([.. Kinds.Select(k => KeyValuePair.Create(k.Kind.ToString().ToLowerInvariant(), (JsonNode?)Sec(old, oldKinds[(int)k.Kind])))]),
                 ["methods"] = new JsonArray([.. changes.Select(c => (JsonNode)new JsonObject { ["method"] = c.Name, ["thenMs"] = c.Old, ["nowMs"] = c.Now })]),
             };
+        }
+    }
+
+    // How many different values `values` holds (sorted here).
+    private static int Distinct(long[] values)
+    {
+        Array.Sort(values);
+        int count = 0;
+        for (int i = 0; i < values.Length; i++)
+        {
+            count += i == 0 || values[i] != values[i - 1] ? 1 : 0;
+        }
+
+        return count;
+    }
+
+    // The bytes of each key summed, the keys in the order first reported: the reports' places sorted by key, then by place.
+    private static List<((string Type, int Method, int Caller) Key, long Value)> Summed(List<((string Type, int Method, int Caller) Key, long Bytes)> reports)
+    {
+        int Compare((string Type, int Method, int Caller) a, (string Type, int Method, int Caller) b) =>
+            string.CompareOrdinal(a.Type, b.Type) is var c and not 0 ? c : a.Method != b.Method ? a.Method.CompareTo(b.Method) : a.Caller.CompareTo(b.Caller);
+
+        var order = new int[reports.Count];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (x, y) => Compare(reports[x].Key, reports[y].Key) is var c and not 0 ? c : x.CompareTo(y));
+        var keys = new List<(int First, (string Type, int Method, int Caller) Key, long Value)>();
+        for (int i = 0; i < order.Length;)
+        {
+            long sum = 0;
+            int j = i;
+            for (; j < order.Length && Compare(reports[order[j]].Key, reports[order[i]].Key) == 0; j++)
+            {
+                sum += reports[order[j]].Bytes;
+            }
+
+            keys.Add((order[i], reports[order[i]].Key, sum));
+            i = j;
+        }
+
+        keys.Sort((a, b) => a.First.CompareTo(b.First));
+        return [.. keys.Select(k => (k.Key, k.Value))];
+    }
+
+    // A profile's methods sorted by full name, then by place.
+    private static int[] ByName(StackProfile q)
+    {
+        var order = new int[q.Names.Length];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (x, y) => string.CompareOrdinal(q.Names[x], q.Names[y]) is var c and not 0 ? c : x.CompareTo(y));
+        return order;
+    }
+
+    // The printed name of the last of `q`'s methods named `name` (`order`: ByName's), or null when none is.
+    private static string? LastDisplay(StackProfile q, int[] order, string name)
+    {
+        int lo = 0, hi = order.Length;                                     // the first place past the name
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (string.CompareOrdinal(q.Names[order[mid]], name) <= 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo > 0 && string.Equals(q.Names[order[lo - 1]], name, StringComparison.Ordinal) ? q.Display[order[lo - 1]] : null;
+    }
+
+    // Sums by method id (and the focus's -1, the thread's start, and -2, its own code), each id with the order it was first
+    // added in: read in that order, as a table by id would hold them. Cleared for reuse by the ids it holds.
+    private sealed class ById(int methods)
+    {
+        private readonly long[] _sums = new long[methods + 2];
+        private readonly bool[] _held = new bool[methods + 2];
+        private readonly List<int> _order = [];
+
+        public int Count => _order.Count;
+
+        public void Add(int id, long value)
+        {
+            if (!_held[id + 2])
+            {
+                _held[id + 2] = true;
+                _order.Add(id);
+            }
+
+            _sums[id + 2] += value;
+        }
+
+        public IEnumerable<(int Key, long Value)> Pairs() => _order.Select(id => (id, _sums[id + 2]));
+
+        public void Clear()
+        {
+            foreach (int id in _order)
+            {
+                _held[id + 2] = false;
+                _sums[id + 2] = 0;
+            }
+
+            _order.Clear();
         }
     }
 }
