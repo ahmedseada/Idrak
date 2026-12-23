@@ -27,7 +27,7 @@ public sealed record StoredParameter(string Name, Tensor Tensor, int[] Stored, b
 /// </summary>
 public sealed class ParameterSet(string name, IReadOnlyList<StoredParameter> parameters) : Module
 {
-    private readonly HashSet<string> _frozen = new(StringComparer.Ordinal);
+    private readonly bool[] _frozen = new bool[parameters.Count];              // by the parameters' place
 
     /// <summary>Every tensor, frozen or not (what a checkpoint saves).</summary>
     public IReadOnlyList<StoredParameter> Named => parameters;
@@ -49,10 +49,13 @@ public sealed class ParameterSet(string name, IReadOnlyList<StoredParameter> par
             }
         }
 
-        foreach (var p in parameters.Where(p => parts.Contains(Part(p.Name))))
+        for (int i = 0; i < parameters.Count; i++)
         {
-            p.Tensor.RequiresGrad = false;
-            _frozen.Add(p.Name);
+            if (parts.Contains(Part(parameters[i].Name)))
+            {
+                parameters[i].Tensor.RequiresGrad = false;
+                _frozen[i] = true;
+            }
         }
     }
 
@@ -60,7 +63,7 @@ public sealed class ParameterSet(string name, IReadOnlyList<StoredParameter> par
     protected override Tensor ForwardCore(Tensor input) => throw new NotSupportedException($"{name} lists the trained tensors; the model's layers run them.");
 
     /// <inheritdoc />
-    public override IEnumerable<Tensor> Parameters() => parameters.Where(p => !_frozen.Contains(p.Name)).Select(p => p.Tensor);
+    public override IEnumerable<Tensor> Parameters() => parameters.Where((_, i) => !_frozen[i]).Select(p => p.Tensor);
 
     private static string Part(string tensor) => tensor.IndexOf('.') is int dot and > 0 ? tensor[..dot] : tensor;
 

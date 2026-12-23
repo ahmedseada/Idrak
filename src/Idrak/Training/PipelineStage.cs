@@ -56,7 +56,7 @@ public sealed class PipelineStage : IDisposable
     private readonly PipelineBoundary? _receive;
     private readonly PipelineBoundary? _send;
     private readonly List<(int Global, int[] Holders, Tensor Tensor)> _shared;
-    private readonly HashSet<Tensor> _notOwned;
+    private readonly bool[] _owned;                                            // by Parameters' place: whether this stage writes it
     private DecodingContext? _serving;
     private bool _stopped;
 
@@ -77,7 +77,20 @@ public sealed class PipelineStage : IDisposable
         Parameters = parameters;
         ParameterIndices = indices;
         _shared = shared;
-        _notOwned = new HashSet<Tensor>(shared.Where(s => s.Item2[0] != layout.StageOf(rank)).Select(s => s.Item3), ReferenceEqualityComparer.Instance);
+        _owned = new bool[parameters.Count];
+        for (int i = 0; i < _owned.Length; i++)
+        {
+            _owned[i] = true;
+            foreach (var (_, sharers, tensor) in shared)
+            {
+                if (sharers[0] != layout.StageOf(rank) && ReferenceEquals(tensor, parameters[i]))
+                {
+                    _owned[i] = false;                                         // a tensor an earlier stage holds too: that one writes it
+                    break;
+                }
+            }
+        }
+
         Schedule = schedule;
         Replicas = replicas;
         if (!IsFirst)
@@ -194,7 +207,7 @@ public sealed class PipelineStage : IDisposable
     /// Whether this stage is the first of those holding parameter <paramref name="parameter"/> (an index into
     /// <see cref="Parameters"/>): a tensor several stages hold (a tied table) is counted, and written, by the first alone.
     /// </summary>
-    public bool Owns(int parameter) => !_notOwned.Contains(Parameters[parameter]);
+    public bool Owns(int parameter) => _owned[parameter];
 
     /// <summary>
     /// The first stage holding the whole model's distinct parameter <paramref name="globalParameter"/> (its index in the
@@ -261,15 +274,16 @@ public sealed class PipelineStage : IDisposable
         var range = plan.Stages[stage];
 
         // The modules each stage holds: its range, and the tables its tied layers read from modules outside it.
-        HashSet<Module> Held(PipelineStageRange r)
+        // Each once, in the order first met (a list walked by reference).
+        List<Module> Held(PipelineStageRange r)
         {
-            var held = new HashSet<Module>(ReferenceEqualityComparer.Instance);
+            var held = new List<Module>();
             for (int i = r.Start; i < r.End; i++)
             {
-                held.Add(top[i]);
+                AddOnce(held, top[i]);
                 foreach (var tied in top[i].Descendants().OfType<ITiedWeights>().Select(l => l.WeightsOf).OfType<Module>())
                 {
-                    held.Add(tied);
+                    AddOnce(held, tied);
                 }
             }
 
@@ -279,22 +293,20 @@ public sealed class PipelineStage : IDisposable
         // The whole model's distinct parameter slots (Slots: their order is the model's, the same on every rank and every
         // device kind, a layer's weight in one slot whether kept as stored or its master) and the stages holding each.
         var all = Slots(network);
-        var index = new Dictionary<Tensor, int>(ReferenceEqualityComparer.Instance);
-        for (int i = 0; i < all.Count; i++)
-        {
-            index[all[i]] = i;
-        }
+        int SlotOf(Tensor tensor) => IndexOf(all, tensor) is int at and >= 0 ? at
+            : throw new KeyNotFoundException("A stage holds a tensor that is not one of the model's parameter slots.");
 
         var holders = new List<int>[all.Count];
-        var mine = new HashSet<int>();
+        var mine = new bool[all.Count];                                        // this stage's slots
         for (int s = 0; s < plan.Stages.Count; s++)
         {
             foreach (var p in Held(plan.Stages[s]).SelectMany(m => Slots(m)).Distinct(ReferenceEqualityComparer.Instance).Cast<Tensor>())
             {
-                (holders[index[p]] ??= []).Add(s);
+                int at = SlotOf(p);
+                (holders[at] ??= []).Add(s);
                 if (s == stage)
                 {
-                    mine.Add(index[p]);
+                    mine[at] = true;
                 }
             }
         }
@@ -306,10 +318,15 @@ public sealed class PipelineStage : IDisposable
             module.To(cluster.Device);
         }
 
-        var inRange = new HashSet<Module>(top.Skip(range.Start).Take(range.Count).SelectMany(m => m.Descendants()), ReferenceEqualityComparer.Instance);
+        var inRange = new List<Module>();
+        foreach (var module in top.Skip(range.Start).Take(range.Count).SelectMany(m => m.Descendants()))
+        {
+            AddOnce(inRange, module);
+        }
+
         foreach (var block in inRange.OfType<DecoderBlock>())
         {
-            if (block.NextNorm is { } next && !inRange.Contains(next))
+            if (block.NextNorm is { } next && IndexOf(inRange, next) < 0)
             {
                 block.NextNorm = null;
                 block.NextReaders = null;
@@ -319,16 +336,21 @@ public sealed class PipelineStage : IDisposable
         // The other stages' modules release their tensors (but never one this stage reads), unless the rank keeps them.
         if (!keepOthers)
         {
-            var reads = new HashSet<Storage>(kept.SelectMany(Reads).Select(t => t.Storage), ReferenceEqualityComparer.Instance);
-            foreach (var module in top.Where(m => !kept.Contains(m)))
+            var reads = new List<Storage>();                                    // the storages this stage reads, each once
+            foreach (var tensor in kept.SelectMany(Reads))
             {
-                if (Reads(module).All(t => !reads.Contains(t.Storage)))
+                AddOnce(reads, tensor.Storage);
+            }
+
+            foreach (var module in top.Where(m => IndexOf(kept, m) < 0))
+            {
+                if (Reads(module).All(t => IndexOf(reads, t.Storage) < 0))
                 {
                     module.Dispose();
                     continue;
                 }
 
-                foreach (var tensor in module.Parameters().Concat(module.Buffers()).Where(t => !reads.Contains(t.Storage)))
+                foreach (var tensor in module.Parameters().Concat(module.Buffers()).Where(t => IndexOf(reads, t.Storage) < 0))
                 {
                     tensor.Dispose();
                 }
@@ -340,7 +362,7 @@ public sealed class PipelineStage : IDisposable
         // parameters now (a weight kept as stored is none), each with its slot's place.
         var moved = Slots(network);
         var now = network.Parameters().ToList();
-        int[] indices = [.. mine.Order().Where(i => now.Any(p => ReferenceEquals(p, moved[i])))];
+        int[] indices = [.. Enumerable.Range(0, mine.Length).Where(i => mine[i] && now.Any(p => ReferenceEquals(p, moved[i])))];
         var parameters = indices.Select(i => moved[i]).ToList();
         var shared = indices.Where(i => holders[i].Count > 1).Select(i => (i, holders[i].ToArray(), moved[i])).ToList();
 
@@ -367,6 +389,31 @@ public sealed class PipelineStage : IDisposable
         return placed;
     }
 
+    // Where `item` is in `items` (by reference), or -1.
+    private static int IndexOf<T>(IReadOnlyList<T> items, T item)
+        where T : class
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (ReferenceEquals(items[i], item))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // Adds `item` to `items` unless it is there already (by reference).
+    private static void AddOnce<T>(List<T> items, T item)
+        where T : class
+    {
+        if (IndexOf(items, item) < 0)
+        {
+            items.Add(item);
+        }
+    }
+
     /// <summary>
     /// The plan <see cref="Place"/> cuts <paramref name="network"/> by over <paramref name="layout"/>: its top-level modules
     /// (embeddings first, the head last) and the bytes of the tensors each holds or reads, measured from the tensors the
@@ -379,7 +426,7 @@ public sealed class PipelineStage : IDisposable
     {
         ArgumentNullException.ThrowIfNull(network);
         options ??= ClusterOptions.FromEnvironment();
-        var tensorIndex = new Dictionary<Storage, int>(ReferenceEqualityComparer.Instance);
+        var tensorStorages = new List<Storage>();                               // each storage read, once, by its place
         var tensorBytes = new List<long>();
         var modules = new List<PipelineModule>(network.Count);
         foreach (var module in network)
@@ -387,10 +434,11 @@ public sealed class PipelineStage : IDisposable
             var read = new List<int>();
             foreach (var tensor in Reads(module))
             {
-                if (!tensorIndex.TryGetValue(tensor.Storage, out int at))
+                int at = IndexOf(tensorStorages, tensor.Storage);
+                if (at < 0)
                 {
                     at = tensorBytes.Count;
-                    tensorIndex[tensor.Storage] = at;
+                    tensorStorages.Add(tensor.Storage);
                     tensorBytes.Add((long)tensor.Storage.Length * sizeof(float));
                 }
 
@@ -572,9 +620,13 @@ public sealed class PipelineStage : IDisposable
             if (withGrad.Count > 0)
             {
                 using var sum = Tensor.Zeros([1], Device);
-                foreach (var p in withGrad.Where(p => !_notOwned.Contains(p)))
+                for (int i = 0; i < Parameters.Count; i++)
                 {
-                    sum.Backend.SumSquares(p.Grad!.Storage, sum.Storage, p.Size);
+                    var p = Parameters[i];
+                    if (p.Grad is not null && _owned[i])                       // the ones with gradients, in their order, a shared one once
+                    {
+                        sum.Backend.SumSquares(p.Grad.Storage, sum.Storage, p.Size);
+                    }
                 }
 
                 squares[0] = sum.Item();
