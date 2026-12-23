@@ -58,6 +58,9 @@ internal static class PdfFormTemplates
 
         public List<Node> Children { get; } = [];
 
+        /// <summary>Its path among the template's names, set when its resolution walks it (null when it is not walked).</summary>
+        public string? Path { get; set; }
+
         public string? BindMatch { get; set; }
 
         public string? BindRef { get; set; }
@@ -323,7 +326,6 @@ internal static class PdfFormTemplates
         private Dictionary<string, string>? _byName;
         private readonly List<DocumentFormSection> _sections = [];
         private readonly List<DocumentTemplateField> _fields = [];
-        private readonly Dictionary<Node, string> _paths = [];
 
         public Resolution(PdfForm form)
         {
@@ -369,7 +371,7 @@ internal static class PdfFormTemplates
                     childNames = new Dictionary<string, int>(StringComparer.Ordinal);
                 }
 
-                _paths[child] = childPath;
+                child.Path = childPath;
                 string? binding = Bind(child, scope);
                 if (child.IsField && child.Name is not null)
                 {
@@ -558,7 +560,7 @@ internal static class PdfFormTemplates
         {
             for (var n = holder; n is not null; n = n.Parent)
             {
-                if (_paths.TryGetValue(n, out var path) && path.Length > 0)
+                if (n.Path is { Length: > 0 } path)
                 {
                     return path;
                 }

@@ -182,7 +182,7 @@ internal static class PdfForms
         var top = new Passed(new Inherited { Appearance = file.Resolve(acro["DA"u8]).AsString?.Bytes });
         var pages = new PageFinder(document);
         var fields = SafeArray(file, acro["Fields"u8]) ?? PdfArray.Empty;
-        var visited = new HashSet<int>();
+        var visited = new PdfObjectSet(file.Xref.Count);
         var stack = new Stack<Pending>(Math.Max(4, fields.Count));
         for (int i = fields.Count - 1; i >= 0; i--)
         {
@@ -619,8 +619,8 @@ internal static class PdfForms
     // lists it (mapped on the first widget whose /P fails); and each page's frame read once for all its widgets.
     private sealed class PageFinder(PdfDocument document)
     {
-        private Dictionary<int, int>? _numbers, _annotated;
-        private Dictionary<int, PdfMatrix>? _displays;
+        private PageIndex? _numbers, _annotated;
+        private PdfMatrix?[]? _displays;                                       // by page index
         private int _lastPage = -1;
         private PdfMatrix _lastDisplay;
 
@@ -641,12 +641,12 @@ internal static class PdfForms
                 return _lastDisplay;
             }
 
-            if (_displays is null || !_displays.TryGetValue(page, out var display))
+            if (_displays?[page] is not { } display)
             {
                 display = document.Frame(page).Display;
                 if (_lastPage >= 0)
                 {
-                    (_displays ??= [])[_lastPage] = _lastDisplay;              // a second page: the first one kept too
+                    (_displays ??= new PdfMatrix?[document.PageCount])[_lastPage] = _lastDisplay;   // a second page: the first one kept too
                 }
             }
 
@@ -992,26 +992,26 @@ internal static class PdfForms
     };
 
     // Each page's object number to its index.
-    private static Dictionary<int, int> PageNumbers(PdfDocument document)
+    private static PageIndex PageNumbers(PdfDocument document)
     {
-        var pages = new Dictionary<int, int>();
+        var pages = new List<long>(document.PageCount);
         for (int i = 0; i < document.PageCount; i++)
         {
             int number = document.PageNumber(i);
             if (number > 0)
             {
-                pages.TryAdd(number, i);
+                pages.Add(PageIndex.Pair(number, i));
             }
         }
 
-        return pages;
+        return new PageIndex(pages);
     }
 
     // Each annotation object the pages' /Annots list, to its page (the first page that lists it).
-    private static Dictionary<int, int> Annotated(PdfDocument document)
+    private static PageIndex Annotated(PdfDocument document)
     {
         var file = document.File;
-        var found = new Dictionary<int, int>();
+        var found = new List<long>();
         for (int i = 0; i < document.PageCount; i++)
         {
             if (SafeDictionary(file, document.PageObject(i).Node) is not { } page || SafeArray(file, page["Annots"u8]) is not { } annots)
@@ -1023,12 +1023,67 @@ internal static class PdfForms
             {
                 if (item.IsReference)
                 {
-                    found.TryAdd(item.AsReference.Number, i);
+                    found.Add(PageIndex.Pair(item.AsReference.Number, i));
                 }
             }
         }
 
-        return found;
+        return new PageIndex(found);
+    }
+
+    // Object numbers to page indexes, a number's first (lowest) page kept: (number, page) pairs sorted once and found by
+    // halving, as many as the file names.
+    private sealed class PageIndex
+    {
+        private readonly long[] _pairs;                                        // the number in the high half, the page in the low, one per number
+
+        public PageIndex(List<long> pairs)
+        {
+            var sorted = pairs.ToArray();
+            Array.Sort(sorted);                                                // by number, then page
+            int kept = 0;
+            for (int i = 0; i < sorted.Length; i++)
+            {
+                if (kept == 0 || Number(sorted[i]) != Number(sorted[kept - 1]))
+                {
+                    sorted[kept++] = sorted[i];
+                }
+            }
+
+            Array.Resize(ref sorted, kept);
+            _pairs = sorted;
+        }
+
+        public static long Pair(int number, int page) => ((long)number << 32) | (uint)page;
+
+        public bool TryGetValue(int number, out int page)
+        {
+            int low = 0, high = _pairs.Length - 1;
+            while (low <= high)
+            {
+                int middle = (int)((uint)(low + high) >> 1);
+                int held = Number(_pairs[middle]);
+                if (held == number)
+                {
+                    page = (int)(uint)_pairs[middle];
+                    return true;
+                }
+
+                if (held < number)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+
+            page = -1;
+            return false;
+        }
+
+        private static int Number(long pair) => (int)(pair >> 32);
     }
 
     private static PdfMatrix Matrix(PdfFile file, PdfValue value) =>
