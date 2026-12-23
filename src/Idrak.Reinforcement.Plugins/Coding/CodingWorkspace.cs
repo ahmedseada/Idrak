@@ -18,8 +18,40 @@ namespace Idrak.Reinforcement.Plugins.Coding;
 public static class CodingWorkspace
 {
     // Build output, dependencies and tool state of the languages: not copied from a task's folders (a dependency folder is linked instead).
-    private static HashSet<string> NotCopied(IReadOnlyList<ICodingLanguage> languages) =>
-        new([".git", .. languages.SelectMany(l => l.IgnoredDirectories), .. languages.SelectMany(l => l.LinkedDirectories)], StringComparer.OrdinalIgnoreCase);
+    // Walked in order, case ignored (Skips).
+    private static string[] NotCopied(IReadOnlyList<ICodingLanguage> languages) =>
+        [".git", .. languages.SelectMany(l => l.IgnoredDirectories), .. languages.SelectMany(l => l.LinkedDirectories)];
+
+    // Whether a folder of that name is one of `skipped` (case ignored).
+    private static bool Skips(string[] skipped, string name)
+    {
+        foreach (string folder in skipped)
+        {
+            if (folder.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // `paths` sorted ordinally, each once.
+    private static List<string> SortedOnce(List<string> paths)
+    {
+        paths.Sort(StringComparer.Ordinal);
+        int kept = 0;
+        for (int i = 0; i < paths.Count; i++)
+        {
+            if (kept == 0 || !string.Equals(paths[kept - 1], paths[i], StringComparison.Ordinal))
+            {
+                paths[kept++] = paths[i];
+            }
+        }
+
+        paths.RemoveRange(kept, paths.Count - kept);
+        return paths;
+    }
 
     /// <summary>
     /// Writes the languages' <see cref="ICodingLanguage.BoundaryFiles"/> into <paramref name="folder"/> (created), the folder
@@ -198,7 +230,7 @@ public static class CodingWorkspace
         }
 
         var folders = hidden.Select(f => Path.GetDirectoryName(f)?.Replace('\\', '/') ?? "").Where(d => d.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        var candidates = new SortedSet<string>(hidden, StringComparer.Ordinal);
+        var candidates = new List<string>(hidden);                           // sorted, each once, before they are compared
         foreach (var root in new[] { start, workspace })
         {
             foreach (var folder in folders)
@@ -214,7 +246,7 @@ public static class CodingWorkspace
             }
         }
 
-        return [.. candidates.Where(path => Differs(Path.Combine(start, path), Path.Combine(workspace, path)))];
+        return [.. SortedOnce(candidates).Where(path => Differs(Path.Combine(start, path), Path.Combine(workspace, path)))];
     }
 
     /// <summary>
@@ -236,7 +268,7 @@ public static class CodingWorkspace
 
         var patterns = globs.Select(DataFiles.Glob).ToList();
         var skipped = NotCopied(languages ?? []);
-        var candidates = new SortedSet<string>(StringComparer.Ordinal);
+        var candidates = new List<string>();                                 // sorted, each once, before they are compared
         foreach (var root in new[] { start, workspace })
         {
             var files = new List<string>();
@@ -245,10 +277,10 @@ public static class CodingWorkspace
                 Collect(root, root, files, skipped);
             }
 
-            candidates.UnionWith(files.Where(f => patterns.Any(p => p.IsMatch(f))));
+            candidates.AddRange(files.Where(f => patterns.Any(p => p.IsMatch(f))));
         }
 
-        return [.. candidates.Where(path => Differs(Path.Combine(start, path), Path.Combine(workspace, path)))];
+        return [.. SortedOnce(candidates).Where(path => Differs(Path.Combine(start, path), Path.Combine(workspace, path)))];
     }
 
     // Whether two files differ: one exists and the other not, or their bytes differ.
@@ -269,7 +301,7 @@ public static class CodingWorkspace
         return left.Length != right.Length || !File.ReadAllBytes(a).AsSpan().SequenceEqual(File.ReadAllBytes(b));
     }
 
-    private static void Collect(string root, string folder, List<string> files, HashSet<string> skipped)
+    private static void Collect(string root, string folder, List<string> files, string[] skipped)
     {
         foreach (var file in Directory.EnumerateFiles(folder))
         {
@@ -278,7 +310,7 @@ public static class CodingWorkspace
 
         foreach (var child in Directory.EnumerateDirectories(folder))
         {
-            if (!skipped.Contains(Path.GetFileName(child)) && new DirectoryInfo(child).LinkTarget is null)
+            if (!Skips(skipped, Path.GetFileName(child)) && new DirectoryInfo(child).LinkTarget is null)
             {
                 Collect(root, child, files, skipped);
             }
@@ -286,7 +318,7 @@ public static class CodingWorkspace
     }
 
     // Copies a tree; folders named in `skipped` are not copied (null: every folder is).
-    private static void CopyTree(string source, string target, bool overwrite, HashSet<string>? skipped)
+    private static void CopyTree(string source, string target, bool overwrite, string[]? skipped)
     {
         Directory.CreateDirectory(target);
         foreach (var file in Directory.EnumerateFiles(source))
@@ -296,7 +328,7 @@ public static class CodingWorkspace
 
         foreach (var folder in Directory.EnumerateDirectories(source))
         {
-            if (skipped is null || !skipped.Contains(Path.GetFileName(folder)))
+            if (skipped is null || !Skips(skipped, Path.GetFileName(folder)))
             {
                 CopyTree(folder, Path.Combine(target, Path.GetFileName(folder)), overwrite, skipped);
             }

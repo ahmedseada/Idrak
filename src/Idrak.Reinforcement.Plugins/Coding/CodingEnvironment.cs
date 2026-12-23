@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using Idrak.Abstraction.Devices;
@@ -77,7 +76,7 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
     private readonly IReadOnlyList<CodingTask>? _tasks;
     private readonly ICodingEnvironmentVariant? _variant;
     private readonly IVariantOptions? _variantOptions;                   // the variant's own options, asked once
-    private readonly Dictionary<string, CodingSuiteRun> _runs = new(StringComparer.Ordinal);
+    private readonly List<(string Key, CodingSuiteRun Run)> _runs = [];   // the runs by their options' text, walked in order under _gate
     private readonly Lock _gate = new();
 
     /// <summary>The library's kind: its tasks come from the option <c>suite</c>.</summary>
@@ -189,7 +188,7 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
         var settings = CodingSettings.Parse(this, request.Options);
         lock (_gate)
         {
-            if (!_runs.TryGetValue(settings.Key, out var run))
+            if (RunOf(settings.Key) is not { } run)
             {
                 var tasks = _tasks ?? (settings.Suite is { } suite ? CodingSuite.Load(suite)
                     : throw new ArgumentException($"The {Name} environment reads its tasks from the option suite (a folder of task folders with task.json).", nameof(request)));
@@ -200,17 +199,31 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
                 }
 
                 string key = settings.Key;
-                run = new CodingSuiteRun(settings, tasks, _gate, () => _runs.Remove(key), _variant);
-                _runs[settings.Key] = run;
+                run = new CodingSuiteRun(settings, tasks, _gate, () => _runs.RemoveAll(r => r.Key == key), _variant);
+                _runs.Add((settings.Key, run));
             }
 
             return new CodingEnvironment(run, run.Acquire());
         }
     }
 
+    // The run shared by the options' text, or null (under _gate).
+    private CodingSuiteRun? RunOf(string key)
+    {
+        foreach (var (given, run) in _runs)
+        {
+            if (string.Equals(given, key, StringComparison.Ordinal))
+            {
+                return run;
+            }
+        }
+
+        return null;
+    }
+
     // The coding options and the variant's own, made once: a kind of fixed tasks takes no suite.
     private static IReadOnlySet<string> KeysOf(ICodingEnvironmentVariant? variant, IReadOnlyList<CodingTask>? tasks) =>
-        new HashSet<string>(OwnKeys.Concat((variant as IVariantOptions)?.Keys ?? Enumerable.Empty<string>()).Where(k => tasks is null || k != "suite"), StringComparer.Ordinal);
+        new NameSet(OwnKeys.Concat((variant as IVariantOptions)?.Keys ?? Enumerable.Empty<string>()).Where(k => tasks is null || k != "suite"));
 }
 
 // The parsed options of one Create call; equal options share a run (prepared copies, the workspace limit).
@@ -496,10 +509,35 @@ internal sealed class CodingSuiteRun
 
     public IReadOnlyList<ToolDefinition> Definitions { get; }
 
-    public ConcurrentDictionary<string, string> Broken { get; } = new(StringComparer.Ordinal);
+    // The tasks whose setup failed and its output, a task set again taking its place (under _brokenGate); Broken hands
+    // out a table of them sorted by id, made again as one is set.
+    private readonly List<KeyValuePair<string, string>> _broken = [];
+    private readonly Lock _brokenGate = new();
+    private OrderedNames<string> _brokenTable = OrderedNames<string>.Empty;
+
+    public IReadOnlyDictionary<string, string> Broken => Volatile.Read(ref _brokenTable);
+
+    // A task's setup failed with `output`.
+    public void SetBroken(string id, string output)
+    {
+        lock (_brokenGate)
+        {
+            int at = _broken.FindIndex(b => b.Key == id);
+            if (at >= 0)
+            {
+                _broken[at] = new(id, output);
+            }
+            else
+            {
+                _broken.Add(new(id, output));
+            }
+
+            Volatile.Write(ref _brokenTable, new OrderedNames<string>(_broken.OrderBy(b => b.Key, StringComparer.Ordinal)));
+        }
+    }
 
     // The tasks left out so far, by id, in order (for the info).
-    public string BrokenList => string.Join(",", Broken.Keys.Order(StringComparer.Ordinal));
+    public string BrokenList => string.Join(",", Broken.Keys);         // sorted by id
 
     // A new environment of the run (called under the kind's lock): its slot, which names its episodes' folders.
     public int Acquire()
@@ -590,7 +628,7 @@ internal sealed class CodingSuiteRun
         var setup = await Verifier.SetupAsync(task, Verifier.Checks(folder, task)).ConfigureAwait(false);
         if (!setup.Passed)
         {
-            Broken[task.Id] = setup.Output;
+            SetBroken(task.Id, setup.Output);
             return new Prepared(folder, true, Settings.Tools.CommandTimeout, Settings.VerifyTimeout);
         }
 
@@ -813,7 +851,7 @@ public sealed class CodingEnvironment : IEnvironment<ChatObservation, ChatMessag
             info.Set(CodingInfo.Refused, "test-edits");
         }
 
-        if (!_run.Broken.IsEmpty)
+        if (_run.Broken.Count > 0)
         {
             info.Set(CodingInfo.BrokenTasks, _run.BrokenList);
         }

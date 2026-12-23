@@ -67,7 +67,7 @@ public static partial class CSharpResults
             return 0;
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new List<string>();                                      // counted once each: sorted, then the distinct neighbours
         foreach (var raw in File.ReadLines(log))
         {
             // A line of a multi-process build starts with the node and project ("  2:3>"): the same diagnostic either way.
@@ -79,7 +79,14 @@ public static partial class CSharpResults
             }
         }
 
-        return seen.Count;
+        seen.Sort(StringComparer.Ordinal);
+        int distinct = 0;
+        for (int i = 0; i < seen.Count; i++)
+        {
+            distinct += i == 0 || !string.Equals(seen[i - 1], seen[i], StringComparison.Ordinal) ? 1 : 0;
+        }
+
+        return distinct;
     }
 
     private static int Count(string? text) => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;

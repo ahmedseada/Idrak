@@ -59,6 +59,20 @@ public sealed record CodingTask(string Id, string Prompt, string? Language = nul
 /// <summary>A task suite: every folder under a suite folder that holds a <c>task.json</c> (<see cref="CodingTask"/>).</summary>
 public static class CodingSuite
 {
+    // Whether a folder of that name is one of `skipped` (case ignored).
+    private static bool Skipped(string[] skipped, string name)
+    {
+        foreach (string folder in skipped)
+        {
+            if (folder.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Every task under <paramref name="folder"/>, ordered by id (its folder's path in the suite, with '/'); <c>.git</c> and
     /// the coding languages' build output and dependency folders (none when <paramref name="languages"/> is null) are not
@@ -69,8 +83,7 @@ public static class CodingSuite
     {
         ArgumentNullException.ThrowIfNull(folder);
         folder = Path.GetFullPath(folder);
-        var skipped = new HashSet<string>([".git", .. (languages ?? []).SelectMany(l => l.IgnoredDirectories.Concat(l.LinkedDirectories))],
-            StringComparer.OrdinalIgnoreCase);
+        string[] skipped = [".git", .. (languages ?? []).SelectMany(l => l.IgnoredDirectories.Concat(l.LinkedDirectories))];   // walked in order, case ignored
         var found = new List<string>();
         var pending = new Stack<string>();
         pending.Push(folder);
@@ -84,7 +97,7 @@ public static class CodingSuite
 
             foreach (var child in Directory.EnumerateDirectories(current))
             {
-                if (!skipped.Contains(Path.GetFileName(child)))
+                if (!Skipped(skipped, Path.GetFileName(child)))
                 {
                     pending.Push(child);
                 }
