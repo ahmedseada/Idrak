@@ -401,9 +401,14 @@ public sealed class ConversationTuning : IDisposable
             int held = Math.Clamp((int)Math.Round(trainAt.Count * Options.EvaluationFraction), 1, trainAt.Count - 1);
             var order = Enumerable.Range(0, trainAt.Count).ToArray();
             new Random(Options.Seed).Shuffle(order);
-            var heldOut = order.Take(held).ToHashSet();
-            heldAt = [.. heldOut.Order()];
-            trainAt = [.. trainAt.Where(i => !heldOut.Contains(i))];
+            var heldOut = new bool[trainAt.Count];                              // by position
+            foreach (int i in order.AsSpan(0, held))
+            {
+                heldOut[i] = true;
+            }
+
+            heldAt = [.. trainAt.Where(i => heldOut[i])];
+            trainAt = [.. trainAt.Where(i => !heldOut[i])];
             log?.Invoke($"evaluation: {held:N0} conversations held out ({Options.EvaluationFraction:P1})");
         }
 

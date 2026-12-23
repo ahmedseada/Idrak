@@ -257,10 +257,22 @@ internal static class JsonLines
 // URLs are refused.
 internal sealed class TuningImageSource : IDisposable
 {
-    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly string[] ImageExtensions =
+        [".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pbm", ".pnm"];
+
+    // Whether `extension` is one of the image files' (case ignored).
+    private static bool IsImageExtension(string extension)
     {
-        ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ppm", ".pgm", ".pbm", ".pnm",
-    };
+        foreach (string known in ImageExtensions)
+        {
+            if (string.Equals(known, extension, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private readonly string _folder;
     private readonly string? _zipPath;
@@ -479,7 +491,7 @@ internal sealed class TuningImageSource : IDisposable
         }
 
         var image = ChatImage.FromFile(path);
-        return ImageExtensions.Contains(Path.GetExtension(path)) || image.MediaType is not null ? image
+        return IsImageExtension(Path.GetExtension(path)) || image.MediaType is not null ? image
             : throw new InvalidDataException($"{where}: {path} is not an image (no image file extension and no PNG, JPEG, GIF, BMP, WebP or TIFF signature).");
     }
 
@@ -505,7 +517,7 @@ internal sealed class TuningImageSource : IDisposable
         var entry = Find(name) ?? throw new FileNotFoundException(
             $"{where}: the image {reference} is not in {_zipPath} (looked for '{name}'{(_top is null ? "" : $" and '{_top}/{name}'")}, and for an entry ending in "
             + $"each trailing part of it: {string.Join(", ", Trailing(name).Select(p => $"'/{p}'" + (_endings!.TryGetValue(p, out var e) && e is null ? " (in several entries)" : "")))}).", reference);
-        if (!ImageExtensions.Contains(Path.GetExtension(entry.FullName)))
+        if (!IsImageExtension(Path.GetExtension(entry.FullName)))
         {
             throw new InvalidDataException($"{where}: the entry {entry.FullName} of {_zipPath} is not an image file ({string.Join(", ", ImageExtensions.Order(StringComparer.Ordinal))}); only images are read from the zip.");
         }
@@ -595,7 +607,7 @@ internal sealed record PendingRecord(ChatTranscript Transcript, IReadOnlyList<st
 
     public int Parts { get; init; }
 
-    public static readonly IReadOnlyDictionary<string, List<string>> NoParts = new Dictionary<string, List<string>>();
+    public static readonly IReadOnlyDictionary<string, List<string>> NoParts = OrderedNames<List<string>>.Empty;
 }
 
 // The placeholders counted while a record's messages are read: image parts and <image> markers, and each binary kind's
@@ -603,18 +615,39 @@ internal sealed record PendingRecord(ChatTranscript Transcript, IReadOnlyList<st
 internal struct PendingCounts
 {
     public int Images;
-    private Dictionary<string, int>? _parts;
+    private List<(string Kind, int Count)>? _parts;                           // by kind, a handful (shared by copies, as the counts were)
 
     // The next number of the kind's placeholders (counted up).
     public int Next(string kind)
     {
-        _parts ??= new Dictionary<string, int>(StringComparer.Ordinal);
-        ref int count = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(_parts, kind, out _);
-        return count++;
+        _parts ??= [];
+        for (int i = 0; i < _parts.Count; i++)
+        {
+            if (_parts[i].Kind == kind)
+            {
+                int count = _parts[i].Count;
+                _parts[i] = (kind, count + 1);
+                return count;
+            }
+        }
+
+        _parts.Add((kind, 1));
+        return 0;
     }
 
     // The kind's placeholders counted.
-    public readonly int Of(string kind) => _parts is not null && _parts.TryGetValue(kind, out int count) ? count : 0;
+    public readonly int Of(string kind)
+    {
+        foreach (var (counted, count) in _parts ?? [])
+        {
+            if (counted == kind)
+            {
+                return count;
+            }
+        }
+
+        return 0;
+    }
 }
 
 // "transcripts": {"audio", "text"} per line or as a JSON array, the keys as Idrak.Audio's "transcripts" speech source reads
@@ -809,7 +842,7 @@ internal static class TuningRecordImages
                 + "each image needs its own placeholder, in the order of the list.");
         }
 
-        Dictionary<string, List<string>>? lists = null;
+        List<KeyValuePair<string, List<string>>>? lists = null;              // by kind, in the kinds' order
         foreach (var kind in kinds)
         {
             var keys = kind.RecordKeys;
@@ -823,7 +856,7 @@ internal static class TuningRecordImages
 
             if (listed is not null)
             {
-                (lists ??= new Dictionary<string, List<string>>(StringComparer.Ordinal))[kind.Name] = listed;
+                (lists ??= []).Add(new(kind.Name, listed));
             }
         }
 
@@ -834,7 +867,7 @@ internal static class TuningRecordImages
             parts += message.Parts.Count(p => p is PendingPart || (p is not ChatText and not ChatImage && IsBinary(kinds, p.Kind)));
         }
 
-        return new PendingRecord(transcript, references, images, where) { PartReferences = lists ?? PendingRecord.NoParts, Parts = parts };
+        return new PendingRecord(transcript, references, images, where) { PartReferences = lists is null ? PendingRecord.NoParts : new OrderedNames<List<string>>(lists), Parts = parts };
     }
 
     // The binary kinds a read's records may hold: those the caller hands over (TuningDataOptions.PartKinds).
@@ -875,15 +908,19 @@ internal static class TuningRecordImages
         try
         {
             var images = new ChatImage?[record.References.Count];
-            Dictionary<string, ChatPart?[]>? read = null;
+            List<(string Kind, ChatPart?[] Done)>? read = null;                 // the parts read, by kind (a handful)
             ChatPart Listed(PendingPart pending)
             {
-                read ??= new Dictionary<string, ChatPart?[]>(StringComparer.Ordinal);
+                read ??= [];
                 var references = record.PartReferences[pending.PartKind];
-                if (!read.TryGetValue(pending.PartKind, out var done))
+                int at = read.FindIndex(r => r.Kind == pending.PartKind);
+                if (at < 0)
                 {
-                    read[pending.PartKind] = done = new ChatPart?[references.Count];
+                    read.Add((pending.PartKind, new ChatPart?[references.Count]));
+                    at = read.Count - 1;
                 }
+
+                var done = read[at].Done;
 
                 return done[pending.Index] ??= parts.LoadPart(pending.PartKind, references[pending.Index], where);
             }
