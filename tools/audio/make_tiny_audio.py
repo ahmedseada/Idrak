@@ -26,7 +26,8 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vlm"))
 from make_tiny import dump_json, save_npy, sha256, safetensors_index  # noqa: E402
 
-SECTIONS = ["wav", "flac", "mp3", "resample", "features", "whisper", "whisper-train", "ctc", "seq2seq", "audio-language", "tts", "vits", "vits-speakers", "voices", "vits-train", "transcripts"]
+SECTIONS = ["wav", "flac", "mp3", "resample", "features", "whisper", "whisper-train", "ctc", "seq2seq", "audio-language", "tts", "vits", "vits-speakers", "voices", "vits-train",
+            "vits-train-float64", "transcripts"]
 RATE = 16000
 SECONDS = 1.5
 
@@ -1848,6 +1849,247 @@ def write_vits_train(out):
     })
 
 
+def write_vits_train_float64(out):
+    """VITS's three SGD steps of the vits-train fixture again in float64, from the fixture's own files (its model and
+    discriminators, its draws, sound and spectrograms, each a float32 value widened; the mel filters as the float32 run
+    makes them, widened), in write_vits_train's order: the reference a device's float32 run is held to. Beside it,
+    float32's rounding carried through these steps, measured: the same steps in float32 in 16 runs that round apart (the
+    convolutions through oneDNN or torch's own kernels, the two utterances in either order, the weights as stored or with
+    each weight's last bit drawn again from three seeds), each loss's and each weight's deviation from float64 over the
+    runs, its standard deviation (RMS, each element its own; a tensor's the largest of its elements', over its largest
+    |value|; a loss's over max(|loss|, 1e-3)). The alignment search reads each step's scores rounded to float32, as VITS's
+    does, the float64 run's and every float32 run's the same durations (held so). Written to vits-train/reference/float64/:
+    steps.json (the losses, each step's durations, the standard deviations, torch's own float32 run's distance) and the
+    weights after the three steps (weights-step3, discriminator-step3, float64)."""
+    from transformers import VitsConfig, VitsModel
+    from safetensors.torch import load_file, save_file
+    import torchaudio
+    torch = torch_setup()
+    folder = os.path.join(out, "vits-train")
+    sub, ref = os.path.join(folder, "model"), os.path.join(folder, "reference")
+    dest = os.path.join(ref, "float64")
+    os.makedirs(dest, exist_ok=True)
+    with open(os.path.join(ref, "steps.json"), encoding="utf-8") as f:
+        fixture = json.load(f)
+    with open(os.path.join(sub, "discriminator.json"), encoding="utf-8") as f:
+        described = json.load(f)
+    s = {k: fixture[k] for k in VITS_TRAIN}
+    config = VitsConfig.from_json_file(os.path.join(sub, "config.json"))
+    stored_model, stored_disc = load_file(os.path.join(sub, "model.safetensors")), load_file(os.path.join(sub, "discriminator.safetensors"))
+    hop, n_fft, seg = fixture["hop"], fixture["n_fft"], s["segment_frames"]
+    frames, starts = fixture["frames"], fixture["starts"]
+    ids = [torch.tensor(i) for i in fixture["ids"]]
+    audio32 = [torch.from_numpy(np.load(os.path.join(folder, f"audio-{u}.npy"))) for u in range(len(frames))]
+    specs32 = [torch.from_numpy(np.load(os.path.join(ref, f"spectrogram-{u}.npy"))) for u in range(len(frames))]
+    draws32 = load_file(os.path.join(ref, "draws.safetensors"))
+    mel32 = torchaudio.functional.melscale_fbanks(config.spectrogram_bins, 0.0, config.sampling_rate / 2, s["mels"], config.sampling_rate,
+                                                  norm="slaney", mel_scale="slaney").T
+    total_frames, total_tokens, count = sum(frames), sum(len(i) for i in ids), len(ids)
+
+    def run(dtype, order, seed):
+        """The three steps in `dtype`, the utterances in `order`, the weights as stored or (seed) each one's last bit
+        drawn again: (the steps' losses and durations, the generator's and the discriminators' weights after them)."""
+        model = VitsModel(config)
+        model.decoder.apply_weight_norm()
+        model.load_state_dict(stored_model)
+        disc = vits_discriminators(torch, described)
+        disc.load_state_dict(stored_disc)
+        if seed is not None:
+            gen = torch.Generator().manual_seed(seed)
+            with torch.no_grad():
+                for p in list(model.parameters()) + list(disc.parameters()):
+                    wide = p.double() * (1 + (2 * torch.rand(p.shape, generator=gen, dtype=torch.float64) - 1) * 2.0 ** -24)
+                    p.copy_(wide.to(p.dtype))
+        model.to(dtype)
+        disc.to(dtype)
+        model.train()
+        disc.train()
+        audio = [a.to(dtype) for a in audio32]
+        specs = [x.to(dtype) for x in specs32]
+        draws = {k: v.to(dtype) for k, v in draws32.items()}
+        mel_basis = mel32.to(dtype)
+        window = torch.hann_window(n_fft, dtype=dtype)
+
+        def spectrogram(samples):
+            import torch.nn.functional as F
+            pad = (n_fft - hop) // 2
+            y = F.pad(samples[None, None], (pad, pad), mode="reflect")[0]
+            spec = torch.stft(y, n_fft, hop_length=hop, win_length=n_fft, window=window, center=False, normalized=False, onesided=True, return_complex=True)
+            return torch.sqrt(torch.view_as_real(spec).pow(2).sum(-1) + 1e-6)[0]
+
+        def mel_of_spec(spec):
+            return torch.log(torch.clamp(mel_basis @ spec, min=1e-5))
+
+        def generator_pass(u, step):
+            post_noise, dur_noise, start = draws[f"step{step}.posterior.{u}"], draws[f"step{step}.duration.{u}"], starts[step - 1][u]
+            enc = model.text_encoder(ids[u][None], padding_mask=torch.ones(1, len(ids[u]), 1, dtype=dtype))
+            hidden = enc.last_hidden_state.transpose(1, 2)
+            m_p, logs_p = enc.prior_means.transpose(1, 2), enc.prior_log_variances.transpose(1, 2)
+            ymask = torch.ones(1, 1, frames[u], dtype=dtype)
+            pe = model.posterior_encoder
+            h = pe.conv_pre(specs[u][None]) * ymask
+            h = pe.wavenet(h, ymask, None)
+            stats = pe.conv_proj(h) * ymask
+            m_q, logs_q = torch.split(stats, config.flow_size, dim=1)
+            z = m_q + post_noise[None] * torch.exp(logs_q)
+            z_p = model.flow(z, ymask, None, reverse=False)
+            with torch.no_grad():
+                s_p_sq_r = torch.exp(-2 * logs_p)
+                nc1 = torch.sum(-0.5 * math.log(2 * math.pi) - logs_p, [1], keepdim=True)
+                nc2 = torch.matmul(-0.5 * (z_p ** 2).transpose(1, 2), s_p_sq_r)
+                nc3 = torch.matmul(z_p.transpose(1, 2), m_p * s_p_sq_r)
+                nc4 = torch.sum(-0.5 * (m_p ** 2) * s_p_sq_r, [1], keepdim=True)
+                path = maximum_path((nc1 + nc2 + nc3 + nc4)[0].double().numpy())
+                attn = torch.from_numpy(path.astype(np.float64)).to(dtype)
+            w = attn.sum(0)[None, None]
+            m_pf = torch.matmul(attn[None], m_p.transpose(1, 2)).transpose(1, 2)
+            logs_pf = torch.matmul(attn[None], logs_p.transpose(1, 2)).transpose(1, 2)
+            kl = torch.sum(logs_pf - logs_q - 0.5 + 0.5 * (z_p - m_pf) ** 2 * torch.exp(-2 * logs_pf))
+            nll = vits_sdp_nll_typed(torch, model.duration_predictor, hidden, w, dur_noise, dtype)
+            y_hat = model.decoder(z[:, :, start:start + seg])[0, 0]
+            y = audio[u][start * hop:(start + seg) * hop]
+            mel = torch.mean(torch.abs(mel_of_spec(specs[u])[:, start:start + seg] - mel_of_spec(spectrogram(y_hat))))
+            return {"kl": kl, "nll": nll, "mel": mel, "y": y, "y_hat": y_hat, "durations": [int(v) for v in path.sum(0)]}
+
+        def discriminator_loss(passes):
+            total = 0
+            for p in passes:
+                real, _ = disc(p["y"][None, None])
+                fake, _ = disc(p["y_hat"].detach()[None, None])
+                total = total + sum(torch.mean((1 - r) ** 2) + torch.mean(f ** 2) for r, f in zip(real, fake)) / count
+            return total
+
+        def generator_loss(passes):
+            terms = {"mel": 0, "kl": 0, "duration": 0, "adversarial": 0, "feature_matching": 0}
+            for p in passes:
+                with torch.no_grad():
+                    _, fmap_r = disc(p["y"][None, None])
+                fake, fmap_g = disc(p["y_hat"][None, None])
+                terms["mel"] = terms["mel"] + s["mel_weight"] * p["mel"] / count
+                terms["kl"] = terms["kl"] + s["kl_weight"] * p["kl"] / total_frames
+                terms["duration"] = terms["duration"] + s["duration_weight"] * p["nll"] / total_tokens
+                terms["adversarial"] = terms["adversarial"] + s["adversarial_weight"] * sum(torch.mean((1 - f) ** 2) for f in fake) / count
+                fm = sum(torch.mean(torch.abs(r.detach() - g)) for dr, dg in zip(fmap_r, fmap_g) for r, g in zip(dr, dg))
+                terms["feature_matching"] = terms["feature_matching"] + s["feature_matching_weight"] * fm / count
+            return sum(terms.values()), terms
+
+        opt_g = torch.optim.SGD(model.parameters(), lr=s["generator_lr"])
+        opt_d = torch.optim.SGD(disc.parameters(), lr=s["discriminator_lr"])
+        steps = []
+        for step in range(1, 4):
+            by_utterance = {u: generator_pass(u, step) for u in order}
+            passes = [by_utterance[u] for u in order]
+            loss_d = discriminator_loss(passes)
+            opt_d.zero_grad()
+            loss_d.backward()
+            opt_d.step()
+            loss_g, terms = generator_loss(passes)
+            opt_g.zero_grad()
+            opt_d.zero_grad()
+            loss_g.backward()
+            opt_g.step()
+            steps.append({"discriminator": float(loss_d.detach()), "generator": float(loss_g.detach()), "terms": {k: float(v.detach()) for k, v in terms.items()},
+                          "durations": [by_utterance[u]["durations"] for u in range(count)]})
+        weights = {k: v.detach().clone().contiguous() for k, v in model.state_dict().items()}
+        discriminators = {k: v.detach().clone().contiguous() for k, v in disc.state_dict().items()}
+        return steps, weights, discriminators
+
+    steps, weights, discriminators = run(torch.float64, (0, 1), None)
+    assert steps[0]["durations"] == fixture["durations"], "the float64 run's first alignments differ from the float32 run's"
+    save_file(weights, os.path.join(dest, "weights-step3.safetensors"))
+    save_file(discriminators, os.path.join(dest, "discriminator-step3.safetensors"))
+
+    def loss_distance(a, b):
+        return (a - b) / max(abs(b), 1e-3)
+
+    def loss_values(run_steps):
+        return [[r["discriminator"], r["generator"]] + [r["terms"][k] for k in sorted(r["terms"])] for r in run_steps]
+
+    wide_losses = loss_values(steps)
+    loss_squares = [[0.0] * len(row) for row in wide_losses]
+    tensor_squares = {"generator": {k: torch.zeros_like(v) for k, v in weights.items()}, "discriminators": {k: torch.zeros_like(v) for k, v in discriminators.items()}}
+    runs = 0
+    for mkldnn in (True, False):
+        for order in ((0, 1), (1, 0)):
+            for seed in (None, 1, 2, 3):
+                with torch.backends.mkldnn.flags(enabled=mkldnn):
+                    r_steps, r_weights, r_disc = run(torch.float32, order, seed)
+                assert [r["durations"] for r in r_steps] == [r["durations"] for r in steps], f"a float32 run's alignments differ (oneDNN {mkldnn}, order {order}, seed {seed})"
+                for i, row in enumerate(loss_values(r_steps)):
+                    for j, v in enumerate(row):
+                        loss_squares[i][j] += loss_distance(v, wide_losses[i][j]) ** 2
+                for key, (narrow, wide) in {"generator": (r_weights, weights), "discriminators": (r_disc, discriminators)}.items():
+                    for k, v in wide.items():
+                        tensor_squares[key][k] += (narrow[k].to(torch.float64) - v) ** 2
+                runs += 1
+
+    names = ["discriminator", "generator"] + sorted(steps[0]["terms"])
+    loss_sigma = [{n: math.sqrt(loss_squares[i][j] / runs) for j, n in enumerate(names)} for i in range(len(steps))]
+
+    def tensor_sigma(squares, wide):
+        out_ = {}
+        for k, v in wide.items():
+            largest = float(v.abs().max())
+            out_[k] = float(torch.sqrt(squares[k] / runs).max()) / largest if largest > 0 else 0.0
+        return out_
+
+    # torch's own float32 run (the fixture's references) against this one, as the standard deviations measure.
+    def tensors_distance(file, wide_tensors):
+        narrow = load_file(os.path.join(ref, file))
+        out_ = {}
+        for k, v in wide_tensors.items():
+            largest = float(v.abs().max())
+            out_[k] = float((narrow[k].to(torch.float64) - v).abs().max()) / largest if k in narrow and largest > 0 else 0.0
+        return out_
+
+    dump_json(os.path.join(dest, "steps.json"), {
+        "steps": steps,
+        "float32_sigma": {"runs": runs, "steps": loss_sigma, "generator": tensor_sigma(tensor_squares["generator"], weights),
+                          "discriminators": tensor_sigma(tensor_squares["discriminators"], discriminators)},
+        "float32_distance": {"steps": [{n: abs(loss_distance(f[n] if n in ("discriminator", "generator") else f["terms"][n], w[n] if n in ("discriminator", "generator") else w["terms"][n]))
+                                        for n in names} for f, w in zip(fixture["steps"], steps)],
+                             "generator": tensors_distance("weights-step3.safetensors", weights),
+                             "discriminators": tensors_distance("discriminator-step3.safetensors", discriminators)},
+        "order": "write_vits_train's three steps in float64 from the fixture's files. float32_sigma: over 16 float32 runs that round apart (oneDNN or torch's "
+                 "own convolutions, the utterances in either order, the weights as stored or each one's last bit drawn again from seeds 1 to 3), the RMS "
+                 "deviation from these of each loss (over max(|loss|, 1e-3)) and of each tensor's elements (the largest over the tensor's largest |value|). "
+                 "float32_distance: torch's float32 run (the fixture's reference) against these, the same measures",
+    })
+
+
+def vits_sdp_nll_typed(torch, sdp, hidden, durations, noise, dtype):
+    """vits_sdp_nll in `dtype` (its mask of ones in that type)."""
+    import torch.nn.functional as F
+    mask = torch.ones(1, 1, hidden.shape[2], dtype=dtype)
+    inputs = sdp.conv_pre(torch.detach(hidden))
+    inputs = sdp.conv_dds(inputs, mask)
+    inputs = sdp.conv_proj(inputs) * mask
+    h = sdp.post_conv_pre(durations)
+    h = sdp.post_conv_dds(h, mask)
+    h = sdp.post_conv_proj(h) * mask
+    latents_posterior = noise[None]
+    logdet_q = 0
+    for i, flow in enumerate(sdp.post_flows):
+        latents_posterior, logdet = flow(latents_posterior, mask, global_conditioning=inputs + h)
+        if i > 0:
+            latents_posterior = torch.flip(latents_posterior, [1])
+        logdet_q = logdet_q + logdet
+    first, second = torch.split(latents_posterior, [1, 1], dim=1)
+    logdet_q = logdet_q + torch.sum(F.logsigmoid(first) + F.logsigmoid(-first), [1, 2])
+    logq = torch.sum(-0.5 * (math.log(2 * math.pi) + noise[None] ** 2), [1, 2]) - logdet_q
+    first = durations - torch.sigmoid(first)
+    first = torch.log(torch.clamp_min(first, 1e-5))
+    logdet = torch.sum(-first, [1, 2])
+    latents = torch.cat([first, second], dim=1)
+    for i, flow in enumerate(sdp.flows):
+        latents, ld = flow(latents, mask, global_conditioning=inputs)
+        if i > 0:
+            latents = torch.flip(latents, [1])
+        logdet = logdet + ld
+    nll = torch.sum(0.5 * (math.log(2 * math.pi) + latents ** 2), [1, 2]) - logdet
+    return (nll + logq)[0]
+
+
 def write_transcripts(out):
     folder = os.path.join(out, "transcripts")
     os.makedirs(folder, exist_ok=True)
@@ -1878,10 +2120,21 @@ def manifest(out, sections):
             p = os.path.join(root, n)
             files[os.path.relpath(p, out).replace(os.sep, "/")] = {"bytes": os.path.getsize(p), "sha256": sha256(p)}
     previous = os.path.join(out, "manifest.json")
+    ran, by_section = list(sections), {}
     if os.path.exists(previous):                                              # a run of some sections keeps the others'
         with open(previous, encoding="utf-8") as f:
-            sections = sorted(set(sections) | set(json.load(f).get("sections", [])), key=SECTIONS.index)
-    dump_json(os.path.join(out, "manifest.json"), {"versions": versions, "sections": sections, "files": files})
+            before = json.load(f)
+        sections = sorted(set(sections) | set(before.get("sections", [])), key=SECTIONS.index)
+        by_section = before.get("section_versions", {})
+        if set(ran) != set(SECTIONS):                                         # the others keep the versions that made them
+            by_section.update({s: versions for s in ran})
+            versions = before.get("versions", versions)
+        else:
+            by_section = {}
+    document = {"versions": versions, "sections": sections, "files": files}
+    if by_section:
+        document["section_versions"] = dict(sorted(by_section.items()))
+    dump_json(os.path.join(out, "manifest.json"), document)
 
 
 def main():
@@ -1925,6 +2178,8 @@ def main():
         write_voices(args.out)
     if "vits-train" in sections:
         write_vits_train(args.out)
+    if "vits-train-float64" in sections:
+        write_vits_train_float64(args.out)
     if "transcripts" in sections:
         write_transcripts(args.out)
     manifest(args.out, sections)

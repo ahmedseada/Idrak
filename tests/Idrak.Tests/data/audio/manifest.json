@@ -1392,6 +1392,18 @@
    "bytes": 5896,
    "sha256": "58b54fddbc209b47836bb8e58c7986eb4bf24467b178825ffb4d9248c6d29049"
   },
+  "vits-train/reference/float64/discriminator-step3.safetensors": {
+   "bytes": 21112,
+   "sha256": "b87645cee65c9ce141e775ea100a7b9e261b64ebda5dd6526eed3c5f6e6db1d8"
+  },
+  "vits-train/reference/float64/steps.json": {
+   "bytes": 55026,
+   "sha256": "e097c93ec41b113efe586807b8ac2e885e45ec647547f3224b912537ec65b919"
+  },
+  "vits-train/reference/float64/weights-step3.safetensors": {
+   "bytes": 311136,
+   "sha256": "96887b1eb58e837e8ba8250edc4b937103d1c70dc475a10709c43feda7cfab5e"
+  },
   "vits-train/reference/grads-discriminator-step1.safetensors": {
    "bytes": 13168,
    "sha256": "11d5368953edbfc7e8ef9f4548cded450b8a2c2b0d410adaf35a18c5efc6d845"
@@ -1533,6 +1545,18 @@
    "sha256": "ea907654e78601f6926ac53b5da697e5670466590244447365a9aaf20a68731c"
   }
  },
+ "section_versions": {
+  "vits-train-float64": {
+   "numpy": "2.5.3",
+   "python": "3.14.7",
+   "safetensors": "0.8.0",
+   "soundfile": null,
+   "tokenizers": "0.23.2",
+   "torch": "2.14.0+cu130",
+   "torchaudio": "2.11.0+cu130",
+   "transformers": "5.17.0"
+  }
+ },
  "sections": [
   "wav",
   "flac",
@@ -1549,6 +1573,7 @@
   "vits-speakers",
   "voices",
   "vits-train",
+  "vits-train-float64",
   "transcripts"
  ],
  "versions": {

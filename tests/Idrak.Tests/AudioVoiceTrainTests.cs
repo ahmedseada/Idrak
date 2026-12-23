@@ -19,7 +19,7 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] AudioVoiceTrainGroup =
     [
         ("audio voice train: the tiny VITS model and its discriminators read for training from a bfloat16 copy save every tensor back as bfloat16 with its bytes (the trained masters rounded back, the untouched tensors as the checkpoint stores them, SavedTypes.AsStored), and the masters as float32 with AsHeld", AudioVoiceTrainSavedTypes),
-        ("audio voice train: a tiny VITS model loaded for training gives torch's step-1 discriminator loss and generator terms (mel, KL, duration, adversarial, feature matching) within 1e-4, every discriminator and generator gradient (weight-normed and transposed convolutions included) within 1e-4 of its tensor's largest (of a thousandth of the largest of any, for the key biases' zero gradients), the alignment search's durations exactly, and three SGD steps' losses and both models' weights within 1e-4", AudioVoiceTrainFixture),
+        ("audio voice train: a tiny VITS model loaded for training gives torch's step-1 discriminator loss and generator terms (mel, KL, duration, adversarial, feature matching) within 1e-4, every discriminator and generator gradient (weight-normed and transposed convolutions included) within 1e-4 of its tensor's largest (of a thousandth of the largest of any, for the key biases' zero gradients), the alignment search's durations exactly; and every step's losses and both models' weights after three SGD steps within six standard deviations of float32's rounding of the float64 run of the steps (the fixture tool's), each check's margin printed", AudioVoiceTrainFixture),
         ("audio voice train: the training rows of a clip are VITS's spectrogram (within 1e-4 of torch's) and its samples, a frame a hop; the differentiable log-mel of a segment's sound equals the log-mel of its spectrogram rows within 1e-4; the generator's pass without kept graphs gives the kept pass's losses exactly; a speaking-only model, a multi-speaker one and discriminators unlike the folder's refused", AudioVoiceTrainUnits),
         ("audio voice train: AdversarialSynthesisTrainer fine-tunes the tiny VITS model on tone speech: a run stopped after step 2 and resumed from checkpoint-2 gives the whole run's losses, generator and discriminators bit for bit (its state naming the adversarial objective and options); a run that does not keep the generator's pass gives the same losses; the checkpoint speaks as a VITS model; a feature augmentation refused", AudioVoiceTrainResume),
         ("audio voice train: a trained folder installs as a voice of kind checkpoint (consent required, a folder without config.json refused, the training files left out, an installed name kept unless overwritten); VoicedSynthesizer speaks it with its own model, the samples the folder's own; export and import give it back, a checkpoint voice without its model refused", AudioVoiceTrainInstall),
@@ -43,6 +43,96 @@ internal abstract partial class DesktopTests : Tests
     private static string VitsTrainData(string relative) => AudioData(Path.Combine("vits-train", relative));
 
     private static JsonObject VitsTrainReference => JsonNode.Parse(File.ReadAllText(VitsTrainData("reference/steps.json")))!.AsObject();
+
+    // The fixture tool's float64 run of the three steps (tools/audio/make_tiny_audio.py --sections vits-train-float64): its
+    // losses, its durations, float32's rounding carried through the steps (float32_sigma) and torch's own float32 run's distance.
+    private static JsonObject VitsTrainFloat64 => JsonNode.Parse(File.ReadAllText(VitsTrainData("reference/float64/steps.json")))!.AsObject();
+
+    // A safetensors file of float64 tensors, each tensor's values as doubles (nothing rounded to float32).
+    private static Dictionary<string, double[]> ReadSafeTensorsFloat64(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        long headerBytes = BitConverter.ToInt64(bytes, 0);
+        var header = JsonNode.Parse(System.Text.Encoding.UTF8.GetString(bytes, 8, (int)headerBytes))!.AsObject();
+        var tensors = new Dictionary<string, double[]>(StringComparer.Ordinal);
+        foreach (var (name, entry) in header)
+        {
+            if (name == "__metadata__")
+            {
+                continue;
+            }
+
+            Check((string)entry!["dtype"]! == "F64", $"{path}: {name} is {entry["dtype"]}, not F64");
+            var offsets = entry["data_offsets"]!.AsArray();
+            long start = 8 + headerBytes + (long)offsets[0]!, end = 8 + headerBytes + (long)offsets[1]!;
+            var values = new double[(end - start) / sizeof(double)];
+            Buffer.BlockCopy(bytes, (int)start, values, 0, values.Length * sizeof(double));
+            tensors[name] = values;
+        }
+
+        return tensors;
+    }
+
+    // A device's run of the three steps against the float64 run (VitsTrainFloat64): each loss, and each tensor of the trained
+    // models after the steps, within six standard deviations of float32's rounding carried through the steps (the fixture
+    // tool's 16 float32 runs that round apart: float32_sigma), and at least TensorFloor of a tensor's largest |value| or
+    // LossFloor of a loss's magnitude. Every check's margin (its deviation over its bound) is kept, the largest printed on a
+    // pass as on a failure; Verify fails naming every check past its bound.
+    private sealed class VitsMargins
+    {
+        // Six standard deviations; at least 16 float32 roundings of a tensor's largest value (three rounded SGD updates of
+        // each weight, with room) or 256 of a loss's magnitude (a reduction of a few hundred terms in any order).
+        private const double Deviations = 6;
+        private static readonly double TensorFloor = Math.ScaleB(16, -24), LossFloor = Math.ScaleB(256, -24);
+        private readonly List<(string What, double Margin, string Message)> _losses = [], _tensors = [];
+
+        public void Loss(int step, string name, float value, double exact, double sigma)
+        {
+            double deviation = Math.Abs(value - exact) / Math.Max(Math.Abs(exact), 1e-3), bound = Math.Max(Deviations * sigma, LossFloor);
+            string what = $"step {step}: {name}";
+            _losses.Add((what, deviation / bound, string.Create(CultureInfo.InvariantCulture,
+                $"{what} {value}, float64 {exact:R}: {deviation:E3} of its magnitude, its bound {bound:E3} (margin {deviation / bound:F2})")));
+        }
+
+        public void Tensors(string what, Dictionary<string, double[]> exact, IEnumerable<(string Name, float[] Values)> actual, JsonObject sigma)
+        {
+            int seen = 0;
+            foreach (var (name, values) in actual)
+            {
+                Check(exact.TryGetValue(name, out var reference) && reference.Length == values.Length, $"{what}: no float64 reference of {values.Length} values for {name}");
+                double largest = 0, worst = 0;
+                int at = 0;
+                for (int i = 0; i < values.Length; i++)
+                {
+                    largest = Math.Max(largest, Math.Abs(reference![i]));
+                    double d = Math.Abs(values[i] - reference[i]);
+                    if (d > worst)
+                    {
+                        (worst, at) = (d, i);
+                    }
+                }
+
+                double deviation = largest > 0 ? worst / largest : worst, bound = Math.Max(Deviations * (double)sigma[name]!, TensorFloor);
+                _tensors.Add(($"{what} {name}", deviation / bound, string.Create(CultureInfo.InvariantCulture,
+                    $"{what} {name}: {deviation:E3} of its largest |value| at {at} ({values[at]}, float64 {reference![at]:R}), its bound {bound:E3} (margin {deviation / bound:F2})")));
+                seen++;
+            }
+
+            Check(seen == exact.Count, $"{what}: {seen} tensors for the float64 reference's {exact.Count}");
+        }
+
+        // Prints the largest margins (losses and tensors), then fails naming every check past its bound.
+        public void Verify(Device device)
+        {
+            static string Largest(List<(string What, double Margin, string Message)> checks, int count) =>
+                string.Join("; ", checks.OrderByDescending(c => c.Margin).Take(count).Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.What} {c.Margin:F2}")));
+
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    {device}: against the float64 run, {_losses.Count} losses (largest margins: {Largest(_losses, 3)}) and {_tensors.Count} tensors (largest margins: {Largest(_tensors, 3)})"));
+            var past = _losses.Concat(_tensors).Where(c => !(c.Margin <= 1)).Select(c => c.Message).ToArray();
+            Check(past.Length == 0, $"{device}: {past.Length} checks past their float64 bounds: {string.Join("; ", past)}");
+        }
+    }
 
     private static AdversarialSynthesisOptions VitsTrainOptions(JsonObject reference) => new()
     {
@@ -122,16 +212,22 @@ internal abstract partial class DesktopTests : Tests
             using var sgdD = new Sgd(discriminators.Parameters(), (float)reference["discriminator_lr"]!);
             using var sgdG = new Sgd(model.Generator.Parameters(), (float)reference["generator_lr"]!);
             var steps = reference["steps"]!.AsArray();
+            var wide = VitsTrainFloat64;
+            var margins = new VitsMargins();
             for (int s = 1; s <= 3; s++)
             {
                 using var scope = new TensorScope();
                 var expected = steps[s - 1]!;
+                var exact = wide["steps"]!.AsArray()[s - 1]!;
+                var sigma = wide["float32_sigma"]!["steps"]!.AsArray()[s - 1]!;
                 using var step = model.Begin(Batch(s), options, keep: true);
                 sgdD.ZeroGrad();
                 float lossD = step.Discriminate();
-                Check(MathF.Abs(lossD - (float)expected["discriminator"]!) <= 1e-4f * MathF.Abs((float)expected["discriminator"]!), $"step {s}: discriminator loss {lossD}, torch {expected["discriminator"]}");
+                margins.Loss(s, "discriminator", lossD, (double)exact["discriminator"]!, (double)sigma["discriminator"]!);
                 if (s == 1)
                 {
+                    // Step 1 from the loaded weights: torch's own float32 figures too, at their fixed tolerance.
+                    Check(MathF.Abs(lossD - (float)expected["discriminator"]!) <= 1e-4f * MathF.Abs((float)expected["discriminator"]!), $"step {s}: discriminator loss {lossD}, torch {expected["discriminator"]}");
                     GradientsClose(ReadSafeTensors(VitsTrainData("reference/grads-discriminator-step1.safetensors")),
                         named.Select(p => (p.Name, p.Values(p.Tensor.Grad ?? throw new Exception($"{p.Name} has no gradient")))), 1e-4f, "discriminator step-1 gradient");
                 }
@@ -139,20 +235,22 @@ internal abstract partial class DesktopTests : Tests
                 sgdD.Step();
                 sgdG.ZeroGrad();
                 var terms = step.Generate().ByName(0f);
-                foreach (var (key, name) in new[] { ("generator", "generator") })
+                margins.Loss(s, "generator", terms["generator"], (double)exact["generator"]!, (double)sigma["generator"]!);
+                foreach (var (name, value) in exact["terms"]!.AsObject())
                 {
-                    float torch = (float)expected[name]!;
-                    Check(MathF.Abs(terms[key] - torch) <= 1e-4f * MathF.Abs(torch), $"step {s}: generator loss {terms[key]}, torch {torch}");
-                }
-
-                foreach (var (name, value) in expected["terms"]!.AsObject())
-                {
-                    float torch = (float)value!;
-                    Check(MathF.Abs(terms[name] - torch) <= 1e-4f * Math.Max(MathF.Abs(torch), 1e-3f), $"step {s}: {name} {terms[name]}, torch {torch}");
+                    margins.Loss(s, name, terms[name], (double)value!, (double)sigma[name]!);
                 }
 
                 if (s == 1)
                 {
+                    float torch = (float)expected["generator"]!;
+                    Check(MathF.Abs(terms["generator"] - torch) <= 1e-4f * MathF.Abs(torch), $"step {s}: generator loss {terms["generator"]}, torch {torch}");
+                    foreach (var (name, value) in expected["terms"]!.AsObject())
+                    {
+                        float term = (float)value!;
+                        Check(MathF.Abs(terms[name] - term) <= 1e-4f * Math.Max(MathF.Abs(term), 1e-3f), $"step {s}: {name} {terms[name]}, torch {term}");
+                    }
+
                     GradientsClose(ReadSafeTensors(VitsTrainData("reference/grads-generator-step1.safetensors")),
                         generator.Named.Select(p => (p.Name, p.Values(p.Tensor.Grad ?? throw new Exception($"{p.Name} has no gradient")))), 1e-4f, "generator step-1 gradient");
                 }
@@ -160,8 +258,12 @@ internal abstract partial class DesktopTests : Tests
                 sgdG.Step();
             }
 
-            TensorsClose(ReadSafeTensors(VitsTrainData("reference/weights-step3.safetensors")), generator.Named.Select(p => (p.Name, p.Values())), 1e-4f, "the generator after 3 SGD steps");
-            TensorsClose(ReadSafeTensors(VitsTrainData("reference/discriminator-step3.safetensors")), named.Select(p => (p.Name, p.Values())), 1e-4f, "the discriminators after 3 SGD steps");
+            // Both models' weights after the three steps against the float64 run's.
+            margins.Tensors("the generator", ReadSafeTensorsFloat64(VitsTrainData("reference/float64/weights-step3.safetensors")), generator.Named.Select(p => (p.Name, p.Values())),
+                wide["float32_sigma"]!["generator"]!.AsObject());
+            margins.Tensors("the discriminators", ReadSafeTensorsFloat64(VitsTrainData("reference/float64/discriminator-step3.safetensors")), named.Select(p => (p.Name, p.Values())),
+                wide["float32_sigma"]!["discriminators"]!.AsObject());
+            margins.Verify(device);
         }
         finally
         {

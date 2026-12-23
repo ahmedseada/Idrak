@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("gcn kernels: products: every product kernel assembles for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 with CUDA's argument list and its declared block, within its register budget, its printed text reading back to its bytes; GcnKernels.All lists each once", GcnProductsAssembled),
         ("gcn kernels: products: matmul_f32 equals the CPU's product (then alpha, beta and a bias) for nn, nt, tn and tt over 1 x 1 x 1, a tile less one (63 x 63 x 15), a few tiles and a remainder (70 x 130 x 37), a long k and batches of 3; beta 0 never reads c (a NaN there stays out); the same bits on a second run", GcnProductsMatMul),
         ("gcn kernels: products: gemv_nn_f32 and gemv_nt_f32 equal the CPU's over 1 to 11 rows (two row groups), odd n, k of 1 to 300 (both kernels' steps and tails), batches and beta; the same bits on a second run", GcnProductsGemv),
+        ("gcn kernels: products: the float32 product's two lanes over few rows, b transposed and beta 1 (TuneOp.FloatTile's 0, matmul_f32: a chain over k; 1, gemv_nt_f32: each product rounded, then the lanes' tree), on the shapes VITS's duration predictor trains with (9 x 9 x 8 in a batch of 4, 16 x 65 x 16), each within its float32 rounding bound of the float64 product over 50 draws ((k + 1)·u and (log2 k + 2)·u of the terms' magnitudes, u = 2^-24), their margins printed", GcnProductsFloatLanesBound),
     ];
 
     private static readonly GcnIsaVersion[] ProductIsas = [GcnIsaVersion.Parse("gfx90c"), GcnIsaVersion.Parse("gfx906"), GcnIsaVersion.Parse("gfx1030"), GcnIsaVersion.Parse("gfx1100"), GcnIsaVersion.Parse("gfx1201")];
@@ -177,6 +178,68 @@ internal abstract partial class Tests
         }
 
         RowsReport(worst);
+    }
+
+    // HIP's float32 product lanes (HipBackend.FloatTiled, matmul_f32; FloatFewRows, gemv_nt_f32 for b transposed) on the
+    // shapes VITS's duration predictor trains with (b transposed, beta 1), each against the float64 product: every output's
+    // error over its terms' magnitudes (the beta term's among them) within its lane's float32 rounding bound, (k + 1)·u for
+    // matmul_f32's fused chain over k and beta, (log2 k + 2)·u for gemv_nt_f32's rounded products, its lanes' tree (zeros
+    // added exactly past k) and beta. The lanes differ in their last bits; both are inside, so either may be measured fastest.
+    internal static void GcnProductsFloatLanesBound(Device device)
+    {
+        _ = device;
+        (int M, int N, int K, int Batch)[] shapes = [(9, 9, 8, 4), (16, 65, 16, 1)];
+        const float Beta = 1f;
+        foreach (var (m, n, k, batch) in shapes)
+        {
+            foreach (var isa in new[] { ProductIsas[0], ProductIsas[1] })
+            {
+                double worst0 = 0, worst1 = 0, diff = 0, peak = 0;
+                int differ = 0, total = 0;
+                for (int seed = 0; seed < 50; seed++)
+                {
+                    var random = new Random(1000 + seed);
+                    int mk = m * k, kn = k * n, mn = m * n;
+                    float[] a = RowsRandom(random, batch * mk, 1f), b = RowsRandom(random, batch * kn, 1f), old = RowsRandom(random, batch * mn, 1f);
+                    float[] lane0 = RowsOnGcn([a, b, old], (memory, at) => ProductDispatch("matmul_f32", isa, memory,
+                        ((n + GcnKernels.MatMulTile - 1) / GcnKernels.MatMulTile, (m + GcnKernels.MatMulTile - 1) / GcnKernels.MatMulTile, batch), GcnKernels.MatMulThreads, 1,
+                        args => GcnKernels.PackMatMul(args.AsSpan(0, GcnKernels.MatMulArgumentBytes), at[0], at[1], at[2], (uint)m, (uint)n, (uint)k, false, true, Beta, (uint)mk, (uint)kn, (uint)mn)))[2];
+                    float[] lane1 = RowsOnGcn([a, b, old], (memory, at) => ProductDispatch("gemv_nt_f32", isa, memory,
+                        ((n + GcnKernels.GemvNtColumns - 1) / GcnKernels.GemvNtColumns, (m + GcnKernels.GemvRows - 1) / GcnKernels.GemvRows, batch), GcnKernels.GemvThreads, 1,
+                        args => GcnKernels.PackGemv(args.AsSpan(0, GcnKernels.GemvArgumentBytes), at[0], at[1], at[2], (uint)m, (uint)n, (uint)k, Beta, (ulong)mk, (ulong)kn, (ulong)mn)))[2];
+                    for (int z = 0; z < batch; z++)
+                    {
+                        for (int r = 0; r < m; r++)
+                        {
+                            for (int c = 0; c < n; c++)
+                            {
+                                double sum = (double)Beta * old[z * mn + r * n + c], size = Math.Abs(sum);
+                                for (int j = 0; j < k; j++)
+                                {
+                                    double term = (double)a[z * mk + r * k + j] * b[z * kn + c * k + j];
+                                    (sum, size) = (sum + term, size + Math.Abs(term));
+                                }
+
+                                int i = z * mn + r * n + c;
+                                worst0 = Math.Max(worst0, Math.Abs(lane0[i] - sum) / size);
+                                worst1 = Math.Max(worst1, Math.Abs(lane1[i] - sum) / size);
+                                diff = Math.Max(diff, Math.Abs(lane0[i] - lane1[i]) / size);
+                                peak = Math.Max(peak, Math.Abs(sum));
+                                differ += BitConverter.SingleToInt32Bits(lane0[i]) != BitConverter.SingleToInt32Bits(lane1[i]) ? 1 : 0;
+                                total++;
+                            }
+                        }
+                    }
+                }
+
+                double u = Math.ScaleB(1, -24), bound0 = (k + 1) * u, bound1 = (Math.Ceiling(Math.Log2(k)) + 2) * u;
+                string what = $"{m}x{n}x{k} batch {batch}, b transposed, beta {Beta} ({isa})";
+                Console.WriteLine($"    {what}: matmul_f32 {worst0:E3} of the terms' magnitudes (margin {worst0 / bound0:F2} of {bound0:E3}), gemv_nt_f32 {worst1:E3} "
+                    + $"(margin {worst1 / bound1:F2} of {bound1:E3}); the lanes differ in {differ} of {total} outputs, by at most {diff:E3}");
+                Check(worst0 <= bound0, $"{what}: matmul_f32 {worst0:E3} of the terms' magnitudes off the float64 product, past (k + 1)·u = {bound0:E3}");
+                Check(worst1 <= bound1, $"{what}: gemv_nt_f32 {worst1:E3} of the terms' magnitudes off the float64 product, past (log2 k + 2)·u = {bound1:E3}");
+            }
+        }
     }
 
     // ---- gemv_nn_f32, gemv_nt_f32 ----------------------------------------------------------------------------------
