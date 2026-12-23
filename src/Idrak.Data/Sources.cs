@@ -42,39 +42,50 @@ internal static class RemoteFiles
         }, name) { Files = () => files.Value };
     }
 
-    public static Dictionary<string, string> Bearer(string? token, Dictionary<string, string>? extra = null)
+    // The headers `extra` (in order), then the token's Authorization over them.
+    public static IReadOnlyDictionary<string, string> Bearer(string? token, params ReadOnlySpan<(string Name, string Value)> extra)
     {
-        var headers = extra ?? [];
-        if (!string.IsNullOrEmpty(token))
+        var headers = new List<KeyValuePair<string, string>>(extra.Length + 1);
+        foreach (var (name, value) in extra)
         {
-            headers["Authorization"] = $"Bearer {token}";
+            headers.Add(new(name, value));
         }
 
-        return headers;
+        if (!string.IsNullOrEmpty(token))
+        {
+            headers.Add(new("Authorization", $"Bearer {token}"));
+        }
+
+        return new OrderedNames<string>(headers);
     }
 
     public static string EscapePath(string path) => string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
 
     // Files whose names mark them as belonging to a split: "train", "data/train-00000-of-00002.parquet", "test.jsonl" …
-    private static readonly Dictionary<string, string[]> SplitWords = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["train"] = ["train", "training"],
-        ["validation"] = ["validation", "valid", "val", "dev"],
-        ["test"] = ["test", "testing", "eval", "evaluation"],
-    };
+    private static readonly string[] TrainWords = ["train", "training"], ValidationWords = ["validation", "valid", "val", "dev"],
+        TestWords = ["test", "testing", "eval", "evaluation"];
+
+    // Every split keyword, in order.
+    private static readonly string[] AllSplitWords = [.. TrainWords, .. ValidationWords, .. TestWords];
+
+    // The keywords of a built-in split (train, validation, test; case ignored), or null for a split of its own name.
+    private static string[]? SplitWords(string split) =>
+        split.Equals("train", StringComparison.OrdinalIgnoreCase) ? TrainWords
+        : split.Equals("validation", StringComparison.OrdinalIgnoreCase) ? ValidationWords
+        : split.Equals("test", StringComparison.OrdinalIgnoreCase) ? TestWords
+        : null;
 
     public static IReadOnlyList<string> ForSplit(IReadOnlyList<string> paths, string split)
     {
         static string[] Words(string path) => Regex.Split(path.ToLowerInvariant(), "[^a-z]+").Where(w => w.Length > 0).ToArray();
-        string[] Keywords(string s) => SplitWords.TryGetValue(s, out var words) ? words : [s.ToLowerInvariant()];
-        var any = SplitWords.Values.SelectMany(w => w).ToHashSet();
-        bool structured = paths.Any(p => Words(p).Any(any.Contains));
+        string[] Keywords(string s) => SplitWords(s) ?? [s.ToLowerInvariant()];
+        bool structured = paths.Any(p => Words(p).Any(w => Array.IndexOf(AllSplitWords, w) >= 0));
         if (!structured)
         {
             return split.Equals("train", StringComparison.OrdinalIgnoreCase) ? paths : [];
         }
 
-        if (!SplitWords.ContainsKey(split))
+        if (SplitWords(split) is null)
         {
             // A split with its own name ("train_sft", "test_gen"): the name between separators in the path.
             var named = new Regex($"(^|[^a-z0-9]){Regex.Escape(split.ToLowerInvariant())}([^a-z0-9]|$)");
@@ -108,12 +119,25 @@ internal static class RemoteFiles
         return [.. ranked.Where(p => p.Rank == best).Select(p => p.Path).Order(StringComparer.Ordinal)];
     }
 
-    private static readonly HashSet<string> NotData = new(["dataset_info.json", "dataset_infos.json", "dataset_dict.json", "state.json", "config.json",
-        "package.json", "package-lock.json", "tsconfig.json", "readme.md", "license", "license.md", "license.txt", "requirements.txt", "citation.txt"],
-        StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] NotData = ["dataset_info.json", "dataset_infos.json", "dataset_dict.json", "state.json", "config.json",
+        "package.json", "package-lock.json", "tsconfig.json", "readme.md", "license", "license.md", "license.txt", "requirements.txt", "citation.txt"];
+
+    // Whether a file of that name is one of NotData (case ignored).
+    private static bool IsNotData(string name)
+    {
+        foreach (string known in NotData)
+        {
+            if (known.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static bool IsDataFile(string path) =>
-        !NotData.Contains(System.IO.Path.GetFileName(path)) && !path.StartsWith('.') && !path.Contains("/.", StringComparison.Ordinal)
+        !IsNotData(System.IO.Path.GetFileName(path)) && !path.StartsWith('.') && !path.Contains("/.", StringComparison.Ordinal)
         && (DataFiles.IsArchive(path) || DataFiles.FormatOf(path, includeCode: false) is { } f && (f != DataFormat.Text || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)));
 }
 
@@ -161,7 +185,43 @@ public static class HuggingFace
         return RemoteFiles.Over(name, () => ResolveAsync(repo, config, split, files, revision, token, maxFiles, d).GetAwaiter().GetResult(), options, downloader: d);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Commits = new(StringComparer.Ordinal);
+    // The commits resolved in this process, (endpoint|kind|repo|revision, commit), walked in order under CommitsGate.
+    private static readonly List<(string Key, string Commit)> Commits = [];
+    private static readonly Lock CommitsGate = new();
+
+    private static string? KnownCommit(string key)
+    {
+        lock (CommitsGate)
+        {
+            foreach (var (given, commit) in Commits)
+            {
+                if (string.Equals(given, key, StringComparison.Ordinal))
+                {
+                    return commit;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    private static string RememberCommit(string key, string commit)
+    {
+        lock (CommitsGate)
+        {
+            int at = Commits.FindIndex(c => string.Equals(c.Key, key, StringComparison.Ordinal));
+            if (at >= 0)
+            {
+                Commits[at] = (key, commit);
+            }
+            else
+            {
+                Commits.Add((key, commit));
+            }
+
+            return commit;
+        }
+    }
 
     /// <summary>
     /// The commit a branch or tag of a repository points at (a commit hash is returned as it is). Files are cached per
@@ -176,7 +236,7 @@ public static class HuggingFace
         }
 
         string key = $"{Endpoint}|{kind}|{repo}|{revision}";
-        if (Commits.TryGetValue(key, out var known))
+        if (KnownCommit(key) is { } known)
         {
             return known;
         }
@@ -186,7 +246,7 @@ public static class HuggingFace
             cancellationToken).ConfigureAwait(false));
         string sha = (string?)json?["sha"] ?? throw new InvalidDataException($"hf:{repo}: no commit for revision '{revision}'.");
         d.Log?.Invoke($"hf:{repo}: {revision} is at commit {sha[..Math.Min(7, sha.Length)]}");
-        return Commits[key] = sha;
+        return RememberCommit(key, sha);
     }
 
     /// <summary>The files of a repository (<paramref name="kind"/>: "datasets" or "models").</summary>
@@ -310,8 +370,8 @@ public static class GitHub
     /// <summary>The API root (<c>GITHUB_API_URL</c> for GitHub Enterprise, else https://api.github.com).</summary>
     public static string Api => (Environment.GetEnvironmentVariable("GITHUB_API_URL") ?? "https://api.github.com").TrimEnd('/');
 
-    private static Dictionary<string, string> Headers(string? token, string accept = "application/vnd.github+json") =>
-        RemoteFiles.Bearer(Token(token), new Dictionary<string, string> { ["Accept"] = accept, ["X-GitHub-Api-Version"] = "2022-11-28" });
+    private static IReadOnlyDictionary<string, string> Headers(string? token, string accept = "application/vnd.github+json") =>
+        RemoteFiles.Bearer(Token(token), ("Accept", accept), ("X-GitHub-Api-Version", "2022-11-28"));
 
     /// <summary>
     /// A repository's files at <paramref name="reference"/> (branch, tag or commit; default: the default branch), one row
@@ -431,7 +491,7 @@ public static class Kaggle
             (options ?? ReadOptions.Default) with { Pattern = pattern ?? options?.Pattern }, downloader: d);
     }
 
-    private static Dictionary<string, string> Credentials()
+    private static IReadOnlyDictionary<string, string> Credentials()
     {
         string? user = Environment.GetEnvironmentVariable("KAGGLE_USERNAME"), key = Environment.GetEnvironmentVariable("KAGGLE_KEY");
         if (user is null || key is null)
@@ -451,7 +511,7 @@ public static class Kaggle
             throw new InvalidOperationException("Kaggle needs an API token: set KAGGLE_USERNAME and KAGGLE_KEY, or put kaggle.json (Kaggle → Settings → API → Create New Token) in ~/.kaggle.");
         }
 
-        return new Dictionary<string, string> { ["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{key}")) };
+        return new OrderedNames<string>(("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{key}"))));
     }
 }
 

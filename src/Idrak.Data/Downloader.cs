@@ -237,7 +237,7 @@ public sealed class Downloader : IDownloader
     private static HttpRequestMessage Request(string url, IReadOnlyDictionary<string, string>? headers)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, url);
-        foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+        foreach (var (name, value) in headers ?? OrderedNames<string>.Empty)
         {
             request.Headers.TryAddWithoutValidation(name, value);
         }
