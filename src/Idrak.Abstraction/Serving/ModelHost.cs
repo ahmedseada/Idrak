@@ -19,8 +19,9 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
     private readonly Func<string, TModel> _load;
     private readonly TimeSpan? _defaultKeepAlive;
     private readonly TimeProvider _time;
-    private readonly Dictionary<string, Entry> _models = [];
-    private readonly Dictionary<string, Pending> _loading = [];
+    // The models loaded and the loads under way, by name (ordinal; a few, walked).
+    private readonly List<(string Name, Entry Entry)> _models = [];
+    private readonly List<(string Name, Pending Pending)> _loading = [];
     private readonly Lock _lock = new();
     private bool _disposed;
     private readonly ITimer _sweeper;
@@ -55,7 +56,7 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         {
             lock (_lock)
             {
-                return [.. _models.Select(p => new LoadedModel(p.Key, p.Value.LoadedAt, p.Value.Users > 0 ? null : p.Value.ExpiresAt, p.Value.Users))];
+                return [.. _models.Select(p => new LoadedModel(p.Name, p.Entry.LoadedAt, p.Entry.Users > 0 ? null : p.Entry.ExpiresAt, p.Entry.Users))];
             }
         }
     }
@@ -67,7 +68,7 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         {
             lock (_lock)
             {
-                return [.. _loading.Keys];
+                return [.. _loading.Select(p => p.Name)];
             }
         }
     }
@@ -88,21 +89,23 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_models.TryGetValue(name, out var entry))
+            if (IndexOf(_models, name) is int at and >= 0)
             {
+                var entry = _models[at].Entry;
                 entry.Users++;
                 return new Lease(this, name, entry.Model, TimeSpan.Zero, keepAlive);
             }
 
-            if (_loading.TryGetValue(name, out waitFor))
+            if (IndexOf(_loading, name) is int pending and >= 0)
             {
+                waitFor = _loading[pending].Pending;
                 waitFor.Waiters++;
             }
             else
             {
                 MakeRoomLocked();
                 mine = new Pending();
-                _loading[name] = mine;
+                _loading.Add((name, mine));
             }
         }
 
@@ -123,7 +126,7 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         {
             lock (_lock)
             {
-                _loading.Remove(name);
+                Remove(_loading, name);
             }
 
             mine!.Fail(error);
@@ -134,7 +137,7 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         Entry added;
         lock (_lock)
         {
-            _loading.Remove(name);
+            Remove(_loading, name);
             if (_disposed)
             {
                 model.Dispose();
@@ -145,7 +148,8 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
 
             // The loader and every caller that waited hold it from the start, so nothing unloads it before they have it.
             added = new Entry(model, _time.GetUtcNow()) { Users = 1 + mine!.Waiters };
-            _models[name] = added;
+            Remove(_models, name);
+            _models.Add((name, added));
         }
 
         mine.Done.TrySetResult(added);
@@ -157,9 +161,9 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
     {
         lock (_lock)
         {
-            if (_models.TryGetValue(name, out var entry) && entry.Users == 0)
+            if (IndexOf(_models, name) is int at and >= 0 && _models[at].Entry is { Users: 0 } entry)
             {
-                _models.Remove(name);
+                _models.RemoveAt(at);
                 entry.Model.Dispose();
                 return true;
             }
@@ -172,17 +176,19 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
     {
         lock (_lock)
         {
-            if (!_models.TryGetValue(name, out var entry))
+            int at = IndexOf(_models, name);
+            if (at < 0)
             {
                 return;
             }
 
+            var entry = _models[at].Entry;
             entry.Users--;
             entry.LastUsed = _time.GetUtcNow();
             entry.ExpiresAt = keepAlive is { } k ? _time.GetUtcNow() + k : null;
             if (entry.Users == 0 && keepAlive == TimeSpan.Zero)
             {
-                _models.Remove(name);
+                _models.RemoveAt(at);
                 entry.Model.Dispose();
             }
         }
@@ -197,14 +203,14 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
             return;
         }
 
-        foreach (var (name, entry) in _models.Where(p => p.Value.Users == 0).OrderBy(p => p.Value.LastUsed ?? p.Value.LoadedAt).ToList())
+        foreach (var (name, entry) in _models.Where(p => p.Entry.Users == 0).OrderBy(p => p.Entry.LastUsed ?? p.Entry.LoadedAt).ToList())
         {
             if (_models.Count + _loading.Count < Math.Max(1, most))
             {
                 return;
             }
 
-            _models.Remove(name);
+            Remove(_models, name);
             entry.Model.Dispose();
         }
     }
@@ -214,9 +220,9 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         lock (_lock)
         {
             var now = _time.GetUtcNow();
-            foreach (var (name, entry) in _models.Where(p => p.Value.Users == 0 && p.Value.ExpiresAt <= now).ToList())
+            foreach (var (name, entry) in _models.Where(p => p.Entry.Users == 0 && p.Entry.ExpiresAt <= now).ToList())
             {
-                _models.Remove(name);
+                Remove(_models, name);
                 entry.Model.Dispose();
             }
         }
@@ -229,12 +235,36 @@ public sealed class ModelHost<TModel> : IDisposable where TModel : class, IDispo
         lock (_lock)
         {
             _disposed = true;
-            foreach (var entry in _models.Values)
+            foreach (var (_, entry) in _models)
             {
                 entry.Model.Dispose();
             }
 
             _models.Clear();
+        }
+    }
+
+    // The place of `name` among `items` (ordinal), or −1; a null name is refused, as a table by name refuses it.
+    private static int IndexOf<T>(List<(string Name, T Item)> items, string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (string.Equals(items[i].Name, name, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // `name` taken out of `items`, where it is there.
+    private static void Remove<T>(List<(string Name, T Item)> items, string name)
+    {
+        if (IndexOf(items, name) is int at and >= 0)
+        {
+            items.RemoveAt(at);
         }
     }
 

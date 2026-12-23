@@ -57,18 +57,18 @@ public sealed record EngineStats(long Requests, long Rejected, long Failed, Time
 /// </example>
 public sealed class InferenceEngine : IModelCatalog, IAsyncDisposable
 {
-    private readonly Dictionary<string, HostedModel> _models;
+    private readonly HostedModel[] _models;                               // in the order added, each by its name (a few, walked)
 
-    internal InferenceEngine(Dictionary<string, HostedModel> models) => _models = models;
+    internal InferenceEngine(IReadOnlyList<HostedModel> models) => _models = [.. models];
 
     /// <summary>Starts an engine configuration.</summary>
     public static InferenceEngineBuilder Create() => new();
 
     /// <summary>The state of every model.</summary>
-    public IReadOnlyList<ModelStatus> Models => [.. _models.Values.Select(m => m.Status())];
+    public IReadOnlyList<ModelStatus> Models => [.. _models.Select(m => m.Status())];
 
     /// <summary>The names of the models.</summary>
-    public IReadOnlyCollection<string> Names => _models.Keys;
+    public IReadOnlyCollection<string> Names => [.. _models.Select(m => m.Name)];
 
     /// <summary>The kind of <paramref name="name"/> ("predictor", "text", "chat", ...).</summary>
     public string KindOf(string name) => Hosted(name).Kind;
@@ -117,7 +117,7 @@ public sealed class InferenceEngine : IModelCatalog, IAsyncDisposable
     public bool TryGetModel<T>(string name, [NotNullWhen(true)] out T? model)
         where T : class
     {
-        model = _models.TryGetValue(name, out var hosted) ? hosted.Model as T : null;
+        model = Find(name)?.Model as T;
         return model is not null;
     }
 
@@ -189,14 +189,29 @@ public sealed class InferenceEngine : IModelCatalog, IAsyncDisposable
             return;
         }
 
-        foreach (var model in _models.Values)
+        foreach (var model in _models)
         {
             await model.DisposeAsync().ConfigureAwait(false);
         }
     }
 
     private HostedModel Hosted(string name) =>
-        _models.TryGetValue(name, out var model) ? model : throw new KeyNotFoundException($"The engine has no model named '{name}'. Models: {string.Join(", ", _models.Keys)}.");
+        Find(name) ?? throw new KeyNotFoundException($"The engine has no model named '{name}'. Models: {string.Join(", ", _models.Select(m => m.Name))}.");
+
+    // The model named `name` (ordinal), or null; a null name is refused, as a table by name refuses it.
+    private HostedModel? Find(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var model in _models)
+        {
+            if (string.Equals(model.Name, name, StringComparison.Ordinal))
+            {
+                return model;
+            }
+        }
+
+        return null;
+    }
 
     // A type as C# writes it: IPredictor<House, Single>.
     private static string Display(Type type) => !type.IsGenericType ? type.Name
@@ -211,7 +226,7 @@ public sealed class InferenceEngine : IModelCatalog, IAsyncDisposable
 public sealed class InferenceEngineBuilder
 {
     private readonly List<Func<EngineOptions, HostedModel>> _models = [];
-    private readonly HashSet<string> _names = [];
+    private readonly List<string> _names = [];                            // the names added (ordinal), walked
     private readonly EngineOptions _options = new();
 
     internal InferenceEngineBuilder()
@@ -313,18 +328,17 @@ public sealed class InferenceEngineBuilder
     /// <summary>Creates the engine and, unless <see cref="LoadOnFirstUse"/> was set, loads every model (warming up those with a warm-up).</summary>
     public async Task<InferenceEngine> BuildAsync(CancellationToken cancellationToken = default)
     {
-        var models = new Dictionary<string, HostedModel>(_models.Count);
+        var models = new List<HostedModel>(_models.Count);
         try
         {
             foreach (var create in _models)
             {
-                var model = create(_options);
-                models.Add(model.Name, model);
+                models.Add(create(_options));
             }
         }
         catch
         {
-            foreach (var model in models.Values)
+            foreach (var model in models)
             {
                 await model.DisposeAsync().ConfigureAwait(false);       // stops the batchers of those already hosted
             }
@@ -337,7 +351,7 @@ public sealed class InferenceEngineBuilder
         {
             try
             {
-                foreach (var model in models.Values)
+                foreach (var model in models)
                 {
                     await model.EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
                 }
@@ -365,10 +379,12 @@ public sealed class InferenceEngineBuilder
     private void CheckName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (!_names.Add(name))
+        if (_names.Contains(name, StringComparer.Ordinal))
         {
             throw new ArgumentException($"A model named '{name}' was already added.", nameof(name));
         }
+
+        _names.Add(name);
     }
 }
 
