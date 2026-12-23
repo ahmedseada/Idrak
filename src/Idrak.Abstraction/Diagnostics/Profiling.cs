@@ -331,10 +331,15 @@ public sealed class ProfileReport
         var cold = Runs.FirstOrDefault(r => r.Kind == ProfileRunKind.Cold);
         var warm = Runs.Where(r => r.Kind is ProfileRunKind.Warm or ProfileRunKind.Once).ToList();   // a watched run stands for the warm ones
         var summary = new List<ProfileSummary>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var value in Runs.Where(r => r.Kind != ProfileRunKind.Probe).SelectMany(r => r.Values))
+
+        // The values in order, the timed runs' then each intrusive probe's own; a name summarized at its first value only.
+        var timed = Runs.Where(r => r.Kind != ProfileRunKind.Probe).SelectMany(r => r.Values).ToList();
+        var probed = Runs.Where(r => r.Kind == ProfileRunKind.Probe).SelectMany(pass => pass.Values.Where(v => v.Source == pass.Probe)).ToList();
+        var first = FirstOfNames([.. timed.Select(v => v.Name), .. probed.Select(v => v.Name)]);
+        for (int i = 0; i < timed.Count; i++)
         {
-            if (!seen.Add(value.Name))
+            var value = timed[i];
+            if (!first[i])
             {
                 continue;
             }
@@ -351,15 +356,35 @@ public sealed class ProfileReport
                 values.Length == 0 ? null : values[0], values.Length == 0 ? null : values[^1], values.Length));
         }
 
-        foreach (var pass in Runs.Where(r => r.Kind == ProfileRunKind.Probe))
+        for (int i = 0; i < probed.Count; i++)
         {
-            foreach (var value in pass.Values.Where(v => v.Source == pass.Probe && seen.Add(v.Name)))
+            if (first[timed.Count + i])
             {
+                var value = probed[i];
                 summary.Add(new ProfileSummary(value.Name, value.Unit, value.Source, null, value.Value, value.Value, value.Value, 1));
             }
         }
 
         return summary;
+    }
+
+    // For each of `names`, whether it is the first of its name (ordinal): the places sorted by name, then by place.
+    private static bool[] FirstOfNames(string[] names)
+    {
+        var order = new int[names.Length];
+        for (int i = 0; i < order.Length; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (x, y) => string.CompareOrdinal(names[x], names[y]) is var c and not 0 ? c : x.CompareTo(y));
+        var first = new bool[names.Length];
+        for (int i = 0; i < order.Length; i++)
+        {
+            first[order[i]] = i == 0 || !string.Equals(names[order[i]], names[order[i - 1]], StringComparison.Ordinal);
+        }
+
+        return first;
     }
 }
 
@@ -754,9 +779,6 @@ public static class ProfileProbes
     /// <summary>Each probe as "name: summary", one per line.</summary>
     public static string Describe() => string.Join("\n", All.Select(p => $"{p.Name}{(p.Intrusive ? " (a run of its own)" : "")}: {p.Summary}"));
 
-    // The bandwidth measured on each device, kept with its backend.
-    internal static readonly ConditionalWeakTable<Backend, StrongBox<double>> Bandwidths = [];
-
     /// <summary>
     /// GB/s that <see cref="Backend.Copy"/> moves on <paramref name="backend"/> (bytes read and written), measured once per
     /// device: buffers from 16 MiB, doubled while the rate still falls by more than a tenth (the device's caches hold the
@@ -765,7 +787,13 @@ public static class ProfileProbes
     /// </summary>
     internal static double Bandwidth(Backend backend)
     {
-        var box = Bandwidths.GetValue(backend, _ => new StrongBox<double>(double.NaN));
+        // The bandwidth measured on the device, kept with its backend (made by the first to ask).
+        if (Volatile.Read(ref backend.CopyBandwidth) is not { } box)
+        {
+            Interlocked.CompareExchange(ref backend.CopyBandwidth, new StrongBox<double>(double.NaN), null);
+            box = backend.CopyBandwidth!;
+        }
+
         lock (box)
         {
             if (double.IsNaN(box.Value))
@@ -869,15 +897,15 @@ internal sealed class TuningProbe : IProfileProbe
             subscription.Dispose();
             lock (hook)
             {
-                var rows = hook.Sums.OrderByDescending(t => t.Value.Ms).ThenBy(t => t.Key.Operation, StringComparer.Ordinal).ToList();
-                run.Record("tunings", rows.Sum(t => t.Value.Count));
+                var rows = hook.Sums.OrderByDescending(t => t.Ms).ThenBy(t => t.Operation, StringComparer.Ordinal).ToList();
+                run.Record("tunings", rows.Sum(t => t.Count));
                 run.Record("tuning time", hook.OuterMs, "ms");
                 run.Record("tuned operations", rows.Count);
                 if (rows.Count > 0)
                 {
                     run.Add(new ProfileTable("tuning", ["device", "operation", "tunings", "nested", "candidates", "ms", "share"],
-                        [.. rows.Select(t => (IReadOnlyList<string>)[t.Key.Device, t.Key.Operation, ProfileProbes.Text(t.Value.Count), ProfileProbes.Text(t.Value.Nested), ProfileProbes.Text(t.Value.Candidates),
-                            ProfileProbes.Text(t.Value.Ms), ProfileProbes.Text(hook.OuterMs > 0 ? 100 * t.Value.Ms / hook.OuterMs : 0) + "%"])]));
+                        [.. rows.Select(t => (IReadOnlyList<string>)[t.Device, t.Operation, ProfileProbes.Text(t.Count), ProfileProbes.Text(t.Nested), ProfileProbes.Text(t.Candidates),
+                            ProfileProbes.Text(t.Ms), ProfileProbes.Text(hook.OuterMs > 0 ? 100 * t.Ms / hook.OuterMs : 0) + "%"])]));
                 }
             }
         };
@@ -887,7 +915,8 @@ internal sealed class TuningProbe : IProfileProbe
     {
         public TelemetryLevel Levels => TelemetryLevel.Devices;
 
-        public Dictionary<(string Device, string Operation), (long Count, long Nested, long Candidates, double Ms)> Sums { get; } = [];
+        // Each device's operation in the order first measured, with its sums (walked: measurements are few).
+        public List<(string Device, string Operation, long Count, long Nested, long Candidates, double Ms)> Sums { get; } = [];
 
         // The time of the measurements not inside another's (a nested one's time lies within its outer one's).
         public double OuterMs { get; private set; }
@@ -896,9 +925,20 @@ internal sealed class TuningProbe : IProfileProbe
         {
             lock (this)
             {
-                ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(Sums, (e.Device, e.Operation), out _);
+                int at = 0;
+                while (at < Sums.Count && !(string.Equals(Sums[at].Device, e.Device, StringComparison.Ordinal) && string.Equals(Sums[at].Operation, e.Operation, StringComparison.Ordinal)))
+                {
+                    at++;
+                }
+
+                if (at == Sums.Count)
+                {
+                    Sums.Add((e.Device, e.Operation, 0, 0, 0, 0));
+                }
+
                 double ms = e.Duration.TotalMilliseconds;
-                sum = (sum.Count + 1, sum.Nested + (e.Nested ? 1 : 0), sum.Candidates + e.Candidates, sum.Ms + ms);
+                var sum = Sums[at];
+                Sums[at] = (sum.Device, sum.Operation, sum.Count + 1, sum.Nested + (e.Nested ? 1 : 0), sum.Candidates + e.Candidates, sum.Ms + ms);
                 OuterMs += e.Nested ? 0 : ms;
             }
         }
@@ -988,12 +1028,12 @@ internal sealed class GraphsProbe : IProfileProbe
             subscription.Dispose();
             lock (hook)
             {
-                var rows = hook.Counts.OrderByDescending(f => f.Value).ThenBy(f => f.Key.Reason, StringComparer.Ordinal).ToList();
-                run.Record("graph recordings failed", rows.Sum(f => f.Value));
+                var rows = hook.Counts.OrderByDescending(f => f.Times).ThenBy(f => f.Reason, StringComparer.Ordinal).ToList();
+                run.Record("graph recordings failed", rows.Sum(f => f.Times));
                 if (rows.Count > 0)
                 {
                     run.Add(new ProfileTable("graph recordings failed", ["device", "work", "times", "reason"],
-                        [.. rows.Select(f => (IReadOnlyList<string>)[f.Key.Device, f.Key.Work, ProfileProbes.Text(f.Value), f.Key.Reason])]));
+                        [.. rows.Select(f => (IReadOnlyList<string>)[f.Device, f.Work, ProfileProbes.Text(f.Times), f.Reason])]));
                 }
             }
         };
@@ -1003,13 +1043,26 @@ internal sealed class GraphsProbe : IProfileProbe
     {
         public TelemetryLevel Levels => TelemetryLevel.Devices;
 
-        public Dictionary<(string Device, string Work, string Reason), long> Counts { get; } = [];
+        // Each device, work and reason in the order first failed, with its count (walked: failures are few).
+        public List<(string Device, string Work, string Reason, long Times)> Counts { get; } = [];
 
         public void OnGraphRecordingFailed(in GraphRecordingFailed e)
         {
             lock (this)
             {
-                Counts[(e.Device, e.Work, e.Reason)] = Counts.GetValueOrDefault((e.Device, e.Work, e.Reason)) + 1;
+                int at = 0;
+                while (at < Counts.Count && !(string.Equals(Counts[at].Device, e.Device, StringComparison.Ordinal) && string.Equals(Counts[at].Work, e.Work, StringComparison.Ordinal)
+                                              && string.Equals(Counts[at].Reason, e.Reason, StringComparison.Ordinal)))
+                {
+                    at++;
+                }
+
+                if (at == Counts.Count)
+                {
+                    Counts.Add((e.Device, e.Work, e.Reason, 0));
+                }
+
+                Counts[at] = Counts[at] with { Times = Counts[at].Times + 1 };
             }
         }
     }
@@ -1043,8 +1096,9 @@ internal sealed class InferenceProbe : IProfileProbe
             subscription.Dispose();
             lock (hook)
             {
-                double total = hook.Sums.Values.Sum(v => v.Ms);
-                foreach (var (stage, sum) in hook.Sums)
+                var sums = hook.Stages().ToList();
+                double total = sums.Sum(v => v.Sum.Ms);
+                foreach (var (stage, sum) in sums)
                 {
                     string name = StageName(stage);
                     run.Record(string.Create(CultureInfo.InvariantCulture, $"{name} time"), sum.Ms, "ms");
@@ -1052,23 +1106,23 @@ internal sealed class InferenceProbe : IProfileProbe
                     run.Record(string.Create(CultureInfo.InvariantCulture, $"{name} count"), sum.Count);
                 }
 
-                if (hook.Sums.TryGetValue(InferenceStageKind.Prefill, out var prefill))
+                if (hook.Seen(InferenceStageKind.Prefill) is { } prefill)
                 {
                     run.Record("prefill pieces", prefill.Pieces);
                     run.Record("prompt rate", prefill.Ms > 0 ? prefill.Count / (prefill.Ms / 1000) : 0, "tok/s");
                 }
 
-                if (hook.Sums.TryGetValue(InferenceStageKind.DecodeChunk, out var decode))
+                if (hook.Seen(InferenceStageKind.DecodeChunk) is { } decode)
                 {
                     run.Record("decode rate", decode.Ms > 0 ? decode.Count / (decode.Ms / 1000) : 0, "tok/s");
                 }
 
-                if (hook.Sums.Count > 0)
+                if (sums.Count > 0)
                 {
                     run.Add(new ProfileTable("inference stages", ["stage", "events", "count", "rows", "pieces", "piece size", "ms", "MB", "share"],
-                        [.. hook.Sums.OrderByDescending(s => s.Value.Ms).Select(s => (IReadOnlyList<string>)[StageName(s.Key), ProfileProbes.Text(s.Value.Events), ProfileProbes.Text(s.Value.Count),
-                            ProfileProbes.Text(s.Value.Rows), ProfileProbes.Text(s.Value.Pieces), s.Value.PieceSize > 0 ? ProfileProbes.Text(s.Value.PieceSize) : "", ProfileProbes.Text(s.Value.Ms),
-                            s.Value.Bytes > 0 ? ProfileProbes.Text(s.Value.Bytes / 1048576.0) : "", ProfileProbes.Text(total > 0 ? 100 * s.Value.Ms / total : 0) + "%"])]));
+                        [.. sums.OrderByDescending(s => s.Sum.Ms).Select(s => (IReadOnlyList<string>)[StageName(s.Stage), ProfileProbes.Text(s.Sum.Events), ProfileProbes.Text(s.Sum.Count),
+                            ProfileProbes.Text(s.Sum.Rows), ProfileProbes.Text(s.Sum.Pieces), s.Sum.PieceSize > 0 ? ProfileProbes.Text(s.Sum.PieceSize) : "", ProfileProbes.Text(s.Sum.Ms),
+                            s.Sum.Bytes > 0 ? ProfileProbes.Text(s.Sum.Bytes / 1048576.0) : "", ProfileProbes.Text(total > 0 ? 100 * s.Sum.Ms / total : 0) + "%"])]));
                 }
             }
         };
@@ -1078,15 +1132,42 @@ internal sealed class InferenceProbe : IProfileProbe
     {
         public TelemetryLevel Levels => TelemetryLevel.Stages;
 
-        // Per stage: events, what they count, the most rows read together, the pieces, the largest piece, ms, bytes.
-        public SortedDictionary<InferenceStageKind, (long Events, long Count, int Rows, long Pieces, int PieceSize, double Ms, long Bytes)> Sums { get; } = [];
+        // Per stage, by its number (grown for a number past the kinds named): events, what they count, the most rows read
+        // together, the pieces, the largest piece, ms, bytes. A stage with no event has none.
+        private (long Events, long Count, int Rows, long Pieces, int PieceSize, double Ms, long Bytes)[] _sums = new (long, long, int, long, int, double, long)[StageNames.Length];
+
+        // The stages seen, in their order, with their sums.
+        public IEnumerable<(InferenceStageKind Stage, (long Events, long Count, int Rows, long Pieces, int PieceSize, double Ms, long Bytes) Sum)> Stages()
+        {
+            for (int i = 0; i < _sums.Length; i++)
+            {
+                if (_sums[i].Events > 0)
+                {
+                    yield return ((InferenceStageKind)i, _sums[i]);
+                }
+            }
+        }
+
+        // The sums of `stage`, or null when none was seen.
+        public (long Events, long Count, int Rows, long Pieces, int PieceSize, double Ms, long Bytes)? Seen(InferenceStageKind stage) =>
+            (uint)stage < (uint)_sums.Length && _sums[(int)stage].Events > 0 ? _sums[(int)stage] : null;
 
         public void OnInferenceStage(in InferenceStage e)
         {
+            if ((int)e.Stage < 0)
+            {
+                return;                                             // no such stage
+            }
+
             lock (this)
             {
-                var s = Sums.GetValueOrDefault(e.Stage);
-                Sums[e.Stage] = (s.Events + 1, s.Count + e.Count, Math.Max(s.Rows, e.Rows), s.Pieces + e.Pieces, Math.Max(s.PieceSize, e.PieceSize),
+                if ((int)e.Stage >= _sums.Length)
+                {
+                    Array.Resize(ref _sums, (int)e.Stage + 1);
+                }
+
+                ref var s = ref _sums[(int)e.Stage];
+                s = (s.Events + 1, s.Count + e.Count, Math.Max(s.Rows, e.Rows), s.Pieces + e.Pieces, Math.Max(s.PieceSize, e.PieceSize),
                     s.Ms + e.Duration.TotalMilliseconds, s.Bytes + e.Bytes);
             }
         }
@@ -1123,7 +1204,7 @@ internal sealed class StagesProbe : IProfileProbe
             subscription.Dispose();
             lock (hook)
             {
-                foreach (var (stage, (ms, count, bytes)) in hook.Sums)
+                foreach (var (stage, (ms, count, bytes)) in hook.Stages())
                 {
                     run.Record(string.Create(CultureInfo.InvariantCulture, $"{stage} time"), ms, "ms");
                     run.Record(string.Create(CultureInfo.InvariantCulture, $"{stage} count"), count);
@@ -1145,16 +1226,39 @@ internal sealed class StagesProbe : IProfileProbe
     {
         public TelemetryLevel Levels => TelemetryLevel.Inference;
 
-        public SortedDictionary<InferenceStageKind, (double Ms, long Count, long Bytes)> Sums { get; } = [];
+        // Per stage, by its number (grown for a number past the kinds named): whether one was seen, ms, count, bytes.
+        private (bool Seen, double Ms, long Count, long Bytes)[] _sums = new (bool, double, long, long)[Enum.GetValues<InferenceStageKind>().Length];
 
         public long? EncoderPeak { get; private set; }
 
+        // The stages seen, in their order, with their sums.
+        public IEnumerable<(InferenceStageKind Stage, (double Ms, long Count, long Bytes) Sum)> Stages()
+        {
+            for (int i = 0; i < _sums.Length; i++)
+            {
+                if (_sums[i].Seen)
+                {
+                    yield return ((InferenceStageKind)i, (_sums[i].Ms, _sums[i].Count, _sums[i].Bytes));
+                }
+            }
+        }
+
         public void OnInferenceStage(in InferenceStage e)
         {
+            if ((int)e.Stage < 0)
+            {
+                return;                                             // no such stage
+            }
+
             lock (this)
             {
-                var (ms, count, bytes) = Sums.GetValueOrDefault(e.Stage);
-                Sums[e.Stage] = (ms + e.Duration.TotalMilliseconds, count + e.Count, bytes + e.Bytes);
+                if ((int)e.Stage >= _sums.Length)
+                {
+                    Array.Resize(ref _sums, (int)e.Stage + 1);
+                }
+
+                ref var s = ref _sums[(int)e.Stage];
+                s = (true, s.Ms + e.Duration.TotalMilliseconds, s.Count + e.Count, s.Bytes + e.Bytes);
                 if (e.Stage == InferenceStageKind.Encoder)
                 {
                     EncoderPeak = Math.Max(EncoderPeak ?? 0, backend.GetMemoryUsage().Peak - startInUse);
@@ -1189,18 +1293,18 @@ internal sealed class TimingsProbe : IProfileProbe
             Telemetry.SynchronizeForTiming = synchronize;
             lock (hook)
             {
-                var operations = hook.Operations.OrderByDescending(o => o.Value.Ms).ThenBy(o => o.Key.Operation, StringComparer.Ordinal).ToList();
-                var layers = hook.Layers.OrderByDescending(l => l.Value.Ms).ThenBy(l => l.Key.Type, StringComparer.Ordinal).ThenBy(l => l.Key.Depth).ToList();
-                double total = operations.Sum(o => o.Value.Ms);
+                var operations = hook.Operations().OrderByDescending(o => o.Ms).ThenBy(o => o.Key.Operation, StringComparer.Ordinal).ToList();
+                var layers = hook.Layers().OrderByDescending(l => l.Ms).ThenBy(l => l.Type, StringComparer.Ordinal).ThenBy(l => l.Depth).ToList();
+                double total = operations.Sum(o => o.Ms);
                 run.Record("operation time", total, "ms");
-                run.Record("operation calls", operations.Sum(o => o.Value.Calls), "calls");
+                run.Record("operation calls", operations.Sum(o => o.Calls), "calls");
                 run.Record("operation shapes", operations.Count);
-                run.Record("layer calls", layers.Sum(l => l.Value.Calls), "calls");
+                run.Record("layer calls", layers.Sum(l => l.Calls), "calls");
                 run.Add(new ProfileTable("operation timings", ["operation", "shape", "calls", "ms", "share"],
                     [.. operations.Select(o => (IReadOnlyList<string>)[o.Key.Backward ? o.Key.Operation + " (backward)" : o.Key.Operation, Tensor.FormatShape(o.Key.Shape),
-                        ProfileProbes.Text(o.Value.Calls), ProfileProbes.Text(o.Value.Ms), ProfileProbes.Text(total > 0 ? 100 * o.Value.Ms / total : 0) + "%"])]));
+                        ProfileProbes.Text(o.Calls), ProfileProbes.Text(o.Ms), ProfileProbes.Text(total > 0 ? 100 * o.Ms / total : 0) + "%"])]));
                 run.Add(new ProfileTable("layer timings", ["layer", "depth", "calls", "ms"],
-                    [.. layers.Select(l => (IReadOnlyList<string>)[l.Key.Type, ProfileProbes.Text(l.Key.Depth), ProfileProbes.Text(l.Value.Calls), ProfileProbes.Text(l.Value.Ms)])]));
+                    [.. layers.Select(l => (IReadOnlyList<string>)[l.Type, ProfileProbes.Text(l.Depth), ProfileProbes.Text(l.Calls), ProfileProbes.Text(l.Ms)])]));
             }
         };
     }
@@ -1208,57 +1312,147 @@ internal sealed class TimingsProbe : IProfileProbe
     // An operation by name, direction and output shape (the shape compared by its values).
     private readonly record struct OperationKey(string Operation, bool Backward, int[] Shape);
 
-    private sealed class OperationKeys : IEqualityComparer<OperationKey>
-    {
-        public bool Equals(OperationKey x, OperationKey y) =>
-            x.Backward == y.Backward && string.Equals(x.Operation, y.Operation, StringComparison.Ordinal) && x.Shape.AsSpan().SequenceEqual(y.Shape);
-
-        public int GetHashCode(OperationKey key)
-        {
-            var hash = new HashCode();
-            hash.Add(key.Operation, StringComparer.Ordinal);
-            hash.Add(key.Backward);
-            foreach (int d in key.Shape)
-            {
-                hash.Add(d);
-            }
-
-            return hash.ToHashCode();
-        }
-    }
-
+    // The sums by key in the order each key was first met (as a table by key holds them), each call's time added in the order
+    // the calls came. A key is found by halving the keys sorted (each with its place), a new key put in order; before that
+    // search, the keys met lately sit in a fixed array of places by the key's bits (its name's object, its direction, its
+    // shape's dimensions; a layer's type's object and depth): a slot holding another key is searched again and takes this one.
     private sealed class TimingSums : ITelemetryHook
     {
+        private const int RecentBits = 14;
+
+        private readonly List<(OperationKey Key, long Calls, double Ms)> _operations = [];
+        private readonly List<(OperationKey Key, int At)> _operationsByKey = [];
+        private readonly int[] _recentOperations = new int[1 << RecentBits];   // a place one more, 0 an empty slot
+
+        private readonly List<(string Type, int Depth, long Calls, double Ms)> _layers = [];
+        private readonly List<(string Type, int Depth, int At)> _layersByKey = [];
+        private readonly int[] _recentLayers = new int[1 << RecentBits];
+
         public TelemetryLevel Levels => TelemetryLevel.Operations | TelemetryLevel.Layers;
 
-        public Dictionary<OperationKey, (long Calls, double Ms)> Operations { get; } = new(new OperationKeys());
+        // Each operation's calls and time, in the order first met.
+        public IReadOnlyList<(OperationKey Key, long Calls, double Ms)> Operations() => _operations;
 
-        public Dictionary<(string Type, int Depth), (long Calls, double Ms)> Layers { get; } = [];
+        // Each layer's calls and time by type and depth, in the order first met.
+        public IReadOnlyList<(string Type, int Depth, long Calls, double Ms)> Layers() => _layers;
 
         public void OnOperation(in OperationCompleted e)
         {
+            uint bits = ((uint)RuntimeHelpers.GetHashCode(e.Operation) * 0x9E3779B1u) ^ (e.Backward ? 0x85EBCA77u : 0u);
+            foreach (int d in e.Shape)
+            {
+                bits = (bits ^ (uint)d) * 0x9E3779B1u;
+            }
+
             lock (this)
             {
-                var key = new OperationKey(e.Operation, e.Backward, e.Shape);
-                ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrNullRef(Operations, key);
-                if (Unsafe.IsNullRef(ref sum))
+                ref int slot = ref _recentOperations[bits >> (32 - RecentBits)];
+                int at = slot - 1;
+                if (at < 0 || !Same(_operations[at].Key, e))
                 {
-                    // The first call of a shape keeps its own copy: the key must not change with a reused array.
-                    Operations.Add(key with { Shape = [.. e.Shape] }, (1, e.Duration.TotalMilliseconds));
-                    return;
+                    at = FindOperation(e);
+                    slot = at + 1;
                 }
 
-                sum = (sum.Calls + 1, sum.Ms + e.Duration.TotalMilliseconds);
+                ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_operations)[at];
+                sum = (sum.Key, sum.Calls + 1, sum.Ms + e.Duration.TotalMilliseconds);
             }
         }
 
         public void OnLayerForward(in LayerForward e)
         {
+            uint bits = (((uint)RuntimeHelpers.GetHashCode(e.LayerType) * 0x9E3779B1u) ^ (uint)e.Depth) * 0x9E3779B1u;
             lock (this)
             {
-                ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(Layers, (e.LayerType, e.Depth), out _);
-                sum = (sum.Calls + 1, sum.Ms + e.Duration.TotalMilliseconds);
+                ref int slot = ref _recentLayers[bits >> (32 - RecentBits)];
+                int at = slot - 1;
+                if (at < 0 || _layers[at].Depth != e.Depth || !string.Equals(_layers[at].Type, e.LayerType, StringComparison.Ordinal))
+                {
+                    at = FindLayer(e);
+                    slot = at + 1;
+                }
+
+                ref var sum = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_layers)[at];
+                sum = (sum.Type, sum.Depth, sum.Calls + 1, sum.Ms + e.Duration.TotalMilliseconds);
             }
+        }
+
+        private static bool Same(OperationKey key, in OperationCompleted e) =>
+            key.Backward == e.Backward && string.Equals(key.Operation, e.Operation, StringComparison.Ordinal) && key.Shape.AsSpan().SequenceEqual(e.Shape);
+
+        private static int Compare(OperationKey key, in OperationCompleted e)
+        {
+            int c = string.CompareOrdinal(key.Operation, e.Operation);
+            if (c == 0)
+            {
+                c = key.Backward.CompareTo(e.Backward);
+            }
+
+            return c != 0 ? c : key.Shape.AsSpan().SequenceCompareTo(e.Shape);
+        }
+
+        // The place of `e`'s key among the sums, a new key's sum added (its own copy of the shape: the key must not change
+        // with a reused array).
+        private int FindOperation(in OperationCompleted e)
+        {
+            var keys = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_operationsByKey);
+            int lo = 0, hi = keys.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = Compare(keys[mid].Key, e);
+                if (c == 0)
+                {
+                    return keys[mid].At;
+                }
+
+                if (c < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            var key = new OperationKey(e.Operation, e.Backward, [.. e.Shape]);
+            _operations.Add((key, 0, 0));
+            _operationsByKey.Insert(lo, (key, _operations.Count - 1));
+            return _operations.Count - 1;
+        }
+
+        private int FindLayer(in LayerForward e)
+        {
+            var keys = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_layersByKey);
+            int lo = 0, hi = keys.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                int c = string.CompareOrdinal(keys[mid].Type, e.LayerType);
+                if (c == 0)
+                {
+                    c = keys[mid].Depth.CompareTo(e.Depth);
+                }
+
+                if (c == 0)
+                {
+                    return keys[mid].At;
+                }
+
+                if (c < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            _layers.Add((e.LayerType, e.Depth, 0, 0));
+            _layersByKey.Insert(lo, (e.LayerType, e.Depth, _layers.Count - 1));
+            return _layers.Count - 1;
         }
     }
 }

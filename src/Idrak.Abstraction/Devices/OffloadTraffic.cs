@@ -180,25 +180,7 @@ public sealed record OffloadTrafficCounts(long StagedBytes, long PrefetchedBytes
     }
 
     // Passes by name, as MappedLayers holds them: the names in order, equal names' passes summed.
-    internal static Dictionary<string, long> ByName(List<(string Name, long Passes)> counted)
-    {
-        counted.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
-        var layers = new Dictionary<string, long>(StringComparer.Ordinal);
-        for (int i = 0; i < counted.Count;)
-        {
-            long passes = 0;
-            int j = i;
-            for (; j < counted.Count && counted[j].Name == counted[i].Name; j++)
-            {
-                passes += counted[j].Passes;
-            }
-
-            layers.Add(counted[i].Name, passes);
-            i = j;
-        }
-
-        return layers;
-    }
+    internal static SortedNames<long> ByName(List<(string Name, long Passes)> counted) => SortedNames.Summed(counted);
 
     /// <summary>
     /// One line for people over <paramref name="tokens"/> tokens (a run's passes: the prompt's and each generated token's):

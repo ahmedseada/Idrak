@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -372,7 +371,7 @@ public static class ProgressText
 // when it is shown.
 internal sealed class LineProgressReporter : IProgressReporter
 {
-    private static readonly ConcurrentDictionary<LineProgressReporter, byte> Drawn = new();   // the in-place lines on a screen now
+    private static readonly List<LineProgressReporter> Drawn = [];   // the in-place lines on a screen now (under its own lock)
     private readonly TextWriter _writer;
     private readonly bool _inPlace;
     private readonly TimeSpan _interval;
@@ -397,7 +396,10 @@ internal sealed class LineProgressReporter : IProgressReporter
         _interval = request.Interval ?? (inPlace ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMinutes(1));
         if (inPlace)
         {
-            Drawn[this] = 0;
+            lock (Drawn)
+            {
+                Drawn.Add(this);
+            }
         }
 
         if (request.Unit == ProgressUnit.Elapsed)
@@ -516,7 +518,13 @@ internal sealed class LineProgressReporter : IProgressReporter
 
     internal static void EraseOn(TextWriter writer)
     {
-        foreach (var line in Drawn.Keys)
+        LineProgressReporter[] lines;
+        lock (Drawn)
+        {
+            lines = [.. Drawn];                                             // erased outside the lock (each takes its writer's)
+        }
+
+        foreach (var line in lines)
         {
             if (ReferenceEquals(line._writer, writer))
             {
@@ -534,7 +542,11 @@ internal sealed class LineProgressReporter : IProgressReporter
         }
 
         _finished = true;
-        Drawn.TryRemove(this, out _);
+        lock (Drawn)
+        {
+            Drawn.Remove(this);
+        }
+
         _clock?.Dispose();
         return true;
     }

@@ -77,25 +77,7 @@ public static class Kernels
 
     // Counts by name as the public views hold them: the names in order, the counts of equal names (an operation's
     // overloads) summed.
-    internal static Dictionary<string, long> ByName(List<(string Operation, long Calls)> counted)
-    {
-        counted.Sort(static (a, b) => string.CompareOrdinal(a.Operation, b.Operation));
-        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
-        for (int i = 0; i < counted.Count;)
-        {
-            long calls = 0;
-            int j = i;
-            for (; j < counted.Count && counted[j].Operation == counted[i].Operation; j++)
-            {
-                calls += counted[j].Calls;
-            }
-
-            counts.Add(counted[i].Operation, calls);
-            i = j;
-        }
-
-        return counts;
-    }
+    internal static Devices.SortedNames<long> ByName(List<(string Operation, long Calls)> counted) => Devices.SortedNames.Summed(counted);
 
     /// <summary>A fresh marker meaning "resolve again" (a new instance each time, so a resolution that raced a change is not kept).</summary>
     internal static Delegate?[] Unresolved() => new Delegate?[0];

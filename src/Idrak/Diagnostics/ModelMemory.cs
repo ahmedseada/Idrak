@@ -25,7 +25,7 @@ public static class ModelMemory
     public static long TensorBytes(Module module)
     {
         ArgumentNullException.ThrowIfNull(module);
-        return Bytes(module, new HashSet<Storage>(ReferenceEqualityComparer.Instance));
+        return Bytes(module, []);
     }
 
     /// <summary>
@@ -37,11 +37,11 @@ public static class ModelMemory
     public static long WeightCount(Module module)
     {
         ArgumentNullException.ThrowIfNull(module);
-        var counted = new HashSet<Storage>(ReferenceEqualityComparer.Instance);
+        var counted = new List<Storage>();
         long total = 0;
         foreach (var tensor in module.Parameters().Concat(module.Buffers()))
         {
-            if (counted.Add(tensor.Storage))
+            if (Once(counted, tensor.Storage))
             {
                 total += tensor.Size;
             }
@@ -58,7 +58,7 @@ public static class ModelMemory
     public static IReadOnlyList<MemoryPart> Decoder(Module decoder)
     {
         ArgumentNullException.ThrowIfNull(decoder);
-        var counted = new HashSet<Storage>(ReferenceEqualityComparer.Instance);
+        var counted = new List<Storage>();
         var children = decoder.Children().ToList();
         var embedding = children.OfType<Embedding>().FirstOrDefault();
         var head = children.OfType<Linear>().LastOrDefault(l => l.Name == "head") ?? (children.Count > 0 ? children[^1] as Linear : null);
@@ -110,7 +110,7 @@ public static class ModelMemory
         var parts = Decoder(decoder).ToList();
         if (encoder is not null)
         {
-            var counted = new HashSet<Storage>(ReferenceEqualityComparer.Instance);
+            var counted = new List<Storage>();
             Bytes(decoder, counted);
             parts.Add(encoder is Module module ? new MemoryPart("encoder", Bytes(module, counted))
                 : new MemoryPart("encoder", 0, $"{encoder.GetType().Name} is not a module: its tensors are not counted"));
@@ -132,6 +132,21 @@ public static class ModelMemory
         return new MemoryPart("activations", Math.Max(0, usage.Peak - parts.Sum(p => p.Bytes)), "the device's peak beyond the parts above");
     }
 
-    private static long Bytes(Module module, HashSet<Storage> counted) =>
-        module.Parameters().Concat(module.Buffers()).Select(t => t.Storage).Where(counted.Add).Sum(s => 4L * s.Length);
+    private static long Bytes(Module module, List<Storage> counted) =>
+        module.Parameters().Concat(module.Buffers()).Select(t => t.Storage).Where(s => Once(counted, s)).Sum(s => 4L * s.Length);
+
+    // Whether `storage` is not yet among `counted` (the same object; walked), which then holds it.
+    private static bool Once(List<Storage> counted, Storage storage)
+    {
+        foreach (var seen in counted)
+        {
+            if (ReferenceEquals(seen, storage))
+            {
+                return false;
+            }
+        }
+
+        counted.Add(storage);
+        return true;
+    }
 }

@@ -433,6 +433,10 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // The trace counting this device's calls (Kernels.Trace), or null.
     private KernelTrace? _trace;
 
+    // The GB/s Backend.Copy moves here, measured once when a profile first asks (ProfileProbes.Bandwidth; NaN until then),
+    // or null before that.
+    internal StrongBox<double>? CopyBandwidth;
+
     // Operations this device has run through the host fallback, read through Kernels.HostCalls.
     private long _hostCalls;
 

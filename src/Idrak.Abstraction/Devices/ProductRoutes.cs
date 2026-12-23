@@ -34,7 +34,8 @@ public static class ProductRoutes
             }
 
             Array.Sort(order, (x, y) => string.CompareOrdinal(recorded[x].Product, recorded[y].Product) is int c and not 0 ? c : x.CompareTo(y));
-            var choices = new Dictionary<string, string>(StringComparer.Ordinal);
+            var products = new List<string>();
+            var lanes = new List<string>();
             for (int i = 0; i < order.Length;)
             {
                 int end = i;
@@ -52,11 +53,12 @@ public static class ProductRoutes
                     }
                 }
 
-                choices.Add(recorded[order[i]].Product, lane ?? weak!);
+                products.Add(recorded[order[i]].Product);
+                lanes.Add(lane ?? weak!);
                 i = end;
             }
 
-            return choices;
+            return new SortedNames<string>([.. products], [.. lanes]);   // the products in order, each once
         }
     }
 
