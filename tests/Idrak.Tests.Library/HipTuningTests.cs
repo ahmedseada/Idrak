@@ -18,6 +18,7 @@ internal abstract partial class Tests
         ("hip tuning: a stored product's tie re-timed in the real pass: by its uses' segments on the device's points (the record holds the set's code, saved and exported as its winner, each use its turn's lane, the faster wins and replaces the code) and over whole prompt passes between PassBegins and PassEnds (one lane a pass, the least median pass wins, a pass a measurement ran inside is no sample); the measured tie handed back with its winner first; IDRAK_HIP_HIDE names retime.pass and retime.passes, an unknown name refused", HipPassRetimes),
         ("hip tuning: a grouped product's choice (the split against one launch of the group) and the asks its split's products make as it runs share one point of the pass (HipBackend.GroupPoint: one launch for them all): the group's samples hold its whole work whichever candidate runs, a part's tie sampling there only while the group's holds, and each decides by its own cost; the group's launch on its thread alone (HipBackend.PointOf); IDRAK_HIP_HIDE names retime.group", HipGroupRetimes),
         ("hip attention lanes: a prompt's lanes offered (HipBackend.PromptLanes): the decoding kernel where it takes the shape, then the tiled kernel at 2, 4 and 8 rows a block where it fits (rows of a head, the device's LDS, head sizes up to 256 and even over a float16 cache, 32-bit offsets in the cache's words), alike over float32 and float16 caches and rows of bfloat16 and int8 codes (their head sizes a multiple of 4); IDRAK_HIP_HIDE's attention.tiled.h and attention.tiled.stored (read from the process's setting) leave the float16 cache's and the stored rows' tiled lanes out, each alone and never the float32 cache's; each form's lanes keyed apart (PromptLaneKey's flags 8, 16, 24)", HipPromptLanesOffered),
+        ("hip tuning: a fused pass's tie against its composition (the gate/up pair's 7200, its head to head's winner the composition) is re-timed in the real step: the step's routing reads the choice as not known while the tie is open (HipBackend.EpilogueFused: null), so the step asks the fused pass and every arm runs and is timed there, where read as the lane it stood for the step composed, never asked the pair and the tie was decided on no use; a choice inside the composition (the pair's group 7102, the products' own lane 7000) is decided first by its own samples, the outer one holding on the composition meanwhile (HipBackend.SplitArmOpen, PassRetimes.Hold); a choice the step never asks keeps its head to head's winner, its log saying so", HipFusedRetimes),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -398,6 +399,137 @@ internal abstract partial class Tests
               && HipBackend.PromptLaneKey(Heads, 1024, Capacity, 128, false, default, GcnKernels.AttentionCache.Codes8) == plain with { E = 24 }
               && HipBackend.PromptLaneKey(Heads, 1024, Capacity, 128, true, new AttentionVariant(100, 2f), GcnKernels.AttentionCache.Half16).E == 1 + 2 + 4 + 8,
             "a prompt lane's key: the float32 cache's as before, the others apart by their rows (8 float16, 16 bfloat16, 24 int8)");
+    }
+
+    internal static void HipFusedRetimes(Device device)
+    {
+        if (!FirstRun(nameof(HipFusedRetimes)))
+        {
+            return;
+        }
+
+        _ = device;
+        // A decoding step's feed-forward (one row): the gate/up pair (7200: 0 the composition, 36 and 20 its fused lanes),
+        // the pair's group (7102: 20 and 36 one launch, 0 each product by its own lane) and the products' own lane (7000, one
+        // key for gate and up: 2 and 3), each tied as measured, the head to head's winner first: the pair's the composition.
+        // In the step a product takes 0.30 by lane 2 and 0.36 by lane 3, the group's one launch 0.50 by 20 and 0.55 by 36,
+        // the activation 0.10, the fused pass 0.52 by 36 and 0.58 by 20; the step's other work 0.5 after each feed-forward.
+        var pair = new TuneKey(TuneOp.ProductRoute, 7200, 1, 6144, 2048, 6144, 0, 9);
+        var many = new TuneKey(TuneOp.ProductRoute, 7102, 1, 6144, 2048, 6144, 0, 9);
+        var product = new TuneKey(TuneOp.ProductRoute, 7000, 1, 6144, 2048, 0, 0, 9);
+        int[] pairLanes = [0, 36, 20], manyLanes = [0, 20, 36], productLanes = [2, 3];
+        TuneKey[] parts = [product, product];
+
+        // Plays feed-forwards until every tie is decided. `standing`: the routing as it was, the choice read as the lane its
+        // tie stands for (no hold either); else as now (EpilogueFused, SplitArmOpen). Each feed-forward one point of the pass
+        // (its group's), its asks all at it.
+        (HipTuningTable Table, List<(TuneKey Key, int Value, string How)> Log, List<int> PairArms, bool Ordered, int Steps) Play(int[] manyTie, bool standing)
+        {
+            var table = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null);
+            var retimes = table.Retimes;
+            var clock = new FakePassClock();
+            var decided = new List<HipRetimes.Decided>();
+            var log = new List<(TuneKey Key, int Value, string How)>();
+            table.Record(product, retimes.Open(product, [2, 3], wholePasses: false, stepSized: true));
+            table.Record(many, retimes.Open(many, manyTie, wholePasses: false, stepSized: true));
+            table.Record(pair, retimes.Open(pair, [0, 36, 20], wholePasses: false, stepSized: true));
+            Check(HipBackend.EpilogueFused(table, pair, pairLanes) is null && table.TryKnown(pair, pairLanes, out int stood) && stood == 0,
+                "the tie open: the routing reads the pair as not known yet (null), where it stands for the composition");
+            long launches = 0, point = 0;
+            int Take(int code, int hold)
+            {
+                int lane = retimes.Use(code, point, clock, decided, hold);
+                foreach (var (k, v, how) in decided)
+                {
+                    if (table.Keep(k, v))
+                    {
+                        log.Add((k, v, how));
+                    }
+                }
+
+                decided.Clear();
+                return lane;
+            }
+
+            Func<int, int> turn = c => Take(c, HipRetimes.NoHold), held = c => Take(c, 0);
+            var arms = new List<int>();
+            bool ordered = true;
+            int steps = 0;
+            for (; steps < 4000 && retimes.Undecided > 0; steps++)
+            {
+                point = launches += 10;                                   // the feed-forward's group point
+                bool? fused = standing ? table.TryKnown(pair, pairLanes, out int stands) ? (bool?)(stands != 0) : null : HipBackend.EpilogueFused(table, pair, pairLanes);
+                int arm = 0;
+                if (fused != false)
+                {
+                    // The fused pass asked: its turn, held on the composition while a choice inside it is still re-timed.
+                    Check(table.TryKnown(pair, pairLanes, out arm, HipBackend.SplitArmOpen(table, many, manyLanes, parts) ? held : turn), "the pair's turn");
+                    arms.Add(arm);
+                    ordered &= arm == 0 || !table.Undecided(many);
+                }
+
+                double work;
+                if (arm == 0)
+                {
+                    // The composition: the pair by its group's route, then the activation.
+                    bool hold = !standing && HipBackend.SplitArmOpen(table, null, [], parts);
+                    Check(table.TryKnown(many, manyLanes, out int route, hold ? held : turn), "the group's turn");
+                    ordered &= route == 0 || !table.Undecided(product);
+                    if (route == 0)
+                    {
+                        bool asked = table.TryKnown(product, productLanes, out int gate, turn) & table.TryKnown(product, productLanes, out int up, turn);
+                        Check(asked && gate == up, "the products' own lane: one turn at the point for both");
+                        work = 2 * (gate == 2 ? 0.30 : 0.36);
+                    }
+                    else
+                    {
+                        work = route == 20 ? 0.50 : 0.55;
+                    }
+
+                    work += 0.10;
+                }
+                else
+                {
+                    work = arm == 36 ? 0.52 : 0.58;
+                }
+
+                clock.Now += work;
+                point = launches += 10;                                   // the step's other work
+                clock.Now += 0.5;
+            }
+
+            return (table, log, arms, ordered, steps);
+        }
+
+        string Hows(List<(TuneKey Key, int Value, string How)> log) => string.Join(" | ", log.Select(e => $"{e.Key.Variant} -> {e.Value}: {e.How}"));
+        (int Value, string How) Of(List<(TuneKey Key, int Value, string How)> log, TuneKey key) =>
+            log.FirstOrDefault(entry => entry.Key == key) is var found && found.How is not null ? (found.Value, found.How) : (-1, "");
+
+        // As it was: the composition the head to head's winner, the step composed and never asked the pair, whose tie was
+        // decided on no use.
+        var before = Play([20, 36, 0], standing: true);
+        var pairBefore = Of(before.Log, pair);
+        Check(before.PairArms.Count == 0 && pairBefore.Value == 0 && pairBefore.How.Contains("never asked", StringComparison.Ordinal),
+            $"read as the lane its tie stood for, the pair was never asked and kept the composition on no use ({Hows(before.Log)})");
+
+        // Now: every arm of the pair runs in the step; the products' lane decided first, then the group, then the pair, each
+        // over its groups of uses; the fused pass wins as the step runs it, and the routing then reads it.
+        var now = Play([20, 36, 0], standing: false);
+        var (pairNow, manyNow, productNow) = (Of(now.Log, pair), Of(now.Log, many), Of(now.Log, product));
+        Check(now.PairArms.Contains(0) && now.PairArms.Contains(36) && now.PairArms.Contains(20), $"every arm of the pair ran in the step ({string.Join(" ", now.PairArms.Distinct())})");
+        Check(pairNow.Value == 36 && manyNow.Value == 20 && productNow.Value == 2
+              && new[] { pairNow.How, manyNow.How, productNow.How }.All(h => h.Contains("groups of its uses A B B A", StringComparison.Ordinal)),
+            $"each decided over its groups of uses, the faster in the step winning ({Hows(now.Log)})");
+        Check(now.Ordered, "a choice inside a composition decided before its outer one took a sample of another arm");
+        Check(HipBackend.EpilogueFused(now.Table, pair, pairLanes) == true, "decided: the routing reads the fused pass");
+        Check(now.Steps <= 80, $"the three ties one after another in {now.Steps} feed-forwards");
+
+        // A group's tie without the composition among its lanes never asks the products' own lane: that choice keeps its
+        // head to head's winner, nothing the step runs reading it, and its log says so.
+        var apart = Play([20, 36], standing: false);
+        var productApart = Of(apart.Log, product);
+        Check(productApart.Value == 2 && productApart.How.Contains("never asked", StringComparison.Ordinal) && Of(apart.Log, many).How.Contains("groups of its uses", StringComparison.Ordinal),
+            $"a choice the step never asks: its head to head's winner, so logged ({Hows(apart.Log)})");
     }
 
     internal static void HipKernelPaths(Device device)

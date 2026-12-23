@@ -147,9 +147,10 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// Tune's choice where it measures nothing (tuning off, one candidate, the choice known, or nothing measurable: the
     /// formula's), with no closure to make: a hot path asks it first and makes Tune's run only where this is false.
-    /// `widen`: Tune's.
+    /// `widen`: Tune's. `turn`: how a tie's use takes its turn (null: Turn; HoldTurn: held on the composition while a choice
+    /// it asks is still re-timed, HipBackend.SplitArmOpen).
     /// </summary>
-    private bool TryChosen(TuneKey key, int[] candidates, int formula, out int chosen, double widen = 0)
+    private bool TryChosen(TuneKey key, int[] candidates, int formula, out int chosen, double widen = 0, Func<int, int>? turn = null)
     {
         chosen = candidates.Length > 0 ? candidates[Math.Max(formula, 0)] : 0;
         if (!Autotune || candidates.Length <= 1)
@@ -158,7 +159,7 @@ internal sealed unsafe partial class HipBackend
             return true;
         }
 
-        if (Tuning.TryKnown(key, candidates, out int known, Turn, widen))
+        if (Tuning.TryKnown(key, candidates, out int known, turn ?? Turn, widen))
         {
             chosen = known;
             return true;
@@ -454,6 +455,24 @@ internal sealed class HipTuningTable
 
         value = 0;
         return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="key"/>'s record holds a tie the pass still re-times, undecided (HipBackend.SplitArmOpen: a
+    /// choice inside another's composition, sampled first).
+    /// </summary>
+    internal bool Undecided(TuneKey key)
+    {
+        int value;
+        lock (_gate)
+        {
+            if (!_tuned.TryGetValue(key, out value) || !HipRetimes.IsCode(value))
+            {
+                return false;
+            }
+        }
+
+        return Retimes.IsUndecided(value);
     }
 
     /// <summary>

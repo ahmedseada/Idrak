@@ -51,6 +51,35 @@ internal sealed class HipRetimes
     /// <summary>Whether <paramref name="value"/> is a set's code (its choice's record holds it until the pass decides).</summary>
     internal static bool IsCode(int value) => PassRetimes.IsCode(value, out _) || StepRetimes.IsPassCode(value, out _);
 
+    /// <summary><see cref="Use"/>'s hold when the use takes its turn as usual (lanes are never negative).</summary>
+    internal const int NoHold = -1;
+
+    // Whether a segment set is open (read without the gate on every group's choice: HipBackend.SplitArmOpen).
+    private bool _segmentsOpen;
+
+    /// <summary>
+    /// Whether a set re-timed by its uses' segments is open (a cheap look first: only then does a group's choice ask whether
+    /// a choice inside its composition is still re-timed, HipBackend.SplitArmOpen).
+    /// </summary>
+    internal bool AnyOpen => Volatile.Read(ref _segmentsOpen);
+
+    /// <summary>
+    /// Whether <paramref name="code"/> is a set the pass still re-times, undecided (a choice inside another choice's
+    /// composition, whose samples come first: HipBackend.SplitArmOpen).
+    /// </summary>
+    internal bool IsUndecided(int code)
+    {
+        lock (_gate)
+        {
+            if (PassRetimes.IsCode(code, out int index))
+            {
+                return _sets.At(index) is { Decided: < 0 };
+            }
+
+            return StepRetimes.IsPassCode(code, out int pass) && _passSets.Holds(pass) && !_passSets.Decided(pass);
+        }
+    }
+
     /// <summary>Whether a prompt's pass is open now (between <see cref="PassBegins"/> and <see cref="PassEnds"/>).</summary>
     internal bool PassOpen
     {
@@ -105,6 +134,7 @@ internal sealed class HipRetimes
             }
 
             _keys[index] = key;
+            Volatile.Write(ref _segmentsOpen, true);
             return PassRetimes.Code(index);
         }
     }
@@ -128,9 +158,11 @@ internal sealed class HipRetimes
     /// its turn runs. A segment set marks the pass's point on <paramref name="clock"/> (null: the standing lane, unmarked),
     /// reads the segments the device has run and decides the sets ready, their decisions added to
     /// <paramref name="decided"/> once every set is (so no segment changes what it holds while others are timed). A
-    /// whole-pass set asked in the open pass on its thread is marked as held by that pass.
+    /// whole-pass set asked in the open pass on its thread is marked as held by that pass. <paramref name="hold"/> (not
+    /// <see cref="NoHold"/>): an undecided segment set that has that lane among its own takes no sample and runs it
+    /// (PassRetimes.Hold: a choice its composition asks is still re-timed, and samples here first).
     /// </summary>
-    internal int Use(int code, long launches, IPassClock? clock, List<Decided> decided)
+    internal int Use(int code, long launches, IPassClock? clock, List<Decided> decided, int hold = NoHold)
     {
         ArgumentNullException.ThrowIfNull(decided);
         lock (_gate)
@@ -161,7 +193,9 @@ internal sealed class HipRetimes
                 return set.Value;
             }
 
-            int lane = _sets.Use(index, launches, clock);
+            int lane = hold != NoHold && set.Decided < 0 && Array.IndexOf(set.Lanes, hold) >= 0
+                ? _sets.Hold(index, launches, clock, hold)
+                : _sets.Use(index, launches, clock);
             _sets.Drain(clock);
             for (int ready; (ready = _sets.Ready()) >= 0;)
             {
@@ -181,6 +215,8 @@ internal sealed class HipRetimes
                         _sets.Release(i);
                     }
                 }
+
+                Volatile.Write(ref _segmentsOpen, _sets.Any);
             }
 
             return lane;
@@ -329,6 +365,7 @@ internal sealed class HipRetimes
             _sets.Clear();
             _passSets.Clear();
             (_passes, _passActive, _passOpen, _passMeasured, _passesMarked) = (0, -1, false, false, false);
+            Volatile.Write(ref _segmentsOpen, false);
         }
     }
 
@@ -355,6 +392,7 @@ internal sealed class HipRetimes
         if (slot >= 0)
         {
             _keys[slot] = key;
+            Volatile.Write(ref _segmentsOpen, true);
         }
 
         decided.Add(new Decided(key, slot >= 0 ? PassRetimes.Code(slot) : lanes[0],
@@ -363,8 +401,12 @@ internal sealed class HipRetimes
         _passSets.Release(index);
     }
 
-    // A segment set's decision in CUDA's log's words: its groups of uses and each lane's mean device time a sample.
-    private static string SegmentsHow(TieRetime set, int groups, float[] means) => "tie re-timed in the pass: " + (groups == 0
+    // A segment set's decision in CUDA's log's words: its groups of uses and each lane's mean device time a sample. A set the
+    // pass never asked after it was measured (a choice inside a composition the step does not run, such as a product's own
+    // lane under a group that runs one launch) keeps the head to head's winner: nothing the step runs reads it.
+    private static string SegmentsHow(TieRetime set, int groups, float[] means) => "tie re-timed in the pass: " + (groups == 0 && set.UsedAt < 0
+        ? "never asked by the step after it was measured (no path the step runs asks it), the head to head's winner where it was measured"
+        : groups == 0
         ? string.Create(CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
         : string.Create(CultureInfo.InvariantCulture,
               $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ")

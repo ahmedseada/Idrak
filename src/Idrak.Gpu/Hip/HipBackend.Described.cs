@@ -474,7 +474,7 @@ internal sealed unsafe partial class HipBackend
             return RunDescribed(state, plan, lanes[way], x, weight, y, m, n, k, (int)units, (int)rowBytes);
         }
 
-        var key = new TuneKey(TuneOp.ProductRoute, 7000, m <= 8 ? m : 8 + TuneSizes.Class(m), n, k, 0, 0, plan.KeyNumber);
+        var key = ProductKey(plan, m, n, k);
         int[] runnable = RunnableOf(state, plan, ListRunnable, LaneClass(plan, m, (int)units), lanes);
         if (runnable.Length == 0)
         {
@@ -913,8 +913,7 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        int last = products.Length == 3 ? products[2].Columns : 0;
-        var key = new TuneKey(TuneOp.ProductRoute, 7100 + products.Length, m, products[0].Columns, k, products[1].Columns, last, plan.KeyNumber);
+        var key = ManyKey(plan, m, k, products);
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         using var point = GroupPoint();                                    // the group's choice and its parts' at one point of the pass
         int chosen = GroupChoice(key, plan, state, x, m, k, products, units, rowBytes, -1, null);
@@ -923,7 +922,7 @@ internal sealed unsafe partial class HipBackend
 
     /// <summary>
     /// The gate and up products of stored weights (one type, equal widths) over few rows and hidden = act(gate) · up: the
-    /// two by their own measured lanes then GatedActivation, or one launch of the gate/up pair's kernel, which of them
+    /// pair by its group's measured route then GatedActivation, or one launch of the gate/up pair's kernel, which of them
     /// measured once a shape; false where this device does not take it.
     /// </summary>
     public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
@@ -958,7 +957,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         var key = kind == 0 ? GatedKey(plan, detail, m, n, k) : AddNormKey(plan, m, n, k);
-        return Tuning.TryKnown(key, GroupCandidates(Described(plan), plan, m, k / plan.PatternValues), out int lane) ? lane != Split : null;
+        return EpilogueFused(Tuning, key, GroupCandidates(Described(plan), plan, m, k / plan.PatternValues));   // a tie still open: null (HipBackend.Compositions.cs)
     }
 
     // The residual and norm pass's measured choice's key.
@@ -989,7 +988,7 @@ internal sealed unsafe partial class HipBackend
         using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
         using var point = GroupPoint();                                    // the pass's choice and its product's at one point of the pass
         int[] runnable = AddNormLanes(state, plan, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units), gainPlan, gainRead);
-        if (!TryChosen(key, runnable, 0, out int chosen))
+        if (!TryChosen(key, runnable, 0, out int chosen, turn: GroupTurn(state, plan, m, k, units, group, -1)))
         {
             chosen = MeasureAddNorm(key, runnable, state, plan, call);
         }
@@ -1143,7 +1142,8 @@ internal sealed unsafe partial class HipBackend
     {
         int kind = activation >= 0 ? ListGatedRunnable + activation : ListManyRunnable + group.Length - 2;
         int[] runnable = RunnableOf(state, plan, kind, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units));
-        return TryChosen(key, runnable, 0, out int chosen) ? chosen : MeasureGroup(key, runnable, plan, state, x, m, k, group.ToArray(), units, rowBytes, activation, hidden);
+        return TryChosen(key, runnable, 0, out int chosen, turn: GroupTurn(state, plan, m, k, units, group, activation)) ? chosen
+            : MeasureGroup(key, runnable, plan, state, x, m, k, group.ToArray(), units, rowBytes, activation, hidden);
     }
 
     // The group's choice measured at `key` (each product's own lane measured first, so the split runs them as they would
@@ -1156,6 +1156,11 @@ internal sealed unsafe partial class HipBackend
             DescribedProduct(-1, x, values, output, m, columns, k);
         }
 
+        if (activation >= 0)
+        {
+            SettlePairRoute(state, plan, x, m, k, group, units, rowBytes);  // the composition's group route, as the step runs it
+        }
+
         return Tune(key, runnable, 0, lane => RunGroup(lane, state, plan, x, m, k, group, units, rowBytes, activation, hidden), inPass: true, rows: m);
     }
 
@@ -1163,10 +1168,16 @@ internal sealed unsafe partial class HipBackend
     private static int GroupSlot(int way, int products, int activation) =>
         activation >= 0 ? FormSlot(DescribedGatedFirst + 16 * activation, SplitGated + activation, way) : FormSlot(DescribedManyFirst + 16 * (products - 2), SplitMany + products - 2, way);
 
-    // Lane `lane` of a group (Split, or 1 + a way of its grouped kernel), launched; false where it does not run here.
+    // Lane `lane` of a group (Split, or 1 + a way of its grouped kernel; the gate/up pair's Split its composition,
+    // RunPairComposed), launched; false where it does not run here.
     private bool RunGroup(int lane, DescribedState state, HipTypePlan plan, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> group,
         int units, int rowBytes, int activation, Storage? hidden)
     {
+        if (lane == Split && hidden is not null)
+        {
+            return RunPairComposed(state, plan, x, m, k, group, units, rowBytes, activation, hidden);   // the group's route, then act(gate) · up
+        }
+
         if (lane == Split)
         {
             foreach (var (values, output, columns) in group)
@@ -1175,11 +1186,6 @@ internal sealed unsafe partial class HipBackend
                 {
                     return false;
                 }
-            }
-
-            if (hidden is not null)
-            {
-                GatedActivationKernel(group[0].Output, group[1].Output, hidden, m * group[0].Columns, activation);
             }
 
             return true;

@@ -19,6 +19,10 @@ namespace Idrak.Gpu.Hip;
 // share one point (GroupPoint): its segment holds the group's whole work whichever candidate runs, the split's products
 // and their asks included, as the CPU's CpuRetimes.GroupPoint. IDRAK_HIP_HIDE's retime.pass: the head to head's winner,
 // as before; retime.passes: by segments, never over whole passes; retime.group: a point an ask, as before.
+// A fused pass's choice against its composition (the gate/up pair's 7200 + activation, the residual and norm's 7300) is
+// not known to the step's routing while its tie is open (StoredEpilogueFused: null), so the step asks the fused pass every
+// time and its use runs the turn's arm, the composition among them (HipBackend.Compositions.cs); and a choice whose
+// composition asks a choice still re-timed holds on the composition until that inner one is decided (HoldTurn).
 internal sealed unsafe partial class HipBackend
 {
     /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored.</summary>
@@ -106,7 +110,7 @@ internal sealed unsafe partial class HipBackend
     private bool _passTimed;
     private readonly Lock _retimeLock = new();
     private readonly List<HipRetimes.Decided> _decided = [];
-    private Func<int, int>? _turn;
+    private Func<int, int>? _turn, _holdTurn;
 
     // The events of the pass's points on the device's stream.
     private sealed class PassClock(HipBackend backend, IntPtr[] events) : IPassClock
@@ -136,8 +140,8 @@ internal sealed unsafe partial class HipBackend
 
     // The lane a tie's use runs (the table's TryKnown hands the set's code): its turn's where the pass can be marked (the
     // point recorded on the stream, the segments the device has run read, the sets ready decided and kept), else the lane
-    // it stands for.
-    private int RetimeTurn(int code)
+    // it stands for. `hold` (HipRetimes.NoHold: none): the lane an undecided set holds on, no sample taken (HoldTurn).
+    private int TakeTurn(int code, int hold)
     {
         var retimes = Tuning.Retimes;
         if (!CanRetime || !CanMeasure || !MakePassEvents())
@@ -150,14 +154,22 @@ internal sealed unsafe partial class HipBackend
             MakeCurrent();
             _decided.Clear();
             long at = PointOf(Volatile.Read(ref _launches), _groupPoint, Volatile.Read(ref _groupThread), Environment.CurrentManagedThreadId);
-            int lane = retimes.Use(code, at, _passClock, _decided);
+            int lane = retimes.Use(code, at, _passClock, _decided, hold);
             KeepDecided();
             return lane;
         }
     }
 
+    private int RetimeTurn(int code) => TakeTurn(code, HipRetimes.NoHold);
+
+    private int RetimeHeld(int code) => TakeTurn(code, Split);
+
     // The re-time's turn as the table takes it (made once).
     private Func<int, int> Turn => _turn ??= RetimeTurn;
+
+    // The turn of a choice whose composition (Split) asks a choice still re-timed (SplitArmOpen): an undecided tie with
+    // Split among its lanes holds on it, no sample, so the inner choice samples at the point first (made once).
+    private Func<int, int> HoldTurn => _holdTurn ??= RetimeHeld;
 
     private bool MakePassEvents()
     {

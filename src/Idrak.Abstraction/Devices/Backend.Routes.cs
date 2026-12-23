@@ -56,7 +56,9 @@ public abstract partial class Backend
     /// Whether this device fuses a stored weight's epilogue at the shape (<paramref name="kind"/> 0: the gate/up pair with
     /// activation <paramref name="detail"/>; 1: the residual and norm, <paramref name="detail"/> 0): true
     /// where its fused pass measured faster, false where the composition did or it has none, null where it has not
-    /// measured yet (callers then ask the fused pass, which measures). Asked before any output is allocated.
+    /// measured yet (callers then ask the fused pass, which measures) or still re-times the choice's tie in the real step
+    /// (callers then ask the fused pass, whose use runs the tie's turn, the composition among its arms). Asked before any
+    /// output is allocated.
     /// </summary>
     /// <param name="kind">0 the gate/up pair, 1 the residual and norm.</param>
     /// <param name="detail">The activation (kind 0), or 0 (kind 1).</param>

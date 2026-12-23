@@ -200,6 +200,9 @@ internal sealed class TieRetime
     /// </summary>
     internal int Hold() => LastLane = Value;
 
+    /// <summary>A use held on <paramref name="lane"/> (<see cref="PassRetimes.Hold"/>), no sample taken: a use again at the same point runs it too.</summary>
+    internal int HoldOn(int lane) => LastLane = lane;
+
     /// <summary>Sample <paramref name="sample"/> (the latest taken) did not run as the pass runs it: its turn is taken again.</summary>
     internal void Refuse(int sample)
     {
@@ -456,22 +459,7 @@ internal sealed class PassRetimes
         var set = this[index];
         if (launches != _markedAt || _recorded == 0)
         {
-            if (_recorded - _drained >= InFlight)
-            {
-                clock.Await(Slot(_drained + 1));                           // the oldest segment's end: the host that far ahead
-                Drain(clock);
-            }
-
-            if (_recorded > 0)
-            {
-                Close(_recorded - 1, clock);
-            }
-
-            int slot = Slot(_recorded);
-            _pointCount[slot] = 0;
-            clock.Mark(slot);
-            _recorded++;
-            _markedAt = launches;
+            MarkPoint(launches, clock);
         }
         else if (set.UsedAt == _recorded - 1)
         {
@@ -522,6 +510,59 @@ internal sealed class PassRetimes
         }
 
         return lane;
+    }
+
+    /// <summary>
+    /// A use of set <paramref name="index"/> that takes no sample and runs <paramref name="lane"/>, one of its lanes (HIP's
+    /// composition, Split, while a choice it asks inside is still re-timed: that inner choice takes its samples at this point
+    /// first, and the set samples once it is decided, timing the composition the step then runs). The point is marked as
+    /// <see cref="Use"/> marks it, and the set stays pending and is kept from going stale (<see cref="Ready"/>), its places
+    /// learnt (<see cref="TieRetime.Period"/>); a sample it had begun is taken again later. A use again at the same point runs
+    /// the same lane.
+    /// </summary>
+    internal int Hold(int index, long launches, IPassClock clock, int lane)
+    {
+        var set = this[index];
+        if (launches != _markedAt || _recorded == 0)
+        {
+            MarkPoint(launches, clock);
+        }
+        else if (set.UsedAt == _recorded - 1)
+        {
+            return set.LastLane;                                           // used again at its own point: the same lane
+        }
+
+        long point = _recorded - 1;
+        (set.LastPoint, set.UsedAt) = (point, point);
+        if (set.CycleLeft > 0)
+        {
+            set.Refuse(set.CycleSample);                                   // a sample begun over its places: taken again
+        }
+
+        set.Observe(launches);
+        return set.HoldOn(lane);
+    }
+
+    // Marks the pass's next point at `launches` launches (closing the segment before it), waiting for the oldest segment's
+    // end first where the host is InFlight marks ahead of the device.
+    private void MarkPoint(long launches, IPassClock clock)
+    {
+        if (_recorded - _drained >= InFlight)
+        {
+            clock.Await(Slot(_drained + 1));                               // the oldest segment's end: the host that far ahead
+            Drain(clock);
+        }
+
+        if (_recorded > 0)
+        {
+            Close(_recorded - 1, clock);
+        }
+
+        int slot = Slot(_recorded);
+        _pointCount[slot] = 0;
+        clock.Mark(slot);
+        _recorded++;
+        _markedAt = launches;
     }
 
     /// <summary>
