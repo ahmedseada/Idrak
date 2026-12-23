@@ -29,9 +29,9 @@ internal static class PdfSigning
     private const int TimestampRoom = 16 * 1024, Window = 1 << 20;
 
     // The standard Helvetica's index among the standard 14 fonts, and the characters WinAnsiEncoding codes (what an
-    // appearance's text is written in).
+    // appearance's text is written in): sorted, each with its code, and each code's character.
     private static readonly int Helvetica = PdfFontTables.StandardFontIndex("Helvetica");
-    private static readonly Lazy<(Dictionary<char, byte> Codes, char[] Characters)> WinAnsi = new(WinAnsiCodes);
+    private static readonly Lazy<(char[] Sorted, byte[] Codes, char[] Characters)> WinAnsi = new(WinAnsiCodes);
 
     /// <summary>Checks a <c>Sign</c> call's arguments, so a mistake is refused where it is made, not at the save.</summary>
     public static void Validate(string field, SigningOptions options)
@@ -828,11 +828,32 @@ internal static class PdfSigning
     // A line's WinAnsi codes: '?' for a character the encoding does not hold (an image draws any script).
     private static byte[] Codes(string line)
     {
-        var map = WinAnsi.Value.Codes;
+        var (sorted, held, _) = WinAnsi.Value;
         var codes = new byte[line.Length];
         for (int i = 0; i < line.Length; i++)
         {
-            codes[i] = map.TryGetValue(line[i], out byte code) ? code : (byte)'?';
+            char c = line[i];
+            int lo = 0, hi = sorted.Length - 1, at = -1;
+            while (lo <= hi)
+            {
+                int mid = (int)((uint)(lo + hi) >> 1);
+                if (sorted[mid] == c)
+                {
+                    at = mid;
+                    break;
+                }
+
+                if (sorted[mid] < c)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            codes[i] = at >= 0 ? held[at] : (byte)'?';
         }
 
         return codes;
@@ -841,9 +862,11 @@ internal static class PdfSigning
     // The character a WinAnsi code stands for (its width is the standard font's for it).
     private static int Character(byte code) => WinAnsi.Value.Characters[code];
 
-    private static (Dictionary<char, byte>, char[]) WinAnsiCodes()
+    // Each character found (above its code) sorted, each with the lowest code giving it.
+    private static (char[], byte[], char[]) WinAnsiCodes()
     {
-        var map = new Dictionary<char, byte>();
+        Span<int> found = stackalloc int[256];
+        int count = 0;
         char[] characters = new char[256];
         characters.AsSpan().Fill('?');
         Span<char> text = stackalloc char[8];
@@ -852,12 +875,25 @@ internal static class PdfSigning
             var name = PdfFontTables.EncodingName(PdfFontTables.WinAnsiEncoding, code);
             if (!name.IsEmpty && PdfFontTables.GlyphText(name, false, text) == 1)
             {
-                map.TryAdd(text[0], (byte)code);
+                found[count++] = text[0] << 8 | code;
                 characters[code] = text[0];
             }
         }
 
-        return (map, characters);
+        found = found[..count];
+        found.Sort();
+        var sorted = new List<char>(count);
+        var codes = new List<byte>(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (i == 0 || found[i] >> 8 != found[i - 1] >> 8)
+            {
+                sorted.Add((char)(found[i] >> 8));
+                codes.Add((byte)found[i]);
+            }
+        }
+
+        return ([.. sorted], [.. codes], characters);
     }
 
     // B-LT: one more update adding the validation data to the DSS (certificates, revocation lists, OCSP responses; existing
