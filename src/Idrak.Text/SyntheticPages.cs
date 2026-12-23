@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
@@ -1336,36 +1335,78 @@ public static class SyntheticPages
     }
 
     // The fonts that have every character the page draws; else those that, with the other fonts behind them, do.
+    // The page's code points are sorted and their repeats dropped, in a pooled buffer; the first one no font has is the
+    // first in the text, so the text is walked again for it.
     private static IReadOnlyList<IFontFace> FontsFor(IReadOnlyList<IFontFace> fonts, string text, string where)
     {
-        var needed = new HashSet<int>();
+        int[] buffer = System.Buffers.ArrayPool<int>.Shared.Rent(Math.Max(1, text.Length));
+        try
+        {
+            int count = 0;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                if (Drawn(rune))
+                {
+                    buffer[count++] = rune.Value;
+                }
+            }
+
+            var needed = buffer.AsSpan(0, count);
+            needed.Sort();
+            int distinct = 0;
+            for (int i = 0; i < needed.Length; i++)
+            {
+                if (i == 0 || needed[i] != needed[distinct - 1])
+                {
+                    needed[distinct++] = needed[i];
+                }
+            }
+
+            needed = needed[..distinct];
+            var whole = new List<IFontFace>();
+            foreach (var font in fonts)
+            {
+                bool all = true;
+                foreach (int cp in needed)
+                {
+                    if (font.Glyph(cp) == 0)
+                    {
+                        all = false;
+                        break;
+                    }
+                }
+
+                if (all)
+                {
+                    whole.Add(font);
+                }
+            }
+
+            if (whole.Count > 0)
+            {
+                return whole;
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(buffer);
+        }
+
         foreach (var rune in text.EnumerateRunes())
         {
-            var category = Rune.GetUnicodeCategory(rune);
-            if (!Rune.IsWhiteSpace(rune) && !Rune.IsControl(rune) && category is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
-                or UnicodeCategory.EnclosingMark or UnicodeCategory.Format))
+            if (Drawn(rune) && fonts.All(f => f.Glyph(rune.Value) == 0))
             {
-                needed.Add(rune.Value);
+                throw new InvalidDataException($"{where}: no font has U+{rune.Value:X4} ({char.ConvertFromUtf32(rune.Value)}); add a font that has it.");
             }
         }
 
-        var whole = fonts.Where(f => needed.All(cp => f.Glyph(cp) != 0)).ToList();
-        if (whole.Count > 0)
-        {
-            return whole;
-        }
-
-        int missing = needed.FirstOrDefault(cp => fonts.All(f => f.Glyph(cp) == 0), -1);
-        if (missing >= 0)
-        {
-            throw new InvalidDataException($"{where}: no font has U+{missing:X4} ({char.ConvertFromUtf32(missing)}); add a font that has it.");
-        }
-
         return fonts;
+
+        static bool Drawn(Rune rune) => !Rune.IsWhiteSpace(rune) && !Rune.IsControl(rune) && Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format);
     }
 }
 
-// An answer: JSON (in a code fence or not) whose page text is one of its keys, or plain text.
 // Options that ignore case, with one key over them: what a copy of them with that key set would hold, in the same order (the
 // key where they have it, else after them), without the copy.
 internal sealed class OptionsWith(IReadOnlyDictionary<string, string> under, string key, string value) : IReadOnlyDictionary<string, string>
@@ -1416,6 +1457,7 @@ internal sealed class OptionsWith(IReadOnlyDictionary<string, string> under, str
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }
 
+// An answer: JSON (in a code fence or not) whose page text is one of its keys, or plain text.
 internal sealed class SyntheticAnswer
 {
     private string _fenceOpen = "", _fenceClose = "";
@@ -1741,9 +1783,7 @@ internal static class LibraryPagePartFillers
                 throw new ArgumentException("{line:FILE} needs a file.");
             }
 
-            var lines = Lines.GetOrAdd(Path.GetFullPath(Path.Combine(c.Folder ?? ".", a)), path => File.Exists(path)
-                ? [.. File.ReadAllLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => l.Length > 0)]
-                : throw new FileNotFoundException($"{{line:{a}}}: {path} is not there.", path));
+            var lines = LinesOf(Path.GetFullPath(Path.Combine(c.Folder ?? ".", a)), a);
             return lines.Length == 0 ? null : lines[c.Random.Next(lines.Length)];
         }),
         new Filler("date", "{date:FORMAT}: the page's date, Gregorian (FORMAT of yyyy, yy, MM, M, dd, d and others as written; yyyy/MM/dd unless given)", (a, c) =>
@@ -1756,7 +1796,38 @@ internal static class LibraryPagePartFillers
         }),
     ];
 
-    private static readonly ConcurrentDictionary<string, string[]> Lines = new(StringComparer.Ordinal);
+    // The {line:FILE} files read so far, each once a process: an array walked in order without a lock, made anew under the
+    // lock with a file read for the first time.
+    private static (string Path, string[] Lines)[] s_lineFiles = [];
+    private static readonly Lock LineFilesGate = new();
+
+    private static string[] LinesOf(string path, string given)
+    {
+        foreach (var (known, lines) in Volatile.Read(ref s_lineFiles))
+        {
+            if (string.Equals(known, path, StringComparison.Ordinal))
+            {
+                return lines;
+            }
+        }
+
+        lock (LineFilesGate)
+        {
+            foreach (var (known, lines) in s_lineFiles)
+            {
+                if (string.Equals(known, path, StringComparison.Ordinal))
+                {
+                    return lines;
+                }
+            }
+
+            string[] read = File.Exists(path)
+                ? [.. File.ReadAllLines(path, Encoding.UTF8).Select(l => l.Trim()).Where(l => l.Length > 0)]
+                : throw new FileNotFoundException($"{{line:{given}}}: {path} is not there.", path);
+            Volatile.Write(ref s_lineFiles, [.. s_lineFiles, (path, read)]);
+            return read;
+        }
+    }
 
     // yyyy, yy, MM, M, dd and d replaced; everything else as written.
     private static string Format(string? format, int year, int month, int day)
