@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Idrak.Diagnostics;
 using Idrak.Maui.Abstractions;
@@ -26,10 +25,12 @@ public sealed class VisionReaderService : IVisionReaderService
     public const string HostName = "vision";
 
     // The vision part's parameters of a checkpoint folder, counted once from its tensors' shapes.
-    private static readonly ConcurrentDictionary<string, long> VisionParameters = new(StringComparer.Ordinal);
+    private static readonly NamedList<long> VisionParameters = new(StringComparer.Ordinal);    // per folder, under VisionGate
+    private static readonly Lock VisionGate = new();
     private readonly IModelService _models;
     private readonly IFamilyProvider? _families;
-    private readonly ConcurrentDictionary<string, (VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);
+    private readonly NamedList<(VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);   // by key, under _requestsGate
+    private readonly Lock _requestsGate = new();
     private readonly Lazy<ModelHost<HostedReader>> _host;
 
     /// <summary>
@@ -112,7 +113,7 @@ public sealed class VisionReaderService : IVisionReaderService
 
         var spec = ChatModelService.FamilyOf(_families, architecture).Spec(config, []);
         int context = Math.Min(request.Context, spec.MaxPositions);
-        long vision = VisionParameters.GetOrAdd(Path.GetFullPath(folder), _ => CountVision(folder, spec));
+        long vision = VisionCount(Path.GetFullPath(folder), () => CountVision(folder, spec));
         long weights = ChatModelService.WeightBytes(spec) + vision * sizeof(float);
         long cache = ModelMemory.KeyValueCacheBytes(spec, context, KeyValueLayouts.Of(request.CacheFormat));
         var (available, limit) = ChatModelService.Available(device);
@@ -169,7 +170,10 @@ public sealed class VisionReaderService : IVisionReaderService
                 }
             }
 
-            _requests[key] = (request, folder, architecture, estimate);
+            lock (_requestsGate)
+            {
+                _requests.Set(key, (request, folder, architecture, estimate));
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -177,12 +181,40 @@ public sealed class VisionReaderService : IVisionReaderService
         return new VisionReaderLease(lease.Model, lease.Model.Info, lease.LoadDuration, lease);
     }
 
+    // The vision parameters of a folder, counted once (outside the lock; the first count kept, as GetOrAdd keeps it).
+    private static long VisionCount(string folder, Func<long> count)
+    {
+        lock (VisionGate)
+        {
+            if (VisionParameters.TryGetValue(folder, out long known))
+            {
+                return known;
+            }
+        }
+
+        long counted = count();
+        lock (VisionGate)
+        {
+            if (VisionParameters.TryGetValue(folder, out long first))
+            {
+                return first;
+            }
+
+            VisionParameters.Set(folder, counted);
+            return counted;
+        }
+    }
+
     // The model host's loader: the request kept under its key, loaded with its format on its device, read by ImageReader.
     private HostedReader Load(string key)
     {
-        if (!_requests.TryGetValue(key, out var asked))
+        (VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate) asked;
+        lock (_requestsGate)
         {
-            throw new InvalidOperationException($"No vision reader was asked for under '{key.Replace('\n', ' ')}'.");
+            if (!_requests.TryGetValue(key, out asked))
+            {
+                throw new InvalidOperationException($"No vision reader was asked for under '{key.Replace('\n', ' ')}'.");
+            }
         }
 
         var (request, folder, architecture, estimate) = asked;

@@ -173,9 +173,9 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
     private readonly IFilePicker? _picker;
     private readonly ISystemFonts? _systemFonts;
     private readonly string _appStorage;
-    private readonly Dictionary<string, IReadOnlyList<IFontFace>> _faces = new(StringComparer.Ordinal);
+    private readonly NamedList<IReadOnlyList<IFontFace>> _faces = new(StringComparer.Ordinal); // each font file's faces, under _facesGate
     private readonly Lock _facesGate = new();
-    private readonly HashSet<string> _chosen = new(StringComparer.Ordinal);
+    private readonly List<string> _chosen = [];                                         // the fonts chosen, each once, in the order chosen
     private readonly List<string> _combination = [];
     private GenerateLabOptions _options;
     private CancellationTokenSource? _stop;
@@ -208,7 +208,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
         _everyLook = settings.Get(GenerateSettings.EveryLookKey) == "1";
         foreach (string path in (settings.Get(GenerateSettings.FontsKey) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            _chosen.Add(path);
+            Choose(path);
         }
 
         foreach (string name in LibraryScans.Profiles.Select(p => p.Name))
@@ -224,11 +224,13 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
             }
         }
 
-        var keptLayouts = Split(settings.Get(GenerateSettings.LayoutsKey), ',').ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var defaultLayouts = Library.Layouts.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string[] keptLayouts = [.. Split(settings.Get(GenerateSettings.LayoutsKey), ',')];
         foreach (string name in SyntheticPages.Layouts)
         {
-            Layouts.Add(new LayoutChip(name, new Command(() => ToggleLayout(name))) { IsSelected = keptLayouts.Count > 0 ? keptLayouts.Contains(name) : defaultLayouts.Contains(name) });
+            Layouts.Add(new LayoutChip(name, new Command(() => ToggleLayout(name)))
+            {
+                IsSelected = keptLayouts.Length > 0 ? keptLayouts.Contains(name, StringComparer.OrdinalIgnoreCase) : Library.Layouts.Contains(name, StringComparer.OrdinalIgnoreCase),
+            });
         }
 
         foreach (var setting in GenerateSettings.Definitions)
@@ -1028,7 +1030,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
                     File.WriteAllBytes(path, bytes);
                     lock (_facesGate)
                     {
-                        _faces[path] = faces;
+                        _faces.Set(path, faces);
                     }
 
                     good.Add(path);
@@ -1043,7 +1045,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
         }).ConfigureAwait(true);
         foreach (string path in added)
         {
-            _chosen.Add(path);
+            Choose(path);
         }
 
         KeepFonts();
@@ -1148,18 +1150,27 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
                 return ((IReadOnlyList<IFontFace>)[.. chosen.SelectMany(Faces)], (IReadOnlyList<string>)[]);
             }
 
-            // The characters a page needs, as the library counts them (marks and format characters ride on their letters).
-            var needed = text.EnumerateRunes().Where(r => !Rune.IsWhiteSpace(r) && !Rune.IsControl(r)
+            // The characters a page needs, as the library counts them (marks and format characters ride on their letters), each
+            // once; what a font covers and what is still missing are flags by place among them.
+            int[] needed = Once(text.EnumerateRunes().Where(r => !Rune.IsWhiteSpace(r) && !Rune.IsControl(r)
                 && Rune.GetUnicodeCategory(r) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format))
-                .Select(r => r.Value).ToHashSet();
+                .Select(r => r.Value));
             var full = new List<string>();
-            var covers = new List<(string Path, HashSet<int> Covered)>();
+            var covers = new List<(string Path, bool[] Covered)>();
             foreach (string path in candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var read = Faces(path);
-                var covered = needed.Where(c => read.Any(f => f.Glyph(c) != 0)).ToHashSet();
-                if (covered.Count == needed.Count)
+                var covered = new bool[needed.Length];
+                int count = 0;
+                for (int i = 0; i < needed.Length; i++)
+                {
+                    int c = needed[i];
+                    covered[i] = read.Any(f => f.Glyph(c) != 0);
+                    count += covered[i] ? 1 : 0;
+                }
+
+                if (count == needed.Length)
                 {
                     full.Add(path);
                     if (full.Count >= want)
@@ -1167,7 +1178,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
                         break;
                     }
                 }
-                else if (covered.Count > 0)
+                else if (count > 0)
                 {
                     covers.Add((path, covered));
                 }
@@ -1178,17 +1189,38 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
             var take = full;
             if (take.Count == 0)
             {
-                var missing = new HashSet<int>(needed);
-                while (missing.Count > 0 && take.Count < want && covers.Count > 0)
+                var missing = new bool[needed.Length];
+                Array.Fill(missing, true);
+                int left = needed.Length;
+                int Missing(bool[] covered)
                 {
-                    var best = covers.MaxBy(c => c.Covered.Count(missing.Contains));
-                    if (best.Covered.Count(missing.Contains) == 0)
+                    int n = 0;
+                    for (int i = 0; i < covered.Length; i++)
+                    {
+                        n += covered[i] && missing[i] ? 1 : 0;
+                    }
+
+                    return n;
+                }
+
+                while (left > 0 && take.Count < want && covers.Count > 0)
+                {
+                    var best = covers.MaxBy(c => Missing(c.Covered));
+                    if (Missing(best.Covered) == 0)
                     {
                         break;
                     }
 
                     take.Add(best.Path);
-                    missing.ExceptWith(best.Covered);
+                    for (int i = 0; i < missing.Length; i++)
+                    {
+                        if (best.Covered[i] && missing[i])
+                        {
+                            missing[i] = false;
+                            left--;
+                        }
+                    }
+
                     covers.Remove(best);
                 }
             }
@@ -1200,7 +1232,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
         {
             foreach (string path in picked)
             {
-                _chosen.Add(path);
+                Choose(path);
                 if (AllFonts.FirstOrDefault(f => f.Path == path) is { } font)
                 {
                     font.IsChosen = true;
@@ -1245,10 +1277,37 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
 
         lock (_facesGate)
         {
-            _faces[path] = faces;
+            _faces.Set(path, faces);
         }
 
         return faces;
+    }
+
+    // Chooses the font `path` (once).
+    private void Choose(string path)
+    {
+        if (!_chosen.Contains(path))
+        {
+            _chosen.Add(path);
+        }
+    }
+
+    // The values sorted, each once.
+    private static int[] Once(IEnumerable<int> values)
+    {
+        var list = values.ToList();
+        list.Sort();
+        int kept = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (kept == 0 || list[i] != list[kept - 1])
+            {
+                list[kept++] = list[i];
+            }
+        }
+
+        list.RemoveRange(kept, list.Count - kept);
+        return [.. list];
     }
 
     private static List<(string Path, long Bytes, bool Added)> FindFonts(string added, IReadOnlyList<string> phone)

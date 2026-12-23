@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using Idrak.Maui.Controls;
 using FrameworkElement = Microsoft.UI.Xaml.FrameworkElement;
 using PointerRoutedEventArgs = Microsoft.UI.Xaml.Input.PointerRoutedEventArgs;
@@ -14,7 +13,9 @@ namespace Idrak.Maui.Platforms.Windows;
 // background when it has none, so the wheel is read over all of it, not only over the picture's pixels.
 internal static class WindowsPointerInput
 {
-    private static readonly ConditionalWeakTable<FrameworkElement, object> Hooked = new();
+    // Whether a platform view is hooked already: a flag attached to it.
+    private static readonly Microsoft.UI.Xaml.DependencyProperty HookedProperty =
+        Microsoft.UI.Xaml.DependencyProperty.RegisterAttached("IdrakWheelHooked", typeof(bool), typeof(WindowsPointerInput), new Microsoft.UI.Xaml.PropertyMetadata(false));
 
     /// <summary>The wheel zooms <paramref name="view"/> from now on (hooked again when MAUI gives it a new platform view).</summary>
     public static void Watch(ZoomView view)
@@ -26,12 +27,12 @@ internal static class WindowsPointerInput
 
     private static void Hook(ZoomView view)
     {
-        if (view.Handler?.PlatformView is not FrameworkElement element || Hooked.TryGetValue(element, out _))
+        if (view.Handler?.PlatformView is not FrameworkElement element || (bool)element.GetValue(HookedProperty))
         {
             return;
         }
 
-        Hooked.Add(element, new object());
+        element.SetValue(HookedProperty, true);
         if (view.Background is null && view.BackgroundColor is null)
         {
             view.BackgroundColor = Colors.Transparent;                           // hit-tested everywhere, drawn as before

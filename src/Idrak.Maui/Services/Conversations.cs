@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -120,23 +119,51 @@ public sealed class FileConversationStore : IConversationStore
 /// <summary>Conversations kept in memory only (tests, or an app that keeps none between runs).</summary>
 public sealed class MemoryConversationStore : IConversationStore
 {
-    private readonly ConcurrentDictionary<string, ChatConversation> _chats = new(StringComparer.Ordinal);
+    private readonly NamedList<ChatConversation> _chats = new(StringComparer.Ordinal);       // by id, under _gate
+    private readonly Lock _gate = new();
 
     /// <inheritdoc />
-    public IReadOnlyList<ConversationSummary> List() => [.. _chats.Values.Select(ConversationText.Summary).OrderByDescending(c => c.Updated)];
+    public IReadOnlyList<ConversationSummary> List()
+    {
+        ChatConversation[] chats;
+        lock (_gate)
+        {
+            chats = [.. _chats.Values];
+        }
+
+        return [.. chats.Select(ConversationText.Summary).OrderByDescending(c => c.Updated)];
+    }
 
     /// <inheritdoc />
-    public ChatConversation? Load(string id) => _chats.TryGetValue(ConversationText.CheckId(id), out var chat) ? chat : null;
+    public ChatConversation? Load(string id)
+    {
+        string key = ConversationText.CheckId(id);
+        lock (_gate)
+        {
+            return _chats.TryGetValue(key, out var chat) ? chat : null;
+        }
+    }
 
     /// <inheritdoc />
     public void Save(ChatConversation conversation)
     {
         ArgumentNullException.ThrowIfNull(conversation);
-        _chats[ConversationText.CheckId(conversation.Id)] = conversation;
+        string key = ConversationText.CheckId(conversation.Id);
+        lock (_gate)
+        {
+            _chats.Set(key, conversation);
+        }
     }
 
     /// <inheritdoc />
-    public bool Delete(string id) => _chats.TryRemove(ConversationText.CheckId(id), out _);
+    public bool Delete(string id)
+    {
+        string key = ConversationText.CheckId(id);
+        lock (_gate)
+        {
+            return _chats.Remove(key);
+        }
+    }
 }
 
 /// <summary>Ids, titles and previews of kept chats.</summary>

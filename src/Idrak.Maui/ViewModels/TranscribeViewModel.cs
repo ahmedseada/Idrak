@@ -1330,13 +1330,7 @@ public sealed class TranscribeViewModel : ViewModel, IDisposable, ILiveLevelSour
     private static FilePickerFileType AudioFileTypes()
     {
         string[] extensions = [.. LibraryAudio.Extensions];
-        return new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
-        {
-            [DevicePlatform.Android] = ["audio/*"],
-            [DevicePlatform.iOS] = ["public.audio"],
-            [DevicePlatform.MacCatalyst] = ["public.audio"],
-            [DevicePlatform.WinUI] = extensions,
-        });
+        return PlatformFileTypes.Audio(extensions);
     }
 
     private static string AudioSeconds(double seconds) => string.Create(CultureInfo.InvariantCulture, $"{seconds:0.0} s");

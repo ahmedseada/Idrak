@@ -14,7 +14,7 @@ public sealed class ModelService : IModelService
     private readonly IMemoryPressureSource _pressure;
     private readonly IdrakMauiOptions _options;
     private readonly TimeProvider _time;
-    private readonly Dictionary<string, Holder> _hosts = new(StringComparer.Ordinal);
+    private readonly NamedList<Holder> _hosts = new(StringComparer.Ordinal);                 // under _gate
     private readonly Lock _gate = new();
 
     /// <summary>Models over <paramref name="options"/>' keep-alive and limit, released on <paramref name="pressure"/>'s signals.</summary>
@@ -43,7 +43,7 @@ public sealed class ModelService : IModelService
             }
 
             var host = new ModelHost<TModel>(load, _options.ModelKeepAlive, _time) { MaxLoaded = _options.MaxLoadedModels };
-            _hosts[name] = new Holder(typeof(TModel), host, () => host.Loaded, host.Unload);
+            _hosts.Set(name, new Holder(typeof(TModel), host, () => host.Loaded, host.Unload));
             return host;
         }
     }

@@ -779,7 +779,7 @@ public sealed class TerminalViewModel : ViewModel, IDisposable
         }
         else
         {
-            var given = words.ToHashSet(StringComparer.Ordinal);
+            var given = words;                                                  // the words already typed (a handful), walked
             IEnumerable<string> next = command is not null && command.Name != "help" ? command.Options.Concat(runner.CommonOptions)
                 : runner.HelpTopics.Concat(runner.Commands.Select(c => c.Name));
             foreach (string word in next.Distinct(StringComparer.Ordinal))

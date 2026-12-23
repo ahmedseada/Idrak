@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 using Idrak.Maui.Controls;
 using Idrak.Maui.Navigation;
 using CoreVirtualKeyStates = global::Windows.UI.Core.CoreVirtualKeyStates;
@@ -22,16 +21,18 @@ namespace Idrak.Maui.Platforms.Windows;
 // top (AppHostPage.CloseTopSheet), whatever has the focus (the window's root sees handled keys too).
 internal static class WindowsKeyInput
 {
-    private static readonly ConditionalWeakTable<VisualElement, object> Watched = new();
-    private static readonly ConditionalWeakTable<UIElement, object> Hooked = new();
+    // Whether a MAUI element is watched already, and a platform view hooked already: a flag attached to each.
+    private static readonly BindableProperty WatchedProperty = BindableProperty.CreateAttached("IdrakKeysWatched", typeof(bool), typeof(WindowsKeyInput), false);
+    private static readonly Microsoft.UI.Xaml.DependencyProperty HookedProperty =
+        Microsoft.UI.Xaml.DependencyProperty.RegisterAttached("IdrakKeysHooked", typeof(bool), typeof(WindowsKeyInput), new Microsoft.UI.Xaml.PropertyMetadata(false));
 
     /// <summary>Reads <paramref name="view"/>'s keys from now on (once; the attached commands are read at each key).</summary>
     public static void Watch(VisualElement view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        if (!Watched.TryGetValue(view, out _))
+        if (!(bool)view.GetValue(WatchedProperty))
         {
-            Watched.Add(view, new object());
+            view.SetValue(WatchedProperty, true);
             view.HandlerChanged += (_, _) => Hook(view);
         }
 
@@ -44,9 +45,9 @@ internal static class WindowsKeyInput
         ArgumentNullException.ThrowIfNull(host);
         host.Loaded += (_, _) =>
         {
-            if (host.Window?.Handler?.PlatformView is WinUIWindow { Content: UIElement root } && !Hooked.TryGetValue(root, out _))
+            if (host.Window?.Handler?.PlatformView is WinUIWindow { Content: UIElement root } && !(bool)root.GetValue(HookedProperty))
             {
-                Hooked.Add(root, new object());
+                root.SetValue(HookedProperty, true);
                 root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, e) =>
                 {
                     if (e.Key == VirtualKey.Escape && host.CloseTopSheet())
@@ -60,12 +61,12 @@ internal static class WindowsKeyInput
 
     private static void Hook(VisualElement view)
     {
-        if (view.Handler?.PlatformView is not UIElement element || Hooked.TryGetValue(element, out _))
+        if (view.Handler?.PlatformView is not UIElement element || (bool)element.GetValue(HookedProperty))
         {
             return;
         }
 
-        Hooked.Add(element, new object());
+        element.SetValue(HookedProperty, true);
         element.PreviewKeyDown += (_, e) => OnKey(view, e);
     }
 

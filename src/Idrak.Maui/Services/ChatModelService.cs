@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Idrak.Diagnostics;
 using Idrak.Maui.Abstractions;
@@ -26,7 +25,8 @@ public sealed class ChatModelService : IChatModelService
 
     private readonly IModelService _models;
     private readonly IFamilyProvider? _families;
-    private readonly ConcurrentDictionary<string, (ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);
+    private readonly NamedList<(ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);   // by key, under _requestsGate
+    private readonly Lock _requestsGate = new();
     private readonly Lazy<ModelHost<HostedChat>> _host;
 
     /// <summary>
@@ -100,7 +100,10 @@ public sealed class ChatModelService : IChatModelService
                 }
             }
 
-            _requests[key] = (request, folder, estimate);
+            lock (_requestsGate)
+            {
+                _requests.Set(key, (request, folder, estimate));
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -111,9 +114,13 @@ public sealed class ChatModelService : IChatModelService
     // The model host's loader: the request kept under its key, loaded with its formats on its device.
     private HostedChat Load(string key)
     {
-        if (!_requests.TryGetValue(key, out var asked))
+        (ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate) asked;
+        lock (_requestsGate)
         {
-            throw new InvalidOperationException($"No chat model was asked for under '{key.Replace('\n', ' ')}'.");
+            if (!_requests.TryGetValue(key, out asked))
+            {
+                throw new InvalidOperationException($"No chat model was asked for under '{key.Replace('\n', ' ')}'.");
+            }
         }
 
         var (request, folder, estimate) = asked;

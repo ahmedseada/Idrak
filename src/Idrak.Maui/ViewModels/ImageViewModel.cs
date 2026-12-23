@@ -131,7 +131,7 @@ public sealed record StepTime(string Step, TimeSpan Time, bool Cold)
 public sealed class ImageViewModel : ViewModel
 {
     // The transforms run in this process: a run with one not among them is cold (its methods compiled on the way).
-    private static readonly HashSet<string> Ran = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly CaselessSet Ran = new();                                    // under RanGate
     private static readonly Lock RanGate = new();
 
     private readonly IPermissionService _permissions;

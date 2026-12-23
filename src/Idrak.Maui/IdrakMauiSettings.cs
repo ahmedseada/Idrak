@@ -155,7 +155,7 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
 
         if (store.Get(DisabledFeaturesKey) is { } disabled)
         {
-            options.DisabledFeatures = new HashSet<string>(disabled.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
+            options.DisabledFeatures = new CaselessSet(disabled.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         }
 
         return skipped;

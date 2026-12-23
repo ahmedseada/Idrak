@@ -20,6 +20,9 @@ public sealed class SettingEntry : ViewModel
     private bool _shown = true, _waits, _settingChoices;
     private string? _words;
 
+    // The text last loaded or saved (what a change on the page is compared with).
+    internal string? Saved { get; set; }
+
     internal SettingEntry(IdrakSetting setting, string text, IReadOnlyList<string> choices)
     {
         Setting = setting;
@@ -275,7 +278,6 @@ public sealed class SettingsViewModel : ViewModel
     private readonly IdrakStartupReport _startup;
     private readonly ProgressCenter? _progress;
     private readonly IAppRestarter? _restarter;
-    private readonly Dictionary<string, string> _saved = new(StringComparer.Ordinal);
     private string _message = "", _query = "";
     private bool _showFeatures = true, _showStorage = true, _showApp = true, _noMatch, _restartPending;
 
@@ -365,7 +367,7 @@ public sealed class SettingsViewModel : ViewModel
 
     /// <summary>Whether a value on the page differs from the one kept (not saved yet).</summary>
     public bool HasUnsavedChanges =>
-        Entries.Any(e => _saved.TryGetValue(e.Setting.Key, out string? kept) && kept != e.Text)
+        Entries.Any(e => e.Saved is { } kept && kept != e.Text)
         || Features.Any(f => f.IsEnabled != _options.IsFeatureEnabled(f.Name));
 
     /// <summary>Asks, then restarts the app (the models released, the app started again, this process ended); false when it was not restarted.</summary>
@@ -511,12 +513,12 @@ public sealed class SettingsViewModel : ViewModel
 
         foreach (var entry in Entries)
         {
-            entry.WaitsForRestart = entry.WaitsForRestart && entry.Text == _saved.GetValueOrDefault(entry.Setting.Key)
+            entry.WaitsForRestart = entry.WaitsForRestart && entry.Text == entry.Saved
                 || entry.Setting.NeedsRestart && entry.Setting.Get(_options) != entry.Setting.Get(next)
                 || entry.Setting.Kind == IdrakSettingKind.Device && !IdrakMauiSettings.IsAuto(_options.Device) && IdrakMauiSettings.IsAuto(next.Device);
         }
 
-        next.DisabledFeatures = new HashSet<string>(Features.Where(f => !f.IsEnabled).Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+        next.DisabledFeatures = new CaselessSet(Features.Where(f => !f.IsEnabled).Select(f => f.Name));
         var restart = IdrakMauiSettings.NeedRestart(_options, next);
         var applied = IdrakMauiStartup.Apply(next, _startup.AppStorage, previous: _options);
         var previous = _options.Clone();
@@ -544,7 +546,7 @@ public sealed class SettingsViewModel : ViewModel
         OnPropertyChanged(nameof(CacheFolder));
         foreach (var entry in Entries)
         {
-            _saved[entry.Setting.Key] = entry.Text;
+            entry.Saved = entry.Text;
         }
 
         IsRestartPending = Entries.Any(e => e.WaitsForRestart);
@@ -567,7 +569,6 @@ public sealed class SettingsViewModel : ViewModel
     private void Load(IdrakMauiOptions options)
     {
         Entries.Clear();
-        _saved.Clear();
         SettingEntry? device = null;
         foreach (var setting in IdrakMauiSettings.Definitions)
         {
@@ -580,7 +581,7 @@ public sealed class SettingsViewModel : ViewModel
             };
             var entry = new SettingEntry(setting, setting.Kind == IdrakSettingKind.Device && text == "auto" ? "" : text, choices);
             Entries.Add(entry);
-            _saved[setting.Key] = entry.Text;
+            entry.Saved = entry.Text;
             if (setting.Kind == IdrakSettingKind.Device)
             {
                 device = entry;

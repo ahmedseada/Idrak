@@ -54,12 +54,14 @@ internal static class ListEnd
         return null;
     }
 #if WINDOWS
-    // The scroll viewer inside the list's platform view (WinUI's list draws its items in one), found once and kept.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CollectionView, Microsoft.UI.Xaml.Controls.ScrollViewer> Viewers = new();
+    // The scroll viewer inside the list's platform view (WinUI's list draws its items in one), found once and kept on the
+    // list (an attached value).
+    private static readonly BindableProperty ViewerProperty =
+        BindableProperty.CreateAttached("IdrakListEndViewer", typeof(Microsoft.UI.Xaml.Controls.ScrollViewer), typeof(ListEnd), null);
 
     private static Microsoft.UI.Xaml.Controls.ScrollViewer? Viewer(CollectionView list)
     {
-        if (Viewers.TryGetValue(list, out var kept))
+        if (list.GetValue(ViewerProperty) is Microsoft.UI.Xaml.Controls.ScrollViewer kept)
         {
             return kept;
         }
@@ -69,7 +71,7 @@ internal static class ListEnd
             return null;
         }
 
-        Viewers.AddOrUpdate(list, found);
+        list.SetValue(ViewerProperty, found);
         return found;
     }
 

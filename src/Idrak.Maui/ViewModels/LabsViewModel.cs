@@ -148,11 +148,12 @@ public sealed class FilterChip(LabFilter filter, string title, ICommand select) 
 /// </summary>
 public sealed class LabsViewModel : ViewModel
 {
-    private static readonly Dictionary<string, string> LibraryTones = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [MobileFeatures.Chat] = "Indigo", [MobileFeatures.Search] = "Sky", [MobileFeatures.Transcribe] = "Violet", [MobileFeatures.Speak] = "Green",
-        [MobileFeatures.AudioProcess] = "Rose", [MobileFeatures.Ocr] = "Amber", [MobileFeatures.Image] = "Sky", [MobileFeatures.Generate] = "Violet",
-    };
+    // The library's own labs' tones, by feature name (case ignored).
+    private static readonly (string Feature, string Tone)[] LibraryTones =
+    [
+        (MobileFeatures.Chat, "Indigo"), (MobileFeatures.Search, "Sky"), (MobileFeatures.Transcribe, "Violet"), (MobileFeatures.Speak, "Green"),
+        (MobileFeatures.AudioProcess, "Rose"), (MobileFeatures.Ocr, "Amber"), (MobileFeatures.Image, "Sky"), (MobileFeatures.Generate, "Violet"),
+    ];
 
     private readonly IdrakMauiOptions _options;
     private readonly IAppNavigator? _navigator;
@@ -230,7 +231,15 @@ public sealed class LabsViewModel : ViewModel
     public static string ToneOf(IMobileFeature feature)
     {
         ArgumentNullException.ThrowIfNull(feature);
-        return LibraryTones.TryGetValue(feature.Name, out var tone) ? tone : feature.Group switch
+        foreach (var (name, tone) in LibraryTones)
+        {
+            if (string.Equals(name, feature.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return tone;
+            }
+        }
+
+        return feature.Group switch
         {
             FeatureGroup.Language => "Indigo",
             FeatureGroup.Voice => "Violet",

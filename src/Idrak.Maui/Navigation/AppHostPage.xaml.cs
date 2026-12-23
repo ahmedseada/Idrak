@@ -24,8 +24,8 @@ public partial class AppHostPage : ContentPage
 {
     private readonly IServiceProvider _services;
     private readonly IdrakMauiOptions _options;
-    private readonly Dictionary<string, View> _views = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Page> _pages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly NamedList<View> _views = new(StringComparer.OrdinalIgnoreCase);         // the sections' views by name, in the order made
+    private readonly NamedList<Page> _pages = new(StringComparer.OrdinalIgnoreCase);         // the features' pages by name, in the order made
     private LabsView? _sheet;
     private Page? _settingsPage;
     private View? _current;
@@ -234,7 +234,7 @@ public partial class AppHostPage : ContentPage
         {
             page = MobileFeatures.Open(feature, _services);
             page.SetValue(HandlerProperties.DisconnectPolicyProperty, HandlerDisconnectPolicy.Manual);
-            _pages[feature] = page;
+            _pages.Set(feature, page);
         }
 
         if (!Navigation.NavigationStack.Contains(page))
@@ -491,7 +491,7 @@ public partial class AppHostPage : ContentPage
         {
             view = MakeView(section);
             view.IsVisible = false;
-            _views[section.Name] = view;
+            _views.Set(section.Name, view);
             Body.Children.Add(view);
         }
 

@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Runtime.CompilerServices;
 
 namespace Idrak.Maui.Theme;
 
@@ -13,7 +12,8 @@ namespace Idrak.Maui.Theme;
 /// </summary>
 public static class IdrakThemes
 {
-    private static readonly ConditionalWeakTable<Application, State> States = new();
+    // The theme state of an app, kept on it (an attached value).
+    private static readonly BindableProperty StateProperty = BindableProperty.CreateAttached("IdrakThemeState", typeof(object), typeof(IdrakThemes), null);
 
     /// <summary>The app theme <paramref name="choice"/> shows when the phone's is <paramref name="system"/>.</summary>
     public static AppTheme Effective(IdrakThemeChoice choice, AppTheme system) => choice switch
@@ -30,12 +30,14 @@ public static class IdrakThemes
     public static void Apply(Application app, IdrakThemeChoice choice)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var state = States.GetValue(app, a =>
+        if (app.GetValue(StateProperty) is not State state)
         {
             var s = new State();
-            a.RequestedThemeChanged += (_, _) => Swap(a, s);
-            return s;
-        });
+            app.RequestedThemeChanged += (_, _) => Swap(app, s);
+            app.SetValue(StateProperty, s);
+            state = s;
+        }
+
         state.Choice = choice;
         app.UserAppTheme = choice switch { IdrakThemeChoice.Light => AppTheme.Light, IdrakThemeChoice.Dark => AppTheme.Dark, _ => AppTheme.Unspecified };
         Swap(app, state);

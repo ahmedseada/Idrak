@@ -357,7 +357,7 @@ public sealed class IdrakMauiOptions
     public IReadOnlyList<IAudioPlayback> AudioPlaybacks { get; set; } = [];
 
     /// <summary>The features turned off in the settings (by name); every other feature shows.</summary>
-    public ISet<string> DisabledFeatures { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public ISet<string> DisabledFeatures { get; set; } = new CaselessSet();
 
     /// <summary>Whether what the user saved in the settings page is applied over these values at start-up (true by default).</summary>
     public bool KeepSettings { get; set; } = true;
@@ -382,7 +382,7 @@ public sealed class IdrakMauiOptions
     public IdrakMauiOptions Clone()
     {
         var copy = (IdrakMauiOptions)MemberwiseClone();
-        copy.DisabledFeatures = new HashSet<string>(DisabledFeatures, StringComparer.OrdinalIgnoreCase);
+        copy.DisabledFeatures = new CaselessSet(DisabledFeatures);
         copy.SuggestedModels = [.. SuggestedModels];
         copy.ChatSuggestions = [.. ChatSuggestions];
         return copy;
@@ -397,7 +397,7 @@ public sealed class IdrakMauiOptions
             setting.Set(this, setting.Get(other));
         }
 
-        DisabledFeatures = new HashSet<string>(other.DisabledFeatures, StringComparer.OrdinalIgnoreCase);
+        DisabledFeatures = new CaselessSet(other.DisabledFeatures);
         SuggestedModels = [.. other.SuggestedModels];
         ChatSuggestions = [.. other.ChatSuggestions];
         Home = other.Home;

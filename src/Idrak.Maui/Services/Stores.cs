@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Collections.Concurrent;
 using Idrak.Maui.Abstractions;
 
 namespace Idrak.Maui;
@@ -48,24 +47,43 @@ public sealed class MauiSecureStore : ISecretStore
 /// <summary>Settings kept in memory only (tests, or an app that keeps none).</summary>
 public sealed class MemorySettingsStore : ISettingsStore
 {
-    private readonly ConcurrentDictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly NamedList<string> _values = new(StringComparer.Ordinal);                // under _gate
+    private readonly Lock _gate = new();
 
     /// <summary>The keys held.</summary>
-    public IReadOnlyCollection<string> Keys => [.. _values.Keys];
+    public IReadOnlyCollection<string> Keys
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _values.Keys];
+            }
+        }
+    }
 
     /// <inheritdoc />
-    public string? Get(string key) => _values.TryGetValue(key, out var value) ? value : null;
+    public string? Get(string key)
+    {
+        lock (_gate)
+        {
+            return _values.TryGetValue(key, out var value) ? value : null;
+        }
+    }
 
     /// <inheritdoc />
     public void Set(string key, string? value)
     {
-        if (value is null)
+        lock (_gate)
         {
-            _values.TryRemove(key, out _);
-        }
-        else
-        {
-            _values[key] = value;
+            if (value is null)
+            {
+                _values.Remove(key);
+            }
+            else
+            {
+                _values.Set(key, value);
+            }
         }
     }
 }
@@ -73,21 +91,31 @@ public sealed class MemorySettingsStore : ISettingsStore
 /// <summary>Secrets kept in memory only (tests).</summary>
 public sealed class MemorySecretStore : ISecretStore
 {
-    private readonly ConcurrentDictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly NamedList<string> _values = new(StringComparer.Ordinal);                // under _gate
+    private readonly Lock _gate = new();
 
     /// <inheritdoc />
-    public Task<string?> GetAsync(string key) => Task.FromResult(_values.TryGetValue(key, out var value) ? value : null);
+    public Task<string?> GetAsync(string key)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_values.TryGetValue(key, out var value) ? value : null);
+        }
+    }
 
     /// <inheritdoc />
     public Task SetAsync(string key, string? value)
     {
-        if (string.IsNullOrEmpty(value))
+        lock (_gate)
         {
-            _values.TryRemove(key, out _);
-        }
-        else
-        {
-            _values[key] = value;
+            if (string.IsNullOrEmpty(value))
+            {
+                _values.Remove(key);
+            }
+            else
+            {
+                _values.Set(key, value);
+            }
         }
 
         return Task.CompletedTask;

@@ -122,7 +122,7 @@ public sealed class AudioProcessViewModel : ViewModel, IDisposable, ILiveLevelSo
     private readonly UiBatcher _batcher;
     private readonly LiveMeter _meter = new();
     private readonly CancellationTokenSource _abort = new();
-    private readonly Dictionary<string, TimeSpan> _cold = new(StringComparer.Ordinal);
+    private readonly NamedList<TimeSpan> _cold = new(StringComparer.Ordinal);                // the first (cold) time per pipeline text
     private AudioProcessLabOptions _options;
     private CancellationTokenSource? _stop;
     private AudioData? _original, _processed;
@@ -881,7 +881,7 @@ public sealed class AudioProcessViewModel : ViewModel, IDisposable, ILiveLevelSo
             bool cold = !_cold.ContainsKey(text);
             if (cold)
             {
-                _cold[text] = result.first;
+                _cold.Set(text, result.first);
             }
 
             double seconds = audio.Duration.TotalSeconds;
@@ -1240,13 +1240,7 @@ public sealed class AudioProcessViewModel : ViewModel, IDisposable, ILiveLevelSo
     private static FilePickerFileType AudioFileTypes()
     {
         string[] extensions = [.. LibraryAudio.Extensions];
-        return new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
-        {
-            [DevicePlatform.Android] = ["audio/*"],
-            [DevicePlatform.iOS] = ["public.audio"],
-            [DevicePlatform.MacCatalyst] = ["public.audio"],
-            [DevicePlatform.WinUI] = extensions,
-        });
+        return PlatformFileTypes.Audio(extensions);
     }
 
     // The pipeline text checked as it is written.
