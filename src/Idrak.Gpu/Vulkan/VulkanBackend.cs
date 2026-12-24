@@ -132,7 +132,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
         // The memory budget only where the device reports it (VulkanBackend.MemoryBudget.cs): no features to ask for.
         _memoryBudget = UsesMemoryBudget(physical.Handle);
-        _device = _features.CreateDevice(physical.Handle, &queueInfo, _memoryBudget, _sizeControl.FullSubgroups);
+        bool stats = PipelineStatsRequested() && (physical.Features.Listed & VulkanExtensions.PipelineExecutable) != 0;   // VulkanBackend.PipelineStats.cs
+        _device = _features.CreateDevice(physical.Handle, &queueInfo, _memoryBudget, _sizeControl.FullSubgroups, stats);
+        UsePipelineStats(stats);
         vkGetDeviceQueue(_device, physical.QueueFamily, 0, out _queue);
         if (push)
         {

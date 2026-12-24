@@ -198,6 +198,7 @@ internal enum VulkanExtensions : uint
     MemoryBudget = 1 << 11,
     PciBusInfo = 1 << 12,
     MemoryModel = 1 << 13,
+    PipelineExecutable = 1 << 14,
 }
 
 /// <summary>
@@ -214,7 +215,7 @@ internal sealed record VulkanFeatureSet
     [
         Storage8BitExtension, ShaderFloat16Int8Extension, IntegerDotProductExtension, SubgroupSizeControlExtension, FloatControlsExtension,
         CooperativeMatrixExtension, CooperativeMatrix2Extension, BFloat16Extension, Float8Extension, PushDescriptorExtension,
-        WorkgroupLayoutExtension, MemoryBudgetExtension, PciBusInfoExtension, MemoryModelExtension,
+        WorkgroupLayoutExtension, MemoryBudgetExtension, PciBusInfoExtension, MemoryModelExtension, PipelineExecutableExtension,
     ];
 
     /// <summary>Every cooperative-matrix bit.</summary>
@@ -687,7 +688,7 @@ internal sealed record VulkanFeatureSet
     /// features enabled: each feature's structure in the chain and its extension where the version does not make it
     /// core; VK_EXT_memory_budget too where <paramref name="memoryBudget"/>.
     /// </summary>
-    public unsafe IntPtr CreateDevice(IntPtr physical, VkDeviceQueueCreateInfo* queue, bool memoryBudget, bool fullSubgroups)
+    public unsafe IntPtr CreateDevice(IntPtr physical, VkDeviceQueueCreateInfo* queue, bool memoryBudget, bool fullSubgroups, bool pipelineStats = false)
     {
         bool v12 = ApiVersion >= MakeVersion(1, 2), v13 = ApiVersion >= MakeVersion(1, 3);
         var extensions = VulkanExtensions.None;
@@ -779,6 +780,8 @@ internal sealed record VulkanFeatureSet
         extensions |= Has(VulkanFeatures.Push) ? VulkanExtensions.Push : 0;
         extensions |= !v12 && (Features & (VulkanFeatures.Rte16 | VulkanFeatures.InfNan)) != 0 ? VulkanExtensions.FloatControls : 0;
         extensions |= memoryBudget ? VulkanExtensions.MemoryBudget : 0;
+        var executables = new VkPhysicalDevicePipelineExecutablePropertiesFeatures { SType = StructurePhysicalDevicePipelineExecutablePropertiesFeatures, PipelineExecutableInfo = 1 };
+        Link(ref executables, pipelineStats, VulkanExtensions.PipelineExecutable, core: false);   // diagnostics (VulkanBackend.PipelineStats.cs)
 
         var core10 = new VkPhysicalDeviceFeatures2 { SType = StructurePhysicalDeviceFeatures2, PNext = chain };
         core10.Features[41] = Has(VulkanFeatures.Int16) ? 1u : 0;           // shaderInt16

@@ -221,6 +221,7 @@ internal static class EnvironmentVariables
         new("IDRAK_VULKAN_PIPELINE_CACHE_MB", Vulkan, "1024", "The most MiB a Vulkan pipeline cache file holds: past it, the file is deleted and the next process keeps only its own pipelines", OnDevice),
         new("IDRAK_VULKAN_BATCH_COMMANDS", Vulkan, "measured", "Commands recorded per submitted batch", OnDevice),
         new("IDRAK_VULKAN_IN_FLIGHT", Vulkan, "measured", "Batches in flight at once", OnDevice),
+        new("IDRAK_VULKAN_PIPELINE_STATS", Vulkan, "not set", "1 or true (diagnostics): where the device lists VK_KHR_pipeline_executable_properties, each pipeline's statistics as its driver reports them (registers, workgroup memory, scratch, occupancy) once it is built: to the profile file (IDRAK_VULKAN_PROFILE) where one is written, else to the error output", OnDevice),
         new("IDRAK_VULKAN_BARRIERS", Vulkan, "where storages are shared", "all: a barrier before every command (diagnostics: results that change with it point to a missed dependency)", OnDevice),
         new("IDRAK_VULKAN_BARRIER_KERNELS", Vulkan, "none", "Kernel names (comma-separated; copy and fill for copies and fills): a barrier before each of their commands (diagnostics)", OnDevice),
         new("IDRAK_VULKAN_KERNEL_LOG", Vulkan, "none", "A file the names of the Vulkan commands recorded are appended to, once each (diagnostics)", OnDevice),

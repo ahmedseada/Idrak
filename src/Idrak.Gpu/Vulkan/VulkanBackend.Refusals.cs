@@ -261,6 +261,7 @@ internal sealed unsafe partial class VulkanBackend
             },
             Layout = layout,
             BasePipelineIndex = -1,
+            Flags = PipelineStatsFlags,                                    // its statistics kept where they are asked for
         };
         ulong built;
         long began = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -269,6 +270,7 @@ internal sealed unsafe partial class VulkanBackend
         if (result == Success)
         {
             PipelineBuilt(System.Diagnostics.Stopwatch.GetTimestamp() - began, _pipelineFeedback ? feedback.Flags : 0);
+            ReportPipelineStats(kernel, built);                            // IDRAK_VULKAN_PIPELINE_STATS
         }
 
         return result;
