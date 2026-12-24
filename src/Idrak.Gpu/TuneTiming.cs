@@ -922,17 +922,23 @@ internal sealed class StepRetimes
 /// <summary>
 /// What tells, before a prompt's tie takes whole passes, whether they could tell its lanes apart (the owner's rule,
 /// 2026-12-22). A backend times every marked prompt pass; those no measurement ran inside, at one count of positions
-/// (the latest <see cref="Kept"/>), give the passes' own spread, (slowest − quickest) / median. A whole-pass set opened
+/// (the latest <see cref="Kept"/>), give the passes' own spread: their noise as the set's paired rounds see it, each pass
+/// against the midpoint of its neighbours, so a drift of the passes' times cancels as it does in a round (the range of
+/// the passes, slowest − quickest, counted the drift: the laptop's passes drifted 20 to 25 % over a fill, which handed
+/// sets a whole pass could tell apart to their segments). A whole-pass set opened
 /// in a pass carries its use's device time from its measurement and counts its uses in that pass; at that pass's end its
 /// share of a pass is those uses' time over the passes' median, and where the tie bound's part of that share
 /// (1 − <see cref="TuneTiming.Margin"/>, 3 %) stays below the spread, the passes could not tell its lanes apart: the
-/// backend re-times it by its uses' segments instead. No spread yet (fewer than two passes), or no use time: no test,
+/// backend re-times it by its uses' segments instead. No spread yet (fewer than three passes), or no use time: no test,
 /// the set's paired rounds tell (<see cref="StepRetimes.GaveUp"/>). Pure: times are handed in. Fixed arrays by place.
 /// </summary>
 internal sealed class PassSpread
 {
-    /// <summary>The latest clean passes kept, at one count of positions.</summary>
-    internal const int Kept = 8;
+    /// <summary>
+    /// The latest clean passes kept, at one count of positions: sixteen, so the spread's median holds fourteen deviations
+    /// (with eight, passes of ±1 % noise put a share of 25 % below it in one fill in ten; with sixteen, in one in twenty-five).
+    /// </summary>
+    internal const int Kept = 16;
 
     private readonly float[] _ms = new float[Kept];
     private int _count, _next, _positions = -1;
@@ -975,8 +981,34 @@ internal sealed class PassSpread
         _count = Math.Min(_count + 1, Kept);
     }
 
-    /// <summary>The clean passes' spread at <paramref name="positions"/> positions, (slowest − quickest) / median: NaN with fewer than two.</summary>
-    internal float Spread(int positions) => positions != _positions || _count < 2 ? float.NaN : (Max() - Min()) / Median();
+    /// <summary>
+    /// The clean passes' spread at <paramref name="positions"/> positions, as a share of their median: the noise of a whole-pass
+    /// set's paired median (<see cref="StepRetimes.Paired"/>). Each pass but the first and last against the midpoint of its
+    /// neighbours (a drift of the passes' times, linear over three passes, cancels), the median of those deviations scaled
+    /// to one pass's standard deviation (normal noise: 1.4826 / √1.5), over √2 for the set's two rounds. NaN with fewer than
+    /// three passes.
+    /// </summary>
+    internal float Spread(int positions)
+    {
+        if (positions != _positions || _count < 3)
+        {
+            return float.NaN;
+        }
+
+        Span<float> deviations = stackalloc float[Kept];
+        int first = _count < Kept ? 0 : _next, n = 0;
+        for (int i = 1; i + 1 < _count; i++)
+        {
+            float before = _ms[(first + i - 1) % Kept], at = _ms[(first + i) % Kept], after = _ms[(first + i + 1) % Kept];
+            deviations[n++] = MathF.Abs(at - (before + after) / 2);
+        }
+
+        return NoiseScale * TuneTiming.Median(deviations[..n]) / Median();
+    }
+
+    // One pass's standard deviation from the median absolute deviation of a pass from its neighbours' midpoint (normal
+    // noise: 1.4826 / √1.5), over √(StepRetimes.PassChunks / 2): the paired median of a whole-pass set's rounds.
+    private static readonly float NoiseScale = 1.4826f / MathF.Sqrt(1.5f) / MathF.Sqrt(StepRetimes.PassChunks / 2f);
 
     /// <summary>The clean passes' median device time at <paramref name="positions"/> positions (ms), NaN with none.</summary>
     internal float MedianMs(int positions) => positions != _positions || _count == 0 ? float.NaN : Median();
@@ -1031,28 +1063,6 @@ internal sealed class PassSpread
         }
 
         return !float.IsNaN(spread) && !float.IsNaN(share) && (1f - TuneTiming.Margin) * share < spread;
-    }
-
-    private float Min()
-    {
-        float least = float.PositiveInfinity;
-        for (int i = 0; i < _count; i++)
-        {
-            least = Math.Min(least, _ms[i]);
-        }
-
-        return least;
-    }
-
-    private float Max()
-    {
-        float most = float.NegativeInfinity;
-        for (int i = 0; i < _count; i++)
-        {
-            most = Math.Max(most, _ms[i]);
-        }
-
-        return most;
     }
 
     private float Median()

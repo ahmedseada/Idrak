@@ -1130,13 +1130,16 @@ internal abstract partial class Tests
               && StepRetimes.Paired([100f, 120f, 105f, 125f, 0, 0, 0, 0, 99f, 110f, 104f, 115f], 2, 2, 8, ratios, out bool apart) == 1 && !apart,
             "Paired: rounds that disagree within the 3 % straddle; a lane faster in both rounds, its passes far apart, does not");
 
-        // The share test: clean passes of 512 positions at 1000 and 1002 ms (a 0.2 % spread); a set opened in pass 5.
+        // The share test: clean passes of 512 positions at 1000, 1004 and 1000 ms (the middle 4 ms off its neighbours'
+        // midpoint: a spread of 0.34 % as a set's paired rounds see it); a set opened in pass 5.
+        float noise = 1.4826f / MathF.Sqrt(1.5f) / MathF.Sqrt(StepRetimes.PassChunks / 2f);
         var spread = new PassSpread();
         Check(float.IsNaN(spread.Spread(512)) && !spread.TooSmall(0, 5, 512, out _, out _), "no clean pass yet: no spread, no test");
         spread.Passed(512, 1000f);
-        Check(float.IsNaN(spread.Spread(512)), "one clean pass: no spread yet");
-        spread.Passed(512, 1002f);
-        Check(Math.Abs(spread.Spread(512) - 0.002f) < 1e-4f && float.IsNaN(spread.Spread(256)), $"two clean passes: their spread {spread.Spread(512)}; none at other positions");
+        spread.Passed(512, 1004f);
+        Check(float.IsNaN(spread.Spread(512)), "two clean passes: no spread yet (a pass against its neighbours' midpoint)");
+        spread.Passed(512, 1000f);
+        Check(Math.Abs(spread.Spread(512) - noise * 4f / 1000f) < 1e-5f && float.IsNaN(spread.Spread(256)), $"three clean passes: their spread {spread.Spread(512)}; none at other positions");
         spread.Opened(0, 5, 2f);                                             // a one-row head: 2 ms a use, once a pass
         spread.Opened(1, 5, 2f);                                             // a layer's product: 2 ms a use, 28 uses a pass
         spread.Opened(2, 5, 10f);                                            // a large product: 10 ms a use, 28 uses
@@ -1151,12 +1154,37 @@ internal abstract partial class Tests
         bool headSmall = spread.TooSmall(0, 5, 512, out float headShare, out _), layerSmall = spread.TooSmall(1, 5, 512, out float layerShare, out _);
         bool largeSmall = spread.TooSmall(2, 5, 512, out float largeShare, out _);
         Check(headSmall && layerSmall && !largeSmall && !spread.TooSmall(3, 5, 512, out _, out _) && !spread.TooSmall(2, 6, 512, out _, out _),
-            $"shares {headShare:P3} and {layerShare:P3} too small for a 0.2 % spread, {largeShare:P3} not; no use time or another pass: no test");
+            $"shares {headShare:P3} and {layerShare:P3} too small for a {spread.Spread(512):P2} spread, {largeShare:P3} not; no use time or another pass: no test");
 
-        // HipRetimes over made-up passes: two clean passes give the spread; the third measures two ties inside it.
+        // The spread is the passes' noise, not their drift: a slow drift of ±20 % (a wave over 64 passes) with no noise
+        // leaves a set with a 25 % share of a pass on whole passes (the passes' range, 0.8 to 1.2, would not); with ±1 %
+        // pass noise it keeps it in nearly every fill; real ±10 % pass-to-pass noise hands it off.
+        PassSpread Drifting(int seed, float amplitude)
+        {
+            var random = new Random(seed);
+            var drifted = new PassSpread();
+            drifted.Opened(0, 1, 250f);                                          // one use of 250 ms in a pass of about 1000
+            for (int k = 0; k < PassSpread.Kept; k++)
+            {
+                float drift = 1f + 0.2f * MathF.Sin(2 * MathF.PI * (k + seed) / 64f);
+                drifted.Passed(512, 1000f * drift * (1f + amplitude * (2 * random.NextSingle() - 1)));
+            }
+
+            return drifted;
+        }
+
+        var still = Drifting(5, 0f);
+        Check(!still.TooSmallNow(0, 512, out float driftShare, out float driftSpread) && driftSpread < 0.002f,
+            $"a ±20 % drift without noise: a {driftShare:P1} share stays on whole passes (spread {driftSpread:P3})");
+        int keptAt1 = Enumerable.Range(0, 100).Count(seed => !Drifting(seed, 0.01f).TooSmallNow(0, 512, out _, out _));
+        int handedAt10 = Enumerable.Range(0, 100).Count(seed => Drifting(seed, 0.10f).TooSmallNow(0, 512, out _, out _));
+        Check(keptAt1 >= 90 && handedAt10 >= 99,
+            $"a ±20 % drift with ±1 % pass noise keeps a 25 % share on whole passes ({keptAt1} of 100 fills); ±10 % pass noise hands it off ({handedAt10} of 100)");
+
+        // HipRetimes over made-up passes: three clean passes give the spread; the fourth measures two ties inside it.
         var retimes = new Idrak.Gpu.Hip.HipRetimes();
         var decided = new List<Idrak.Gpu.Hip.HipRetimes.Decided>();
-        foreach (float ms in new[] { 1000f, 1002f })
+        foreach (float ms in new[] { 1000f, 1002f, 1000f })
         {
             retimes.PassBegins(512, decided);
             retimes.PassEnds(ms, decided);

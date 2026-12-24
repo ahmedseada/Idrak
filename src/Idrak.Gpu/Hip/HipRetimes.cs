@@ -452,7 +452,7 @@ internal sealed class HipRetimes
     private static string ShareText(float share, float spread, int positions) =>
         (float.IsNaN(share) ? "its share of a pass not known yet" : string.Create(CultureInfo.InvariantCulture, $"its share of a pass {100 * share:0.###} %"))
         + (float.IsNaN(spread)
-            ? string.Create(CultureInfo.InvariantCulture, $", the passes' spread not known yet (fewer than two clean passes of {positions} positions)")
+            ? string.Create(CultureInfo.InvariantCulture, $", the passes' spread not known yet (fewer than three clean passes of {positions} positions)")
             : string.Create(CultureInfo.InvariantCulture, $", the passes' spread {100 * spread:0.###} %"));
 
     // A segment set's decision in CUDA's log's words: its groups of uses, each lane's median group's device time a sample and

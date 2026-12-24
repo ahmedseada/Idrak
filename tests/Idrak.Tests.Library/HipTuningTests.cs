@@ -700,7 +700,7 @@ internal abstract partial class Tests
                   && n.Note.Contains("tested again at each clean pass's end", StringComparison.Ordinal)),
             $"opened in a pass that held its measurement: no spread to test them, said so ({string.Join(" | ", notes.Select(n => n.Note))})");
 
-        // Clean passes: a's lane 2 runs a pass in 100 ms, its lane 5 in 110 ms. After the second clean pass gives a spread, b
+        // Clean passes: a's lane 2 runs a pass in 100 ms, its lane 5 in 110 ms. After the third clean pass gives a spread, b
         // (still waiting: a takes the passes) is tested again, its share far below the spread: its uses' segments then.
         int bAt = -1, passes = 0;
         for (; passes < 16 && retimes.Undecided > 0 && table.TryKnown(a, [2, 5], out _) && StepRetimes.IsPassCode(codeA, out _); passes++)
@@ -728,7 +728,7 @@ internal abstract partial class Tests
             }
         }
 
-        Check(bAt == 1, $"b to its uses' segments at the second clean pass's end, not after a's passes (pass {bAt})");
+        Check(bAt == 2, $"b to its uses' segments at the third clean pass's end (the first a spread is known at), not after a's passes (pass {bAt})");
         Check(table.TryKnown(a, [2, 5], out int aLane) && aLane == 2, $"a decided over its whole passes, the 100 ms lane ({aLane} after {passes + 1} passes)");
 
         // A tie whose lanes' passes the passes cannot tell apart (a table of its own: no spread when it opens) gives up after
@@ -762,8 +762,10 @@ internal abstract partial class Tests
         spread.Opened(0, 1, 1f);
         spread.Passed(64, 100f);
         spread.Passed(64, 104f);
-        Check(!spread.TooSmall(0, 2, 64, out _, out _) && spread.TooSmallNow(0, 64, out float share, out float spreadNow) && Math.Abs(share - 1f / 102f) < 1e-4f
-              && Math.Abs(spreadNow - 4f / 102f) < 1e-4f && !spread.TooSmallNow(0, 32, out _, out _),
+        spread.Passed(64, 100f);
+        float noise = 1.4826f / MathF.Sqrt(1.5f) / MathF.Sqrt(StepRetimes.PassChunks / 2f);
+        Check(!spread.TooSmall(0, 2, 64, out _, out _) && spread.TooSmallNow(0, 64, out float share, out float spreadNow) && Math.Abs(share - 1f / 100f) < 1e-4f
+              && Math.Abs(spreadNow - noise * 4f / 100f) < 1e-4f && !spread.TooSmallNow(0, 32, out _, out _),
             "TooSmallNow tests at any pass of the set's positions, TooSmall only in the pass it opened in");
     }
 
