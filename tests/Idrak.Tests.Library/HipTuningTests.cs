@@ -27,6 +27,7 @@ internal abstract partial class Tests
         ("hip tuning: a tie a process leaves open (OpenTies: a short run decides few) is saved as its winner beside an open line (its lanes, how it was re-timed, a use's time, its re-openings); the next process re-opens it at its first use, no new measurement, the winner standing, decides it over its passes and saves the decision (the line gone); a tie no use asks is carried, counted once a process, and the save of the third process in a row that does not ask it drops it, its winner kept (an asked one carried by none); one 3 processes re-opened without deciding is dropped, its winner kept; an older file reads as before and an older reader takes the winner", HipOpenTies),
         ("hip tuning: a decoding step's tie used once a step (a model's head, TieRetime.Step) takes its samples among the step's other ties: unused for PassRetimes.StepStale points before its own gap between uses is known, then four times that gap (at least Stale), so the step's other ties' points between two of its uses do not settle it with no sample; one the steps stop reaching is settled after that and its log says so", HipStepTieOnceAStep),
         ("hip tuning: a decoding step's tie measured in a step is pending from its measuring ask (no recording takes the steps before its first use), a set the steps stop reaching goes unused by the device's launches (PassRetimes.StepStaleLaunches, then four of its gaps) so it never holds recording off for good, and a step refused recording is stale once the recording epoch moves; played end to end: measured in the first step, its uses taken in the steps run as they are, decided, then recorded within the same generation", HipStepTieRecordedAfter),
+        ("hip tuning: a decoding step's tie's launch bound counts the steps' own launches (StepLaunchClock: a measurement's left out): a head opened at its measuring ask stays pending through 20000 launches of the step's other measurements and takes its next use, which the raw count would have settled with none; real step launches past the bound still settle it", HipStepTieMeasuredLaunches),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -1065,6 +1066,69 @@ internal abstract partial class Tests
         graph?.Dispose();
         Check(recordedAt > 0 && table.TryKnown(head, lanes, out int kept) && kept == 233 && how.Contains("groups of its uses A B B A", StringComparison.Ordinal),
             $"measured in the first step, its uses taken in {asLanes} steps run as they are, decided ({how}), then recorded at step {recordedAt} of the same generation");
+    }
+
+    // HipRetimes over a played device: the head opened at the end of the prompt pass (its measurement's ask), then decoding
+    // step 1 measures its other choices (each a span of timed launches) and opens a layer product's tie, used at a later layer.
+    internal static void HipStepTieMeasuredLaunches(Device device)
+    {
+        if (!FirstRun(nameof(HipStepTieMeasuredLaunches)))
+        {
+            return;
+        }
+
+        _ = device;
+        var identity = new TuningIdentity("test device", "test runtime", "test build");
+        var head = new TuneKey(TuneOp.ProductRoute, 7000, 1, 151936, 2048);
+        var layer = head with { B = 6144 };
+        int[] lanes = [216, 902, 1717];
+        long bound = Idrak.Abstraction.Devices.PassRetimes.StepStaleLaunches;
+
+        // Plays one run: `measured` launches of the step's other measurements (or, with `measuredSpan` false, the step's own
+        // launches) between the head's ask and its next use; `clocked` the step clock HIP passes, else the raw count.
+        (bool Pending, bool Undecided, bool Used) Play(long between, bool measuredSpan, bool clocked)
+        {
+            var retimes = new HipTuningTable(identity, null).Retimes;
+            var clock = new StepLaunchClock();
+            var played = new FakePassClock();
+            var decided = new List<HipRetimes.Decided>();
+            long raw = 1000;
+            long Step() => clocked ? clock.At(raw) : raw;
+
+            clock.Began(raw);                                                // the head's own measurement
+            raw += 3000;
+            int headCode = retimes.Open(head, lanes, wholePasses: false, stepSized: true, launches: Step());
+            clock.Ended(raw);
+
+            if (measuredSpan)
+            {
+                clock.Began(raw);                                            // step 1's other choices measured
+            }
+
+            raw += between;                                                  // (or, unmeasured, the step's own work)
+            int layerCode = retimes.Open(layer, [3, 4], wholePasses: false, stepSized: true);   // a layer product's tie, asked from its first use
+            if (measuredSpan)
+            {
+                clock.Ended(raw);
+            }
+
+            bool pending = retimes.PendingAt(Step(), steps: true);          // the head's alone: the layer's is not reached yet
+            raw += 50;
+            retimes.Use(layerCode, raw, played, decided, stepLaunches: Step()); // a later layer's use: the sets ready decided
+            bool undecided = retimes.IsUndecided(headCode);
+            raw += 50;
+            int lane = retimes.Use(headCode, raw, played, decided, stepLaunches: Step());
+            return (pending, undecided, undecided && lanes.Contains(lane) && retimes.IsUndecided(headCode));
+        }
+
+        var kept = Play(20000, measuredSpan: true, clocked: true);
+        Check(kept.Pending && kept.Undecided && kept.Used,
+            $"20000 measurement launches between the head's ask and its next use: still pending ({kept.Pending}), undecided ({kept.Undecided}), the use taken ({kept.Used})");
+        var unclocked = Play(20000, measuredSpan: true, clocked: false);
+        Check(!unclocked.Undecided, "on the raw launch count the same play settles it before its use (as the laptop's fresh run did)");
+        var reached = Play(bound + 1000, measuredSpan: false, clocked: true);
+        Check(!reached.Undecided && !reached.Pending,
+            $"{bound + 1000} of the steps' own launches past its ask with no use: settled, no longer pending (the steps no longer reaching it)");
     }
 
     internal static void HipColdTimings(Device device)

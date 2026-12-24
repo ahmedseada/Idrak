@@ -184,7 +184,7 @@ internal sealed class HipRetimes
     /// <see cref="NoHold"/>): an undecided segment set that has that lane among its own takes no sample and runs it
     /// (PassRetimes.Hold: a choice its composition asks is still re-timed, and samples here first).
     /// </summary>
-    internal int Use(int code, long launches, IPassClock? clock, List<Decided> decided, int hold = NoHold)
+    internal int Use(int code, long launches, IPassClock? clock, List<Decided> decided, int hold = NoHold, long stepLaunches = -1)
     {
         ArgumentNullException.ThrowIfNull(decided);
         lock (_gate)
@@ -216,10 +216,10 @@ internal sealed class HipRetimes
             }
 
             int lane = hold != NoHold && set.Decided < 0 && Array.IndexOf(set.Lanes, hold) >= 0
-                ? _sets.Hold(index, launches, clock, hold)
-                : _sets.Use(index, launches, clock);
+                ? _sets.Hold(index, launches, clock, hold, stepLaunches)
+                : _sets.Use(index, launches, clock, stepLaunches);
             _sets.Drain(clock);
-            for (int ready; (ready = _sets.Ready(launches)) >= 0;)
+            for (int ready; (ready = _sets.Ready(stepLaunches >= 0 ? stepLaunches : launches)) >= 0;)
             {
                 var means = new float[_sets[ready].Lanes.Length];
                 var scores = new float[_sets[ready].Lanes.Length];
@@ -480,4 +480,43 @@ internal sealed class HipRetimes
           + string.Join(", ", set.Lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us")))
           + ", " + set.RelativeText(scores))
         + "; " + set.CostText();
+}
+
+/// <summary>
+/// The launches a decoding step's tie's launch bound counts (PassRetimes.Unused): the device's launches less those its
+/// measurements spent, so a measurement's timed runs (thousands of launches for a step's first choices) do not settle a
+/// tie the steps still reach before its next use. Each measurement's span is counted from <see cref="Began"/> to
+/// <see cref="Ended"/> (under its table's Measuring lock); while one runs, the clock stands at its start. Pure: the
+/// device's launch counts are handed in.
+/// </summary>
+internal sealed class StepLaunchClock
+{
+    private long _measured, _from = -1;
+    private int _depth;
+
+    /// <summary>A measurement begins, the device having had <paramref name="launches"/> launches (one inside another counts once).</summary>
+    internal void Began(long launches)
+    {
+        if (_depth++ == 0)
+        {
+            Volatile.Write(ref _from, launches);
+        }
+    }
+
+    /// <summary>The measurement ends at <paramref name="launches"/>: its launches left out from here on.</summary>
+    internal void Ended(long launches)
+    {
+        if (_depth > 0 && --_depth == 0)
+        {
+            Interlocked.Add(ref _measured, launches - Volatile.Read(ref _from));  // first: a reader between the two sees the clock behind, never ahead
+            Volatile.Write(ref _from, -1);
+        }
+    }
+
+    /// <summary>The steps' own launches at the device's <paramref name="launches"/>.</summary>
+    internal long At(long launches)
+    {
+        long from = Volatile.Read(ref _from);
+        return (from >= 0 ? from : launches) - Volatile.Read(ref _measured);
+    }
 }

@@ -71,8 +71,12 @@ internal sealed unsafe partial class HipBackend
         return found;
     }
 
-    // The launches issued on the stream (a pass's points are marked where a launch came since the last).
+    // The launches issued on the stream (a pass's points are marked where a launch came since the last), and the steps' own
+    // of them (its measurements' left out: a decoding step's tie's launch bound, PassRetimes.Unused).
     private long _launches;
+    private readonly StepLaunchClock _stepClock = new();
+
+    private long StepLaunches => _stepClock.At(Volatile.Read(ref _launches));
 
     // A grouped product's shared point (GroupPoint): the launch its asks take, and the thread running it (0: none open).
     private long _groupPoint;
@@ -166,7 +170,7 @@ internal sealed unsafe partial class HipBackend
             MakeCurrent();
             _decided.Clear();
             long at = PointOf(Volatile.Read(ref _launches), _groupPoint, Volatile.Read(ref _groupThread), Environment.CurrentManagedThreadId);
-            int lane = retimes.Use(code, at, _passClock, _decided, hold);
+            int lane = retimes.Use(code, at, _passClock, _decided, hold, StepLaunches);
             KeepDecided();
             return lane;
         }
@@ -192,7 +196,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         return Tuning.Retimes.Open(key, tie.Lanes, wholePasses: tie.Kind == OpenTieKind.Passes && !PassesHidden, tie.RunMs,
-            stepSized: tie.Kind == OpenTieKind.StepSegments, launches: Volatile.Read(ref _launches));
+            stepSized: tie.Kind == OpenTieKind.StepSegments, launches: StepLaunches);
     }
 
     private int RetimeHeld(int code) => TakeTurn(code, Split);
@@ -266,13 +270,13 @@ internal sealed unsafe partial class HipBackend
     internal static readonly bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
     /// <summary>Whether a tie is still re-timed in the real pass or over prompt passes (a bench's fill runs on while one is).</summary>
-    public override bool ChoicesOpen => Autotune && Tuning.Retimes.PendingAt(Volatile.Read(ref _launches), steps: false);
+    public override bool ChoicesOpen => Autotune && Tuning.Retimes.PendingAt(StepLaunches, steps: false);
 
     /// <summary>
     /// Whether a decoding step's tie (a step-sized product's segment set, timed in the decoding steps) is still undecided:
     /// a fill decodes for it (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
     /// </summary>
-    public override bool StepChoicesOpen => Autotune && Tuning.Retimes.PendingAt(Volatile.Read(ref _launches), steps: true);
+    public override bool StepChoicesOpen => Autotune && Tuning.Retimes.PendingAt(StepLaunches, steps: true);
 
     /// <summary>
     /// A prompt's pass begins: the whole-pass set the passes time (one the latest pass did not ask decided with what it has)

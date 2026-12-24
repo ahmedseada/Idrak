@@ -121,8 +121,10 @@ internal sealed unsafe partial class HipBackend
             }
 
             // Counted and reported as CUDA's and Vulkan's tunings are (Backend.TuningMeasurements, TuningCompleted): a step
-            // that measured is cold (rule 76).
+            // that measured is cold (rule 76). Its launches are left out of the steps' own (StepLaunchClock: a decoding step's
+            // tie's launch bound).
             long began = TuningBegan();
+            _stepClock.Began(Volatile.Read(ref _launches));
             try
             {
                 int attempts = BusyCheck ? TuneTiming.BusyAttempts : 1, chosen = candidates[Math.Max(formula, 0)];
@@ -137,6 +139,7 @@ internal sealed unsafe partial class HipBackend
             }
             finally
             {
+                _stepClock.Ended(Volatile.Read(ref _launches));
                 TuningMeasured(key.Op.ToString(), candidates.Length, began);
             }
         }
@@ -171,7 +174,7 @@ internal sealed unsafe partial class HipBackend
         // test reads (PassSpread).
         int value = busy is null && retime && tied is { Count: > 1 }
             ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized,
-                Volatile.Read(ref _launches))
+                StepLaunches)
             : chosen;
         if (busy is null)
         {

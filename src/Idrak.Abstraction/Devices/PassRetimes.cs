@@ -531,8 +531,10 @@ internal sealed class PassRetimes
     /// A use of set <paramref name="index"/> in the pass, the device having had <paramref name="launches"/> launches: marks
     /// a point where a launch came since the last one (closing the segment before it), takes the set's sample there, and
     /// returns the lane to run. A use again at the set's own latest point (no launch since) runs the same lane, untaken.
+    /// <paramref name="stepLaunches"/> (−1: <paramref name="launches"/>): the launches a decoding step's set's launch bound
+    /// counts (<see cref="Unused"/>: HIP's, its measurements' launches left out).
     /// </summary>
-    internal int Use(int index, long launches, IPassClock clock)
+    internal int Use(int index, long launches, IPassClock clock, long stepLaunches = -1)
     {
         var set = this[index];
         if (launches != _markedAt || _recorded == 0)
@@ -545,7 +547,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        set.UsedAtPoint(point, launches);
+        set.UsedAtPoint(point, stepLaunches >= 0 ? stepLaunches : launches);
         int at = Slot(point);
         if (Alone && set.Decided < 0)
         {
@@ -596,9 +598,9 @@ internal sealed class PassRetimes
     /// first, and the set samples once it is decided, timing the composition the step then runs). The point is marked as
     /// <see cref="Use"/> marks it, and the set stays pending and is kept from going stale (<see cref="Ready"/>), its places
     /// learnt (<see cref="TieRetime.Period"/>); a sample it had begun is taken again later. A use again at the same point runs
-    /// the same lane.
+    /// the same lane. <paramref name="stepLaunches"/>: <see cref="Use"/>'s.
     /// </summary>
-    internal int Hold(int index, long launches, IPassClock clock, int lane)
+    internal int Hold(int index, long launches, IPassClock clock, int lane, long stepLaunches = -1)
     {
         var set = this[index];
         if (launches != _markedAt || _recorded == 0)
@@ -611,7 +613,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        set.UsedAtPoint(point, launches);
+        set.UsedAtPoint(point, stepLaunches >= 0 ? stepLaunches : launches);
         if (set.CycleLeft > 0)
         {
             set.Refuse(set.CycleSample);                                   // a sample begun over its places: taken again
