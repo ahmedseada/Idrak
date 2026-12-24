@@ -15,7 +15,7 @@ internal abstract partial class Tests
         ("vulkan runtime: a GPU another provider reaches (same UUID) is found by UUID (first match; none for an empty or unknown UUID)", VulkanSameGpuByUuid),
         ("vulkan runtime: devices are numbered by what they report (type, then UUID), whatever order the loader lists them in", VulkanDeviceOrder),
         ("vulkan runtime: mapped memory, staging and page sizes come from the reported heaps and limits", VulkanSizesFromReport),
-        ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the choice compares what a step pays (its inputs' upload, the device's reads, its output's download, one measured quantity), candidates within 3% of the fastest step tie (re-timed head to head), whatever their bandwidths or order", VulkanMappedByDeviceType),
+        ("vulkan runtime: storage memory candidates come from the reported heaps (host memory only on shared-memory devices, listed a second time on it when larger than their own); the choice compares what a step pays (its inputs' upload, the device's reads, its output's download, one measured quantity), candidates within 3% of the fastest step (or the measurement's own spread past it) tie (re-timed head to head; staging out of a tie with a mapped memory), whatever their bandwidths or order", VulkanMappedByDeviceType),
         ("vulkan runtime: descriptor mode, batch size and batches in flight are measured at start (the descriptor mode by a dispatch's host and device time, a tie within 3% re-timed head to head, neither mode the default), cached per device and driver, overridable; the storage memory kept is the fastest step's or one tied with it", VulkanRuntimeMeasured),
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
         ("vulkan runtime: the pipeline cache file is read back as written, and refused and deleted where it is another device's (foreign), another driver's (stale), cut short, changed on disk, of another format, past its bound or its driver header is not the device's; it lies beside the tuning cache, off with IDRAK_VULKAN_PIPELINE_CACHE=0", d => { CpuOnly(d); VulkanPipelineCacheFileChecks(); }),
@@ -428,13 +428,13 @@ internal abstract partial class Tests
         VulkanBackend.StorageTiming[] measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470)];
         Check(Ties(measured) == "0", $"APU: the faster step (the device's reads) alone ({Ties(measured)})");
         measured = [T(Staging, 39, 6.3, 330), T(MappedCached, 27, 12.2, 470), T(MappedUncached, 38.2, 9, 334)];
-        Check(Ties(measured) == "0 2", $"within 3% of the fastest step: a tie, the fastest first, whatever the uploads ({Ties(measured)})");
+        Check(Ties(measured) == "2", $"within 3% of the fastest step: a tie, whatever the uploads, staging out of it beside a mapped memory (its copies wait for the whole queue) ({Ties(measured)})");
         measured = [T(Staging, 10, 2, 900), T(MappedDevice, 10, 8, 700)];
         Check(Ties(measured) == "1", $"the same memory (a CPU driver): the step that uploads faster is the faster step ({Ties(measured)})");
         measured = [T(Staging, 10, 5, 500), T(MappedDevice, 10, 5, 500)];
-        Check(Ties(measured) == "0 1", $"equal steps: a tie, not the earlier candidate ({Ties(measured)})");
+        Check(Ties(measured) == "1", $"equal steps: a tie, not the earlier candidate; staging out of it beside a mapped memory ({Ties(measured)})");
         measured = [T(Staging, 500, 12, 40), T(MappedDevice, 498, 10, 39.5)];
-        Check(Ties(measured) == "1 0", $"resizable BAR: a tie, the faster step first ({Ties(measured)})");
+        Check(Ties(measured) == "1", $"resizable BAR: a tie, staging out of it beside the mapped device memory ({Ties(measured)})");
         Check(VulkanBackend.StorageTies([], ties) == 0 && VulkanBackend.StorageTies([T(Staging, 1, 1, 0)], ties) == 0, "nothing measured: none");
 
         // The timings as the cache keeps them, read back.

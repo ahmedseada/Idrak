@@ -220,7 +220,15 @@ internal sealed unsafe partial class VulkanBackend
     /// (<see cref="TuneTiming.Margin"/>) of it, by step; one member: the choice; more: re-timed head to head on the same
     /// quantity. A candidate not measured (no step) is none. 0 for none.
     /// </summary>
-    internal static int StorageTies(IReadOnlyList<StorageTiming> timings, Span<int> into)
+    internal static int StorageTies(IReadOnlyList<StorageTiming> timings, Span<int> into) => StorageTies(timings, 0f, into);
+
+    /// <summary>
+    /// The tie set as <see cref="StorageTies(IReadOnlyList{StorageTiming}, Span{int})"/>, within <paramref name="spread"/> of
+    /// the fastest step (the measurement's own spread where it passes 3 %: a step's rounds that scatter wider than the
+    /// candidates differ decide nothing), then without the staging candidate where a mapped one ties (staging's copies wait
+    /// for the whole queue each, which a fill and a load pay for; the mapped ones wait for their storage alone).
+    /// </summary>
+    internal static int StorageTies(IReadOnlyList<StorageTiming> timings, float spread, Span<int> into)
     {
         var steps = new float[timings.Count];
         bool any = false;
@@ -230,7 +238,42 @@ internal sealed unsafe partial class VulkanBackend
             any |= timings[i].Step > 0;
         }
 
-        return any ? TuneTiming.TieSet(steps, TuneTiming.Margin, into) : 0;
+        int members = any ? TuneTiming.TieSet(steps, Math.Min(TuneTiming.Margin, 1f / (1f + Math.Max(0f, spread))), into) : 0;   // a factor: within 3 %, or the spread
+        bool mapped = false;
+        for (int i = 0; i < members; i++)
+        {
+            mapped |= timings[into[i]].Kind != StorageMemory.Staging;
+        }
+
+        int kept = 0;
+        for (int i = 0; i < members; i++)
+        {
+            if (!mapped || timings[into[i]].Kind != StorageMemory.Staging)
+            {
+                into[kept++] = into[i];
+            }
+        }
+
+        return kept;
+    }
+
+    /// <summary>The spread of a measurement's rounds: the widest of the candidates' interquartile range over its median (0 for fewer than 4 rounds).</summary>
+    internal static float StepSpread(IEnumerable<IReadOnlyList<double>> rounds)
+    {
+        float widest = 0;
+        foreach (var each in rounds)
+        {
+            if (each.Count < 4)
+            {
+                continue;
+            }
+
+            var sorted = each.Order().ToArray();
+            double median = Median([.. sorted]), q1 = sorted[sorted.Length / 4], q3 = sorted[3 * sorted.Length / 4];
+            widest = Math.Max(widest, median > 0 ? (float)((q3 - q1) / median) : 0);
+        }
+
+        return widest;
     }
 
     /// <summary>Timings as the cache keeps them: "kind=device/upload/download/step" separated by commas (GB/s, the step in µs).</summary>
@@ -318,9 +361,9 @@ internal sealed unsafe partial class VulkanBackend
             return;                                                        // already in use since the start
         }
 
-        var timings = MeasureStorage(out var measured);
+        var timings = MeasureStorage(out var measured, out float spread);
         Span<int> tie = stackalloc int[Math.Max(1, timings.Count)];
-        int members = StorageTies(timings, tie);
+        int members = StorageTies(timings, spread, tie);                   // the measurement's spread its band (VulkanBackend.StorageTies)
         int chosen = members > 0 ? tie[0] : -1;
         double[]? retimed = null;
         if (members > 1)
@@ -461,7 +504,7 @@ internal sealed unsafe partial class VulkanBackend
     // steps in turns A B B A). A candidate whose memory runs out is left out. Leaves no storage, page or staging buffer
     // behind, and resets the dispatch counters. `measured`: the candidate of each timing, in its order (StorageMemory
     // order).
-    private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured)
+    private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured, out float spread)
     {
         using var quiet = DeviceException.Handled();                // a candidate that fails is left out
         var data = StepData();
@@ -533,6 +576,7 @@ internal sealed unsafe partial class VulkanBackend
         // In candidate order.
         found.Sort((a, b) => a.Timing.Kind.CompareTo(b.Timing.Kind));
         measured = [.. found.Select(f => f.Candidate)];
+        spread = StepSpread(Enumerable.Range(0, n).Where(c => !failed[c] && step[c].Count > 0).Select(c => (IReadOnlyList<double>)step[c]));
         return [.. found.Select(f => f.Timing)];
     }
 

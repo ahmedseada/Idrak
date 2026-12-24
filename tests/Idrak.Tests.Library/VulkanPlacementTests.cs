@@ -11,7 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanPlacementGroup =
     [
-        ("vulkan placement: long-lived storages take the measured memory the device reads fastest (an integrated device's unmapped staging over its mapped host-cached memory), memories within 3 % of it a tie (a discrete card's device-local memory, mapped and not), which keeps the other storages' memory where it holds it and is otherwise re-timed head to head, none of their own where that is the other storages' memory or nothing was measured; IDRAK_VULKAN_WEIGHT_STORAGE names one where the device offers it (same: with the other storages), else the measured choice", VulkanPlacementChoice),
+        ("vulkan placement: long-lived storages take the measured memory the device reads fastest (an integrated device's unmapped staging over its mapped host-cached memory), memories within 3 % of it a tie (a discrete card's device-local memory, mapped and not), which keeps the other storages' memory where it holds it and is otherwise re-timed head to head, none of their own where that is the other storages' memory or nothing was measured; IDRAK_VULKAN_WEIGHT_STORAGE names one where the device offers it (same: with the other storages), else the measured choice; the step storages' tie band the measurement's own spread past 3 %, staging out of a tie with a mapped memory", VulkanPlacementChoice),
         ("vulkan placement: on the device: storages made in a long-lived scope live in the long-lived memory (mapped or not as it is; those under its smallest, in the storages' own) and others in the storages' own, each kind's freed blocks reused only by its own kind; a storage's values and a stored product's outputs (a few rows and a prompt's) the same bits wherever the weight lives; a setting naming a memory the device does not offer is said; on Vulkan devices", VulkanPlacementOnDevice),
     ];
 
@@ -40,6 +40,18 @@ internal abstract partial class Tests
             "a discrete card's device-local memory, mapped and not, 1.2 % apart: a tie re-timed head to head");
         Check(VulkanBackend.PlacementTies(measured, [new(MappedCached, 1)], tie) == 1 && tie[0] == 1, "only what the device offers ties");
         Check(VulkanBackend.PlacementTies([], apu, tie) == 0, "nothing measured: no tie set");
+
+        // The step storages' pick: the band the measurement's own spread where it passes 3 %; staging out of a tie a mapped
+        // candidate is in (its copies wait for the whole queue: fills and loads pay for it).
+        VulkanBackend.StorageTiming[] system = [new(Staging, 36.42, 6.61, 5.82, 2927), new(MappedCached, 33.64, 6.08, 5.16, 3231), new(MappedUncached, 28.62, 14.54, 4.82, 3554)];
+        Check(VulkanBackend.StorageTies(system, 0.12f, tie) == 1 && system[tie[0]].Kind == MappedCached,
+            "an integrated device's system memory, staging 10 % ahead in rounds scattered 12 %: a tie, mapped host-cached memory kept");
+        Check(VulkanBackend.StorageTies(system, 0.01f, tie) == 1 && system[tie[0]].Kind == Staging, "rounds scattered under 3 %: staging 10 % ahead is the pick");
+        Check(VulkanBackend.StorageTies([new(Staging, 37.76, 6.38, 5.31, 2911.6), new(MappedCached, 32.35, 14.6, 10.53, 50), new(MappedUncached, 31.59, 15.45, 4.87, 3230.1)], 0.2f, tie) == 1
+              && tie[0] == 1, "mapped host-cached memory 58 times faster a step: the pick, whatever the spread");
+        Check(VulkanBackend.StorageTies([new(Staging, 967.92, 13.84, 12.14, 167.6)], 0.5f, tie) == 1 && tie[0] == 0, "staging alone: the pick");
+        Check(Math.Abs(VulkanBackend.StepSpread([[100.0, 110, 120, 130, 140]]) - 20f / 120f) < 1e-4f && VulkanBackend.StepSpread([[1.0, 2, 3]]) == 0,
+            "the spread: the interquartile range over the median, none under 4 rounds");
         VulkanBackend.StorageTiming[] discrete = [new(Staging, 967.92, 13.84, 12.14, 167.6), new(MappedDevice, 946.97, 22.78, 11.66, 126.4)];
         Check(VulkanBackend.TieKeepsStorages(discrete, [new(Staging, 1), new(MappedDevice, 4)], MappedDevice),
             "a discrete card's mapped device memory in the tie with its staging (2 % apart): long-lived storages stay with the other storages");
