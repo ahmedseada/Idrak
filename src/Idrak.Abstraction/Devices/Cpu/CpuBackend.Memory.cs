@@ -64,6 +64,11 @@ internal sealed partial class CpuBackend
             return given();
         }
 
+        if (s_hostAvailableSetting is { } set)
+        {
+            return set;                                                    // IDRAK_HOST_AVAILABLE_MB (diagnostics)
+        }
+
         if (OperatingSystem.IsWindows())
         {
             var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
@@ -82,6 +87,40 @@ internal sealed partial class CpuBackend
 
     /// <summary>Tests: what <see cref="HostAvailable"/> reports instead of the host's reading (null: the host's).</summary>
     internal static Func<long>? HostAvailableForTests;
+
+    // IDRAK_HOST_AVAILABLE_MB (diagnostics: a host of that much memory left, to reproduce a smaller machine's room).
+    private static readonly long? s_hostAvailableSetting =
+        long.TryParse(Environment.GetEnvironmentVariable("IDRAK_HOST_AVAILABLE_MB"), NumberStyles.Integer, CultureInfo.InvariantCulture, out long mib) && mib >= 0 ? mib << 20 : null;
+
+    /// <summary>
+    /// The host's memory in all, read as <see cref="HostAvailable"/> reads what is left: on Windows its physical memory
+    /// (GlobalMemoryStatusEx), on Linux and Android the system's or the process's control group's
+    /// (<see cref="SystemMemoryReport.ProcessTotal"/>), elsewhere <see cref="Memory"/>'s total.
+    /// </summary>
+    internal static long HostTotal()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+            if (GlobalMemoryStatusEx(ref status))
+            {
+                return (long)Math.Min(status.TotalPhys, long.MaxValue);
+            }
+        }
+        else if (SystemMemory.Read().ProcessTotal is { } total)
+        {
+            return total;
+        }
+
+        return Memory.Total;
+    }
+
+    /// <summary>
+    /// What a device whose storages are the host's leaves free of the host's memory (ComputeResources.HostMemoryReserve, else
+    /// an eighth of <see cref="HostTotal"/>), at least <paramref name="deviceReserve"/>, the device's own reserve.
+    /// </summary>
+    internal static long HostReserve(long deviceReserve) =>
+        Math.Max(deviceReserve, ComputeResources.HostMemoryReserve ?? HostTotal() / 8);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryStatusEx

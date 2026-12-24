@@ -393,6 +393,15 @@ public static class ComputeResources
     public static long? GpuMemoryReserve { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_RESERVE_MB");
 
     /// <summary>
+    /// The host's memory left free (its physical memory and the commit the system can still charge) by a device whose
+    /// storages are mapped into the process (an integrated device's system memory, a mapped heap): a measurement that would
+    /// leave less free on the host takes a lighter path (Vulkan's prompt measurement leaves out the splits of k whose
+    /// partial sums would). Null (the default): an eighth of the host's memory, at least the device's own reserve;
+    /// IDRAK_HOST_MEMORY_RESERVE_MB sets it in MiB (0: the device's reserve alone).
+    /// </summary>
+    public static long? HostMemoryReserve { get; set; } = EnvironmentMebibytes("IDRAK_HOST_MEMORY_RESERVE_MB");
+
+    /// <summary>
     /// The least <see cref="GpuMemoryReserve"/> keeps free on a CUDA, Vulkan or HIP device (its share, a sixteenth, where that is
     /// more). Null (the default): measured on the device, what its driver took for the backend beyond Idrak's own allocations
     /// while it opened the device and loaded or ran its first kernels (Vulkan's where the driver reports its memory budget;

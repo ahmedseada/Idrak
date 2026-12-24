@@ -683,14 +683,16 @@ internal sealed unsafe partial class VulkanBackend
         TuneWithScratch(key, WithinRoom(key, candidates, kernels, m, n, k), 0, [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
             partsOf: s => new VulkanParts(m, "rows", static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
 
-    // The candidates a prompt measurement times: those whose partial sums (a split of k: planes · m · n floats, PartialSums)
-    // fit the room the device has now (IMemoryReport.ReportAvailableMemory: what the driver's memory budget leaves this
-    // process, less the reserve, or the heap less what is in use and the reserve where the budget is not reported), and,
-    // where the storages are mapped into the process (UnifiedMemory: an integrated device's system memory, a mapped
-    // heap), the room the host has as well (CpuBackend.HostAvailable: the physical memory and the commit the system can
-    // still give, less the same reserve): a mapped heap's budget can stand far above what the system can commit. A split
-    // past either could not run in real use: it is left out of the measurement, logged (IDRAK_TUNE_LOG). The first
-    // candidate (the whole of k) always stays; the key and the lanes offered are as they were.
+    // The candidates a prompt measurement times: those that fit the room the device has now (IMemoryReport.ReportAvailableMemory:
+    // what the driver's memory budget leaves this process, less the reserve, or the heap less what is in use and the reserve
+    // where the budget is not reported), and, where the storages are mapped into the process (UnifiedMemory: an integrated
+    // device's system memory, a mapped heap), the room the host has as well (CpuBackend.HostAvailable: the physical memory
+    // and the commit the system can still give, less the host's reserve, CpuBackend.HostReserve): a mapped heap's budget can
+    // stand far above what the system can commit. A candidate over splits of k needs its partial sums (planes · m · n
+    // floats, PartialSums) on top of what the measurement itself holds while it runs (MeasurementHoldings: the scratch
+    // output, x's digits or terms, the cold timing's read past the L2); one whose need passes the room could not run in real
+    // use either: it is left out of the measurement, reported (Telemetry.DeviceFailed, shown with -v) and logged
+    // (IDRAK_TUNE_LOG). The first candidate (the whole of k) always stays; the key and the lanes offered are as they were.
     private int[] WithinRoom(VulkanTuneKey key, int[] candidates, PromptKernels kernels, int m, int n, int k)
     {
         if (((IMemoryReport)this).ReportAvailableMemory() is not { } room)
@@ -698,40 +700,53 @@ internal sealed unsafe partial class VulkanBackend
             return candidates;
         }
 
-        long device = room;
+        long device = room, host = -1;
         if (UnifiedMemory)
         {
-            room = Math.Min(room, Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - MemoryReserve));
+            host = Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - Idrak.Abstraction.Devices.Cpu.CpuBackend.HostReserve(MemoryReserve));
+            room = Math.Min(room, host);
         }
 
-        var (kept, left) = KeepWithinRoom(candidates, choice => PartialSumsBytes(choice, kernels, m, n, k), room);
+        long holdings = MeasurementHoldings(m, n, k);
+        var (kept, left) = KeepWithinRoom(candidates, choice => PartialSumsBytes(choice, kernels, m, n, k), holdings, room);
         if (left.Length == 0)
         {
             return candidates;
         }
 
+        static string MiB(long bytes) => (bytes / 1048576.0).ToString("F0", CultureInfo.InvariantCulture) + " MiB";
+        string sums = string.Join(", ", left.Select(c => MiB(PartialSumsBytes(c, kernels, m, n, k))).Distinct());
+        string message = string.Create(CultureInfo.InvariantCulture, $"a prompt product's measurement ({m}x{k}->{n}) leaves out {left.Length} of its splits of k: ")
+            + $"their partial sums of {sums} and the measurement's own {MiB(holdings)} pass the room, {MiB(room)} (the device's {MiB(device)}"
+            + (host >= 0 ? $", the host's {MiB(host)} after its reserve)" : ")");
+        Idrak.Abstraction.Diagnostics.Telemetry.DeviceFailed(new Idrak.Abstraction.Diagnostics.DeviceFailed("vulkan", host >= 0 ? "IDRAK_HOST_MEMORY_RESERVE_MB" : "IDRAK_GPU_MEMORY_RESERVE_MB", message, RetriedOnHost: false,
+            Hint: "the splits left out are not timed; the product runs over the lanes that fit"));
         if (LogTuning)
         {
-            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (left out of the measurement: {string.Join(" ", left)}, their partial sums of "
-                + $"{string.Join(", ", left.Select(c => $"{PartialSumsBytes(c, kernels, m, n, k) / 1048576.0:F0} MiB"))} past the room, {room / 1048576.0:F0} MiB: the device's "
-                + $"{device / 1048576.0:F0} MiB{(UnifiedMemory ? $", the host's {Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - MemoryReserve) / 1048576.0:F0} MiB after the reserve" : "")})"));
+            Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({message}: {string.Join(" ", left)})");
         }
 
         return kept;
     }
 
+    // What a prompt measurement holds beside a candidate's partial sums while it runs: the scratch output (m · n floats:
+    // TuneWithScratch), x's int8 digits or terms (at most m · k floats' worth), and the cold timing's read of twice the L2
+    // (MeasureCold's flush).
+    internal long MeasurementHoldings(int m, int n, int k) => 4L * m * n + 4L * m * k + 2 * L2Bytes;
+
     /// <summary>
-    /// <paramref name="candidates"/> split by the room: those whose <paramref name="bytes"/> (a candidate's partial sums)
-    /// fit <paramref name="room"/> kept in order, the first always (the whole of k), the others left out. Pure, for tests.
+    /// <paramref name="candidates"/> split by the room: those of no partial sums (<paramref name="bytes"/> 0: the whole of k)
+    /// and those whose partial sums with the measurement's <paramref name="holdings"/> fit <paramref name="room"/> kept in
+    /// order, the first always, the others left out. Pure, for tests.
     /// </summary>
-    internal static (int[] Kept, int[] Left) KeepWithinRoom(int[] candidates, Func<int, long> bytes, long room)
+    internal static (int[] Kept, int[] Left) KeepWithinRoom(int[] candidates, Func<int, long> bytes, long holdings, long room)
     {
         var kept = new List<int>(candidates.Length);
         var left = new List<int>();
         foreach (int choice in candidates)
         {
-            (kept.Count == 0 || bytes(choice) <= room ? kept : left).Add(choice);
+            long need = bytes(choice);
+            (kept.Count == 0 || need == 0 || need + holdings <= room ? kept : left).Add(choice);
         }
 
         return ([.. kept], [.. left]);
