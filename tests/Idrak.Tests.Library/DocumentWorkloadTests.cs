@@ -26,7 +26,7 @@ internal abstract partial class Tests
     // A member of the large set (beside the samples' folder, as make_fixtures.py --large writes it): missing, the group fails naming the command.
     private static string WorkloadLarge(string name)
     {
-        string samples = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string samples = DocumentSamples();
         string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(samples).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))!, "large", "d13", name);
         Check(File.Exists(path) || Directory.Exists(path),
             $"{path} is not there. Make the large set with: python -I tools/documents/make_fixtures.py -o test-output/documents/samples --large");

@@ -213,8 +213,7 @@ internal abstract partial class Tests
     // The large set's deep-forms.pdf (beside the samples' folder, as make_fixtures.py --large writes it), or null.
     private static string? ClipDeepForms()
     {
-        string? samples = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set
-            : TestPaths.Root is { } root ? Path.Combine(root, "test-output", "documents", "samples") : null;
+        string? samples = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } || TestPaths.Root is not null ? DocumentSamples() : null;
         if (samples is null)
         {
             return null;

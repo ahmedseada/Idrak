@@ -316,7 +316,7 @@ internal abstract partial class DesktopTests
     // The D8 samples' folder (IDRAK_DOCUMENTS_SAMPLES, else test-output/documents/samples); missing, the test fails naming the command.
     private static string FontWriteSamples()
     {
-        string folder = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string folder = DocumentSamples();
         Check(File.Exists(Path.Combine(folder, "d8", "amiri.subset-layout.ttf.json")),
             $"The D8 font samples are not in {folder}. Make them with: python -I tools/documents/make_fixtures.py -o test-output/documents/samples "
             + "(after python -m pip install -r tools/documents/requirements.txt; see tools/documents/README.md), or set IDRAK_DOCUMENTS_SAMPLES to where they are.");

@@ -45,10 +45,56 @@ internal static class TestPaths
 
     /// <summary>Where the root was looked for, for the message.</summary>
     internal static string Searched => _rootGiven ? $"no Idrak.slnx in {_root}" : $"no Idrak.slnx above {AppContext.BaseDirectory}";
+
+    /// <summary>
+    /// The main checkout's root where the root is a linked git worktree (its .git a file naming its folder under the main
+    /// checkout's .git, whose commondir names that .git), else null: the main checkout holds what the ignored test-output
+    /// folder was made with there (the document samples), which a worktree starts without.
+    /// </summary>
+    internal static string? MainCheckout
+    {
+        get
+        {
+            if (Root is not { } root || Path.Combine(root, ".git") is var git && !File.Exists(git))
+            {
+                return null;
+            }
+
+            string link = File.ReadAllText(git).Trim();
+            if (!link.StartsWith("gitdir:", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            string own = Path.GetFullPath(Path.Combine(root, link["gitdir:".Length..].Trim()));
+            string commonFile = Path.Combine(own, "commondir");
+            string common = File.Exists(commonFile) ? Path.GetFullPath(Path.Combine(own, File.ReadAllText(commonFile).Trim())) : "";
+            string? main = Path.GetDirectoryName(common.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            return main is not null && !string.Equals(Path.GetFullPath(main), root, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(main, "Idrak.slnx")) ? main : null;
+        }
+    }
 }
 
 internal abstract partial class Tests
 {
+    /// <summary>
+    /// The document samples' folder (tools/documents/make_fixtures.py writes them): IDRAK_DOCUMENTS_SAMPLES where it is
+    /// set, else the checkout's test-output/documents/samples, else, in a linked git worktree that has none there (the
+    /// ignored test-output starts empty in a worktree), the main checkout's where it has them; missing everywhere, the
+    /// checkout's own, which the tests then name as missing.
+    /// </summary>
+    internal static string DocumentSamples()
+    {
+        if (Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set)
+        {
+            return set;
+        }
+
+        string own = RepositoryPath("test-output", "documents", "samples");
+        return !Directory.Exists(own) && TestPaths.MainCheckout is { } main && Path.Combine(main, "test-output", "documents", "samples") is var shared && Directory.Exists(shared)
+            ? shared : own;
+    }
+
     /// <summary>The repository's root (the folder holding Idrak.slnx); where there is none, the test is not run here.</summary>
     /// <exception cref="TestNeedsRepositoryException">There is no repository here: the message names the test that asked.</exception>
     internal static string RepositoryRoot([CallerMemberName] string test = "") =>

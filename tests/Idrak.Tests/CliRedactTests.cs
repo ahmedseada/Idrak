@@ -22,7 +22,7 @@ internal abstract partial class DesktopTests
     // The D10 redaction sample (IDRAK_DOCUMENTS_SAMPLES, else test-output/documents/samples): missing, the group fails naming the command that makes it.
     private static string RedactSample(string name)
     {
-        string folder = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string folder = DocumentSamples();
         string path = Path.Combine(folder, "d10", name + ".pdf");
         Check(File.Exists(path), $"{path} is not there. Make the samples with: python -I tools/documents/make_fixtures.py -o test-output/documents/samples");
         return path;

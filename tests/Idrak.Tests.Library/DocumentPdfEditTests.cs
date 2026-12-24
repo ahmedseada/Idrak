@@ -856,7 +856,7 @@ internal abstract partial class Tests
     {
         CpuOnly(device);
         // The D13 large set, where make_fixtures.py --large writes it: beside the samples' folder.
-        string samples = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string samples = DocumentSamples();
         string large = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(samples).TrimEnd(Path.DirectorySeparatorChar)) ?? samples, "large", "d13", "pages-3000.pdf");
         byte[] bytes;
         string name;

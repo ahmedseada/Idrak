@@ -27,7 +27,7 @@ internal abstract partial class DesktopTests
     // The samples (IDRAK_DOCUMENTS_SAMPLES, else test-output/documents/samples): missing, the group fails naming the command that makes them.
     private static string BenchSamples()
     {
-        string folder = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string folder = DocumentSamples();
         Check(File.Exists(Path.Combine(folder, "manifest.json")), $"{folder} holds no samples. Make them with: python -I tools/documents/make_fixtures.py -o test-output/documents/samples");
         return Path.GetFullPath(folder);
     }

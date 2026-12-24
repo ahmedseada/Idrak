@@ -50,7 +50,7 @@ internal abstract partial class Tests
     // manifest's SHA-256; a missing folder fails at once naming the command that makes it.
     private static List<PdfSampleEntry> PdfSamples()
     {
-        string folder = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string folder = DocumentSamples();
         lock (PdfSamplesGate)
         {
             if (s_pdfSamples is { } known && known.Folder == folder)

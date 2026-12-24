@@ -375,7 +375,7 @@ internal abstract partial class Tests
     // The D6 inputs' JSON and the samples' D6 folder.
     private static (JsonObject Inputs, string Folder) PdfWriteInputs()
     {
-        string root = Environment.GetEnvironmentVariable("IDRAK_DOCUMENTS_SAMPLES") is { Length: > 0 } set ? set : RepositoryPath("test-output", "documents", "samples");
+        string root = DocumentSamples();
         string folder = Path.Combine(root, "d6"), path = Path.Combine(folder, "inputs.json");
         Check(File.Exists(path), $"The D6 samples are not in {folder}. Make them with: python -I tools/documents/make_fixtures.py -o test-output/documents/samples (see tools/documents/README.md), or set IDRAK_DOCUMENTS_SAMPLES to where they are.");
         return (JsonNode.Parse(File.ReadAllText(path))!.AsObject(), folder);
