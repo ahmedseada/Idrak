@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using System.Buffers;
 using Idrak.Networking.Abstractions;
 
 namespace Idrak.Networking.Collectives;
@@ -26,7 +25,7 @@ internal sealed class NaiveCollectives(ITransport transport, Device device, Clus
             return;
         }
 
-        var other = ArrayPool<float>.Shared.Rent(Math.Max(1, values.Length));
+        var other = Scratch.Take(values.Length, out bool pooled);
         try
         {
             for (int r = 1; r < WorldSize; r++)
@@ -37,7 +36,7 @@ internal sealed class NaiveCollectives(ITransport transport, Device device, Clus
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(other);
+            Scratch.Give(other, pooled);
         }
 
         for (int r = 1; r < WorldSize; r++)

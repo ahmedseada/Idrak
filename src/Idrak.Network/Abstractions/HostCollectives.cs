@@ -3,15 +3,19 @@
 
 using System.Buffers;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Idrak.Networking.Collectives;
 
 namespace Idrak.Networking.Abstractions;
 
 /// <summary>
-/// What every collective algorithm here shares (plan 23, phase C1): the buffer's values come down to one pooled host
-/// buffer per call (returned in <c>finally</c>; device memory does not grow, rule 77), the algorithm works on it, and the
-/// result goes back up once; messages are cut into chunks of <see cref="ClusterOptions.ChunkBytes"/> (unset: measured at
-/// the first collective over a real transport and kept in the tuning cache, one message a piece on a virtual clock); each call is published as <see cref="CollectiveCompleted"/> with its bytes, wall and simulated
+/// What every collective algorithm here shares (plan 23, phase C1): the buffer's values come down to one host array the
+/// collectives keep at the largest exact size a call used (<see cref="KeptHostArray"/>; memory does not grow, rule 77), the
+/// algorithm works on it, and the result goes back up once; messages are cut into chunks of
+/// <see cref="ClusterOptions.ChunkBytes"/> (unset: measured at the first collective over a real transport and kept in the
+/// tuning cache, one message a piece on a virtual clock), each sent from the values and received into them where they are
+/// on a little-endian machine (<see cref="WireValues.InPlace"/>: their bytes are the wire's, so the collectives keep no
+/// buffer and make no copy of their own), through a pooled buffer elsewhere; each call is published as <see cref="CollectiveCompleted"/> with its bytes, wall and simulated
 /// time, the time blocked on peers and the peer waited on longest, measured only while someone listens (rule 78); on a
 /// simulated transport the blocked time is the virtual clock's and the slowest rank is the origin of the critical path
 /// (<see cref="ITransport.SimulatedCriticalRank"/>), so a slow worker is named on every rank, the same on every run.
@@ -50,6 +54,8 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     private readonly IDeviceTransport? _device;
     private Storage? _sendScratch;                                  // the device path's two buffers, kept (rule 77)
     private Storage? _receiveScratch;
+    private readonly KeptHostArray _host = new();                   // the host path's staging (a device buffer's values), kept likewise
+    private readonly KeptHostArray _scratch = new();                // an algorithm's values received to combine (RingScatter, naive's root)
 
     // Phase C5: the step's totals over every collective, kept where the ranks are separate processes (their telemetry is
     // their own), sent to rank 0 after each step (ReportStep) so rank 0's log describes the cluster.
@@ -119,7 +125,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
 
         _staging = "host";
-        var host = ArrayPool<float>.Shared.Rent(Math.Max(1, count * WorldSize));
+        var host = _host.Take(count * WorldSize, out bool pooled);
         try
         {
             var all = host.AsSpan(0, count * WorldSize);
@@ -129,7 +135,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(host);
+            _host.Give(host, pooled);
         }
     }
 
@@ -598,7 +604,15 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         _sendScratch?.Release();
         _receiveScratch?.Release();
         (_sendScratch, _receiveScratch) = (null, null);
+        _host.Clear();
+        _scratch.Clear();
     }
+
+    /// <summary>
+    /// The collectives' kept host array for values an algorithm receives to combine with its own (<see cref="RingScatter"/>,
+    /// naive's root): taken for one call and given back in its finally (<see cref="KeptHostArray.Take"/>).
+    /// </summary>
+    protected KeptHostArray Scratch => _scratch;
 
     protected abstract void AllReduceHost(Span<float> values, ReduceOp op);
 
@@ -614,7 +628,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     protected void Send(int to, ReadOnlySpan<float> values, int tag)
     {
         int per = PerChunk();
-        var bytes = ArrayPool<byte>.Shared.Rent(Math.Max(1, Math.Min(values.Length, per) * sizeof(float)));
+        var bytes = WireBuffer(Math.Min(values.Length, per));
         try
         {
             int at = 0;
@@ -628,7 +642,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(bytes);
+            GiveBack(bytes);
         }
     }
 
@@ -636,7 +650,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     protected void Receive(int from, Span<float> into, int tag)
     {
         int per = PerChunk();
-        var bytes = ArrayPool<byte>.Shared.Rent(Math.Max(1, Math.Min(into.Length, per) * sizeof(float)));
+        var bytes = WireBuffer(Math.Min(into.Length, per));
         try
         {
             int at = 0;
@@ -650,7 +664,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(bytes);
+            GiveBack(bytes);
         }
     }
 
@@ -662,9 +676,8 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     protected void Exchange(int to, ReadOnlySpan<float> outgoing, int from, Span<float> incoming, int tag)
     {
         int per = PerChunk();
-        int bytesPer = sizeof(float);
-        var sendBytes = ArrayPool<byte>.Shared.Rent(Math.Max(1, Math.Min(outgoing.Length, per) * bytesPer));
-        var receiveBytes = ArrayPool<byte>.Shared.Rent(Math.Max(1, Math.Min(incoming.Length, per) * bytesPer));
+        var sendBytes = WireBuffer(Math.Min(outgoing.Length, per));
+        var receiveBytes = WireBuffer(Math.Min(incoming.Length, per));
         try
         {
             int sendChunks = Chunks(outgoing.Length, per), receiveChunks = Chunks(incoming.Length, per);
@@ -683,8 +696,8 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(sendBytes);
-            ArrayPool<byte>.Shared.Return(receiveBytes);
+            GiveBack(sendBytes);
+            GiveBack(receiveBytes);
         }
     }
 
@@ -709,7 +722,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
             largest = Math.Max(largest, size(s));
         }
 
-        var arrived = ArrayPool<float>.Shared.Rent(Math.Max(1, largest));
+        var arrived = _scratch.Take(largest, out bool pooled);
         try
         {
             for (int step = 0; step < count - 1; step++)
@@ -724,7 +737,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(arrived);
+            _scratch.Give(arrived, pooled);
         }
     }
 
@@ -794,19 +807,34 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
 
     private int PerChunk() => (int)Math.Max(1, _chunkBytes / sizeof(float));
 
-    private void SendChunk(int to, ReadOnlySpan<float> values, int tag, byte[] bytes)
+    // A chunk's wire bytes of `values` values where they are not the values' own (a big-endian machine): a pooled buffer,
+    // given back in the caller's finally (GiveBack). Null on a little-endian machine, where each chunk is sent from the
+    // values and received into them where they are (WireValues.InPlace): the same bytes on the wire, no copy.
+    private static byte[]? WireBuffer(int values) => WireValues.InPlace ? null : ArrayPool<byte>.Shared.Rent(Math.Max(1, values * sizeof(float)));
+
+    private static void GiveBack(byte[]? bytes)
     {
-        int length = WireValues.Encode(values, bytes);
-        Transport.Send(to, bytes.AsSpan(0, length), tag);
-        _sent += length;
+        if (bytes is not null)
+        {
+            ArrayPool<byte>.Shared.Return(bytes);
+        }
     }
 
-    private void ReceiveChunk(int from, Span<float> into, int tag, byte[] bytes)
+    private void SendChunk(int to, ReadOnlySpan<float> values, int tag, byte[]? bytes)
+    {
+        var wire = bytes is null ? MemoryMarshal.AsBytes(values) : bytes.AsSpan(0, WireValues.Encode(values, bytes));
+        Transport.Send(to, wire, tag);
+        _sent += wire.Length;
+    }
+
+    // On a little-endian machine the chunk lands in `into` itself; a message of another size fails below (or in the
+    // transport, when it is longer) as it did through a buffer of its own, `into` then holding what arrived of it.
+    private void ReceiveChunk(int from, Span<float> into, int tag, byte[]? bytes)
     {
         int expected = into.Length * sizeof(float);
         long start = _measuring ? Stopwatch.GetTimestamp() : 0;
         var simulatedBefore = _measuring ? Transport.SimulatedTime : TimeSpan.Zero;
-        int length = Transport.Receive(from, bytes.AsSpan(0, Math.Max(1, expected)), tag);
+        int length = Transport.Receive(from, bytes is null ? MemoryMarshal.AsBytes(into) : bytes.AsSpan(0, Math.Max(1, expected)), tag);
         if (_measuring)
         {
             _simulatedBlocked += Transport.SimulatedTime - simulatedBefore;
@@ -823,14 +851,18 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
             throw new InvalidDataException($"rank {Rank} received {length} bytes from rank {from} (tag {tag}) where {expected} were due: the ranks called different collectives or sizes");
         }
 
-        WireValues.Decode(bytes.AsSpan(0, length), into);
+        if (bytes is not null)
+        {
+            WireValues.Decode(bytes.AsSpan(0, length), into);
+        }
+
         _received += length;
     }
 
     // Downloads `count` values of `source`, runs `body` on them, uploads `length` of them from `at` into `upload` (if any).
     private void Measure(string operation, int count, Storage source, SpanAction body, Storage? upload, int at, int length)
     {
-        var host = ArrayPool<float>.Shared.Rent(Math.Max(1, count));
+        var host = _host.Take(count, out bool pooled);
         try
         {
             var values = host.AsSpan(0, count);
@@ -844,7 +876,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(host);
+            _host.Give(host, pooled);
         }
     }
 

@@ -19,6 +19,7 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
     private static readonly List<(string Name, LocalHub Hub)> Hubs = [];
     private readonly LocalHub _hub;
     private readonly PeerTable<Channel<Handoff>> _handoffs;   // by sender and tag
+    private readonly KeptHostArray _staging = new();           // CopyThroughHost's host array
 
     protected LocalTransport(string name, LocalHub hub, int rank) : base(name, rank, hub.Members.Length, hub.Options)
     {
@@ -171,15 +172,19 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
     /// <summary>Copies <paramref name="count"/> values of rank <paramref name="from"/>'s <paramref name="source"/> into <paramref name="destination"/>.</summary>
     protected abstract void Copy(int from, Storage source, Storage destination, int count);
 
-    /// <summary>A copy down to host memory and up to the destination's device, in one pooled buffer: the path every machine has.</summary>
-    protected static void CopyThroughHost(Storage source, Storage destination, int count)
+    /// <summary>
+    /// A copy down to host memory and up to the destination's device, the path every machine has: through the one host
+    /// array this rank keeps for it at the largest exact count a copy took (<see cref="KeptHostArray"/>, rule 77), let go
+    /// with the transport.
+    /// </summary>
+    protected void CopyThroughHost(Storage source, Storage destination, int count)
     {
         if (count == 0)
         {
             return;
         }
 
-        var host = ArrayPool<float>.Shared.Rent(count);
+        var host = _staging.Take(count, out bool pooled);
         try
         {
             source.Backend.DownloadRange(source, 0, host.AsSpan(0, count));
@@ -188,7 +193,7 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(host);
+            _staging.Give(host, pooled);
         }
     }
 
@@ -213,6 +218,8 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
                 left.Abandon();                                    // its sender stops waiting at once
             }
         }
+
+        _staging.Clear();                                          // the host copies' array goes with the transport
     }
 
     private Channel<Handoff> Handoffs(int from, int tag) =>

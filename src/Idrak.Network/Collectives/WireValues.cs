@@ -11,6 +11,13 @@ namespace Idrak.Networking.Collectives;
 /// </summary>
 internal static class WireValues
 {
+    /// <summary>
+    /// Whether the values' own bytes are the wire's (a little-endian machine): a collective then sends them and receives
+    /// into them where they are (<see cref="MemoryMarshal.AsBytes{T}(Span{T})"/>), with no buffer and no copy of its own;
+    /// elsewhere each chunk goes through <see cref="Encode"/> and <see cref="Decode"/>.
+    /// </summary>
+    public static bool InPlace => BitConverter.IsLittleEndian;
+
     /// <summary>Writes <paramref name="values"/> into <paramref name="bytes"/>; returns the bytes written.</summary>
     public static int Encode(ReadOnlySpan<float> values, Span<byte> bytes)
     {
