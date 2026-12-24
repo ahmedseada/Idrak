@@ -22,6 +22,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli polish: the environment table names real commands; every help ends with the generated section", CliPolishEnvironment),
         ("cli polish: --timeout gives up on a server that does not answer (ping, api)", CliPolishTimeout),
         ("cli polish: --seed reaches the data commands and suggest; progress lines draw, erase and clear", CliPolishSeedProgress),
+        ("cli polish: a -j command's result carries what the devices said while it ran (device_events: the library's telemetry at the devices' level, each different event once), none without such events, and not without --json", CliPolishDeviceEvents),
     ];
 
     private static (int Code, string Out, string Err) PolishCli(params string[] args)
@@ -236,5 +237,40 @@ internal abstract partial class DesktopTests : Tests
         {
             Directory.Delete(folder, true);
         }
+    }
+
+    private static void CliPolishDeviceEvents(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(CliPolishDeviceEvents)))
+        {
+            return;
+        }
+
+        var command = CommandTable.All.First(c => c.Name == "version");
+        var output = new StringWriter();
+        using (var context = new CommandContext(command, [], [], ["--json"], output, new StringWriter()))
+        {
+            context.WriteJson(new JsonObject { ["before"] = 1 });
+            Idrak.Abstraction.Diagnostics.Telemetry.DeviceFailed(new("vulkan", "IDRAK_VULKAN_STORAGE", "a test: the setting names a memory this device does not offer", false, "one of staging"));
+            Idrak.Abstraction.Diagnostics.Telemetry.DeviceFailed(new("vulkan", "IDRAK_VULKAN_STORAGE", "a test: the setting names a memory this device does not offer", false, "one of staging"));
+            context.WriteJson(new JsonObject { ["after"] = 1 });
+        }
+
+        var text = output.ToString();
+        int first = text.IndexOf("\"before\"", StringComparison.Ordinal), second = text.IndexOf("\"after\"", StringComparison.Ordinal);
+        Check(first >= 0 && second > first && !text[..second].Contains("device_events", StringComparison.Ordinal), $"no device_events before any was said: {text}");
+        var after = JsonNode.Parse(text[text.LastIndexOf('{', second)..].Trim())!;
+        Check(after["device_events"] is JsonArray { Count: 1 } events && (string?)events[0]!["operation"] == "IDRAK_VULKAN_STORAGE" && (string?)events[0]!["hint"] == "one of staging",
+            $"the event once in the result after it: {after.ToJsonString()}");
+
+        var plain = new StringWriter();
+        using (var context = new CommandContext(command, [], [], [], plain, new StringWriter()))
+        {
+            Idrak.Abstraction.Diagnostics.Telemetry.DeviceFailed(new("vulkan", null, "a test: said without --json", false, null));
+            context.WriteJson(new JsonObject { ["text"] = 1 });
+        }
+
+        Check(plain.ToString().Length == 0, $"nothing written without --json: {plain}");
     }
 }

@@ -45,6 +45,7 @@ internal sealed class CommandContext : IDisposable
     private IReadOnlyList<object>? _provided;
 
     private TextWriter? _outputFile;
+    private readonly Shared.DeviceEvents? _events;
     private CancellationTokenSource? _timeoutSource;
 
     internal CommandContext(Command command, IReadOnlyList<string> positional, IReadOnlyList<(string Name, string Value)> options, IReadOnlyCollection<string> flags,
@@ -92,6 +93,9 @@ internal sealed class CommandContext : IDisposable
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(log))!);
             _log = new StreamWriter(log, append: false) { AutoFlush = true };
         }
+
+        // What the devices say from here on (before the command opens one), for the JSON result's device_events.
+        _events = Json || _log is not null ? new Shared.DeviceEvents() : null;
     }
 
     public Command Command { get; }
@@ -277,6 +281,7 @@ internal sealed class CommandContext : IDisposable
     /// <summary>Closes the <c>--log</c> file.</summary>
     public void Dispose()
     {
+        _events?.Dispose();
         _log?.Dispose();
         _log = null;
         _outputFile?.Dispose();
@@ -398,6 +403,12 @@ internal sealed class CommandContext : IDisposable
         if (!Json && _log is null)
         {
             return;
+        }
+
+        // What the devices said during the command (the library's telemetry at the devices' level), with its result.
+        if (node is JsonObject result && !result.ContainsKey("device_events") && _events?.ToJson() is { } events)
+        {
+            result["device_events"] = events;
         }
 
         string text = node.ToJsonString(JsonOutput);                           // written once for the output and the log
