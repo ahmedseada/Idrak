@@ -29,6 +29,10 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
     private StorageCandidate? _placed;
     private bool _placedCoherent, _placedFull;
 
+    // The spread of the device-read rounds measured at start (VulkanBackend.StepSpread; 0 where the storage memory came
+    // from the cache): the long-lived storages' tie band where it passes 3 %.
+    private float _readSpread;
+
     // Free blocks of the long-lived storages' memory by size class: never handed to the other storages (nor theirs to
     // long-lived ones). Under the pool lock.
     private readonly Stack<VulkanBlock>?[] _placedPool = new Stack<VulkanBlock>?[SizeClasses.Count];
@@ -215,7 +219,15 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
     /// candidate the device reads fastest, first, and every one within 3 % (<see cref="TuneTiming.Margin"/>) of it; only
     /// candidates the device offers; 0 for none measured.
     /// </summary>
-    internal static int PlacementTies(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, Span<int> into)
+    internal static int PlacementTies(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, Span<int> into) =>
+        PlacementTies(timings, candidates, 0f, into);
+
+    /// <summary>
+    /// The tie set as <see cref="PlacementTies(IReadOnlyList{StorageTiming}, IReadOnlyList{StorageCandidate}, Span{int})"/>,
+    /// within the device-read rounds' own <paramref name="spread"/> of the fastest where it passes 3 % (reads that scatter
+    /// wider than the candidates differ decide nothing).
+    /// </summary>
+    internal static int PlacementTies(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, float spread, Span<int> into)
     {
         var byKind = CandidatesByKind(candidates);
         var times = new float[timings.Count];
@@ -227,18 +239,18 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
             any |= offered;
         }
 
-        return any ? TuneTiming.TieSet(times, TuneTiming.Margin, into) : 0;
+        return any ? TuneTiming.TieSet(times, Math.Min(TuneTiming.Margin, 1f / (1f + Math.Max(0f, spread))), into) : 0;
     }
 
     /// <summary>
-    /// Whether the tie set of the long-lived storages' memory (<see cref="PlacementTies"/>) holds the other storages' own,
+    /// Whether the tie set of the long-lived storages' memory (<see cref="PlacementTies(IReadOnlyList{StorageTiming}, IReadOnlyList{StorageCandidate}, float, Span{int})"/>) holds the other storages' own,
     /// <paramref name="storage"/>: then long-lived storages stay with them (a move would cost the load and buy nothing
     /// measurable).
     /// </summary>
-    internal static bool TieKeepsStorages(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, StorageMemory storage)
+    internal static bool TieKeepsStorages(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, StorageMemory storage, float spread = 0f)
     {
         Span<int> tie = stackalloc int[Math.Max(1, timings.Count)];
-        int members = PlacementTies(timings, candidates, tie);
+        int members = PlacementTies(timings, candidates, spread, tie);
         for (int i = 0; i < members; i++)
         {
             if (timings[tie[i]].Kind == storage)
@@ -276,14 +288,14 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
         }
 
         Span<int> tie = stackalloc int[Math.Max(1, StorageTimings.Count)];
-        int members = PlacementTies(StorageTimings, _storageCandidates, tie);
+        int members = PlacementTies(StorageTimings, _storageCandidates, _readSpread, tie);
         if (members == 0)
         {
             UsePlacement(null, "no device reads measured");
             return;
         }
 
-        if (TieKeepsStorages(StorageTimings, _storageCandidates, StorageKind))
+        if (TieKeepsStorages(StorageTimings, _storageCandidates, StorageKind, _readSpread))
         {
             UsePlacement(null, "their memory's device reads tie the fastest: a move buys nothing measurable");
             var tieChoices = new string?[ChoiceSlots];

@@ -58,6 +58,10 @@ internal abstract partial class Tests
         Check(!VulkanBackend.TieKeepsStorages(measured, apu, MappedCached), "the integrated device's mapped host-cached memory 14 % slower than staging: out of the tie, they move");
         Check(!VulkanBackend.TieKeepsStorages([new(Staging, 38.42, 6.4, 5.3, 2911), new(MappedCached, 31.01, 14.6, 10.5, 50)], apu, MappedCached),
             "staging 24 % faster than the storages' mapped host-cached memory: they move");
+        VulkanBackend.StorageTiming[] scattered = [new(Staging, 37, 6.6, 5.8, 2927), new(MappedCached, 32.7, 6.1, 5.2, 3231)];
+        Check(VulkanBackend.TieKeepsStorages(scattered, apu, MappedCached, 0.15f),
+            "staging's reads 13 % ahead in rounds scattered 15 %: a tie, long-lived storages stay with the other storages");
+        Check(!VulkanBackend.TieKeepsStorages(scattered, apu, MappedCached, 0.02f), "the same reads in rounds scattered 2 %: staging, they move");
 
         // A discrete card: its device-local memory is the storages' own and reads fastest; a mapped window of it a little slower.
         VulkanBackend.StorageCandidate[] card = [new(Staging, 0), new(MappedDevice, 2)];

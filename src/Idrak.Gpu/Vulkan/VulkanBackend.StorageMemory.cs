@@ -361,7 +361,7 @@ internal sealed unsafe partial class VulkanBackend
             return;                                                        // already in use since the start
         }
 
-        var timings = MeasureStorage(out var measured, out float spread);
+        var timings = MeasureStorage(out var measured, out float spread, out _readSpread);
         Span<int> tie = stackalloc int[Math.Max(1, timings.Count)];
         int members = StorageTies(timings, spread, tie);                   // the measurement's spread its band (VulkanBackend.StorageTies)
         int chosen = members > 0 ? tie[0] : -1;
@@ -504,7 +504,7 @@ internal sealed unsafe partial class VulkanBackend
     // steps in turns A B B A). A candidate whose memory runs out is left out. Leaves no storage, page or staging buffer
     // behind, and resets the dispatch counters. `measured`: the candidate of each timing, in its order (StorageMemory
     // order).
-    private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured, out float spread)
+    private List<StorageTiming> MeasureStorage(out List<StorageCandidate> measured, out float spread, out float readSpread)
     {
         using var quiet = DeviceException.Handled();                // a candidate that fails is left out
         var data = StepData();
@@ -577,6 +577,7 @@ internal sealed unsafe partial class VulkanBackend
         found.Sort((a, b) => a.Timing.Kind.CompareTo(b.Timing.Kind));
         measured = [.. found.Select(f => f.Candidate)];
         spread = StepSpread(Enumerable.Range(0, n).Where(c => !failed[c] && step[c].Count > 0).Select(c => (IReadOnlyList<double>)step[c]));
+        readSpread = StepSpread(Enumerable.Range(0, n).Where(c => !failed[c] && device[c].Count > 0).Select(c => (IReadOnlyList<double>)device[c]));
         return [.. found.Select(f => f.Timing)];
     }
 
