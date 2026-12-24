@@ -163,7 +163,7 @@ internal sealed record CudaDeviceLimits
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
         ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
-        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile),
+        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile), ("rows.words", CudaFeatures.RowsWords),
     ];
 
     /// <summary>
@@ -199,7 +199,7 @@ internal sealed record CudaDeviceLimits
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
         | (ptx >= 83 ? CudaFeatures.GraphLoop : 0)
-        | CudaFeatures.XWriters | CudaFeatures.GatedTile;
+        | CudaFeatures.XWriters | CudaFeatures.GatedTile | CudaFeatures.RowsWords;
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -603,9 +603,17 @@ internal enum CudaFeatures
     /// </summary>
     GatedTile = 524288,
 
+    /// <summary>
+    /// Not an instruction: the generation lanes' words form (PtxKernels.RowsForm.Words: the integer lane's int8s, four
+    /// values a 32-bit word made float32 by byte permutes, against x as it is), offered beside the rows product at a few
+    /// rows and measured; every device has it where the integer lane reads the type. Without it (IDRAK_CUDA_HIDE=rows.words)
+    /// the few rows' products take the other lanes alone, as before.
+    /// </summary>
+    RowsWords = 1048576,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile | RowsWords,
 }
 
 /// <summary>

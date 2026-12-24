@@ -992,10 +992,17 @@ internal sealed partial class DescribedPlan
     /// read the plan, or null where they do: they read the integer lane's int8s where the rows lanes read the plan, a table
     /// of codes' int8s at most 16 entries (byte permutes, no shared copy), and x's digits pass the gate.
     /// </summary>
-    public string? DotReason => NarrowReason is { } narrow ? narrow : RowsReason is { } rows ? rows
-        : NarrowTable is { Length: > 16 } ? "a table of more than 16 codes' int8s has no byte-permute reading here"
-        : NarrowRadix is not null ? "a plane of digits is read by the integer lanes alone"
+    public string? DotReason => WordsReason is { } words ? words
         : !Admits(new XRounding(XForm.Int8Blocks, Math.Max(1, XDigits))) ? "x's int8 digits do not pass the type's gate" : null;
+
+    /// <summary>
+    /// Why the generation products over the integer lane's int8s with x as it is (RowsForm.Words: each word's four values
+    /// made float32 by byte permutes) do not read the plan, or null where they do: the dp4a form's reading of the codes
+    /// (<see cref="DotReason"/>) without its gate on x's digits, x being taken as it is.
+    /// </summary>
+    public string? WordsReason => NarrowReason is { } narrow ? narrow : RowsReason is { } rows ? rows
+        : NarrowTable is { Length: > 16 } ? "a table of more than 16 codes' int8s has no byte-permute reading here"
+        : NarrowRadix is not null ? "a plane of digits is read by the integer lanes alone" : null;
 
     // The table's narrowest exact form (BookBytes, else BookHalfwords as HeldTable holds a table's float16s or int16s, else
     // BookWords), where it is read from global memory.
@@ -1162,23 +1169,32 @@ internal static partial class PtxKernels
     internal enum RowsForm : byte
     {
         Float, Decode, Dot,
+
+        /// <summary>
+        /// The integer lane's int8s (DescribedPlan.NarrowFields, as <see cref="Dot"/> reads them: a lane's four values a
+        /// 32-bit word) against x as it is: each word's values made float32 by byte permutes under a float of their unit
+        /// (exact), a chunk's lane values times x in k's order into a fresh partial, then times the chunk's scale (and the
+        /// chunk's minimum times the lane's sum of x there) into the row's sum. A generation lane of its own.
+        /// </summary>
+        Words,
     }
 
     /// <summary>The kinds of a rows product kernel in sizes of its own (its name's part, RowsKindSuffix): the plain and direct
     /// rows, a group's many and many direct, the two epilogues, and the generation forms plain and direct.</summary>
     internal enum RowsKind : byte
     {
-        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect,
+        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect, Words, WordsDirect,
     }
 
     /// <summary>The kinds RowsKind has.</summary>
-    internal const int RowsKinds = 10;
+    internal const int RowsKinds = 12;
 
     /// <summary>A rows kind's part of the kernel's name.</summary>
     internal static string RowsKindSuffix(RowsKind kind) => kind switch
     {
         RowsKind.Direct => "_direct", RowsKind.Many => "_many", RowsKind.ManyDirect => "_many_direct", RowsKind.Gated => "_gated", RowsKind.AddNorm => "_addnorm",
-        RowsKind.Decode => "_decode", RowsKind.DecodeDirect => "_decode_direct", RowsKind.Dot => "_dot", RowsKind.DotDirect => "_dot_direct", _ => "",
+        RowsKind.Decode => "_decode", RowsKind.DecodeDirect => "_decode_direct", RowsKind.Dot => "_dot", RowsKind.DotDirect => "_dot_direct",
+        RowsKind.Words => "_words", RowsKind.WordsDirect => "_words_direct", _ => "",
     };
 
     /// <summary>The rows kind of a generation form, direct or not.</summary>
@@ -1186,11 +1202,12 @@ internal static partial class PtxKernels
     {
         RowsForm.Decode => direct ? RowsKind.DecodeDirect : RowsKind.Decode,
         RowsForm.Dot => direct ? RowsKind.DotDirect : RowsKind.Dot,
+        RowsForm.Words => direct ? RowsKind.WordsDirect : RowsKind.Words,
         _ => direct ? RowsKind.Direct : RowsKind.Plain,
     };
 
     /// <summary>The kernel names' part of a rows form ("" for the default's).</summary>
-    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", _ => "" };
+    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", RowsForm.Words => "_words", _ => "" };
 
     // A generation module's head: the arch-specific target where it converts float4 pairs (ConvertFloat4: PTX 9.2), sm_80
     // where it copies by cp.async, sm_61 where it has dp4a, else sm_50.
@@ -1211,9 +1228,16 @@ internal static partial class PtxKernels
     internal static bool DotReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.Dot4) != 0 && p.DotReason is null;
 
     /// <summary>
+    /// Whether the generation lanes' words product (RowsForm.Words: the integer lane's int8s against x as it is) reads the
+    /// plan here (DescribedPlan.WordsReason; IDRAK_CUDA_HIDE's rows.words hides it: CudaFeatures.RowsWords).
+    /// </summary>
+    internal static bool WordsReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.RowsWords) != 0 && p.WordsReason is null;
+
+    /// <summary>
     /// The generation module of a plan (few rows: DescribedRowCounts up to TypedGemvRows' last): the rows product in the
-    /// decode form (RowsForm.Decode) and the dp4a form (RowsForm.Dot), staged and reading the weights where they lie, at the
-    /// module's sizes (other sizes: DescribedRowsModule's kinds "_dot", "_decode" and their "_direct"), where each reads the
+    /// decode form (RowsForm.Decode), the dp4a form (RowsForm.Dot) and the words form (RowsForm.Words), staged and reading
+    /// the weights where they lie, at the module's sizes (other sizes: DescribedRowsModule's kinds "_dot", "_decode",
+    /// "_words" and their "_direct"), where each reads the
     /// plan and fits <paramref name="sharedLimit"/>; with <paramref name="quant"/>, x's rounding to int8 (DescribedQuant:
     /// butterflies below sm_80) for a device whose described module has none. Null kernels where it has none.
     /// </summary>
@@ -1224,7 +1248,7 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific);
+            bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific), wordsForm = WordsReads(p, features);
             var sb = new StringBuilder(GenerationHeader(header, dot, convert && decode, specific));
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
@@ -1238,7 +1262,7 @@ internal static partial class PtxKernels
             for (int r = 0; r < DescribedRowCounts.Length && DescribedRowCounts[r] <= TypedGemvRows[^1]; r++)
             {
                 int rows = DescribedRowCounts[r];
-                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode)])
+                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode), (RowsForm.Words, wordsForm)])
                 {
                     foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
                     {
@@ -1249,8 +1273,12 @@ internal static partial class PtxKernels
                         }
 
                         DescribedRows(sb, p, align, pairs, rows, words, direct: direct, form: form, convert: convert);
-                        Made(DescribedRowsName(p, align, pairs, rows) + FormSuffix(form) + (direct ? "_direct" : ""),
-                            form == RowsForm.Dot ? (direct ? DescribedRole.DotDirect : DescribedRole.Dot) : direct ? DescribedRole.DecodeDirect : DescribedRole.Decode, r, shared);
+                        Made(DescribedRowsName(p, align, pairs, rows) + FormSuffix(form) + (direct ? "_direct" : ""), form switch
+                        {
+                            RowsForm.Dot => direct ? DescribedRole.DotDirect : DescribedRole.Dot,
+                            RowsForm.Words => direct ? DescribedRole.WordsDirect : DescribedRole.Words,
+                            _ => direct ? DescribedRole.DecodeDirect : DescribedRole.Decode,
+                        }, r, shared);
                     }
                 }
             }
@@ -1527,9 +1555,10 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            // A generation form's kind ("_dot", "_decode", each with its "_direct"): its head as the generation module's.
+            // A generation form's kind ("_dot", "_decode", "_words", each with its "_direct"): its head as the generation module's.
             var form = kind.StartsWith(FormSuffix(RowsForm.Dot), StringComparison.Ordinal) ? RowsForm.Dot
-                : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode : RowsForm.Float;
+                : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode
+                : kind.StartsWith(FormSuffix(RowsForm.Words), StringComparison.Ordinal) ? RowsForm.Words : RowsForm.Float;
             bool convert = form == RowsForm.Decode && DecodeConverts(p, features, specific);
             var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n")
                 : GenerationHeader(header, form == RowsForm.Dot, convert, specific));
@@ -1651,6 +1680,9 @@ internal static partial class PtxKernels
 
         /// <summary>The fused gate/up tile's module (DescribedNarrowGatedModule): the narrow product of a gate and an up weight with act(gate) · up as its epilogue.</summary>
         NarrowGated,
+
+        /// <summary>The generation module's (DescribedGenerationModule): the rows product's words form (RowsForm.Words), staged and direct.</summary>
+        Words, WordsDirect,
     }
 
     /// <summary>
@@ -3112,7 +3144,7 @@ internal static partial class PtxKernels
     private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
         bool direct = false, RowsSizes? rowsSizes = null, RowsForm form = RowsForm.Float, bool convert = false, bool experts = false)
     {
-        bool dot = form == RowsForm.Dot;
+        bool dot = form == RowsForm.Dot, words = form == RowsForm.Words, narrowRead = dot || words;
         if (form != RowsForm.Float && (many || epilogue != Epilogue.None || p.Wide))
         {
             throw new ArgumentException("The generation forms are of the plain product of a plan read in float32.", nameof(form));
@@ -3332,14 +3364,22 @@ internal static partial class PtxKernels
         e.L($"mul.lo.u32 {ring}, {warp}, {weights * stages * stageBytes};");
         e.L($"add.u32 {ring}, {ring}, {smem};");
         e.L($"add.u32 {ring}, {ring}, {tables};");
-        var (deltaByte, deltaShift, planeAlign) = dot ? DescribedNarrowDeltas(e, p, t, align) : DescribedDeltas(e, p, t, align);
-        var (within, factorWithin) = dot ? ((string?)null, new string?[p.Factors.Length]) : DescribedWithin(e, p, t);
-        int[]? narrowShift = dot ? [.. p.NarrowDeltaShifts.Select(d => d.Max())] : null;
+        var (deltaByte, deltaShift, planeAlign) = narrowRead ? DescribedNarrowDeltas(e, p, t, align) : DescribedDeltas(e, p, t, align);
+        var (within, factorWithin) = narrowRead ? ((string?)null, new string?[p.Factors.Length]) : DescribedWithin(e, p, t);
+        int[]? narrowShift = narrowRead ? [.. p.NarrowDeltaShifts.Select(d => d.Max())] : null;
 
         // The dp4a form: the codebook's global array and the thread's place in an entry (NarrowBook), lane t = 0 (the one
         // that adds a chunk's minimum term), the digits' planes' stride (m · p_kp bytes) and the scales' rows' (ms floats).
         string? bookAt = null, bookWithin = null;
         string isFirst = "", planeBytes = "", msBytes = "";
+        if (words && p.NarrowBook)
+        {
+            // The words form reads a codebook's entries as the dp4a form does.
+            bookAt = e.W();
+            e.L($"mov.u64 {bookAt}, described_book;");
+            bookWithin = e.OfThread(t, p.NarrowWithinDeltas);
+        }
+
         if (dot)
         {
             if (p.NarrowBook)
@@ -3389,7 +3429,7 @@ internal static partial class PtxKernels
 
         // x's bytes a value at the thread's k; its first value of a step (2t of 16; the dp4a form's 4t of 32). The dp4a
         // form's places of the pattern block being read (DotPlaces).
-        int xb = dot ? 1 : eb, firstShift = dot ? 2 : 1;
+        int xb = dot ? 1 : eb, firstShift = narrowRead ? 2 : 1;
         string[] xsAt = [], xsumAt = [];
         string[][] xDigit = [];
 
@@ -3540,6 +3580,10 @@ internal static partial class PtxKernels
                 // x's codes are zeros past k (padded to p_kp): a partial pattern block's values past k add nothing.
                 DotPlaces(kIndex);
                 RowsBody(false);
+            }
+            else if (words)
+            {
+                RowsBody(false);                                       // (rows of whole pattern blocks: WordsTakes)
             }
             else
             {
@@ -3830,6 +3874,98 @@ internal static partial class PtxKernels
             }
         }
 
+        // The words form's pattern block (RowsForm.Words): each step of 32's two int8 words (DotWord: the lane's values 4t ..
+        // 4t + 3 and 16 + 4t .. 16 + 4t + 3), each value made float32 by a byte permute under 2^23 (its int8 + 128 the
+        // float's low byte, less 2^23 + 128: exact), its chunks' factors as the dp4a form reads them; then for each row of
+        // x, its eight values (two vector loads), and for each chunk its values times x's in k's order into a fresh partial
+        // (the first a product), times the chunk's scale, plus the chunk's minimum times the lane's sum of its x values (in
+        // k's order), added to the row's sum. Each lane's sums in k's order; the four lanes then added as the other forms'.
+        void WordsBody(DescribedBlock read)
+        {
+            int chunk = p.NarrowChunk, parts = chunk == 32 ? 1 : 2;
+            float unit = MathF.ScaleB(1f, -p.NarrowShift);
+            string exponent = e.B();
+            e.L($"mov.b32 {exponent}, 0x4B000000;");
+            for (int s32 = 0; s32 < p.PatternValues / 32; s32++)
+            {
+                var fields = p.NarrowFields[s32];
+                var numbers = new string[8];
+                for (int half = 0; half < 2; half++)
+                {
+                    string word = DotWord(read, fields, half, s32), biased = e.B();
+                    e.L($"xor.b32 {biased}, {word}, -2139062144;");             // 0x80808080: each int8 + 128
+                    for (int i = 0; i < 4; i++)
+                    {
+                        string bits = e.B(), asFloat = e.F();
+                        numbers[4 * half + i] = e.F();
+                        e.L($"prmt.b32 {bits}, {biased}, {exponent}, {0x7650 | i};");
+                        e.L($"mov.b32 {asFloat}, {bits};");
+                        e.L($"sub.rn.f32 {numbers[4 * half + i]}, {asFloat}, 0f4B000080;");   // 2^23 + 128
+                    }
+                }
+
+                var scale = new string[parts];
+                var minimum = new string?[parts];
+                for (int part = 0; part < parts; part++)
+                {
+                    var (sc, mn) = read.ScaleAndMin(p.NarrowGroups[s32][part]);
+                    scale[part] = e.F();
+                    e.L($"{(sc is null ? $"mov.f32 {scale[part]}, " : $"mul.rn.f32 {scale[part]}, {sc}, ")}{DescribedEmit.Immediate(unit, false)};");
+                    if (mn is not null)
+                    {
+                        minimum[part] = mn;
+                        if (!p.Description.MinsAdded)
+                        {
+                            minimum[part] = e.F();
+                            e.L($"neg.f32 {minimum[part]}, {mn};");
+                        }
+                    }
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    var xs8 = new string[8];
+                    for (int half = 0; half < 2; half++)
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            xs8[4 * half + i] = e.F();
+                        }
+
+                        e.L($"ld.global.nc.v4.f32 {{{xs8[4 * half]}, {xs8[4 * half + 1]}, {xs8[4 * half + 2]}, {xs8[4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + 16 * half)}];");
+                    }
+
+                    for (int part = 0; part < parts; part++)
+                    {
+                        // The chunk's values among the lane's eight: all of them (a chunk of 32), else each half's four.
+                        int from = chunk == 32 ? 0 : 4 * part, count = chunk == 32 ? 8 : 4;
+                        string partial = e.F();
+                        e.L($"mul.rn.f32 {partial}, {numbers[from]}, {xs8[from]};");
+                        for (int i = from + 1; i < from + count; i++)
+                        {
+                            e.L($"fma.rn.f32 {partial}, {numbers[i]}, {xs8[i]}, {partial};");
+                        }
+
+                        string value = e.F();
+                        e.L($"mul.rn.f32 {value}, {partial}, {scale[part]};");
+                        if (minimum[part] is { } mnc)
+                        {
+                            string xSum = e.F();
+                            e.L($"add.rn.f32 {xSum}, {xs8[from]}, {xs8[from + 1]};");
+                            for (int i = from + 2; i < from + count; i++)
+                            {
+                                e.L($"add.rn.f32 {xSum}, {xSum}, {xs8[i]};");
+                            }
+
+                            e.L($"fma.rn.f32 {value}, {mnc}, {xSum}, {value};");
+                        }
+
+                        e.L($"add.rn.f32 {acc[0][r]}, {acc[0][r]}, {value};");
+                    }
+                }
+            }
+        }
+
         // The decode form's four numbers of step s (the slots 4s .. 4s + 3: values 2t, 2t + 1, 2t + 8, 2t + 9): two e2m1
         // pairs each by one conversion to bfloat16 (its halves float32 by a shift and a mask), or the table's int8s of the
         // four codes by byte permutes, each under the float whose unit is its 2^-PermuteShift less that float's bias:
@@ -3886,6 +4022,12 @@ internal static partial class PtxKernels
             if (dot)
             {
                 DotBody(read[0]);
+                return;
+            }
+
+            if (words)
+            {
+                WordsBody(read[0]);
                 return;
             }
 
