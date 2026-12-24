@@ -15,7 +15,8 @@ namespace Idrak.Gpu.Vulkan;
 /// retime.passes (<see cref="PassTiesInSegments"/>), tune.parts (<see cref="WholeRunsOnly"/>), tune.screen
 /// (<see cref="ScreenOverBudgetOnly"/>), tune.settle (<see cref="SettleAlways"/>), tune.prebuild
 /// (<see cref="BuildsInFirstRuns"/>) and tile.gated (<see cref="PairTilesHidden"/>); and blocks.grouped
-/// (<see cref="GroupedBlocksHidden"/>), a decoding lane offered beside the others. An unknown name throws.
+/// (<see cref="GroupedBlocksHidden"/>) and blocks.parts (<see cref="PartsHidden"/>), decoding lanes offered beside the
+/// others. An unknown name throws.
 /// </summary>
 internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, string? Said)
 {
@@ -77,6 +78,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
     public bool GroupedBlocksHidden { get; init; }
 
     /// <summary>
+    /// "blocks.parts": the grouped block lane's two-dispatch form (VulkanBackend.BlocksGrouped.cs: its blocks' states
+    /// merged by a dispatch of their own, no Vulkan memory model needed) is not offered; the other lanes are measured as
+    /// before.
+    /// </summary>
+    public bool PartsHidden { get; init; }
+
+    /// <summary>
     /// "tile.gated": a prompt's gate/up pair is the composition alone (the two products, then gated_activation, as before),
     /// where otherwise the fused tile of the products' lane is offered beside it (VulkanBackend.PromptGated.cs). No kernel
     /// or feature changes.
@@ -117,7 +125,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         var hidden = VulkanFeatures.None;
         uint? api = null;
         bool plain = false, retimeTogether = false, replayAlone = false, passSegments = false, wholeRuns = false, screenOverBudget = false,
-            settleAlways = false, inFirstRuns = false, groupedHidden = false, pairsHidden = false;
+            settleAlways = false, inFirstRuns = false, groupedHidden = false, pairsHidden = false, partsHidden = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -197,6 +205,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "blocks.parts", StringComparison.OrdinalIgnoreCase))
+            {
+                partsHidden = true;
+                said.Add("no blocks.parts");
+                continue;
+            }
+
             if (string.Equals(name, "tile.gated", StringComparison.OrdinalIgnoreCase))
             {
                 pairsHidden = true;
@@ -215,7 +230,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, tune.prebuild, blocks.grouped, tile.gated)");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, tune.prebuild, blocks.grouped, blocks.parts, tile.gated)");
             }
 
             hidden |= Names[at].Features;
@@ -223,7 +238,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         }
 
         return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments, WholeRunsOnly = wholeRuns, ScreenOverBudgetOnly = screenOverBudget,
-            SettleAlways = settleAlways, BuildsInFirstRuns = inFirstRuns, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden };
+            SettleAlways = settleAlways, BuildsInFirstRuns = inFirstRuns, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden, PartsHidden = partsHidden };
     }
 }
 

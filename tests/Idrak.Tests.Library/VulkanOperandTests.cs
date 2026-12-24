@@ -18,7 +18,7 @@ internal abstract partial class Tests
         ("vulkan fused passes: a stored weight's product with its residual and RMS norm in one dispatch (the workgroups counting themselves, the last one normalizing) at each group gives y, residual + y and the norm the bits of the rows lane's own dispatch there then add_rms_norm_affine (1, 3 and 8 rows, rows wider than a workgroup), the same bits when run again, and the measured pass the bits of one of its lanes; without the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel), or where the device's workgroup hand-off check at its opening refused the pass (its result named in idrak devices), the caller composes", VulkanStoredAddNorm),
         ("vulkan fused passes: decoding attention's block lane (blocks of 32 positions, a workgroup a row's block, the row's last workgroup merging them in the tree of their indices) over float32 and float16 caches (head sizes 64, 128 and 256; one row and grouped rows; capacities past several blocks; a window with a soft-cap) is within float32's rounding of the other decoding lanes, gives the same bits when run again (its counts back at zero), and is not offered without the Vulkan memory model", VulkanAttentionBlocks),
         ("vulkan fused passes: decoding attention's block lane forced against the float64 reference of decoding attention, within every decoding lane's bounds (a float32 cache 1e-6 of the rms; a float16 cache 1e-5 of the cache as stored, 6e-4 of the keys and values as given): positions on and around the blocks' edges from one position to a full cache, a window of whole blocks with a soft-cap at its edges, 2 to 8 heads, one row a head and grouped rows, head sizes 64, 128 and 256", VulkanAttentionBlocksReference),
-        ("vulkan fused passes: decoding attention's grouped block lane (a workgroup a key/value head's block of 32 positions for all of its query rows, a key's score the tree of its invocations' partial dot products) forced against the float64 reference of decoding attention, within every decoding lane's bounds (a float32 cache 1e-6 of the rms; a float16 cache 1e-5 of the cache as stored, 6e-4 of the keys and values as given): positions on and around the blocks' edges from one position to a full cache, one row a head and 2, 3, 4 and 6, two steps without a window, a window of whole blocks with a soft-cap; the same bits run again and with its partials added in workgroup memory as in subgroups", VulkanAttentionGroupedReference),
+        ("vulkan fused passes: decoding attention's grouped block lane (a workgroup a key/value head's block of 32 positions for all of its query rows, a key's score the tree of its invocations' partial dot products) forced against the float64 reference of decoding attention, within every decoding lane's bounds (a float32 cache 1e-6 of the rms; a float16 cache 1e-5 of the cache as stored, 6e-4 of the keys and values as given): positions on and around the blocks' edges from one position to a full cache, one row a head and 2, 3, 4 and 6, two steps without a window, a window of whole blocks with a soft-cap; the same bits run again and with its partials added in workgroup memory as in subgroups; its two-dispatch form (the merge a dispatch of its own, no memory model) the same, with the bits of the last workgroup's merge where both run", VulkanAttentionGroupedReference),
     ];
 
     // Decoding attention's block lane (VulkanBackend.Blocks.cs) forced on, against the other lanes forced to run (the SIMT
@@ -255,8 +255,10 @@ internal abstract partial class Tests
     // block lane's (VulkanAttentionBlocksReference): positions on and around the blocks' edges, and with a window of three
     // blocks and a soft-cap the window's edges; heads of 1, 2, 3 (a pass of 4 rows, one empty), 4 and 6 query rows (two
     // passes), and 2 steps a head without a window (rows of a head seeing positions of their own); head sizes 64, 128 and
-    // 256. Each run is counted as the grouped lane's own dispatch, gives the same bits run again, and the same bits with
-    // its partial dot products added in workgroup memory where the device adds them in subgroups.
+    // 256. Both its forms where the device offers them: the last workgroup's merge (the Vulkan memory model) and its parts
+    // merged by a dispatch of their own (none needed). Each run is counted as its form's own, gives the same bits run
+    // again, and the same bits with its partial dot products added in workgroup memory where the device adds them in
+    // subgroups; the two forms give the same bits where both run.
     internal static void VulkanAttentionGroupedReference(Device device)
     {
         if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
@@ -265,11 +267,15 @@ internal abstract partial class Tests
             return;
         }
 
-        if (!backend.Has(VulkanFeatures.MemoryModel | VulkanFeatures.AttentionBlocks) || VulkanHide.Process.GroupedBlocksHidden)
+        bool handOff = backend.Has(VulkanFeatures.MemoryModel | VulkanFeatures.AttentionBlocks) && !VulkanHide.Process.GroupedBlocksHidden;
+        bool parted = backend.Has(VulkanFeatures.AttentionBlocks) && !VulkanHide.Process.PartsHidden;
+        if (!handOff && !parted)
         {
-            Skip($"no grouped block lane on {device}: it takes the Vulkan memory model (IDRAK_VULKAN_HIDE=memorymodel, blocks or blocks.grouped hides it)");
+            Skip($"no grouped block lane on {device} (IDRAK_VULKAN_HIDE=blocks, or blocks.grouped with memorymodel and blocks.parts, hides it)");
             return;
         }
+
+        Console.WriteLine($"  forms on {device}: {(handOff ? "the last workgroup's merge" : "no last workgroup's merge (no memory model)")}, {(parted ? "the merge's own dispatch" : "no merge's own dispatch")}");
 
         const int Block = VulkanKernels.AttentionBlockPositions;
         var random = new Random(89);
@@ -326,10 +332,10 @@ internal abstract partial class Tests
                     foreach (int position in positions)
                     {
                         using var at = Tensor.From([(float)position], [1], device);
-                        float[] Run(bool? subgroups)
+                        float[] Run(bool parts, bool? subgroups)
                         {
-                            long before = backend.GroupedLaneRuns;
-                            (VulkanBackend.GroupedLane, VulkanBackend.GroupedSubgroups) = (true, subgroups);
+                            long before = parts ? backend.PartsLaneRuns : backend.GroupedLaneRuns;
+                            (VulkanBackend.GroupedLane, VulkanBackend.PartsLane, VulkanBackend.GroupedSubgroups) = (!parts, parts ? true : null, subgroups);
                             try
                             {
                                 if (half)
@@ -343,29 +349,42 @@ internal abstract partial class Tests
                             }
                             finally
                             {
-                                (VulkanBackend.GroupedLane, VulkanBackend.GroupedSubgroups) = (null, null);
+                                (VulkanBackend.GroupedLane, VulkanBackend.PartsLane, VulkanBackend.GroupedSubgroups) = (null, null, null);
                             }
 
-                            Check(backend.GroupedLaneRuns - before == 1, $"the forced grouped lane ran ({backend.GroupedLaneRuns - before} dispatches)");
+                            long ran = (parts ? backend.PartsLaneRuns : backend.GroupedLaneRuns) - before;
+                            Check(ran == 1, $"the forced grouped lane's {(parts ? "two-dispatch form" : "form with the last workgroup's merge")} ran ({ran} runs)");
                             return made[3].ToArray();
                         }
 
-                        float[] got = Run(null), again = Run(null), inMemory = Run(false);
                         string what = $"{(half ? "float16" : "float32")} cache, head size {dim}, {heads} heads × {rowsPerHead} rows, {steps} step(s), capacity {capacity}, position {position}"
                                       + (window > 0 ? $", window {window}, soft-cap {cap}" : "");
-                        Check(got.AsSpan().SequenceEqual(again), $"{what}: the same bits run again");
-                        Check(got.AsSpan().SequenceEqual(inMemory), $"{what}: the same bits with the partials added in workgroup memory");
-                        double own = RelativeRms(got, Reference(q, keysStored, valuesStored, heads, rowsPerHead, steps, position, dim, scale, window, cap));
-                        Check(own <= (half ? 1e-5 : 1e-6), $"{what}: {own:E2} from the float64 reference over the cache as stored");
-                        if (half)
+                        float[]? first = null;
+                        foreach (bool parts in new[] { false, true })
                         {
-                            double given = RelativeRms(got, Reference(q, k, v, heads, rowsPerHead, steps, position, dim, scale, window, cap));
-                            Check(given <= 6e-4, $"{what}: {given:E2} from the float64 reference over the keys and values as given");
-                            (halfMost, givenMost) = (Math.Max(halfMost, own), Math.Max(givenMost, given));
-                        }
-                        else
-                        {
-                            floatMost = Math.Max(floatMost, own);
+                            if (!(parts ? parted : handOff))
+                            {
+                                continue;
+                            }
+
+                            string form = $"{what}, {(parts ? "the merge's own dispatch" : "the last workgroup's merge")}";
+                            float[] got = Run(parts, null), again = Run(parts, null), inMemory = Run(parts, false);
+                            Check(got.AsSpan().SequenceEqual(again), $"{form}: the same bits run again");
+                            Check(got.AsSpan().SequenceEqual(inMemory), $"{form}: the same bits with the partials added in workgroup memory");
+                            Check(first is null || got.AsSpan().SequenceEqual(first), $"{form}: the bits of the last workgroup's merge");
+                            first ??= got;
+                            double own = RelativeRms(got, Reference(q, keysStored, valuesStored, heads, rowsPerHead, steps, position, dim, scale, window, cap));
+                            Check(own <= (half ? 1e-5 : 1e-6), $"{form}: {own:E2} from the float64 reference over the cache as stored");
+                            if (half)
+                            {
+                                double given = RelativeRms(got, Reference(q, k, v, heads, rowsPerHead, steps, position, dim, scale, window, cap));
+                                Check(given <= 6e-4, $"{form}: {given:E2} from the float64 reference over the keys and values as given");
+                                (halfMost, givenMost) = (Math.Max(halfMost, own), Math.Max(givenMost, given));
+                            }
+                            else
+                            {
+                                floatMost = Math.Max(floatMost, own);
+                            }
                         }
 
                         cases++;

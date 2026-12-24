@@ -5,7 +5,7 @@ namespace Idrak.Gpu.Vulkan;
 
 internal static partial class VulkanKernels
 {
-    /// <summary>The query rows the grouped block lane scores together over one load of a block's keys (<see cref="BlocksGrouped"/>): its kernels' largest.</summary>
+    /// <summary>The query rows the grouped block lane scores together over one load of a block's keys (<see cref="BlocksGrouped(bool, int, int, int)"/>): its kernels' largest.</summary>
     internal const int GroupedRowsMax = 4;
 
     /// <summary>
@@ -15,7 +15,14 @@ internal static partial class VulkanKernels
     /// invocations where that holds an invocation's group (0, or narrower: workgroup memory; either gives the same bits).
     /// Built anew each call: the backend keeps what it builds.
     /// </summary>
-    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly = 0)
+    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly = 0) => BlocksGrouped(half, width, together, butterfly, handOff: true);
+
+    /// <summary>
+    /// The grouped block lane's parts pass (<paramref name="handOff"/> false: attention_blocks_gp, attention_blocks_gph over
+    /// a float16 cache): its blocks' states written to the part with plain stores, no count and no merge, for
+    /// <see cref="BlocksGroupedMerge"/> in a dispatch after it (no Vulkan memory model needed); true: the lane itself.
+    /// </summary>
+    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly, bool handOff)
     {
         CheckWidth(width, butterfly);
         if (together is not (1 or 2 or 4))
@@ -23,7 +30,19 @@ internal static partial class VulkanKernels
             throw new ArgumentOutOfRangeException(nameof(together), together, "1, 2 or 4 rows scored together.");
         }
 
-        return Building(width, butterfly, () => AttentionBlocksGrouped(half ? "attention_blocks_gh" : "attention_blocks_g", half, together));
+        string name = (handOff ? "attention_blocks_g" : "attention_blocks_gp") + (half ? "h" : "");
+        return Building(width, butterfly, () => AttentionBlocksGrouped(name, half, together, handOff));
+    }
+
+    /// <summary>
+    /// The grouped block lane's merge of a parts pass (attention_blocks_gm, for workgroups of <paramref name="width"/>): a
+    /// workgroup a query row, its filled blocks' states merged in the lane's order (the same bits as the lane's own merge),
+    /// its maxima's largest found through subgroups of <paramref name="butterfly"/> invocations where the device has them.
+    /// </summary>
+    public static SpirvKernel BlocksGroupedMerge(int width, int butterfly = 0)
+    {
+        CheckWidth(width, butterfly);
+        return Building(width, butterfly, AttentionBlocksMerge);
     }
 
     // Decoding attention's grouped block lane (attention_blocks_g, attention_blocks_gh over a float16 cache): one workgroup
@@ -46,20 +65,29 @@ internal static partial class VulkanKernels
     // sets it back to 0 and merges every row of the head over non-private loads, 16 blocks' states a row in flight at
     // once. A block past every row's positions does nothing at all (the grid spans the capacity, which a recorded graph
     // fixes; the positions are read on the device): it neither publishes nor counts, and the merge walks the filled blocks
-    // alone. Needs the Vulkan memory model.
+    // alone. Needs the Vulkan memory model. Its parts pass (attention_blocks_gp, attention_blocks_gph: `handOff` false)
+    // writes the same states with plain stores and stops there, neither counting nor merging: attention_blocks_gm merges
+    // them in a dispatch after it, in the same order (the same bits), with no memory model.
     //
     // Workgroup memory, every phase apart by a barrier: query[together · max(256, W)] (the rows' queries; in the merge, the
     // blocks' factors), spread[together · W] (the scores' partial dot products where no butterfly adds them; in the
     // merge, the maxima, then the blocks' totals), scores[together · B] (scores, then weights), maxes[together],
     // totals[together] (the block's, then the merge's), counted (one word).
-    private static SpirvKernel AttentionBlocksGrouped(string name, bool half, int together)
+    private static SpirvKernel AttentionBlocksGrouped(string name, bool half, int together, bool handOff)
     {
         int lanes = Block, positions = AttentionBlockPositions, group = Math.Max(1, lanes / positions);
         var k = new KernelBuilder(name, lanes);
-        k.DeviceOrdering();                                                    // before any barrier or workgroup-memory access
+        if (handOff)
+        {
+            k.DeviceOrdering();                                                // before any barrier or workgroup-memory access
+        }
+
         bool shuffled = group > 1 && Math.Min(k.Butterfly, lanes) >= group;   // the device's smallest subgroup holds a key's invocations
         var (q, keys, values) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"));
-        var (position, y, part, count) = (k.Buffer("position"), k.Buffer("y"), k.Buffer("part"), k.Buffer("count"));
+        var position = k.Buffer("position");
+        var y = handOff ? k.Buffer("y") : null;                                // the parts pass: [q, keys, values, position, part]
+        var part = k.Buffer("part");
+        var count = handOff ? k.Buffer("count") : null;
         var (heads, rowsPerHead, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("rowsPerHead"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
         var (scale, _) = (k.PushFloat("scale"), k.PushInt("dimShift"));
         var (window, softcap) = (k.PushInt("window"), k.PushFloat("softcap"));
@@ -68,7 +96,7 @@ internal static partial class VulkanKernels
         var scores = k.Shared("scores", together * positions);
         var maxes = k.Shared("maxes", together);
         var totals = k.Shared("totals", together);
-        var counted = k.SharedWords("counted", 1);                         // an unsigned word: a count never passes through a float
+        var counted = handOff ? k.SharedWords("counted", 1) : null;         // an unsigned word: a count never passes through a float
         var lane = k.LocalX;
         var start = position[k.Int(0)].ToInt();
         var blocks = k.GroupsY;
@@ -82,162 +110,31 @@ internal static partial class VulkanKernels
         var lo = WindowStart(k, widest, window);
         var filled = (widest - lo + (positions - 1)) / positions;              // the blocks holding a position of some row
 
-        // The head's rows rg, rg + 1, … merged over its filled blocks, `together` at a time: each row's M the largest of its
-        // blocks' maxima (any order gives its bits); a block's factor f_b = exp(m_b - M) (workgroup memory, a chunk of the
-        // width's blocks at a time); the row's a[d] and t each the sum of f_b times the blocks' a_b[d] and t_b from +0 in
-        // block order, a fused multiply-add a block (an invocation a dimension; t by invocation W - 1 - r for row r, over the
-        // chunk's totals in workgroup memory); y = a / t. The blocks' states loaded 16 a row at once, so their loads are in
-        // flight together.
-        int slots = (AttentionMaxDim + lanes - 1) / lanes, inFlight = 16;
-        int butterfly = Math.Min(k.Butterfly, lanes);
+        // A block's state written: non-private where the head's last workgroup merges, plain for a merge's dispatch after.
+        void Store(Val at, Val value)
+        {
+            if (handOff)
+            {
+                part.Publish(at, value);
+            }
+            else
+            {
+                part[at] = value;
+            }
+        }
+
+        // The head's rows rg, rg + 1, … merged over its filled blocks, `together` at a time (MergeBlocks).
         void Merge(Val head, Val rg)
         {
             var rowAt = new Val[together];
+            var kept = new Val[together];
             for (int r = 0; r < together; r++)
             {
                 rowAt[r] = head * rowsPerHead + k.Min(rg + r, rowsPerHead - 1);   // a pass's rows past the head's: its last row again, not written
+                kept[r] = rg + r < rowsPerHead;
             }
 
-            Val State(int r, Val b) => (rowAt[r] * blocks + b) * stride;
-            var most = new Var[together];
-            for (int r = 0; r < together; r++)
-            {
-                most[r] = k.Local(float.MinValue);
-            }
-
-            k.For(lane, filled, b =>
-            {
-                for (int r = 0; r < together; r++)
-                {
-                    most[r].V = k.Max(most[r].V, part.Visible(State(r, b) + dim));
-                }
-            }, k.Int(lanes));
-            for (int r = 0; r < together; r++)
-            {
-                var largest = most[r].V;
-                for (int s = 1; s < butterfly; s *= 2)
-                {
-                    largest = k.Max(largest, k.SubgroupShuffleXor(largest, (uint)s));
-                }
-
-                spread[r * lanes + lane] = largest;
-            }
-
-            k.Barrier();
-            for (int s = Math.Max(butterfly, 1); s < lanes; s *= 2)
-            {
-                int step = s;
-                for (int r = 0; r < together; r++)
-                {
-                    int row = r;
-                    k.If((lane & (2 * step - 1)).Eq(0), () => spread[row * lanes + lane] = k.Max(spread[row * lanes + lane], spread[row * lanes + lane + step]));
-                }
-
-                k.Barrier();
-            }
-
-            var top = new Val[together];
-            var tally = new Var[together];
-            for (int r = 0; r < together; r++)
-            {
-                top[r] = spread[k.Int(r * lanes)];
-                tally[r] = k.Local(0f);
-            }
-
-            k.Barrier();                                                      // the maxima read: spread takes the blocks' totals
-            var sums = new Var[together * slots];
-            for (int i = 0; i < sums.Length; i++)
-            {
-                sums[i] = k.Local(0f);
-            }
-
-            k.For(k.Int(0), filled, lanes, c0 =>
-            {
-                var n = k.Min(k.Int(lanes), filled - c0);
-                for (int r = 0; r < together; r++)
-                {
-                    int row = r;
-                    k.If(lane < n, () =>
-                    {
-                        var at = State(row, c0 + lane);
-                        query[row * lanes + lane] = k.Exp(part.Visible(at + dim) - top[row]);
-                        spread[row * lanes + lane] = part.Visible(at + dim + 1);
-                    });
-                }
-
-                k.Barrier();
-                for (int r = 0; r < together; r++)
-                {
-                    int row = r;
-                    k.If(lane.Eq(lanes - 1 - row), () => k.For(k.Int(0), n, inFlight, u0 =>
-                    {
-                        var (factors, kept) = (new Val[inFlight], new Val[inFlight]);
-                        for (int u = 0; u < inFlight; u++)
-                        {
-                            var b = k.Min(u0 + u, n - 1);
-                            (factors[u], kept[u]) = (k.Select(u0 + u < n, query[row * lanes + b], k.Float(0f)), spread[row * lanes + b]);
-                        }
-
-                        for (int u = 0; u < inFlight; u++)
-                        {
-                            tally[row].V = k.Fma(factors[u], kept[u], tally[row].V);
-                        }
-                    }));
-                }
-
-                for (int jj = 0; jj < slots; jj++)
-                {
-                    int slot = jj;
-                    var item = lane + slot * lanes;
-                    k.If(item < dim, () =>
-                    {
-                        k.For(k.Int(0), n, inFlight, u0 =>
-                        {
-                            var loaded = new Val[inFlight * together];
-                            for (int u = 0; u < inFlight; u++)
-                            {
-                                var b = k.Min(u0 + u, n - 1);
-                                for (int r = 0; r < together; r++)
-                                {
-                                    loaded[u * together + r] = part.Visible(State(r, c0 + b) + item);
-                                }
-                            }
-
-                            for (int u = 0; u < inFlight; u++)
-                            {
-                                var (b, inChunk) = (k.Min(u0 + u, n - 1), u0 + u < n);
-                                for (int r = 0; r < together; r++)
-                                {
-                                    var factor = k.Select(inChunk, query[r * lanes + b], k.Float(0f));   // 0 past the chunk: the sum as it was
-                                    sums[r * slots + slot].V = k.Fma(factor, loaded[u * together + r], sums[r * slots + slot].V);
-                                }
-                            }
-                        });
-                    });
-                }
-
-                k.Barrier();                                                  // the factors free for the next chunk
-            });
-
-            for (int r = 0; r < together; r++)
-            {
-                int row = r;
-                k.If(lane.Eq(lanes - 1 - row), () => totals[k.Int(row)] = tally[row].V);
-            }
-
-            k.Barrier();
-            for (int jj = 0; jj < slots; jj++)
-            {
-                int slot = jj;
-                var item = lane + slot * lanes;
-                for (int r = 0; r < together; r++)
-                {
-                    int row = r;
-                    k.If(item < dim & rg + row < rowsPerHead, () => y[rowAt[row] * dim + item] = sums[row * slots + slot].V / totals[k.Int(row)]);
-                }
-            }
-
-            k.Barrier();                                                      // workgroup memory free for the next rows
+            MergeBlocks(k, part.Visible, y!, query, spread, totals, rowAt, kept, filled, blocks, dim);
         }
 
         EachRow(k, heads, head =>
@@ -432,12 +329,12 @@ internal static partial class VulkanKernels
                             {
                                 if (half)
                                 {
-                                    part.Publish(o + w * 2, sumLow[row].V);
-                                    part.Publish(o + w * 2 + 1, sumHigh[row].V);
+                                    Store(o + w * 2, sumLow[row].V);
+                                    Store(o + w * 2 + 1, sumHigh[row].V);
                                 }
                                 else
                                 {
-                                    part.Publish(o + w, sumLow[row].V);
+                                    Store(o + w, sumLow[row].V);
                                 }
                             });
                         }
@@ -446,24 +343,210 @@ internal static partial class VulkanKernels
                     k.If(lane < together & rg + lane < rowsPerHead, () =>
                     {
                         var o = ((head * rowsPerHead + rg + lane) * blocks + k.GroupY) * stride;
-                        part.Publish(o + dim, maxes[lane]);
-                        part.Publish(o + dim + 1, totals[lane]);
+                        Store(o + dim, maxes[lane]);
+                        Store(o + dim + 1, totals[lane]);
                     });
                     k.Barrier();                                              // workgroup memory free for the next rows
                 });
 
-                // 5. The count of the head's filled blocks finished: the last workgroup merges every row of the head.
-                k.DeviceBarrier();                                             // this block's states available at device scope
-                k.If(lane.Eq(0), () => counted[k.Int(0)] = count.AtomicAdd(head, k.UInt(1)));
-                k.DeviceBarrier();                                             // the count, and the states before it, seen by the workgroup
-                k.If(counted[k.Int(0)].AsInt().Eq(filled - 1), () =>
+                // 5. The count of the head's filled blocks finished: the last workgroup merges every row of the head (the
+                // parts pass leaves the merge to attention_blocks_gm).
+                if (handOff)
                 {
-                    k.If(lane.Eq(0), () => count.Publish(head, k.Float(0f)));  // zero for the next dispatch
-                    k.For(k.Int(0), rowsPerHead, together, rg => Merge(head, rg));
-                });
+                    k.DeviceBarrier();                                         // this block's states available at device scope
+                    k.If(lane.Eq(0), () => counted![k.Int(0)] = count!.AtomicAdd(head, k.UInt(1)));
+                    k.DeviceBarrier();                                         // the count, and the states before it, seen by the workgroup
+                    k.If(counted![k.Int(0)].AsInt().Eq(filled - 1), () =>
+                    {
+                        k.If(lane.Eq(0), () => count!.Publish(head, k.Float(0f)));   // zero for the next dispatch
+                        k.For(k.Int(0), rowsPerHead, together, rg => Merge(head, rg));
+                    });
+                }
+
                 k.Barrier();                                                  // workgroup memory free for the next head
             });
         });
+        return k.Build();
+    }
+
+    // The merge of query rows' filled blocks (rows rowAt[r], written where kept[r]; their states part[(row · blocks + b) ·
+    // (dim + 2)]: a[dim], m, t, read by `load`), the rows together over workgroups of the width being built: each row's M
+    // the largest of its blocks' maxima (any order gives its bits); a block's factor f_b = exp(m_b - M) (workgroup memory,
+    // a chunk of the width's blocks at a time); the row's a[d] and t each the sum of f_b times the blocks' a_b[d] and t_b
+    // from +0 in block order, a fused multiply-add a block (an invocation a dimension; t by invocation W - 1 - r for row r,
+    // over the chunk's totals in workgroup memory); y = a / t. The blocks' states loaded 16 a row at once, so their loads
+    // are in flight together. Workgroup memory (free again at the end): factors and spread [rows · W] at least, totals
+    // [rows].
+    private static void MergeBlocks(KernelBuilder k, Func<Val, Val> load, Buf y, SharedArray factors, SharedArray spread, SharedArray totals, Val[] rowAt, Val[] kept,
+        Val filled, Val blocks, Val dim)
+    {
+        int lanes = Block, together = rowAt.Length;
+        int slots = (AttentionMaxDim + lanes - 1) / lanes, inFlight = 16;
+        int butterfly = Math.Min(k.Butterfly, lanes);
+        var lane = k.LocalX;
+        var stride = dim + 2;
+        Val State(int r, Val b) => (rowAt[r] * blocks + b) * stride;
+        var most = new Var[together];
+        for (int r = 0; r < together; r++)
+        {
+            most[r] = k.Local(float.MinValue);
+        }
+
+        k.For(lane, filled, b =>
+        {
+            for (int r = 0; r < together; r++)
+            {
+                most[r].V = k.Max(most[r].V, load(State(r, b) + dim));
+            }
+        }, k.Int(lanes));
+        for (int r = 0; r < together; r++)
+        {
+            var largest = most[r].V;
+            for (int s = 1; s < butterfly; s *= 2)
+            {
+                largest = k.Max(largest, k.SubgroupShuffleXor(largest, (uint)s));
+            }
+
+            spread[r * lanes + lane] = largest;
+        }
+
+        k.Barrier();
+        for (int s = Math.Max(butterfly, 1); s < lanes; s *= 2)
+        {
+            int step = s;
+            for (int r = 0; r < together; r++)
+            {
+                int row = r;
+                k.If((lane & (2 * step - 1)).Eq(0), () => spread[row * lanes + lane] = k.Max(spread[row * lanes + lane], spread[row * lanes + lane + step]));
+            }
+
+            k.Barrier();
+        }
+
+        var top = new Val[together];
+        var tally = new Var[together];
+        for (int r = 0; r < together; r++)
+        {
+            top[r] = spread[k.Int(r * lanes)];
+            tally[r] = k.Local(0f);
+        }
+
+        k.Barrier();                                                          // the maxima read: spread takes the blocks' totals
+        var sums = new Var[together * slots];
+        for (int i = 0; i < sums.Length; i++)
+        {
+            sums[i] = k.Local(0f);
+        }
+
+        k.For(k.Int(0), filled, lanes, c0 =>
+        {
+            var n = k.Min(k.Int(lanes), filled - c0);
+            for (int r = 0; r < together; r++)
+            {
+                int row = r;
+                k.If(lane < n, () =>
+                {
+                    var at = State(row, c0 + lane);
+                    factors[row * lanes + lane] = k.Exp(load(at + dim) - top[row]);
+                    spread[row * lanes + lane] = load(at + dim + 1);
+                });
+            }
+
+            k.Barrier();
+            for (int r = 0; r < together; r++)
+            {
+                int row = r;
+                k.If(lane.Eq(lanes - 1 - row), () => k.For(k.Int(0), n, inFlight, u0 =>
+                {
+                    var (weights, held) = (new Val[inFlight], new Val[inFlight]);
+                    for (int u = 0; u < inFlight; u++)
+                    {
+                        var b = k.Min(u0 + u, n - 1);
+                        (weights[u], held[u]) = (k.Select(u0 + u < n, factors[row * lanes + b], k.Float(0f)), spread[row * lanes + b]);
+                    }
+
+                    for (int u = 0; u < inFlight; u++)
+                    {
+                        tally[row].V = k.Fma(weights[u], held[u], tally[row].V);
+                    }
+                }));
+            }
+
+            for (int jj = 0; jj < slots; jj++)
+            {
+                int slot = jj;
+                var item = lane + slot * lanes;
+                k.If(item < dim, () =>
+                {
+                    k.For(k.Int(0), n, inFlight, u0 =>
+                    {
+                        var loaded = new Val[inFlight * together];
+                        for (int u = 0; u < inFlight; u++)
+                        {
+                            var b = k.Min(u0 + u, n - 1);
+                            for (int r = 0; r < together; r++)
+                            {
+                                loaded[u * together + r] = load(State(r, c0 + b) + item);
+                            }
+                        }
+
+                        for (int u = 0; u < inFlight; u++)
+                        {
+                            var (b, inChunk) = (k.Min(u0 + u, n - 1), u0 + u < n);
+                            for (int r = 0; r < together; r++)
+                            {
+                                var factor = k.Select(inChunk, factors[r * lanes + b], k.Float(0f));   // 0 past the chunk: the sum as it was
+                                sums[r * slots + slot].V = k.Fma(factor, loaded[u * together + r], sums[r * slots + slot].V);
+                            }
+                        }
+                    });
+                });
+            }
+
+            k.Barrier();                                                      // the factors free for the next chunk
+        });
+
+        for (int r = 0; r < together; r++)
+        {
+            int row = r;
+            k.If(lane.Eq(lanes - 1 - row), () => totals[k.Int(row)] = tally[row].V);
+        }
+
+        k.Barrier();
+        for (int jj = 0; jj < slots; jj++)
+        {
+            int slot = jj;
+            var item = lane + slot * lanes;
+            for (int r = 0; r < together; r++)
+            {
+                int row = r;
+                k.If(item < dim & kept[row], () => y[rowAt[row] * dim + item] = sums[row * slots + slot].V / totals[k.Int(row)]);
+            }
+        }
+
+        k.Barrier();                                                          // workgroup memory free for the next rows
+    }
+
+    // The grouped block lane's merge in a dispatch of its own (attention_blocks_gm), after attention_blocks_gp's parts: a
+    // workgroup a query row (x: rows, a group taking rows x, x + groups, …), over [position, part, y] (its push: heads,
+    // rowsPerHead, steps, capacity, dim, window, and the parts' blocks a row: the parts pass's grid y), the filled blocks
+    // found as the parts pass finds them, in MergeBlocks' order: the bits of the lane's own merge. Needs no Vulkan memory
+    // model: the barrier between the dispatches hands the parts over.
+    private static SpirvKernel AttentionBlocksMerge()
+    {
+        int lanes = Block, positions = AttentionBlockPositions;
+        var k = new KernelBuilder("attention_blocks_gm", lanes);
+        var (position, part, y) = (k.Buffer("position"), k.Buffer("part"), k.Buffer("y"));
+        var (heads, rowsPerHead, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("rowsPerHead"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
+        var (window, blocks) = (k.PushInt("window"), k.PushInt("blocks"));
+        var factors = k.Shared("factors", lanes);
+        var spread = k.Shared("spread", lanes);
+        var totals = k.Shared("totals", 1);
+        var start = position[k.Int(0)].ToInt();
+        var widest = k.Min(start + k.Min(steps, rowsPerHead) - 1, capacity - 1) + 1;   // as the parts pass's
+        var lo = WindowStart(k, widest, window);
+        var filled = (widest - lo + (positions - 1)) / positions;
+        EachRow(k, heads * rowsPerHead, row => MergeBlocks(k, at => part[at], y, factors, spread, totals, [row], [k.Bool(true)], filled, blocks, dim));
         return k.Build();
     }
 }

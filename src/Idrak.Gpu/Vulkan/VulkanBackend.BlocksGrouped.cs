@@ -98,4 +98,98 @@ internal sealed partial class VulkanBackend
 
         return true;
     }
+
+    // ------------------------------------------------------------------ the parts lane: the merge in a dispatch of its own
+
+    // The grouped block lane over two dispatches (VulkanKernels.BlocksGrouped with no hand-off, then BlocksGroupedMerge): the
+    // parts pass writes every filled block's states with plain stores, the merge reads them after the barrier between the
+    // dispatches, in the lane's own order (the hand-off lane's bits). No Vulkan memory model needed: the lane a device
+    // whose hand-off check fails takes. IDRAK_VULKAN_HIDE=blocks.parts (or blocks) takes it away.
+    private const int PartsChoice = 640;
+
+    // Added to the float16 cache's lane key where the parts lane is offered (beside GroupedHalfFormatShift), and to the
+    // float32 cache's (94 to 97).
+    private const int PartsHalfFormatShift = 352, PartsFloatFormatShift = 4;
+
+    /// <summary>Tests: forces the grouped block lane's two-dispatch form (true) or the other decoding lanes (false) where it is offered; null measures.</summary>
+    internal static bool? PartsLane { get; set; }
+
+    /// <summary>Tests: the two-dispatch form's runs on this backend so far, so a forced lane's check knows it ran.</summary>
+    internal long PartsLaneRuns;
+
+    // The parts passes' kernels (a slot per cache, width, reduction and rows together) and the merges' (width, reduction).
+    private readonly VulkanKernel?[] _partsKernels = new VulkanKernel?[2 * WidthClasses * 2 * 3];
+    private readonly VulkanKernel?[] _mergeKernels = new VulkanKernel?[WidthClasses * 2];
+
+    // Whether the two-dispatch form runs at the shape: the block lanes' feature (no memory model), every row of a head
+    // seeing the same blocks (no window, or one step), its blocks within a dispatch's, its parts and every storage within a
+    // binding; not where a test forces the block lane either way (BlocksLane: the lane itself, or the lanes that are not
+    // block lanes).
+    private bool PartsOffered(ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int span, bool windowed, int dim)
+    {
+        long blocks = ((long)span + VulkanKernels.AttentionBlockPositions - 1) / VulkanKernels.AttentionBlockPositions;
+        long parts = (long)heads * rowsPerHead * blocks * (dim + 2);
+        return PartsLane != false && BlocksLane is null && !VulkanHide.Process.PartsHidden && Has(VulkanFeatures.AttentionBlocks) && (!windowed || steps == 1)
+               && heads > 0 && rowsPerHead > 0 && dim is > 0 and <= VulkanKernels.AttentionMaxDim && blocks is > 0 and < 1 << 16 && blocks <= Limits.MaxGroupsY
+               && Fit(storages) && parts <= int.MaxValue && BlockBytes((int)parts) <= MaxStorageBytes;
+    }
+
+    // The parts pass's kernel over a cache (`half`: float16) at `width` for `together` rows, or the merge's at `width`:
+    // built into its slot the first time.
+    private VulkanKernel PartsKernel(bool half, int width, int together, bool merge)
+    {
+        bool sub = Limits.SubgroupReductions && GroupedSubgroups != false;
+        int widthClass = BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth);
+        int rowsSlot = together == 1 ? 0 : together == 2 ? 1 : 2;
+        var slots = merge ? _mergeKernels : _partsKernels;
+        int slot = merge ? widthClass * 2 + (sub ? 1 : 0) : (((half ? 1 : 0) * WidthClasses + widthClass) * 2 + (sub ? 1 : 0)) * 3 + rowsSlot;
+        if (Volatile.Read(ref slots[slot]) is { } built)
+        {
+            return built;
+        }
+
+        lock (_halfLock)
+        {
+            if (slots[slot] is not { } kept)
+            {
+                int butterfly = sub ? Math.Min(width, Limits.Butterfly) : 0;
+                kept = new VulkanKernel(merge ? VulkanKernels.BlocksGroupedMerge(width, butterfly) : VulkanKernels.BlocksGrouped(half, width, together, butterfly, handOff: false));
+                Volatile.Write(ref slots[slot], kept);
+            }
+
+            return kept;
+        }
+    }
+
+    // Runs the two-dispatch form over the decoding storages [q, keys, values, position, y]; false where it is not offered.
+    private bool RunParts(bool half, ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        bool windowed = variant.Window > 0 && variant.Window < capacity;
+        int span = windowed ? variant.Window : capacity;
+        if (!PartsOffered(storages, heads, rowsPerHead, steps, span, windowed, dim))
+        {
+            return false;
+        }
+
+        int rows = heads * rowsPerHead, width = BlocksWidth(dim);
+        int blocks = (span + VulkanKernels.AttentionBlockPositions - 1) / VulkanKernels.AttentionBlockPositions;
+        Span<byte> b = stackalloc byte[36];
+        var push = new Push(b).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).F(scale).I(0).I(variant.Window).F(variant.Softcap).Bytes;
+        Span<byte> m = stackalloc byte[28];
+        var mergePush = new Push(m).I(heads).I(rowsPerHead).I(steps).I(capacity).I(dim).I(variant.Window).I(blocks).Bytes;
+        var part = Allocate(rows * blocks * (dim + 2), zeroed: false);
+        try
+        {
+            DispatchKernel(PartsKernel(half, width, GroupedTogether(rowsPerHead), merge: false), RowGroups(heads), (uint)blocks, 1,
+                [storages[0], storages[1], storages[2], storages[3], part], push);
+            DispatchKernel(PartsKernel(half, width, 1, merge: true), RowGroups(rows), 1, 1, [storages[3], part, storages[4]], mergePush);
+            Interlocked.Increment(ref PartsLaneRuns);
+        }
+        finally
+        {
+            part.Release();                                                    // reused in queue order
+        }
+
+        return true;
+    }
 }

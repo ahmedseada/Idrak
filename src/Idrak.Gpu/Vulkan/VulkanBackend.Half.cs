@@ -436,7 +436,8 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         int span = windowed ? variant.Window : capacity;
         bool blocks = HalfCoopLane != true && HalfCoop2Lane != true && AttentionSplits is null && BlocksOffered(storages, rows, span, dim);   // the block lane (VulkanBackend.Blocks.cs)
         bool grouped = blocks && GroupedOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);   // the grouped block lane (VulkanBackend.BlocksGrouped.cs)
-        if (coop is null && coop2 is null && !blocks)
+        bool parted = HalfCoopLane != true && HalfCoop2Lane != true && AttentionSplits is null && PartsOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);   // its two-dispatch form
+        if (coop is null && coop2 is null && !blocks && !parted)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
             return;
@@ -453,6 +454,10 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         {
             choice = GroupedChoice;
         }
+        else if (PartsLane == true && parted)
+        {
+            choice = PartsChoice;
+        }
         else if (BlocksLane == true && blocks)
         {
             choice = BlocksChoice;
@@ -460,17 +465,18 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         else
         {
             // The lanes offered are in the key (8 · bits: 1 KHR, 2 cooperative_matrix2, 4 the block lane; the grouped block
-            // lane its own range of formats), so a choice measured without one is not kept.
+            // lane and its two-dispatch form their own ranges of formats), so a choice measured without one is not kept.
             int offered = (coop is null ? 0 : 1) | (coop2 is null ? 0 : 2) | (blocks ? 4 : 0);
-            var key = new VulkanTuneKey(VulkanTuneOp.Attention, HalfDecodeLaneFormat + (windowed ? 3 : 0) + 8 * offered + (grouped ? GroupedHalfFormatShift : 0),
+            var key = new VulkanTuneKey(VulkanTuneOp.Attention,
+                HalfDecodeLaneFormat + (windowed ? 3 : 0) + 8 * offered + (grouped ? GroupedHalfFormatShift : 0) + (parted ? PartsHalfFormatShift : 0),
                 TuneSizes.Class(rows), TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
             int[] candidates = [0, .. coop is null ? Enumerable.Empty<int>() : splits.Select(s => CoopChoice + s),
                 .. coop2 is null ? Enumerable.Empty<int>() : splits.Select(s => Coop2Choice + s), .. blocks ? new[] { BlocksChoice } : Enumerable.Empty<int>(),
-                .. grouped ? new[] { GroupedChoice } : Enumerable.Empty<int>()];
+                .. grouped ? new[] { GroupedChoice } : Enumerable.Empty<int>(), .. parted ? new[] { PartsChoice } : Enumerable.Empty<int>()];
             // A stored choice is a candidate where it is the SIMT kernel (0) or an offered lane's base plus one of the split
             // counts (powers of two up to splits[^1]): computed, nothing searched for.
             int mostSplits = splits[^1];
-            if (!TryTuned(key, out choice) || !(choice == 0 || blocks && choice == BlocksChoice || grouped && choice == GroupedChoice || coop is not null && SplitOffered(choice - CoopChoice, mostSplits)
+            if (!TryTuned(key, out choice) || !(choice == 0 || blocks && choice == BlocksChoice || grouped && choice == GroupedChoice || parted && choice == PartsChoice || coop is not null && SplitOffered(choice - CoopChoice, mostSplits)
                 || coop2 is not null && SplitOffered(choice - Coop2Choice, mostSplits)))
             {
                 choice = 0;
@@ -501,17 +507,19 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
     }
 
     // Runs decoding lane `choice`: 0 the SIMT kernel, 128 + s the KHR lane over s splits, 256 + s the cooperative_matrix2
-    // lane, BlocksChoice the block lane, GroupedChoice the grouped block lane (the SIMT kernel where either does not run here).
+    // lane, BlocksChoice the block lane, GroupedChoice the grouped block lane, PartsChoice its two-dispatch form (the SIMT kernel
+    // where one of these does not run here).
     private void RunHalfDecodeLane(int choice, VulkanKernel? coop, VulkanKernel? coop2, Span<Storage> storages, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         if (choice == BlocksChoice && RunBlocks(true, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant)
-            || choice == GroupedChoice && RunGrouped(true, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+            || choice == GroupedChoice && RunGrouped(true, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+            || choice == PartsChoice && RunParts(true, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant))
         {
             return;
         }
 
-        if (choice < CoopChoice || choice == BlocksChoice || choice == GroupedChoice)
+        if (choice < CoopChoice || choice == BlocksChoice || choice == GroupedChoice || choice == PartsChoice)
         {
             Attend(AttentionKernel.Half(VulkanKernels.HalfForm.Decode), HalfDecodeFormat, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }

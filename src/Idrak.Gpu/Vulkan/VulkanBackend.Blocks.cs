@@ -108,47 +108,66 @@ internal sealed partial class VulkanBackend
         return true;
     }
 
-    // The float32 cache's decoding: the block lane where it was measured faster than the SIMT kernel (with its own
-    // measured splits) at the shape class, measured over a full cache as the float16 cache's lanes are; false where the
-    // caller runs the SIMT kernel (the block lane not offered or not chosen, splits forced by a test).
+    // The float32 cache's decoding: a block lane (the block lane, the grouped one, its two-dispatch form) where it was
+    // measured faster than the SIMT kernel (with its own measured splits) at the shape class, measured over a full cache as
+    // the float16 cache's lanes are; false where the caller runs the SIMT kernel (no block lane offered or chosen, splits
+    // forced by a test).
     private bool DecodeFloatByBlocks(Span<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         int rows = heads * rowsPerHead;
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
-        if (AttentionSplits is not null || !BlocksOffered(storages, rows, span, dim))
+        if (AttentionSplits is not null)
         {
             return false;
         }
 
-        bool grouped = GroupedOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);   // the grouped block lane (VulkanBackend.BlocksGrouped.cs)
+        bool blocks = BlocksOffered(storages, rows, span, dim);
+        bool grouped = blocks && GroupedOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);   // the grouped block lane (VulkanBackend.BlocksGrouped.cs)
+        bool parted = PartsOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);             // its two-dispatch form (no memory model)
+        if (!blocks && !parted)
+        {
+            return false;
+        }
+
         if (GroupedLane == true && grouped)
         {
             return RunGrouped(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
 
-        if (BlocksLane == true)
+        if (PartsLane == true && parted)
+        {
+            return RunParts(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        }
+
+        if (BlocksLane == true && blocks)
         {
             return RunBlocks(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
 
-        var key = new VulkanTuneKey(VulkanTuneOp.Attention, BlocksFloatFormat + (windowed ? 1 : 0) + (grouped ? GroupedFloatFormatShift : 0), TuneSizes.Class(rows),
-            TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
-        if (!TryTuned(key, out int choice) || !(choice is 0 or BlocksChoice || grouped && choice == GroupedChoice))
+        // A choice of the lanes offered (the key's format says which: 90 to 97), run; false for the SIMT kernel's (0).
+        bool Run(int c, ReadOnlySpan<Storage> bound) =>
+            c == BlocksChoice && RunBlocks(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+            || c == GroupedChoice && RunGrouped(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+            || c == PartsChoice && RunParts(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+
+        var key = new VulkanTuneKey(VulkanTuneOp.Attention, BlocksFloatFormat + (windowed ? 1 : 0) + (grouped ? GroupedFloatFormatShift : 0) + (parted ? PartsFloatFormatShift : 0),
+            TuneSizes.Class(rows), TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
+        if (!TryTuned(key, out int choice) || !(choice == 0 || blocks && choice == BlocksChoice || grouped && choice == GroupedChoice || parted && choice == PartsChoice))
         {
             choice = 0;
             if (CanTune)
             {
                 var saved = storages.ToArray();
+                int[] candidates = [0, .. blocks ? new[] { BlocksChoice } : [], .. grouped ? new[] { GroupedChoice } : [], .. parted ? new[] { PartsChoice } : []];
                 WithScratch([0, 0, 0, 1, saved[4].Length], scratch =>
                 {
                     Fill(scratch[3], 1, capacity - 1);
                     Storage[] bound = [saved[0], saved[1], saved[2], scratch[3], scratch[4]];
                     Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);   // its splits measured first, untimed
-                    choice = Tune(key, grouped ? [0, BlocksChoice, GroupedChoice] : [0, BlocksChoice], 0, c =>
+                    choice = Tune(key, candidates, 0, c =>
                     {
-                        if (!(c == BlocksChoice && RunBlocks(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)
-                              || c == GroupedChoice && RunGrouped(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)))
+                        if (!Run(c, bound))
                         {
                             Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                         }
@@ -157,7 +176,6 @@ internal sealed partial class VulkanBackend
             }
         }
 
-        return choice == BlocksChoice && RunBlocks(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant)
-               || choice == GroupedChoice && RunGrouped(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        return choice != 0 && Run(choice, storages);
     }
 }

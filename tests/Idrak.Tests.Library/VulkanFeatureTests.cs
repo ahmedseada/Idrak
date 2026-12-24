@@ -85,6 +85,9 @@ internal abstract partial class Tests
         var grouped = VulkanHide.Parse("blocks.grouped");
         Check(grouped.GroupedBlocksHidden && !VulkanHide.None.GroupedBlocksHidden && !grouped.BuildsInFirstRuns && grouped.Hidden == VulkanFeatures.None
               && grouped.Said == "no blocks.grouped" && device13.Lower(grouped).Features == full, "blocks.grouped: decoding attention's grouped block lane not offered, no feature hidden");
+        var parts = VulkanHide.Parse("blocks.parts");
+        Check(parts.PartsHidden && !VulkanHide.None.PartsHidden && !parts.GroupedBlocksHidden && parts.Hidden == VulkanFeatures.None
+              && parts.Said == "no blocks.parts" && device13.Lower(parts).Features == full, "blocks.parts: the grouped block lane's two-dispatch form not offered, no feature hidden");
 
         // An unknown name or version throws naming what is known.
         foreach (string bad in (string[])["dp4a", "api=1.0", "api=2"])
