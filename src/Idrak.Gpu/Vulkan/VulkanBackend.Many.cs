@@ -280,6 +280,11 @@ internal sealed partial class VulkanBackend
     // finish and the last one normalizes (CUDA's finished blocks), only where the device has the Vulkan memory model.
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
+        if (kind == 0 && m > 8)
+        {
+            return PromptEpilogueFused(detail, description, m, n, k);      // a prompt's pair (VulkanBackend.PromptGated.cs)
+        }
+
         if (kind is not (0 or 1) || kind == 1 && !Has(VulkanFeatures.MemoryModel) || m is <= 0 or > 8 || ReaderOf(description) is not { } reader
             || k % reader.PatternValues != 0)
         {
@@ -384,6 +389,12 @@ internal sealed partial class VulkanBackend
     public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
         Storage hidden)
     {
+        if (m > 8 && products.Length == 2 && products[0].Columns == products[1].Columns && products[0].Values.Description is { } description
+            && Equals(products[1].Values.Description, description))
+        {
+            return PromptGatedPair(activation, x, m, k, products, hidden, description);   // a prompt's pair (VulkanBackend.PromptGated.cs)
+        }
+
         if (products.Length != 2 || products[0].Columns != products[1].Columns || activation is < 0 or > 2
             || !ManyShape(x, m, k, products, out var reader, out long rowBytes, out int blocks) || hidden.Length < (long)m * products[0].Columns || !Fit(hidden))
         {
