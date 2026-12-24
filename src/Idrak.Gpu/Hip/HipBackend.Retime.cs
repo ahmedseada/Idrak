@@ -55,7 +55,6 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "attention.deep", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.preload", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.ahead", StringComparison.OrdinalIgnoreCase)
-               
                 && !string.Equals(name, "rows.quads", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.quads.ahead", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "tile.wide", StringComparison.OrdinalIgnoreCase)
