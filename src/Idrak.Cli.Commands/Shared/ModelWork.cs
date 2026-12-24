@@ -1,14 +1,13 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
 namespace Idrak.Cli.Shared;
 
-/// <summary>Helpers of the commands that load and write models (merge, convert): sizes, quality checks, output folders.</summary>
+/// <summary>Helpers of the commands that load and write models (merge, convert): quality checks, output folders, saving.</summary>
 internal static class ModelWork
 {
     /// <summary>A short English text for a quick perplexity check when none is given.</summary>
@@ -16,33 +15,6 @@ internal static class ModelWork
         "The library reads a model from its folder, builds the network on the chosen device and generates text one token at a time. "
         + "Each step looks at the tokens so far, scores every word in the vocabulary and picks the next one. "
         + "A fine-tune changes what it scores, and a short check like this one shows how much quality it gains or costs.";
-
-    /// <summary>Bytes the model's parameters and buffers take on its device (tied tensors once).</summary>
-    public static long Bytes(Module network)
-    {
-        // Each tensor once by reference: sorted by its identity hash, the same tensor found within a run of equal hashes.
-        var tensors = network.Parameters().Concat(network.Buffers()).ToArray();
-        var hashes = new int[tensors.Length];
-        for (int i = 0; i < tensors.Length; i++)
-        {
-            hashes[i] = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tensors[i]);
-        }
-
-        Array.Sort(hashes, tensors);
-        long bytes = 0;
-        for (int i = 0; i < tensors.Length; i++)
-        {
-            bool again = false;
-            for (int j = i - 1; j >= 0 && hashes[j] == hashes[i] && !again; j--)
-            {
-                again = ReferenceEquals(tensors[j], tensors[i]);
-            }
-
-            bytes += again ? 0 : tensors[i].Size * 4L;
-        }
-
-        return bytes;
-    }
 
     /// <summary>The perplexity of <paramref name="tokens"/> under the model (exp of the mean loss per predicted token).</summary>
     public static double Perplexity(PretrainedModel model, int[] tokens) =>
