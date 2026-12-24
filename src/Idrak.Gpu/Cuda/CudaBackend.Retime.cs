@@ -178,7 +178,7 @@ internal sealed unsafe partial class CudaBackend
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass: ") +
                 (groups == 0
-                    ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
+                    ? _retimes.NoGroupText(set)
                     : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ") +
                         string.Join(", ", set.Lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us"))) +
                         ", " + set.RelativeText(scores)) +

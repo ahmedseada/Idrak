@@ -182,7 +182,7 @@ internal static class CpuRetimes
                 var scores = new float[decided.Lanes.Length];
                 int groups = decided.Decide(means, scores);
                 var detail = new System.Text.StringBuilder(groups == 0
-                    ? $"no complete group in {decided.Attempts} uses, the head to head's winner"
+                    ? s_sets.NoGroupText(decided)
                     : $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's time");
                 for (int i = 0; groups > 0 && i < means.Length; i++)
                 {

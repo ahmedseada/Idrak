@@ -757,7 +757,7 @@ internal sealed class StepRetimes
         {
             int was = Value(_active);
             Decide(current);
-            current.End("decided with the chunks it had: the step stopped asking it");
+            current.End(current.Chunks > Halves ? "decided with the passes it had: the prompt passes stopped asking it" : "decided with the chunks it had: the step stopped asking it");
             settled = _active;
             _active = -1;
             if (Value(settled) != was)

@@ -222,7 +222,7 @@ internal sealed class HipRetimes
                 var means = new float[_sets[ready].Lanes.Length];
                 var scores = new float[_sets[ready].Lanes.Length];
                 int groups = _sets[ready].Decide(means, scores);
-                _how[ready] = SegmentsHow(_sets[ready], groups, means, scores, _sets.UnusedFor(_sets[ready]));
+                _how[ready] = SegmentsHow(_sets[ready], groups, means, scores, _sets.NoGroupText(_sets[ready]));
             }
 
             if (_sets.AllDecided)
@@ -459,13 +459,8 @@ internal sealed class HipRetimes
     // the relative scores the decision compared (TieRetime.RelativeText: the least wins, the times may order otherwise). A set the
     // pass never asked after it was measured (a choice inside a composition the step does not run, such as a product's own
     // lane under a group that runs one launch) keeps the head to head's winner: nothing the step runs reads it.
-    private static string SegmentsHow(TieRetime set, int groups, float[] means, float[] scores, long unused) => "tie re-timed in the pass: " + (groups == 0 && set.UsedAt < 0
-        ? "never asked by the step after it was measured (no path the step runs asks it), the head to head's winner where it was measured"
-        : groups == 0 && set.Attempts == 0
-        ? string.Create(CultureInfo.InvariantCulture,
-            $"no sample taken: asked {set.Uses} time{(set.Uses == 1 ? "" : "s")}, its places still being learnt, then not for {unused} points while other ties were (the {(set.Step ? "steps" : "pass")} no longer reaching it), the head to head's winner where it was measured")
-        : groups == 0
-        ? string.Create(CultureInfo.InvariantCulture, $"no complete group in {set.Attempts} uses, the head to head's winner where it was measured")
+    private static string SegmentsHow(TieRetime set, int groups, float[] means, float[] scores, string noGroup) => "tie re-timed in the pass: " + (groups == 0
+        ? noGroup
         : string.Create(CultureInfo.InvariantCulture,
               $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(set.Period, 1)} place{(set.Period > 1 ? "s" : "")} in the pass, a sample's device time ")
           + string.Join(", ", set.Lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={1000f * means[i]:F1} us")))

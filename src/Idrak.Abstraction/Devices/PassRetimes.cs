@@ -767,6 +767,27 @@ internal sealed class PassRetimes
     /// <summary>For IDRAK_TUNE_LOG: the points <paramref name="set"/> has gone unused for.</summary>
     internal long UnusedFor(TieRetime set) => Math.Max(0, _recorded - 1 - set.LastPoint);
 
+    /// <summary>
+    /// For IDRAK_TUNE_LOG, every backend's words: why <paramref name="set"/>, decided with no complete group, kept the head
+    /// to head's winner: never asked after it opened (no path the pass or step runs asks it), asked but no sample taken (its
+    /// places still being learnt when the pass or steps stopped reaching it), or samples but no complete group (its uses
+    /// spent on segments refused and taken again, or the pass or steps no longer reaching it).
+    /// </summary>
+    internal string NoGroupText(TieRetime set)
+    {
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        string where = set.Step ? "steps" : "pass";
+        string unused = string.Create(c, $"then not for {UnusedFor(set)} points while other ties were (the {where} no longer reaching it)");
+        return (set.UsedAt < 0
+                ? $"never asked after it was measured (no path the {where} runs asks it)"
+                : set.Attempts == 0
+                ? string.Create(c, $"no sample taken: asked {set.Uses} time{(set.Uses == 1 ? "" : "s")}, its places still being learnt, ") + unused
+                : set.Exhausted
+                ? string.Create(c, $"no complete group in {set.Attempts} uses: its uses spent, segments the {where} did not run queued (a host wait or a measurement inside them) refused and taken again")
+                : string.Create(c, $"no complete group in {set.Attempts} uses, ") + unused)
+            + ", the head to head's winner where it was measured";
+    }
+
     // Pending, of every set or of the decoding step's only.
     private bool PendingOf(bool steps)
     {

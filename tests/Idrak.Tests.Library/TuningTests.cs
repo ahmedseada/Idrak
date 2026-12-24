@@ -883,7 +883,7 @@ internal abstract partial class Tests
                     Spin(1000);                                            // the decoding steps: no tie used
                 }
 
-                Check(decidedOne == 2 && decidedMany is 7 or 9 && passes == 1 && howOne.StartsWith("no complete group", StringComparison.Ordinal) && !CpuRetimes.Pending,
+                Check(decidedOne == 2 && decidedMany is 7 or 9 && passes == 1 && howOne.Contains("the pass no longer reaching it", StringComparison.Ordinal) && !CpuRetimes.Pending,
                     $"a tie used at one place a pass beside a tie used at 70 is decided in the first pass by the head to head's winner ({decidedOne}, {decidedMany} after {passes} passes: {howOne})");
             }
 
