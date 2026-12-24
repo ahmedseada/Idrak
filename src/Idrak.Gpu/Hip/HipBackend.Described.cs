@@ -27,8 +27,9 @@ internal sealed unsafe partial class HipBackend
     // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), the few-row forms whose
     // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits),
     // the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs), the
-    // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), a prompt's fused gate/up tiles of
-    // each activation, wide then narrow (GcnKernels.TileGated.cs, HipBackend.TileGated.cs), then the few-row forms with
+    // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), the wide tiles (GcnKernels.TileWide.cs:
+    // described_tile_pw and described_tile_pw4), a prompt's fused gate/up tiles of each activation, wide then narrow
+    // (GcnKernels.TileGated.cs, HipBackend.TileGated.cs), then the few-row forms with
     // their loads issued ahead (StagedWays a form, each form's for the round's loads at once, then each form's for a block
     // ahead), and the few-row forms reading a periodic plan 16 bytes at a time (HipBackend.RowsQuads.cs: 16 places a form,
     // SplitForms forms), then a periodic plan's quads forms with their loads issued ahead (16 places a form, each form's for
@@ -37,8 +38,9 @@ internal sealed unsafe partial class HipBackend
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
         DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
         DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedTilePipedLane = DescribedXDigitsKernel + 1, DescribedTilePiped2Lane = DescribedTilePipedLane + 1,
-        DescribedTileGatedFirst = DescribedTilePiped2Lane + 1, DescribedStagedFirst = DescribedTileGatedFirst + 8,
-        DescribedQuadFirst = DescribedStagedFirst + 2 * SplitForms * StagedWays, 
+        DescribedTileWideLane = DescribedTilePiped2Lane + 1, DescribedTileWide4Lane = DescribedTileWideLane + 1,
+        DescribedTileGatedFirst = DescribedTileWide4Lane + 1, DescribedStagedFirst = DescribedTileGatedFirst + 8,
+        DescribedQuadFirst = DescribedStagedFirst + 2 * SplitForms * StagedWays,
         DescribedQuadStagedFirst = DescribedQuadFirst + 16 * SplitForms, DescribedKernelSlots = DescribedQuadStagedFirst + 2 * SplitForms * 16;
 
     // A few-row form's ways with its loads issued ahead: 64 · (1 the round's loads at once, 2 a block ahead) + 16 · (0 a lane
@@ -63,8 +65,8 @@ internal sealed unsafe partial class HipBackend
     /// <summary>Whether IDRAK_HIP_HIDE's "tile.piped2" leaves the pipelined tile that reads its LDS two k a batch out of the stored products' candidates (tests set it).</summary>
     internal static bool TilePiped2Hidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "tile.piped2");
 
-    // Whether `lane` is a tiled kernel's (described_tile or its pipelined forms).
-    private static bool IsTileLane(int lane) => lane is DescribedTileLane or DescribedTilePipedLane or DescribedTilePiped2Lane;
+    // Whether `lane` is a tiled kernel's (described_tile, its pipelined forms or its wide forms).
+    private static bool IsTileLane(int lane) => lane is DescribedTileLane or DescribedTilePipedLane or DescribedTilePiped2Lane or DescribedTileWideLane or DescribedTileWide4Lane;
 
     // Whether `lane` is the digits lane's (x as int8 digits, the dot products of four bytes).
     private static bool IsDigitsLane(int lane) => lane >= DescribedDigitsFirst && lane < DescribedXDigitsKernel;
@@ -513,6 +515,16 @@ internal sealed unsafe partial class HipBackend
             {
                 list.Add(DescribedTilePiped2Lane);                         // the same, its LDS read two k a batch (fewer registers)
             }
+
+            if (!TileWideHidden && !plan.Periodic)
+            {
+                list.Add(DescribedTileWideLane);                           // 8 x 8 outputs a work-item: half the LDS reads a product (HipBackend.TileWide.cs)
+            }
+
+            if (!TileWide4Hidden && !plan.Periodic)
+            {
+                list.Add(DescribedTileWide4Lane);                          // 8 x 4: fewer registers, more waves
+            }
         }
 
         list.Add(4 * r + formula);
@@ -680,7 +692,8 @@ internal sealed unsafe partial class HipBackend
         long blocksX, blocksY;
         if (IsTileLane(lane))
         {
-            (blocksX, blocksY) = ((n + GcnKernels.DescribedTile - 1) / GcnKernels.DescribedTile, (m + GcnKernels.DescribedTile - 1) / GcnKernels.DescribedTile);
+            var (across, down) = TileBlock(lane);
+            (blocksX, blocksY) = ((n + across - 1) / across, (m + down - 1) / down);
         }
         else
         {
@@ -761,7 +774,7 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane is DescribedXDigitsKernel or DescribedTilePipedLane or DescribedTilePiped2Lane ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+                int place = lane is DescribedXDigitsKernel or DescribedTilePipedLane or DescribedTilePiped2Lane or DescribedTileWideLane or DescribedTileWide4Lane ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
                     : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
                     : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
                 int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
@@ -772,6 +785,8 @@ internal sealed unsafe partial class HipBackend
                     DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
                     DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
                     DescribedTilePiped2Lane => GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads),
+                    DescribedTileWideLane => GcnKernels.DescribedTileWideKernel(plan),
+                    DescribedTileWide4Lane => GcnKernels.DescribedTileWideKernel(plan, narrow: true),
                     >= DescribedQuadStagedFirst => QuadStagedSource(plan, lane, rows, lanes),
                     >= DescribedQuadFirst => QuadSource(plan, lane, rows, lanes),
                     >= DescribedStagedFirst => StagedSource(plan, lane, rows, lanes),
