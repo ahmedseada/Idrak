@@ -2,12 +2,105 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak;
+using Idrak.Abstraction.Diagnostics;
 using Idrak.Gpu.Vulkan;
 
 // The described lanes' parts on Vulkan (VulkanKernels.Described.cs, VulkanKernels.Digits.cs): x's int8 digits bit for bit
 // against the host's rounding (the format the integer lanes, P2's tiles and P4's writers share).
 internal abstract partial class Tests
 {
+    // The host's room on a device whose storages are mapped (VulkanBackend.UnifiedMemory): a stored Q8_0 product of a
+    // prompt's rows measured fresh twice, once with the host reported as holding the reserve and a mebibyte more (no split's
+    // partial sums fit), once with its own reading; the measurement's candidates counted (TuningCompleted).
+    private static void PromptSplitsWithinHostRoom(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend)
+        {
+            Skip($"a Vulkan device's prompt measurement (not on {device})");
+            return;
+        }
+
+        if (!backend.UnifiedMemory)
+        {
+            Skip($"{device}'s storages are not mapped into the process (staging): the host's room does not bound them");
+        }
+
+        var type = Idrak.Types.Q8_0.Type;
+        const int M = 512, N = 2048, K = 4096;
+        var random = new Random(41);
+        var bytes = new byte[type.ByteCount((long)N * K)];
+        type.Write([.. Enumerable.Range(0, N * K).Select(_ => random.NextSingle() * 2 - 1)], bytes);
+        float[] xs = [.. Enumerable.Range(0, M * K).Select(_ => random.NextSingle() * 2 - 1)];
+        float[] Product(Device on)
+        {
+            using var weight = Tensor.Stored(type, bytes, [N, K], on);
+            using var x = Tensor.From(xs, [M, K], on);
+            using var y = Tensor.Empty([M, N], on);
+            on.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, M, N, K);
+            return y.ToArray();
+        }
+
+        var counts = new CandidateCounts();
+        bool autotune = VulkanBackend.Autotune;
+        string? cacheFile = VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-host-room-{Environment.ProcessId}.tsv");
+        try
+        {
+            VulkanBackend.Autotune = true;
+            VulkanBackend.TuningCacheFile = cache;
+            using (Telemetry.Subscribe(counts))
+            {
+                backend.ForgetTuning();
+                Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailableForTests = () => backend.MemoryReserve + (1L << 20);
+                var shortHost = Product(device);
+                int shortCandidates = counts.Largest("ProductRoute");
+                Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailableForTests = null;
+                counts.Clear();
+                backend.ForgetTuning();
+                var ownHost = Product(device);
+                int ownCandidates = counts.Largest("ProductRoute");
+                if (ownCandidates == 0)
+                {
+                    Skip($"the product measured nothing on {device} (one lane offered)");
+                }
+
+                Check(shortCandidates < ownCandidates, $"with the host short the splits are left out: {shortCandidates} candidates timed, {ownCandidates} with the host's own reading");
+                var cpu = Product(Device.Cpu);
+                float bound = 4e-2f * Math.Max(1f, cpu.Max(Math.Abs));
+                AssertClose(shortHost, cpu, bound, "the product measured with the host short, against the CPU");
+                AssertClose(ownHost, cpu, bound, "the product measured with the host's own reading, against the CPU");
+            }
+        }
+        finally
+        {
+            Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailableForTests = null;
+            VulkanBackend.Autotune = autotune;
+            VulkanBackend.TuningCacheFile = cacheFile;
+            backend.ForgetTuning();
+            File.Delete(cache);
+        }
+    }
+
+    // The most candidates a measurement of each operation timed (TuningCompleted), outermost ones.
+    private sealed class CandidateCounts : ITelemetryHook
+    {
+        private readonly Dictionary<string, int> _largest = new(StringComparer.Ordinal);
+
+        public TelemetryLevel Levels => TelemetryLevel.Devices;
+
+        public int Largest(string operation) => _largest.GetValueOrDefault(operation);
+
+        public void Clear() => _largest.Clear();
+
+        public void OnTuning(in TuningCompleted e)
+        {
+            if (!e.Nested)
+            {
+                _largest[e.Operation] = Math.Max(Largest(e.Operation), e.Candidates);
+            }
+        }
+    }
+
     // A prompt measurement's room (VulkanBackend.KeepWithinRoom): candidate 1 first (its own bytes past any room), 2 to 5
     // over splits whose partial sums take 300, 600, 1200 and 2400 units, 6 none; a room of 1000 keeps 1, 2, 3 and 6 in order
     // and leaves 4 and 5 out; a room of 0 keeps the first and those of no partial sums.
@@ -24,6 +117,7 @@ internal abstract partial class Tests
     [
         ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
         ("vulkan described: a prompt measurement leaves out the splits of k whose partial sums pass the room the device has (VulkanBackend.KeepWithinRoom: the memory budget less the reserve): those that fit kept in order, the first (the whole of k) always", d => { CpuOnly(d); PromptSplitsWithinRoom(); }),
+        ("vulkan described: on a device whose storages are mapped into the process, a prompt measurement bounds its room by the host's too (CpuBackend.HostAvailable less the reserve): with the host short its splits of k are left out (fewer candidates timed), with the host's own reading they are timed; the results agree with the CPU either way", PromptSplitsWithinHostRoom),
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),

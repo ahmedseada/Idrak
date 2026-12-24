@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace Idrak.Abstraction.Devices.Cpu;
 
@@ -48,6 +49,57 @@ internal sealed partial class CpuBackend
     private sealed record MemoryReading(CpuMemory Memory, long At);
 
     private static volatile MemoryReading? s_memory;
+
+    /// <summary>
+    /// What the host can still give a process now, read fresh each call: on Windows the lesser of the physical memory
+    /// available and the commit the system can still charge (GlobalMemoryStatusEx: a mapped allocation is charged to the
+    /// commit as it is made, whatever the physical memory free); on Linux and Android what the system or the process's
+    /// control group leaves (<see cref="SystemMemoryReport.ProcessAvailable"/>); elsewhere <see cref="Memory"/>'s
+    /// available. A device whose storages are mapped into the process takes them from here (VulkanBackend's room).
+    /// </summary>
+    internal static long HostAvailable()
+    {
+        if (HostAvailableForTests is { } given)
+        {
+            return given();
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+            if (GlobalMemoryStatusEx(ref status))
+            {
+                return (long)Math.Min(Math.Min(status.AvailPhys, status.AvailPageFile), long.MaxValue);
+            }
+        }
+        else if (SystemMemory.Read().ProcessAvailable is { } available)
+        {
+            return available;
+        }
+
+        return Memory.Available;
+    }
+
+    /// <summary>Tests: what <see cref="HostAvailable"/> reports instead of the host's reading (null: the host's).</summary>
+    internal static Func<long>? HostAvailableForTests;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        public uint Length;
+        public uint MemoryLoad;
+        public ulong TotalPhys;
+        public ulong AvailPhys;
+        public ulong TotalPageFile;
+        public ulong AvailPageFile;
+        public ulong TotalVirtual;
+        public ulong AvailVirtual;
+        public ulong AvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
 
     /// <summary>The CPU's memory now (read again once <see cref="MemoryRefresh"/> has passed).</summary>
     internal static CpuMemory Memory

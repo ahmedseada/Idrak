@@ -18,6 +18,7 @@ internal abstract partial class Tests
         ("cpu tuning: a few rows of x by float32 rows as stored: the float32 product's lanes over [n, k] rows (its tiles, and its few-row kernel where it runs) and MatMul with B transposed give MatMul's bits over the weight transposed, and every other lane offered (the described lane's, and StoredMatMul's measured choice) the float64 sum within float32's rounding, for 1 to 9 rows, k and n off the kernels' steps, under every vector path setting and every width that runs, on one thread and with IDRAK_CPU_HIDE=rows.stream", CpuFloatRowsAsMatMul),
         ("cpu tuning: while the CPU holds more than its caches do (CpuTuning.CacheBytes, from the machine), a stored weight's product candidates are timed over the weight's copies rotated past twice that (cold, as a step reading every weight once reads it); with IDRAK_CPU_HIDE=tune.cold on the weight itself", CpuColdMeasurement),
         ("cpu tuning: the machine's report parses", CpuTuningCache),
+        ("cpu tuning: what the host can still give a process (CpuBackend.HostAvailable: on Windows the lesser of the physical memory available and the commit left, on Linux and Android the system's or the control group's) is a positive count within the machine's memory and the commit", d => { CpuOnly(d); CpuHostAvailable(); }),
         ("cpu tuning: the CPU's memory is the system's (/proc/meminfo, the lowest cgroup v1 or v2 limit above the process with its usage less inactive file cache) where the runtime's figure is its heap budget (Mono), held to the runtime's heap limit where it has one (CoreCLR: unchanged), the runtime's where the system reports none; both listed, labelled", CpuSystemMemory),
         ("cpu tuning: the cores are named by their groups from /proc/cpuinfo and cpufreq (part numbers and highest frequencies, raw; the system's name where given; x86's model name as before)", CpuCoreGroups),
         ("cpu tuning: the measured choices are timed alike (every candidate settled in turns, then the same rounds forwards and backwards; a tie within 3 % re-timed head to head, the faster winning) and kept per machine (a file of its own, its identity the processor, threads and instruction sets) under the vector paths setting: a scalar choice never taken under auto, nor auto's under scalar; IDRAK_TUNING_CACHE=0 keeps none", CpuChoicesKept),
@@ -87,6 +88,21 @@ internal abstract partial class Tests
             {
             }
         }
+    }
+
+    // The host's room (CpuBackend.HostAvailable): positive, and no more than the machine's memory where the system reports
+    // its total (Linux, Android) or the runtime's total memory plus its paging file (Windows: the commit's limit).
+    private static void CpuHostAvailable()
+    {
+        long available = CpuBackend.HostAvailable();
+        long total = SystemMemory.Read().Total ?? CpuBackend.Memory.Total;
+        Check(available > 0, $"the host's available memory is positive: {available:N0} bytes");
+        if (!OperatingSystem.IsWindows())
+        {
+            Check(available <= total, $"within the machine's memory: {available:N0} of {total:N0} bytes");
+        }
+
+        Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"    the host can still give {available / 1048576.0:F0} MiB (the machine's memory {total / 1048576.0:F0} MiB)"));
     }
 
     // RoundTimes' runs counted per candidate.

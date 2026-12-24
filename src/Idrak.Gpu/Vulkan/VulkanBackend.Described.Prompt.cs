@@ -685,14 +685,23 @@ internal sealed unsafe partial class VulkanBackend
 
     // The candidates a prompt measurement times: those whose partial sums (a split of k: planes · m · n floats, PartialSums)
     // fit the room the device has now (IMemoryReport.ReportAvailableMemory: what the driver's memory budget leaves this
-    // process, less the reserve, or the heap less what is in use and the reserve where the budget is not reported). A
-    // split past it could not run in real use either: it is left out of the measurement, logged (IDRAK_TUNE_LOG). The first
+    // process, less the reserve, or the heap less what is in use and the reserve where the budget is not reported), and,
+    // where the storages are mapped into the process (UnifiedMemory: an integrated device's system memory, a mapped
+    // heap), the room the host has as well (CpuBackend.HostAvailable: the physical memory and the commit the system can
+    // still give, less the same reserve): a mapped heap's budget can stand far above what the system can commit. A split
+    // past either could not run in real use: it is left out of the measurement, logged (IDRAK_TUNE_LOG). The first
     // candidate (the whole of k) always stays; the key and the lanes offered are as they were.
     private int[] WithinRoom(VulkanTuneKey key, int[] candidates, PromptKernels kernels, int m, int n, int k)
     {
         if (((IMemoryReport)this).ReportAvailableMemory() is not { } room)
         {
             return candidates;
+        }
+
+        long device = room;
+        if (UnifiedMemory)
+        {
+            room = Math.Min(room, Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - MemoryReserve));
         }
 
         var (kept, left) = KeepWithinRoom(candidates, choice => PartialSumsBytes(choice, kernels, m, n, k), room);
@@ -705,7 +714,8 @@ internal sealed unsafe partial class VulkanBackend
         {
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (left out of the measurement: {string.Join(" ", left)}, their partial sums of "
-                + $"{string.Join(", ", left.Select(c => $"{PartialSumsBytes(c, kernels, m, n, k) / 1048576.0:F0} MiB"))} past the room the device has, {room / 1048576.0:F0} MiB)"));
+                + $"{string.Join(", ", left.Select(c => $"{PartialSumsBytes(c, kernels, m, n, k) / 1048576.0:F0} MiB"))} past the room, {room / 1048576.0:F0} MiB: the device's "
+                + $"{device / 1048576.0:F0} MiB{(UnifiedMemory ? $", the host's {Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - MemoryReserve) / 1048576.0:F0} MiB after the reserve" : "")})"));
         }
 
         return kept;
