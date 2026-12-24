@@ -121,14 +121,20 @@ internal sealed partial class VulkanBackend
             return false;
         }
 
+        bool grouped = GroupedOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);   // the grouped block lane (VulkanBackend.BlocksGrouped.cs)
+        if (GroupedLane == true && grouped)
+        {
+            return RunGrouped(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        }
+
         if (BlocksLane == true)
         {
             return RunBlocks(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }
 
-        var key = new VulkanTuneKey(VulkanTuneOp.Attention, BlocksFloatFormat + (windowed ? 1 : 0), TuneSizes.Class(rows), TuneSizes.Class(rowsPerHead),
-            TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
-        if (!TryTuned(key, out int choice) || choice is not (0 or BlocksChoice))
+        var key = new VulkanTuneKey(VulkanTuneOp.Attention, BlocksFloatFormat + (windowed ? 1 : 0) + (grouped ? GroupedFloatFormatShift : 0), TuneSizes.Class(rows),
+            TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim, windowed ? span : 0);
+        if (!TryTuned(key, out int choice) || !(choice is 0 or BlocksChoice || grouped && choice == GroupedChoice))
         {
             choice = 0;
             if (CanTune)
@@ -139,9 +145,10 @@ internal sealed partial class VulkanBackend
                     Fill(scratch[3], 1, capacity - 1);
                     Storage[] bound = [saved[0], saved[1], saved[2], scratch[3], scratch[4]];
                     Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);   // its splits measured first, untimed
-                    choice = Tune(key, [0, BlocksChoice], 0, c =>
+                    choice = Tune(key, grouped ? [0, BlocksChoice, GroupedChoice] : [0, BlocksChoice], 0, c =>
                     {
-                        if (c != BlocksChoice || !RunBlocks(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+                        if (!(c == BlocksChoice && RunBlocks(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+                              || c == GroupedChoice && RunGrouped(false, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant)))
                         {
                             Attend(VulkanKernels.AttentionDecodeKernel, 0, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
                         }
@@ -150,6 +157,7 @@ internal sealed partial class VulkanBackend
             }
         }
 
-        return choice == BlocksChoice && RunBlocks(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        return choice == BlocksChoice && RunBlocks(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant)
+               || choice == GroupedChoice && RunGrouped(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 }

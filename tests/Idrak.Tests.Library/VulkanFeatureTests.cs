@@ -82,6 +82,9 @@ internal abstract partial class Tests
         var prebuild = VulkanHide.Parse("tune.prebuild");
         Check(prebuild.BuildsInFirstRuns && !VulkanHide.None.BuildsInFirstRuns && !prebuild.SettleAlways && prebuild.Hidden == VulkanFeatures.None
               && prebuild.Said == "no tune.prebuild" && device13.Lower(prebuild).Features == full, "tune.prebuild: the candidates' pipelines built in their first runs, no feature hidden");
+        var grouped = VulkanHide.Parse("blocks.grouped");
+        Check(grouped.GroupedBlocksHidden && !VulkanHide.None.GroupedBlocksHidden && !grouped.BuildsInFirstRuns && grouped.Hidden == VulkanFeatures.None
+              && grouped.Said == "no blocks.grouped" && device13.Lower(grouped).Features == full, "blocks.grouped: decoding attention's grouped block lane not offered, no feature hidden");
 
         // An unknown name or version throws naming what is known.
         foreach (string bad in (string[])["dp4a", "api=1.0", "api=2"])
