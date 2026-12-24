@@ -34,7 +34,10 @@ internal sealed unsafe partial class VulkanBackend
     /// The storage heap's budget and this process's usage of it, as the driver reports them now, or null without the
     /// extension (or when the driver reports no budget for the heap).
     /// </summary>
-    internal (long Budget, long Usage)? StorageHeapBudget()
+    internal (long Budget, long Usage)? StorageHeapBudget() => HeapBudget(_physical.Memory.TypeHeap((int)_storageType));
+
+    // The driver's budget and this process's usage of `heap` (VK_EXT_memory_budget), or null where it is not read.
+    private (long Budget, long Usage)? HeapBudget(int heap)
     {
         if (!_memoryBudget)
         {
@@ -44,7 +47,6 @@ internal sealed unsafe partial class VulkanBackend
         var budget = new VkPhysicalDeviceMemoryBudgetProperties { SType = StructurePhysicalDeviceMemoryBudgetProperties };
         var properties = new VkPhysicalDeviceMemoryProperties2 { SType = StructurePhysicalDeviceMemoryProperties2, PNext = &budget };
         vkGetPhysicalDeviceMemoryProperties2(_physical.Handle, &properties);
-        int heap = _physical.Memory.TypeHeap((int)_storageType);
         if ((uint)heap >= Math.Min(properties.MemoryProperties.MemoryHeapCount, 16u) || budget.HeapBudget[heap] == 0)
         {
             return null;                                                       // a driver that fills nothing in

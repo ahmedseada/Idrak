@@ -156,6 +156,9 @@ internal sealed unsafe partial class VulkanBackend
         /// <summary>Its place among the backend's live blocks (−1: not live, or destroyed). Under that list's lock.</summary>
         public int LivePlace = -1;
 
+        /// <summary>Whether it is in the long-lived storages' memory (VulkanBackend.Placement.cs), set when it is made.</summary>
+        public bool Placed;
+
         /// <summary>The graph recording it was last added to (VulkanBackend.Graphs.cs: each block once a recording).</summary>
         public object? CapturedBy;
 
@@ -263,7 +266,7 @@ internal sealed unsafe partial class VulkanBackend
         {
             foreach (var page in _pages)
             {
-                if (page.Type == memoryType && page.Size - page.Used >= size && page.Take(size, alignment) is var offset and >= 0)
+                if (page.Type == memoryType && (page.Mapped != null) == map && page.Size - page.Used >= size && page.Take(size, alignment) is var offset and >= 0)
                 {
                     return (page, offset);
                 }

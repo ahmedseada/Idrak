@@ -172,11 +172,13 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
         var (decided, how, timings) = DecideStorage(_storageCandidates, preferMapped ? null : StorageMemory.Staging,
             Environment.GetEnvironmentVariable("IDRAK_VULKAN_STORAGE"), CachedChoices() is var cached ? (cached[StorageSlot], cached[StorageTimingsSlot]) : default);
+        SayNotOffered("IDRAK_VULKAN_STORAGE", Environment.GetEnvironmentVariable("IDRAK_VULKAN_STORAGE"));   // VulkanBackend.Placement.cs
         UseStorage(CandidatesByKind(_storageCandidates)[(int)(decided ?? _storageCandidates[0].Kind)]!.Value);
         (StorageChoice, StorageTimings) = (how, timings);
         StartQueue();
         TuneRuntime(pushDescriptors);
         TuneStorage(decided);
+        PlaceLongLived();                                                  // the long-lived storages' memory (VulkanBackend.Placement.cs)
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         CheckHandOff();                                                    // at that width (VulkanBackend.HandOff.cs)
         MeasureReserveFloor();                                             // what the start took beyond Idrak's own (VulkanBackend.Spans.cs)
@@ -658,12 +660,13 @@ internal sealed unsafe partial class VulkanBackend : Backend
         int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
         long bytes = BlockBytes(capacity);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws over the limit
+        bool placed = PlacesHere();                                          // a long-lived storage in its own memory (VulkanBackend.Placement.cs)
         VulkanBlock? block = null;
         lock (_pool)
         {
             // While this thread records a graph, blocks the recording freed come first (VulkanBackend.Graphs.cs).
-            block = _capture is not null ? TakeCaptured(cls) : null;
-            block ??= TakeCached(cls);
+            block = _capture is not null && !placed ? TakeCaptured(cls) : null;
+            block ??= TakeCached(cls, placed);
             if (block is not null)
             {
                 _memory.Reused(BlockBytes(block.Capacity));
@@ -677,7 +680,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 ReleaseCachedMemory();
             }
 
-            block = CreateBlock(capacity, _storageType, map: UnifiedMemory);
+            block = placed ? CreatePlaced(capacity) : CreateBlock(capacity, _storageType, map: UnifiedMemory);
             _memory.Allocated(bytes);
         }
 
@@ -691,8 +694,13 @@ internal sealed unsafe partial class VulkanBackend : Backend
 
     // A cached block of size class `cls` (varying shapes, e.g. batches or prompts of other sizes, share their classes'
     // blocks instead of caching one of every length). Under the pool lock.
-    private VulkanBlock? TakeCached(int cls)
+    private VulkanBlock? TakeCached(int cls, bool placed)
     {
+        if (placed)
+        {
+            return _placedPool[cls] is { Count: > 0 } kept ? kept.Pop() : null;
+        }
+
         if (_pool[cls] is not { Count: > 0 } cached)
         {
             return null;
@@ -719,9 +727,14 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 return;                                                    // the dispose destroyed the block: nothing to keep
             }
 
-            // Freed while this thread records a graph: the graph owns it (VulkanBackend.Graphs.cs), so other work does
-            // not reuse memory the graph uses on every replay.
-            if ((_capture is not null ? CaptureFreeFor(block.Capacity) : null) is { } captured)
+            // A long-lived storage's block back among its memory's own (VulkanBackend.Placement.cs). Freed while this
+            // thread records a graph: the graph owns it (VulkanBackend.Graphs.cs), so other work does not reuse memory the
+            // graph uses on every replay.
+            if (block.Placed)
+            {
+                (_placedPool[SizeClasses.Below(block.Capacity)] ??= new Stack<VulkanBlock>()).Push(block);
+            }
+            else if ((_capture is not null ? CaptureFreeFor(block.Capacity) : null) is { } captured)
             {
                 captured.Push(block);
             }
@@ -758,17 +771,20 @@ internal sealed unsafe partial class VulkanBackend : Backend
             SubmitAndWait();
             lock (_pool)
             {
-                foreach (var bucket in _pool)
+                foreach (var pool in (Stack<VulkanBlock>?[][])[_pool, _placedPool])
                 {
-                    while (bucket is { Count: > 0 })
+                    foreach (var bucket in pool)
                     {
-                        var block = bucket.Pop();
-                        DestroyBlock(block);
-                        _memory.Freed(BlockBytes(block.Capacity));
+                        while (bucket is { Count: > 0 })
+                        {
+                            var block = bucket.Pop();
+                            DestroyBlock(block);
+                            _memory.Freed(BlockBytes(block.Capacity));
+                        }
                     }
-                }
 
-                Array.Clear(_pool);
+                    Array.Clear(pool);
+                }
             }
 
             FreeEmptyPages();
@@ -793,7 +809,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             {
                 WaitFor(block);
                 source.CopyTo(new Span<float>(block.Mapped, source.Length));
-                if (!_storageCoherent)
+                if (!Coherent(block))
                 {
                     FlushOrInvalidate(block, flush: true);
                 }
@@ -840,7 +856,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             {
                 WaitFor(block);
                 source.CopyTo(new Span<float>(block.Mapped + (long)offset * sizeof(float), source.Length));
-                if (!_storageCoherent)
+                if (!Coherent(block))
                 {
                     FlushOrInvalidate(block, flush: true);
                 }
@@ -904,7 +920,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             if (block.Mapped != null && !ReadsThroughStaging)
             {
                 WaitFor(block);
-                if (!_storageCoherent)
+                if (!Coherent(block))
                 {
                     FlushOrInvalidate(block, flush: false);
                 }
@@ -943,7 +959,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             {
                 new Span<float>(block.Mapped, Math.Max(block.Capacity, 1)).Clear();
 
-                if (!_storageCoherent)
+                if (!Coherent(block))
                 {
                     FlushOrInvalidate(block, flush: true);
                 }
@@ -987,15 +1003,18 @@ internal sealed unsafe partial class VulkanBackend : Backend
             FreeProfile();
             lock (_pool)
             {
-                foreach (var bucket in _pool)
+                foreach (var pool in (Stack<VulkanBlock>?[][])[_pool, _placedPool])
                 {
-                    while (bucket is { Count: > 0 })
+                    foreach (var bucket in pool)
                     {
-                        DestroyBlock(bucket.Pop());
+                        while (bucket is { Count: > 0 })
+                        {
+                            DestroyBlock(bucket.Pop());
+                        }
                     }
-                }
 
-                Array.Clear(_pool);
+                    Array.Clear(pool);
+                }
             }
 
             if (_staging is not null)

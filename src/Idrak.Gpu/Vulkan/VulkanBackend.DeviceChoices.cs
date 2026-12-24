@@ -26,7 +26,10 @@ internal sealed partial class VulkanBackend
     // The workgroups' hand-off check's verdict (VulkanBackend.HandOff.cs), after the widths' slots.
     private const int HandOffSlot = WidthSlots + 32;
 
-    private const int ChoiceSlots = HandOffSlot + 1;
+    // The long-lived storages' memory (VulkanBackend.Placement.cs), after the hand-off check's.
+    private const int LongLivedSlot = HandOffSlot + 1;
+
+    private const int ChoiceSlots = LongLivedSlot + 1;
 
     // A slot's name in the file (after the device's TuningKey).
     private static string SlotName(int slot) => slot switch
@@ -41,6 +44,7 @@ internal sealed partial class VulkanBackend
         StorageSlot => StorageKey,
         StorageTimingsSlot => StorageTimingsKey,
         HandOffSlot => HandOffKey,
+        LongLivedSlot => LongLivedKey,
         _ => string.Create(CultureInfo.InvariantCulture, $"width4/{1 << (slot - WidthSlots)}"),
     };
 
@@ -65,6 +69,11 @@ internal sealed partial class VulkanBackend
         if (name.SequenceEqual(HandOffKey))
         {
             return HandOffSlot;
+        }
+
+        if (name.SequenceEqual(LongLivedKey))
+        {
+            return LongLivedSlot;
         }
 
         int slash = name.LastIndexOf('/');

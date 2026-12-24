@@ -541,6 +541,6 @@ internal sealed unsafe partial class VulkanBackend
         string numbers = StorageTimings.Count == 0 ? "" : "; a step µs (GB/s device/upload/download): " +
             string.Join(", ", StorageTimings.Select(t => string.Create(CultureInfo.InvariantCulture,
                 $"{StorageName(t.Kind)}{(t.Kind == StorageKind ? "*" : "")} {t.Step:0.#} ({t.Device:0.#}/{t.Upload:0.#}/{t.Download:0.#})")));
-        return $"{StorageName(StorageKind)} ({StorageChoice} among {string.Join(", ", _storageCandidates.Select(c => $"{StorageName(c.Kind)}:{c.Type}"))}{numbers})";
+        return $"{StorageName(StorageKind)} ({StorageChoice} among {string.Join(", ", _storageCandidates.Select(c => $"{StorageName(c.Kind)}:{c.Type}"))}{numbers}){DescribePlacement()}";
     }
 }
