@@ -184,9 +184,11 @@ internal abstract partial class Tests
                 }
             }
 
-            // Prompts: 40 steps after 17 positions, two query heads a cache head.
+            // Prompts: 40 steps after 17 positions, and 150 after 30 (blocks of rows seeing from one tile of keys to six), two
+            // query heads a cache head.
+            foreach (var (before, steps, capacity) in new[] { (17, 40, 64), (30, 150, 192) })
             {
-                const int heads = 2, before = 17, steps = 40, group = 2, capacity = 64;
+                const int heads = 2, group = 2;
                 int rowsPerHead = group * steps, filled = before + steps;
                 float scale = 1f / MathF.Sqrt(dim);
                 float[] q = Spread(random, heads * rowsPerHead * dim, 1f), k = Spread(random, heads * filled * dim, 1f), v = Spread(random, heads * filled * dim, 2f);
@@ -223,8 +225,8 @@ internal abstract partial class Tests
 
                             float[] got = y.ToArray();
                             double own = RelativeRms(got, stored), total = RelativeRms(got, given);
-                            lines.Add($"prompt {format} dim {dim} lane {lane}: {own:E2} (stored), {total:E2} (given)");
-                            Check(own <= (half ? 1e-5 : 1e-6), $"prompt lane {lane} over a {format} cache (dim {dim}): {own:E2} from the float64 reference over the cache as stored");
+                            lines.Add($"prompt {format} dim {dim} steps {steps} lane {lane}: {own:E2} (stored), {total:E2} (given)");
+                            Check(own <= (half ? 1e-5 : 1e-6), $"prompt lane {lane} over a {format} cache (dim {dim}, {steps} steps): {own:E2} from the float64 reference over the cache as stored");
                             Check(!half || total <= 6e-4, $"prompt lane {lane} over a float16 cache: {total:E2} from the float64 reference over the keys and values as given");
 
                             // Vulkan's lanes take a window and capped scores in prompts too (a window of 20, a cap of 3).

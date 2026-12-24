@@ -6,25 +6,30 @@ namespace Idrak.Gpu.Vulkan;
 // The float16 cache's attention on NV cooperative_matrix2 (workgroup-scope matrices of a reported flexible shape: a lane
 // VulkanBackend.Half.cs measures against the SIMT kernels and the KHR lane, for prompts and, with its keys split, for
 // decoding). The whole workgroup holds each matrix; the softmax stays in the matrices' registers: per-element functions
-// (each score scaled back, scaled, capped and masked by its row and column; the weights; the outputs' rescale) and row
-// reductions (each row's max and total), workgroup memory carrying only one number a row between them. A workgroup takes
-// 32 query rows of one head and goes through a split's keys 32 at a time:
-//   1. the keys and values staged as the cache's words (copies: never wider), S = Q_lo · Kᵀ + Q_hi · Kᵀ (Kᵀ the keys'
-//      words read column-major), the queries as two float16 terms of each row scaled by a power of two (as attention_coop_h:
-//      the first 11 significant bits cut by an integer mask, the rest rounded), loaded once a block;
+// (each score scaled back, scaled, capped and masked by its row and column; the weights; the rescales) and a row
+// reduction (each row's max), workgroup memory carrying only one number a row between them. A workgroup takes 32 query
+// rows of one head and goes through a split's keys 32 at a time:
+//   1. the keys and values staged as the cache's words (copies: never wider; a tile's words loaded into registers while
+//      the tile before is worked on, then stored), S = Q_lo · Kᵀ + Q_hi · Kᵀ (Kᵀ the keys' words read column-major), the
+//      queries as two float16 terms of each row scaled by a power of two (as attention_coop_h: the first 11 significant
+//      bits cut by an integer mask, the rest rounded), loaded once a block, a row's words over a group of invocations
+//      (their loads in flight together, the row's largest |q| through workgroup memory); each row's causal end, window
+//      start and power of two back, once a block;
 //   2. each score scaled back by its row's power of two, scaled and soft-capped, -∞ outside its row's causal range and
-//      window; each row's max over the tile (a row reduction) and from it, a row at a time in workgroup memory, its new max
-//      and rescale alpha; the weights exp(s - max) (0 outside), their row totals (a row reduction), and the weights times
-//      2^14 as two float16 terms made A operands;
+//      window; each row's max over the tile (a row reduction) and from it its new max and rescale alpha, matrices (every
+//      column of a row alike), the old maxes read from workgroup memory and the new ones stored there at the tile's end;
+//      the weights exp(s - max) (0 outside), times 2^14 as two float16 terms made A operands;
 //   3. each output matrix (32 dimensions of the head) O ← O ⊙ alpha (its row's, by a per-element function) + (P_lo · V +
-//      P_hi · V), the tile's products from zeros, added in float32 arithmetic.
-// At the end each row is O / (total · 2^14); with splits (grid y > 1) each split's (weighted values, max, total) goes to
-// part [rows, splits, dim + 2] for attention_combine. Rows past the head's repeat its last and store nothing. Arithmetic in
-// another order than the SIMT kernels' (the matrices' sums): a lane, held to the float64 reference.
+//      P_hi · V), and the totals T ← T ⊙ alpha + (P_lo · 1 + P_hi · 1) (1 a matrix of float16 ones: every column of T its
+//      row's total of the weights' two terms), the tile's products from zeros, added in float32 arithmetic.
+// At the end each row is O / T; with splits (grid y > 1) each split's (weighted values, max, total) goes to part [rows,
+// splits, dim + 2] for attention_combine. Rows past the head's repeat its last and store nothing. Arithmetic in another
+// order than the SIMT kernels' (the matrices' sums): a lane, held to the float64 reference.
 //
 // Workgroup memory, each phase separated by a barrier: words [2 · 32 · (D / 2 + 4)] holds the queries' two terms (packed
-// float16 pairs) until they are loaded, then each tile's keys and values as the cache's words; staging [32 · 32] a row
-// reduction's result, then each output matrix at the end; shifts, max, total, alpha [32].
+// float16 pairs) until they are loaded, then each tile's keys and values as the cache's words; staging [32 · 32] the
+// prep's largest |q| an invocation, then each tile's new maxes, then T and each output matrix at the end; ones [32 · 16]
+// the matrix of ones; shifts, limit, from, back, max, total [32].
 internal static partial class VulkanKernels
 {
     /// <summary>Query rows, keys a tile and output dimensions a matrix of the cooperative_matrix2 lane (each a multiple of the shape's granularities).</summary>
@@ -50,6 +55,9 @@ internal static partial class VulkanKernels
         const int R = HalfCoop2Tile, C = HalfCoop2Tile, Chunk = HalfCoop2Tile, PadWords = 4;
         const float Weights = 16384f;                                        // 2^14: the weights' scale in the matrices
         int width = Block, D = dimClass, wordsPerRow = D / 2, wStride = wordsPerRow + PadWords, chunks = D / Chunk;
+        int lanesPerRow = Math.Max(1, width / R), rowsAtOnce = Math.Min(R, width / lanesPerRow);   // a query row's invocations in the prep
+        int wordsPerLane = (wordsPerRow + lanesPerRow - 1) / lanesPerRow;
+        int stagedPerLane = (C * wordsPerRow + width - 1) / width;          // a tile's key (and value) words an invocation stages
         var scope = MatrixScope.Workgroup;
         var k = new KernelBuilder($"attention_coop2_h_d{D}", width);
         var (q, keys, values, position, y) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"), k.Buffer("position"), k.Buffer("y"));
@@ -57,11 +65,15 @@ internal static partial class VulkanKernels
         var scale = k.PushFloat("scale");
         var (window, softcap) = (k.PushInt("window"), k.PushFloat("softcap"));
         var words = k.SharedWords("words", 2 * R * wStride);
+        int valueAt = C * wStride;                                           // the values' words in the region
         var staging = k.Shared("staging", R * C);
         var shifts = k.Shared("shifts", R);
         var maxes = k.Shared("max", R);
         var totals = k.Shared("total", R);
-        var alphas = k.Shared("alpha", R);
+        var limits = k.Shared("limit", R);                                   // a row's causal end (exclusive), its window's start, its power of two back
+        var starts = k.Shared("from", R);
+        var backs = k.Shared("back", R);
+        var ones = k.SharedWords("ones", C * (Chunk / 2));                   // a matrix of float16 ones: the weights' row totals as products
 
         uint aQ = k.MatrixType(R, D, MatrixUse.A, MatrixComponent.Half, scope);
         uint bK = k.MatrixType(D, C, MatrixUse.B, MatrixComponent.Half, scope);
@@ -69,7 +81,7 @@ internal static partial class VulkanKernels
         uint aP = k.MatrixType(R, C, MatrixUse.A, MatrixComponent.Half, scope);
         uint bV = k.MatrixType(C, Chunk, MatrixUse.B, MatrixComponent.Half, scope);
         uint oType = k.MatrixType(R, Chunk, MatrixUse.Accumulator, MatrixComponent.Float, scope);
-        uint qHi = k.MatrixLocal(aQ), qLo = k.MatrixLocal(aQ), tileValues = k.MatrixLocal(oType);
+        uint qHi = k.MatrixLocal(aQ), qLo = k.MatrixLocal(aQ), tileValues = k.MatrixLocal(oType), tally = k.MatrixLocal(oType), unit = k.MatrixLocal(bV);
         var outputs = new uint[chunks];
         for (int j = 0; j < chunks; j++)
         {
@@ -87,6 +99,9 @@ internal static partial class VulkanKernels
         Val Power(Val shift) => ((shift + 127) << 23).AsFloat();
         Val High(Val x) => (x.AsUInt() & k.UInt(0xFFFFE000u)).AsFloat();
 
+        k.For(tid, k.Int(C * (Chunk / 2)), width, i => ones[i] = k.UInt(0x3C003C00u));   // two float16 ones a word
+        k.Barrier();
+        k.MatrixSet(unit, k.MatrixLoad(bV, ones, k.Int(0), Chunk / 2));
         k.For(k.GroupX, heads * blocksPerHead, block =>
         {
             var h = block / blocksPerHead;
@@ -105,34 +120,66 @@ internal static partial class VulkanKernels
             var lo = from + split * perSplit;
             var hi = k.Min(count, lo + perSplit);
 
-            // 1. Each query row's power of two and state, then its two float16 terms as packed words (zeros past the head).
-            k.For(tid, k.Int(R), width, r =>
+            // 1. Each query row's power of two and state, then its two float16 terms as packed words (zeros past the head):
+            // a row's words over `lanesPerRow` invocations, their loads in flight together, the row's largest |q| (any
+            // order gives its bits) through workgroup memory.
+            for (int pass = 0; pass < R; pass += rowsAtOnce)
             {
+                var r = pass + tid / lanesPerRow;
+                var part = tid % lanesPerRow;
                 var row = queryBase + k.Min(r0 + r, rowsPerHead - 1);
-                var best = k.Local(0f);
-                k.For(k.Int(0), dim, 1, d => best.V = k.Max(best.V, k.Abs(q[row * dim + d])));
-                var exponent = k.BitFieldUExtract(best.V.AsInt(), 23, 8);                 // 0 for zeros
-                shifts[r] = k.Clamp(141 - exponent, k.Int(-126), k.Int(126)).AsFloat();
-                maxes[r] = negative;
-                totals[r] = k.Float(0f);
-            });
-            k.Barrier();
-            k.For(tid, k.Int(R * wordsPerRow), width, i =>
-            {
-                var (r, w) = (i / wordsPerRow, i % wordsPerRow);
-                var row = queryBase + k.Min(r0 + r, rowsPerHead - 1);
-                var power = Power(shifts[r].AsInt());
-                var (x0, x1) = (k.Local(0f), k.Local(0f));
-                k.If(2 * w < dim, () =>
+                var pairs = new (Val Low, Val High)[wordsPerLane];
+                var best = k.Float(0f);
+                for (int j = 0; j < wordsPerLane; j++)
                 {
-                    x0.V = q[row * dim + 2 * w] * power;
-                    x1.V = q[row * dim + 2 * w + 1] * power;
+                    var w = part + j * lanesPerRow;
+                    var inRow = 2 * w < dim;
+                    var at = row * dim + k.Min(2 * w, k.Max(dim - 2, k.Int(0)));
+                    pairs[j] = (k.Select(inRow, q[at], k.Float(0f)), k.Select(inRow, q[at + 1], k.Float(0f)));
+                }
+
+                for (int j = 0; j < wordsPerLane; j++)
+                {
+                    best = k.Max(best, k.Max(k.Abs(pairs[j].Low), k.Abs(pairs[j].High)));
+                }
+
+                staging[tid] = best;
+                k.Barrier();
+                k.If(tid < rowsAtOnce, () =>
+                {
+                    var most = staging[tid * lanesPerRow];
+                    for (int p = 1; p < lanesPerRow; p++)
+                    {
+                        most = k.Max(most, staging[tid * lanesPerRow + p]);
+                    }
+
+                    var exponent = k.BitFieldUExtract(most.AsInt(), 23, 8);                 // 0 for zeros
+                    var shift = k.Clamp(141 - exponent, k.Int(-126), k.Int(126));
+                    var mine = k.Min(r0 + pass + tid, rowsPerHead - 1);
+                    var limit = k.Min(start + mine % steps, capacity - 1) + 1;
+                    shifts[pass + tid] = shift.AsFloat();
+                    limits[pass + tid] = limit.AsFloat();
+                    starts[pass + tid] = WindowStart(k, limit, window).AsFloat();
+                    backs[pass + tid] = Power(-shift);
+                    maxes[pass + tid] = negative;
                 });
-                var (h0, h1) = (High(x0.V), High(x1.V));
-                words[r * wStride + w] = k.PackHalves(h0, h1);
-                words[R * wStride + r * wStride + w] = k.PackHalves(x0.V - h0, x1.V - h1);
-            });
-            k.Barrier();
+                k.Barrier();
+                var power = Power(shifts[r].AsInt());
+                for (int j = 0; j < wordsPerLane; j++)
+                {
+                    var w = part + j * lanesPerRow;
+                    var (x0, x1) = (pairs[j].Low * power, pairs[j].High * power);
+                    k.If(w < wordsPerRow, () =>
+                    {
+                        var (h0, h1) = (High(x0), High(x1));
+                        words[r * wStride + w] = k.PackHalves(h0, h1);
+                        words[R * wStride + r * wStride + w] = k.PackHalves(x0 - h0, x1 - h1);
+                    });
+                }
+
+                k.Barrier();                                                  // staging free for the next pass's rows
+            }
+
             k.MatrixSet(qHi, k.MatrixLoad(aQ, words, k.Int(0), wStride));
             k.MatrixSet(qLo, k.MatrixLoad(aQ, words, k.Int(R * wStride), wStride));
             foreach (var o in outputs)
@@ -140,28 +187,65 @@ internal static partial class VulkanKernels
                 k.MatrixSet(o, k.MatrixFilled(oType, k.Float(0f)));
             }
 
+            k.MatrixSet(tally, k.MatrixFilled(oType, k.Float(0f)));
+
             k.Barrier();                                                      // the queries read before the keys take their words
 
-            // 2. The split's keys, a tile at a time.
+            // 2. The split's keys, a tile at a time: each tile's keys' and values' words as the cache holds them (zeros past the
+            // tile's keys or the head), loaded into registers while the tile before is worked on, then staged.
+            var keyWords = new Var[stagedPerLane];
+            var valueWords = new Var[stagedPerLane];
+            for (int j = 0; j < stagedPerLane; j++)
+            {
+                (keyWords[j], valueWords[j]) = (k.Local(k.UInt(0)), k.Local(k.UInt(0)));
+            }
+
+            void LoadPart(Val c0, Buf source, Var[] into)
+            {
+                var used = k.Min(k.Max(hi - c0, k.Int(0)), k.Int(C));
+                for (int j = 0; j < stagedPerLane; j++)
+                {
+                    var i = tid + j * width;
+                    var (c, w) = (i / wordsPerRow, i % wordsPerRow);
+                    var inTile = (c < used) & (2 * w < dim) & (i < C * wordsPerRow);
+                    var at = (first + k.Min(c0 + c, k.Max(hi - 1, k.Int(0)))) * cacheWords + k.Min(w, k.Max(cacheWords - 1, k.Int(0)));
+                    into[j].V = k.Select(inTile, source.UInt(at), k.UInt(0));
+                }
+            }
+
+            void StorePart(Var[] from, int offset)
+            {
+                for (int j = 0; j < stagedPerLane; j++)
+                {
+                    var i = tid + j * width;
+                    var (c, w) = (i / wordsPerRow, i % wordsPerRow);
+                    var word = from[j].V;
+                    k.If(i < C * wordsPerRow, () => words[offset + c * wStride + w] = word);
+                }
+            }
+
+            void LoadTile(Val c0)
+            {
+                LoadPart(c0, keys, keyWords);
+                LoadPart(c0, values, valueWords);
+            }
+
+            void StageTile()
+            {
+                StorePart(keyWords, 0);
+                StorePart(valueWords, valueAt);
+            }
+
+            k.If(lo < hi, () =>
+            {
+                LoadTile(lo);
+                StageTile();
+            });
+            k.Barrier();
             k.For(lo, hi, C, c0 =>
             {
                 var used = k.Min(hi - c0, k.Int(C));
-
-                // The keys' and values' words as the cache holds them (zeros past the tile's keys or the head).
-                k.For(tid, k.Int(C * wordsPerRow), width, i =>
-                {
-                    var (c, w) = (i / wordsPerRow, i % wordsPerRow);
-                    var (kw, vw) = (k.Local(k.UInt(0)), k.Local(k.UInt(0)));
-                    k.If((c < used) & (2 * w < dim), () =>
-                    {
-                        var at = (first + c0 + c) * cacheWords + w;
-                        kw.V = keys.UInt(at);
-                        vw.V = values.UInt(at);
-                    });
-                    words[c * wStride + w] = kw.V;
-                    words[C * wStride + c * wStride + w] = vw.V;
-                });
-                k.Barrier();
+                LoadTile(c0 + C);                                             // the next tile's words in flight (zeros past the split)
 
                 // S = Q_lo · Kᵀ + Q_hi · Kᵀ; each score scaled back, scaled, capped, -∞ outside its row's range.
                 uint kt = k.MatrixLoad(bK, words, k.Int(0), wStride, columnMajor: true);
@@ -170,34 +254,26 @@ internal static partial class VulkanKernels
                 s = k.MatrixPerElement(sType, ScalarKind.Float, s, (row, column, e, o) =>
                 {
                     var (r, c) = (row.AsInt(), column.AsInt());
-                    var mine = k.Min(o[1] + r, o[6] - 1);
-                    var limit = k.Min(o[2] + mine % o[3], o[4] - 1) + 1;
                     var key = o[0] + c;
-                    var seen = (key < limit) & (key >= WindowStart(k, limit, o[5])) & (c < o[7]);
-                    var score = Capped(k, e * Power(-shifts[r].AsInt()) * o[8], o[9]);
+                    var seen = (key < limits[r].AsInt()) & (key >= starts[r].AsInt()) & (c < o[1]);
+                    var score = Capped(k, e * backs[r] * o[2], o[3]);
                     return k.Select(seen, score, k.Float(float.NegativeInfinity));
-                }, [c0.Id, r0.Id, start.Id, steps.Id, capacity.Id, window.Id, rowsPerHead.Id, used.Id, scale.Id, softcap.Id],
-                    [ScalarKind.Int, ScalarKind.Int, ScalarKind.Int, ScalarKind.Int, ScalarKind.Int, ScalarKind.Int, ScalarKind.Int, ScalarKind.Int,
-                        ScalarKind.Float, ScalarKind.Float]);
-                k.MatrixStoreValue(k.MatrixReduce(sType, ScalarKind.Float, s, MatrixReduction.Row, (a, b) => k.Max(a, b)), staging, k.Int(0), C);
-                k.Barrier();
+                }, [c0.Id, used.Id, scale.Id, softcap.Id], [ScalarKind.Int, ScalarKind.Int, ScalarKind.Float, ScalarKind.Float]);
+                // Each row's new max (its old one and the tile's, a row reduction), its rescale alpha (1 while the row has seen
+                // nothing) and the weights (0 outside), all three matrices (every column of a row alike: the reduction's
+                // result), the old maxes read from workgroup memory and the new ones stored there at the tile's end.
+                uint rowMax = k.MatrixReduce(sType, ScalarKind.Float, s, MatrixReduction.Row, (a, b) => k.Max(a, b));
+                uint fresh = k.MatrixPerElement(sType, ScalarKind.Float, rowMax, (row, _, e, _) => k.Max(maxes[row.AsInt()], e));
+                uint alpha = k.MatrixPerElement(sType, ScalarKind.Float, fresh,
+                    (row, _, e, _) => k.Select(e > float.NegativeInfinity, k.Exp(maxes[row.AsInt()] - e), k.Float(1f)));
+                uint p = k.MatrixPerElement(sType, ScalarKind.Float, s, (_, _, e, o) => k.Select(e > float.NegativeInfinity, k.Exp(e - o[0]), k.Float(0f)),
+                    [fresh], [ScalarKind.Float]);
 
-                // Each row's new max, its rescale (1 while the row has seen nothing) and its total rescaled.
-                k.For(tid, k.Int(R), width, r =>
-                {
-                    var old = maxes[r];
-                    var updated = k.Max(old, staging[r * C]);
-                    var alpha = k.Select(updated > float.NegativeInfinity, k.Exp(old - updated), k.Float(1f));
-                    maxes[r] = updated;
-                    alphas[r] = alpha;
-                    totals[r] = totals[r] * alpha;
-                });
-                k.Barrier();
+                // A matrix rescaled by its rows' alphas (a tile's scores the shape of an output matrix).
+                uint Rescaled(uint local) =>
+                    k.MatrixPerElement(oType, ScalarKind.Float, k.MatrixValue(local, oType), (_, _, e, o) => e * o[0], [alpha], [ScalarKind.Float]);
 
-                // The weights (0 outside), their row totals, and times 2^14 as two float16 terms.
-                uint p = k.MatrixPerElement(sType, ScalarKind.Float, s,
-                    (row, _, e, _) => k.Select(e > float.NegativeInfinity, k.Exp(e - maxes[row.AsInt()]), k.Float(0f)));
-                k.MatrixStoreValue(k.MatrixReduce(sType, ScalarKind.Float, p, MatrixReduction.Row, (a, b) => a + b), staging, k.Int(0), C);
+                // The weights times 2^14 as two float16 terms.
                 uint pHi = k.MatrixConvert(aP, k.MatrixPerElement(sType, ScalarKind.Float, p, (_, _, e, _) => High(e * Weights)), ScalarKind.Float,
                     ScalarKind.Half, changesUse: true);
                 uint pLo = k.MatrixConvert(aP, k.MatrixPerElement(sType, ScalarKind.Float, p, (_, _, e, _) => e * Weights - High(e * Weights)),
@@ -206,20 +282,33 @@ internal static partial class VulkanKernels
                 // O ← O ⊙ alpha + (P_lo · V + P_hi · V), a matrix of 32 dimensions at a time.
                 for (int j = 0; j < chunks; j++)
                 {
-                    uint v = k.MatrixLoad(bV, words, k.Int(C * wStride + j * (Chunk / 2)), wStride);
+                    uint v = k.MatrixLoad(bV, words, k.Int(valueAt + j * (Chunk / 2)), wStride);
                     uint tile = k.MatrixProduct(oType, pLo, v, k.MatrixFilled(oType, k.Float(0f)));
                     k.MatrixSet(tileValues, k.MatrixProduct(oType, pHi, v, tile));
-                    k.MatrixSet(outputs[j], k.MatrixPerElement(oType, ScalarKind.Float, k.MatrixValue(outputs[j], oType),
-                        (row, _, e, _) => e * alphas[row.AsInt()]));
+                    k.MatrixSet(outputs[j], Rescaled(outputs[j]));
                     k.MatrixAdd(outputs[j], oType, tileValues);
                 }
 
+                // T ← T ⊙ alpha + (P_lo · 1 + P_hi · 1): each row's total of its weights times 2^14, every column alike.
+                uint counted = k.MatrixProduct(oType, pLo, k.MatrixValue(unit, bV), k.MatrixFilled(oType, k.Float(0f)));
+                k.MatrixSet(tileValues, k.MatrixProduct(oType, pHi, k.MatrixValue(unit, bV), counted));
+                k.MatrixSet(tally, Rescaled(tally));
+                k.MatrixAdd(tally, oType, tileValues);
+
+                k.MatrixStoreValue(fresh, staging, k.Int(0), C);                    // the rows' new maxes, read after the barrier
+                k.Barrier();                                                  // the words (and the old maxes) read
+                k.For(tid, k.Int(R), width, r => maxes[r] = staging[r * C]);
+
+                StageTile();                                                  // the next tile's words
                 k.Barrier();
-                k.For(tid, k.Int(R), width, r => totals[r] = totals[r] + staging[r * C]);
-                k.Barrier();                                                  // the words and staging read before the next tile
             });
 
-            // 3. The rows, an output matrix at a time: O / (total · 2^14), or the split's state.
+            // 3. Each row's total (times 2^14) from the tally's first column, then the rows, an output matrix at a time:
+            // O / total, or the split's state.
+            k.MatrixStoreValue(k.MatrixValue(tally, oType), staging, k.Int(0), Chunk);
+            k.Barrier();
+            k.For(tid, k.Int(R), width, r => totals[r] = staging[r * Chunk]);
+            k.Barrier();
             for (int j = 0; j < chunks; j++)
             {
                 int column = j * Chunk;
@@ -233,14 +322,14 @@ internal static partial class VulkanKernels
                     {
                         var row = queryBase + r0 + r;
                         var value = staging[i];
-                        k.If(splits.Eq(1), () => y[row * dim + d] = value / (totals[r] * Weights), () =>
+                        k.If(splits.Eq(1), () => y[row * dim + d] = value / totals[r], () =>
                         {
                             var at = (row * splits + split) * (dim + 2);
                             y[at + d] = value * (1f / Weights);
                             k.If(d.Eq(0), () =>
                             {
                                 y[at + dim] = maxes[r];
-                                y[at + dim + 1] = totals[r];
+                                y[at + dim + 1] = totals[r] * (1f / Weights);
                             });
                         });
                     });
