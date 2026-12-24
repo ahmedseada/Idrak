@@ -13,12 +13,13 @@ using Idrak.Layers;
 // values (blocks and tails both ways for every tile). Each lane the device offers at the shape (Backend.StoredProductWays,
 // run by Backend.StoredProductWay: the tiles, their pipelined, staged and wide forms, and the few-row kernels of 8 rows)
 // and its measured choice: every output within 1e-5 of its terms' magnitudes of the float64 product of x and the decoded
-// weights (DeviceProof's StoredReference), and of the CPU's product within twice that; every tiled lane's outputs
-// described_tile's bit for bit (each sums every output over k in order). The gate/up pair through Linear.StoredGatedPair
-// (the measured lane) and each of its candidates forced (HipBackend.PromptGatedLaneForTests: the composition, the fused
-// tile, its narrow form) for each activation: hidden within the float64 product's bound carried through act(gate) · up,
-// and of the CPU's composition within twice that; each fused tile's hidden GatedActivation's of the gate and up that
-// described_tile gives, bit for bit. A failure names the lane, the type, the shape and the activation. Off a HIP device the
+// weights (DeviceProof's StoredReference); every tiled lane's outputs described_tile's bit for bit (each sums every output
+// over k in order). The gate/up pair through Linear.StoredGatedPair (the measured lane) and each of its candidates forced
+// (HipBackend.PromptGatedLaneForTests: the composition, the fused tile, its narrow form) for each activation: hidden within
+// the float64 products' bound carried through act(gate) · up; each fused tile's hidden GatedActivation's of the gate and
+// up that described_tile gives, bit for bit. The CPU's product and composition, the reference's sanity, are held to what
+// its own lanes promise, as the device proof holds them: the float64 bound of x as it is or of x rounded to int8 a block
+// of 32 (its integer lanes' arithmetic). A failure names the lane, the type, the shape and the activation. Off a HIP device the
 // test does nothing.
 internal abstract partial class Tests
 {
@@ -64,7 +65,7 @@ internal abstract partial class Tests
         }
 
         // Each output's float64 product of x and the decoded weights, and its terms' magnitude.
-        static (double[] Sums, double[] Magnitudes) Exact(float[] xs, double[] w, int m, int n, int k)
+        static (double[] Sums, double[] Magnitudes) Exact(double[] xs, double[] w, int m, int n, int k)
         {
             var (sums, magnitudes) = (new double[m * n], new double[m * n]);
             for (int r = 0; r < m; r++)
@@ -103,6 +104,33 @@ internal abstract partial class Tests
 
         static bool SameBits(float[] a, float[] b) => MemoryMarshal.AsBytes(a.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(b.AsSpan()));
 
+        // x as the CPU's integer lanes take it (DeviceProof's): each block of 32 values of a row rounded to int8 at its largest
+        // magnitude / 127, to even, within ±127.
+        static double[] Int8Blocks(float[] xs, int m, int k)
+        {
+            var rounded = new double[xs.Length];
+            for (int r = 0; r < m; r++)
+            {
+                for (int b = 0; b < k; b += 32)
+                {
+                    int end = Math.Min(k, b + 32);
+                    float most = 0f;
+                    for (int j = b; j < end; j++)
+                    {
+                        most = MathF.Max(most, MathF.Abs(xs[r * k + j]));
+                    }
+
+                    float scale = most / 127f, inverse = most == 0f ? 0f : 127f / most;
+                    for (int j = b; j < end; j++)
+                    {
+                        rounded[r * k + j] = Math.Clamp(MathF.Round(xs[r * k + j] * inverse, MidpointRounding.ToEven), -127f, 127f) * (double)scale;
+                    }
+                }
+            }
+
+            return rounded;
+        }
+
         try
         {
             using var noGrad = Autograd.NoGrad();
@@ -139,14 +167,16 @@ internal abstract partial class Tests
                     var cx = Floats(cpu, xs);
                     var hy = Keep(hip.Allocate(m * N, zeroed: true));
                     var cy = Keep(cpu.Allocate(m * N, zeroed: true));
-                    var (sums, magnitudes) = Exact(xs, gate64, m, N, K);
+                    double[] x64 = [.. xs.Select(v => (double)v)], x8 = Int8Blocks(xs, m, K);
+                    var (sums, magnitudes) = Exact(x64, gate64, m, N, K);
+                    var (sums8, magnitudes8) = Exact(x8, gate64, m, N, K);
                     string shape = string.Create(CultureInfo.InvariantCulture, $"{type.Name}, {m}x{N}x{K}");
 
                     // The CPU's product, then each lane the device offers and its measured choice.
                     cpu.StoredMatMul(cx, cpuGate.Storage, cy, m, N, K);
                     float[] cpuY = Read(cpu, cy, m * N);
-                    Check(Within(cpuY, sums, magnitudes, 1e-5, N) is null, $"{shape}: the CPU's product: {Within(cpuY, sums, magnitudes, 1e-5, N)}");
-                    double[] cpuProduct = [.. cpuY.Select(v => (double)v)];
+                    Check(Within(cpuY, sums, magnitudes, 1e-5, N) is null || Within(cpuY, sums8, magnitudes8, 1e-5, N) is null,
+                        $"{shape}: the CPU's product, x as it is: {Within(cpuY, sums, magnitudes, 1e-5, N)}; x as int8 a block of 32: {Within(cpuY, sums8, magnitudes8, 1e-5, N)}");
                     int ways = hip.StoredProductWays(type.Description, m, K);
                     Check(ways > 0, $"{shape}: the device offers no lane");
                     float[]? tile = null;
@@ -162,7 +192,6 @@ internal abstract partial class Tests
                             $"{shape}: {lane} rounds x at a prompt's rows");
                         float[] y = Read(hip, hy, m * N);
                         Check(Within(y, sums, magnitudes, 1e-5, N) is null, $"{shape}: {lane}, against the float64 product: {Within(y, sums, magnitudes, 1e-5, N)}");
-                        Check(Within(y, cpuProduct, magnitudes, 2e-5, N) is null, $"{shape}: {lane}, against the CPU's product: {Within(y, cpuProduct, magnitudes, 2e-5, N)}");
                         if (name!.StartsWith("described_tile", StringComparison.Ordinal))
                         {
                             tiled.Add((lane, y));
@@ -186,7 +215,8 @@ internal abstract partial class Tests
 
                     // The gate/up pair: through Linear.StoredGatedPair (the measured lane), then each candidate forced, for each
                     // activation, against act(gate) · up of the float64 products carried through the activation.
-                    var (upSums, upMagnitudes) = Exact(xs, up64, m, N, K);
+                    var (upSums, upMagnitudes) = Exact(x64, up64, m, N, K);
+                    var (upSums8, upMagnitudes8) = Exact(x8, up64, m, N, K);
                     var hipUpY = Keep(hip.Allocate(m * N, zeroed: true));
                     var cpuUpY = Keep(cpu.Allocate(m * N, zeroed: true));
                     cpu.StoredMatMul(cx, cpuUp.Storage, cpuUpY, m, N, K);
@@ -195,26 +225,27 @@ internal abstract partial class Tests
                     {
                         string pair = string.Create(CultureInfo.InvariantCulture, $"{shape}, the gate/up pair of activation {activation}");
                         var (expected, bounds) = PairBounds(sums, magnitudes, upSums, upMagnitudes, activation);
+                        var (expected8, bounds8) = PairBounds(sums8, magnitudes8, upSums8, upMagnitudes8, activation);
                         var cpuHidden = Keep(cpu.Allocate(m * N, zeroed: true));
                         cpu.GatedActivation(cy, cpuUpY, cpuHidden, m * N, activation);
                         float[] cpuPair = Read(cpu, cpuHidden, m * N);
-                        string? Off(float[] got, double[] reference, double scale)
+                        string? Off(float[] got, double[] reference, double[] bound)
                         {
                             for (int i = 0; i < got.Length; i++)
                             {
                                 double error = float.IsFinite(got[i]) ? Math.Abs(got[i] - reference[i]) : double.PositiveInfinity;
-                                if (error > scale * bounds[i])
+                                if (error > bound[i])
                                 {
                                     return string.Create(CultureInfo.InvariantCulture,
-                                        $"hidden[{i / N}, {i % N}] is {got[i]:R}, {reference[i]:R} expected (off by {error:E2}, the bound {scale * bounds[i]:E2})");
+                                        $"hidden[{i / N}, {i % N}] is {got[i]:R}, {reference[i]:R} expected (off by {error:E2}, the bound {bound[i]:E2})");
                                 }
                             }
 
                             return null;
                         }
 
-                        Check(Off(cpuPair, expected, 1) is null, $"{pair}: the CPU's composition: {Off(cpuPair, expected, 1)}");
-                        double[] cpuReference = [.. cpuPair.Select(v => (double)v)];
+                        Check(Off(cpuPair, expected, bounds) is null || Off(cpuPair, expected8, bounds8) is null,
+                            $"{pair}: the CPU's composition, x as it is: {Off(cpuPair, expected, bounds)}; x as int8 a block of 32: {Off(cpuPair, expected8, bounds8)}");
 
                         // The library's path (its measured lane, or null where the device does not take the pass: then composed).
                         using (var input = Tensor.From(xs, [1, m, K], device))
@@ -226,8 +257,7 @@ internal abstract partial class Tests
                                 using (hidden)
                                 {
                                     float[] got = hidden.ToArray();
-                                    Check(Off(got, expected, 1) is null, $"{pair}, Linear.StoredGatedPair: {Off(got, expected, 1)}");
-                                    Check(Off(got, cpuReference, 2) is null, $"{pair}, Linear.StoredGatedPair against the CPU's composition: {Off(got, cpuReference, 2)}");
+                                    Check(Off(got, expected, bounds) is null, $"{pair}, Linear.StoredGatedPair: {Off(got, expected, bounds)}");
                                 }
                             }
                         }
@@ -256,8 +286,7 @@ internal abstract partial class Tests
                             bool done = hip.PromptGatedLaneForTests(candidate, activation, hx, m, K, [(hipGate.Storage, gateOut, N), (hipUp.Storage, upOut, N)], forced);
                             Check(done, $"{pair}: {lane} did not run (kernel failures: {string.Join("; ", hip.KernelFailures)})");
                             float[] got = Read(hip, forced, m * N);
-                            Check(Off(got, expected, 1) is null, $"{pair}, {lane}: {Off(got, expected, 1)}");
-                            Check(Off(got, cpuReference, 2) is null, $"{pair}, {lane} against the CPU's composition: {Off(got, cpuReference, 2)}");
+                            Check(Off(got, expected, bounds) is null, $"{pair}, {lane}: {Off(got, expected, bounds)}");
                             if (candidate != 0)
                             {
                                 Check(tilePair is not null, $"{pair}: {lane} offered where described_tile is not");
