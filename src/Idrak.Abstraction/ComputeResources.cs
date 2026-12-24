@@ -240,6 +240,66 @@ public static class ComputeResources
 
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 
+    private static double s_precisionShare = ParsePrecisionShare(Environment.GetEnvironmentVariable("IDRAK_PRECISION_SHARE"));
+
+    /// <summary>
+    /// The share of a stored type's own weight error that a product's rounding of x may add: the precision gate
+    /// (<see cref="ProductPrecision.Gate"/>) by which the CUDA, Vulkan and HIP devices offer their lanes that round x (the
+    /// fewest int8 digits, float terms or E2M1 digits of x that pass it) and to which the device proof holds every such
+    /// lane. <see cref="ProductPrecision.Share"/>, an eighth, by default: the total error then grows by under 1 %. A
+    /// share above the default lets the lanes round x more coarsely, in fewer digits or terms: faster, as their products
+    /// do less work, with more of x's rounding in the products (a model's perplexity then moves by about 0.1 to 0.7 % on
+    /// 4- and 8-bit types). From a quarter, one int8 digit a block of 32 passes a 4-bit type with block minimums such as
+    /// Q4_K; from 4, an 8-bit type such as Q8_0. A type with no scale keeps float32's floor (<see cref="ProductPrecision.Floor"/>)
+    /// whatever the share, and the CPU's integer lanes round x to one digit whatever it is. A device reads it when it
+    /// first makes a type's plan, so set it before a type's first product. Device proofs and the CUDA and HIP tuning files
+    /// are keyed by the share: one made under another share is not read. IDRAK_PRECISION_SHARE sets it (<see cref="ParsePrecisionShare"/>).
+    /// </summary>
+    public static double PrecisionShare
+    {
+        get => Volatile.Read(ref s_precisionShare);
+        set
+        {
+            if (!(value > 0) || !double.IsFinite(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The precision share is a positive number.");
+            }
+
+            Volatile.Write(ref s_precisionShare, value);
+        }
+    }
+
+    /// <summary>
+    /// A precision share (<see cref="PrecisionShare"/>) by its text: empty or "default" for <see cref="ProductPrecision.Share"/>,
+    /// else a positive number ("0.25", "4") or a fraction of two ("1/4"), invariant culture.
+    /// </summary>
+    /// <exception cref="ArgumentException">Text that is none of these, or a share that is not a positive finite number.</exception>
+    public static double ParsePrecisionShare(string? text)
+    {
+        var s = text.AsSpan().Trim();
+        if (s.IsEmpty || s.Equals("default", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProductPrecision.Share;
+        }
+
+        const System.Globalization.NumberStyles Style = System.Globalization.NumberStyles.Float;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        int slash = s.IndexOf('/');
+        double share = double.NaN;
+        if (slash < 0)
+        {
+            _ = double.TryParse(s, Style, culture, out share);
+        }
+        else if (double.TryParse(s[..slash], Style, culture, out double over) && double.TryParse(s[(slash + 1)..], Style, culture, out double under))
+        {
+            share = over / under;
+        }
+
+        return share > 0 && double.IsFinite(share) ? share
+            : throw new ArgumentException(string.Create(culture,
+                $"Precision share '{text}': use a positive number or a fraction (0.25, 1/4, 4), or default ({ProductPrecision.Share})."), nameof(text));
+    }
+
     /// <summary>
     /// Device memory left free for the display and other programs: a new allocation on a CUDA, Vulkan or HIP device that would leave less free is treated
     /// as not fitting, so the driver never has to page device memory out to system memory on its own (on Windows that makes

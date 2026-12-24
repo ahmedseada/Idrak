@@ -617,8 +617,9 @@ internal static class ProofRecords
             : Path.Combine(ComputeResources.CacheFolder, "tuning", "proof");
     }
 
-    // What the record belongs to: the device (its UUID, else its kind, ordinal and name), its driver, its kernels and the
-    // CPU's build (the reference the device was proved against).
+    // What the record belongs to: the device (its UUID, else its kind, ordinal and name), its driver, its kernels (the
+    // precision gate's share among them where it is not the default: Backend.KernelsIdentity) and the CPU's build (the
+    // reference the device was proved against).
     internal static (string Device, string Driver, string Kernels) Identity(Device device, Backend backend) =>
         (Who(device), device.Found.Driver ?? "", $"{backend.KernelsIdentity}; cpu {Build(typeof(DeviceProof).Assembly)}");
 
@@ -1560,13 +1561,13 @@ internal static class ProofCases
         // A way that says how it takes x (Backend.StoredProductRounding): within float32 arithmetic of the float64 product of
         // x as it says (each output within 1e-5 of its terms' magnitude), its rounding within the type's gate as derived
         // (ProductPrecision.XError) and as measured: each row's relative RMS error against the float64 product of x as it
-        // is at most the gate.
+        // is at most the gate (its share the one in use: ComputeResources.PrecisionShare).
         string? JudgeDeclared(string what, XRounding rounding)
         {
             if (!ProductPrecision.Passes(type.Description, rounding))
             {
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"{what} takes {rounding}, whose error {ProductPrecision.XError(rounding):E2} passes the type's gate {gate:E2}");
+                    $"{what} takes {rounding}, whose error {ProductPrecision.XError(rounding):E2} exceeds the type's gate {gate:E2} (precision share {ComputeResources.PrecisionShare:G4})");
             }
 
             var taken = Rounded(xs, m, k, rounding);

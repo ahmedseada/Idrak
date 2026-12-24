@@ -58,8 +58,9 @@ public readonly record struct XRounding(XForm Form, int Terms)
 }
 
 /// <summary>
-/// The precision gate of a product that rounds x: the error a route adds stays at most an eighth of the error the type's
-/// own weights carry, and never needs to be below float32 arithmetic (<see cref="Floor"/>, the gate of a type whose values
+/// The precision gate of a product that rounds x: the error a route adds stays at most a share of the error the type's
+/// own weights carry (an eighth by default; <see cref="ComputeResources.PrecisionShare"/> sets it), and never needs to be
+/// below float32 arithmetic (<see cref="Floor"/>, the gate of a type whose values
 /// are stored as themselves). Everything here follows from the type's description and the rounding's own arithmetic,
 /// never from a type's name: the type's error scale from its codes' step against the block scale that puts a block's
 /// extreme at the codes' extreme (<see cref="WeightError"/>), each rounding's error from its digits' or terms' width
@@ -70,7 +71,10 @@ public static class ProductPrecision
     /// <summary>The gate's floor: float32 arithmetic's (the bound of a type whose values carry no rounding of their own).</summary>
     public const double Floor = 1e-6;
 
-    /// <summary>The share of the type's own error a route may add (the total error then grows by under 1 %).</summary>
+    /// <summary>
+    /// The default share of the type's own error a route may add (the total error then grows by under 1 %): the gate's
+    /// share unless <see cref="ComputeResources.PrecisionShare"/> sets another.
+    /// </summary>
     public const double Share = 1.0 / 8;
 
     /// <summary>The most digits or terms <see cref="Terms"/> tries.</summary>
@@ -150,8 +154,19 @@ public static class ProductPrecision
         return true;
     }
 
-    /// <summary>The gate of <paramref name="description"/>: the most relative error a route may add, <see cref="Share"/> of <see cref="WeightError"/>, at least <see cref="Floor"/>.</summary>
-    public static double Gate(TypeDescription description) => Math.Max(Share * WeightError(description), Floor);
+    /// <summary>
+    /// The gate of <paramref name="description"/>: the most relative error a route may add, the share in use
+    /// (<see cref="ComputeResources.PrecisionShare"/>, <see cref="Share"/> by default) of <see cref="WeightError"/>, at
+    /// least <see cref="Floor"/>.
+    /// </summary>
+    public static double Gate(TypeDescription description) => Math.Max(ComputeResources.PrecisionShare * WeightError(description), Floor);
+
+    /// <summary>
+    /// What a record made under the share in use names it by (a device proof's, a CUDA or HIP device's measured choices):
+    /// empty at the default share, else "; precision share S", so a record made under another share is not read.
+    /// </summary>
+    internal static string ShareNote => ComputeResources.PrecisionShare is var share && share == Share ? ""
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; precision share {share:R}");
 
     /// <summary>
     /// The most relative error (of the RMS) <paramref name="rounding"/> puts in x: int8 digits a block of 32, √32 / (√12 ·

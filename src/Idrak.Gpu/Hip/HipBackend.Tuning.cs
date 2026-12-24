@@ -63,13 +63,16 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    /// <summary>What this device's cache file belongs to: the device, the runtime and driver, the library build with its GCN kernels.</summary>
+    /// <summary>
+    /// What this device's cache file belongs to: the device, the runtime and driver, the library build with its GCN kernels
+    /// and the precision gate's share where it is not the default (ProductPrecision.ShareNote: x's digits and the lanes offered).
+    /// </summary>
     // The device as the runtime names it (DeviceLimits.Name, as CUDA's), never the backend's display name, which a cluster's
     // carved ranks of one HIP device prefix with their own (sim:N): ranks of one device, driver and build share one identity.
     internal TuningIdentity TuningIdentity => new(
         string.Create(CultureInfo.InvariantCulture, $"{DeviceLimits.Name}; {DeviceLimits.Architecture}; {DeviceLimits.ComputeUnits} CUs; {DeviceLimits.TotalMemory >> 20} MiB"),
         string.Create(CultureInfo.InvariantCulture, $"HIP runtime {FormatVersion(RuntimeVersion)}; driver {DriverVersion}"),
-        TuningCache.LibraryBuild(HipKernelCache.KeyOf(GcnKernels.All, [], DeviceLimits.Architecture, "", "")));
+        TuningCache.LibraryBuild(HipKernelCache.KeyOf(GcnKernels.All, [], DeviceLimits.Architecture, "", "")) + ProductPrecision.ShareNote);
 
     /// <summary>What this backend's measured choices apply to: the device's UUID (else its PCI address) and the cache file's identity.</summary>
     internal string ChoicesIdentity

@@ -39,6 +39,7 @@ internal abstract partial class Tests
         ("types: norm gains and biases load as their checkpoint stores them (bfloat16 kept, never written as the weights' type), the logits and greedy text a float32 twin's", TypesStoredVectors),
         ("types: a bfloat16 Qwen3 checkpoint saved keeps every tensor's type and bytes, kept as stored or as float32 masters rounded back (SavedTypes.AsStored, the default), and loads back to the same logits bit for bit; AsHeld writes the masters whole as float32 and Float32 every tensor; weights written as q8_0 at load are refused naming q8_0 and SavedTypes.Float32 (no file left), and written as float32 values with it", TypesSaveKeepsTypes),
         ("types: the precision gate follows from each description: the weights' error from the codes' step at their extremes, x's digits and terms from it", TypesPrecisionGate),
+        ("types: the precision gate's share is a setting (ComputeResources.PrecisionShare, IDRAK_PRECISION_SHARE): read from a number or a fraction, default an eighth, a share that is not a positive number refused; the gate and x's digits follow it (one int8 digit from a quarter for Q4_K, from 4 for Q8_0), a type with no scale keeping float32's floor, records naming a share that is not the default", TypesPrecisionShare),
     ];
 
     // The gate of the built-in types, from their descriptions alone (ProductPrecision): each type's own error the step at the
@@ -82,6 +83,52 @@ internal abstract partial class Tests
         Check(ProductPrecision.Terms(Idrak.Types.MXFP4.Type.Description, XForm.E2M1Blocks) == 0, "MXFP4: no E2M1 digits of x a block of 32 within four pass");
         Check(ProductPrecision.Terms(F32.Type.Description, XForm.Int8Blocks) == 3, "F32: three int8 digits of x");
         Check(ProductPrecision.XError(XRounding.Exact) == 0 && ProductPrecision.Passes(F32.Type.Description, XRounding.Exact), "x as it is passes every gate");
+    }
+
+    // The precision gate's share as a setting (ComputeResources.PrecisionShare): its text read (ParsePrecisionShare), its
+    // setter's bounds, and the gate and x's digits it gives (ProductPrecision.Gate, Terms; Q4_K's error 1/15 and Q8_0's
+    // 1/255: one int8 digit, √32 / (√12 · 127) = 1.29e-2, passes from a share of 0.193 and 3.28), a type of no scale its
+    // floor at any share; the note a record names a share by, none at the default.
+    private static void TypesPrecisionShare(Device device)
+    {
+        _ = device;
+        Check(ComputeResources.ParsePrecisionShare(null) == ProductPrecision.Share && ComputeResources.ParsePrecisionShare(" ") == ProductPrecision.Share
+              && ComputeResources.ParsePrecisionShare("Default") == ProductPrecision.Share && ProductPrecision.Share == 0.125, "no text or default: an eighth");
+        Check(ComputeResources.ParsePrecisionShare("0.25") == 0.25 && ComputeResources.ParsePrecisionShare(" 4 ") == 4 && ComputeResources.ParsePrecisionShare("1/4") == 0.25
+              && ComputeResources.ParsePrecisionShare("1e-1") == 0.1 && ComputeResources.ParsePrecisionShare("3/2") == 1.5, "numbers and fractions read");
+        foreach (string wrong in (string[])["0", "-1", "abc", "1/0", "0/4", "1/", "/4", "NaN", "Infinity", "1,5"])
+        {
+            Check(Throws<ArgumentException>(() => ComputeResources.ParsePrecisionShare(wrong)), $"'{wrong}' refused");
+        }
+
+        double saved = ComputeResources.PrecisionShare;
+        try
+        {
+            foreach (double wrong in (double[])[0, -0.5, double.NaN, double.PositiveInfinity])
+            {
+                Check(Throws<ArgumentOutOfRangeException>(() => ComputeResources.PrecisionShare = wrong) && ComputeResources.PrecisionShare == saved, $"a share of {wrong} refused");
+            }
+
+            ComputeResources.PrecisionShare = ProductPrecision.Share;
+            Check(ProductPrecision.ShareNote.Length == 0, "the default share: no note");
+            var q4 = Idrak.Types.Q4_K.Type.Description;
+            var q8 = Idrak.Types.Q8_0.Type.Description;
+            Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == 2 && ProductPrecision.Terms(q8, XForm.Int8Blocks) == 2, "the default: two int8 digits of x for Q4_K and Q8_0");
+            foreach (var (share, q4Digits, q8Digits) in new (double, int, int)[] { (0.19, 2, 2), (0.25, 1, 2), (3.2, 1, 2), (4, 1, 1), (0.01, 2, 3) })
+            {
+                ComputeResources.PrecisionShare = share;
+                Check(Math.Abs(ProductPrecision.Gate(q4) - share / 15) <= 1e-15 && Math.Abs(ProductPrecision.Gate(q8) - share / 255) <= 1e-15, $"share {share}: the gates");
+                Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == q4Digits && ProductPrecision.Terms(q8, XForm.Int8Blocks) == q8Digits,
+                    $"share {share}: Q4_K {ProductPrecision.Terms(q4, XForm.Int8Blocks)} int8 digits (expected {q4Digits}), Q8_0 {ProductPrecision.Terms(q8, XForm.Int8Blocks)} (expected {q8Digits})");
+                Check(ProductPrecision.Gate(F16.Type.Description) == ProductPrecision.Floor && ProductPrecision.Terms(F16.Type.Description, XForm.Float16) == 2,
+                    $"share {share}: float16's gate the floor, two float16 terms of x");
+                Check(ProductPrecision.ShareNote == string.Create(CultureInfo.InvariantCulture, $"; precision share {share:R}"), $"share {share}: its note '{ProductPrecision.ShareNote}'");
+            }
+        }
+        finally
+        {
+            ComputeResources.PrecisionShare = saved;
+        }
     }
 
     // A type given by a description (the aliens below, and the type defined outside the library): the interface's two

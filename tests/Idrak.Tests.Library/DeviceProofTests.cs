@@ -117,6 +117,70 @@ internal abstract partial class Tests
         }
     }
 
+    // The precision gate's share (ComputeResources.PrecisionShare) decides both the lanes a device offers and the bound its
+    // proof holds them to. A copy of a type's description (`with`: a plan of its own, made under the share in use) read at
+    // the default share takes x as no fewer than two int8 digits wherever a lane takes int8 digits, and its proof agrees; a
+    // copy read under a share one digit passes (a quarter for Q4_K, 4 for Q8_0) offers one-digit lanes, which the proof's
+    // StoredReference passes under that share, and fails at the default (the copy's plan, made under the share, still
+    // held). Each case is run alone (ProofCases.StoredReference.Run): nothing is refused. The CPU's integer lanes round x to
+    // one digit whatever the share: it has nothing to show here.
+    internal static void DeviceProofHoldsTheShare(Device device)
+    {
+        if (device.Type == DeviceType.Cpu)
+        {
+            Console.WriteLine("  cpu: its integer lanes round x to one int8 digit whatever the share (no gate)");
+            return;
+        }
+
+        var backend = device.Backend;
+        const int K = 1024;
+        (int M, int N)[] shapes = [(4, 37), (67, 131)];                 // (StoredReference's shapes)
+        List<XRounding> Roundings(TypeDescription description) =>
+            [.. shapes.SelectMany(s => Enumerable.Range(0, backend.StoredProductWays(description, s.M, K))
+                .Select(way => backend.StoredProductRounding(way, description, s.M, s.N, K)).OfType<XRounding>())];
+
+        double saved = ComputeResources.PrecisionShare;
+        int seed = 0x5a4e;
+        try
+        {
+            foreach (var (type, share) in new (IElementType Type, double Share)[] { (Idrak.Types.Q4_K.Type, 0.25), (Idrak.Types.Q8_0.Type, 4) })
+            {
+                ComputeResources.PrecisionShare = ProductPrecision.Share;
+                var plain = new TestType($"{type.Name} (the default share)", type.Description with { });
+                if (!backend.Reads(plain.Description) || backend.Refused(Ops.StoredMatMul.Index))
+                {
+                    Console.WriteLine($"  {type.Name}: {device} does not read it");
+                    continue;
+                }
+
+                var atDefault = Roundings(plain.Description);
+                var proved = ProofCases.StoredReference.Run(backend, plain, seed++, ProofDepth.Full);
+                Console.WriteLine($"  {type.Name} at the default share: {atDefault.Count} ways, int8 digits {string.Join(", ", atDefault.Where(r => r.Form == XForm.Int8Blocks).Select(r => r.Terms).Distinct())}; proof {proved.Outcome}");
+                Check(atDefault.Count > 0 && atDefault.All(r => r.Form != XForm.Int8Blocks || r.Terms >= 2), $"{type.Name} at the default share: no lane takes x as one int8 digit ({string.Join("; ", atDefault)})");
+                Check(proved.Outcome == ProofOutcome.Agrees, $"{type.Name} at the default share: the proof {proved.Outcome}: {proved.Difference}");
+
+                ComputeResources.PrecisionShare = share;
+                var relaxed = new TestType($"{type.Name} (share {share})", type.Description with { });
+                var underShare = Roundings(relaxed.Description);
+                var passes = ProofCases.StoredReference.Run(backend, relaxed, seed, ProofDepth.Full);
+                int one = underShare.Count(r => r is { Form: XForm.Int8Blocks, Terms: 1 });
+                Console.WriteLine($"  {type.Name} under share {share}: {underShare.Count} ways, {one} taking x as one int8 digit; proof {passes.Outcome}");
+                Check(one > 0, $"{type.Name} under share {share}: one-digit lanes offered ({string.Join("; ", underShare)})");
+                Check(passes.Outcome == ProofOutcome.Agrees, $"{type.Name} under share {share}: the proof {passes.Outcome}: {passes.Difference}");
+
+                ComputeResources.PrecisionShare = ProductPrecision.Share;
+                var fails = ProofCases.StoredReference.Run(backend, relaxed, seed++, ProofDepth.Full);
+                Console.WriteLine($"  {type.Name}'s one-digit lanes at the default share: {fails.Outcome}: {fails.Difference}");
+                Check(fails.Outcome == ProofOutcome.Differs && fails.Difference is { } why && why.Contains("exceeds the type's gate", StringComparison.Ordinal),
+                    $"{type.Name}'s one-digit lanes at the default share: the proof {fails.Outcome}: {fails.Difference}");
+            }
+        }
+        finally
+        {
+            ComputeResources.PrecisionShare = saved;
+        }
+    }
+
     internal static void DeviceProofRefuses(Device device)
     {
         CpuOnly(device);

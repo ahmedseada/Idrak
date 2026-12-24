@@ -667,9 +667,11 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// What this device's kernels are, for what is recorded about them (its proof, <see cref="DeviceProof"/>): a record
-    /// made with other kernels is not read. By default the informational version of the assembly defining the backend.
+    /// made with other kernels is not read. By default the informational version of the assembly defining the backend,
+    /// and the precision gate's share where it is not the default (<see cref="ComputeResources.PrecisionShare"/>: the
+    /// lanes a device offers and the gate its proof holds them to).
     /// </summary>
-    public virtual string KernelsIdentity => ProofRecords.Build(GetType().Assembly);
+    public virtual string KernelsIdentity => ProofRecords.Build(GetType().Assembly) + ProductPrecision.ShareNote;
 
     /// <summary>
     /// What this device's kernels run as, one line each, recorded with its proof (<see cref="ProofReport.Paths"/>): a CUDA, Vulkan or HIP device's
