@@ -40,10 +40,11 @@ public sealed class CollectivesUnderTest(string name, Func<int, TimeSpan, IReadO
 }
 
 // Runs each rank's work on a thread of its own (a rank blocks on its peers, so a pool thread is not enough) and reports
-// each rank's exception, or a hang past the limit.
+// each rank's exception, or a hang past the limit. A rank that fails is handed to `failed` at once (its transport's
+// ITransport.Fail, so its peers' waits on it end now naming it and why, not at their timeout).
 internal static class RankThreads
 {
-    public static Exception?[] Run(int worldSize, Action<int> work, TimeSpan limit)
+    public static Exception?[] Run(int worldSize, Action<int> work, TimeSpan limit, Action<int, Exception>? failed = null)
     {
         var errors = new Exception?[worldSize];
         var threads = new Thread[worldSize];
@@ -59,6 +60,14 @@ internal static class RankThreads
                 catch (Exception e)
                 {
                     errors[rank] = e;
+                    try
+                    {
+                        failed?.Invoke(rank, e);
+                    }
+                    catch (Exception f) when (f is not ThreadAbortException)
+                    {
+                        errors[rank] = new AggregateException(e, f);   // failing the rank's transport failed too: both reported
+                    }
                 }
             })
             { IsBackground = true, Name = $"rank {rank}" };
@@ -163,7 +172,7 @@ public sealed class TransportSuite : ContractSuite<TransportUnderTest>
 
                 group[r].Barrier();
                 exited[r] = Stopwatch.GetTimestamp();
-            }, CaseTimeout * 2);
+            }, CaseTimeout * 2, (r, e) => group[r].Fail(e));
             string? failure = RankThreads.Describe(errors);
             checks.Check("every message arrives whole and in order, under its tag", failure is null && problems.All(p => p is null),
                 failure ?? string.Join("; ", problems.Where(p => p is not null)));
@@ -272,7 +281,7 @@ public sealed class TransportSuite : ContractSuite<TransportUnderTest>
                 {
                     throw new InvalidOperationException("a 16-byte message went into an 8-byte buffer without an InvalidDataException");
                 }
-            }, CaseTimeout * 2);
+            }, CaseTimeout * 2, (r, e) => group[r].Fail(e));
             checks.Check("a receive buffer too small for the message is refused", errors.All(e => e is null), RankThreads.Describe(errors) ?? "");
         }
         finally
@@ -463,8 +472,9 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
         checks.Check("every rank ends with identical bytes", identical, "two ranks hold different all-reduce or all-gather results");
     }
 
-    // One group: every operation on every rank; null when a rank failed (reported). `scratch` holds each rank's host array
-    // (made on its first use, the case's other group reusing it).
+    // One group: every operation on every rank; null when a rank failed (reported: the first group as "every operation
+    // completes", the rerun as "a rerun completes"). `scratch` holds each rank's host array (made on its first use, the
+    // case's other group reusing it).
     private static float[][][]? RunGroup(CollectivesUnderTest implementation, int world, int count, int root, float[][] inputs,
         float[][] scattered, float[]?[] scratch, CaseChecks checks, bool report)
     {
@@ -522,15 +532,12 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
                     Op(inputs[r], count, 0, (b, _) => c.Broadcast(b, count, root)),
                 ];
                 c.Barrier();
-            }, CaseTimeout * 2);
+            }, CaseTimeout * 2, (r, e) => group[r].Transport?.Fail(e));
             string? failure = RankThreads.Describe(errors);
-            if (report)
+            checks.Check(report ? "every operation completes on every rank" : "a rerun completes on every rank", failure is null, failure ?? "");
+            if (report && failure is null)
             {
-                checks.Check("every operation completes on every rank", failure is null, failure ?? "");
-                if (failure is null)
-                {
-                    checks.Check("values past the count are not touched", untouched, "an operation wrote past the count it was given");
-                }
+                checks.Check("values past the count are not touched", untouched, "an operation wrote past the count it was given");
             }
 
             return failure is null ? results : null;
