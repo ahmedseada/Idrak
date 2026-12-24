@@ -575,8 +575,9 @@ internal sealed unsafe partial class CudaBackend
                 {
                     var lanes = _passSets.Lanes(decided);
                     var medians = _passSets.Medians(decided);
-                    save |= ToSegmentsLocked(decided, "after a round, its lanes' passes closer than each lane's own: "
-                        + string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))));
+                    save |= ToSegmentsLocked(decided, "its paired rounds straddle within the 3 % a tie may differ by: a pass's median device time "
+                        + string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
+                        + "; " + _passSets.PairedText(decided));
                 }
                 else if (decided >= 0)
                 {
@@ -629,7 +630,8 @@ internal sealed unsafe partial class CudaBackend
             var medians = _passSets.Medians(index);
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time ") +
-                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms"))) + $"; {_passSets.CostText(index)}) -> {value}");
+                string.Join(", ", lanes.Select((lane, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
+                + (_passSets.PairedText(index) is { Length: > 0 } paired ? "; " + paired : "") + $"; {_passSets.CostText(index)}) -> {value}");
         }
 
         bool kept = _tuned.TryGetValue(key, out int held) && StepRetimes.IsPassCode(held, out int at) && at == index;

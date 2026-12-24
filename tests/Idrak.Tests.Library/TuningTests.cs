@@ -18,7 +18,7 @@ internal abstract partial class Tests
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
-        ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart: a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
+        ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: a device's warm-up (TuneTiming.DeviceWarm: windows of 50 ms agreeing within 2 %, at least two, at most 2 s) waits out a clock that holds part way up its ramp and then rises (an APU's after idling), which a measurement's own settle (25 ms of 5 ms windows within 3 %) takes for settled; it stops after two windows on a steady clock and at its cap on one that never settles", TuningDeviceWarm),
@@ -1080,25 +1080,55 @@ internal abstract partial class Tests
     {
         CpuOnly(device);
 
-        // The first round's give-up: lanes 3 and 4, a lane's two passes 10.0 and 10.4 against 10.2 and 10.1 (medians 0.05 ms
-        // apart, a lane's own passes 0.4 ms apart): the passes cannot tell them; the head to head's winner, 3, stands.
-        var noisy = new StepRetimes(StepRetimes.PassChunks);
-        int n = noisy.Open([3, 4]);
-        float[] noisyTimes = [10.0f, 10.2f, 10.1f, 10.4f];                // the round's order: 3 4 4 3
-        int gave = -1;
-        for (long pass = 1; pass <= 4 && gave < 0; pass++)
+        // Whole passes decided by paired rounds: a set played over made-up passes, `time` a pass's time for the lane its
+        // turn runs and the pass's number (its drift); the set decided after every lane's passes (two rounds, A B B A each).
+        (int Decided, bool GaveUp, int Value, string Paired) Play(int[] lanes, Func<int, int, float> time)
         {
-            noisy.Asked(n, pass);
-            if (noisy.Next(pass, out _) == n)
+            var sets = new StepRetimes(StepRetimes.PassChunks);
+            int at = sets.Open(lanes), done = -1, k = 0;
+            string paired = "";
+            for (long pass = 1; pass <= 64 && done < 0; pass++)
             {
-                gave = noisy.Sample(noisyTimes[pass - 1]);
+                sets.Asked(at, pass);
+                if (sets.Next(pass, out _) == at)
+                {
+                    float ms = time(sets.Value(at), k++);
+                    paired = sets.Holds(at) ? sets.PairedText(at) : paired;
+                    done = sets.Sample(ms);
+                    paired = done >= 0 ? sets.PairedText(at) : paired;
+                }
             }
+
+            return (done, done >= 0 && sets.GaveUp(done), sets.Value(at), paired);
         }
 
-        Check(gave == n && noisy.GaveUp(n) && noisy.Decided(n) && noisy.Value(n) == 3 && noisy.Active < 0,
-            $"a round whose lanes are closer than their own passes gives up, the head to head's winner standing ({gave}, gave up {gave >= 0 && noisy.GaveUp(n)}, {noisy.Value(n)})");
-        Check(StepRetimes.Indistinct([10.0f, 10.4f, 0, 0, 10.2f, 10.1f], 2, 2, 4) && !StepRetimes.Indistinct([10.0f, 10.05f, 0, 0, 9.7f, 9.72f], 2, 2, 4),
-            "lanes 0.05 ms apart with 0.4 ms between a lane's own passes: indistinct; 0.3 ms apart with 0.05 ms: told apart");
+        // A lane 10 % faster in every round under a drift of the passes' times of ±20 %: a ramp from 0.8 to 1.2 over the
+        // passes (its own passes a round apart 17 % apart, more than the lanes' 10 %), and a slow wave of ±20 %: it wins.
+        foreach (var (name, drift) in new (string, Func<int, float>)[] { ("a ramp of ±20 %", k => 0.8f + 0.4f * k / 7f), ("a wave of ±20 %", k => 1f + 0.2f * MathF.Sin(2 * MathF.PI * k / 16f)) })
+        {
+            var ramp = Play([5, 6], (lane, k) => (lane == 5 ? 100f : 90f) * drift(k));
+            Check(ramp.Decided >= 0 && !ramp.GaveUp && ramp.Value == 6, $"{name}: the lane 10 % faster in every round wins ({ramp.Value}, gave up {ramp.GaveUp}; {ramp.Paired})");
+        }
+
+        // The laptop's Q8_0 down product over four fills (856, the head to head's winner, 2496 ms a pass, 855 2431, the plain
+        // tile 16 2247), the passes drifting 20 %: the plain tile wins, as the passes said in every fill.
+        var down = Play([856, 855, 16], (lane, k) => (lane == 856 ? 2496f : lane == 855 ? 2431f : 2247f) * (0.9f + 0.2f * k / 11f));
+        Check(down.Decided >= 0 && !down.GaveUp && down.Value == 16, $"three lanes under a 20 % drift: the one 9 % faster wins ({down.Value}; {down.Paired})");
+
+        // A lane 2 % faster in every round (within the 3 % a tie may differ by): every round agrees, it wins by any amount.
+        var near = Play([3, 4], (lane, k) => (lane == 3 ? 102f : 100f) * (0.9f + 0.2f * k / 7f));
+        Check(near.Decided >= 0 && !near.GaveUp && near.Value == 4, $"2 % faster in every round: it wins ({near.Value}; {near.Paired})");
+
+        // A true tie: lanes 3 and 4 whose rounds disagree on the faster (4 by 0.5 % in the first, 3 by 2 % in the second),
+        // their medians within the 3 %: the passes cannot tell them, the head to head's winner, 3, stands and the backend
+        // re-times it by segments.
+        float[] noisyTimes = [10.0f, 10.2f, 10.1f, 10.4f, 10.1f, 10.3f, 10.2f, 10.0f];   // the rounds' order: 3 4 4 3, 3 4 4 3
+        var tie = Play([3, 4], (_, k) => noisyTimes[k]);
+        Check(tie.Decided >= 0 && tie.GaveUp && tie.Value == 3, $"rounds that straddle within the 3 %: given up, the head to head's winner standing ({tie.Value}, gave up {tie.GaveUp}; {tie.Paired})");
+        Span<float> ratios = stackalloc float[2];
+        Check(StepRetimes.Paired([10.0f, 10.4f, 10.1f, 10.0f, 0, 0, 0, 0, 10.2f, 10.1f, 10.3f, 10.2f], 2, 2, 8, ratios, out bool straddles) == 0 && straddles
+              && StepRetimes.Paired([100f, 120f, 105f, 125f, 0, 0, 0, 0, 99f, 110f, 104f, 115f], 2, 2, 8, ratios, out bool apart) == 1 && !apart,
+            "Paired: rounds that disagree within the 3 % straddle; a lane faster in both rounds, its passes far apart, does not");
 
         // The share test: clean passes of 512 positions at 1000 and 1002 ms (a 0.2 % spread); a set opened in pass 5.
         var spread = new PassSpread();

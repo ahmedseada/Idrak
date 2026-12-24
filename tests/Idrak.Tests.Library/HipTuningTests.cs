@@ -732,8 +732,8 @@ internal abstract partial class Tests
         Check(table.TryKnown(a, [2, 5], out int aLane) && aLane == 2, $"a decided over its whole passes, the 100 ms lane ({aLane} after {passes + 1} passes)");
 
         // A tie whose lanes' passes the passes cannot tell apart (a table of its own: no spread when it opens) gives up after
-        // a round, saying its share and the spread: its lanes 7 and 8 take the passes 7 8 8 7, their medians closer than each
-        // lane's own passes.
+        // its rounds, saying its share and the spread: its lanes 7 and 8 take the passes 7 8 8 7 twice, 8 the faster in the
+        // first round and 7 in the second, within the 3 % a tie may differ by.
         var other = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null).Retimes;
         var c = a with { B = 6144 };
         decided.Clear();
@@ -742,7 +742,7 @@ internal abstract partial class Tests
         other.Use(codeC, 0, null, decided);
         other.Measured();
         other.PassEnds(100f, decided, notes);
-        float[] close = [100f, 100.6f, 100.2f, 101f];
+        float[] close = [100f, 100.6f, 100.2f, 101f, 100.4f, 100.9f, 100.7f, 100.2f];
         string gave = "";
         for (int p = 0; p < close.Length && gave.Length == 0; p++)
         {
@@ -753,8 +753,9 @@ internal abstract partial class Tests
             gave = decided.FirstOrDefault(d => d.Key == c).How ?? "";
         }
 
-        Check(gave.Contains("after a round", StringComparison.Ordinal) && gave.Contains("its share of a pass", StringComparison.Ordinal) && gave.Contains("the passes' spread", StringComparison.Ordinal),
-            $"the give-up says its share and the spread ({gave})");
+        Check(gave.Contains("paired rounds straddle", StringComparison.Ordinal) && gave.Contains("relative 7=", StringComparison.Ordinal)
+              && gave.Contains("its share of a pass", StringComparison.Ordinal) && gave.Contains("the passes' spread", StringComparison.Ordinal),
+            $"the give-up says its paired rounds, its share and the spread ({gave})");
 
         // PassSpread.TooSmallNow: the test at any pass; TooSmall only at the end of the pass it opened in.
         var spread = new PassSpread();

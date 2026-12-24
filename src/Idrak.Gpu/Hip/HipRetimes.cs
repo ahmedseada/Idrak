@@ -15,8 +15,9 @@ namespace Idrak.Gpu.Hip;
 /// (PassRetimes, each use a point on the device's work stream). The choice's record holds the set's code until the pass
 /// decides; the decision replaces it (<see cref="Decided"/>: the caller keeps it in its table and saves it). Whole passes
 /// are kept only where they can tell the lanes apart: every marked pass is timed, the clean ones give the passes' spread
-/// (PassSpread), and a set whose share of a pass is too small for it at the end of the pass it opened in, or whose first
-/// round's lanes are closer than their own passes (StepRetimes.GaveUp), is re-timed by its uses' segments from then on.
+/// (PassSpread), and a set whose share of a pass is too small for it at the end of the pass it opened in, or whose paired
+/// rounds straddle within the 3 % a tie may differ by (StepRetimes.GaveUp: each round's lanes over the round's mean, so
+/// the passes' drift cancels), is re-timed by its uses' segments from then on.
 /// Pure: the
 /// device's clock and the passes' device times are handed in, so tests play passes on made-up clocks. Thread-safe; one per
 /// HIP device's table, shared by a cluster's followers (which read the lanes the sets stand for, unmarked).
@@ -334,9 +335,9 @@ internal sealed class HipRetimes
             {
                 var medians = _passSets.Medians(done);
                 _spread.TooSmallNow(done, _passAt, out float doneShare, out float doneSpread);
-                ToSegments(done, "after a round, its lanes' passes closer than each lane's own: "
+                ToSegments(done, "its paired rounds straddle within the 3 % a tie may differ by: a pass's median device time "
                     + string.Join(", ", _passSets.Lanes(done).Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
-                    + "; " + ShareText(doneShare, doneSpread, _passAt), decided);
+                    + "; " + _passSets.PairedText(done) + "; " + ShareText(doneShare, doneSpread, _passAt), decided);
             }
             else if (done >= 0)
             {
@@ -420,6 +421,7 @@ internal sealed class HipRetimes
         var medians = _passSets.Medians(index);
         string how = "tie re-timed over whole prompt passes: a lane's passes forwards then backwards, twice; a pass's median device time "
                      + string.Join(", ", lanes.Select((lane, i) => string.Create(CultureInfo.InvariantCulture, $"{lane}={medians[i]:F3} ms")))
+                     + (_passSets.PairedText(index) is { Length: > 0 } paired ? "; " + paired : "")
                      + $"; {_passSets.CostText(index)}";
         decided.Add(new Decided(_passKeys[index], _passSets.Value(index), how));
         _passSets.Release(index);

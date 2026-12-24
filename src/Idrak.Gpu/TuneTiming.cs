@@ -466,9 +466,12 @@ internal static class TuneTiming
 /// at another epoch is recorded again before its chunks are timed. Fixed arrays, by place: no lookup.
 /// A second instance times a prompt's ties over whole prompt passes (<see cref="IsPassCode"/>: the backend's
 /// Backend.PassBegins and PassEnds): a pass is a chunk of one sample, each lane taking <see cref="PassChunks"/> passes.
-/// After a whole-pass set's first round (each lane's two passes, forwards then backwards) it gives up where its lanes'
-/// medians differ by less than their own pass-to-pass spread (<see cref="GaveUp"/>): the passes cannot tell them apart,
-/// and the backend re-times its uses by their segments from then on.
+/// A whole-pass set is decided by paired rounds, as a segment set is (TieRetime): each round (each lane's two passes,
+/// forwards then backwards) gives each lane its passes' sum over the round's mean of them, so a drift of the passes'
+/// times within the round cancels, and the lane of the least median of those ratios wins where it clears the 3 % a tie
+/// may differ by against every other lane, or where every round agrees it is the faster (<see cref="Paired"/>). Only
+/// where the rounds disagree and the median stays within the 3 % does it give up (<see cref="GaveUp"/>): the passes
+/// cannot tell the lanes apart, and the backend re-times its uses by their segments from then on.
 /// </summary>
 internal sealed class StepRetimes
 {
@@ -601,8 +604,8 @@ internal sealed class StepRetimes
     internal bool Untimed(int index) => _sets[index]!.Turn == 0;
 
     /// <summary>
-    /// Whether whole-pass set <paramref name="index"/> gave up after its first round (decided as the head to head's winner,
-    /// which it stands for): its lanes' passes could not tell them apart.
+    /// Whether whole-pass set <paramref name="index"/> gave up after its rounds (decided as the head to head's winner, which
+    /// it stands for): its paired rounds straddled within the 3 % a tie may differ by (<see cref="Paired"/>).
     /// </summary>
     internal bool GaveUp(int index) => _sets[index]!.GaveUp;
 
@@ -625,29 +628,87 @@ internal sealed class StepRetimes
     }
 
     /// <summary>
-    /// Whether a round of passes cannot tell its lanes apart: <paramref name="samples"/> holds each of
-    /// <paramref name="lanes"/> lanes' <paramref name="perLane"/> pass times (a lane's at its place times
-    /// <paramref name="stride"/>); the lanes' medians differ by less than the largest spread between one lane's own passes.
+    /// A whole-pass set's paired rounds: <paramref name="samples"/> holds each of <paramref name="lanes"/> lanes' pass times
+    /// in the order taken (a lane's at its place times <paramref name="stride"/>, two a round: forwards, then backwards).
+    /// Each of <paramref name="rounds"/> rounds gives each lane its two passes' sum over the round's mean of the lanes' sums
+    /// (a drift within the round cancels; <paramref name="each"/>, where given: lane by lane, round by round), and each
+    /// lane's median of those into <paramref name="ratios"/>. Returns the lane of the least median ratio;
+    /// <paramref name="straddle"/> where against another lane its median stays within the 3 % a tie may differ by
+    /// (TuneTiming.Margin) and the rounds disagree on which is the faster: the passes cannot tell them apart.
     /// </summary>
-    internal static bool Indistinct(ReadOnlySpan<float> samples, int lanes, int perLane, int stride)
+    internal static int Paired(ReadOnlySpan<float> samples, int lanes, int rounds, int stride, Span<float> ratios, out bool straddle, Span<float> each = default)
     {
-        float spread = 0, least = float.PositiveInfinity, most = float.NegativeInfinity;
-        Span<float> own = stackalloc float[perLane];
-        for (int i = 0; i < lanes; i++)
+        var round = each.Length >= lanes * rounds ? each[..(lanes * rounds)] : new float[lanes * rounds];
+        for (int r = 0; r < rounds; r++)
         {
-            var passes = samples.Slice(i * stride, perLane);
-            float low = float.PositiveInfinity, high = float.NegativeInfinity;
-            foreach (float ms in passes)
+            float mean = 0;
+            for (int i = 0; i < lanes; i++)
             {
-                (low, high) = (Math.Min(low, ms), Math.Max(high, ms));
+                mean += (samples[i * stride + 2 * r] + samples[i * stride + 2 * r + 1]) / lanes;
             }
 
-            passes.CopyTo(own);
-            float median = TuneTiming.Median(own);
-            (spread, least, most) = (Math.Max(spread, high - low), Math.Min(least, median), Math.Max(most, median));
+            for (int i = 0; i < lanes; i++)
+            {
+                round[i * rounds + r] = (samples[i * stride + 2 * r] + samples[i * stride + 2 * r + 1]) / Math.Max(mean, 1e-9f);
+            }
         }
 
-        return most - least < spread;
+        int best = 0;
+        Span<float> own = stackalloc float[rounds];
+        for (int i = 0; i < lanes; i++)
+        {
+            round.Slice(i * rounds, rounds).CopyTo(own);
+            ratios[i] = TuneTiming.Median(own);
+            best = ratios[i] < ratios[best] ? i : best;
+        }
+
+        straddle = false;
+        for (int j = 0; j < lanes; j++)
+        {
+            bool clears = ratios[best] < TuneTiming.Margin * ratios[j], agrees = true;
+            for (int r = 0; r < rounds; r++)
+            {
+                agrees &= round[best * rounds + r] < round[j * rounds + r];
+            }
+
+            straddle |= j != best && !clears && !agrees;
+        }
+
+        return best;
+    }
+
+    // The complete rounds of whole-pass set `set` (each lane's two passes of a round taken).
+    private static int RoundsOf(StepSet set)
+    {
+        int rounds = int.MaxValue;
+        foreach (int count in set.Counts)
+        {
+            rounds = Math.Min(rounds, count / 2);
+        }
+
+        return rounds;
+    }
+
+    /// <summary>
+    /// For IDRAK_TUNE_LOG: whole-pass set <paramref name="index"/>'s paired rounds, "paired rounds a=1.012 0.998, b=0.988
+    /// 1.002; relative a=1.005, b=0.995" (each lane's ratio a round, then their medians, the least winning), or empty
+    /// before a complete round.
+    /// </summary>
+    internal string PairedText(int index)
+    {
+        var set = _sets[index]!;
+        int rounds = RoundsOf(set), n = set.Lanes.Length;
+        if (rounds == 0)
+        {
+            return "";
+        }
+
+        var ratios = new float[n];
+        var each = new float[n * rounds];
+        _ = Paired(set.Samples, n, rounds, set.Chunks * Halves, ratios, out _, each);
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        return "paired rounds " + string.Join(", ", set.Lanes.Select((lane, i) => lane.ToString(c) + "=" + string.Join(" ", each.AsSpan(i * rounds, rounds).ToArray().Select(r => r.ToString("F3", c)))))
+               + "; relative " + string.Join(", ", set.Lanes.Select((lane, i) => lane.ToString(c) + "=" + ratios[i].ToString("F3", c)));
     }
 
     /// <summary>The lane set <paramref name="index"/> stands for now: decided, its turn's while active, else the replay's winner.</summary>
@@ -749,28 +810,15 @@ internal sealed class StepRetimes
 
         int was = set.Lanes[lane];
         set.Turn++;
-        int round = 2 * set.Lanes.Length;
 
-        // Whole passes, after their first round (each lane's two passes): the lanes' medians closer than their own passes
-        // are to each other, so more passes would decide by the passes' noise; the head to head's winner stands. A decoding
-        // step's set takes no such look after each lane's first chunk: those chunks run forwards only and carry the step's
-        // drift, which the chunks backwards cancel (measured 2026-12-23: a 7-lane head set read 72 among the slowest after
-        // its forwards chunks, kept the replay's 33, and decoded 2 % slower than with 72, which every chunk chose).
+        // Whole passes are decided by their paired rounds once every round is taken (Decide; a drift of the passes' times
+        // cancels within each round, which an unpaired look after the first round did not: the laptop's Q8_0 down product
+        // ran its plain tile 9 to 12 % of a pass faster in every one of four fills, and that look gave the set up each
+        // time, the passes drifting 20 to 25 %). A decoding step's set takes no look before its chunks backwards either:
+        // those forwards carry the step's drift, which the chunks backwards cancel (measured 2026-12-23: a 7-lane head set
+        // read 72 among the slowest after its forwards chunks, kept the replay's 33, and decoded 2 % slower than with 72,
+        // which every chunk chose).
         bool passes = set.Chunks > Halves;
-        if (passes && set.Turn == round && Indistinct(set.Samples, set.Lanes.Length, round / set.Lanes.Length, set.Chunks * Halves))
-        {
-            (set.GaveUp, set.Decided) = (true, 0);
-            set.End("given up after a round: its lanes' passes closer than each lane's own");
-            int gave = _active;
-            _active = -1;
-            if (set.Lanes[0] != was)
-            {
-                Epoch++;
-            }
-
-            return gave;
-        }
-
         if (!set.Done)
         {
             if (set.Lanes[set.OrderOf(set.Turn)] != was)
@@ -782,7 +830,8 @@ internal sealed class StepRetimes
         }
 
         Decide(set);
-        set.End(passes ? "decided over every lane's passes" : "decided over every lane's chunks");
+        set.End(set.GaveUp ? "given up after its rounds: its paired rounds straddle within the 3 % a tie may differ by"
+            : passes ? "decided over every lane's paired rounds" : "decided over every lane's chunks");
         int decided = _active;
         _active = -1;
         if (set.Lanes[set.Decided] != was)
@@ -806,9 +855,27 @@ internal sealed class StepRetimes
         return medians;
     }
 
-    // The lane of the least median step time (the replay's winner where no lane has a sample).
+    // A whole-pass set: the lane of the least median paired ratio over its complete rounds (Paired; none: the head to
+    // head's winner), given up where every round is taken and they straddle within the 3 % a tie may differ by. A decoding
+    // step's: the lane of the least median step time (the replay's winner where no lane has a sample).
     private void Decide(StepSet set)
     {
+        if (set.Chunks > Halves)
+        {
+            int rounds = RoundsOf(set);
+            if (rounds == 0)
+            {
+                set.Decided = 0;
+                return;
+            }
+
+            Span<float> ratios = stackalloc float[set.Lanes.Length];
+            int lane = Paired(set.Samples, set.Lanes.Length, rounds, set.Chunks * Halves, ratios, out bool straddle);
+            set.GaveUp = straddle && set.Done;
+            set.Decided = set.GaveUp ? 0 : lane;
+            return;
+        }
+
         int best = -1;
         float least = float.PositiveInfinity;
         for (int i = 0; i < set.Lanes.Length; i++)
@@ -860,7 +927,7 @@ internal sealed class StepRetimes
 /// share of a pass is those uses' time over the passes' median, and where the tie bound's part of that share
 /// (1 − <see cref="TuneTiming.Margin"/>, 3 %) stays below the spread, the passes could not tell its lanes apart: the
 /// backend re-times it by its uses' segments instead. No spread yet (fewer than two passes), or no use time: no test,
-/// the set's first round tells (<see cref="StepRetimes.GaveUp"/>). Pure: times are handed in. Fixed arrays by place.
+/// the set's paired rounds tell (<see cref="StepRetimes.GaveUp"/>). Pure: times are handed in. Fixed arrays by place.
 /// </summary>
 internal sealed class PassSpread
 {
