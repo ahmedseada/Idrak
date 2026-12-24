@@ -29,7 +29,7 @@ internal sealed unsafe partial class HipBackend
     internal static bool RowsQuadsAheadHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "rows.quads.ahead");
 
     // Whether `lane` (a slot) is a quads form's with its loads issued ahead.
-    private static bool IsQuadStagedLane(int lane) => lane >= DescribedQuadStagedFirst;
+    private static bool IsQuadStagedLane(int lane) => lane >= DescribedQuadStagedFirst && lane < DescribedTileWideLateLane;
 
     // Whether `lane` (a slot) is a few-row form's reading its fields 16 bytes at a time.
     private static bool IsQuadLane(int lane) => lane >= DescribedQuadFirst && lane < DescribedQuadStagedFirst;

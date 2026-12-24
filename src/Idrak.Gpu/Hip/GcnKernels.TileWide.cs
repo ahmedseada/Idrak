@@ -25,6 +25,13 @@ namespace Idrak.Gpu.Hip;
 // read of a wave is described_tile_p's (16 bytes apart: no bank taken twice); the reads of k + 1 issued before the
 // products of k. Each work-item adds its outputs' products over k in order, so each output's sum is described_tile's (and
 // described_tile_p's) bit for bit. Grid: x = ⌈n / rows of W⌉, y = ⌈m / 128⌉.
+// The late forms (described_tile_pwl, described_tile_pwl4: `late`, a pattern on whole words, not periodic) decode W after
+// the step's products: the fetch only issues the next step's loads of W (the words each of the wave's values reads, as its
+// reader would load them: a 16-byte run where the pattern is whole runs, else a word) into one set of registers every
+// branch of the fetch shares, the step's products run while they are in flight, and the next step's start decodes them
+// (the same reader's instructions on the same words) and writes them to the LDS. Without it the decode follows the loads
+// at once, and the wave waits there for them (and, vmcnt retiring in order, for x's issued before them) before its
+// products. The same bits: only where the decode runs moves.
 internal static partial class GcnKernels
 {
     /// <summary>Rows of x a wide tile's block takes, and the rows of W of its two forms (described_tile_pw, described_tile_pw4).</summary>
@@ -36,29 +43,33 @@ internal static partial class GcnKernels
     /// <summary>The LDS a wide tile declares: a step's 32 values of its rows of W and of its 128 rows of x.</summary>
     internal static int DescribedTileWideLdsBytes(bool narrow) => 4 * DescribedDepth * (DescribedTileWideRows + DescribedTileWideColumns(narrow));
 
-    /// <summary>The name of <paramref name="plan"/>'s wide tile (<paramref name="narrow"/>: its 8 × 4 form).</summary>
-    internal static string DescribedTileWideName(HipTypePlan plan, bool narrow = false) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_tile_pw{(narrow ? "4" : "")}_{plan.NamePart}");
+    /// <summary>The name of <paramref name="plan"/>'s wide tile (<paramref name="narrow"/>: its 8 × 4 form; <paramref name="late"/>: its late decode's).</summary>
+    internal static string DescribedTileWideName(HipTypePlan plan, bool narrow = false, bool late = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_tile_pw{(late ? "l" : "")}{(narrow ? "4" : "")}_{plan.NamePart}");
 
     /// <summary>Whether the wide tiles read <paramref name="plan"/>: the tile's patterns, not periodic (the pipelined fetch's reading, described_tile_p's).</summary>
     internal static bool DescribedTileWides(HipTypePlan plan) => plan.Readable && DescribedTiles(plan) && !plan.Periodic;
 
+    /// <summary>Whether the wide tiles' late forms read <paramref name="plan"/>: the wide tiles' plans whose patterns are whole words (the words loaded before the reader).</summary>
+    internal static bool DescribedTileWideLates(HipTypePlan plan) => DescribedTileWides(plan) && plan.WordPatterns;
+
     /// <summary>
     /// The wide tile of <paramref name="plan"/> (see the file's header): 8 × 8 outputs a work-item over a block of 128 × 128,
-    /// or with <paramref name="narrow"/> 8 × 4 over 128 rows of x by 64 of W.
+    /// or with <paramref name="narrow"/> 8 × 4 over 128 rows of x by 64 of W; with <paramref name="late"/>, W decoded after
+    /// the step's products (its loads in flight under them).
     /// </summary>
-    internal static GcnKernelSource DescribedTileWideKernel(HipTypePlan plan, bool narrow = false)
+    internal static GcnKernelSource DescribedTileWideKernel(HipTypePlan plan, bool narrow = false, bool late = false)
     {
-        if (!DescribedTileWides(plan))
+        if (!DescribedTileWides(plan) || late && !DescribedTileWideLates(plan))
         {
-            throw new ArgumentException($"No described_tile_pw kernel for this type ({plan.Reason ?? $"patterns of {plan.PatternValues} values{(plan.Periodic ? ", periodic" : "")}"}).");
+            throw new ArgumentException($"No described_tile_pw{(late ? "l" : "")} kernel for this type ({plan.Reason ?? $"patterns of {plan.PatternValues} values in {plan.PatternBytes} bytes{(plan.Periodic ? ", periodic" : "")}"}).");
         }
 
         const int XRows = DescribedTileWideRows, Depth = DescribedDepth, RowsAThread = 8;
         int wRows = DescribedTileWideColumns(narrow), colsAThread = wRows / 16, wSets = wRows / 64, xSets = XRows / 64;
         int perWave = Depth * wSets / 4, groups = 4 / wSets;                 // a wave's values of W a step, and the waves' groups of values
         int wBytes = Depth * wRows * 4, xRowBytes = XRows * 4, wRowBytes = wRows * 4;
-        var w = new ProductWriter(DescribedTileWideName(plan, narrow));
+        var w = new ProductWriter(DescribedTileWideName(plan, narrow, late));
         w.Head(DescribedArguments, DescribedThreads, lds: DescribedTileWideLdsBytes(narrow), workgroupIds: 2);
         string m = w.Scalar("m"), n = w.Scalar("n"), k = w.Scalar("k"), rowBytes = w.Scalar("rowbytes");
         string xBase = w.Pointer("x"), weights = w.Pointer("w"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
@@ -142,6 +153,10 @@ internal static partial class GcnKernels
 
         // The step's pattern and chunk (as described_tile walks them), and whether a step was fetched before.
         int chunks = Math.Max(1, plan.PatternValues / Depth);
+
+        // The late forms: each branch's loads of W (LateWide) and the registers they share.
+        var layout = late ? LateWide(plan, chunks, groups, perWave) : null;
+        int raw = layout is null ? 0 : w.Range(Math.Max(1, layout.Registers));
         string k0 = w.S(), chunk = w.S(), unit = w.S(), one = w.S(), started = w.S(), k0Bytes = w.S();
         w.L($"s_mov_b32 {k0}, 0");
         w.L($"s_mov_b32 {unit}, 0                                    ; the step's (first) pattern of the row");
@@ -149,8 +164,14 @@ internal static partial class GcnKernels
         w.L($"s_mov_b32 {started}, 0");
         w.L($"s_branch .Lfetch");
 
-        // The step's x and W from the registers into the LDS, then every product waits for them.
+        // The step's x and W from the registers into the LDS (the late forms' W decoded here first, from its words loaded
+        // before the step's products), then every product waits for them.
         w.Label(".Lstep");
+        if (layout is not null)
+        {
+            DecodeWide(w, plan, chunks, chunk, group, groups, wOffset, weights, tables, wv, layout, raw);
+        }
+
         for (int s = 0; s < xSets; s++)
         {
             for (int j = 0; j < 4; j++)
@@ -196,7 +217,15 @@ internal static partial class GcnKernels
             w.L($"global_load_dwordx4 %v[{xParts[s, 1]}:{xParts[s, 1] + 3}], {xAt}, {xBase} offset:64");
         }
 
-        FetchWide(w, plan, chunks, chunk, unit, group, groups, wOffset, weights, tables, wv);
+        if (layout is null)
+        {
+            FetchWide(w, plan, chunks, chunk, unit, group, groups, wOffset, weights, tables, wv);
+        }
+        else
+        {
+            IssueWide(w, plan, chunks, chunk, unit, group, groups, wOffset, weights, layout, raw);
+        }
+
         w.L($"s_cmp_eq_u32 {started}, 0");
         w.L($"s_mov_b32 {started}, 1");
         w.L($"s_cbranch_scc1 .Lstep                                  ; the first step: nothing in the LDS yet");
@@ -346,5 +375,220 @@ internal static partial class GcnKernels
         }
 
         w.Label(done);
+    }
+
+    // A late form's loads of W: for each chunk and group (the fetch's branches), each pattern the step's values read, its
+    // loads (a 16-byte run of the pattern, or a word) at their places in the registers every branch shares; the most
+    // registers a branch takes. The words are those the branch's values read as the reader decodes them (a run of decode
+    // into no text, each word it asks recorded), each loaded as the reader would load it.
+    private sealed record WideLayout(WideLoad[][][] Loads, int Registers);
+
+    // A load of a late form's fetch: of the step's pattern `Pattern`, its 16-byte run `At` (Run) or word `At`, into the
+    // shared registers from `Slot`.
+    private readonly record struct WideLoad(int Pattern, bool Run, int At, int Slot);
+
+    private static WideLayout LateWide(HipTypePlan plan, int chunks, int groups, int perWave)
+    {
+        const int Depth = DescribedDepth;
+        int quads = plan.WordPatterns && !plan.Periodic && plan.PatternBytes % 16 == 0 ? plan.PatternBytes / 16 : 0;    // (UnitReader's runs)
+        var loads = new WideLoad[chunks][][];
+        int most = 0;
+        for (int c = 0; c < chunks; c++)
+        {
+            loads[c] = new WideLoad[groups][];
+            for (int g = 0; g < groups; g++)
+            {
+                int patterns = Math.Max(1, Depth / plan.PatternValues);
+                var asked = new bool[patterns][];
+                var dry = new DryText();
+                var readers = new UnitReader?[patterns];
+                for (int i = 0; i < perWave; i++)
+                {
+                    int step = perWave * g + i, pattern = chunks > 1 ? 0 : step / plan.PatternValues, v = chunks > 1 ? c * Depth + step : step % plan.PatternValues;
+                    var words = asked[pattern] ??= new bool[WideWords(plan)];
+                    readers[pattern] ??= new UnitReader(dry, new Temps(dry), plan, "s[0:1]", "s[2:3]", "v0", "v0", loaded: word =>
+                    {
+                        words[word] = true;
+                        return "v0";
+                    });
+                    _ = readers[pattern]!.Value(v);
+                }
+
+                var list = new List<WideLoad>();
+                int slot = 0;
+                for (int p = 0; p < patterns; p++)
+                {
+                    if (asked[p] is not { } words)
+                    {
+                        continue;
+                    }
+
+                    for (int run = 0; run < quads; run++)
+                    {
+                        if (words[4 * run] || words[4 * run + 1] || words[4 * run + 2] || words[4 * run + 3])
+                        {
+                            list.Add(new WideLoad(p, true, run, slot));
+                            slot += 4;
+                        }
+                    }
+
+                    for (int word = 4 * quads; word < words.Length; word++)
+                    {
+                        if (words[word])
+                        {
+                            list.Add(new WideLoad(p, false, word, slot++));
+                        }
+                    }
+                }
+
+                loads[c][g] = [.. list];
+                most = Math.Max(most, slot);
+            }
+        }
+
+        return new WideLayout(loads, most);
+    }
+
+    // The words a late form's reader may ask of a pattern (its reader's: the pattern's words and the one past them, for a
+    // join at its last), each a place in the layout's marks and the decode's registers.
+    private static int WideWords(HipTypePlan plan) => (plan.PatternBytes + 3) / 4 + 2;
+
+    // A late form's fetch: the wave's branch's loads of the step's W (WideLayout) into the shared registers from `raw`, as
+    // FetchWide's branches walk the chunk and the group; nothing decoded.
+    private static void IssueWide(ProductWriter w, HipTypePlan plan, int chunks, string chunk, string unit, string group, int groups, string wOffset, string weights,
+        WideLayout layout, int raw)
+    {
+        var text = new ProductText(w);
+        string unitBytes = w.S(), offset = w.V(), done = w.NewLabel();
+        w.L($"s_mul_i32 {unitBytes}, {unit}, {Literal(plan.PatternBytes)}");
+        w.L($"v_add_u32_e32 {offset}, {unitBytes}, {wOffset}            ; the step's first pattern's first byte");
+        WideBranches(w, chunks, chunk, group, groups, done, (c, g) =>
+        {
+            var at = new string?[Math.Max(1, DescribedDepth / plan.PatternValues)];
+            foreach (var load in layout.Loads[c][g])
+            {
+                if (at[load.Pattern] is not { } first)
+                {
+                    first = offset;
+                    if (load.Pattern > 0)
+                    {
+                        first = w.V();
+                        w.L($"v_add_u32_e32 {first}, {Literal(load.Pattern * plan.PatternBytes)}, {offset}");
+                    }
+
+                    at[load.Pattern] = first;
+                }
+
+                string near = Near(text, first, load.Run ? 16 * load.At : 4 * load.At, out int imm);
+                if (load.Run)
+                {
+                    w.L($"global_load_dwordx4 %v[{raw + load.Slot}:{raw + load.Slot + 3}], {near}, {weights}{ProductWriter.Offset(imm)}");
+                }
+                else
+                {
+                    w.L($"global_load_dword %v{raw + load.Slot}, {near}, {weights}{ProductWriter.Offset(imm)}");
+                }
+            }
+        });
+    }
+
+    // A late form's decode: the wave's branch's values of the step's W from the shared registers (each word where its load
+    // put it) into `wv`, by the reader FetchWide's branch decodes them with.
+    private static void DecodeWide(ProductWriter w, HipTypePlan plan, int chunks, string chunk, string group, int groups, string wOffset, string weights, string tables,
+        string[] wv, WideLayout layout, int raw)
+    {
+        const int Depth = DescribedDepth;
+        int perWave = wv.Length;
+        var text = new ProductText(w);
+        var temps = new Temps(text);
+        string done = w.NewLabel();
+        WideBranches(w, chunks, chunk, group, groups, done, (c, g) =>
+        {
+            int patterns = Math.Max(1, Depth / plan.PatternValues);
+            var places = new string?[patterns][];
+            foreach (var load in layout.Loads[c][g])
+            {
+                var held = places[load.Pattern] ??= new string?[WideWords(plan)];
+                for (int j = 0; j < (load.Run ? 4 : 1); j++)
+                {
+                    held[load.Run ? 4 * load.At + j : load.At] = string.Create(CultureInfo.InvariantCulture, $"%v{raw + load.Slot + j}");
+                }
+            }
+
+            var readers = new UnitReader?[patterns];
+            for (int i = 0; i < perWave; i++)
+            {
+                int step = perWave * g + i, pattern = chunks > 1 ? 0 : step / plan.PatternValues, v = chunks > 1 ? c * Depth + step : step % plan.PatternValues;
+                var held = places[pattern];
+                readers[pattern] ??= new UnitReader(text, temps, plan, weights, tables, wOffset, wOffset, loaded: word =>
+                    held?[word] ?? throw new InvalidOperationException($"The late decode asked word {word} of a pattern its fetch did not load."));
+                w.L($"v_mov_b32_e32 {wv[i]}, {readers[pattern]!.Value(v)}");
+            }
+        });
+    }
+
+    // FetchWide's branches: one for each chunk of a pattern and each group (both uniform), `body(chunk, group)` in each,
+    // then a branch to `done`.
+    private static void WideBranches(ProductWriter w, int chunks, string chunk, string group, int groups, string done, Action<int, int> body)
+    {
+        for (int c = 0; c < chunks; c++)
+        {
+            string nextChunk = w.NewLabel();
+            if (chunks > 1 && c < chunks - 1)
+            {
+                w.L($"s_cmp_eq_u32 {chunk}, {c}");
+                w.L($"s_cbranch_scc0 {nextChunk}");
+            }
+
+            for (int g = 0; g < groups; g++)
+            {
+                string nextGroup = w.NewLabel();
+                if (g < groups - 1)
+                {
+                    w.L($"s_cmp_eq_u32 {group}, {g}");
+                    w.L($"s_cbranch_scc0 {nextGroup}");
+                }
+
+                body(c, g);
+                w.L($"s_branch {done}");
+                w.Label(nextGroup);
+            }
+
+            if (chunks > 1 && c < chunks - 1)
+            {
+                w.Label(nextChunk);
+            }
+        }
+
+        w.Label(done);
+    }
+
+    // A text that keeps nothing (a late form's run of decode that records the words it asks): fresh names, no lines.
+    private sealed class DryText : IGcnText
+    {
+        private int _next = 1000;
+
+        public string V() => string.Create(CultureInfo.InvariantCulture, $"%v{_next++}");
+
+        public string S() => string.Create(CultureInfo.InvariantCulture, $"%s{_next++}");
+
+        public string SPair() => string.Create(CultureInfo.InvariantCulture, $"%s[{_next++}:{_next++}]");
+
+        public int Range(int count)
+        {
+            int first = _next;
+            _next += count;
+            return first;
+        }
+
+        public void L(FormattableString line)
+        {
+        }
+
+        public void Label(string label)
+        {
+        }
+
+        public string NewLabel() => string.Create(CultureInfo.InvariantCulture, $".Ldry{_next++}");
     }
 }

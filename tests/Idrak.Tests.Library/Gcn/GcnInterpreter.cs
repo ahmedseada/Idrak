@@ -88,11 +88,15 @@ internal sealed record GcnDispatch
 // MemoryRounds: the waits that waited on a vector memory operation issued since the wave's last such wait, summed over the
 // waves: each one a memory latency the wave sits through in turn (a wait for loads issued together with one already waited
 // for is not one), so a loop that waits for each step's loads counts every step, loads issued a batch ahead once a batch.
-internal readonly record struct GcnCounts(long VectorMemory, long ScalarMemory, long Lds, long Waits, long Barriers, long MemoryRounds = 0, long VectorWaits = 0)
+// MemoryCover: for each memory round, the instructions the wave executed between the issue of the newest operation its
+// wait retires and the wait, summed over the waves: the work that covers the round's latency (none where a load's result
+// is read right after it).
+internal readonly record struct GcnCounts(long VectorMemory, long ScalarMemory, long Lds, long Waits, long Barriers, long MemoryRounds = 0, long VectorWaits = 0,
+    long MemoryCover = 0)
 {
     public static GcnCounts operator +(GcnCounts a, GcnCounts b) =>
         new(a.VectorMemory + b.VectorMemory, a.ScalarMemory + b.ScalarMemory, a.Lds + b.Lds, a.Waits + b.Waits, a.Barriers + b.Barriers, a.MemoryRounds + b.MemoryRounds,
-            a.VectorWaits + b.VectorWaits);
+            a.VectorWaits + b.VectorWaits, a.MemoryCover + b.MemoryCover);
 }
 
 /// <summary>What a run did: the instructions its waves executed (and by class), its waves and its workgroups.</summary>
@@ -142,6 +146,9 @@ internal sealed class GcnPending
 
     /// <summary>The wave's memory round when a vector memory operation was issued (GcnCounts.MemoryRounds).</summary>
     public int Round { get; set; }
+
+    /// <summary>The instructions the wave had executed when the operation was issued (GcnCounts.MemoryCover).</summary>
+    public long Issued { get; set; }
 }
 
 /// <summary>A store's place in the race tracking: who wrote, in which barrier interval, and whether a wait retired it.</summary>
@@ -263,7 +270,7 @@ internal sealed partial class GcnMachine
     private ulong random;
     private long instructions;
     private readonly byte[] classes;
-    private long vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits;
+    private long vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits, memoryCover;
 
     // Completion counters (rule 86's signalling, never sums): per atomic address, the workgroups that released their
     // global stores to it (every one retired by a wait before the atomic) and how many store records existed then; and
@@ -396,7 +403,7 @@ internal sealed partial class GcnMachine
             }
         }
 
-        return new GcnRunResult(instructions, Group * waveCount, Group, new GcnCounts(vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits));
+        return new GcnRunResult(instructions, Group * waveCount, Group, new GcnCounts(vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits, memoryCover));
     }
 
     private void Validate()
@@ -1112,6 +1119,7 @@ internal sealed partial class GcnMachine
         if (pending.Vm)
         {
             pending.Round = wave.Round;
+            pending.Issued = wave.Executed;
             wave.VmQueue.Add(pending);
             if (wave.VmQueue.Count > 63)
             {
@@ -1242,6 +1250,7 @@ internal sealed partial class GcnMachine
             if (wave.VmQueue[k].Round == wave.Round)
             {
                 memoryRounds++;
+                memoryCover += wave.Executed - wave.VmQueue[retiring - 1].Issued;
                 wave.Round++;
                 return;
             }

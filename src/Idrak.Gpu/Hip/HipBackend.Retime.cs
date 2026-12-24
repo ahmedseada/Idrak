@@ -28,7 +28,7 @@ namespace Idrak.Gpu.Hip;
 // choice's first use (ResumeTie), no new measurement; one three processes re-opened without deciding keeps its winner.
 internal sealed unsafe partial class HipBackend
 {
-    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.hs, attention.tiled.stored, tile.gated, rows.quads, tile.wide, tile.wide4.</summary>
+    /// <summary>The variable naming HIP's ways with a fallback to take away (comma separated): retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.hs, attention.tiled.stored, tile.gated, rows.quads, tile.wide, tile.wide4, tile.late.</summary>
     internal const string HideVariable = "IDRAK_HIP_HIDE";
 
     /// <summary>Whether IDRAK_HIP_HIDE's "retime.pass" leaves a tie with its head to head's winner, not re-timed in the real pass (tests set it).</summary>
@@ -59,10 +59,11 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "rows.quads", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.quads.ahead", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "tile.wide", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "tile.wide4", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "tile.wide4", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "tile.late", StringComparison.OrdinalIgnoreCase))
             {
                 throw new ArgumentException(
-                    $"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.hs, attention.tiled.stored, tile.gated, attention.deep, rows.preload, rows.ahead, rows.quads, rows.quads.ahead, tile.wide, tile.wide4)");
+                    $"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.hs, attention.tiled.stored, tile.gated, attention.deep, rows.preload, rows.ahead, rows.quads, rows.quads.ahead, tile.wide, tile.wide4, tile.late)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

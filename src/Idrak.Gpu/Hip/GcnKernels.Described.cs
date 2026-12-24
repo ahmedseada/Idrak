@@ -1467,6 +1467,10 @@ internal static partial class GcnKernels
         private string? _minProduct;
         private int _minChunkKey = -1;
 
+        // Where the pattern's words were loaded before the reader decodes them (a late decode's: word i in the register it
+        // gives), or null where the reader loads each word itself.
+        private readonly Func<int, string>? _wordSource;
+
         /// <summary>
         /// A reader of the pattern whose first byte is <paramref name="offset"/> (a register) bytes past
         /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
@@ -1474,12 +1478,20 @@ internal static partial class GcnKernels
         /// region (HipTypePlan.SplitSteps), the value asked being lane 0's place. <paramref name="quads"/>: a periodic plan's
         /// fields read 16 bytes at a time (DescribedQuadsOffered); <paramref name="read"/>: the numbers of its Fixed factors
         /// already read (FixedNumbers' of a reader of the unit), at each factor's index (the scales', then the minimums').
+        /// <paramref name="loaded"/>: word i of the pattern already loaded, in the register it gives (a pattern on whole words
+        /// alone, not periodic, no regions): the reader loads none of the pattern's words, its decode the same.
         /// </summary>
         public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, SplitRegions? regions = null,
-            bool quads = false, string?[]? read = null)
+            bool quads = false, string?[]? read = null, Func<int, string>? loaded = null)
         {
             (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
             _regions = regions;
+            if (loaded is not null && (!plan.WordPatterns || plan.Periodic || regions is not null || quads))
+            {
+                throw new ArgumentException("Words loaded before the reader are taken for a pattern on whole words alone (not periodic, no regions, no runs of fields).");
+            }
+
+            _wordSource = loaded;
             if (quads)
             {
                 (_runFirst, _runs) = FieldRuns(plan);
@@ -1564,6 +1576,11 @@ internal static partial class GcnKernels
             if (_words[i] is { } known)
             {
                 return known;
+            }
+
+            if (_wordSource is { } source)
+            {
+                return _words[i] = source(i);                              // (loaded before the reader: a late decode's)
             }
 
             if (i >= _runFirst && i < _runFirst + 4 * _runs)
