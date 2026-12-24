@@ -127,6 +127,7 @@ internal sealed unsafe partial class HipBackend
             // that measured is cold (rule 76). Its launches are left out of the steps' own (StepLaunchClock: a decoding step's
             // tie's launch bound).
             long began = TuningBegan();
+            int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
             _stepClock.Began(Volatile.Read(ref _launches));
             try
             {
@@ -144,6 +145,10 @@ internal sealed unsafe partial class HipBackend
             {
                 _stepClock.Ended(Volatile.Read(ref _launches));
                 TuningMeasured(key.Op.ToString(), candidates.Length, began);
+                if (pooled is not null)
+                {
+                    GiveBackMeasured(pooled, key.Op.ToString());
+                }
             }
         }
     }

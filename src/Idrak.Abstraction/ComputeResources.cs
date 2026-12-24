@@ -103,6 +103,16 @@ public static class ComputeResources
     public static TimeSpan? GpuPoolIdle { get; set; } = EnvironmentInt("IDRAK_GPU_POOL_IDLE_MS") is { } gpuIdle ? TimeSpan.FromMilliseconds(gpuIdle) : null;
 
     /// <summary>
+    /// Whether a CUDA, Vulkan or HIP device gives back what a measurement of its kernel choices left in its pool once the
+    /// measurement ends: each size of the pool back to the blocks it held when the measurement began (the candidates'
+    /// outputs and scratch, the replays' operand copies and recorded graphs' blocks, sizes the model's own work does not
+    /// take), after the device has finished the work on them. On by default (a first run's measurements otherwise keep
+    /// gigabytes cached for <see cref="GpuPoolIdle"/>, on a device sharing the system's memory the system's); false keeps
+    /// them cached for reuse. IDRAK_TUNE_GIVE_BACK=0 turns it off.
+    /// </summary>
+    public static bool TuningGivesBack { get; set; } = Environment.GetEnvironmentVariable("IDRAK_TUNE_GIVE_BACK") is not ("0" or "false");
+
+    /// <summary>
     /// The bytes the CPU pool's frees (a released model's sizes nobody holds, the sizes idle for <see cref="CpuPoolIdle"/>,
     /// <see cref="ReleaseCachedMemory"/>) add up to before the runtime's heap is compacted, a second after, so the memory goes
     /// back to the system (a full, compacting collection: every thread waits while it runs) rather than staying with the

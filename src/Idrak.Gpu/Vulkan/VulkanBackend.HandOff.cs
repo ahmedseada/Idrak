@@ -79,6 +79,7 @@ internal sealed partial class VulkanBackend
         else
         {
             long began = TuningBegan();
+            int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
             HandOffVerdict verdict;
             try
             {
@@ -87,6 +88,10 @@ internal sealed partial class VulkanBackend
             finally
             {
                 TuningMeasured("workgroup hand-off check", 1, began);
+                if (pooled is not null)
+                {
+                    GiveBackMeasured(pooled, "workgroup hand-off check");
+                }
             }
 
             if (verdict == HandOffVerdict.Unchecked)

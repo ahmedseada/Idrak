@@ -78,6 +78,7 @@ internal sealed partial class VulkanBackend
         }
 
         long began = TuningBegan();
+        int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
         int chosen;
         try
         {
@@ -86,6 +87,10 @@ internal sealed partial class VulkanBackend
         finally
         {
             TuningMeasured("kernel width", candidates.Count, began);       // the start's largest part, cold (telemetry)
+            if (pooled is not null)
+            {
+                GiveBackMeasured(pooled, "kernel width");
+            }
         }
 
         var choices = new string?[ChoiceSlots];

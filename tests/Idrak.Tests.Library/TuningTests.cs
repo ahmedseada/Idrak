@@ -33,6 +33,7 @@ internal abstract partial class Tests
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
         ("tuning: a convolution or a float32 product at a size class none measured takes the choice of the nearest measured class of its shape within ComputeResources.TuningNeighbourOctaves (IDRAK_TUNE_NEIGHBOUR_OCTAVES) instead of measuring, a class farther away is measured, 0 measures every class, and the lent choice gives the CPU's result; each measured tuning is a TuningCompleted telemetry event", ConvNeighbourClasses),
+        ("tuning: a measurement on a CUDA or Vulkan device gives back what it left in the device's pool (ComputeResources.TuningGivesBack): a float32 product measured fresh leaves no more cached than the same product with its choice known, the results unchanged", TuneGivesBackPool),
         ("tuning: a hold on measuring (Backend.HoldMeasurements, over a device's proof) measures nothing: a stored product at a shape no choice holds runs under it with no measurement and keeps no choice (a second run under it measures nothing either), and asked once the hold has ended it is measured; the held run gives the CPU's result", HeldMeasurements),
         ("tuning: a very large stored product (its weight past four times the last cache, the cache here taken as 256 KiB) is measured on a slice of its weight's rows and its choices kept for the whole product (asked again, nothing measured); a rows class nobody measured takes the nearest measured class's choice within four times the neighbour reach (nothing measured), a few rows' class measures its own, and with a reach of 0 every class is measured; each result the CPU's", SlicedLending),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
@@ -118,6 +119,95 @@ internal abstract partial class Tests
         // IDRAK_VULKAN_HIDE=tune.screen: only past it).
         n = TuneTiming.Survivors(once, 2, 0, 2.5, into);
         Check(n == 4 && into.AsSpan(0, n).SequenceEqual([0, 1, 3, 4]), $"a replay's screen: within 2.5 x the quickest: {string.Join(" ", into.AsSpan(0, n).ToArray())}");
+    }
+
+    // A measurement's blocks given back (ComputeResources.TuningGivesBack): a float32 product's first run at a new shape
+    // measures its candidates (their outputs and scratch freed into the pool as they go); once it ends, the pool holds no
+    // more than the same product leaves with its choice known (a product: no other work runs on the measured path, as a
+    // convolution's lanes over a product would). With the give-back off the measurement's blocks stay cached (printed).
+    internal static void TuneGivesBackPool(Device device)
+    {
+        if (device.Backend is not (CudaBackend or Idrak.Gpu.Vulkan.VulkanBackend))
+        {
+            return;                                                              // the CPU measures nothing in a device pool
+        }
+
+        var r = new Random(29);
+        const int Rows = 3000, Inner = 320, Columns = 96;                     // a shape class no other test measures
+        float[] values = [.. Enumerable.Range(0, Rows * Inner + Inner * Columns).Select(_ => r.NextSingle() * 2 - 1)];
+        float[] Run()
+        {
+            using var a = Tensor.From(values.AsSpan(0, Rows * Inner), [Rows, Inner], device);
+            using var b = Tensor.From(values.AsSpan(Rows * Inner, Inner * Columns), [Inner, Columns], device);
+            using var y = a.MatMul(b);
+            return y.ToArray();
+        }
+
+        var backend = device.Backend;
+        var tunings = new TuningCounter();
+        var cuda = device.Backend as CudaBackend;
+        var vulkan = device.Backend as Idrak.Gpu.Vulkan.VulkanBackend;
+        void Forget()
+        {
+            cuda?.ForgetTuning();
+            vulkan?.ForgetTuning();
+        }
+
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, vulkanAutotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+        bool givesBack = ComputeResources.TuningGivesBack;
+        string? vulkanCache = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-give-back-tuning-{Environment.ProcessId}.tsv");
+        try
+        {
+            CudaBackend.PersistTuning = false;                                   // measure here, whatever an earlier run kept
+            CudaBackend.Autotune = true;
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = true;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
+            using (Telemetry.Subscribe(tunings))
+            {
+                // A run from an empty pool: what it leaves cached, its result and the tunings it measured.
+                (long Left, float[] Result, int Measured) Measured(bool forget)
+                {
+                    if (forget)
+                    {
+                        Forget();
+                    }
+
+                    backend.ReleaseCachedMemory();
+                    long start = backend.GetMemoryUsage().Cached;
+                    int before = tunings.Total;
+                    var result = Run();
+                    return (backend.GetMemoryUsage().Cached - start, result, tunings.Total - before);
+                }
+
+                ComputeResources.TuningGivesBack = true;
+                var on = Measured(forget: true);
+                if (on.Measured == 0)
+                {
+                    Skip($"the float32 product offers one candidate on {device}: nothing measured");
+                }
+
+                var known = Measured(forget: false);                             // its choices known: nothing measured
+                ComputeResources.TuningGivesBack = false;
+                var off = Measured(forget: true);
+                Check(known.Measured == 0 && on.Left <= known.Left,
+                    $"a measured run leaves no more cached than the run with its choice known: {on.Left:N0} bytes after {on.Measured} measurements, {known.Left:N0} known ({off.Left:N0} with the give-back off)");
+                Check(on.Result.AsSpan().SequenceEqual(known.Result), "the known run gives the measured run's result bit for bit");
+                AssertClose(off.Result, known.Result, 1e-3f * Math.Max(1f, known.Result.Max(Math.Abs)), "the run measured with the give-back off");
+                Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"    {device}: cached after the measured run {on.Left:N0} bytes, known {known.Left:N0}, give-back off {off.Left:N0}"));
+            }
+        }
+        finally
+        {
+            CudaBackend.Autotune = autotune;
+            CudaBackend.PersistTuning = persist;
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = vulkanAutotune;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = vulkanCache;
+            ComputeResources.TuningGivesBack = givesBack;
+            Forget();
+            File.Delete(cache);
+        }
     }
 
     internal static void ConvNeighbourClasses(Device device)

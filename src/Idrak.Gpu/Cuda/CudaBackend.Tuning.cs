@@ -728,6 +728,7 @@ internal sealed unsafe partial class CudaBackend
         Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         long began = TuningBegan();
+        int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
         try
         {
             return TuneMeasuredTimed(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied);
@@ -735,6 +736,10 @@ internal sealed unsafe partial class CudaBackend
         finally
         {
             TuningMeasured(key.Op.ToString(), candidates.Length, began);
+            if (pooled is not null)
+            {
+                GiveBackMeasured(pooled, key.Op.ToString());
+            }
         }
     }
 

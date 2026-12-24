@@ -95,7 +95,10 @@ internal sealed class PerplexityCommand : Command
         // carries what the cache's format costs.
         var cache = ModelChoices.CreateGenerator(model, choice).ChosenCacheLayout;
         string kv = KeyValueLayouts.NameOf(cache);
-        var result = Measure(model, ids, window, context.Device, (done, total) => context.Detail($"  {done} of {total} tokens"), from, cache);
+        // Each window's line carries the device's memory and the process's private bytes, so a run shows whether what a
+        // window takes is given back before the next.
+        var result = Measure(model, ids, window, context.Device, (done, total) => context.Detail(string.Create(CultureInfo.InvariantCulture,
+            $"  {done} of {total} tokens · {ComputeResources.GetMemoryUsage(context.Device)} · private bytes {PrivateBytes() / 1048576.0:F0} MiB")), from, cache);
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{choice.Model} on {context.Device}, KV cache {kv}: perplexity {result.Perplexity:F3}"));
         context.Write(string.Create(CultureInfo.InvariantCulture, $"{result.Scored} tokens scored in {result.Windows} window(s) of up to {window} · mean negative log-likelihood {result.MeanNll:F4} · {result.Seconds:F1} s"));
         context.WriteJson(new JsonObject
@@ -114,6 +117,13 @@ internal sealed class PerplexityCommand : Command
             ["seconds"] = result.Seconds,
         });
         return ExitCodes.Ok;
+    }
+
+    // The process's private bytes (on a device whose memory is the system's, its storages count here too).
+    private static long PrivateBytes()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.PrivateMemorySize64;
     }
 
     /// <summary>The outcome of <see cref="Measure"/>.</summary>

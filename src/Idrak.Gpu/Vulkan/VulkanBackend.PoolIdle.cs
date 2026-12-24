@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Idrak.Abstraction.Devices;
 
 namespace Idrak.Gpu.Vulkan;
@@ -17,6 +18,65 @@ internal sealed unsafe partial class VulkanBackend
     private PoolIdle? _idleTrim;
 
     private PoolIdle IdleTrim => _idleTrim ??= new PoolIdle(SizeClasses.Count, IdleTick);
+
+    // The pool's cached blocks by size class now (an outermost measurement's start: GiveBackMeasured).
+    private int[] PoolCounts()
+    {
+        var counts = new int[SizeClasses.Count];
+        lock (_pool)
+        {
+            for (int cls = 0; cls < counts.Length; cls++)
+            {
+                counts[cls] = _pool[cls]?.Count ?? 0;
+            }
+        }
+
+        return counts;
+    }
+
+    // An outermost measurement ended (ComputeResources.TuningGivesBack): each size class of the pool back to the blocks it
+    // held when the measurement began (`before`), the blocks returned since (the top of each class's stack: the candidates'
+    // outputs and scratch, the replays' operand copies and graphs' blocks) given back to the driver once the device has
+    // finished the work on them, and the pages left empty with them. Nothing while a graph is recorded (its freed blocks are
+    // the graph's).
+    private void GiveBackMeasured(int[] before, string operation)
+    {
+        long freed = 0;
+        lock (_gate)
+        {
+            if (IsDisposed || _capture is not null)
+            {
+                return;
+            }
+
+            SubmitAndWait();
+            lock (_pool)
+            {
+                for (int cls = 0; cls < before.Length; cls++)
+                {
+                    while (_pool[cls] is { } bucket && bucket.Count > before[cls])
+                    {
+                        var block = bucket.Pop();
+                        DestroyBlock(block);
+                        long bytes = BlockBytes(block.Capacity);
+                        _memory.Freed(bytes);
+                        freed += bytes;
+                    }
+                }
+            }
+
+            if (freed > 0)
+            {
+                FreeEmptyPages();
+            }
+        }
+
+        if (LogTuning && freed > 0)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune {operation} (its measurement's blocks given back: {freed / 1048576.0:F1} MiB; pool now {_memory.Usage})"));
+        }
+    }
 
     // The timer fired (a thread of its own): what the idle time and the device allow given back, the timer armed again
     // for what is due next. A failure leaves the pool as it is (the next operation reports a lost device).

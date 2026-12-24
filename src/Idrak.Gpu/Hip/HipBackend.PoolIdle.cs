@@ -20,6 +20,58 @@ internal sealed unsafe partial class HipBackend
 
     private PoolIdle IdleTrim => _idleTrim ??= new PoolIdle(3 * SizeClasses.Count, IdleTick);
 
+    // The pool's cached device blocks by size class now (an outermost measurement's start: GiveBackMeasured).
+    private int[] PoolCounts()
+    {
+        var counts = new int[SizeClasses.Count];
+        lock (_pool)
+        {
+            for (int cls = 0; cls < counts.Length; cls++)
+            {
+                counts[cls] = _pool[cls]?.Count ?? 0;
+            }
+        }
+
+        return counts;
+    }
+
+    // An outermost measurement ended (ComputeResources.TuningGivesBack): each size class of the device pool back to the
+    // blocks it held when the measurement began (`before`), the blocks returned since (the top of each class's stack: the
+    // candidates' outputs and scratch, the replays' operand copies) given back to the driver once the stream has finished
+    // with them. Nothing while a graph is recorded (its freed blocks are the graph's).
+    private void GiveBackMeasured(int[] before, string operation)
+    {
+        if (IsDisposed || Volatile.Read(ref _recordingThread) != 0)
+        {
+            return;
+        }
+
+        MakeCurrent();
+        WaitStream();
+        long freed = 0;
+        lock (_pool)
+        {
+            for (int cls = 0; cls < before.Length; cls++)
+            {
+                while (_pool[cls] is { } bucket && bucket.Count > before[cls])
+                {
+                    var block = bucket.Pop();
+                    Check(hipFree(block.Pointer), nameof(hipFree));
+                    _deviceBlocks.Remove(block);
+                    long bytes = BlockBytes(block.Capacity);
+                    _memory.Freed(bytes);
+                    freed += bytes;
+                }
+            }
+        }
+
+        if (LogTuning && freed > 0)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune {operation} (its measurement's blocks given back: {freed / 1048576.0:F1} MiB; pool now {_memory.Usage})"));
+        }
+    }
+
     // The event the device must reach before the marked classes go (made at the first mark), whether one is recorded and
     // not yet reached, and each marked class's touched time when it was marked (-1: not marked).
     private IntPtr _idleEvent;

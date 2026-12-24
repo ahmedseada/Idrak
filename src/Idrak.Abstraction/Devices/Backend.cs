@@ -808,6 +808,12 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     }
 
     /// <summary>
+    /// How many tunings this thread is inside (<see cref="TuningBegan"/> to <see cref="TuningMeasured(string, int, long)"/>):
+    /// 1 inside an outermost one, more inside a tuning a candidate's run started.
+    /// </summary>
+    protected static int TuningDepth => t_tuningDepth;
+
+    /// <summary>
     /// Reports a tuning this device measured (<see cref="TuningCompleted"/>: <paramref name="operation"/> at a new shape
     /// class, <paramref name="candidates"/> choices timed since <paramref name="began"/>) to telemetry, while someone listens.
     /// </summary>

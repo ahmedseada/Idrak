@@ -512,6 +512,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         long began = TuningBegan();
+        int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
         try
         {
             return TuneTimed(key, candidates, formula, run, replay, inPass, parts, stepSized);
@@ -519,6 +520,10 @@ internal sealed unsafe partial class VulkanBackend
         finally
         {
             TuningMeasured(key.Op.ToString(), candidates.Length, began);
+            if (pooled is not null)
+            {
+                GiveBackMeasured(pooled, key.Op.ToString());
+            }
         }
     }
 
@@ -1283,9 +1288,13 @@ internal sealed unsafe partial class VulkanBackend
     // The largest of PowersOfTwo(max) (1 when max < 2), without building them: the formulas run on every call.
     private static int LargestPowerOfTwo(int max) => 1 << BitOperations.Log2((uint)Math.Max(1, max));
 
-    // Storages of `lengths` floats for candidates to write (none where a length is 0), released after `body`.
+    // Storages of `lengths` floats for candidates to write (none where a length is 0), released after `body`. Outside a
+    // measurement (the scratch is made before Tune begins and released after it ends), the pool goes back afterwards to
+    // what it held before the scratch was made (ComputeResources.TuningGivesBack: GiveBackMeasured), so the scratch's
+    // blocks go with the measurement's.
     private void WithScratch(ReadOnlySpan<int> lengths, Action<Storage[]> body)
     {
+        int[]? pooled = TuningDepth == 0 && ComputeResources.TuningGivesBack ? PoolCounts() : null;
         var scratch = new Storage[lengths.Length];
         try
         {
@@ -1301,6 +1310,11 @@ internal sealed unsafe partial class VulkanBackend
             foreach (var s in scratch)
             {
                 s?.Release();
+            }
+
+            if (pooled is not null)
+            {
+                GiveBackMeasured(pooled, "measurement scratch");
             }
         }
     }
