@@ -53,6 +53,9 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         public readonly int Thread = thread;
         public Batch Normal = normal;
         public int Total;
+
+        // Recorded without simultaneous use (the graph form's single: VulkanBackend.GraphForm.cs), every command buffer.
+        public bool Single;
     }
 
     // A recorded graph: its command buffers, in order, the descriptor pools their sets come from, the blocks it uses
@@ -63,11 +66,19 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         public readonly List<DescriptorPool> Pools = pools;
         public readonly VulkanBlock[] Blocks = blocks;
         public readonly int Count = count;
+
+        /// <summary>Recorded without simultaneous use (VulkanBackend.GraphForm.cs): a replay waits for its last one.</summary>
+        public bool Single;
+
+        /// <summary>The batch of its last replay.</summary>
+        public ulong LastReplay;
     }
 
     // IDRAK_VULKAN_HIDE=graphs: no recorded graphs; callers run their steps directly. IDRAK_VULKAN_CHECK_NAN records none
-    // either: a recorded command has not run, so its output could not be checked.
-    bool IGraphCaptureBackend.CaptureEnabled => !CheckNan && !ProfileCommands && _features.Has(VulkanFeatures.Graphs);
+    // either: a recorded command has not run, so its output could not be checked (GraphsOn). Nor while the steps run live,
+    // the graph form decided or its turn (VulkanBackend.GraphForm.cs): ComputeGraph runs them as they are, stale once the
+    // recording epoch moves.
+    bool IGraphCaptureBackend.CaptureEnabled => GraphsOn && !StepsLiveNow;
 
     void IGraphCaptureBackend.BeginCapture()
     {
@@ -80,20 +91,22 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             }
 
             Submit();                                                      // what was queued before runs on its own
+            StepRecordingBegins();                                         // the decoding step's tie sets it asks (VulkanBackend.Retime.cs)
+            bool single = !_measureRecording && StepForm() == GraphForm.Single;   // the form's set first (VulkanBackend.GraphForm.cs)
             var batch = new Batch { Recording = true, Number = _recording };
-            batch.Commands = BeginSecondary();
+            batch.Commands = BeginSecondary(single);
             lock (_pool)
             {
-                _capture = new Capture(batch, _batch, Environment.CurrentManagedThreadId);
+                _capture = new Capture(batch, _batch, Environment.CurrentManagedThreadId) { Single = single };
             }
 
             _batch = batch;
             GraphBarrier(batch.Commands, toHost: false);                   // after whatever ran before the replay
             _boundPipeline = 0;
-            StepRecordingBegins();                                         // the decoding step's tie sets it asks (VulkanBackend.Retime.cs)
         }
         catch
         {
+            _stepRecording = false;
             _gate.Exit();
             throw;
         }
@@ -113,7 +126,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             GraphBarrier(commands, toHost: true);                          // before whatever follows the replay
             Check(vkEndCommandBuffer(commands), nameof(vkEndCommandBuffer));
             capture.Total += capture.Batch.Count;
-            var graph = new Graph([.. capture.Commands], capture.Batch.Pools, [.. capture.Blocks], capture.Total);
+            var graph = new Graph([.. capture.Commands], capture.Batch.Pools, [.. capture.Blocks], capture.Total) { Single = capture.Single };
             var owned = StopCapture(capture);
             Interlocked.Increment(ref _liveGraphs);
             ProfileEvent("graph recorded", capture.Total);                 // IDRAK_VULKAN_PROFILE
@@ -172,11 +185,24 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
                 throw new InvalidOperationException("A graph cannot be replayed while another is being recorded.");
             }
 
+            if (graph.Single && graph.LastReplay > _completed)
+            {
+                // Recorded without simultaneous use: its last replay has run before it is executed again.
+                if (graph.LastReplay == _recording)
+                {
+                    Submit();
+                }
+
+                WaitUntil(graph.LastReplay);
+            }
+
             var commands = Record([], 0);                                  // begins the batch when needed
             fixed (IntPtr* recorded = graph.Commands)
             {
                 vkCmdExecuteCommands(commands, (uint)graph.Commands.Length, recorded);
             }
+
+            graph.LastReplay = _recording;
 
             // The graph ends with a barrier, so nothing queued next depends on a command before it without one; the
             // host waits for this batch before touching any block the graph uses. Its command buffers leave no state.
@@ -222,8 +248,9 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
     private static Graph GraphOf(IntPtr executable) =>
         GCHandle.FromIntPtr(executable).Target as Graph ?? throw new ArgumentException("Not a graph recorded on a Vulkan device.", nameof(executable));
 
-    // A secondary command buffer, begun for a recording that may be executed again while an earlier execution is pending.
-    private IntPtr BeginSecondary()
+    // A secondary command buffer, begun for a recording that may be executed again while an earlier execution is pending
+    // (unless `single`: a replay of it waits for its last one, the graph form's single).
+    private IntPtr BeginSecondary(bool single)
     {
         var allocate = new VkCommandBufferAllocateInfo
         {
@@ -235,7 +262,8 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         IntPtr commands;
         Check(vkAllocateCommandBuffers(_device, &allocate, &commands), nameof(vkAllocateCommandBuffers));
         var inheritance = new VkCommandBufferInheritanceInfo { SType = StructureCommandBufferInheritanceInfo };
-        var begin = new VkCommandBufferBeginInfo { SType = StructureCommandBufferBeginInfo, Flags = CommandBufferSimultaneousUse, InheritanceInfo = &inheritance };
+        var begin = new VkCommandBufferBeginInfo { SType = StructureCommandBufferBeginInfo, Flags = single ? 0 : CommandBufferSimultaneousUse,
+            InheritanceInfo = &inheritance };
         int result = vkBeginCommandBuffer(commands, &begin);
         if (result != Success)
         {
@@ -275,7 +303,7 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
         Check(vkEndCommandBuffer(batch.Commands), nameof(vkEndCommandBuffer));
         capture.Total += batch.Count;
         batch.Count = 0;
-        batch.Commands = BeginSecondary();
+        batch.Commands = BeginSecondary(capture.Single);
         capture.Commands.Add(batch.Commands);
         _boundPipeline = 0;
     }

@@ -23,7 +23,9 @@ public interface IGraphCaptureBackend
 {
     /// <summary>
     /// Whether recording is on now: true unless a setting of the device turns it off for a while (a diagnostic run that
-    /// checks every kernel's output, which a recorded kernel has not produced yet). Default: true.
+    /// checks every kernel's output, which a recorded kernel has not produced yet), or the device runs its steps as they are
+    /// for now (its choice: a tie re-timed in the steps themselves, or steps faster live than replayed), the steps refused
+    /// then going stale once <see cref="RecordingEpoch"/> moves. Default: true.
     /// </summary>
     bool CaptureEnabled => true;
 
@@ -68,6 +70,31 @@ public interface IGraphCaptureBackend
     /// (ComputeGraph.Stale), and a caller that replays steps in chunks records it again. Default: 0, never changing.
     /// </summary>
     long RecordingEpoch => 0;
+}
+
+/// <summary>
+/// A device that records steps (<see cref="IGraphCaptureBackend"/>) and may run them live instead, as its choice of the
+/// moment (Vulkan's graph form, decided in the real decoding step): while it does, its
+/// <see cref="IGraphCaptureBackend.CaptureEnabled"/> is false, so ComputeGraph refuses a recording (the step run as it is
+/// at every replay, stale once <see cref="IGraphCaptureBackend.RecordingEpoch"/> moves), and a decoding context hands the
+/// device a chunk of such steps (<see cref="RunLiveSteps"/>), so the device can time them as it times a recorded step's
+/// chunks.
+/// </summary>
+internal interface ILiveSteps
+{
+    /// <summary>
+    /// The decoding step recorded next is of <paramref name="layers"/> layers' caches (DecodingContext.CaptureStep, before
+    /// it records; 0 after): the device's choice of how such a step runs is its shape's. A recording made otherwise is no
+    /// decoding step's.
+    /// </summary>
+    void DecodingStep(int layers);
+
+    /// <summary>
+    /// Runs <paramref name="times"/> steps of a refused recording of a decoding step of <paramref name="layers"/> layers'
+    /// caches in turn, <paramref name="step"/> each (DecodingContext.ReplaySteps): timed where the device re-times a choice
+    /// of the step in its chunks.
+    /// </summary>
+    void RunLiveSteps(int times, int layers, Action step);
 }
 
 /// <summary>Timing every kernel a device runs (<c>Idrak.Diagnostics.GpuProfiler</c>).</summary>

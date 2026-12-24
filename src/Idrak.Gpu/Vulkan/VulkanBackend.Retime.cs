@@ -106,12 +106,15 @@ internal sealed partial class VulkanBackend
             return null;
         }
 
-        int index = _steps.Open(lanes);
+        // The graph form (VulkanBackend.GraphForm.cs) is no choice inside another set's lane, and a tie holding its
+        // formula's replayed keeps it.
+        bool form = key.Op == VulkanTuneOp.GraphForm;
+        int index = _steps.Open(lanes, inner: !form, keepFirst: form);
         if (index < 0 && _steps.Unasked() is int unasked and >= 0)
         {
             _steps.Settle(unasked);                                         // a set the step never asked keeps its winner
             KeepStepLocked(unasked);
-            index = _steps.Open(lanes);
+            index = _steps.Open(lanes, inner: !form, keepFirst: form);
         }
 
         if (index < 0)
@@ -131,11 +134,12 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // A use of step set `index`: the lane it stands for now; asked while the step is recorded, marked as held by it.
-    // Under the _tuned lock.
+    // A use of step set `index`: the lane it stands for now; asked while the step is recorded (or a live chunk's first step
+    // runs: RunLiveSteps), marked as held by it. Under the _tuned lock.
     private int StepUseLocked(int index)
     {
-        if (_stepRecording && _capture is { } capture && capture.Thread == Environment.CurrentManagedThreadId)
+        int thread = Environment.CurrentManagedThreadId;
+        if (_stepRecording && _capture is { } capture && capture.Thread == thread || _liveThread == thread && !_measureRecording)
         {
             _steps.Asked(index, _captures);
         }
@@ -177,7 +181,13 @@ internal sealed partial class VulkanBackend
     void IGraphCaptureBackend.ReplayGraph(IntPtr executable, IntPtr graph, int times, ref object? loop)
     {
         var graphs = (IGraphCaptureBackend)this;
-        if (StepChunk(executable, times))
+        if (StepChunk(executable, times, count =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    graphs.ReplayGraph(executable);
+                }
+            }))
         {
             return;                                                        // a decoding step's tie re-timed in this chunk
         }
@@ -188,10 +198,12 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // A chunk of `times` replays of `executable` while a step set's lanes take the chunks (StepRetimes): timed by halves on
-    // the device's timestamps where the chunk replays the latest recording made at the current epoch (one with the active
-    // set's turn), else untimed (a stale recording its caller records again). False where no set takes chunks.
-    private bool StepChunk(IntPtr executable, int times)
+    // A chunk of `times` steps of `executable` (`run(count)`: that many replays of it, or live steps where it is
+    // LiveExecutable) while a step set's lanes take the chunks (StepRetimes): timed by halves on the device's timestamps
+    // where the chunk runs the latest recording made at the current epoch (one with the active set's turn), else untimed (a
+    // stale recording its caller records again, or the graph form's set while the tests fix the form). False where no set
+    // takes chunks.
+    private bool StepChunk(IntPtr executable, int times, Action<int> run)
     {
         if (!DeviceTimestamps || !Autotune)
         {
@@ -217,17 +229,12 @@ internal sealed partial class VulkanBackend
                 return false;
             }
 
-            timed = executable == _stepExecutable && _stepCapturedEpoch == _steps.Epoch && times >= 4;
+            timed = executable == _stepExecutable && _stepCapturedEpoch == _steps.Epoch && times >= 4 && !PinnedFormSetLocked(active);
         }
 
-        var graphs = (IGraphCaptureBackend)this;
         if (!timed)
         {
-            for (int i = 0; i < times; i++)
-            {
-                graphs.ReplayGraph(executable);
-            }
-
+            run(times);
             return true;
         }
 
@@ -235,11 +242,7 @@ internal sealed partial class VulkanBackend
         float Half(int count)
         {
             WriteTimestamp(TimerStart, serial: true);
-            for (int i = 0; i < count; i++)
-            {
-                graphs.ReplayGraph(executable);
-            }
-
+            run(count);
             WriteTimestamp(TimerEnd, serial: false);
             lock (_gate)
             {
@@ -281,6 +284,10 @@ internal sealed partial class VulkanBackend
         {
             _tuned[key] = value;
             new Thread(() => SaveTuning(key, value)) { IsBackground = false, Name = "idrak tuning save" }.Start();
+            if (key.Op == VulkanTuneOp.GraphForm)
+            {
+                _graphFormHow = $"decided in the decoding step's chunks ({_steps.CostText(index)}): a step's median device time {GraphFormsText(_steps.Lanes(index), _steps.Medians(index))}";
+            }
         }
 
         _steps.Release(index);

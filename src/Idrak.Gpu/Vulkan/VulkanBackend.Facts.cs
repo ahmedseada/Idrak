@@ -133,6 +133,7 @@ internal sealed unsafe partial class VulkanBackend
         [
             new("kernel width", string.Create(culture, $"{Width} ({WidthChoice})")),
             new("storage memory", DescribeStorage()),
+            new("graph form", DescribeGraphForm()),
             new("storage notice", StorageNotice ?? "none"),
             new("long-lived storages", _placed is { } placed
                 ? string.Create(culture, $"{StorageName(placed.Kind)}:{placed.Type} ({PlacementChoice}{(_placedFull ? "; it held no more: the rest with the other storages" : "")}), from {PlacedMinBytes >> 10:N0} KiB")

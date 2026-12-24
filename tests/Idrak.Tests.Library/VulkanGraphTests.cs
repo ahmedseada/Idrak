@@ -19,9 +19,126 @@ internal abstract partial class Tests
         ("vulkan graphs: a failed or aborted recording and a destroyed graph give their memory back", VulkanGraphMemory),
         ("vulkan graphs: the host's time per decoding step drops when steps are replayed", VulkanGraphHostTime),
         ("vulkan graphs: text generation replays its recorded step and gives the text of direct steps", VulkanGraphGeneration),
+        ("vulkan graphs: a decoding step's form (replayed, single, live) is a step set whose first lane, replayed, stands where it ties the fastest within 3 % (StepRetimes.Open's keepFirst), else the fastest by any amount; the forms' names", VulkanGraphFormChoice),
+        ("vulkan graphs: on the device a decoding step's form is re-timed in the real step's chunks (replayed, single and live each taking turns, the live steps timed as they run), decided within the first generations and kept per step shape (its layers); every form, fixed or re-timed, gives the direct steps' text; on Vulkan devices", VulkanGraphFormOnDevice),
     ];
 
     internal static bool VulkanKernelsOff => Environment.GetEnvironmentVariable("IDRAK_VULKAN_KERNELS") is "0" or "false";
+
+    // A test of recorded steps: the decoding step's form fixed to replayed for its length on a Vulkan device (the device's
+    // own choice may run its steps live: VulkanBackend.GraphForm.cs); nothing elsewhere.
+    internal static IDisposable RecordedSteps(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend)
+        {
+            return new Undo(() => { });
+        }
+
+        var was = backend.GraphFormForTests;
+        backend.GraphFormForTests = VulkanBackend.GraphForm.Replayed;
+        return new Undo(() => backend.GraphFormForTests = was);
+    }
+
+    // The forms' rule on played chunks (no device): a step set of the three forms opened with keepFirst, its chunks timed as
+    // given; replayed stands within 3 % of the fastest, a form clearly faster wins.
+    internal static void VulkanGraphFormChoice(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(VulkanGraphFormChoice)))
+        {
+            return;
+        }
+
+        static int Decide(float replayed, float single, float live, bool keepFirst)
+        {
+            var steps = new Idrak.Gpu.StepRetimes();
+            int set = steps.Open([0, 1, 2], inner: false, keepFirst: keepFirst);
+            for (long capture = 1; capture < 100 && !steps.Decided(set); capture++)
+            {
+                steps.Asked(set, capture);
+                if (steps.Next(capture, out _) < 0)
+                {
+                    break;
+                }
+
+                float time = steps.Value(set) switch { 0 => replayed, 1 => single, _ => live };
+                steps.Sample(time, time);
+            }
+
+            return steps.Decided(set) ? steps.Value(set) : -1;
+        }
+
+        Check(Decide(1.00f, 1.05f, 0.75f, keepFirst: true) == 2, "a step live 25 % faster than replayed: live");
+        Check(Decide(1.00f, 0.99f, 0.985f, keepFirst: true) == 0, "forms within 3 % of replayed: replayed stands");
+        Check(Decide(1.00f, 0.99f, 0.985f, keepFirst: false) == 2, "without keepFirst the fastest by any amount");
+        Check(Decide(1.00f, 0.80f, 0.90f, keepFirst: true) == 1, "replayed without simultaneous use clearly fastest: single");
+        Check(VulkanBackend.ParseGraphForm("Live") == VulkanBackend.GraphForm.Live && VulkanBackend.ParseGraphForm("nowhere") is null
+              && VulkanBackend.GraphFormName(VulkanBackend.GraphForm.Single) == "single", "the forms' names");
+    }
+
+    // On the device: a small model's generations with the form fixed to each form give the direct steps' text; then, its
+    // choice forgotten and the tuning file out of the way (a small model's decision is no real one's), generations re-time
+    // it in their chunks until it is decided: replays and live steps both ran, and the text never changed.
+    internal static void VulkanGraphFormOnDevice(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan || VulkanKernelsOff)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        var (model, tokenizer) = TinyLanguageModel(device, context: 160);
+        using var _ = model;
+        var generator = new TextGenerator(model, tokenizer, contextLength: 160) { KeepCache = false };
+        var options = new GenerationOptions { Seed = 11, NumPredict = 120, Temperature = 0.9f, TopK = 6, RepeatPenalty = 1.1f, ChunkSize = 8 };
+        string direct = generator.Generate("hello", options with { UseGraph = false }).Text;
+        foreach (var form in Enum.GetValues<VulkanBackend.GraphForm>())
+        {
+            backend.GraphFormForTests = form;
+            try
+            {
+                long live = backend.LiveSteps, replays = backend.Replays;
+                string text = generator.Generate("hello", options).Text;
+                Check(text == direct, $"{VulkanBackend.GraphFormName(form)}: '{text}', direct '{direct}'");
+                Check(form == VulkanBackend.GraphForm.Live ? backend.LiveSteps - live >= 100 && backend.Replays == replays : backend.Replays - replays >= 100,
+                    $"{VulkanBackend.GraphFormName(form)}: {backend.LiveSteps - live} live steps, {backend.Replays - replays} replays");
+            }
+            finally
+            {
+                backend.GraphFormForTests = null;
+            }
+        }
+
+        if (!backend.DeviceTimestamps || !VulkanBackend.Autotune)
+        {
+            Console.WriteLine("    no device timestamps or tuning off: the form is not re-timed here");
+            return;
+        }
+
+        string? file = VulkanBackend.TuningCacheFile;
+        VulkanBackend.TuningCacheFile = null;                                  // a small model's decision stays in this process
+        try
+        {
+            backend.ForgetGraphFormsForTests();
+            long liveBefore = backend.LiveSteps, replaysBefore = backend.Replays;
+            int runs = 0;
+            for (; runs < 8 && backend.GraphFormRecordForTests() is not { Open: false }; runs++)
+            {
+                string text = generator.Generate("hello", options).Text;
+                Check(text == direct, $"re-timed, generation {runs + 1}: '{text}', direct '{direct}'");
+            }
+
+            var record = backend.GraphFormRecordForTests();
+            Check(record is { Open: false }, $"the form decided within {runs} generations ({record?.Form}, open {record?.Open}; {backend.GraphFormChoice.How})");
+            Check(backend.LiveSteps > liveBefore && backend.Replays > replaysBefore, $"re-timed: {backend.LiveSteps - liveBefore} live steps, {backend.Replays - replaysBefore} replays");
+            Console.WriteLine($"    {runs} generation(s): {VulkanBackend.GraphFormName(backend.GraphFormChoice.Form)} ({backend.GraphFormChoice.How})");
+        }
+        finally
+        {
+            backend.ForgetGraphFormsForTests();
+            VulkanBackend.TuningCacheFile = file;
+        }
+    }
 
     // Commands recorded on the backend directly: y = a + k (k uploaded during the recording into a storage it allocates),
     // then enough additions of 1 to need several command buffers, then acc += y, with y zeroed when allocated and freed
@@ -260,6 +377,8 @@ internal abstract partial class Tests
             return;                                                            // run on the Vulkan device itself
         }
 
+        using var pinned = RecordedSteps(device);
+
         // The same kernels run either way, but not always the same sequence of them: a direct step frees each layer's
         // tensors as it goes, so a block's residual addition and the next block's normalization are not kept fused (the
         // norm runs again on its own), which a recorded step keeps. The logits then differ in the last bits; the tokens
@@ -363,6 +482,7 @@ internal abstract partial class Tests
         }
 
         var backend = (VulkanBackend)device.Backend;
+        using var pinned = RecordedSteps(device);
         const int Capacity = 64, Timed = 15;
         var spec = SmallSpec with { MaxPositions = Capacity };
         using var model = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 5 });
@@ -430,6 +550,7 @@ internal abstract partial class Tests
         }
 
         var backend = (VulkanBackend)device.Backend;
+        using var pinned = RecordedSteps(device);
         var (model, tokenizer) = TinyLanguageModel(device);
         using var _ = model;
         var generator = new TextGenerator(model, tokenizer, contextLength: 32) { KeepCache = false };

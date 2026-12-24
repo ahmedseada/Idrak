@@ -1311,7 +1311,18 @@ public sealed partial class DecodingContext : IDisposable
         Reserve(Length + 1);                          // the caches grow now: the recording cannot
         Slide(1);                                     // a sliding window moves now: the recording cannot
         int length = Length;
-        var graph = ComputeGraph.Capture(Device, step, "a decoding step");
+        var live = Device.Backend as Devices.ILiveSteps;
+        live?.DecodingStep(_caches.Count);            // a device that may run such a step live chooses by its shape
+        ComputeGraph graph;
+        try
+        {
+            graph = ComputeGraph.Capture(Device, step, "a decoding step");
+        }
+        finally
+        {
+            live?.DecodingStep(0);
+        }
+
         Length = length;   // recording does not execute the step
         ClearStep();
         graph.RecordedContext = _number;
@@ -1396,6 +1407,12 @@ public sealed partial class DecodingContext : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(times);
         if (times == 1 || !graph.IsRecorded)
         {
+            if (times > 1 && graph.RefusedBy is Devices.ILiveSteps live)
+            {
+                live.RunLiveSteps(times, _caches.Count, () => ReplayStep(graph));   // the device's live steps, timed where it re-times them
+                return;
+            }
+
             for (int i = 0; i < times; i++)
             {
                 ReplayStep(graph);                                       // a step re-run each time (no device graph) grows and slides itself

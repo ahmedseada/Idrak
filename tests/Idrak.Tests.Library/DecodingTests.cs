@@ -208,6 +208,7 @@ internal abstract partial class Tests
     internal static void GraphReplay(Device device)
     {
         const int B = 2, V = 11, Steps = 8;
+        using var pinned = RecordedSteps(device);
         using var model = TinyGpt(device);
         int[][] Run(bool useGraph)
         {
@@ -435,6 +436,7 @@ internal abstract partial class Tests
     internal static void GraphReplaySteps(Device device)
     {
         const int B = 2, V = 11;
+        using var pinned = RecordedSteps(device);
         int[] chunks = [4, 2, 3];
         using var model = TinyGpt(device, positions: false);
         int[][] Run(bool useGraph, int[]? parts = null)

@@ -83,6 +83,12 @@ internal enum VulkanTuneOp : byte
     /// the top-k (0: none), D the cut-offs after it (1: top-p, 2: min-p).
     /// </summary>
     Sampler,
+
+    /// <summary>
+    /// How a decoding step runs (VulkanBackend.GraphForm.cs): replayed (0), replayed without simultaneous use (1) or live (2),
+    /// re-timed in the decoding step's chunks; A the step's layers' caches (its shape), the other fields 0.
+    /// </summary>
+    GraphForm,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>
@@ -936,7 +942,7 @@ internal sealed unsafe partial class VulkanBackend
     private int? MeasureReplayed(VulkanTuneKey key, int[] list, int[] launches, int formula, int fallback, VulkanReplay replay, string phases = "")
     {
         var phase = LogTuning ? Stopwatch.StartNew() : null;
-        if (!SupportsGraphs || !DeviceTimestamps || RotationCopies(replay.Rotated) is not { } copies)
+        if (!GraphsOn || !DeviceTimestamps || RotationCopies(replay.Rotated) is not { } copies)   // (whatever form the steps take)
         {
             return null;
         }

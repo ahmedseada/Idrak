@@ -96,6 +96,9 @@ public sealed class ComputeGraph : IDisposable
     /// </summary>
     public bool Stale => (_graphs ?? _refusedBy) is { } graphs && !_disposed && graphs.RecordingEpoch != _epoch;
 
+    /// <summary>The device that refused to record this step for now (it runs as it is at every replay), or null.</summary>
+    internal IGraphCaptureBackend? RefusedBy => _refusedBy;
+
     /// <summary>Why recording was not possible, when <see cref="IsRecorded"/> is false on a device that supports graphs.</summary>
     public string? FailureReason { get; }
 

@@ -544,12 +544,15 @@ internal sealed class StepRetimes
     // Samples a chunk gives at most (its halves).
     private const int Halves = 2;
 
-    private sealed class StepSet(int[] lanes, long opened, int chunks, bool inner)
+    private sealed class StepSet(int[] lanes, long opened, int chunks, bool inner, bool keepFirst)
     {
         public readonly int[] Lanes = lanes;
 
         // Whether it may be taken as a choice inside another set's lane (inner first; Open's `inner`).
         public readonly bool Inner = inner;
+
+        // Whether its first lane stands where it ties the fastest (Open's `keepFirst`).
+        public readonly bool KeepFirst = keepFirst;
         public readonly float[] Samples = new float[lanes.Length * chunks * Halves];
         public readonly int[] Counts = new int[lanes.Length];
         public readonly long Opened = opened;
@@ -628,15 +631,18 @@ internal sealed class StepRetimes
     /// Opens a set of <paramref name="lanes"/> (the replay's winner first): its place, or −1 where every place is taken.
     /// <paramref name="inner"/>: whether it may be taken first as a choice inside another set's lane (inner first); false
     /// for a lane's own settings the backend keeps out of it, which then wait their turn as the newest asked.
+    /// <paramref name="keepFirst"/>: a decoding step's set whose first lane (the formula's choice, not a measurement's
+    /// winner) is kept where its median step time is within the 3 % a tie may differ by (<see cref="TuneTiming.Margin"/>)
+    /// of the fastest's (Vulkan's graph form: replayed unless a form is clearly faster); else the fastest by any amount.
     /// </summary>
-    internal int Open(int[] lanes, bool inner = true)
+    internal int Open(int[] lanes, bool inner = true, bool keepFirst = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lanes.Length, 2);
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane, inner);
+                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane, inner, keepFirst);
                 return i;
             }
         }
@@ -1109,6 +1115,12 @@ internal sealed class StepRetimes
         for (int i = 0; i < set.Lanes.Length; i++)
         {
             every &= set.Counts[i] > 0;
+        }
+
+        if (every && set.KeepFirst && best > 0
+            && TuneTiming.Margin * TuneTiming.Median(set.Samples.AsSpan(0, set.Counts[0]).ToArray()) <= least)
+        {
+            best = 0;                                                      // the first lane ties the fastest: it stands
         }
 
         set.Decided = every ? best : 0;                                    // a lane without its turn: the replay's winner stands
