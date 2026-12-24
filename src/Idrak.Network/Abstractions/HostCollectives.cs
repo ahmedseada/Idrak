@@ -31,7 +31,7 @@ namespace Idrak.Networking.Abstractions;
 /// says which ("device" or "host"). <see cref="ClusterOptions.DeviceCollectives"/> turns the device path off.
 /// </para>
 /// </summary>
-internal abstract partial class HostCollectives : ICollectives, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IRankHeld
+internal abstract partial class HostCollectives : ICollectives, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IGatherHostValueCollectives, IRankHeld
 {
     /// <inheritdoc />
     public IStopAgreement? StopAgreement { get; set; }
@@ -61,6 +61,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     // their own), sent to rank 0 after each step (ReportStep) so rank 0's log describes the cluster.
     private const int SummaryTag = -90;
     private const int AllToAllTag = -30;
+    private const int PieceGatherTag = -32;
     private const int SummaryBytes = 44;
     private readonly bool _summarize;
     private long _stepSent;
@@ -431,6 +432,69 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
         }
 
         EndTiming(timed, "all-gather", start, simulated);
+        return true;
+    }
+
+    /// <summary>
+    /// Every rank's piece onto <paramref name="root"/> (IGatherHostValueCollectives): each other rank sends its piece to the
+    /// root alone, in chunks, and the root receives them in rank order; no other rank receives anything.
+    /// </summary>
+    public bool TryGather(ReadOnlySpan<float> piece, ReadOnlySpan<int> counts, Span<float> all, int root)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(root);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(root, WorldSize);
+        if (counts.Length != WorldSize)
+        {
+            throw new ArgumentException($"{counts.Length} pieces for {WorldSize} ranks: give one count per rank.", nameof(counts));
+        }
+
+        long total = 0;
+        foreach (int c in counts)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(c, nameof(counts));
+            total += c;
+        }
+
+        if (piece.Length != counts[Rank] || Rank == root && all.Length != total)
+        {
+            throw new ArgumentException($"Rank {Rank}'s piece holds {piece.Length} values for {counts[Rank]}; the root's buffer {all.Length} for {total}.", nameof(piece));
+        }
+
+        _staging = null;
+        bool timed = BeginTiming(out long start, out var simulated);
+        try
+        {
+            if (Rank != root)
+            {
+                if (!piece.IsEmpty)
+                {
+                    Send(root, piece, PieceGatherTag);
+                }
+            }
+            else
+            {
+                int at = 0;
+                for (int r = 0; r < WorldSize; r++)
+                {
+                    if (r == root)
+                    {
+                        piece.CopyTo(all.Slice(at, counts[r]));
+                    }
+                    else if (counts[r] > 0)
+                    {
+                        Receive(r, all.Slice(at, counts[r]), PieceGatherTag);
+                    }
+
+                    at += counts[r];
+                }
+            }
+        }
+        finally
+        {
+            _measuring = false;
+        }
+
+        EndTiming(timed, "gather", start, simulated);
         return true;
     }
 

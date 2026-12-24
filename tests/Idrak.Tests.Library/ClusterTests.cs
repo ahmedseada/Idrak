@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Testing;
+using Idrak.Text;
 
 // Plan 23, phase C0: the cluster contracts in Idrak.Abstraction (transports, collectives, link profiles, topology,
 // selectors, failure models), their options, the wire format, the network telemetry, the kit's four suites (checked on
@@ -23,7 +24,121 @@ internal abstract partial class Tests
         ("cluster: the kit's CollectivesSuite passes on the reference naive collectives over buffers on the device, and fails collectives that do not reduce", ClusterCollectivesSuite),
         ("cluster: the network telemetry events reach the console, the metrics recorder and the JSON lines log, at the network level only", ClusterTelemetry),
         ("cluster: ddp fixture agrees with single (losses, step 1 gradients, weights and moments within 1e-5; every file as the manifest hashes it)", ClusterDdpFixture),
+        ("cluster: a step's rows split by the ranks' row shares (DrawShares.Rows: largest remainders, every rank one where there are as many rows as ranks, summing to the rows); a parameters-sharded run keeps its whole-draw shares even and its row shares set by ClusterOptions.RowShares, and FineTuner.RowSplit gives every rank the same passes, its rows of every pass, the step's rows each once in order; a sync that draws whole batches splits no rows", ClusterRowShares),
+        ("cluster: gathers of uneven pieces (Gathers): every rank's piece onto every rank and onto one, and a tensor's rows, over the in-process cluster's collectives, a simulated cluster's and collectives on device storage only (padded through their all-gather); a root's gather over the library's collectives sends point to point, no other rank receiving a byte", ClusterGathers),
     ];
+
+    private static void ClusterRowShares(Device device)
+    {
+        Check(DrawShares.Rows(10, [0.5, 0.3, 0.2]).SequenceEqual([5, 3, 2]) && DrawShares.Rows(7, [0.5, 0.3, 0.2]).SequenceEqual([3, 2, 2])
+              && DrawShares.Rows(3, [0.9, 0.05, 0.05]).SequenceEqual([1, 1, 1]) && DrawShares.Rows(2, [0.5, 0.3, 0.2]).Sum() == 2
+              && DrawShares.Rows(9, DrawShares.Even(3)).SequenceEqual([3, 3, 3]),
+            "rows in proportion to the shares, largest remainders, every rank one where there are as many rows as ranks, summing to the rows");
+
+        // A step of four micro-batches of four rows (sequence i the i-th row; positions 8 to 11 by batch).
+        var global = Enumerable.Range(0, 4).Select(b => new FineTuner.Batch([.. Enumerable.Range(4 * b, 4).Select(i => new[] { i })], 8 + b, false)).ToList();
+        (double[] Shares, double[] Rows, int[][]? Passes, int[]? Lengths) Split(ClusterOptions options) => DpRun(DpTopology(device, 3), options, rank =>
+        {
+            using var weight = Tensor.Zeros([4], rank.Device, requiresGrad: true);
+            using var sgd = new Sgd([weight], 0.1f);
+            using var sync = GradientSyncOf(rank.Collectives, sgd, options);
+            var split = FineTuner.RowSplit(global, sync);
+            return (Shares: sync.Shares.ToArray(), Rows: sync.RowShares.ToArray(), Passes: split?.Select(b => b.Rows.Select(r => r[0]).ToArray()).ToArray(), Lengths: split?.Select(b => b.Length).ToArray());
+        }) is var ranks && ranks.All(r => r.Shares.SequenceEqual(ranks[0].Shares) && r.Rows.SequenceEqual(ranks[0].Rows))
+            ? (ranks[0].Shares, ranks[0].Rows, ranks.Select(r => r.Passes).All(p => p is not null) ? [.. ranks.Select(r => r.Passes!.SelectMany(p => p).ToArray())] : null,
+               ranks.Select(r => r.Passes?.Length ?? 0).ToArray())
+            : throw new InvalidOperationException("the ranks' shares differ");
+
+        var sharded = Split(DpOptions() with { Collective = "naive", Shard = ShardMode.Parameters, RowShares = [3, 2, 1] });
+        Check(sharded.Shares.All(s => Math.Abs(s - 1.0 / 3) < 1e-12) && Math.Abs(sharded.Rows[0] - 0.5) < 1e-12 && Math.Abs(sharded.Rows[2] - 1.0 / 6) < 1e-12,
+            $"parameters sharded: whole-draw shares even ({string.Join(" ", sharded.Shares)}), row shares as set ({string.Join(" ", sharded.Rows)})");
+        Check(sharded.Passes is { } rows && rows.Select(r => r.Length).SequenceEqual([8, 5, 3]) && rows.SelectMany(r => r).SequenceEqual(Enumerable.Range(0, 16))
+              && sharded.Lengths is [2, 2, 2],
+            $"every rank two passes, its rows of the step's sixteen (8, 5 and 3), each row once in order (passes {string.Join(" ", sharded.Lengths ?? [])}; rows {string.Join(" | ", (sharded.Passes ?? []).Select(r => string.Join(",", r)))})");
+        var whole = Split(DpOptions() with { Collective = "naive", RowShares = [3, 2, 1] });
+        Check(whole.Passes is null && Math.Abs(whole.Shares[0] - 0.5) < 1e-12, "a sync that draws whole batches (all-reduce): its shares the row shares, no row split");
+    }
+
+    // Collectives on device storage only (a plug-in's): ICollectives and nothing else, so a gather pads through their all-gather.
+    private sealed class DeviceOnlyCollectives(ICollectives inner) : ICollectives
+    {
+        public string Name => inner.Name;
+
+        public int Rank => inner.Rank;
+
+        public int WorldSize => inner.WorldSize;
+
+        public Device Device => inner.Device;
+
+        public void AllReduce(Storage buffer, int count, ReduceOp op) => inner.AllReduce(buffer, count, op);
+
+        public void AllGather(Storage input, int count, Storage output) => inner.AllGather(input, count, output);
+
+        public void ReduceScatter(Storage input, int count, Storage output, ReduceOp op) => inner.ReduceScatter(input, count, output, op);
+
+        public void Broadcast(Storage buffer, int count, int root) => inner.Broadcast(buffer, count, root);
+
+        public void Barrier() => inner.Barrier();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private static void ClusterGathers(Device device)
+    {
+        int[] counts = [3, 0, 5];
+        float[] expected = [0, 1, 2, 200, 201, 202, 203, 204];
+        float[,] rowsExpected = { { 0, 1 }, { 100, 101 }, { 102, 103 }, { 200, 201 }, { 202, 203 }, { 204, 205 } };
+        (float[] All, float[]? Root, float[] Rows, int[] RowsShape, float[]? RootRows) Work(ICollectives collectives)
+        {
+            int rank = collectives.Rank;
+            using var piece = Tensor.From([.. Enumerable.Range(0, Math.Max(1, counts[rank])).Select(i => rank * 100f + i)], collectives.Device);
+            using var all = Tensor.Zeros([counts.Sum()], collectives.Device);
+            collectives.AllGather(piece.Storage, counts, all.Storage);
+            using var root = rank == 2 ? Tensor.Zeros([counts.Sum()], collectives.Device) : null;
+            collectives.Gather(piece.Storage, counts, root?.Storage, root: 2);
+            using var rows = Tensor.From([.. Enumerable.Range(0, 2 * (rank + 1)).Select(i => rank * 100f + i)], [rank + 1, 2], collectives.Device);
+            using var gathered = collectives.GatherRows(rows);
+            using var atRoot = collectives.GatherRows(rows, root: 1);
+            return (all.ToArray(), root?.ToArray(), gathered.ToArray(), gathered.Shape.ToArray(), atRoot?.ToArray());
+        }
+
+        float[] RowsFlat = [.. rowsExpected.Cast<float>()];
+        void Expect(string where, (float[] All, float[]? Root, float[] Rows, int[] RowsShape, float[]? RootRows)[] results)
+        {
+            for (int r = 0; r < 3; r++)
+            {
+                var result = results[r];
+                Check(result.All.SequenceEqual(expected), $"{where}: rank {r} gathers every piece in rank order ({string.Join(" ", result.All)})");
+                Check(r == 2 ? result.Root!.SequenceEqual(expected) : result.Root is null, $"{where}: rank {r} the root's gather {(r == 2 ? "holds every piece" : "has none")}");
+                Check(result.Rows.SequenceEqual(RowsFlat) && result.RowsShape.SequenceEqual([6, 2]), $"{where}: rank {r}'s gathered rows [6, 2] in rank order ({string.Join(" ", result.Rows)})");
+                Check(r == 1 ? result.RootRows!.SequenceEqual(RowsFlat) : result.RootRows is null, $"{where}: rank {r} the rows onto rank 1 {(r == 1 ? "all" : "none")}");
+            }
+        }
+
+        var options = DpOptions() with { Collective = "ring" };
+        var metrics = new MetricsRecorder(Idrak.Abstraction.Diagnostics.TelemetryLevel.Network);
+        using (Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(metrics))
+        {
+            Expect("in-process", DpRun(DpTopology(device, 3), options, rank => Work(rank.Collectives)));
+        }
+
+        var gathers = metrics.Collectives.Where(e => e.Operation == "gather").ToList();
+        Check(gathers.Count == 6 && gathers.Where(e => e.Rank == 0).All(e => e.BytesReceived == 0 && e.BytesSent > 0),
+            $"a root's gather point to point: a rank other than the root receives nothing ({string.Join(", ", gathers.Select(e => $"rank {e.Rank} sent {e.BytesSent} received {e.BytesReceived}"))})");
+        Expect("simulated", DpRun(DpTopology(device, 3), options with { Simulation = new SimulationOptions { Failures = "none", Seed = 5 } }, rank => Work(rank.Collectives)));
+        Expect("device storage only", DpRun(DpTopology(device, 3), options, rank =>
+        {
+            using var plain = new DeviceOnlyCollectives(rank.Collectives);
+            return Work(plain);
+        }));
+        ThrowsNaming<AggregateException>(() => DpRun(DpTopology(device, 2), options, rank =>
+        {
+            using var odd = Tensor.Zeros([1, 2 + rank.Rank], rank.Device);
+            return rank.Collectives.GatherRows(odd).Size;
+        }), "pieces of other trailing dimensions", "trailing dimensions");
+    }
 
     internal static string ClusterData(string relative) => TestData(Path.Combine("cluster", relative));
 
@@ -222,7 +337,7 @@ internal abstract partial class Tests
             ["IDRAK_CLUSTER_TIMEOUT"] = "2.5", ["IDRAK_CLUSTER_RETRIES"] = "5", ["IDRAK_CLUSTER_CHUNK_BYTES"] = "4MB", ["IDRAK_CLUSTER_IN_FLIGHT"] = "4",
             ["IDRAK_CLUSTER_SOCKET_BUFFER"] = "512KiB", ["IDRAK_CLUSTER_BUCKET_BYTES"] = "25MB", ["IDRAK_CLUSTER_TOPK"] = "0.01",
             ["IDRAK_CLUSTER_ERROR_FEEDBACK"] = "0", ["IDRAK_CLUSTER_LOCAL_SGD"] = "4", ["IDRAK_CLUSTER_SYNC_WEIGHTS"] = "10", ["IDRAK_CLUSTER_REBALANCE_EVERY"] = "50",
-            ["IDRAK_CLUSTER_REBALANCE_STEPS"] = "5", ["IDRAK_CLUSTER_REBALANCE_TOLERANCE"] = "0.25", ["IDRAK_CLUSTER_GRADIENT_SYNC"] = "mine", ["IDRAK_CLUSTER_START"] = "check",
+            ["IDRAK_CLUSTER_REBALANCE_STEPS"] = "5", ["IDRAK_CLUSTER_REBALANCE_TOLERANCE"] = "0.25", ["IDRAK_CLUSTER_ROW_SHARES"] = "3, 2,2,1", ["IDRAK_CLUSTER_GRADIENT_SYNC"] = "mine", ["IDRAK_CLUSTER_START"] = "check",
             ["IDRAK_CLUSTER_SHARD"] = "parameters", ["IDRAK_CLUSTER_PLACEMENT"] = "pipeline", ["IDRAK_CLUSTER_MICROBATCHES"] = "8", ["IDRAK_CLUSTER_SCHEDULE"] = "1f1b",
             ["IDRAK_CLUSTER_SUGGEST_SHARE"] = "0.3", ["IDRAK_CLUSTER_PROFILES_FILE"] = "profiles.txt",
             ["IDRAK_CLUSTER_SEED"] = "7", ["IDRAK_CLUSTER_MODE"] = "localhost", ["IDRAK_CLUSTER_THROTTLE"] = "off", ["IDRAK_CLUSTER_FAILURES"] = "mixed",
@@ -282,6 +397,7 @@ internal abstract partial class Tests
         Check(all.PipelineStageLayers is [3, 5, 2] && all.PipelineMemoryTolerance == 0.25 && defaults is { PipelineStageLayers: null, PipelineMemoryTolerance: 0.1 },
             $"the N2 settings parsed (each stage's layers, the measured memory's tolerance): [{string.Join(", ", all.PipelineStageLayers ?? [])}], {all.PipelineMemoryTolerance}");
         Check(defaults.ShareTuning && !all.ShareTuning, $"the ranks run rank 0's measured choices unless IDRAK_CLUSTER_SHARE_TUNING=0: {all.ShareTuning}");
+        Check(all.RowShares is [3, 2, 2, 1] && defaults.RowShares is null, $"the row shares set by hand parse (IDRAK_CLUSTER_ROW_SHARES), measured unset: [{string.Join(", ", all.RowShares ?? [])}]");
         Check(!all.ToString().Contains("owner", StringComparison.Ordinal) && all.ToString().Contains("(secret)", StringComparison.Ordinal), "the key never in ToString");
         foreach (var (name, value, expected) in new[]
                  {
@@ -290,6 +406,7 @@ internal abstract partial class Tests
                      ("IDRAK_CLUSTER_PORT", "70000", "0 to 65535"), ("IDRAK_CLUSTER_SHARD", "3", "none, optimizer"),
                      ("IDRAK_CLUSTER_START", "copy", "broadcast or check"), ("IDRAK_CLUSTER_REBALANCE_TOLERANCE", "-1", "0 or more"),
                      ("IDRAK_CLUSTER_STAGE_LAYERS", "3,0", "1 or more"), ("IDRAK_CLUSTER_PIPELINE_MEMORY_TOLERANCE", "-0.5", "0 or more"),
+                     ("IDRAK_CLUSTER_ROW_SHARES", "3,0", "above 0"),
                  })
         {
             ThrowsNaming<ArgumentException>(() => ClusterOptions.From(n => n == name ? value : null, null), $"{name}={value}", name, expected);

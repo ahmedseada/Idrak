@@ -347,7 +347,7 @@ public static class InProcessCluster
 /// of the ranks that take part (its own queues over the same clock, numbered from 0, with the topology of those ranks).
 /// When the group changes its ranks meet at a barrier, so a late joiner's clock moves to theirs as it joins.
 /// </summary>
-internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IRankHeld
+internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCollectives, IAllToAllHostValueCollectives, IGatherHostValueCollectives, IRankHeld
 {
     private readonly SimTransport _root;
     private readonly SimWorld _world;
@@ -500,6 +500,9 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
         Current is IShardedHostValueCollectives host && host.TryReduceScatter(values, counts, op);
 
     public bool TryAllGather(Span<float> values, ReadOnlySpan<int> counts) => Current is IShardedHostValueCollectives host && host.TryAllGather(values, counts);
+
+    public bool TryGather(ReadOnlySpan<float> piece, ReadOnlySpan<int> counts, Span<float> all, int root) =>
+        Current is IGatherHostValueCollectives host && host.TryGather(piece, counts, all, root);
 
     // Every group's collectives come from one provider: they all exchange blocks, or none does.
     public bool SupportsAllToAll => _current.Collectives is IAllToAllHostValueCollectives { SupportsAllToAll: true };

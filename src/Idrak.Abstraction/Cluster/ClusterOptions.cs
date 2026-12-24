@@ -384,6 +384,15 @@ public sealed record ClusterOptions
     /// </summary>
     public double RebalanceTolerance { get; init; } = 0.1;
 
+    /// <summary>
+    /// Each rank's share of a step's rows set by hand, in rank order (each above 0, scaled to sum to 1), or null: measured
+    /// (<see cref="RebalanceSteps"/>, <see cref="RebalanceEvery"/>). Set, nothing is timed for the split, and a list of
+    /// another length than the step's group keeps the shares even. A parameters-sharded run (<see cref="Shard"/>) takes it
+    /// as its row shares: every rank runs the same passes, each pass's rows split in these proportions
+    /// (<see cref="IGradientSync.RowShares"/>) (<c>IDRAK_CLUSTER_ROW_SHARES</c>, "3,2,2,1").
+    /// </summary>
+    public IReadOnlyList<double>? RowShares { get; init; }
+
     /// <summary></summary>
     public string? GradientSync { get; init; }
 
@@ -550,7 +559,7 @@ public sealed record ClusterOptions
         "IDRAK_CLUSTER_SELECTOR", "IDRAK_CLUSTER_COLLECTIVE", "IDRAK_CLUSTER_KEY", "IDRAK_CLUSTER_PORT", "IDRAK_CLUSTER_TIMEOUT",
         "IDRAK_CLUSTER_RETRIES", "IDRAK_CLUSTER_STOP", "IDRAK_CLUSTER_STOP_EVERY", "IDRAK_CLUSTER_STOP_WAIT", "IDRAK_CLUSTER_CHUNK_BYTES", "IDRAK_CLUSTER_CHUNK_PROBE", "IDRAK_CLUSTER_TUNING_FILE", "IDRAK_CLUSTER_IN_FLIGHT", "IDRAK_CLUSTER_RECEIVE_BYTES", "IDRAK_CLUSTER_SOCKET_BUFFER",
         "IDRAK_CLUSTER_BUCKET_BYTES", "IDRAK_CLUSTER_OVERLAP", "IDRAK_CLUSTER_COMPRESSION", "IDRAK_CLUSTER_MESSAGE_COST", "IDRAK_CLUSTER_TOPK", "IDRAK_CLUSTER_ERROR_FEEDBACK", "IDRAK_CLUSTER_LOCAL_SGD",
-        "IDRAK_CLUSTER_SYNC_WEIGHTS", "IDRAK_CLUSTER_REBALANCE_EVERY", "IDRAK_CLUSTER_REBALANCE_STEPS", "IDRAK_CLUSTER_REBALANCE_TOLERANCE",
+        "IDRAK_CLUSTER_SYNC_WEIGHTS", "IDRAK_CLUSTER_REBALANCE_EVERY", "IDRAK_CLUSTER_REBALANCE_STEPS", "IDRAK_CLUSTER_REBALANCE_TOLERANCE", "IDRAK_CLUSTER_ROW_SHARES",
         "IDRAK_CLUSTER_GRADIENT_SYNC", "IDRAK_CLUSTER_START", "IDRAK_CLUSTER_SHARD", "IDRAK_CLUSTER_GATHER_BYTES", "IDRAK_CLUSTER_ASYNC_STAGING",
         "IDRAK_CLUSTER_DEVICE_COLLECTIVES", "IDRAK_CLUSTER_DEVICE_ACTIVATIONS", "IDRAK_CLUSTER_DIRECT_WAKE", "IDRAK_CLUSTER_OWN_TENSORS", "IDRAK_CLUSTER_STREAMED_SAVE",
         "IDRAK_CLUSTER_SHARE_TUNING",
@@ -613,6 +622,14 @@ public sealed record ClusterOptions
         if (Read(variable, "IDRAK_CLUSTER_REBALANCE_EVERY") is { } rebalance) o = o with { RebalanceEvery = Whole("IDRAK_CLUSTER_REBALANCE_EVERY", rebalance, 0) };
         if (Read(variable, "IDRAK_CLUSTER_REBALANCE_STEPS") is { } rebalanceSteps) o = o with { RebalanceSteps = Whole("IDRAK_CLUSTER_REBALANCE_STEPS", rebalanceSteps, 0) };
         if (Read(variable, "IDRAK_CLUSTER_REBALANCE_TOLERANCE") is { } rebalanceTolerance) o = o with { RebalanceTolerance = Number("IDRAK_CLUSTER_REBALANCE_TOLERANCE", rebalanceTolerance, "a number, 0 or more", v => v >= 0) };
+        if (Read(variable, "IDRAK_CLUSTER_ROW_SHARES") is { } rowShares)
+        {
+            o = o with
+            {
+                RowShares = [.. rowShares.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => Number("IDRAK_CLUSTER_ROW_SHARES", s, "numbers above 0, one per rank (\"3,2,2,1\")", v => v > 0))],
+            };
+        }
         if (Read(variable, "IDRAK_CLUSTER_GRADIENT_SYNC") is { } gradientSync) o = o with { GradientSync = gradientSync };
         if (Read(variable, "IDRAK_CLUSTER_START") is { } start) o = o with { StartingState = Choice<StartingState>("IDRAK_CLUSTER_START", start, "broadcast or check") };
         if (Read(variable, "IDRAK_CLUSTER_SHARD") is { } shard) o = o with { Shard = Choice<ShardMode>("IDRAK_CLUSTER_SHARD", shard, "none, optimizer, gradients or parameters") };

@@ -52,6 +52,15 @@ public interface IGradientSync : IDisposable
     IReadOnlyList<double> Shares { get; }
 
     /// <summary>
+    /// Each rank's share of a step's rows where the ranks must run the same passes (a parameters-sharded run: every pass
+    /// gathers each module's weights, a collective): the same list on every rank, in proportion to each rank's measured
+    /// tokens per second (or <see cref="ClusterOptions.RowShares"/>), where <see cref="Shares"/> stays even. A trainer that
+    /// can split each pass by rows (<see cref="DrawShares.Rows"/>: every rank one piece of every pass) reads these; one that
+    /// draws whole batches reads <see cref="Shares"/>. <see cref="Shares"/> by default.
+    /// </summary>
+    IReadOnlyList<double> RowShares => Shares;
+
+    /// <summary>
     /// Begins training step <paramref name="step"/> (from 0; steps go forward; the trainers call it as each step starts):
     /// true when this rank takes part. A rank of a group that changes from step to step (<see cref="IStepGroup"/>: a
     /// simulated late joiner, a replay's end) sits a step out when this returns false: it runs none of the step's work and
@@ -271,6 +280,51 @@ public static class DrawShares
         }
 
         return owners;
+    }
+
+    /// <summary>
+    /// Each rank's rows of <paramref name="rows"/>, in proportion to <paramref name="shares"/> (largest remainders, ties to
+    /// the lower rank: the same on every rank), every rank at least one where there are as many rows as ranks; the counts
+    /// sum to <paramref name="rows"/>. Rank r takes the rows after ranks 0 to r − 1's.
+    /// </summary>
+    /// <param name="rows">The rows to split (a step's or a pass's).</param>
+    /// <param name="shares">Each rank's share, summing to 1 (<see cref="IGradientSync.RowShares"/>).</param>
+    public static int[] Rows(int rows, IReadOnlyList<double> shares)
+    {
+        ArgumentNullException.ThrowIfNull(shares);
+        ArgumentOutOfRangeException.ThrowIfNegative(rows);
+        int world = shares.Count;
+        ArgumentOutOfRangeException.ThrowIfZero(world);
+        var counts = new int[world];
+        double total = 0;
+        foreach (double share in shares)
+        {
+            total += Math.Max(0, share);
+        }
+
+        int floor = rows >= world ? 1 : 0, left = rows - floor * world, given = 0;
+        var remainders = new double[world];
+        for (int r = 0; r < world; r++)
+        {
+            double exact = total > 0 ? Math.Max(0, shares[r]) / total * left : (double)left / world;
+            counts[r] = floor + (int)Math.Floor(exact);
+            remainders[r] = exact - Math.Floor(exact);
+            given += counts[r];
+        }
+
+        for (; given < rows; given++)
+        {
+            int best = 0;
+            for (int r = 1; r < world; r++)
+            {
+                best = remainders[r] > remainders[best] ? r : best;
+            }
+
+            counts[best]++;
+            remainders[best] = -1;
+        }
+
+        return counts;
     }
 
     /// <summary>Equal shares for <paramref name="world"/> ranks.</summary>

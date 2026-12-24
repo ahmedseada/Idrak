@@ -28,7 +28,8 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: sharded optimizer state equals the unsharded weights after 3 steps: optimizer, gradients and parameters shards bit for bit with naive (3 ranks, Adam, buckets sent during the backward pass), within float rounding with ring and clipping; each rank's optimizer holds its own parameters' moments only", ClusterShardedEqualsUnsharded),
         ("cluster: a model whose training state is over the cap of one carved device trains across four with Shard = parameters, each rank holding its share (InUse per rank against the share, not growing over steps), the weights as the unsharded run's", ClusterShardedOverCap),
         ("cluster: a sharded Trainer's Checkpoint callback writes the whole weights (Shard = parameters, 3 ranks: every rank gathers them alike, rank 0 writes): last.ikw and best.ikw load as the unsharded run's weights bit for bit", ClusterShardedCheckpointCallback),
-        ("cluster: a parameters-sharded pretraining run that rebalances (after its first step, at any measured difference) keeps every rank's share even, and its loss gathers the head once a batch however many chunks it takes (5 rows a chunk): every rank gathers alike, the losses and checkpoint the unsharded run's bit for bit", ClusterShardedEvenShares),
+        ("cluster: a parameters-sharded pretraining run that rebalances (after its first step, at any measured difference) keeps every rank's whole-draw share even and splits every pass by its measured row shares instead (the same passes on every rank), and its loss gathers the head once a batch however many chunks it takes (5 rows a chunk): every rank gathers alike, the losses and checkpoint the unsharded run's within float32 summation order", ClusterShardedEvenShares),
+        ("cluster: a parameters-sharded pretraining run with uneven row shares (ClusterOptions.RowShares 3:2:1) splits every pass by rows, every rank running the same passes: its gradients the even run's, so its losses and checkpoint the even run's and the unsharded run's within float32 summation order", ClusterShardedRowShares),
         ("cluster: a sharded run resumes at the same world size: the pretrainer's checkpoint holds every rank's share of the optimizer state, and the resumed run's losses and weights are the uninterrupted run's", ClusterShardedResume),
         ("cluster: a late joiner in a sharded run takes its share (the weights and momentum moved from the ranks that held them): the run equals the run without the fault", ClusterShardedLateJoin),
         ("cluster: a bucket finished during the backward pass is staged to the host in the background, waited for by the reducing thread: the gradients bit-identical to the synchronous copy, the training thread not waiting for the copies", ClusterAsyncStaging),
@@ -359,11 +360,47 @@ internal abstract partial class DesktopTests : Tests
                 rank.Rank == 0 ? shardedTrace.Add : null));
             Console.WriteLine($"    losses: unsharded {string.Join(", ", plain[0].Losses)}; sharded {string.Join(", ", split[0].Losses)}");
             Console.WriteLine($"    unsharded with the same rebalancing: {string.Join(" | ", Shares(moved, unshardedTrace).DefaultIfEmpty("no share moved"))}");
-            Check(Shares(moved, unshardedTrace).Count > 0, "unsharded, the same rebalancing moves the shares (the case the sharded run must not take)");
-            Check(Shares(split, shardedTrace).Count == 0, $"the sharded run's shares stay even: {string.Join(" | ", Shares(split, shardedTrace))}");
-            Check(split[0].Losses.SequenceEqual(plain[0].Losses), "the sharded run's losses are the unsharded run's bit for bit");
-            Check(split[0].Weights.Length > 0 && split[0].Weights.SequenceEqual(plain[0].Weights),
-                $"the sharded run's checkpoint is the unsharded run's bit for bit (largest gap {Gap(split[0].Weights, plain[0].Weights):G3})");
+            Check(Shares(moved, unshardedTrace).Count > 0, "unsharded, the same rebalancing moves the shares (whole draws by the measured speeds)");
+            Check(Shares(split, shardedTrace).Count == 0, $"the sharded run's whole-draw shares stay even: {string.Join(" | ", Shares(split, shardedTrace))}");
+            Console.WriteLine($"    sharded: {string.Join(" | ", shardedTrace.Where(l => l.StartsWith("every pass's rows split", StringComparison.Ordinal)).DefaultIfEmpty("no row split (the ranks' speeds alike)"))}");
+            AssertClose(plain[0].Losses, split[0].Losses, 1e-5f, "the sharded run's losses against the unsharded run's (float32 summation order)");
+            Check(split[0].Weights.Length > 0, "the sharded run wrote its checkpoint");
+            AssertClose(plain[0].Weights, split[0].Weights, 1e-5f, $"the sharded run's checkpoint against the unsharded run's (largest gap {Gap(split[0].Weights, plain[0].Weights):G3})");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // Plan 23: a parameters-sharded run whose row shares are uneven splits every pass by rows (FineTuner.RowSplit), every rank
+    // running the same passes; each rank's loss is a mean over its own tokens and the reduction weights the ranks by their
+    // tokens, so the step's gradient is the whole batch's, as the even run's, but for float32 summation order.
+    private static void ClusterShardedRowShares(Device device)
+    {
+        string folder = TempFolder("cluster-sharded-rows");
+        try
+        {
+            string corpus = PretrainData("tokens.bin");
+            var unsharded = DpOptions() with { Collective = "naive" };
+            var even = unsharded with { Shard = ShardMode.Parameters };
+            var uneven = even with { RowShares = [3, 2, 1] };
+            PretrainingOptions Options(ICollectives cluster, ClusterOptions options) => DpPretraining(corpus, 3, cluster, options);
+            var unevenTrace = new List<string>();
+            var plain = DpRun(DpTopology(device, 3), unsharded, rank => DpPretrain(rank.Device, Options(rank.Collectives, unsharded), Path.Combine(folder, $"plain-{rank.Rank}")));
+            var shardedEven = DpRun(DpTopology(device, 3), even, rank => DpPretrain(rank.Device, Options(rank.Collectives, even), Path.Combine(folder, $"even-{rank.Rank}")));
+            var rows = DpRun(DpTopology(device, 3), uneven, rank => DpPretrain(rank.Device, Options(rank.Collectives, uneven), Path.Combine(folder, $"rows-{rank.Rank}"),
+                rank.Rank == 0 ? unevenTrace.Add : null));
+            var split = unevenTrace.Where(l => l.StartsWith("every pass's rows split by the ranks' row shares", StringComparison.Ordinal)).ToList();
+            Console.WriteLine($"    {string.Join(" | ", split)}; losses even {string.Join(", ", shardedEven[0].Losses)}, rows {string.Join(", ", rows[0].Losses)}; "
+                              + $"largest weight gap {Gap(shardedEven[0].Weights, rows[0].Weights):G3}");
+            Check(split.Count == 1 && split[0].Contains("rank 0 50%", StringComparison.Ordinal) && split[0].Contains("rank 2 17%", StringComparison.Ordinal),
+                $"every pass split by the row shares as set: {string.Join(" | ", split)}");
+            Check(shardedEven[0].Losses.SequenceEqual(plain[0].Losses), "the even sharded run is the unsharded run's bit for bit");
+            Check(rows.All(r => r.Losses.SequenceEqual(rows[0].Losses)), "every rank reports the same losses");
+            AssertClose(shardedEven[0].Losses, rows[0].Losses, 1e-5f, "the row-split run's losses against the even run's (float32 summation order)");
+            Check(rows[0].Weights.Length == shardedEven[0].Weights.Length && rows[0].Weights.Length > 0, "the row-split run wrote its whole checkpoint");
+            AssertClose(shardedEven[0].Weights, rows[0].Weights, 1e-5f, "the row-split run's checkpoint against the even run's: the same gradients, float32 summation order apart");
         }
         finally
         {

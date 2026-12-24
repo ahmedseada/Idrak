@@ -19,7 +19,10 @@ namespace Idrak.Networking.Abstractions;
 /// </summary>
 internal abstract class SyncCore : IGradientSync
 {
-    private double[] _shares;
+    // Each rank's share of a step's rows (IGradientSync.RowShares), rebalanced from the ranks' measured speeds (or fixed:
+    // ClusterOptions.RowShares); the shares of whole draws (Shares) are these, or even where EvenShares holds them so.
+    private double[] _rowShares;
+    private double[] _evenShares;
     private long _mark;
     private double _measuredTokens, _measuredSeconds;
     private long _nextExchange;
@@ -33,7 +36,8 @@ internal abstract class SyncCore : IGradientSync
         HostGradients = optimizer as IHostGradients;
         State = optimizer as IStatefulOptimizer;
         Values = new HostValues(collectives);
-        _shares = [.. DrawShares.Even(collectives.WorldSize)];
+        _evenShares = [.. DrawShares.Even(collectives.WorldSize)];
+        _rowShares = FixedShares(collectives.WorldSize) ?? _evenShares;
         _nextExchange = FirstExchange;
         for (int i = 0; i < Parameters.Count; i++)
         {
@@ -51,7 +55,21 @@ internal abstract class SyncCore : IGradientSync
 
     public IReadOnlyList<Tensor> Parameters { get; }
 
-    public IReadOnlyList<double> Shares => _shares;
+    public IReadOnlyList<double> Shares => EvenShares ? _evenShares : _rowShares;
+
+    public IReadOnlyList<double> RowShares => _rowShares;
+
+    // ClusterOptions.RowShares scaled to sum to 1 where it gives one share per rank of `world`, else null (measured).
+    private double[]? FixedShares(int world)
+    {
+        if (Options.RowShares is not { } shares || shares.Count != world || shares.Any(s => !(s > 0)))
+        {
+            return null;
+        }
+
+        double sum = shares.Sum();
+        return [.. shares.Select(s => s / sum)];
+    }
 
     protected Optimizer Optimizer { get; }
 
@@ -77,7 +95,7 @@ internal abstract class SyncCore : IGradientSync
 
     protected int World => Collectives.WorldSize;
 
-    private long FirstExchange => Options.RebalanceSteps > 0 ? 1 + Options.RebalanceSteps : long.MaxValue;
+    private long FirstExchange => Options.RebalanceSteps > 0 && Options.RowShares is null ? 1 + Options.RebalanceSteps : long.MaxValue;
 
     public void Start()
     {
@@ -266,7 +284,8 @@ internal abstract class SyncCore : IGradientSync
     /// </summary>
     protected virtual void Rejoin(int holder)
     {
-        _shares = [.. DrawShares.Even(World)];
+        _evenShares = [.. DrawShares.Even(World)];
+        _rowShares = FixedShares(World) ?? _evenShares;
         (StepsInGroup, _measuredTokens, _measuredSeconds, _mark, _nextExchange) = (0, 0, 0, 0, FirstExchange);
         if (World == 1)
         {
@@ -327,22 +346,16 @@ internal abstract class SyncCore : IGradientSync
         }
     }
 
-    // Whether every rank keeps an even share of each step's rows whatever its speed: a run whose ranks must do the same
-    // work, each forward and backward a collective of its own (parameters sharded: every module's weights gathered).
+    // Whether every rank keeps an even share of each step's whole draws whatever its speed: a run whose ranks must do the
+    // same work, each forward and backward a collective of its own (parameters sharded: every module's weights gathered).
+    // Its row shares (RowShares) still follow the ranks' speeds, for a trainer that splits every pass by rows.
     protected virtual bool EvenShares => false;
 
     // Each rank's tokens per second over the steps since the last exchange, summed into one list every rank holds; the
-    // shares follow them unless the ranks are within the tolerance of each other (then equal, so noise moves no rows).
-    // With even shares (EvenShares, alike on every rank) the shares stay even and nothing is exchanged.
+    // row shares follow them unless the ranks are within the tolerance of each other (then equal, so noise moves no rows),
+    // and the shares with them, except where they stay even (EvenShares, alike on every rank).
     private void Rebalance()
     {
-        if (EvenShares)
-        {
-            _shares = [.. DrawShares.Even(World)];
-            _nextExchange = long.MaxValue;
-            return;
-        }
-
         var rates = new float[World];
         rates[Collectives.Rank] = _measuredTokens > 0 && _measuredSeconds > 0 ? (float)(_measuredTokens / _measuredSeconds) : 0f;
         Values.AllReduce(rates);
@@ -356,12 +369,12 @@ internal abstract class SyncCore : IGradientSync
 
         if (fastest / slowest - 1 <= Options.RebalanceTolerance)
         {
-            _shares = [.. DrawShares.Even(World)];
+            _rowShares = _evenShares;
             return;
         }
 
         double sum = rates.Sum(r => (double)r);
-        _shares = [.. rates.Select(r => r / sum)];
+        _rowShares = [.. rates.Select(r => r / sum)];
     }
 
     // Starting values compared across the ranks: each parameter's SHA-256 (its first 64 bits, as four 16-bit whole numbers

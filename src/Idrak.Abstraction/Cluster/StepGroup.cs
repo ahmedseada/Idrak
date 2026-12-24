@@ -86,3 +86,20 @@ public interface IShardedHostValueCollectives : IHostValueCollectives
     /// </summary>
     bool TryAllGather(Span<float> values, ReadOnlySpan<int> counts);
 }
+
+/// <summary>
+/// Host-value collectives that gather pieces of uneven length onto one rank with point-to-point messages (each rank sends
+/// its piece to the root only, so no other rank receives or holds the others' pieces): the library's over a transport, and
+/// a simulated rank over them. <see cref="Gathers.Gather"/> asks <c>is IGatherHostValueCollectives</c> and falls back to an
+/// all-gather where the collectives have no point-to-point (a plug-in's collectives on device storage). Each method
+/// returns false when it cannot this time, as those of <see cref="IHostValueCollectives"/> do.
+/// </summary>
+public interface IGatherHostValueCollectives : IHostValueCollectives
+{
+    /// <summary>
+    /// Gathers every rank's piece (<paramref name="counts"/> values each, in rank order) into <paramref name="all"/> on
+    /// rank <paramref name="root"/>: <paramref name="piece"/> holds this rank's (counts[Rank] values); <paramref name="all"/>
+    /// (the counts' sum) on the root, empty elsewhere.
+    /// </summary>
+    bool TryGather(ReadOnlySpan<float> piece, ReadOnlySpan<int> counts, Span<float> all, int root);
+}

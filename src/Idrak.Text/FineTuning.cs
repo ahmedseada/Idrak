@@ -1411,15 +1411,78 @@ public static class FineTuner
         return store.Names.ToDictionary(n => n, n => new OptimizerStateValue(store.ShapeOf(n), store.Read(n)), StringComparer.Ordinal);
     }
 
-    // This rank's share of a step's batches (by the ranks' shares: draws k·W + r while they are equal), and the step's
-    // totals over every rank for a loss of one's own; a change of the shares is traced.
+    // This rank's share of a step's batches (by the ranks' shares: draws k·W + r while they are equal; where the ranks must
+    // run the same passes and their row shares are uneven, every pass split by rows: RowSplit), and the step's totals over
+    // every rank for a loss of one's own; a change of the shares is traced.
     internal static List<Batch> Share(List<Batch> global, IReadOnlyList<TrainingSequence> train, IGradientSync sync, StepRunner runner, Action<string>? trace)
     {
         var sizes = global.Select(b => (long)b.Sequences.Sum(i => train[i].TrainedTokens)).ToArray();
-        var owners = DrawShares.Owners(sizes, sync.Shares);
         runner.StepTotals = ((float)Math.Max(1, sizes.Sum()), global.Sum(b => b.Sequences.Count()));
+        if (runner.Custom is not { Pairs: true } && RowSplit(global, sync) is { } split)
+        {
+            runner.TraceShares(trace, rows: true);
+            return split;
+        }
+
+        var owners = DrawShares.Owners(sizes, sync.Shares);
         runner.TraceShares(trace);
         return [.. global.Where((_, i) => owners[i] == sync.Rank)];
+    }
+
+    /// <summary>
+    /// This rank's passes of a step whose ranks must run the same passes while their row shares are uneven (a
+    /// parameters-sharded run: <see cref="IGradientSync.RowShares"/> apart from <see cref="IGradientSync.Shares"/>, which
+    /// stay even): the rows of the step's micro-batches <paramref name="global"/> in order, split by the row shares
+    /// (<see cref="DrawShares.Rows"/>: rank r the rows after ranks 0 to r − 1's), cut into as many passes as the rank with
+    /// the most rows needs at the micro-batches' rows a pass, but no more than the rank with the fewest rows has (no rank
+    /// runs an empty pass), each rank's rows spread as evenly over them; a pass keeps its rows' packing and the positions of
+    /// the longest micro-batch they came from. The step's gradient is the whole batch's (each rank's loss over its own
+    /// tokens, the reduction weighting the ranks by their tokens, as with whole draws), within float32 summation order.
+    /// Null where the ranks draw whole batches (the row shares are the shares) or the step has fewer rows than ranks.
+    /// </summary>
+    internal static List<Batch>? RowSplit(IReadOnlyList<Batch> global, IGradientSync sync)
+    {
+        var shares = sync.RowShares;
+        int world = shares.Count;
+        if (ReferenceEquals(shares, sync.Shares) || shares.All(s => s == shares[0]) || world != sync.WorldSize)
+        {
+            return null;
+        }
+
+        var rows = new List<(int[] Row, int Length, bool Packed)>();
+        foreach (var batch in global)
+        {
+            foreach (var row in batch.Rows)
+            {
+                rows.Add((row, batch.Length, batch.Packed));
+            }
+        }
+
+        if (rows.Count < world)
+        {
+            return null;
+        }
+
+        var counts = DrawShares.Rows(rows.Count, shares);
+        int perPass = Math.Max(1, global.Max(b => b.Rows.Length));
+        int passes = Math.Max(1, Math.Min((counts.Max() + perPass - 1) / perPass, counts.Min()));
+        int start = 0;
+        for (int r = 0; r < sync.Rank; r++)
+        {
+            start += counts[r];
+        }
+
+        int own = counts[sync.Rank], at = start;
+        var mine = new List<Batch>(passes);
+        for (int pass = 0; pass < passes; pass++)
+        {
+            int size = own / passes + (pass < own % passes ? 1 : 0);
+            var piece = rows.GetRange(at, size);
+            at += size;
+            mine.Add(new Batch([.. piece.Select(p => p.Row)], piece.Max(p => p.Length), piece.All(p => p.Packed)));
+        }
+
+        return mine;
     }
 
     // The mean loss per trained token of `sequences` over every rank: each rank evaluates the sequences k·W + r, and the
@@ -1494,20 +1557,22 @@ public static class FineTuner
         public (float Tokens, int Sequences)? StepTotals { get; set; }
 
         /// <summary>Traces the ranks' shares of a step when they changed (measured from their speeds).</summary>
-        public void TraceShares(Action<string>? trace)
+        public void TraceShares(Action<string>? trace, bool rows = false)
         {
-            if (sync is null || ReferenceEquals(_tracedShares, sync.Shares) || _tracedShares is not null && _tracedShares.SequenceEqual(sync.Shares))
+            var shares = sync is null ? null : rows ? sync.RowShares : sync.Shares;
+            if (shares is null || ReferenceEquals(_tracedShares, shares) || _tracedShares is not null && _tracedShares.SequenceEqual(shares))
             {
-                _tracedShares = sync?.Shares;
+                _tracedShares = shares;
                 return;
             }
 
             bool first = _tracedShares is null;
-            _tracedShares = sync.Shares;
-            if (!first || sync.Shares.Distinct().Count() > 1)
+            _tracedShares = shares;
+            if (!first || shares.Distinct().Count() > 1)
             {
-                trace?.Invoke("rows split by the ranks' measured speeds: "
-                              + string.Join(", ", sync.Shares.Select((share, r) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"rank {r} {share * 100:F0}%"))));
+                trace?.Invoke((rows ? "every pass's rows split by the ranks' row shares (the same passes on every rank): "
+                                  : "rows split by the ranks' measured speeds: ")
+                              + string.Join(", ", shares.Select((share, r) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"rank {r} {share * 100:F0}%"))));
             }
         }
 
@@ -2328,6 +2393,9 @@ public static class FineTuner
     internal sealed class CustomLoss(IFineTuningLoss loss, bool pairs, IDistillationTeacher? teacher = null)
     {
         private readonly IFineTuningLoss _loss = Checked(loss, pairs, teacher);   // what the loss needs, checked once before any step
+
+        /// <summary>Whether the batches hold preference pairs (a pair's rows stay in one pass: no row split).</summary>
+        internal bool Pairs => pairs;
 
         // The reference log-probabilities, by the place of their sequence in the list the batches index (a run's sequences,
         // or a session step's): each place reads the values of its list's first place holding an equal sequence (the same

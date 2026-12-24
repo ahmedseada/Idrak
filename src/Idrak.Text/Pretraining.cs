@@ -582,8 +582,12 @@ public static partial class Pretrainer
                         int imageTokens = drawn.Sum(q => q.Images.Sum(im => im.Tokens));
                         runner ??= new FineTuner.StepRunner(model, drawn, optimizer, tuning, Rows(options) * options.MaxLength, distillation, trace,
                             (long)Rows(options) * options.MaxLength, imageTokens, sync);
-                        var sequences = sync is null ? drawn : Share(drawn, sync, runner, trace);
-                        var batches = Batches(model, sequences, options);
+                        // Every pass split by rows where the ranks must run the same passes and their row shares are
+                        // uneven (FineTuner.RowSplit: the step's micro-batches, each rank its rows of every pass); else
+                        // this rank's whole draws, batched.
+                        var split = sync is null ? null : RowSplit(model, drawn, options, sync, runner, trace);
+                        var sequences = sync is null || split is not null ? drawn : Share(drawn, sync, runner, trace);
+                        var batches = split ?? Batches(model, sequences, options);
                         float rate = optimizer.LearningRate;
                         var watch = Stopwatch.StartNew();
                         int done = step;
@@ -751,6 +755,21 @@ public static partial class Pretrainer
         runner.StepTotals = ((float)Math.Max(1, sizes.Sum()), drawn.Count);
         runner.TraceShares(trace);
         return [.. drawn.Where((_, i) => owners[i] == sync.Rank)];
+    }
+
+    // This rank's passes where every pass is split by rows (FineTuner.RowSplit over the step's micro-batches), with the
+    // step's totals over every rank and the row shares traced; null where the ranks draw whole sequences.
+    private static List<FineTuner.Batch>? RowSplit(PretrainedModel model, List<TrainingSequence> drawn, PretrainingOptions options, IGradientSync sync,
+        FineTuner.StepRunner runner, Action<string>? trace)
+    {
+        if (ReferenceEquals(sync.RowShares, sync.Shares) || FineTuner.RowSplit(Batches(model, drawn, options), sync) is not { } split)
+        {
+            return null;
+        }
+
+        runner.StepTotals = ((float)Math.Max(1, drawn.Sum(q => (long)q.TrainedTokens)), drawn.Count);
+        runner.TraceShares(trace, rows: true);
+        return split;
     }
 
     // Rows of a micro-batch.

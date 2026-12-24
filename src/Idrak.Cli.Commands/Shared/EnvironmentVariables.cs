@@ -429,6 +429,7 @@ internal static class EnvironmentVariables
         new("IDRAK_CLUSTER_REBALANCE_EVERY", Cluster, "0 (the first warm steps only)", "Re-measure each rank's speed and re-split the batch every this many steps", ClusterRun),
         new("IDRAK_CLUSTER_REBALANCE_STEPS", Cluster, "3", "Warm steps each rank times before a step's rows are split by the ranks' measured speeds; 0 keeps equal splits", ClusterRun),
         new("IDRAK_CLUSTER_REBALANCE_TOLERANCE", Cluster, "0.1", "How far apart the ranks' measured speeds may be (fastest over slowest, minus 1) and still split equally", ClusterRun),
+        new("IDRAK_CLUSTER_ROW_SHARES", Cluster, "measured (IDRAK_CLUSTER_REBALANCE_STEPS)", "Each rank's share of a step's rows set by hand (\"3,2,2,1\", scaled to sum to 1); with IDRAK_CLUSTER_SHARD=parameters every pass's rows split so", ClusterRun),
         new("IDRAK_CLUSTER_GRADIENT_SYNC", Cluster, "local-sgd with IDRAK_CLUSTER_LOCAL_SGD, else all-reduce", "How gradients are kept in step across the ranks (all-reduce or local-sgd)", ClusterRun),
         new("IDRAK_CLUSTER_START", Cluster, "broadcast", "broadcast or check: rank 0's starting values sent to every rank, or every rank's hash compared", ClusterRun),
         new("IDRAK_CLUSTER_SHARD", Cluster, "none", "none, optimizer, gradients or parameters: the state split across ranks (ZeRO-style)", ClusterRun),
