@@ -442,9 +442,9 @@ internal abstract partial class Tests
               && HipBackend.DecodeSplitCandidates(4, 256, 64, 1, 65535, splitCounts) == 1
               && HipBackend.DecodeSplitVariant("attention_spans_f32", default, 100, logSumExp: true, tables: true) == 6 + 16 + 32
               && HipBackend.DecodeSplitVariant("attention_decode_f32", new AttentionVariant(50, 0f), 100, logSumExp: false) == 8
-              && HipBackend.SplitKey(38, 6, 1500, 64, tables: true) == new TuneKey(TuneOp.DecodeSplits, 38, Idrak.Gpu.TuneSizes.Class(6), Idrak.Gpu.TuneSizes.Class(1500), 64)
-              && HipBackend.SplitKey(0, 4, 1792, 64, tables: false).B == 1792,
-            "the split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid; a split's key: its kernel's variant (a window, the log-sum-exp, tables), over tables the key rows' class");
+              && HipBackend.SplitKey(38, 6, 1500, 64) == new TuneKey(TuneOp.DecodeSplits, 38, Idrak.Gpu.TuneSizes.Class(6), Idrak.Gpu.TuneSizes.Class(1500), 64)
+              && HipBackend.SplitKey(0, 4, 1792, 64).B == 1792 && HipBackend.SplitKey(0, 4, 1800, 64).B == 2048,
+            "the split counts measured among: the ladder's and the formula's as the shape gives them, each once, ascending, within the device's grid; a split's key: its kernel's variant (a window, the log-sum-exp, tables), the positions' class (decoding's capacity and the key rows over tables alike)");
         Span<int> withDeep = stackalloc int[16];
         int plainCounts = HipBackend.DecodeSplitCandidates(4, 1792, 64, 4, 65535, withDeep);
         Check(withDeep[..HipBackend.DeepSplitCandidates(withDeep, plainCounts)].SequenceEqual([1, 2, 3, 4, 7, 65, 66, 67, 68, 71])

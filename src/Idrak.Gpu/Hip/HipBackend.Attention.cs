@@ -13,8 +13,10 @@ namespace Idrak.Gpu.Hip;
 // grid) blocks; the kernels walk the rows grid-stride, rule 84) and, for few rows over many keys, a split of its keys
 // in grid y (rule 81): at most 64 splits and 4,096 blocks, chunks of whole tiles. Decoding's split count (the decoding
 // kernels, and the span kernels of a cache of stored rows causal from the position) is measured per shape on the device
-// as CUDA's and Vulkan's are (TuneOp.DecodeSplits: the kernel, the rows' class, the capacity, the head size; timed over a
-// full cache, a tie re-timed in the real pass; a float16 cache's head of a multiple of 8 up to 256 measures each count with
+// as CUDA's and Vulkan's are (TuneOp.DecodeSplits: the kernel, the rows' class, the capacity's class, the head size; timed
+// over a full cache, a tie re-timed in the real pass; a class not measured yet, while nothing can be measured (a profile,
+// a recording), the nearest measured capacity class's within ComputeResources.TuningNeighbourOctaves, lent until its
+// own is measured; a float16 cache's head of a multiple of 8 up to 256 measures each count with
 // attention_decode_h and with attention_decode_h_deep, its deep loads, under a key of its own, IDRAK_HIP_HIDE's
 // attention.deep leaving the deep form out), and so is the split count of attention over tables of ranges (the span
 // kernels over their real tables, keyed by the key rows' class), where IDRAK_HIP_ATTENTION_SPLIT does not give the
@@ -229,10 +231,35 @@ internal sealed unsafe partial class HipBackend
 
     /// <summary>
     /// A split's key (TuneOp.DecodeSplits): the kernel's variant (<see cref="DecodeSplitVariant"/>), the rows' class, the
-    /// positions (over tables their class, a prompt's key rows following the data) and the head size.
+    /// positions' class (decoding's capacity as a cache grows, over tables a prompt's key rows: as CUDA's and Vulkan's key
+    /// them) and the head size. A record a file keeps under an exact capacity reads as its class's (HipTuningTable.TryKnown).
     /// </summary>
-    internal static TuneKey SplitKey(int variant, int rows, int positions, int dim, bool tables) =>
-        new(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), tables ? TuneSizes.Class(positions) : positions, dim);
+    internal static TuneKey SplitKey(int variant, int rows, int positions, int dim) =>
+        new(TuneOp.DecodeSplits, variant, TuneSizes.Class(rows), TuneSizes.Class(positions), dim);
+
+    /// <summary>
+    /// The split count decoding takes for <paramref name="key"/> without measuring it, into <paramref name="known"/>: its
+    /// capacity class's own (measured, kept, or read from a file's record of an exact capacity in the class); where nothing
+    /// can be measured now (<paramref name="canMeasure"/> false: a profile, a graph's recording), a lent one, the nearest
+    /// measured capacity class's within ComputeResources.TuningNeighbourOctaves (HipTuningTable.TryLend). False where the
+    /// key is to be measured (a lent count dropped first, so the measurement replaces it) or, with nothing to lend while it
+    /// cannot be, where the formula's count stands.
+    /// </summary>
+    internal static bool DecodeSplitKnown(HipTuningTable table, TuneKey key, bool canMeasure, Func<int, int>? turn, out int known)
+    {
+        if (table.TryKnown(key, SplitCounts, out known, out bool lent, turn))
+        {
+            if (!lent || !canMeasure)
+            {
+                return true;
+            }
+
+            table.DropLent(key);                                               // measured now: its own replaces the neighbour's
+            return false;
+        }
+
+        return !canMeasure && table.TryLend(key, SplitCounts, out known);
+    }
 
     // The split for `launch`, decoding's or over tables (`formula`: IDRAK_HIP_ATTENTION_SPLIT's, or 512 positions a
     // split): the forced count (DecodeSplits), the setting's where it is given, else the count measured for the shape
@@ -257,8 +284,8 @@ internal sealed unsafe partial class HipBackend
             return formula;
         }
 
-        var key = SplitKey(variant + (launch.Deep is null ? 0 : DeepVariant), launch.Rows, launch.Positions, launch.Dim, launch.PositionArgument < 0);
-        if (Tuning.TryKnown(key, SplitCounts, out int known, Turn))
+        var key = SplitKey(variant + (launch.Deep is null ? 0 : DeepVariant), launch.Rows, launch.Positions, launch.Dim);
+        if (DecodeSplitKnown(Tuning, key, CanMeasure, Turn, out int known))
         {
             deep = known > DeepSplit && launch.Deep is not null;
             var split = AttentionSplitsOf(launch.Rows, launch.Positions, launch.Dim, known > DeepSplit ? known - DeepSplit : known);

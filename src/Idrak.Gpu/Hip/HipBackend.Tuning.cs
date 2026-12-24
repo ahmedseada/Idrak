@@ -672,10 +672,18 @@ internal sealed class HipTuningTable
     /// <paramref name="widen"/>: over 0 for a very large stored product (HipBackend.RowsLending), whose rows classes past
     /// 8 are lent from classes past 8 within this many times the reach; 0 for every other key.
     /// </summary>
-    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null, double widen = 0)
+    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, Func<int, int>? turn = null, double widen = 0) =>
+        TryKnown(key, candidates, out value, out _, turn, widen);
+
+    /// <summary>
+    /// <see cref="TryKnown(TuneKey, ReadOnlySpan{int}, out int, Func{int, int}?, double)"/>, and whether the choice is lent
+    /// (<paramref name="lent"/>: a neighbour class's, not the key's own). A decoding split's key (TuneOp.DecodeSplits) none
+    /// measured reads a file's record of an exact capacity in its class (the keys before capacities were classed).
+    /// </summary>
+    internal bool TryKnown(TuneKey key, ReadOnlySpan<int> candidates, out int value, out bool lent, Func<int, int>? turn = null, double widen = 0)
     {
         int code = 0;
-        bool lent = false;
+        lent = false;
         string? resumed = null;
         lock (_gate)
         {
@@ -683,6 +691,7 @@ internal sealed class HipTuningTable
             {
                 if (!HipRetimes.IsCode(value))
                 {
+                    lent = value >= 0 && (value & Lent) != 0;
                     value = value >= 0 ? value & ~Lent : value;
                     return candidates.Contains(value);
                 }
@@ -713,6 +722,12 @@ internal sealed class HipTuningTable
                     }
 
                     code = held;
+                }
+
+                if (code == 0 && key.Op == TuneOp.DecodeSplits && ExactCapacityLocked(key, out value) && candidates.Contains(value))
+                {
+                    _tuned[key] = value;                                        // an exact capacity's record, measured in this class
+                    return true;
                 }
 
                 if (code == 0 && candidates.Length > 1 && NearestLocked(key, candidates, widen, out value))
@@ -875,6 +890,91 @@ internal sealed class HipTuningTable
 
     /// <summary>Tests: a re-opened tie's save made on the thread that asks it, so a test reads the file after.</summary>
     internal bool SaveInline { get; init; }
+
+    /// <summary>
+    /// The nearest measured capacity class's split count for decoding's <paramref name="key"/> (TuneOp.DecodeSplits, its B
+    /// the capacity's class), within ComputeResources.TuningNeighbourOctaves of it and one of <paramref name="candidates"/>:
+    /// lent (kept with <see cref="Lent"/> on, never saved, exported or lent on) until the key's own is measured; the
+    /// nearer of two the same distance apart the smaller class's. For a decoding step that cannot measure (a profile, a
+    /// graph's recording), so a capacity the cache grew to takes its neighbour's choice instead of the formula's.
+    /// </summary>
+    internal bool TryLend(TuneKey key, ReadOnlySpan<int> candidates, out int value)
+    {
+        value = 0;
+        double reach = ComputeResources.TuningNeighbourOctaves;
+        if (reach <= 0 || key.Op != TuneOp.DecodeSplits || key.B <= 0)
+        {
+            return false;
+        }
+
+        var classes = new List<int>();
+        TuneSizes.ClassesWithin(key.B, reach, classes);
+        bool found = false;
+        lock (_gate)
+        {
+            var persisted = PersistedLocked();                                  // the file's choices, its open ties with them
+            double best = double.MaxValue;
+            foreach (int c in classes)
+            {
+                var near = key with { B = c };
+                if (near == key || !(_tuned.TryGetValue(near, out int stored) || persisted.TryGetValue(near, out stored) || ExactCapacityLocked(near, out stored))
+                    || stored >= 0 && (stored & Lent) != 0)
+                {
+                    continue;                                                   // none there, or a lent one (never lent on)
+                }
+
+                int choice = HipRetimes.IsCode(stored) ? Retimes.Standing(stored) : stored;
+                double distance = Math.Abs(Math.Log2(c / (double)key.B));
+                if (distance <= reach && distance < best && candidates.Contains(choice))
+                {
+                    (best, value, found) = (distance, choice, true);
+                }
+            }
+
+            if (found)
+            {
+                _tuned[key] = value | Lent;
+            }
+        }
+
+        if (found && HipBackend.LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (lent by the nearest measured capacity class, not saved, until its own is measured) -> {value}"));
+        }
+
+        return found;
+    }
+
+    /// <summary>Forgets <paramref name="key"/>'s lent choice (a measurement of its own is about to replace it); nothing where its choice is its own.</summary>
+    internal void DropLent(TuneKey key)
+    {
+        lock (_gate)
+        {
+            if (_tuned.TryGetValue(key, out int value) && value >= 0 && (value & Lent) != 0)
+            {
+                _tuned.Remove(key);
+            }
+        }
+    }
+
+    // A file's record of decoding's split under an exact capacity in `key`'s capacity class (the keys before capacities
+    // were classed: TuneOp.DecodeSplits, the same fields but B, its capacity's class key.B): the largest such capacity's.
+    // Under the table's lock.
+    private bool ExactCapacityLocked(TuneKey key, out int value)
+    {
+        value = 0;
+        int most = -1;
+        foreach (var (stored, choice) in _persisted ?? [])
+        {
+            if (stored.Op == TuneOp.DecodeSplits && stored.B != key.B && stored.B > most && TuneSizes.Class(stored.B) == key.B && stored with { B = key.B } == key)
+            {
+                (most, value) = (stored.B, choice);
+            }
+        }
+
+        return most >= 0;
+    }
 
     /// <summary>
     /// Whether <paramref name="key"/>'s record holds a tie the pass still re-times, undecided (HipBackend.SplitArmOpen: a

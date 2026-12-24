@@ -1145,7 +1145,7 @@ internal abstract partial class Tests
                     return y.ToArray();
                 }
 
-                var key = HipBackend.SplitKey(HipBackend.DecodeSplitVariant("attention_spans_f32", default, keyRows, lse, tables: true), heads * rows, keyRows, dim, tables: true);
+                var key = HipBackend.SplitKey(HipBackend.DecodeSplitVariant("attention_spans_f32", default, keyRows, lse, tables: true), heads * rows, keyRows, dim);
                 double measured = RelativeRms(Spans(), expected);
                 Check(hip.Tuning.TryKnown(key, counts, out int chosen), $"the split over tables{(lse ? " with the log-sum-exp" : "")}: known after its first call");
                 long count = Backend.TuningMeasurements;
