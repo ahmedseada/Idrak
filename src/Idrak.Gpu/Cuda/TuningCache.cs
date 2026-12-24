@@ -300,9 +300,12 @@ internal static class TuningCache
 
     /// <summary>
     /// The library build: its version without a development build's time stamp (the commit stays when the build records
-    /// it), and a hash of the generated kernels, so a build with changed kernels measures again.
+    /// it), a hash of the generated kernels, so a build with changed kernels measures again, and, with
+    /// <paramref name="generators"/>, the digest of the code that generates the kernels made per type at their first use
+    /// (<see cref="GeneratorDigest"/>: the described and generation modules, which the first hash does not hold), so an
+    /// uncommitted build whose generators changed reads no choices measured with other kernels either.
     /// </summary>
-    internal static string LibraryBuild(string kernels)
+    internal static string LibraryBuild(string kernels, params Type[] generators)
     {
         string version = typeof(TuningCache).Assembly
             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
@@ -315,8 +318,18 @@ internal static class TuningCache
         }
 
         string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(kernels)))[..16];
-        return $"{version}; kernels {hash}";
+        return generators.Length == 0 ? $"{version}; kernels {hash}" : $"{version}; kernels {hash}; generators {GeneratorDigest(generators)}";
     }
+
+    /// <summary>
+    /// The fingerprint of the kernel generators <paramref name="roots"/> (Idrak.Abstraction's CpuCode: the IL of their
+    /// methods and of every method they reach in their namespaces, each token written as what it names and the compiler's
+    /// numbering left out, 16 hex digits): it changes where the generators' code changes, and nowhere else (the same for
+    /// every run of a build and for a rebuild of the same source; a development build's time stamp, which moves the
+    /// assembly's version id at every build, is not in it). Made once a build: kept in the CPU's choices file for the
+    /// modules' builds.
+    /// </summary>
+    internal static string GeneratorDigest(params Type[] roots) => Idrak.Abstraction.Devices.Cpu.CpuCode.Of(roots);
 
     private static string OneLine(string text) => text.Replace('\n', ' ').Replace('\r', ' ').Trim();
 }

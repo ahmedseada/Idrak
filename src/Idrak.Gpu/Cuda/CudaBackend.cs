@@ -502,7 +502,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             throw new CudaException($"{Marshal.PtrToStringAnsi((IntPtr)name)} cannot run the Idrak kernels: {tooLarge}.");
         }
 
-        _kernelsBuild = TuningCache.LibraryBuild(main.Text);
+        _kernelsBuild = TuningCache.LibraryBuild(main.Text, typeof(PtxKernels), typeof(DescribedPlan));   // (the per-type kernels' generators too)
         IntPtr module = LoadLibraryModule(main, "the Idrak kernels", out bool dependentModule);
         CudaFunction Fn(string kernel) => CudaFunction.Of(module, kernel, -1, dependentModule);
 

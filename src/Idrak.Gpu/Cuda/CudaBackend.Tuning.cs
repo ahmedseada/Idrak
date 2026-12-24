@@ -245,7 +245,9 @@ internal sealed unsafe partial class CudaBackend
 
     /// <summary>What the cache file of this CUDA device belongs to (tests and diagnostics).</summary>
     // The device (its compute capability as the backend runs it), the driver (its CUDA version, the highest PTX ISA it
-    // takes), and the kernels: the build, the main module's hash, and the PTX ISA, target and features the modules are
+    // takes), and the kernels: the build, the main module's hash, the digest of the per-type modules' generators
+    // (TuningCache.GeneratorDigest of PtxKernels and DescribedPlan: an uncommitted build whose described or generation
+    // kernels changed reads no choice made with the others), and the PTX ISA, target and features the modules are
     // generated and loaded at (IDRAK_CUDA_HIDE's lowering among them), and the precision gate's share where it is not the
     // default (ProductPrecision.ShareNote: x's digits and the lanes offered): choices and proofs made with other kernels are not read.
     // The token loop (CudaFeatures.GraphLoop), the digits' writers (CudaFeatures.XWriters: the same digits, each
