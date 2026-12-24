@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak;
+using Idrak.Abstraction.Diagnostics;
 using Idrak.Gpu.Cuda;
 
 // CUDA's words lanes (PtxKernels.RowsForm.Words): a few rows' products over the integer lane's int8s, four values a word
@@ -69,6 +70,106 @@ internal abstract partial class Tests
             Check(words == 8, $"{name}: the words lanes among {M} rows' ways, staged and direct by split: {words} of {ways}");
             Check(wide == (plan.WideReason is null ? 4 : 0), $"{name}: the wide lanes among {M} rows' ways, direct by split, where the wide reading holds ({plan.WideReason ?? "it does"}): {wide} of {ways}");
             Check(proved.Outcome == ProofOutcome.Agrees, $"{name}: StoredReference {proved.Outcome}: {proved.Difference}");
+        }
+    }
+
+    // A decoding step's measured route over a type the wide form reads (CudaBackend.MeasureRouted, few rows).
+    internal static void CudaRowsWideRoute(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            return;                                                              // CUDA's few rows' route
+        }
+
+        if ((cuda.Limits.Features & CudaFeatures.RowsWide) == 0 || cuda.Limits.WideOwnSizes)
+        {
+            Skip($"the wide form is hidden or measured at its own sizes here ({cuda.Limits.Lowered})");
+        }
+
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning;
+        try
+        {
+            CudaBackend.PersistTuning = false;                                   // measure here, whatever an earlier run kept
+            CudaBackend.Autotune = true;
+            int seed = 0x3058, checkedTypes = 0;
+            foreach (string name in (string[])["q4_k", "q8_0"])
+            {
+                var type = BuiltInTypes.All.Types.First(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (!cuda.Reads(type.Description) || cuda.DescribedOf(type.Description) is not { } plan || plan.WideReason is not null)
+                {
+                    Console.WriteLine($"  {name}: no wide form ({(cuda.DescribedOf(type.Description) is { } p ? p.WideReason : "not read")})");
+                    continue;
+                }
+
+                cuda.ForgetTuning();
+                const int N = 512, K = 2048;
+                var random = new Random(seed++);
+                float[] values = [.. Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+                float[] xs = [.. Enumerable.Range(0, K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+                using var weight = Tensor.Stored(type, values, [N, K], device);
+                using var cpuWeight = Tensor.Stored(type, values, [N, K], Device.Cpu);
+                using var cx = Tensor.From(xs, [1, K], Device.Cpu);
+                using var cy = Tensor.Empty([1, N], Device.Cpu);
+                Device.Cpu.Backend.StoredMatMul(cx.Storage, cpuWeight.Storage, cy.Storage, 1, N, K);
+                float[] want = cy.ToArray();
+                var routes = new RouteMeasurements();
+                void Product(string what)
+                {
+                    using var x = Tensor.From(xs, [1, K], device);
+                    using var y = Tensor.Empty([1, N], device);
+                    device.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, 1, N, K);
+                    AssertClose(want, y.ToArray(), 4e-2f * Math.Max(1f, want.Max(Math.Abs)), $"{name}: {what}: one row against the CPU");
+                }
+
+                using (Telemetry.Subscribe(routes))
+                {
+                    Product("measured");
+                    int measured = routes.All;
+                    var outer = routes.Outer;
+                    Console.WriteLine($"  {name}: the route's measurements {string.Join(", ", outer)} lanes ({measured} with the sizes)");
+                    Check(outer.Count >= 2 && outer[1] >= 2 && outer.Skip(1).All(c => c <= outer[0] + 1),
+                        $"{name}: the other lanes first ({(outer.Count > 0 ? outer[0] : 0)}), then their winner and tie against the wide form: {string.Join(", ", outer)}");
+                    Product("asked again");
+                    Check(routes.All == measured, $"{name}: asked again, {routes.All - measured} measured");
+                }
+
+                checkedTypes++;
+            }
+
+            if (checkedTypes == 0)
+            {
+                Skip($"no type here takes the wide form on {device}");
+            }
+        }
+        finally
+        {
+            CudaBackend.Autotune = autotune;
+            CudaBackend.PersistTuning = persist;
+            cuda.ForgetTuning();
+        }
+    }
+
+    // The stored products' route measurements a hook sees: every one, and the candidates of those not inside another.
+    private sealed class RouteMeasurements : ITelemetryHook
+    {
+        public TelemetryLevel Levels => TelemetryLevel.Devices;
+
+        public int All { get; private set; }
+
+        public List<int> Outer { get; } = [];
+
+        public void OnTuning(in TuningCompleted e)
+        {
+            if (e.Operation != "ProductRoute")
+            {
+                return;
+            }
+
+            All++;
+            if (!e.Nested)
+            {
+                Outer.Add(e.Candidates);
+            }
         }
     }
 }

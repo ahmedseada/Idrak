@@ -1165,6 +1165,12 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool streamed = Streamed((long)(keyN > 0 ? keyN : n) * rowBytes);  // the whole product's weight, a slice measured or not
+        if (IsWideLane(lane) && !_limits.WideOwnSizes && WordsDirectOffered(plan, align, m, k))
+        {
+            // The wide form at its words direct sibling's sizes (the same split), measured as that lane's: the route measures
+            // the sibling among its other lanes (MeasureRouted), the wide form then once at its winner's split.
+            lane = DescribedWordsDirectLane + GenerationSplit(lane);
+        }
 
         bool few = m <= PtxKernels.TypedGemvRows[^1];
         var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), keyN > 0 ? keyN : n, k, 0, 0, plan.Owner!.KeyNumber);
@@ -1260,6 +1266,11 @@ internal sealed unsafe partial class CudaBackend
             output.Release();
         }
     }
+
+    // Whether the few rows' words direct lane has the shape's kernel (the wide form's sizes are its: RoutedSizes).
+    private bool WordsDirectOffered(DescribedPlan plan, int align, int m, int k) =>
+        m is > 0 and <= 8 && k % plan.PatternValues == 0 && Described(plan, align, k % 2 == 0) is { } functions
+        && GenerationOf(plan, align, k % 2 == 0, functions) is { } generation && generation.WordsDirect[DescribedFewVariant(m)] != null;
 
     // A rows lane (staged, direct, or a generation lane's) in sizes `z`.
     private bool RunSized(int lane, DescribedPlan plan, Storage x, Storage w, Storage y, int m, int n, int k, PtxKernels.RowsSizes z) =>
@@ -2573,7 +2584,29 @@ internal sealed unsafe partial class CudaBackend
         try
         {
             int[] measured = candidates;
-            if (key.Variant == RouteVariant && m > PtxKernels.TypedGemvRows[^1] && candidates.Count(SizedLane) > 1)
+            if (key.Variant == RouteVariant && m <= PtxKernels.TypedGemvRows[^1] && !_limits.WideOwnSizes && candidates.Any(IsWideLane))
+            {
+                // A few rows' route with the wide form (RowsForm.Wide): the other lanes first, each at its measured sizes (a key
+                // of their own, WideScreenVariant; their tie, widened as a step's, handed back: Replayed.HandsBack), then their
+                // winner and tie against the wide form at the winner's split (WideAgainst), at its words direct sibling's sizes
+                // (RoutedSizes: measured among the others), in the route's key, its tie re-timed in the step. Measured among the
+                // others, each of the wide form's splits searched sizes of its own on every such key of a cold fill, for the one
+                // split kept.
+                int[] others = [.. candidates.Where(c => !IsWideLane(c))];
+                var tie = new List<int>();
+                var screen = ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k, sized: true, keyN: n), spacer, m);
+                int winner = others.Length == 1 ? others[0] : Tune(key with { Variant = WideScreenVariant }, others, 0,
+                    c => RunRouted(c, plan, x, w, o, m, rows, k, sized: true, keyN: n), cold: true, before: spacer, replay: screen is null ? null : screen with { HandsBack = true },
+                    tied: tie);
+                int wide = WideAgainst(winner, candidates);
+                measured = [.. (tie.Count > 1 ? tie : [winner]), .. (wide >= 0 ? [wide] : Array.Empty<int>())];
+                if (measured.Length == 1)
+                {
+                    KeepChosen(key, winner);                                // the route's choice: no wide form at its split
+                    return winner;
+                }
+            }
+            else if (key.Variant == RouteVariant && m > PtxKernels.TypedGemvRows[^1] && candidates.Count(SizedLane) > 1)
             {
                 var tie = new List<int>();
                 var screen = ProductReplay([w], (c, ws) => RunRouted(c, plan, x, ws[0], o, m, rows, k), spacer, m);
@@ -2596,8 +2629,31 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    // The stored product's route key's variant, and its screen's at the module's sizes (MeasureRouted).
-    private const int RouteVariant = 6000, ScreenVariant = 6002;
+    // The stored product's route key's variant, its screen's at the module's sizes, and a few rows' other lanes' before the
+    // wide form (MeasureRouted).
+    private const int RouteVariant = 6000, ScreenVariant = 6002, WideScreenVariant = 6003;
+
+    /// <summary>
+    /// The wide form's lane a few rows' route measures against its other lanes' winner (MeasureRouted): the wide form at
+    /// the winner's split where the winner is a rows product (the rows, direct and generation lanes: their split the warps
+    /// a group of rows takes) and that lane is among the candidates, else −1 (no head to head).
+    /// </summary>
+    internal static int WideAgainst(int winner, ReadOnlySpan<int> candidates)
+    {
+        int split = winner switch
+        {
+            _ when IsWideLane(winner) => -1,
+            _ when IsGenerationLane(winner) => GenerationSplit(winner),
+            >= DescribedDirectLane and < DescribedDirectLane + 4 => winner - DescribedDirectLane,
+            >= DescribedRowsLane and < DescribedRowsLane + 4 => winner - DescribedRowsLane,
+            _ => -1,
+        };
+
+        return split >= 0 && candidates.Contains(DescribedWideDirectLane + split) ? DescribedWideDirectLane + split : -1;
+    }
+
+    /// <summary>The lanes WideAgainst reads (tests): the rows lane's, the direct lane's, the words direct lane's and the wide form's first.</summary>
+    internal static (int Rows, int Direct, int WordsDirect, int Wide) WideLanesForTests => (DescribedRowsLane, DescribedDirectLane, DescribedWordsDirectLane, DescribedWideDirectLane);
 
     // Whether a lane runs in sizes measured for it at the shape (RunRouted's sized lanes: the rows lanes, staged, direct
     // and the generation lanes), whose route measurement measures its sizes first.

@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("tuning: a decoding step's set whose step time jumps inside it (a device leaving a low clock state after an idle gap) starts its chunks over: StepRetimes.Drift (each chunk its faster half, the most one lane's two chunks lie apart) past ComputeResources.StepDrift restarts the set, at most ComputeResources.StepRestarts times, and the lanes are decided on chunks of one speed (the composition that won on the jump loses to the faster fused pass); with no restarts the jump decides; an even drift and a chunk's slow half restart nothing; the settings refuse values out of range", TuneStepDrift),
         ("tuning: the kernel generators' digest in the CUDA and HIP tuning identities (TuningCache.GeneratorDigest): the same in every call and every run of a build, made from the generators' code (CpuCode: each reached method's IL with its tokens taken as what they name: no token value, address or time stamp), another for another set of generators, and LibraryBuild names it beside the main kernels' hash, so an uncommitted build whose per-type kernels changed reads no choice measured with the others", TuneGeneratorDigest),
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
+        ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
@@ -1259,6 +1260,24 @@ internal abstract partial class Tests
 
         Check(passes.Decided(p) && passes.Value(p) == 4 && passLanes.SequenceEqual([3, 4, 4, 3, 3, 4, 4, 3]),
             $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
+    }
+
+    // Pure (no device): the wide form's lane a few rows' route measures against its other lanes' winner (CudaBackend.WideAgainst).
+    internal static void TuneWideAgainst(Device device)
+    {
+        CpuOnly(device);
+        var (rows, direct, words, wide) = CudaBackend.WideLanesForTests;
+        int[] offered = [rows + 2, direct + 1, words + 3, words, wide + 3, wide + 2, wide + 1, wide];
+        Check(CudaBackend.WideAgainst(words + 3, offered) == wide + 3, "the words direct lane's split 3: the wide form's split 3");
+        Check(CudaBackend.WideAgainst(rows + 2, offered) == wide + 2 && CudaBackend.WideAgainst(direct + 1, offered) == wide + 1,
+            "the rows and direct lanes: the wide form at their split");
+        Check(CudaBackend.WideAgainst(rows + 2, [rows + 2, wide]) == -1, "the winner's split not offered: no head to head");
+        Check(CudaBackend.WideAgainst(wide + 1, offered) == -1 && CudaBackend.WideAgainst(100, offered) == -1, "the wide form itself, or a lane of no rows split: none");
+
+        var limits = CudaLimitFixtures.Documented(8, 6, 30);
+        var own = limits.Lower("sizes.wide");
+        Check(own.WideOwnSizes && !own.SizesJoint && !own.SizesEachRows && own.Lowered == "no sizes.wide", $"sizes.wide read by its name alone: {own.Lowered}");
+        Check(!limits.WideOwnSizes && !limits.Lower("sizes.joint").WideOwnSizes, "no sizes.wide: the wide form measured once at the winner's split");
     }
 
     // Pure (no device): the split counts CUDA's decoding attention lanes offer (CudaBackend.DecodeSplitCounts).

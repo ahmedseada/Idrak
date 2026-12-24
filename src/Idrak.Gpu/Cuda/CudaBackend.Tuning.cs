@@ -691,6 +691,12 @@ internal sealed unsafe partial class CudaBackend
         /// re-timed in the real pass (PassRetimes).
         /// </summary>
         public bool Step { get; init; }
+
+        /// <summary>
+        /// The tie handed back to the caller (Tune's tied list), not re-timed in the step or pass: a screen whose winner and
+        /// tie the caller measures again against other lanes in the key the step or pass reads (a step's tie still widened).
+        /// </summary>
+        public bool HandsBack { get; init; }
     }
 
     // How a stored product's candidates (a lane, a group's or a fused pass's lane, a rows size) are timed: x's `m` rows a
@@ -1053,7 +1059,7 @@ internal sealed unsafe partial class CudaBackend
         KeepMeasured(key, list, formula, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}")
             + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; settled {settledMs:F0} ms, timed {timedMs:F0} ms")),
-            tied, inPass: !replay.Step && !_limits.ReplayTiesAlone, step: replay.Step, tiedOut: tiedOut);
+            tied, inPass: !replay.Step && !replay.HandsBack && !_limits.ReplayTiesAlone, step: replay.Step && !replay.HandsBack, tiedOut: tiedOut);
         return chosen;
     }
 
