@@ -325,8 +325,9 @@ internal abstract partial class DesktopTests : Tests
             }
         });
         var took = Stopwatch.GetElapsedTime(start);
-        Check(!run.Succeeded && run.Errors[1]!.Message.Contains("on purpose") && run.Errors[0]?.Message.Contains("rank 1 left", StringComparison.Ordinal) == true && took < TimeSpan.FromSeconds(30),
-            $"rank 0 learns at once that rank 1 left ({took.TotalSeconds:F1} s): {run.Errors[0]?.Message}");
+        Check(!run.Succeeded && run.Errors[1]!.Message.Contains("on purpose") && run.Errors[0]?.Message.Contains("rank 1 failed", StringComparison.Ordinal) == true
+              && run.Errors[0]!.Message.Contains("rank 1 fails on purpose", StringComparison.Ordinal) && took < TimeSpan.FromSeconds(30),
+            $"rank 0 learns at once that rank 1 failed and why (ITransport.Fail, {took.TotalSeconds:F1} s): {run.Errors[0]?.Message}");
         ThrowsNaming<AggregateException>(run.ThrowIfFailed, "a failed run", "rank 1", "rank 0");
     }
 

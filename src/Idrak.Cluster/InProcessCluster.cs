@@ -275,6 +275,8 @@ public static class InProcessCluster
                     {
                         State(rank, RankState.Dropped, me?.Step ?? -1, e.Message, worlds[rank]?.Seed);
                     }
+
+                    transport?.Fail(e);                                   // the peers' waits on this rank end now, naming it and why
                 }
                 finally
                 {

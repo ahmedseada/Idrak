@@ -204,6 +204,8 @@ internal sealed class ThrottledTransport : ITransport
 
     public void Dispose() => _inner.Dispose();
 
+    public void Fail(Exception error) => _inner.Fail(error);
+
     private TokenBucket? Bucket(int peer)
     {
         if (peer == Rank || (uint)peer >= (uint)WorldSize)

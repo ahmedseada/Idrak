@@ -15,7 +15,8 @@ internal readonly record struct Inbound(byte[] Buffer, int Length);
 /// the process); a reader per carrier drains what arrives into one queue per sending rank and tag, so a send never waits
 /// on a peer that is itself sending (every rank's reader keeps taking), and a receive takes the oldest message of its
 /// rank and tag, waiting up to <see cref="ClusterOptions.Timeout"/>. A barrier is a frame to rank 0 and one back. A rank
-/// that leaves says so (a bye frame); a carrier that closes without one ends every wait on that rank at once, naming it.
+/// that leaves says so (a bye frame), one that fails says why (an error frame, <see cref="Fail"/>); a carrier that closes
+/// without either ends every wait on that rank at once, naming it.
 /// <para>
 /// Flow control (phase C6): for each peer and tag a sender has at most <see cref="ClusterOptions.InFlight"/> messages, and
 /// <see cref="ClusterOptions.ReceiveBytes"/> bytes, that the peer has not taken yet; the receiver acknowledges each message
@@ -40,6 +41,8 @@ internal abstract class FramedTransport : ITransport
     private readonly long? _receiveBytes;
     private readonly bool _directWake;
     private volatile bool _disposed;
+    private int _closing;                                          // 1 once Dispose or Fail began: the close runs once
+    private volatile string? _failed;                              // why this rank failed (Fail), told to its own waits too
     private long _queued;
     private long _peakQueued;
 
@@ -177,7 +180,7 @@ internal abstract class FramedTransport : ITransport
     // A sender waiting for credit gives up when the peer is gone, the transport closed, or the wait reached the timeout.
     private void CheckWaiting(int to, int tag, long deadline)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         if (_gone[to] is { } reason)
         {
             throw new InvalidOperationException($"rank {Rank} cannot send to rank {to} (tag {tag}): {reason}");
@@ -213,7 +216,7 @@ internal abstract class FramedTransport : ITransport
 
     public void Barrier()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         if (WorldSize == 1)
         {
             return;
@@ -238,42 +241,81 @@ internal abstract class FramedTransport : ITransport
         }
     }
 
-    public void Dispose()
+    public void Dispose() => Close(null);
+
+    /// <summary>
+    /// This rank failed with <paramref name="error"/>: every peer still connected gets an error frame of
+    /// <see cref="WireFormat.FailureText"/> in place of the goodbye, so each of its waits on this rank ends at once with
+    /// "rank N failed: …"; this rank's own waits end naming it too; then the transport closes as <see cref="Dispose"/> does.
+    /// </summary>
+    public void Fail(Exception error)
     {
-        if (_disposed)
+        ArgumentNullException.ThrowIfNull(error);
+        Close(WireFormat.FailureText(error));
+    }
+
+    /// <summary>
+    /// A reader thread of this transport failed with <paramref name="error"/>, anything but a peer's carrier lost (which
+    /// ends only that peer): the transport fails with it (<see cref="Fail"/>), so the peers and this rank's own waits learn
+    /// why, and the thread ends without its exception bringing the process down.
+    /// </summary>
+    protected void ReaderFailed(Exception error)
+    {
+        try
+        {
+            Fail(error);
+        }
+        catch (Exception e) when (e is not ThreadAbortException)
+        {
+            // Failing failed too (no memory left even for the frame): the carriers close as the process goes on.
+        }
+    }
+
+    // A goodbye (failure null) or an error frame to every peer still there, then the carriers closed; once.
+    private void Close(string? failure)
+    {
+        if (Interlocked.Exchange(ref _closing, 1) != 0)
         {
             return;
         }
 
+        _failed = failure;
         _disposed = true;
-        var bye = new WireHeader(WireMessageKind.Bye, Rank, 0, 0, 0, 1, WireElement.Bytes, ReduceOp.Sum, 0, 0);
-        for (int r = 0; r < WorldSize; r++)
+        try
         {
-            if (r != Rank && _gone[r] is null)
+            byte[] text = failure is null ? [] : System.Text.Encoding.UTF8.GetBytes(failure);
+            var last = new WireHeader(failure is null ? WireMessageKind.Bye : WireMessageKind.Error, Rank, 0, 0, 0, 1, WireElement.Bytes, ReduceOp.Sum, 0, (uint)text.Length);
+            for (int r = 0; r < WorldSize; r++)
             {
-                try
+                if (r != Rank && _gone[r] is null)
                 {
-                    WriteFrame(r, bye, []);
-                }
-                catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException or ObjectDisposedException or System.Net.Sockets.SocketException)
-                {
-                    // The peer is gone already: nothing to say goodbye to.
+                    try
+                    {
+                        WriteFrame(r, last, text);
+                    }
+                    catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException or ObjectDisposedException or System.Net.Sockets.SocketException
+                                              || (failure is not null && e is not ThreadAbortException))
+                    {
+                        // The peer is gone already: nothing to say goodbye to (and a failing rank tells the others all the same).
+                    }
                 }
             }
         }
-
-        CloseCarriers();
-        foreach (var (_, credit) in _credits.All())
+        finally
         {
-            credit.Wake();                                         // senders waiting for credit see the transport closed
-        }
-
-        foreach (var (_, inbox) in _inbox.All())
-        {
-            inbox.Complete();
-            while (inbox.TryRead(out var left))
+            CloseCarriers();
+            foreach (var (_, credit) in _credits.All())
             {
-                Return(left);
+                credit.Wake();                                     // senders waiting for credit see the transport closed
+            }
+
+            foreach (var (_, inbox) in _inbox.All())
+            {
+                inbox.Complete();
+                while (inbox.TryRead(out var left))
+                {
+                    Return(left);
+                }
             }
         }
     }
@@ -354,10 +396,23 @@ internal abstract class FramedTransport : ITransport
                 inbox.Complete();
             }
         }
+
+        OnPeerGone(from);
+    }
+
+    /// <summary>
+    /// Rank <paramref name="peer"/> is gone (<see cref="GoneReason"/> says why): a transport with waits of its own beyond
+    /// the queues (device memory handed over) ends them here.
+    /// </summary>
+    protected virtual void OnPeerGone(int peer)
+    {
     }
 
     /// <summary>Why rank <paramref name="peer"/> is gone, or null while it is connected.</summary>
     protected string? GoneReason(int peer) => Volatile.Read(ref _gone[peer]);
+
+    /// <summary>Why this rank failed (<see cref="Fail"/>), or null while it has not.</summary>
+    protected string? Failure => _failed;
 
     protected static void Return(Inbound message) => ArrayPool<byte>.Shared.Return(message.Buffer);
 
@@ -374,7 +429,7 @@ internal abstract class FramedTransport : ITransport
 
     private Inbound Take(int from, int tag)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         Check(from, nameof(from));
         var inbox = Inbox(from, tag);
         return inbox.TryRead(out var message) ? message : inbox.Take(Timeout, () => TimedOut(from, tag), () => Gone(from, tag));
@@ -446,12 +501,25 @@ internal abstract class FramedTransport : ITransport
         : $"rank {Rank} waited {Timeout.TotalSeconds:F0} s for rank {from} (tag {tag})");
 
     private Exception Gone(int from, int tag) => _disposed
-        ? new ObjectDisposedException(GetType().Name)
+        ? Closed()
         : new InvalidOperationException($"{GoneReason(from) ?? $"rank {from} is gone"} before sending rank {Rank} its message" + (tag == BarrierTag ? " (a barrier)" : $" (tag {tag})"));
+
+    // A call on a closed transport: disposed, or failed (Fail), when the failure is named.
+    private void ThrowIfClosed()
+    {
+        if (_disposed)
+        {
+            throw Closed();
+        }
+    }
+
+    private Exception Closed() => _failed is { } failure
+        ? new InvalidOperationException($"rank {Rank}'s {Name} transport is closed: this rank failed ({failure})")
+        : new ObjectDisposedException(GetType().Name);
 
     private void Check(int peer, string name)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         if (peer == Rank || (uint)peer >= (uint)WorldSize)
         {
             throw new ArgumentOutOfRangeException(name, peer, $"rank {Rank} reaches the other ranks of 0 to {WorldSize - 1}");

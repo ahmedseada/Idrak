@@ -599,6 +599,9 @@ internal sealed class SubsetTransport(ITransport whole, int[] members, int rank)
         // The whole group's transport stays connected: its owner disposes it.
     }
 
+    // A rank of the group failing fails the whole group's transport: the rank is gone for every group it is in.
+    public void Fail(Exception error) => whole.Fail(error);
+
     private int Member(int peer, string name) => peer != Rank && (uint)peer < (uint)members.Length
         ? members[peer]
         : throw new ArgumentOutOfRangeException(name, peer, $"rank {Rank} of the group reaches the other ranks of 0 to {members.Length - 1}");

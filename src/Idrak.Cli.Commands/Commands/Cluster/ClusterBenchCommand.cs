@@ -79,6 +79,19 @@ internal sealed class ClusterBenchCommand : Command
     private static int Worker(CommandContext context, LinkBenchOptions bench)
     {
         using var joined = LocalhostCluster.Join(Idrak.Cli.Shared.ClusterChoices.FromEnvironment());
+        ClusterSession.Current = joined.Rank;                              // a failure tells the peers why (ClusterSession.Failing)
+        try
+        {
+            return Measure(context, bench, joined);
+        }
+        finally
+        {
+            ClusterSession.Current = null;
+        }
+    }
+
+    private static int Measure(CommandContext context, LinkBenchOptions bench, LocalhostRank joined)
+    {
         int me = joined.Rank.Rank;
         var inv = CultureInfo.InvariantCulture;
         var progress = new Progress(p => context.Write(string.Create(inv,

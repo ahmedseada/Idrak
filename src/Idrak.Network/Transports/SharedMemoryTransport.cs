@@ -568,7 +568,7 @@ internal sealed class SharedMemoryTransport : FramedTransport
         }
 
         _bell.Ring(_bell.Port);                                     // this rank's reader stops now
-        if (_reader.IsAlive)
+        if (_reader.IsAlive && _reader != Thread.CurrentThread)    // a reader that failed closes from its own thread
         {
             _reader.Join(TimeSpan.FromSeconds(5));
         }
@@ -736,6 +736,13 @@ internal sealed class SharedMemoryTransport : FramedTransport
                 {
                     PeerGone(p, $"rank {Rank}'s shared-memory reader stopped: {e.Message}");
                 }
+            }
+        }
+        catch (Exception e) when (e is not ThreadAbortException)
+        {
+            if (!Disposed)
+            {
+                ReaderFailed(e);                                   // anything else (memory, a fault of the code): the whole transport fails with it
             }
         }
         finally

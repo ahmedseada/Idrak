@@ -78,7 +78,29 @@ public static class WireFormat
     /// <summary>The bytes of a hello's HMAC.</summary>
     public const int MacBytes = 32;
 
+    /// <summary>The most characters of the text a failing rank sends its peers (<see cref="FailureText"/>).</summary>
+    public const int FailureTextChars = 1024;
+
     private const uint Magic = 0x4B524449;   // "IDRK" read little-endian
+
+    /// <summary>
+    /// What a failing rank tells its peers in an <see cref="WireMessageKind.Error"/> frame (<see cref="ITransport.Fail"/>):
+    /// the error's type and message, cut to <see cref="FailureTextChars"/> characters, never its stack trace. A peer reads
+    /// it as "rank N failed: " and this text.
+    /// </summary>
+    /// <param name="error">Why the rank failed.</param>
+    public static string FailureText(Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        string text = $"{error.GetType().Name}: {error.Message}";
+        if (text.Length <= FailureTextChars)
+        {
+            return text;
+        }
+
+        int cut = char.IsHighSurrogate(text[FailureTextChars - 2]) ? FailureTextChars - 2 : FailureTextChars - 1;   // never half a pair
+        return string.Concat(text.AsSpan(0, cut), "…");
+    }
 
     /// <summary>Writes <paramref name="header"/> into the first <see cref="HeaderBytes"/> of <paramref name="destination"/>.</summary>
     /// <exception cref="ArgumentException"><paramref name="destination"/> is shorter than a header.</exception>

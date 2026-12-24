@@ -63,6 +63,17 @@ public interface ITransport : IDisposable
     void Barrier();
 
     /// <summary>
+    /// Ends this rank's end because the rank failed with <paramref name="error"/>: every peer still connected is told the
+    /// error's type and message (<see cref="WireFormat.FailureText"/>: never its stack trace), so each of its waits on this
+    /// rank ends at once naming this rank and why, instead of running to <see cref="ClusterOptions.Timeout"/>; then the
+    /// transport closes as <see cref="IDisposable.Dispose"/> does. Called by whatever runs the rank as the rank fails (its
+    /// thread's or its process's last handler), and by the transport's own reader threads when one of them fails. A
+    /// transport with no way to tell its peers only disposes (the default).
+    /// </summary>
+    /// <param name="error">Why this rank failed.</param>
+    void Fail(Exception error) => Dispose();
+
+    /// <summary>
     /// This rank's time on the virtual clock of a simulated transport (the network time the simulated cluster would have
     /// spent so far); zero on a real transport. A collective's simulated time is the difference across it.
     /// </summary>

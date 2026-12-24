@@ -99,10 +99,15 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
         }
 
         var peer = _hub.Members[to] ?? throw new InvalidOperationException($"rank {to} is not in rank {Rank}'s group");
+        if (GoneReason(to) is { } reason)
+        {
+            throw new InvalidOperationException($"rank {Rank} cannot hand rank {to} device memory (tag {tag}): {reason}");
+        }
+
         var handoff = new Handoff(source, count, Rank, to, tag);
         if (!peer.Handoffs(Rank, tag).Writer.TryWrite(handoff))
         {
-            throw new InvalidOperationException($"rank {to} left the group before rank {Rank} handed it device memory (tag {tag})");
+            throw new InvalidOperationException($"rank {to} {(peer.Failure is { } failure ? $"failed: {failure}" : "left the group")} before rank {Rank} handed it device memory (tag {tag})");
         }
 
         return handoff.Taken;
@@ -143,6 +148,15 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
             catch (OperationCanceledException)
             {
                 throw new TimeoutException($"rank {Rank} waited {Timeout.TotalSeconds:F0} s for rank {from}'s device memory (tag {tag})");
+            }
+            catch (ChannelClosedException)
+            {
+                // The peer is gone (OnPeerGone), or this rank's own transport closed: either named.
+                throw GoneReason(from) is { } reason && !Disposed
+                    ? new InvalidOperationException($"{reason} before handing rank {Rank} its device memory (tag {tag})")
+                    : Failure is { } failure
+                        ? new InvalidOperationException($"rank {Rank}'s {Name} transport is closed: this rank failed ({failure})")
+                        : new ObjectDisposedException(GetType().Name);
             }
         }
 
@@ -215,15 +229,42 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
             channel.Writer.TryComplete();
             while (channel.Reader.TryRead(out var left))
             {
-                left.Abandon();                                    // its sender stops waiting at once
+                left.Abandon(Failure);                             // its sender stops waiting at once, told why when this rank failed
             }
         }
 
         _staging.Clear();                                          // the host copies' array goes with the transport
     }
 
+    // A peer gone: its handoffs to this rank end, so a receive waiting for its device memory ends naming why. One it left
+    // untaken is dropped, not copied: a rank that leaves waits until its handoffs are taken, so only a failed rank leaves
+    // one, and its memory may be gone with it.
+    protected override void OnPeerGone(int peer)
+    {
+        for (int pass = 0; pass < 2; pass++)                       // twice: a channel made while the first pass ran
+        {
+            foreach (var channel in _handoffs.Of(peer))
+            {
+                channel.Writer.TryComplete();
+                while (channel.Reader.TryRead(out var left))
+                {
+                    left.Fail(new InvalidOperationException($"{GoneReason(peer)}: its device memory was not taken"));
+                }
+            }
+        }
+    }
+
     private Channel<Handoff> Handoffs(int from, int tag) =>
-        _handoffs.GetOrAdd(from, tag, static (_, _) => Channel.CreateUnbounded<Handoff>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = false }), 0);
+        _handoffs.GetOrAdd(from, tag, static (peer, self) =>
+        {
+            var channel = Channel.CreateUnbounded<Handoff>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = false });
+            if (self.GoneReason(peer) is not null)
+            {
+                channel.Writer.TryComplete();                      // made after its sender was gone: a receive ends at once
+            }
+
+            return channel;
+        }, this);
 
     /// <summary>One rank's device memory handed to another, and the receiver's word that it was copied.</summary>
     private sealed class Handoff(Storage source, int count, int from, int to, int tag)
@@ -240,8 +281,9 @@ internal abstract class LocalTransport : FramedTransport, IDeviceTransport
 
         public void Fail(Exception error) => _taken.TrySetException(error);
 
-        // The receiver is gone with the handoff unread.
-        public void Abandon() => _taken.TrySetException(new InvalidOperationException($"rank {to} left the group before it took rank {from}'s device memory (tag {tag})"));
+        // The receiver is gone with the handoff unread: it left, or it failed with `failure`.
+        public void Abandon(string? failure) => _taken.TrySetException(new InvalidOperationException(
+            $"rank {to} {(failure is null ? "left the group" : $"failed: {failure}")} before it took rank {from}'s device memory (tag {tag})"));
     }
 }
 

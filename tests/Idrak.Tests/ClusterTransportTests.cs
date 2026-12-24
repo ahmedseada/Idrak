@@ -30,6 +30,7 @@ internal abstract partial class DesktopTests : Tests
         ("cluster: tcp rendezvous retries then fails naming the rank and address, each attempt as long as one refused connect on this machine, not the timeout", ClusterRendezvousRetries),
         ("cluster: a hello with a wrong key is refused on tcp and shared-memory, the key never in a message; nothing listens off loopback without a key", ClusterWrongKey),
         ("cluster: a rank whose process ends leaves its peers an error naming it at once over tcp and shared-memory", ClusterRealRankDies),
+        ("cluster: a rank that fails tells its peers why (ITransport.Fail): after a first ring all-reduce, rank 2 of 4 throws before the second, and every other rank's ends within seconds of a 60 s timeout, its error naming rank 2 and the fault, over tcp, shared-memory, pcie-host and sim", ClusterRankFails),
         ("cluster: CopyTo default equals Download then Upload on every device (inside a device, between two backends of it, to and from the CPU), values past the count untouched", ClusterCopyTo),
         ("cluster: nvlink falls back to pcie-host where peer access is refused and the telemetry says so once per pair; pcie-host hands device memory through the host", ClusterNvlinkFallback),
         ("cluster: TransportSuite and CollectivesSuite work in child processes: 2 ranks on shared-memory, 3 forced onto tcp, 3 on two nodes routed over both; every result bit-identical to the in-process run", ClusterChildProcesses),
@@ -290,6 +291,8 @@ internal abstract partial class DesktopTests : Tests
 
         public Device Device => inner.Device;
 
+        public ITransport? Transport => transport;                  // the suites fail a failed rank's transport through it
+
         public void AllReduce(Storage buffer, int count, ReduceOp op) => inner.AllReduce(buffer, count, op);
 
         public void AllGather(Storage input, int count, Storage output) => inner.AllGather(input, count, output);
@@ -500,6 +503,105 @@ internal abstract partial class DesktopTests : Tests
             finally
             {
                 Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
+    // Every rank all-reduces once (the chunk agreed, a sim link measured), then rank 2 of 4 throws before the second; each
+    // rank's handler fails its transport as it fails (as InProcessCluster, the command line's rank process and the kit's
+    // RankThreads do). Every other rank's second all-reduce ends long before the 60 s timeout, its error naming rank 2 and
+    // the fault: told by rank 2 itself, or by a rank that failed on it (whose error carries rank 2's). Over pcie-host the
+    // ring keeps its pieces on the device, so the handoffs of device memory end too.
+    private static void ClusterRankFails(Device device)
+    {
+        if (!FirstRun(nameof(ClusterRankFails)))
+        {
+            return;
+        }
+
+        const int World = 4, Failing = 2, Count = 1 << 16;
+        const string Fault = "an injected fault on rank 2";
+        var timeout = TimeSpan.FromSeconds(60);
+        foreach (string name in new[] { "tcp", "shared-memory", "pcie-host", "sim" })
+        {
+            IReadOnlyList<ITransport> transports;
+            IClusterTopology topology;
+            ClusterOptions options;
+            if (name == "sim")
+            {
+                (transports, topology, options) = SimGroup(World, timeout);
+            }
+            else
+            {
+                (transports, topology, options) = RealGroup(name, World, timeout);
+            }
+
+            var ring = ClusterProviders.Collective(ClusterBuiltInProviders, "ring");
+            var group = transports.Select((t, r) => ring.Create(t, Device.Cpu, new ClusterContext(topology, r, options))).ToArray();
+            var errors = new string?[World];
+            var ended = new TimeSpan[World];
+            var clock = Stopwatch.StartNew();
+            var failedAt = TimeSpan.Zero;
+            try
+            {
+                var threads = Enumerable.Range(0, World).Select(r => new Thread(() =>
+                {
+                    var storage = Device.Cpu.Backend.Allocate(Count, zeroed: true);
+                    try
+                    {
+                        group[r].AllReduce(storage, Count, ReduceOp.Sum);   // a first all-reduce on every rank: the chunk, a sim link measured
+                        group[r].Barrier();
+                        if (r == Failing)
+                        {
+                            failedAt = clock.Elapsed;
+                            throw new InvalidOperationException(Fault);
+                        }
+
+                        group[r].AllReduce(storage, Count, ReduceOp.Sum);
+                    }
+                    catch (Exception e)
+                    {
+                        errors[r] = $"{e.GetType().Name}: {e.Message}";
+                        transports[r].Fail(e);
+                    }
+                    finally
+                    {
+                        ended[r] = clock.Elapsed;
+                        storage.Release();
+                    }
+                }) { IsBackground = true, Name = $"{name} rank {r}" }).ToArray();
+                foreach (var thread in threads)
+                {
+                    thread.Start();
+                }
+
+                foreach (var thread in threads)
+                {
+                    Check(thread.Join(timeout * 2), $"{thread.Name} ended");
+                }
+            }
+            finally
+            {
+                foreach (var (collectives, transport) in group.Zip(transports))
+                {
+                    collectives.Dispose();
+                    transport.Dispose();
+                }
+            }
+
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    {name}: rank 2 failed; {string.Join("; ", Enumerable.Range(0, World).Where(r => r != Failing).Select(r => $"rank {r} ended {(ended[r] - failedAt).TotalMilliseconds:F1} ms later"))}"));
+            for (int r = 0; r < World; r++)
+            {
+                if (r == Failing)
+                {
+                    continue;
+                }
+
+                Check(errors[r] is { } error && error.Contains("rank 2 failed", StringComparison.Ordinal) && error.Contains(Fault, StringComparison.Ordinal)
+                      && !error.StartsWith(nameof(TimeoutException), StringComparison.Ordinal),
+                    $"{name}: rank {r}'s error names rank 2 and the fault: {errors[r] ?? "(none: its all-reduce returned)"}");
+                Check(ended[r] - failedAt < TimeSpan.FromSeconds(5), $"{name}: rank {r} ended at once ({(ended[r] - failedAt).TotalSeconds:F1} s after rank 2 failed, of a {timeout.TotalSeconds:F0} s timeout)");
             }
         }
     }

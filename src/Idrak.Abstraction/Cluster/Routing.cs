@@ -200,6 +200,15 @@ internal sealed class RoutedTransport : ITransport
         }
     }
 
+    // This rank failed: every carrier tells its peers why (each names this rank in its own group's numbering).
+    public void Fail(Exception error)
+    {
+        foreach (var carrier in _carriers)
+        {
+            carrier.Fail(error);
+        }
+    }
+
     private (int Carrier, int Rank) Route(int peer, string name)
     {
         if (peer == Rank || (uint)peer >= (uint)WorldSize)

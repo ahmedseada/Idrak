@@ -189,6 +189,12 @@ internal static class CommandLine
             exit = command.Run(context);
             return exit = context.Stopped && exit == ExitCodes.Ok ? ExitCodes.Stopped : exit;   // a command that stops itself cleanly on the host's stop
         }
+        catch (Exception e) when (Idrak.Cli.Commands.Cluster.ClusterSession.Failing(e))
+        {
+            // Never taken (the filter is false): as a cluster rank's command fails, its peers are told why, before the
+            // command's own using blocks leave the group with a goodbye.
+            throw;
+        }
         catch (UsageException e)
         {
             error.WriteLine(e.Message);

@@ -109,7 +109,10 @@ internal sealed class TcpTransport : FramedTransport
 
         foreach (var reader in _readers)
         {
-            reader?.Join(TimeSpan.FromSeconds(5));
+            if (reader is not null && reader != Thread.CurrentThread)   // a reader that failed closes from its own thread
+            {
+                reader.Join(TimeSpan.FromSeconds(5));
+            }
         }
     }
 
@@ -186,7 +189,7 @@ internal sealed class TcpTransport : FramedTransport
                 }
 
                 Arrived(peer, header, buffer, length, Since(start));
-                if (header.Kind == WireMessageKind.Bye)
+                if (header.Kind is WireMessageKind.Bye or WireMessageKind.Error)
                 {
                     return;
                 }
@@ -197,6 +200,13 @@ internal sealed class TcpTransport : FramedTransport
             if (!Disposed)
             {
                 PeerGone(peer, $"rank {peer}'s connection failed: {e.Message}");
+            }
+        }
+        catch (Exception e) when (e is not ThreadAbortException)
+        {
+            if (!Disposed)
+            {
+                ReaderFailed(e);                                   // anything else (memory, a fault of the code): the whole transport fails with it
             }
         }
     }

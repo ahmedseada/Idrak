@@ -211,6 +211,7 @@ internal sealed class SimHub
     private readonly int[] _sub;
     private readonly bool[] _joined;
     private readonly bool[] _left;
+    private readonly string?[] _failed;                        // why a rank failed (SimTransport.Fail), else null
     private readonly bool[] _atBarrier;
     private int _joinedCount;
     private int _barrierCount;
@@ -231,6 +232,7 @@ internal sealed class SimHub
         _queues = new (int, Queue)[]?[real.Length * real.Length];
         _joined = new bool[real.Length];
         _left = new bool[real.Length];
+        _failed = new string?[real.Length];
         _atBarrier = new bool[real.Length];
         if (real.Length != world.World)
         {
@@ -338,14 +340,14 @@ internal sealed class SimHub
         return null;
     }
 
-    // Every queue made so far.
-    private IEnumerable<(int From, Queue Queue)> Queues()
+    // Every queue made so far, with its sender and receiver.
+    private IEnumerable<(int From, int To, Queue Queue)> Queues()
     {
         for (int i = 0; i < _queues.Length; i++)
         {
             foreach (var (_, queue) in Volatile.Read(ref _queues[i]) ?? [])
             {
-                yield return (i / Members, queue);
+                yield return (i / Members, i % Members, queue);
             }
         }
     }
@@ -366,7 +368,7 @@ internal sealed class SimHub
             Monitor.PulseAll(_gate);
         }
 
-        foreach (var (from, queue) in Queues())
+        foreach (var (from, _, queue) in Queues())
         {
             if (from == rank)
             {
@@ -375,10 +377,28 @@ internal sealed class SimHub
         }
     }
 
+    // Rank `rank` failed with `failure` (SimTransport.Fail): it leaves, and every wait on it ends naming it and why, a send
+    // to it as well (its queues to the rank close, so a sender waiting for room wakes).
+    public void Fail(int rank, string failure)
+    {
+        Interlocked.CompareExchange(ref _failed[rank], failure, null);   // the first failure stays
+        Leave(rank);
+        foreach (var (_, to, queue) in Queues())
+        {
+            if (to == rank)
+            {
+                queue.Channel.Writer.TryComplete();
+            }
+        }
+    }
+
+    // Why rank `rank` failed, or null when it did not.
+    public string? FailureOf(int rank) => Volatile.Read(ref _failed[rank]);   // read on every send: no lock
+
     // A broken run: every queue closes and every rank waiting here wakes.
     public void Close()
     {
-        foreach (var (_, queue) in Queues())
+        foreach (var (_, _, queue) in Queues())
         {
             queue.Channel.Writer.TryComplete();
         }
@@ -421,7 +441,8 @@ internal sealed class SimHub
                     _atBarrier[rank] = false;
                     _barrierCount--;
                     throw World.Broken is not null ? World.Failure()
-                        : gone.Count > 0 ? new InvalidOperationException($"rank {rank} is at a barrier rank(s) {string.Join(", ", gone)} left before reaching")
+                        : gone.Count > 0 ? new InvalidOperationException($"rank {rank} is at a barrier rank(s) {string.Join(", ", gone)} left before reaching"
+                                                                         + string.Concat(gone.Where(g => _failed[g] is not null).Select(g => $"; rank {g} failed: {_failed[g]}")))
                         : new TimeoutException($"rank {rank} waited {World.Timeout.TotalSeconds:F0} s at a barrier for rank(s) {string.Join(", ", missing)}");
                 }
 
@@ -448,7 +469,8 @@ internal readonly record struct SimMessage(byte[] Buffer, int Length, long SentT
 
 internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRecord
 {
-    private bool _disposed;
+    private volatile bool _disposed;
+    private volatile string? _failed;                          // why this rank failed (Fail), told to its own calls too
 
     // The run's event log keeps the advisor's decisions, so a replay from it takes them at the same steps.
     public void AdviceDecided(int decisions) => hub.World.Log.AdviceDecided(decisions);
@@ -495,7 +517,7 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
                 catch (ChannelClosedException)
                 {
                     ArrayPool<byte>.Shared.Return(buffer);
-                    throw hub.World.Broken is not null ? hub.World.Failure() : new InvalidOperationException($"rank {Rank} sent to rank {to} after the group closed");
+                    throw SendClosed(to, tag);
                 }
             }
         }
@@ -553,7 +575,7 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
         catch (ChannelClosedException)
         {
             ArrayPool<byte>.Shared.Return(buffer);
-            throw hub.World.Broken is not null ? hub.World.Failure() : new InvalidOperationException($"rank {Rank} sent to rank {to} after the group closed");
+            throw SendClosed(to, tag);
         }
     }
 
@@ -581,7 +603,7 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
 
     public void Barrier()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         hub.Barrier(Rank);
     }
 
@@ -594,9 +616,36 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
         }
     }
 
+    /// <summary>
+    /// This rank failed with <paramref name="error"/>: it leaves the group, and every peer's wait on it, and send to it, ends
+    /// at once with "rank N failed: " and <see cref="WireFormat.FailureText"/> (a broken run's own fault still wins).
+    /// </summary>
+    public void Fail(Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        if (_disposed)
+        {
+            return;
+        }
+
+        _failed = WireFormat.FailureText(error);
+        _disposed = true;
+        hub.Fail(Rank, _failed);
+    }
+
+    private void ThrowIfClosed()
+    {
+        if (_disposed)
+        {
+            throw _failed is { } failure
+                ? new InvalidOperationException($"rank {Rank}'s sim transport is closed: this rank failed ({failure})")
+                : new ObjectDisposedException(GetType().Name);
+        }
+    }
+
     private SimHub.Queue Prepare(int to, int tag)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         if (to == Rank || (uint)to >= (uint)WorldSize)
         {
             throw new ArgumentOutOfRangeException(nameof(to), to, $"rank {Rank} can send to the other ranks of 0 to {WorldSize - 1}");
@@ -607,8 +656,20 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
             throw hub.World.Failure();
         }
 
+        if (hub.FailureOf(to) is not null)
+        {
+            throw SendClosed(to, tag);
+        }
+
         return hub.QueueOf(Rank, to, tag);
     }
+
+    // A send whose queue closed: the run broke, the receiver failed (naming why), or the group closed.
+    private Exception SendClosed(int to, int tag) => hub.World.Broken is not null
+        ? hub.World.Failure()
+        : hub.FailureOf(to) is { } failure
+            ? new InvalidOperationException($"rank {Rank} cannot send to rank {to} (tag {tag}): rank {to} failed: {failure}")
+            : new InvalidOperationException($"rank {Rank} sent to rank {to} after the group closed");
 
     // Charges the message on the clock and records it; a partition that never opens ends the run naming both sides.
     private SimMessage Charge(int to, int tag, SimHub.Queue queue, byte[] buffer, int length)
@@ -630,7 +691,7 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
 
     private ChannelReader<SimMessage> Check(int from, int tag)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ThrowIfClosed();
         if (from == Rank || (uint)from >= (uint)WorldSize)
         {
             throw new ArgumentOutOfRangeException(nameof(from), from, $"rank {Rank} receives from the other ranks of 0 to {WorldSize - 1}");
@@ -647,7 +708,7 @@ internal sealed class SimTransport(SimHub hub, int rank) : ITransport, IAdviceRe
 
     private Exception Closed(int from, int tag) => hub.World.Broken is not null
         ? hub.World.Failure()
-        : new InvalidOperationException($"rank {from} left the group before sending rank {Rank} its message (tag {tag})");
+        : new InvalidOperationException($"rank {from} {(hub.FailureOf(from) is { } failure ? $"failed: {failure}" : "left the group")} before sending rank {Rank} its message (tag {tag})");
 
     private int Deliver(int from, int tag, SimMessage message, Span<byte> bytes)
     {

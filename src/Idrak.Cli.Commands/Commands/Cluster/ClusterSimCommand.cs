@@ -42,6 +42,29 @@ internal static class ClusterSession
         return new Leave(joined);
     }
 
+    /// <summary>
+    /// A command of this rank failed with <paramref name="error"/>: the rank's transport tells every peer why
+    /// (<see cref="ITransport.Fail"/>), so their waits on it end at once naming it, where leaving would only say goodbye.
+    /// Called from an exception filter (<see cref="CommandLine"/>), which runs before the command's own <c>using</c> blocks
+    /// leave the group; false always, so the exception goes on to its handler. Nothing when this thread runs no rank.
+    /// </summary>
+    public static bool Failing(Exception error)
+    {
+        if (Current is { } rank)
+        {
+            try
+            {
+                rank.Transport.Fail(error);
+            }
+            catch (Exception e) when (e is not ThreadAbortException)
+            {
+                // Telling the peers failed too: the rank leaves as the command ends, and the peers learn it from that.
+            }
+        }
+
+        return false;
+    }
+
     private sealed class Leave(LocalhostRank joined) : IDisposable
     {
         public void Dispose()
