@@ -380,14 +380,15 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
         int root = seed % world;
         var inputs = Enumerable.Range(0, world).Select(r => Values(seed, r, count, whole)).ToArray();
         var scattered = Enumerable.Range(0, world).Select(r => Values(seed + 101, r, count * world, whole)).ToArray();
+        var scratch = new float[]?[world];
 
-        var first = RunGroup(implementation, world, count, root, inputs, scattered, checks, report: true);
+        var first = RunGroup(implementation, world, count, root, inputs, scattered, scratch, checks, report: true);
         if (first is null)
         {
             return;
         }
 
-        var second = RunGroup(implementation, world, count, root, inputs, scattered, checks, report: false);
+        var second = RunGroup(implementation, world, count, root, inputs, scattered, scratch, checks, report: false);
         if (second is not null)
         {
             bool same = first.Zip(second).All(p => p.First.Zip(p.Second).All(q => q.First.AsSpan().SequenceEqual(q.Second)));
@@ -435,12 +436,17 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
         var max = Reference((r, i) => inputs[r][i], count, ReduceOp.Max);
         var min = Reference((r, i) => inputs[r][i], count, ReduceOp.Min);
         double epsilon = 1.2e-7;
+        var gathered = new float[world * count];                    // every rank's values in rank order, each rank's due all-gather
+        for (int r = 0; r < world; r++)
+        {
+            inputs[r].CopyTo(gathered, r * count);
+        }
+
         string? sumProblem = null, gatherProblem = null, scatterProblem = null, broadcastProblem = null, maxProblem = null;
         for (int r = 0; r < world && sumProblem is null; r++)
         {
             sumProblem = Close(first[r][0], sum, size, whole ? 0 : (world + 1) * epsilon, $"rank {r}'s all-reduce sum");
             maxProblem ??= Close(first[r][1], max, size, 0, $"rank {r}'s all-reduce max") ?? Close(first[r][2], min, size, 0, $"rank {r}'s all-reduce min");
-            var gathered = inputs.SelectMany(v => v).ToArray();
             gatherProblem ??= Close(first[r][3], gathered, gathered, 0, $"rank {r}'s all-gather");
             var slice = Reference((q, i) => scattered[q][(r * count) + i], count, ReduceOp.Sum);
             var sliceSize = Magnitude((q, i) => scattered[q][(r * count) + i], count);
@@ -457,9 +463,10 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
         checks.Check("every rank ends with identical bytes", identical, "two ranks hold different all-reduce or all-gather results");
     }
 
-    // One group: every operation on every rank; null when a rank failed (reported).
+    // One group: every operation on every rank; null when a rank failed (reported). `scratch` holds each rank's host array
+    // (made on its first use, the case's other group reusing it).
     private static float[][][]? RunGroup(CollectivesUnderTest implementation, int world, int count, int root, float[][] inputs,
-        float[][] scattered, CaseChecks checks, bool report)
+        float[][] scattered, float[]?[] scratch, CaseChecks checks, bool report)
     {
         var group = implementation.Connect(world, CaseTimeout);
         try
@@ -477,21 +484,23 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
             {
                 var c = group[r];
                 var backend = c.Device.Backend;
+                var host = scratch[r] ??= new float[(world * count) + 3];   // this rank's uploads and downloads, every operation's in both groups
                 float[] Op(float[] input, int length, int outputLength, Action<Storage, Storage> op)
                 {
-                    var buffer = Upload(backend, input, length);
-                    var output = outputLength == 0 ? buffer : Upload(backend, Enumerable.Repeat(Guard, outputLength + 3).ToArray(), outputLength);
+                    var buffer = Upload(backend, host, input, length);
+                    var output = outputLength == 0 ? buffer : Guarded(backend, host, outputLength);
                     try
                     {
                         op(buffer, output);
-                        var all = new float[output.Length];
+                        int kept = outputLength == 0 ? length : outputLength;
+                        var all = host.AsSpan(0, output.Length);
                         backend.Download(output, all);
-                        if (all.AsSpan(outputLength == 0 ? length : outputLength).IndexOfAnyExcept(Guard) >= 0)
+                        if (all[kept..].IndexOfAnyExcept(Guard) >= 0)
                         {
                             untouched = false;
                         }
 
-                        return all[..(outputLength == 0 ? length : outputLength)];
+                        return all[..kept].ToArray();
                     }
                     finally
                     {
@@ -535,12 +544,27 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
         }
     }
 
-    private static Storage Upload(Backend backend, float[] values, int length)
+    // A storage of `length` values and three guard values past them: the values (zeros past the ones given), written
+    // through the rank's `host` array.
+    private static Storage Upload(Backend backend, float[] host, float[] values, int length)
     {
         var storage = backend.Allocate(length + 3, zeroed: false);
-        var padded = new float[length + 3];
-        values.AsSpan(0, Math.Min(values.Length, length)).CopyTo(padded);
-        padded.AsSpan(length).Fill(Guard);
+        var padded = host.AsSpan(0, length + 3);
+        int given = Math.Min(values.Length, length);
+        values.AsSpan(0, given).CopyTo(padded);
+        padded[given..length].Clear();
+        padded[length..].Fill(Guard);
+        backend.Upload(padded, storage);
+        return storage;
+    }
+
+    // A storage of `length` + 3 guard values, written through the rank's `host` array: an output each value of which the
+    // operation must write (and none past `length`).
+    private static Storage Guarded(Backend backend, float[] host, int length)
+    {
+        var storage = backend.Allocate(length + 3, zeroed: false);
+        var padded = host.AsSpan(0, length + 3);
+        padded.Fill(Guard);
         backend.Upload(padded, storage);
         return storage;
     }
