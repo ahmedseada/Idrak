@@ -1899,7 +1899,13 @@ internal static partial class VulkanKernels
                         int step = planeSteps[p];
                         if (aligned && step % 32 == 0)
                         {
-                            planeWords[p] = new DescribedWords(k, i => w.UInt(i), (start >> 2).AsInt() + part * (step / 32));
+                            // Read 16 bytes at a time where the block is whole 16-byte words and the part's step too (its
+                            // words then start on 16 bytes, every run of 4 within the block): the same words, a quarter of
+                            // the loads.
+                            var at = (start >> 2).AsInt() + part * (step / 32);
+                            planeWords[p] = vector && step % 128 == 0
+                                ? new DescribedWords(k, i => w.UInt(i), at, quads: q => w.UInt4(q))
+                                : new DescribedWords(k, i => w.UInt(i), at);
                             continue;
                         }
 
