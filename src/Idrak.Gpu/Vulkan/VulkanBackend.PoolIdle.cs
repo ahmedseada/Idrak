@@ -19,6 +19,104 @@ internal sealed unsafe partial class VulkanBackend
 
     private PoolIdle IdleTrim => _idleTrim ??= new PoolIdle(SizeClasses.Count, IdleTick);
 
+    // A split's partial sums held while a measurement runs (PartialSums), and its lock.
+    private Storage? _measuredParts;
+    private readonly Lock _partsGate = new();
+
+    // The storage of a split's partial sums (`values` floats: planes · m · n; Described.Prompt's split lanes). Outside a
+    // measurement, a block of its own from the pool. While one runs on this thread, its candidates (run one after another,
+    // in queue order) share one storage, grown to the largest any asks: each candidate's own size kept in the pool until the
+    // measurement ended would add up (a model's head over a prompt: hundreds of MiB a plane, one size a split), on a device
+    // sharing the system's memory the system's. A storage grown past goes straight back to the driver first (Discard: the
+    // two are never held at once); the one held is released when the outermost measurement ends (ReleaseMeasuredParts).
+    // The caller releases what it gets.
+    private Storage PartialSums(long values)
+    {
+        if (TuningDepth == 0)
+        {
+            return Allocate((int)values, zeroed: false);
+        }
+
+        Storage? grown;
+        lock (_partsGate)
+        {
+            if (_measuredParts is { } kept && kept.Length >= values)
+            {
+                kept.AddRef();                                             // the caller's reference; the field keeps its own
+                return kept;
+            }
+
+            (grown, _measuredParts) = (_measuredParts, null);
+        }
+
+        if (grown is not null)
+        {
+            Discard(grown);                                                // the smaller one gone before the larger is made
+        }
+
+        var fresh = Allocate((int)values, zeroed: false);
+        fresh.AddRef();
+        Storage? raced;
+        lock (_partsGate)
+        {
+            (raced, _measuredParts) = (_measuredParts, fresh);
+        }
+
+        raced?.Release();                                                  // another measurement's, set meanwhile
+        return fresh;
+    }
+
+    // The outermost measurement ended: the partial sums it held released (into the pool, which GiveBackMeasured then trims).
+    private void ReleaseMeasuredParts()
+    {
+        Storage? held;
+        lock (_partsGate)
+        {
+            (held, _measuredParts) = (_measuredParts, null);
+        }
+
+        held?.Release();
+    }
+
+    // Releases `storage` and gives its block straight back to the driver once the device has finished the work queued on
+    // it, not to the pool (a size no later work takes); one another reference still holds goes to the pool as any.
+    private void Discard(Storage storage)
+    {
+        var block = ((VulkanStorage)storage).Block;
+        storage.Release();
+        if (block is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (IsDisposed || _capture is not null)
+            {
+                return;
+            }
+
+            WaitFor(block);                                                // the work queued on it finished first
+            bool freed = false;
+            lock (_pool)
+            {
+                int cls = SizeClasses.Below(block.Capacity);
+                if (_pool[cls] is { Count: > 0 } bucket && ReferenceEquals(bucket.Peek(), block))
+                {
+                    bucket.Pop();
+                    DestroyBlock(block);
+                    _memory.Freed(BlockBytes(block.Capacity));
+                    freed = true;
+                }
+            }
+
+            if (freed)
+            {
+                FreeEmptyPages();
+            }
+        }
+    }
+
     // The pool's cached blocks by size class now (an outermost measurement's start: GiveBackMeasured).
     private int[] PoolCounts()
     {

@@ -658,8 +658,72 @@ internal sealed unsafe partial class VulkanBackend
     // product, at its dispatch (StoredProductRounding asks it only from the proof). The clearly slower lanes are left out on
     // parts of x's rows (VulkanParts: the products of x's first rows, a prompt's more than a decoding step's).
     private int MeasurePrompt(VulkanTuneKey key, int[] candidates, PromptKernels kernels, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        TuneWithScratch(key, candidates, 0, [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
+        TuneWithScratch(key, WithinRoom(key, candidates, kernels, m, n, k), 0, [x, weight, y], 1UL << 2, (lane, s) => RunPrompt(lane, kernels, s[0], s[1], s[2], m, n, k), inPass: true,
             partsOf: s => new VulkanParts(m, "rows", static (_, rows) => rows > DecodeRows, (lane, rows) => RunPrompt(lane, kernels, s[0], s[1], s[2], rows, n, k)));
+
+    // The candidates a prompt measurement times: those whose partial sums (a split of k: planes · m · n floats, PartialSums)
+    // fit the room the device has now (IMemoryReport.ReportAvailableMemory: what the driver's memory budget leaves this
+    // process, less the reserve, or the heap less what is in use and the reserve where the budget is not reported). A
+    // split past it could not run in real use either: it is left out of the measurement, logged (IDRAK_TUNE_LOG). The first
+    // candidate (the whole of k) always stays; the key and the lanes offered are as they were.
+    private int[] WithinRoom(VulkanTuneKey key, int[] candidates, PromptKernels kernels, int m, int n, int k)
+    {
+        if (((IMemoryReport)this).ReportAvailableMemory() is not { } room)
+        {
+            return candidates;
+        }
+
+        var (kept, left) = KeepWithinRoom(candidates, choice => PartialSumsBytes(choice, kernels, m, n, k), room);
+        if (left.Length == 0)
+        {
+            return candidates;
+        }
+
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (left out of the measurement: {string.Join(" ", left)}, their partial sums of "
+                + $"{string.Join(", ", left.Select(c => $"{PartialSumsBytes(c, kernels, m, n, k) / 1048576.0:F0} MiB"))} past the room the device has, {room / 1048576.0:F0} MiB)"));
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// <paramref name="candidates"/> split by the room: those whose <paramref name="bytes"/> (a candidate's partial sums)
+    /// fit <paramref name="room"/> kept in order, the first always (the whole of k), the others left out. Pure, for tests.
+    /// </summary>
+    internal static (int[] Kept, int[] Left) KeepWithinRoom(int[] candidates, Func<int, long> bytes, long room)
+    {
+        var kept = new List<int>(candidates.Length);
+        var left = new List<int>();
+        foreach (int choice in candidates)
+        {
+            (kept.Count == 0 || bytes(choice) <= room ? kept : left).Add(choice);
+        }
+
+        return ([.. kept], [.. left]);
+    }
+
+    // The bytes of the partial sums `choice` writes over its splits of k (RunOnDigits' and RunOnHalves' planes · m · n
+    // floats), 0 for a choice over the whole of k (or one whose planes the device's limits keep to one).
+    private long PartialSumsBytes(int choice, PromptKernels kernels, int m, int n, int k)
+    {
+        int splits = SplitsOf(choice);
+        if (splits <= 1 || !SplitLane(LaneOf(choice)) || kernels.Reader is not { } reader || reader.PatternValues <= 0)
+        {
+            return 0;
+        }
+
+        int blocks = k / reader.PatternValues, span = (blocks + splits - 1) / splits, planes = (blocks + span - 1) / span;
+        long values = (long)planes * m * n;
+        if (planes <= 1 || values > int.MaxValue || BlockBytes((int)values) > MaxStorageBytes || planes > Limits.MaxGroupsZ)
+        {
+            return 0;                                                       // run over one plane (RunOnDigits, RunOnHalves)
+        }
+
+        return BlockBytes((int)values);
+    }
 
     // One prompt lane's product (a choice: its lane over its splits of k; the staged term lane over `terms` and a lane over
     // x's int8 digits over `digits` where a group of products of x made them, else its own); false where its grid passes
@@ -990,7 +1054,7 @@ internal sealed unsafe partial class VulkanBackend
             return false;
         }
 
-        var part = planes > 1 ? Allocate((int)(planes * planeValues), zeroed: false) : null;
+        var part = planes > 1 ? PartialSums(planes * planeValues) : null;
         try
         {
             Span<byte> bytes = stackalloc byte[24];
@@ -1101,7 +1165,7 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         var (digits, scales, sums) = rounded;
-        var part = planes > 1 ? Allocate((int)(planes * planeValues), zeroed: false) : null;
+        var part = planes > 1 ? PartialSums(planes * planeValues) : null;
         try
         {
             Span<byte> bytes = stackalloc byte[20];

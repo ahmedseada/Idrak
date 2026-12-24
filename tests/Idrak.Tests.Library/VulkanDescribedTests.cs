@@ -8,9 +8,22 @@ using Idrak.Gpu.Vulkan;
 // against the host's rounding (the format the integer lanes, P2's tiles and P4's writers share).
 internal abstract partial class Tests
 {
+    // A prompt measurement's room (VulkanBackend.KeepWithinRoom): candidate 1 first (its own bytes past any room), 2 to 5
+    // over splits whose partial sums take 300, 600, 1200 and 2400 units, 6 none; a room of 1000 keeps 1, 2, 3 and 6 in order
+    // and leaves 4 and 5 out; a room of 0 keeps the first and those of no partial sums.
+    private static void PromptSplitsWithinRoom()
+    {
+        long[] sums = [0, 0, 300, 600, 1200, 2400, 0];
+        var (kept, left) = VulkanBackend.KeepWithinRoom([1, 2, 3, 4, 5, 6], c => sums[c] + (c == 1 ? 5000 : 0), 1000);
+        Check(kept.SequenceEqual([1, 2, 3, 6]) && left.SequenceEqual([4, 5]), $"a room of 1000: kept {string.Join(" ", kept)}, left out {string.Join(" ", left)}");
+        var (none, all) = VulkanBackend.KeepWithinRoom([1, 2, 6, 3], c => sums[c] + (c == 1 ? 5000 : 0), 0);
+        Check(none.SequenceEqual([1, 6]) && all.SequenceEqual([2, 3]), $"a room of 0: the first and those of no partial sums kept: {string.Join(" ", none)}, left out {string.Join(" ", all)}");
+    }
+
     internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
     [
         ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
+        ("vulkan described: a prompt measurement leaves out the splits of k whose partial sums pass the room the device has (VulkanBackend.KeepWithinRoom: the memory budget less the reserve): those that fit kept in order, the first (the whole of k) always", d => { CpuOnly(d); PromptSplitsWithinRoom(); }),
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),

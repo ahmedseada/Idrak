@@ -520,6 +520,11 @@ internal sealed unsafe partial class VulkanBackend
         finally
         {
             TuningMeasured(key.Op.ToString(), candidates.Length, began);
+            if (TuningDepth == 0)
+            {
+                ReleaseMeasuredParts();                                    // the partial sums its candidates shared
+            }
+
             if (pooled is not null)
             {
                 GiveBackMeasured(pooled, key.Op.ToString());
