@@ -224,7 +224,7 @@ public sealed record AudioProcessorParameter(string Key, string Label, AudioProc
 /// </summary>
 public sealed class AudioProcessorStep
 {
-    private readonly CaselessNames _options;                             // sorted by key, a key given again taking the new value
+    private readonly OrderedNames<string> _options;                             // sorted by key, a key given again taking the new value
 
     /// <summary>The step <paramref name="name"/> with <paramref name="value"/> and <paramref name="options"/> (keys ignore case).</summary>
     public AudioProcessorStep(string name, string? value = null, IEnumerable<KeyValuePair<string, string>>? options = null)
@@ -240,7 +240,7 @@ public sealed class AudioProcessorStep
                 : throw new ArgumentException($"The option '{key}' of {Name} has no value.", nameof(options))));
         }
 
-        _options = CaselessNames.Sorted(given);
+        _options = OrderedNames<string>.SortedIgnoringCase(given);
     }
 
     /// <summary>The processor's name (lower case).</summary>

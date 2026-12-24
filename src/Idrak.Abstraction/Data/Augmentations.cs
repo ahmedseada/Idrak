@@ -52,7 +52,7 @@ public sealed class AugmentationContext(Random random, Func<Random, AnnotatedIma
 /// </summary>
 public sealed class AugmentationOptions
 {
-    private readonly CaselessNames _values;                              // in the order given, a name given again taking the new value
+    private readonly OrderedNames<string> _values;                              // in the order given, a name given again taking the new value
 
     /// <summary>The options <paramref name="values"/> of the augmentation <paramref name="name"/>.</summary>
     public AugmentationOptions(string name, IEnumerable<KeyValuePair<string, string>>? values = null)
@@ -66,7 +66,7 @@ public sealed class AugmentationOptions
             given.Add(KeyValuePair.Create(key.Trim(), value?.Trim() ?? throw new ArgumentException($"The option '{key}' of {name} has no value.", nameof(values))));
         }
 
-        _values = CaselessNames.InOrder(given);
+        _values = OrderedNames<string>.IgnoringCase(given);
     }
 
     /// <summary>The augmentation's name.</summary>

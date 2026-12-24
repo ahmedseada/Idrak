@@ -180,7 +180,7 @@ public sealed record OffloadTrafficCounts(long StagedBytes, long PrefetchedBytes
     }
 
     // Passes by name, as MappedLayers holds them: the names in order, equal names' passes summed.
-    internal static SortedNames<long> ByName(List<(string Name, long Passes)> counted) => SortedNames.Summed(counted);
+    internal static OrderedNames<long> ByName(List<(string Name, long Passes)> counted) => SortedNames.Summed(counted);
 
     /// <summary>
     /// One line for people over <paramref name="tokens"/> tokens (a run's passes: the prompt's and each generated token's):

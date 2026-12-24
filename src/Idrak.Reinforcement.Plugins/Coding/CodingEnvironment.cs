@@ -223,7 +223,7 @@ public sealed class CodingEnvironmentKind : ISuiteEnvironmentKind, IRewardedEnvi
 
     // The coding options and the variant's own, made once: a kind of fixed tasks takes no suite.
     private static IReadOnlySet<string> KeysOf(ICodingEnvironmentVariant? variant, IReadOnlyList<CodingTask>? tasks) =>
-        new NameSet(OwnKeys.Concat((variant as IVariantOptions)?.Keys ?? Enumerable.Empty<string>()).Where(k => tasks is null || k != "suite"));
+        new OrderedNameSet(OwnKeys.Concat((variant as IVariantOptions)?.Keys ?? Enumerable.Empty<string>()).Where(k => tasks is null || k != "suite"));
 }
 
 // The parsed options of one Create call; equal options share a run (prepared copies, the workspace limit).

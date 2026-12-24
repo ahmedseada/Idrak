@@ -66,7 +66,7 @@ public sealed class IdrakAudioCtcModel : ICtcSpeechModel
     public Device Device { get; }
 
     /// <inheritdoc />
-    public IReadOnlySet<string> Languages { get; } = LanguageSet.Empty;
+    public IReadOnlySet<string> Languages { get; } = OrderedNameSet.Empty;
 
     /// <inheritdoc />
     public int StepsFor(int frames) => Config.StepsFor(frames);

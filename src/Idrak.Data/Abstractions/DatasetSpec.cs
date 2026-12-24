@@ -58,7 +58,7 @@ public sealed class DatasetSpec
             }
         }
 
-        return new DatasetSpec(source.Trim(), new CaselessOptions(options));
+        return new DatasetSpec(source.Trim(), OrderedNames<string>.IgnoringCase(options));
     }
 
     /// <summary>Reads a JSON object: {"source": "...", "split": "...", "weight": 2, ...}.</summary>
@@ -73,11 +73,11 @@ public sealed class DatasetSpec
             }
         }
 
-        return new DatasetSpec((string?)json["source"] ?? throw new InvalidDataException("A recipe source needs \"source\"."), new CaselessOptions(options));
+        return new DatasetSpec((string?)json["source"] ?? throw new InvalidDataException("A recipe source needs \"source\"."), OrderedNames<string>.IgnoringCase(options));
     }
 
     // The built-in option names, in order, found ignoring case.
-    private static readonly CaselessNames Known = new(["config", "split", "files", "max_files", "revision", "ref", "release", "asset", "take", "skip", "weight",
+    private static readonly OrderedNameSet Known = OrderedNameSet.IgnoringCase(["config", "split", "files", "max_files", "revision", "ref", "release", "asset", "take", "skip", "weight",
         "text", "columns", "system", "user", "assistant", "format", "json_property", "documents"]);
 
     private static bool IsKnown(string name) => Known.Contains(name);

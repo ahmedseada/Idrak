@@ -58,7 +58,7 @@ public static class ProductRoutes
                 i = end;
             }
 
-            return new SortedNames<string>([.. products], [.. lanes]);   // the products in order, each once
+            return OrderedNames<string>.FromSorted([.. products], [.. lanes]);   // the products in order, each once
         }
     }
 

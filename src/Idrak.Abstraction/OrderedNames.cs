@@ -8,20 +8,22 @@ namespace Idrak.Abstraction;
 
 /// <summary>
 /// A read-only table by name: each name once, in the order it was first given, beside its value. It is built from pairs,
-/// and a later pair of a name over an earlier one takes the new value and keeps the earlier one's place (as a
+/// and a later pair of a name over an earlier one takes the new value and keeps the earlier one's place and spelling (as a
 /// dictionary's indexer keeps it), so it enumerates as a dictionary filled from the same pairs does. Names compare
-/// ordinally, not hashed: a table of a handful of names (environment variables, option bags) is walked in order; a
-/// larger one (names a file chooses) is built by sorting its names and searched by halving them. Immutable.
+/// ordinally (<see cref="IgnoringCase"/>: ordinally ignoring case), not hashed: a table of a handful of names
+/// (environment variables, option bags) is walked in order; a larger one (names a file chooses) is built by sorting its
+/// names and searched by halving them. <see cref="Sorted"/> and <see cref="SortedIgnoringCase"/> keep the names in their
+/// order instead, as a sorted dictionary enumerates. Immutable.
 /// </summary>
 /// <typeparam name="TValue">The values' type.</typeparam>
 public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
 {
-    // Past this many pairs a table is built by sorting its names, and past this many names searched by halving them.
-    private const int WalkedNames = 16;
-
     private readonly string[] _names;
     private readonly TValue[] _values;
-    private readonly int[]? _sorted;                                    // the names' places in ordinal order (past WalkedNames), else null
+    private readonly int[]? _sorted;                                    // the names' places in their order (past NameOrder.WalkedNames), else null
+    private readonly bool _ignoreCase;                                  // names compared ordinally ignoring case
+    private readonly bool _byName;                                      // the names kept in their order, not as first given
+    private readonly bool _halved;                                      // kept in their order, past NameOrder.WalkedNames: halved where they are
 
     /// <summary>The table of <paramref name="pairs"/>, in their order, a later pair of a name over an earlier one.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="pairs"/> or a name in it is null.</exception>
@@ -44,12 +46,18 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
             count++;
         }
 
-        (_names, _values, _sorted) = Built(names, values, count, firstWins: false);
+        (_names, var kept, _sorted) = NameOrder.Built(names, values, count, ignoreCase: false, byName: false, firstWins: false);
+        _values = kept!;
     }
 
     // The table of `pairs` in their order; a name given again keeps its first place and takes the later value, or with
     // `firstWins` keeps its first value.
     internal OrderedNames(IEnumerable<KeyValuePair<string, TValue>> pairs, bool firstWins)
+        : this(pairs, ignoreCase: false, byName: false, firstWins)
+    {
+    }
+
+    private OrderedNames(IEnumerable<KeyValuePair<string, TValue>> pairs, bool ignoreCase, bool byName, bool firstWins)
     {
         ArgumentNullException.ThrowIfNull(pairs);
         int room = pairs.TryGetNonEnumeratedCount(out int known) ? known : 4;
@@ -71,8 +79,12 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
             }
         }
 
-        (_names, _values, _sorted) = Built(names, values, count, firstWins);
+        (_names, var kept, _sorted) = NameOrder.Built(names, values, count, ignoreCase, byName, firstWins);
+        (_values, _ignoreCase, _byName, _halved) = (kept!, ignoreCase, byName, byName && _names.Length > NameOrder.WalkedNames);
     }
+
+    // Names already in their ordinal order, each once, and their values: a sorted table as it is.
+    private OrderedNames(string[] names, TValue[] values) => (_names, _values, _byName, _halved) = (names, values, true, names.Length > NameOrder.WalkedNames);
 
     /// <summary>The table with no names.</summary>
     public static OrderedNames<TValue> Empty { get; } = new(Array.Empty<KeyValuePair<string, TValue>>());
@@ -109,14 +121,35 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
     public TValue this[string key] => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
 
     /// <summary>
-    /// A new table: this one's pairs, then <paramref name="over"/>'s over them, in their order (a name given again takes the
-    /// new value and keeps its place).
+    /// The table of <paramref name="pairs"/>, names compared ordinally ignoring case: in the order each name is first given,
+    /// spelled as first given, with the last value given for it (as a case-ignoring dictionary's indexer keeps them).
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="pairs"/> or a name in it is null.</exception>
+    public static OrderedNames<TValue> IgnoringCase(IEnumerable<KeyValuePair<string, TValue>> pairs) => new(pairs, ignoreCase: true, byName: false, firstWins: false);
+
+    /// <summary>The table of <paramref name="pairs"/>, a later pair of a name over an earlier one, in the names' ordinal order (as a sorted dictionary enumerates).</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="pairs"/> or a name in it is null.</exception>
+    public static OrderedNames<TValue> Sorted(IEnumerable<KeyValuePair<string, TValue>> pairs) => new(pairs, ignoreCase: false, byName: true, firstWins: false);
+
+    /// <summary>
+    /// The table of <paramref name="pairs"/>, names compared ordinally ignoring case (each spelled as first given, with its
+    /// last value), in the names' order ignoring case.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="pairs"/> or a name in it is null.</exception>
+    public static OrderedNames<TValue> SortedIgnoringCase(IEnumerable<KeyValuePair<string, TValue>> pairs) => new(pairs, ignoreCase: true, byName: true, firstWins: false);
+
+    // A sorted table of `names`, already in their ordinal order and each once, and their `values` (both taken as they are).
+    internal static OrderedNames<TValue> FromSorted(string[] names, TValue[] values) => new(names, values);
+
+    /// <summary>
+    /// A new table: this one's pairs, then <paramref name="over"/>'s over them (a name given again takes the new value and
+    /// keeps its place), compared and ordered as this one is.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="over"/> or a name in it is null.</exception>
     public OrderedNames<TValue> With(IEnumerable<KeyValuePair<string, TValue>> over)
     {
         ArgumentNullException.ThrowIfNull(over);
-        return new OrderedNames<TValue>(this.Concat(over));
+        return new OrderedNames<TValue>(this.Concat(over), _ignoreCase, _byName, firstWins: false);
     }
 
     /// <summary>Whether the table has the name <paramref name="key"/>.</summary>
@@ -147,7 +180,7 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    // A pair added after the others (a name given again is merged by Built); the arrays grow when full.
+    // A pair added after the others (a name given again is merged by NameOrder.Built); the arrays grow when full.
     private static void Add(ref string[] names, ref TValue[] values, ref int count, string name, TValue value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -161,140 +194,10 @@ public sealed class OrderedNames<TValue> : IReadOnlyDictionary<string, TValue>
         values[count++] = value;
     }
 
-    // The table of the first `count` pairs: each name once at its first place, with its last value (`firstWins`: its
-    // first); up to WalkedNames pairs by walking the names kept so far, past it by one stable sort of the pairs by name,
-    // which also gives the names' ordinal order for halving.
-    private static (string[] Names, TValue[] Values, int[]? Sorted) Built(string[] names, TValue[] values, int count, bool firstWins)
-    {
-        if (count <= WalkedNames)
-        {
-            int kept = 0;
-            for (int i = 0; i < count; i++)
-            {
-                int at = -1;
-                for (int j = 0; j < kept && at < 0; j++)
-                {
-                    at = string.Equals(names[j], names[i], StringComparison.Ordinal) ? j : -1;
-                }
-
-                if (at >= 0)
-                {
-                    values[at] = firstWins ? values[at] : values[i];
-                }
-                else
-                {
-                    if (kept != i)                                         // a name kept before moves up past a name given twice
-                    {
-                        (names[kept], values[kept]) = (names[i], values[i]);
-                    }
-
-                    kept++;
-                }
-            }
-
-            return (Trimmed(names, kept), Trimmed(values, kept), null);
-        }
-
-        return BuiltBySorting(names, values, count, firstWins);
-    }
-
-    // Built's way past WalkedNames pairs: one stable sort of the pairs by name (its own method, so a handful's build
-    // makes no comparison).
-    private static (string[] Names, TValue[] Values, int[]? Sorted) BuiltBySorting(string[] names, TValue[] values, int count, bool firstWins)
-    {
-        var order = new int[count];
-        for (int i = 0; i < count; i++)
-        {
-            order[i] = i;
-        }
-
-        var ordered = names;
-        Array.Sort(order, (a, b) => string.CompareOrdinal(ordered[a], ordered[b]) is var c && c != 0 ? c : a.CompareTo(b));
-
-        // Each run of one name (its places ascending): its first place keeps the run's last value, or its first; the others go.
-        var first = new int[count];
-        int distinct = 0;
-        for (int r = 0; r < count;)
-        {
-            int start = r, at = order[r];
-            while (r + 1 < count && string.Equals(names[order[r + 1]], names[at], StringComparison.Ordinal))
-            {
-                r++;
-            }
-
-            values[at] = firstWins ? values[at] : values[order[r]];
-            for (int j = start; j <= r; j++)
-            {
-                first[order[j]] = at;
-            }
-
-            order[distinct++] = at;                                    // the runs' first places, in the names' order
-            r++;
-        }
-
-        // The kept places closed up in their order, and the names' order in the closed places.
-        var place = new int[count];
-        int keptNames = 0;
-        for (int i = 0; i < count; i++)
-        {
-            if (first[i] == i)
-            {
-                place[i] = keptNames;
-                (names[keptNames], values[keptNames]) = (names[i], values[i]);
-                keptNames++;
-            }
-        }
-
-        var sorted = new int[distinct];
-        for (int j = 0; j < distinct; j++)
-        {
-            sorted[j] = place[order[j]];
-        }
-
-        return (Trimmed(names, keptNames), Trimmed(values, keptNames), keptNames > WalkedNames ? sorted : null);
-    }
-
-    // An array cut to its first `count` items (a name given twice, or a count not known before).
-    private static T[] Trimmed<T>(T[] items, int count)
-    {
-        if (count != items.Length)
-        {
-            Array.Resize(ref items, count);
-        }
-
-        return items;
-    }
-
     // The place of `key` among the names, or -1.
     private int IndexOf(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (_sorted is { } sorted)
-        {
-            int low = 0, high = sorted.Length - 1;
-            while (low <= high)
-            {
-                int middle = low + ((high - low) >> 1);
-                int c = string.CompareOrdinal(_names[sorted[middle]], key);
-                if (c == 0)
-                {
-                    return sorted[middle];
-                }
-
-                (low, high) = c < 0 ? (middle + 1, high) : (low, middle - 1);
-            }
-
-            return -1;
-        }
-
-        for (int i = 0; i < _names.Length; i++)
-        {
-            if (string.Equals(_names[i], key, StringComparison.Ordinal))
-            {
-                return i;
-            }
-        }
-
-        return -1;
+        return _halved ? NameOrder.IndexOfSorted(_names, _ignoreCase, key) : NameOrder.IndexOf(_names, _sorted, _ignoreCase, key);
     }
 }

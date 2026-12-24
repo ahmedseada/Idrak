@@ -49,7 +49,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         Device = device;
         CacheFormat = cache;
         Notes = notes;
-        Languages = new LanguageSet(config.Languages.Keys);
+        Languages = new OrderedNameSet(config.Languages.Keys);
         _crosses = [.. decoder.Descendants().OfType<CrossAttention>()];
         var modules = decoder.ToList();
         _body = [.. modules.Take(modules.Count - 1)];

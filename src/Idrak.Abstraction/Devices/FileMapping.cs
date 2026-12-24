@@ -370,7 +370,7 @@ public sealed record MappedWeightCounts(long Mapped, long MappedBytes, long Rele
     }
 
     // Bytes by reason, as CopiedFor holds them: the names in order, equal names' bytes summed.
-    internal static SortedNames<long> ByName(List<(string Name, long Bytes)> counted) => SortedNames.Summed(counted);
+    internal static OrderedNames<long> ByName(List<(string Name, long Bytes)> counted) => SortedNames.Summed(counted);
 
     /// <summary>"weights mapped: 14 read in place from the file (1.2 MB); 2 copies (0.1 MB: rows put back in order 0.1 MB)".</summary>
     public override string ToString()

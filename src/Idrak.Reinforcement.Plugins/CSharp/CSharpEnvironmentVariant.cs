@@ -68,7 +68,7 @@ public sealed class CSharpEnvironmentVariant : IVariantOptions, IVerificationHoo
     public string Language => CSharpLanguagePlugin.LanguageName;
 
     /// <inheritdoc />
-    public IReadOnlySet<string> Keys { get; } = new NameSet(["packages", "node-reuse", "build-server"]);
+    public IReadOnlySet<string> Keys { get; } = new OrderedNameSet(["packages", "node-reuse", "build-server"]);
 
     /// <summary>The protected globs: <see cref="ProtectVariable"/>'s, else <see cref="DefaultProtect"/>.</summary>
     public static IReadOnlyList<string> Protect =>

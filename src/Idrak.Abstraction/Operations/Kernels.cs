@@ -77,7 +77,7 @@ public static class Kernels
 
     // Counts by name as the public views hold them: the names in order, the counts of equal names (an operation's
     // overloads) summed.
-    internal static Devices.SortedNames<long> ByName(List<(string Operation, long Calls)> counted) => Devices.SortedNames.Summed(counted);
+    internal static OrderedNames<long> ByName(List<(string Operation, long Calls)> counted) => Devices.SortedNames.Summed(counted);
 
     /// <summary>A fresh marker meaning "resolve again" (a new instance each time, so a resolution that raced a change is not kept).</summary>
     internal static Delegate?[] Unresolved() => new Delegate?[0];
