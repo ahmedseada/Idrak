@@ -43,6 +43,15 @@ internal sealed class HipRetimes
     // The clean passes' spread and each whole-pass set's share of a pass (whether whole passes could tell its lanes apart).
     private readonly PassSpread _spread = new();
 
+    /// <summary>Tests: the clean passes' spread at <paramref name="positions"/> positions (PassSpread.Spread).</summary>
+    internal float SpreadForTests(int positions)
+    {
+        lock (_gate)
+        {
+            return _spread.Spread(positions);
+        }
+    }
+
     /// <summary>A set's decision for the caller to keep: its choice's key, the lane decided and how (CUDA's log's words, IDRAK_TUNE_LOG).</summary>
     internal readonly record struct Decided(TuneKey Key, int Value, string How);
 
@@ -291,8 +300,11 @@ internal sealed class HipRetimes
             }
 
             _passOpen = false;
-            bool clean = !_passMeasured && ms > 0;
-            if (!_passMeasured)
+            // A pass is no sample where a measurement ran inside it or it is the first at its count of positions
+            // (PassSpread.FirstAt: the pass that loads that count's kernels and compiles its code, many times a warm one).
+            bool first = _spread.FirstAt(_passAt), cold = _passMeasured || first;      // (FirstAt sees every pass)
+            bool clean = !cold && ms > 0;
+            if (!cold)
             {
                 _spread.Passed(_passAt, ms);                                // a clean pass: the passes' own spread
             }
@@ -325,7 +337,7 @@ internal sealed class HipRetimes
             }
 
             int index = _passActive;
-            if (index < 0 || float.IsNaN(ms) || _passMeasured || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
+            if (index < 0 || float.IsNaN(ms) || cold || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
                 || _passPositions[index] != 0 && _passPositions[index] != _passAt)
             {
                 return;

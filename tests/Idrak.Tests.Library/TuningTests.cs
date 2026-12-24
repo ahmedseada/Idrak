@@ -25,6 +25,8 @@ internal abstract partial class Tests
         ("tuning: a device's warm-up (TuneTiming.DeviceWarm: windows of 50 ms agreeing within 2 %, at least two, at most 2 s) waits out a clock that holds part way up its ramp and then rises (an APU's after idling), which a measurement's own settle (25 ms of 5 ms windows within 3 %) takes for settled; it stops after two windows on a steady clock and at its cap on one that never settles", TuningDeviceWarm),
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
         ("tuning: a tie a process left open in the cache file (OpenTies) is re-opened by CUDA and Vulkan at its choice's first use, no new measurement, its winner standing, each re-opening counted in the file at once; after OpenTies.Reopenings processes that re-opened it without deciding it is dropped, its winner kept; a tie no process asks is carried once a process and dropped at the save of the OpenTies.Carryings-th in a row, its winner kept", OpenTiesResumed),
+        ("tuning: CUDA's prompt gate/up pair is keyed by its products' lane without the launch bit, so a tie on the products' launch (the 6001 key: dependent or launched after the kernel before it), whichever way it stands or is re-timed, keeps the pair's key and a later process measures nothing for the pair inside its passes", PromptPairKeyedWithoutLaunch),
+        ("tuning: a prompt's tie re-timed by its uses' segments that no use asks through a whole prompt pass after it was opened or last asked is settled on its standing winner (saved, no open line left for a later process), one asked outside a prompt pass is not; a prompt pass is the first at its count of positions after a pass of another count (PassSpread.FirstAt: not clean, no sample of the passes' spread)", PromptTieSettledUnasked),
         ("tuning: decoding attention reads at least a measured number of positions per block (short caches on fewer blocks): every least chunk and split count gives the one-block result; lengths 64 ... capacity and chunk candidates", DecodeMinChunks),
         ("tuning: the power source is read as the system reports it (mains or battery)", PowerSourceKeys),
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
@@ -1272,14 +1274,19 @@ internal abstract partial class Tests
         Check(keptAt1 >= 90 && handedAt10 >= 99,
             $"a ±20 % drift with ±1 % pass noise keeps a 25 % share on whole passes ({keptAt1} of 100 fills); ±10 % pass noise hands it off ({handedAt10} of 100)");
 
-        // HipRetimes over made-up passes: three clean passes give the spread; the fourth measures two ties inside it.
+        // HipRetimes over made-up passes: the first at its count of positions (five times a warm one: its kernels loaded,
+        // its code compiled) gives no sample (PassSpread.FirstAt); the three clean passes after it give the spread; the
+        // fifth measures two ties inside it.
         var retimes = new Idrak.Gpu.Hip.HipRetimes();
         var decided = new List<Idrak.Gpu.Hip.HipRetimes.Decided>();
-        foreach (float ms in new[] { 1000f, 1002f, 1000f })
+        foreach (float ms in new[] { 5000f, 1000f, 1002f, 1000f })
         {
             retimes.PassBegins(512, decided);
             retimes.PassEnds(ms, decided);
         }
+
+        Check(Math.Abs(retimes.SpreadForTests(512) - noise * 2f / 1000f) < 1e-5f,
+            $"the first pass at 512 positions kept out of the spread: {retimes.SpreadForTests(512)} (the three after it alone: {noise * 2f / 1000f})");
 
         var head = new TuneKey(TuneOp.ProductRoute, 7000, 1, 151936, 2048);
         var large = new TuneKey(TuneOp.ProductRoute, 7000, 520, 2048, 2048);

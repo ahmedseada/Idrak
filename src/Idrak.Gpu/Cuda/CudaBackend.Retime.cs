@@ -18,9 +18,12 @@ namespace Idrak.Gpu.Cuda;
 // without deciding keeps its winner.
 internal sealed unsafe partial class CudaBackend
 {
-    // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend.
+    // The tie sets re-timed in the pass and their keys (by place), shared with a cluster rank that follows this backend; and
+    // the prompt pass each was opened or last asked in (_passes then; asked outside a prompt pass: never), so one no use
+    // asks through a whole pass after that is settled at the pass's end (SettleUnaskedLocked).
     private PassRetimes _retimes = new();
     private TuneKey[] _retimeKeys = new TuneKey[PassRetimes.Capacity];
+    private long[] _retimeAskedIn = new long[PassRetimes.Capacity];
 
     // The points' events (PassRetimes.Points), made when the first set opens.
     private IntPtr[]? _passEvents;
@@ -59,7 +62,7 @@ internal sealed unsafe partial class CudaBackend
             return lanes[0];
         }
 
-        _retimeKeys[index] = key;
+        (_retimeKeys[index], _retimeAskedIn[index]) = (key, _passes);
         return PassRetimes.Code(index);
     }
 
@@ -83,8 +86,11 @@ internal sealed unsafe partial class CudaBackend
         return true;
     }
 
-    // Saves the choices on a thread of its own, a foreground one (the process waits for it): the pass's decisions are
-    // saved without holding up the pass they are made in (a save reads, merges and writes the file under its lock).
+    // Saves the choices off the pass they are decided in (a save reads, merges and writes the file under its lock): asked
+    // while a prompt's pass is open (a decision at its begin or inside it) at that pass's end, once its device time is
+    // read (PassEnds); then, or asked outside a pass, by one thread-pool worker, which saves again where more is asked
+    // while it saves: no thread is made for a save on the thread that asks it, in a pass or out of one. A save still
+    // waiting is made before the process exits (ProcessExit) and as the backend is disposed (FlushSaves).
     private void SaveTuningAside()
     {
         if (SaveInlineForTests)
@@ -93,7 +99,80 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        new Thread(SaveTuning) { IsBackground = false, Name = "idrak tuning save" }.Start();
+        if (Volatile.Read(ref _passOpen))
+        {
+            Volatile.Write(ref _saveAtPassEnd, true);                    // (PassEnds hands it to the worker)
+            return;
+        }
+
+        QueueSave();
+    }
+
+    // The saves' state: 0 none waiting, 1 the worker saving, 2 a save asked (the worker saves, again where one is asked
+    // while it saves); a save asked inside the open pass; the worker's and the exit's gate; the exit's hook once made.
+    private int _saveState;
+    private bool _saveAtPassEnd;
+    private readonly Lock _saveGate = new();
+    private EventHandler? _saveAtExit;
+
+    // A save for the worker: queued where none is waiting or under way (one under way saves again after its save).
+    private void QueueSave()
+    {
+        if (Volatile.Read(ref _saveAtExit) is null)
+        {
+            EventHandler hook = (_, _) => FlushSaves();
+            if (Interlocked.CompareExchange(ref _saveAtExit, hook, null) is null)
+            {
+                AppDomain.CurrentDomain.ProcessExit += hook;
+            }
+        }
+
+        if (Interlocked.Exchange(ref _saveState, 2) == 0)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static backend => backend.RunSaves(), this, preferLocal: false);
+        }
+    }
+
+    // The worker: saves until no save was asked while it saved.
+    private void RunSaves()
+    {
+        lock (_saveGate)
+        {
+            do
+            {
+                Volatile.Write(ref _saveState, 1);
+                SaveTuning();
+            }
+            while (Interlocked.CompareExchange(ref _saveState, 0, 1) != 1);
+        }
+    }
+
+    /// <summary>
+    /// Saves the choices a save is still waiting for (one asked inside a pass that has not ended, one queued), after a save
+    /// under way: the process's exit and the backend's disposal.
+    /// </summary>
+    internal void FlushSaves()
+    {
+        bool waiting = Volatile.Read(ref _saveAtPassEnd);
+        Volatile.Write(ref _saveAtPassEnd, false);
+        lock (_saveGate)
+        {
+            if (waiting || Volatile.Read(ref _saveState) != 0)
+            {
+                Volatile.Write(ref _saveState, 1);
+                SaveTuning();
+                Volatile.Write(ref _saveState, 0);
+            }
+        }
+    }
+
+    // Unhooks the exit's save (a separate backend disposed: its saves flushed first).
+    private void UnhookSaves()
+    {
+        if (Interlocked.Exchange(ref _saveAtExit, null) is { } hook)
+        {
+            AppDomain.CurrentDomain.ProcessExit -= hook;
+        }
     }
 
     /// <summary>Tests: the pass's saves made on the thread that asks them, so a test reads the file after.</summary>
@@ -122,6 +201,8 @@ internal sealed unsafe partial class CudaBackend
         {
             return 0;                                                      // released: not a candidate (the formula's then)
         }
+
+        _retimeAskedIn[index] = _passOpen ? _passes : long.MaxValue;      // (asked outside a prompt pass: never settled unasked)
 
         // The stream gate without waiting (this thread holds the _tuned lock, which a thread recording a graph may wait for).
         if (_leader is not null || _passClock is null || !CanMeasure || _streamGate.IsWriteLockHeld || !_streamGate.TryEnterReadLock(0))
@@ -163,6 +244,33 @@ internal sealed unsafe partial class CudaBackend
         }
 
         return lane;
+    }
+
+    // A prompt's tie set re-timed by its uses' segments that no use asked through the whole prompt pass that just ended,
+    // begun after it was opened or last asked (a choice the pass reads only without a turn: the gate/up pair's fused tile
+    // reading its products' launch, StoredEpilogueFused's settled reads): settled on its standing winner, the lane its
+    // cold head to head called in a tie (TieRetime.Decide without a complete group), its record that lane, logged, the set
+    // released; never carried to a later process to be re-opened, re-timed by none of its uses there either. A decoding
+    // step's sets are its chunks' (StepRetimes), not these. True where the record changed. Under the _tuned lock.
+    private bool SettleUnaskedLocked(int index)
+    {
+        var set = _retimes.At(index)!;
+        var key = _retimeKeys[index];
+        _ = set.Decide(new float[set.Lanes.Length]);
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (tie re-timed in the pass: settled on its standing winner: its uses never came, no use asked it through a whole prompt pass after it was opened or last asked; {set.CostText()}) -> {set.Value}"));
+        }
+
+        bool kept = _tuned.TryGetValue(key, out int held) && PassRetimes.IsCode(held, out int at) && at == index;
+        if (kept)
+        {
+            _tuned[key] = set.Value;
+        }
+
+        _retimes.Release(index);
+        return kept;
     }
 
     // Decides tie set `index` from its segments (TieRetime.Decide) and logs it (IDRAK_TUNE_LOG).
@@ -543,10 +651,23 @@ internal sealed unsafe partial class CudaBackend
         bool save = false;
         lock (_tuned)
         {
-            bool clean = !_passMeasured && _profile is null;
+            // A pass is clean where no measurement ran inside it, no profile timed it and it is not the first at its count of
+            // positions (PassSpread.FirstAt: the pass that loads that count's kernels and compiles its code, many times a warm
+            // one: in the spread it hands every tie to segments).
+            bool first = _passSpread.FirstAt(_passAt);
+            bool clean = !_passMeasured && _profile is null && !first;
             if (clean)
             {
                 _passSpread.Passed(_passAt, ms);                            // the passes' own spread
+            }
+
+            // The segment sets no use asked through this whole pass, begun after they were opened or last asked: settled.
+            for (int place = 0; place < PassRetimes.Capacity; place++)
+            {
+                if (_retimes.At(place) is { Decided: < 0, Step: false } && _retimeAskedIn[place] < _passes)
+                {
+                    save |= SettleUnaskedLocked(place);
+                }
             }
 
             // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now; and those
@@ -587,8 +708,9 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (save)
+        if (save || Volatile.Read(ref _saveAtPassEnd))
         {
+            Volatile.Write(ref _saveAtPassEnd, false);                   // (the pass is closed: the worker saves now)
             SaveTuningAside();
         }
     }

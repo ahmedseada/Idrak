@@ -168,7 +168,7 @@ internal sealed unsafe partial class CudaBackend
             _tuned = leader._tuned;
             _persisted = leader._persisted ??= [];
             _measuring = leader._measuring;
-            (_retimes, _retimeKeys) = (leader._retimes, leader._retimeKeys);   // its ties' codes stand for rank 0's sets
+            (_retimes, _retimeKeys, _retimeAskedIn) = (leader._retimes, leader._retimeKeys, leader._retimeAskedIn);   // its ties' codes stand for rank 0's sets
             (_steps, _stepKeys) = (leader._steps, leader._stepKeys);
             (_passSets, _passKeys, _passPositions) = (leader._passSets, leader._passKeys, leader._passPositions);
             _imported = null;
@@ -192,7 +192,7 @@ internal sealed unsafe partial class CudaBackend
             _tuned = [];
             _persisted = null;
             _measuring = new Lock();
-            (_retimes, _retimeKeys) = (new PassRetimes(), new TuneKey[PassRetimes.Capacity]);
+            (_retimes, _retimeKeys, _retimeAskedIn) = (new PassRetimes(), new TuneKey[PassRetimes.Capacity], new long[PassRetimes.Capacity]);
             (_steps, _stepKeys) = (new StepRetimes(), new TuneKey[StepRetimes.Capacity]);
             (_passSets, _passKeys, _passPositions) = (new StepRetimes(StepRetimes.PassChunks), new TuneKey[StepRetimes.Capacity], new int[StepRetimes.Capacity]);
             _imported = null;

@@ -123,8 +123,10 @@ internal sealed unsafe partial class CudaBackend
     // (its turn's while it is timed: StepRetimes.Value, no turn used), so the writer writes the digits the lane being timed
     // reads, as it would once decided. A tie re-timed by its uses' segments (PassRetimes) is not settled until decided: its
     // lane at a use is its turn's, known only by taking that turn, so no lane of it is timed with a writer's digits the
-    // others lack.
-    private bool SettledChoice(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice)
+    // others lack. `standing`: such a tie answers the lane it stands for (the winner its cold head to head called), for a
+    // reader whose choice is the same whichever lane the tie decides (a launch's: the gate/up pair's fused tile, whose key,
+    // launch and split then stay those its products' measurement left).
+    private bool SettledChoice(TuneKey key, ReadOnlySpan<int> candidates, int fallback, out int choice, bool standing = false)
     {
         choice = candidates.Length == 1 ? candidates[0] : fallback;
         if (!Autotune || candidates.Length <= 1)
@@ -136,9 +138,11 @@ internal sealed unsafe partial class CudaBackend
         {
             if (KnownLocked(key, out int known))
             {
-                if (PassRetimes.IsCode(known, out int index) && _retimes.At(index) is { Decided: < 0 })
+                if (PassRetimes.IsCode(known, out int index) && _retimes.At(index) is { Decided: < 0 } open)
                 {
-                    return false;
+                    bool stands = standing && candidates.Contains(open.Value);
+                    choice = stands ? open.Value : choice;
+                    return stands;
                 }
 
                 choice = StepRetimes.IsCode(known, out int step) && _steps.Holds(step) ? _steps.Value(step)

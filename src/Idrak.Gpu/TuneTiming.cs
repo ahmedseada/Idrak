@@ -1125,6 +1125,22 @@ internal sealed class PassSpread
         }
     }
 
+    // The count of positions of the latest pass ended (clean or not; −1: none yet).
+    private int _endedAt = -1;
+
+    /// <summary>
+    /// A prompt pass of <paramref name="positions"/> positions ended: whether it is the first since a pass of another count
+    /// (or the first of all), the pass that loads that count's kernels, reads or measures its choices and compiles its
+    /// code: many times a warm pass (a process's first prompt pass), so not clean. Kept in the spread, it alone would make
+    /// the passes' spread several times a pass, and every whole-pass set would go to its uses' segments.
+    /// </summary>
+    internal bool FirstAt(int positions)
+    {
+        bool first = positions != _endedAt;
+        _endedAt = positions;
+        return first;
+    }
+
     /// <summary>A clean prompt pass of <paramref name="positions"/> positions took <paramref name="ms"/> on the device.</summary>
     internal void Passed(int positions, float ms)
     {

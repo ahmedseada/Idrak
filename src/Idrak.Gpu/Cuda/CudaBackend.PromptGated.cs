@@ -14,7 +14,9 @@ namespace Idrak.Gpu.Cuda;
 // the composition's bit for bit. It launches as the products' lane does (after the kernel before it has ended or as its
 // dependent: their 6001 choice) in their lane's split (its carveout), both read as settled, no turn used.
 // Which runs is measured once a shape (PairKey: the products' lane in the key, so a lane measured again keys a pair of its
-// own), cold, a prompt's tie re-timed in the real pass (Tune's inPass: over whole prompt passes where a text generator
+// own; the lane without its launch bit, which changes no bit and not which of the two is faster: a tie on the products'
+// launch, whichever way it stands or is being re-timed, keeps the pair's key, so a later process that re-opens that tie
+// measures nothing for the pair inside its passes), cold, a prompt's tie re-timed in the real pass (Tune's inPass: over whole prompt passes where a text generator
 // marks them, else by its uses' segments). The composition is timed as the step runs it: its products over x's digits as
 // the norm before writes them (rounded once outside the timing), where the device writes digits for their lane; the
 // fused tile rounds x itself, as it does in the step (the norm writes no digits while the pair may fuse: FeedForward's
@@ -40,7 +42,8 @@ internal sealed unsafe partial class CudaBackend
     // The fused tile a prompt's pair of two weights of `description` (n rows of k values each) over m rows is offered, or
     // null: the products' measured lane at the shape, read without measuring and without a turn (as SettledLane reads it:
     // the 6000 key), where it is settled on a narrow lane of a pair form, unsplit, not stream-k, and the lane's kernels
-    // load; its launch (the 6001 key) and split (the lane's carveout key) where those are settled. A type whose candidates hold the float4 lanes is not offered
+    // load; its launch (the 6001 key: where a tie on it is re-timed by its uses' segments, which the pair does not take, the
+    // lane it stands for) and split (the lane's carveout key) where those are settled. A type whose candidates hold the float4 lanes is not offered
     // (their count, which keys the choice, follows each weight's scales).
     private PairOffer? PromptPairOffer(TypeDescription description, int activation, int m, int n, int k)
     {
@@ -79,12 +82,13 @@ internal sealed unsafe partial class CudaBackend
         }
 
         // Its launch and split as the products' are settled (neither changes a bit: unsettled, as its dependent and in the
-        // split the kernel is loaded with).
+        // split the kernel is loaded with); a launch tie re-timed by its uses' segments as it stands, so the pair launches in
+        // the split its products' measurement left.
         if (DependentLaunches)
         {
             var independent = new TuneKey(TuneOp.ProductRoute, 6001, TuneSizes.Class(m), n, k, lane, 0, plan.Owner!.KeyNumber);
             Span<int> ways = [lane, lane | IndependentLane];
-            lane = SettledChoice(independent, ways, lane, out int way) ? way : lane;
+            lane = SettledChoice(independent, ways, lane, out int way, standing: true) ? way : lane;
         }
 
         var carveouts = CarveoutCandidates(plan);
@@ -105,9 +109,10 @@ internal sealed unsafe partial class CudaBackend
         return splits == 1 && (variant & PtxKernels.NarrowStreamed) == 0 && PtxKernels.NarrowPairs(shape);
     }
 
-    // The prompt pair's key: its rows' class, the shape, the activation, the products' lane and the description's number.
-    private static TuneKey PairKey(TypeDescription description, int activation, int m, int n, int k, int lane) =>
-        new(TuneOp.ProductRoute, PairVariant, TuneSizes.Class(m), n, k, activation, lane, CudaTypePlan.Of(description).KeyNumber);
+    // The prompt pair's key: its rows' class, the shape, the activation, the products' lane without its launch bit (the
+    // same key however a tie on the launch stands) and the description's number.
+    internal static TuneKey PairKey(TypeDescription description, int activation, int m, int n, int k, int lane) =>
+        new(TuneOp.ProductRoute, PairVariant, TuneSizes.Class(m), n, k, activation, lane & ~IndependentLane, CudaTypePlan.Of(description).KeyNumber);
 
     // The prompt pair's key variant (the few rows' pair keys 4000).
     private const int PairVariant = 4100;

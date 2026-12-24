@@ -12,6 +12,8 @@ internal sealed unsafe partial class CudaBackend
 {
     protected override void Dispose(bool disposing)
     {
+        FlushSaves();                                                     // a save still waiting, made before its state goes
+        UnhookSaves();
         lock (_pool)
         {
             IdleTrim.Dispose();                                            // no idle give-back from here (a tick inside the lock ends first)
