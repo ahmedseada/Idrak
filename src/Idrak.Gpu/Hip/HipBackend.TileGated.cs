@@ -100,6 +100,22 @@ internal sealed unsafe partial class HipBackend
                || RunPromptGated(Split, state, plan, activation, x, m, k, products, units, rowBytes, hidden);
     }
 
+    /// <summary>
+    /// Tests (on a device): runs candidate <paramref name="lane"/> of a prompt's gate/up pair (0 the composition,
+    /// <see cref="TileGatedWide"/> the fused tile, <see cref="TileGatedNarrow"/> its narrow form) at its shape, past the
+    /// measured choice, as the pair runs it; false where the shape or the lane does not run here.
+    /// </summary>
+    internal bool PromptGatedLaneForTests(int lane, int activation, Storage x, int m, int k, (Storage Values, Storage Output, int Columns)[] products, Storage hidden)
+    {
+        if (!PromptShape(activation, x, m, k, products, hidden, out var plan, out var state, out int units, out int rowBytes))
+        {
+            return false;
+        }
+
+        using var operation = EnterOperation();                            // addresses read until the work is queued (the move guard)
+        return RunPromptGated(lane, state, plan, activation, x, m, k, products, units, rowBytes, hidden);
+    }
+
     // The pair's turn (GroupTurn's): held on the composition while an inner choice its composition asks is still re-timed,
     // the group's route (7102) where this device offers the group at m rows, else the products' own lanes (7000).
     private Func<int, int>? PromptTurn(DescribedState state, HipTypePlan plan, int m, int k, int units, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
