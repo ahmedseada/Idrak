@@ -64,6 +64,22 @@ internal sealed class TieRetime
     /// <summary>The number of the pass's point of the set's latest use (−1: none yet).</summary>
     internal long UsedAt { get; set; } = -1;
 
+    /// <summary>The set's uses at points of its own, and the most points between two of them (0: fewer than two uses).</summary>
+    internal int Uses { get; private set; }
+
+    internal long Gap { get; private set; }
+
+    /// <summary>A use at the pass's point <paramref name="point"/> (a point of its own): its gap from the one before counted, the use made the latest.</summary>
+    internal void UsedAtPoint(long point)
+    {
+        if (UsedAt >= 0 && point > UsedAt)
+        {
+            Gap = Math.Max(Gap, point - UsedAt);
+        }
+
+        (LastPoint, UsedAt, Uses) = (point, point, Uses + 1);
+    }
+
     /// <summary>
     /// A use at a point of its own, the device having had <paramref name="launches"/> launches: learns the set's period
     /// (<see cref="Period"/>; after 16 uses without one, a use a sample).
@@ -401,6 +417,13 @@ internal sealed class PassRetimes
     /// <summary>Points a set may go unused while others are used before it is decided with what it has.</summary>
     internal const int Stale = 64;
 
+    /// <summary>
+    /// Points a decoding step's set (<see cref="TieRetime.Step"/>) may go unused before its own gap between uses is known: it
+    /// is used about once a step (a model's head), and a step's other ties mark more points than <see cref="Stale"/> between
+    /// two of its uses. Once it has one, four times its longest gap (at least <see cref="Stale"/>).
+    /// </summary>
+    internal const int StepStale = 1024;
+
     private readonly TieRetime?[] _sets = new TieRetime?[Capacity];
     private readonly int[] _pointSet = new int[Points * PerPoint];
     private readonly int[] _pointSample = new int[Points * PerPoint];
@@ -483,7 +506,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        (set.LastPoint, set.UsedAt) = (point, point);
+        set.UsedAtPoint(point);
         int at = Slot(point);
         if (Alone && set.Decided < 0)
         {
@@ -549,7 +572,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        (set.LastPoint, set.UsedAt) = (point, point);
+        set.UsedAtPoint(point);
         if (set.CycleLeft > 0)
         {
             set.Refuse(set.CycleSample);                                   // a sample begun over its places: taken again
@@ -670,7 +693,7 @@ internal sealed class PassRetimes
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || _recorded - 1 - set.LastPoint >= Stale))
+            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || Unused(set)))
             {
                 return i;
             }
@@ -734,12 +757,22 @@ internal sealed class PassRetimes
     /// </summary>
     internal bool StepPending => PendingOf(steps: true);
 
+    /// <summary>
+    /// Whether <paramref name="set"/> has gone unused while others were used for long enough to be decided with what it has
+    /// (the pass or step no longer reaching it): <see cref="Stale"/> points; a decoding step's set four times its own longest
+    /// gap between uses, at least <see cref="Stale"/>, and <see cref="StepStale"/> before it has one.
+    /// </summary>
+    internal bool Unused(TieRetime set) => _recorded - 1 - set.LastPoint >= (!set.Step ? Stale : set.Gap > 0 ? Math.Max(Stale, 4 * set.Gap) : StepStale);
+
+    /// <summary>For IDRAK_TUNE_LOG: the points <paramref name="set"/> has gone unused for.</summary>
+    internal long UnusedFor(TieRetime set) => Math.Max(0, _recorded - 1 - set.LastPoint);
+
     // Pending, of every set or of the decoding step's only.
     private bool PendingOf(bool steps)
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && _recorded - 1 - set.LastPoint < Stale && (!steps || set.Step))
+            if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && !Unused(set) && (!steps || set.Step))
             {
                 return true;
             }

@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("hip tuning: a measurement whose full rounds would outlast ComputeResources.TuningBudget screens its candidates as Vulkan's does (TuneTiming.Survivors): one run each, the lesser of two, and those past HipBackend.PruneMargin (2.5) times the quickest left out of the rounds, every other one and the formula's choice always timed in full, the choice and medians the full rounds'; within the budget every candidate in full", HipScreening),
         ("hip tuning: a prompt's whole-pass tie opened in a pass that held its measurement (no spread to test it there) is tested again at each clean pass's end while it waits for its passes (PassSpread.TooSmallNow): too small a share of a pass goes to its uses' segments then, not after the passes; the open and the give-up say its share and the passes' spread", HipPassShareRetest),
         ("hip tuning: a tie a process leaves open (OpenTies: a short run decides few) is saved as its winner beside an open line (its lanes, how it was re-timed, a use's time, its re-openings); the next process re-opens it at its first use, no new measurement, the winner standing, decides it over its passes and saves the decision (the line gone); a tie no use asks is carried, counted once a process, and the save of the third process in a row that does not ask it drops it, its winner kept (an asked one carried by none); one 3 processes re-opened without deciding is dropped, its winner kept; an older file reads as before and an older reader takes the winner", HipOpenTies),
+        ("hip tuning: a decoding step's tie used once a step (a model's head, TieRetime.Step) takes its samples among the step's other ties: unused for PassRetimes.StepStale points before its own gap between uses is known, then four times that gap (at least Stale), so the step's other ties' points between two of its uses do not settle it with no sample; one the steps stop reaching is settled after that and its log says so", HipStepTieOnceAStep),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -905,6 +906,60 @@ internal abstract partial class Tests
             {
             }
         }
+    }
+
+    // PassRetimes on a played decoding step (FakePassClock): four ties used once a layer (28 layers), then the head once.
+    internal static void HipStepTieOnceAStep(Device device)
+    {
+        if (!FirstRun(nameof(HipStepTieOnceAStep)))
+        {
+            return;
+        }
+
+        _ = device;
+        var passes = new Idrak.Abstraction.Devices.PassRetimes();
+        var clock = new FakePassClock();
+        int head = passes.Open([216, 233, 232], step: true);
+        int gone = passes.Open([7, 8], step: true);                       // asked in the first two steps, then never
+        int[] layers = [.. Enumerable.Range(0, 4).Select(i => passes.Open([10 + i, 20 + i], step: true))];
+        long launches = 0;
+        var heads = new List<int>();
+        int steps = 0;
+        for (; steps < 128 && passes[head].Decided < 0; steps++)
+        {
+            for (int layer = 0; layer < 28; layer++)
+            {
+                foreach (int set in layers)
+                {
+                    passes.Use(set, ++launches, clock);
+                    clock.Now += 1;
+                }
+            }
+
+            if (steps < 2)
+            {
+                passes.Use(gone, ++launches, clock);
+                clock.Now += 1;
+            }
+
+            int lane = passes.Use(head, ++launches, clock);
+            heads.Add(lane);
+            clock.Now += lane == 233 ? 1.8 : 2.0;                         // 233 the faster lane in the step
+            passes.Drain(clock);
+            for (int ready; (ready = passes.Ready()) >= 0;)
+            {
+                passes[ready].Decide(new float[passes[ready].Lanes.Length]);
+            }
+        }
+
+        var headSet = passes[head];
+        Check(headSet.Decided >= 0 && headSet.Value == 233 && headSet.Complete && headSet.Attempts > 0,
+            $"the head, used once a step among 113 points a step, takes its samples and decides the faster lane ({headSet.Value} after {steps} steps, {headSet.Attempts} uses, complete {headSet.Complete}; lanes {string.Join(" ", heads.Take(24))})");
+        Check(headSet.Gap >= 100 && headSet.Uses >= 12,
+            $"its own gap between uses counted ({headSet.Gap} points)");
+        var goneSet = passes[gone];
+        Check(goneSet.Decided >= 0 && goneSet.Attempts == 0 && goneSet.Uses == 2,
+            $"a tie the steps stop reaching is settled after four of its own gaps, with no sample ({goneSet.Uses} uses, {goneSet.Attempts} sampled, decided {goneSet.Decided})");
     }
 
     internal static void HipColdTimings(Device device)
