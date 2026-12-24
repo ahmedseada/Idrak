@@ -122,7 +122,7 @@ public sealed class AudioProcessViewModel : ViewModel, IDisposable, ILiveLevelSo
     private readonly UiBatcher _batcher;
     private readonly LiveMeter _meter = new();
     private readonly CancellationTokenSource _abort = new();
-    private readonly NamedList<TimeSpan> _cold = new(StringComparer.Ordinal);                // the first (cold) time per pipeline text
+    private readonly NamedValues<TimeSpan> _cold = new();                // the first (cold) time per pipeline text
     private AudioProcessLabOptions _options;
     private CancellationTokenSource? _stop;
     private AudioData? _original, _processed;

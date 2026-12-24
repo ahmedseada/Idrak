@@ -25,11 +25,11 @@ public sealed class VisionReaderService : IVisionReaderService
     public const string HostName = "vision";
 
     // The vision part's parameters of a checkpoint folder, counted once from its tensors' shapes.
-    private static readonly NamedList<long> VisionParameters = new(StringComparer.Ordinal);    // per folder, under VisionGate
+    private static readonly NamedValues<long> VisionParameters = new();    // per folder, under VisionGate
     private static readonly Lock VisionGate = new();
     private readonly IModelService _models;
     private readonly IFamilyProvider? _families;
-    private readonly NamedList<(VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);   // by key, under _requestsGate
+    private readonly NamedValues<(VisionLoadRequest Request, string Folder, string Architecture, ChatMemoryEstimate Estimate)> _requests = new();   // by key, under _requestsGate
     private readonly Lock _requestsGate = new();
     private readonly Lazy<ModelHost<HostedReader>> _host;
 

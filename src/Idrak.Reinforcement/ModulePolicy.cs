@@ -743,7 +743,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
 
     // What the update measured, from the host copies (sums in unit order): the KL of the behaviour policy to the updated
     // one (k3), the share of ratios outside the clip, the mean entropy, the KL to the reference and the gradient norm.
-    private static NamedValues Metrics(ReadOnlySpan<float> logp, ReadOnlySpan<float> behavior, ReadOnlySpan<float> entropy, ReadOnlySpan<float> reference,
+    private static NamedValues<double> Metrics(ReadOnlySpan<float> logp, ReadOnlySpan<float> behavior, ReadOnlySpan<float> entropy, ReadOnlySpan<float> reference,
         bool referenced, float clip, double norm)
     {
         double kl = 0, entropySum = 0, referenceKl = 0;
@@ -763,7 +763,7 @@ public sealed class ModulePolicy<TAction> : IPolicy<float[], TAction>, ISchedule
         }
 
         int n = logp.Length;
-        var metrics = new NamedValues(5)
+        var metrics = new NamedValues<double>(5)
         {
             ["kl"] = kl / n,
             ["clip-fraction"] = (double)clipped / n,

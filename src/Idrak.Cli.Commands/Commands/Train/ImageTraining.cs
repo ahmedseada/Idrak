@@ -503,8 +503,8 @@ internal static class ImageTraining
                 ran = epoch;
                 finalLoss = trainLoss;
                 epochClock.Stop();
-                writer.Append(new EpochCompleted(epoch + epochsDone, total + epochsDone, trainLoss, NamedValues.None, validationLoss,
-                    validationLoss is null ? null : NamedValues.None, optimizer.LearningRate, epochClock.Elapsed,
+                writer.Append(new EpochCompleted(epoch + epochsDone, total + epochsDone, trainLoss, NamedValues<double>.None, validationLoss,
+                    validationLoss is null ? null : NamedValues<double>.None, optimizer.LearningRate, epochClock.Elapsed,
                     seen / Math.Max(epochClock.Elapsed.TotalSeconds, 1e-9), ComputeResources.GetMemoryUsage(device), isBest));
                 if (epoch % every == 0 || epoch == 1 || epoch == total)
                 {

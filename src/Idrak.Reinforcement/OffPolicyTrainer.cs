@@ -517,7 +517,7 @@ public sealed class OffPolicyTrainer : IDisposable
                         }
                     }
 
-                    var metrics = new NamedValues(2)
+                    var metrics = new NamedValues<double>(2)
                     {
                         ["q"] = windowUpdates > 0 ? windowQ / windowUpdates : double.NaN,
                         ["gradient-norm"] = windowUpdates > 0 ? windowNorm / windowUpdates : double.NaN,
@@ -725,7 +725,7 @@ public sealed class OffPolicyTrainer : IDisposable
     {
         if (Telemetry.IsEnabled(TelemetryLevel.Training))
         {
-            var metrics = new NamedValues(s.Metrics, room: 5)
+            var metrics = new NamedValues<double>(s.Metrics, room: 5)
             {
                 ["steps"] = s.Step,
                 ["episodes"] = s.Episodes,
@@ -733,7 +733,7 @@ public sealed class OffPolicyTrainer : IDisposable
                 ["epsilon"] = s.Epsilon,
                 ["updates"] = s.Updates,
             };
-            var evaluation = s.EvaluationReward is { } e ? new NamedValues(1) { ["reward-mean"] = e } : null;
+            var evaluation = s.EvaluationReward is { } e ? new NamedValues<double>(1) { ["reward-mean"] = e } : null;
             int report = (int)Math.Min(int.MaxValue, s.Step / o.Environments / reportRounds);
             Telemetry.EpochCompleted(new EpochCompleted(report, (int)Math.Min(int.MaxValue, (rounds + reportRounds - 1) / reportRounds), s.Loss, metrics, null, evaluation,
                 s.LearningRate, s.Elapsed, s.Step / Math.Max(s.Elapsed.TotalSeconds, 1e-9), ComputeResources.GetMemoryUsage(Device), false));

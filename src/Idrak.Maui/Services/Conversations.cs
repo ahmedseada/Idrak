@@ -119,7 +119,7 @@ public sealed class FileConversationStore : IConversationStore
 /// <summary>Conversations kept in memory only (tests, or an app that keeps none between runs).</summary>
 public sealed class MemoryConversationStore : IConversationStore
 {
-    private readonly NamedList<ChatConversation> _chats = new(StringComparer.Ordinal);       // by id, under _gate
+    private readonly NamedValues<ChatConversation> _chats = new();       // by id, under _gate
     private readonly Lock _gate = new();
 
     /// <inheritdoc />

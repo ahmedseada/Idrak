@@ -173,7 +173,7 @@ public sealed class GenerateViewModel : ViewModel, IDisposable
     private readonly IFilePicker? _picker;
     private readonly ISystemFonts? _systemFonts;
     private readonly string _appStorage;
-    private readonly NamedList<IReadOnlyList<IFontFace>> _faces = new(StringComparer.Ordinal); // each font file's faces, under _facesGate
+    private readonly NamedValues<IReadOnlyList<IFontFace>> _faces = new(); // each font file's faces, under _facesGate
     private readonly Lock _facesGate = new();
     private readonly List<string> _chosen = [];                                         // the fonts chosen, each once, in the order chosen
     private readonly List<string> _combination = [];

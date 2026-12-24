@@ -352,7 +352,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
                 // The updates: passes over the episodes, each shuffled from the run's seed, in mini-batches.
                 long updateStart = Stopwatch.GetTimestamp();
                 double lossSum = 0;
-                var metricSums = new NamedValues(8);                               // each measure's sum, in the order first measured
+                var metricSums = new NamedValues<double>(8);                               // each measure's sum, in the order first measured
                 int made = 0;
                 void Count(UpdateStats stats, long step)
                 {
@@ -407,7 +407,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
                 }
 
                 var updateTime = Stopwatch.GetElapsedTime(updateStart);
-                var metrics = new NamedValues(metricSums.Count + 3);
+                var metrics = new NamedValues<double>(metricSums.Count + 3);
                 foreach (var (name, sum) in metricSums)
                 {
                     metrics[name] = sum / made;
@@ -566,7 +566,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
 
     // The iteration's figures; an episode passes when its return reaches `passReturn` (none: no pass rate).
     private static IterationSummary Summarize(int iteration, RolloutBatch<TObservation, TAction> batch, double loss, int updates, float? rate, TimeSpan rolloutTime,
-        TimeSpan updateTime, NamedValues metrics, float? passReturn)
+        TimeSpan updateTime, NamedValues<double> metrics, float? passReturn)
     {
         var returns = new float[batch.Episodes];
         double sum = 0, min = double.PositiveInfinity, max = double.NegativeInfinity;
@@ -602,7 +602,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
     {
         if (Telemetry.IsEnabled(TelemetryLevel.Training))
         {
-            var metrics = new NamedValues(s.Metrics, room: 8)
+            var metrics = new NamedValues<double>(s.Metrics, room: 8)
             {
                 ["episodes"] = s.Episodes,
                 ["steps"] = s.Steps,
@@ -613,7 +613,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
                 ["rollout-seconds"] = s.RolloutTime.TotalSeconds,
                 ["update-seconds"] = s.UpdateTime.TotalSeconds,
             };
-            var evaluation = s.EvaluationReward is { } e ? new NamedValues(1) { ["reward-mean"] = e } : null;
+            var evaluation = s.EvaluationReward is { } e ? new NamedValues<double>(1) { ["reward-mean"] = e } : null;
             var duration = s.RolloutTime + s.UpdateTime;
             Telemetry.EpochCompleted(new EpochCompleted(s.Iteration, o.Iterations, s.Loss, metrics, null, evaluation, s.LearningRate ?? 0f, duration,
                 s.Steps / Math.Max(duration.TotalSeconds, 1e-9), ComputeResources.GetMemoryUsage(device), isBest));

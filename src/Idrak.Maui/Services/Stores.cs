@@ -47,7 +47,7 @@ public sealed class MauiSecureStore : ISecretStore
 /// <summary>Settings kept in memory only (tests, or an app that keeps none).</summary>
 public sealed class MemorySettingsStore : ISettingsStore
 {
-    private readonly NamedList<string> _values = new(StringComparer.Ordinal);                // under _gate
+    private readonly NamedValues<string> _values = new();                // under _gate
     private readonly Lock _gate = new();
 
     /// <summary>The keys held.</summary>
@@ -91,7 +91,7 @@ public sealed class MemorySettingsStore : ISettingsStore
 /// <summary>Secrets kept in memory only (tests).</summary>
 public sealed class MemorySecretStore : ISecretStore
 {
-    private readonly NamedList<string> _values = new(StringComparer.Ordinal);                // under _gate
+    private readonly NamedValues<string> _values = new();                // under _gate
     private readonly Lock _gate = new();
 
     /// <inheritdoc />

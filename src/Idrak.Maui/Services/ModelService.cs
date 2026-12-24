@@ -14,7 +14,7 @@ public sealed class ModelService : IModelService
     private readonly IMemoryPressureSource _pressure;
     private readonly IdrakMauiOptions _options;
     private readonly TimeProvider _time;
-    private readonly NamedList<Holder> _hosts = new(StringComparer.Ordinal);                 // under _gate
+    private readonly NamedValues<Holder> _hosts = new();                 // under _gate
     private readonly Lock _gate = new();
 
     /// <summary>Models over <paramref name="options"/>' keep-alive and limit, released on <paramref name="pressure"/>'s signals.</summary>

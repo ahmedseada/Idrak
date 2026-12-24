@@ -25,7 +25,7 @@ public sealed class ChatModelService : IChatModelService
 
     private readonly IModelService _models;
     private readonly IFamilyProvider? _families;
-    private readonly NamedList<(ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate)> _requests = new(StringComparer.Ordinal);   // by key, under _requestsGate
+    private readonly NamedValues<(ChatLoadRequest Request, string Folder, ChatMemoryEstimate Estimate)> _requests = new();   // by key, under _requestsGate
     private readonly Lock _requestsGate = new();
     private readonly Lazy<ModelHost<HostedChat>> _host;
 

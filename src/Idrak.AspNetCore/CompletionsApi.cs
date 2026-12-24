@@ -22,10 +22,10 @@ namespace Idrak.AspNetCore;
 /// </summary>
 public sealed class CompletionsApiOptions
 {
-    internal ServedNames<IChatModel> ChatModels { get; } = new();
-    internal ServedNames<IEmbedder> Embedders { get; } = new();
+    internal NamedValues<IChatModel> ChatModels { get; } = new();
+    internal NamedValues<IEmbedder> Embedders { get; } = new();
     internal ImageInputOptions ImageSettings { get; } = new();
-    internal ServedNames<GenerationOptions> TextDefaultOptions { get; } = new();
+    internal NamedValues<GenerationOptions> TextDefaultOptions { get; } = new();
     internal IReadOnlyList<IBinaryPartKind> BinaryKinds { get; private set; } = [];
 
     /// <summary>

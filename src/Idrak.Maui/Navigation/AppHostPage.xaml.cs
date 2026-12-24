@@ -24,8 +24,8 @@ public partial class AppHostPage : ContentPage
 {
     private readonly IServiceProvider _services;
     private readonly IdrakMauiOptions _options;
-    private readonly NamedList<View> _views = new(StringComparer.OrdinalIgnoreCase);         // the sections' views by name, in the order made
-    private readonly NamedList<Page> _pages = new(StringComparer.OrdinalIgnoreCase);         // the features' pages by name, in the order made
+    private readonly NamedValues<View> _views = new(ignoreCase: true);         // the sections' views by name, in the order made
+    private readonly NamedValues<Page> _pages = new(ignoreCase: true);         // the features' pages by name, in the order made
     private LabsView? _sheet;
     private Page? _settingsPage;
     private View? _current;

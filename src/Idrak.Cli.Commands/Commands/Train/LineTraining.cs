@@ -237,7 +237,7 @@ internal static class LineTraining
         double best = double.PositiveInfinity, bestLoss = double.PositiveInfinity, finalLoss = double.NaN;
         int bestEpoch = 0, ran = 0, sinceBest = 0;
         bool stoppedEarly = false;
-        IReadOnlyDictionary<string, double> report = NamedValues.None;
+        IReadOnlyDictionary<string, double> report = NamedValues<double>.None;
         var clock = Stopwatch.StartNew();
         string last = Path.Combine(folder, "last.ikw"), bestFile = Path.Combine(folder, "best.ikw");
         using (var progress = new ProgressLine(context, "training", (long)total * steps))
@@ -296,7 +296,7 @@ internal static class LineTraining
 
                 double trainLoss = sum / Math.Max(1, seen);
                 double? validationLoss = null;
-                NamedValues? scores = null;
+                NamedValues<double>? scores = null;
                 if (evalLines is not null)
                 {
                     (validationLoss, scores) = Evaluate(reader, network, evalLines, evalLabels!, evaluation!, settings.Batch);
@@ -309,7 +309,7 @@ internal static class LineTraining
                 if (isBest)
                 {
                     (best, bestLoss, bestEpoch, sinceBest) = (monitored, tie, epoch, 0);
-                    report = scores ?? new NamedValues(1) { ["loss"] = tie };
+                    report = scores ?? new NamedValues<double>(1) { ["loss"] = tie };
                     network.Save(bestFile);
                 }
                 else
@@ -320,7 +320,7 @@ internal static class LineTraining
                 ran = epoch;
                 finalLoss = trainLoss;
                 epochClock.Stop();
-                writer.Append(new EpochCompleted(epoch + epochsDone, total + epochsDone, trainLoss, NamedValues.None, validationLoss,
+                writer.Append(new EpochCompleted(epoch + epochsDone, total + epochsDone, trainLoss, NamedValues<double>.None, validationLoss,
                     scores, optimizer.LearningRate, epochClock.Elapsed, seen / Math.Max(epochClock.Elapsed.TotalSeconds, 1e-9), ComputeResources.GetMemoryUsage(device), isBest));
                 if (epoch % every == 0 || epoch == 1 || epoch == total)
                 {
@@ -430,7 +430,7 @@ internal static class LineTraining
     }
 
     // The evaluation lines' loss, then their greedy readings scored by CER and WER, in batches of similar widths.
-    private static (double Loss, NamedValues Scores) Evaluate(ModelLineReader reader, Module network, StoredLine[] lines, int[][] labels,
+    private static (double Loss, NamedValues<double> Scores) Evaluate(ModelLineReader reader, Module network, StoredLine[] lines, int[][] labels,
         IReadOnlyList<LineSample> samples, int batch)
     {
         network.Eval();
@@ -454,7 +454,7 @@ internal static class LineTraining
 
         network.Train();
         var pairs = texts.Zip(samples.Select(s => s.Text)).ToArray();
-        return (sum / Math.Max(1, lines.Length), new NamedValues(2)
+        return (sum / Math.Max(1, lines.Length), new NamedValues<double>(2)
         {
             [TuningMetrics.CharacterErrorRate] = TuningMetrics.Score(TuningMetrics.Of(TuningMetrics.CharacterErrorRate), pairs).Value,
             [TuningMetrics.WordErrorRate] = TuningMetrics.Score(TuningMetrics.Of(TuningMetrics.WordErrorRate), pairs).Value,

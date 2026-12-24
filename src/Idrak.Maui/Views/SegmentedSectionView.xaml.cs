@@ -17,7 +17,7 @@ public partial class SegmentedSectionView : AdaptiveView, IPrebuilt
 {
     private readonly IServiceProvider _services;
     private readonly IdrakMauiOptions _options;
-    private readonly NamedList<View> _views = new(StringComparer.OrdinalIgnoreCase);         // the segments' views by name, in the order made
+    private readonly NamedValues<View> _views = new(ignoreCase: true);         // the segments' views by name, in the order made
     private View? _current;
     private bool _onScreen;
 
