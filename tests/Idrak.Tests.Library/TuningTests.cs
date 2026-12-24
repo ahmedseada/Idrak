@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: a decoding step's set whose step time jumps inside it (a device leaving a low clock state after an idle gap) starts its chunks over: StepRetimes.Drift (each chunk its faster half, the most one lane's two chunks lie apart) past ComputeResources.StepDrift restarts the set, at most ComputeResources.StepRestarts times, and the lanes are decided on chunks of one speed (the composition that won on the jump loses to the faster fused pass); with no restarts the jump decides; an even drift and a chunk's slow half restart nothing; the settings refuse values out of range", TuneStepDrift),
         ("tuning: the kernel generators' digest in the CUDA and HIP tuning identities (TuningCache.GeneratorDigest): the same in every call and every run of a build, made from the generators' code (CpuCode: each reached method's IL with its tokens taken as what they name: no token value, address or time stamp), another for another set of generators, and LibraryBuild names it beside the main kernels' hash, so an uncommitted build whose per-type kernels changed reads no choice measured with the others", TuneGeneratorDigest),
+        ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
@@ -1258,6 +1259,24 @@ internal abstract partial class Tests
 
         Check(passes.Decided(p) && passes.Value(p) == 4 && passLanes.SequenceEqual([3, 4, 4, 3, 3, 4, 4, 3]),
             $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
+    }
+
+    // Pure (no device): the split counts CUDA's decoding attention lanes offer (CudaBackend.DecodeSplitCounts).
+    internal static void TuneDecodeSplitCounts(Device device)
+    {
+        CpuOnly(device);
+        int[] Of(int limit, int blocks, int sms)
+        {
+            Span<int> values = stackalloc int[CudaBackend.SplitCountsLength];
+            return values[..CudaBackend.DecodeSplitCounts(limit, blocks, sms, values)].ToArray();
+        }
+
+        string Text(int[] counts) => string.Join(" ", counts);
+        Check(Of(10, 8, 70).SequenceEqual([1, 2, 3, 4, 6, 8, 9]), $"limit 10, 8 blocks a split, 70 SMs: one block an SM (9) after the others ({Text(Of(10, 8, 70))})");
+        Check(Of(34, 8, 70).SequenceEqual([1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 9, 18]), $"limit 34: one block an SM and two (9, 18) ({Text(Of(34, 8, 70))})");
+        Check(Of(34, 8, 30).SequenceEqual([1, 2, 3, 4, 6, 8, 12, 16, 24, 32]), $"30 SMs: 4 and 8 are there already ({Text(Of(34, 8, 30))})");
+        Check(Of(8, 8, 70).SequenceEqual([1, 2, 3, 4, 6, 8]), $"limit 8: 9 is past it ({Text(Of(8, 8, 70))})");
+        Check(Of(64, 8, 70).Length <= CudaBackend.SplitCountsLength, "the counts fit the room the callers give them");
     }
 
     // Pure (no device): the kernel generators' digest (TuningCache.GeneratorDigest) the CUDA and HIP tuning identities hold.

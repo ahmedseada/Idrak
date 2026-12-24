@@ -133,7 +133,7 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         int form = read == PtxKernels.StoredRead.Codes8 ? 3 : 2;
         var a = new LaneAttention(form, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         Span<int> candidates = stackalloc int[SplitCountsLength];
-        candidates = candidates[..SplitCounts(SimtSplits(capacity), candidates)];
+        candidates = candidates[..DecodeSplitCounts(SimtSplits(capacity), DecodeBlocks(heads, rowsPerHead), candidates)];
         int forcedAt = -1;
         for (int i = 0; i < candidates.Length; i++)
         {

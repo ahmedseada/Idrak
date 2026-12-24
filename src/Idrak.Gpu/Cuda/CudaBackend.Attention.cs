@@ -197,7 +197,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         Span<int> candidates = stackalloc int[4 + 2 * SplitCountsLength];
         int count = 0, limit = Math.Clamp(capacity / 64, 1, 64);
         Span<int> splits = stackalloc int[SplitCountsLength];
-        splits = splits[..SplitCounts(limit, splits)];
+        splits = splits[..DecodeSplitCounts(limit, DecodeBlocks(heads, rowsPerHead), splits)];
         int formula, formulaAt = -1, forcedAt = -1;                      // positions as the candidates are placed (Place)
         if (tensor)
         {
@@ -225,7 +225,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         else
         {
             Span<int> simt = stackalloc int[SplitCountsLength];
-            simt = simt[..SplitCounts(SimtSplits(capacity), simt)];
+            simt = simt[..DecodeSplitCounts(SimtSplits(capacity), DecodeBlocks(heads, rowsPerHead), simt)];
             foreach (int s in simt)
             {
                 Place(384 + s, candidates);
@@ -426,7 +426,7 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
             attention.Capacity, attention.Dim, attention.Scale, attention.Variant);
         int limit = SimtSplits(attention.Capacity);
         Span<int> candidates = stackalloc int[1 + SplitCountsLength];
-        int count = SplitCounts(limit, candidates[1..]), forcedAt = ForcedDecodeLane == 0 ? 0 : -1;
+        int count = DecodeSplitCounts(limit, DecodeBlocks(heads, attention.RowsPerHead), candidates[1..]), forcedAt = ForcedDecodeLane == 0 ? 0 : -1;
         for (int i = 1; i <= count; i++)
         {
             candidates[i] += 384;
@@ -446,6 +446,37 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
 
     // The most splits the SIMT lane is measured with: a split at least a block's turn of 16 positions, at most 64.
     private static int SimtSplits(int capacity) => Math.Clamp(capacity / 16, 1, 64);
+
+    // The blocks a split of a decoding lane launches (RunLane's grid x: each head's rows of queries in blocks of
+    // AttentionDecodeRows).
+    private static int DecodeBlocks(int heads, int rowsPerHead) => heads * ((rowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows);
+
+    // A decoding lane's split counts into `values` (SplitCountsLength long): SplitCounts up to `limit`, then those whose
+    // blocks (`blocks` a split) give the device's every SM one block and two (k · SMs / blocks, rounded up), where within
+    // the limit and not among them already. A count from the powers of two and their halves alone can leave SMs idle (8
+    // heads of 8 splits, 64 blocks, on a device of more SMs) or past the last whole wave; the counts placed after the
+    // others, so the formula's place among them (the SIMT lanes' fifth) stays the count it was. Returns how many.
+    private int DecodeSplitCounts(int limit, int blocks, Span<int> values) => DecodeSplitCounts(limit, blocks, _multiprocessors, values);
+
+    /// <summary>
+    /// A decoding lane's split counts for a device of <paramref name="multiprocessors"/> SMs (tests: as the backend offers
+    /// them): SplitCounts up to <paramref name="limit"/>, then the counts whose <paramref name="blocks"/> a split give
+    /// every SM one block and two, where within the limit and not among them; returns how many.
+    /// </summary>
+    internal static int DecodeSplitCounts(int limit, int blocks, int multiprocessors, Span<int> values)
+    {
+        int count = SplitCounts(limit, values);
+        for (int k = 1; k <= 2 && blocks > 0; k++)
+        {
+            int fill = (k * multiprocessors + blocks - 1) / blocks;
+            if (fill >= 2 && fill <= limit && values[..count].IndexOf(fill) < 0)
+            {
+                values[count++] = fill;
+            }
+        }
+
+        return count;
+    }
 
     // A forced lane (tests, benchmarks), refused where this shape does not offer it.
     // (`at`: its position among the candidates as they were placed, −1 where it is none of them).
