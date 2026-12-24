@@ -1065,6 +1065,30 @@ internal sealed class DescribedBlock(VulkanReader reader, DescribedWords words, 
         return value;
     }
 
+    /// <summary>
+    /// Value <paramref name="u"/> before its step's scales and minimums (<see cref="ScaleProduct"/>, <see cref="MinProduct"/>):
+    /// its number plus the code offset, times a vector factor's own number of it where the description has one.
+    /// </summary>
+    public Val Unscaled(int u)
+    {
+        var d = reader.Description;
+        var value = Widen(Number(reader.Code, CodeBits(u), u % d.Code.Width));
+        if (d.CodeOffset != 0)
+        {
+            value = _k.AddRounded(value, _k.Constant(value.Kind, d.CodeOffset));
+        }
+
+        for (int q = 0; q < reader.ScaleCount; q++)
+        {
+            if (reader.Factor(q).Type.Width > 1)
+            {
+                value = _k.MulRounded(value, Widen(FactorValue(u, q)));
+            }
+        }
+
+        return value;
+    }
+
     /// <summary>The product of value <paramref name="u"/>'s scales (each of one number), or null where the description has none; made once a step.</summary>
     public Val? ScaleProduct(int u) => reader.ScaleStep > 0 ? _scales[u / reader.ScaleStep] ??= Widen(Product(u, 0, reader.ScaleCount)) : null;
 
@@ -1531,6 +1555,19 @@ internal static partial class VulkanKernels
     internal static bool SplitOffered(VulkanReader reader, int splitAt, int group) =>
         (uint)splitAt < (uint)DescribedSplits.Length && DescribedSplits[splitAt] <= group && reader.SplitSteps[splitAt] is not null;
 
+    /// <summary>
+    /// The values a factored rows lane's chunk holds for <paramref name="reader"/>'s type (<see cref="DescribedRows"/>'
+    /// factored form): the step its scales' and minimums' products repeat over (both where it has both); 0 where the rows
+    /// lane takes no factored form (no such factors, a chunk of fewer than 8 values or not whole fours, float64 values).
+    /// </summary>
+    internal static int FactoredStep(VulkanReader reader)
+    {
+        int step = reader.ScaleStep > 0 && reader.MinStep > 0 ? Divisor(reader.ScaleStep, reader.MinStep) : Math.Max(reader.ScaleStep, reader.MinStep);
+        return reader.Wide || step < 8 || step % 4 != 0 ? 0 : step;
+
+        static int Divisor(int a, int b) => b == 0 ? a : Divisor(b, a % b);
+    }
+
     /// <summary>The rows of x the rows product is generated for (m up to the class; more in passes of the last).</summary>
     internal static ReadOnlySpan<int> DescribedRowClasses => [1, 2, 4, 8];
 
@@ -1588,8 +1625,14 @@ internal static partial class VulkanKernels
     /// </para>
     /// </remarks>
     internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
-        bool gated = false, bool addNorm = false, int splitAt = 0, bool heldTail = false)
+        bool gated = false, bool addNorm = false, int splitAt = 0, bool heldTail = false, bool factored = false)
     {
+        int factorStep = factored ? FactoredStep(reader) : 0;
+        if (factored && (factorStep == 0 || digits > 0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(factored), factored, "The factored form of the rows lane: x exact, a type whose factors repeat over chunks of whole fours (FactoredStep).");
+        }
+
         // A pattern block of whole 16-byte runs (its rows of them too) is read 16 bytes at a time: a quarter of the loads.
         bool vector = aligned && reader.PatternBytes % 16 == 0;
         if (!SplitOffered(reader, splitAt, group) || splitAt > 0 && digits > 0)
@@ -1618,7 +1661,7 @@ internal static partial class VulkanKernels
 
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(split > 1 ? $"_s{split}" : "")}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}{(addNorm && heldTail ? "_held" : "")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(split > 1 ? $"_s{split}" : "")}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}{(addNorm && heldTail ? "_held" : "")}{(factored ? "_f" : "")}"), width);
         if (addNorm)
         {
             k.DeviceOrdering();                                            // before any barrier or workgroup-memory access
@@ -1816,6 +1859,22 @@ internal static partial class VulkanKernels
                 acc[r].V = k.Constant(kind, 0L);
             }
 
+            // The factored form's chunk sums: each row's of the values before their factors times x, and of x where the
+            // description has minimums (folded into acc at each chunk's end, then set back to 0).
+            var chunkAcc = new Var[factored ? rowClass : 0];
+            var xAcc = new Var[factored && reader.MinStep > 0 ? rowClass : 0];
+            for (int r = 0; r < chunkAcc.Length; r++)
+            {
+                chunkAcc[r] = k.Local(kind);
+                chunkAcc[r].V = k.Constant(kind, 0L);
+            }
+
+            for (int r = 0; r < xAcc.Length; r++)
+            {
+                xAcc[r] = k.Local(kind);
+                xAcc[r].V = k.Constant(kind, 0L);
+            }
+
             // A block's lanes (split): lane `part` of the block takes its runs of `run` values at run · part on (DescribedRows'
             // remarks), the group's lanes `group / split` blocks at a time.
             var part = split > 1 ? lane % split : k.Int(0);
@@ -1863,35 +1922,78 @@ internal static partial class VulkanKernels
                 }
 
                 int turn = split > 1 ? run : 4;                               // a lane's values a run (the whole block's, unsplit)
+                var places = new List<int>();
                 for (int u = 0; u < reader.PatternValues; u += turn * split)
                 {
                     for (int i0 = 0; i0 < turn; i0 += 4)
                     {
-                        Values(u + i0);
+                        places.Add(u + i0);
                     }
                 }
 
-                // Lane values u .. u + 3 (lane 0's places) times x there, into each row's sum in turn.
+                for (int i = 0; i < places.Count; i++)
+                {
+                    Values(places[i]);
+                    if (factored && (i == places.Count - 1 || places[i + 1] / factorStep != places[i] / factorStep))
+                    {
+                        Fold(places[i]);                                       // the chunk's last values here
+                    }
+                }
+
+                // Lane values u .. u + 3 (lane 0's places) times x there, into each row's sum in turn (factored: before their
+                // factors, into each row's chunk sums).
                 void Values(int u)
                 {
                     var values = new Val[4];
                     for (int q = 0; q < 4; q++)
                     {
-                        values[q] = block.Value(u + q);
+                        values[q] = factored ? block.Unscaled(u + q) : block.Value(u + q);
                     }
 
                     for (int r = 0; r < rowClass; r++)
                     {
                         var (a, b, c, d) = x.UInt4(xFirst[r] + u / 4);
                         Val[] xs = [a.AsFloat(), b.AsFloat(), c.AsFloat(), d.AsFloat()];
-                        var sum = acc[r].V;
+                        var into = factored ? chunkAcc[r] : acc[r];
+                        var sum = into.V;
+                        var xSum = xAcc.Length > 0 ? xAcc[r].V : default;
                         for (int q = 0; q < 4; q++)
                         {
                             var xq = kind == ScalarKind.Float ? xs[q] : k.Convert(xs[q], kind);
                             sum = sum + values[q] * xq;
+                            if (xAcc.Length > 0)
+                            {
+                                xSum = xSum + xq;
+                            }
                         }
 
-                        acc[r].V = sum;
+                        into.V = sum;
+                        if (xAcc.Length > 0)
+                        {
+                            xAcc[r].V = xSum;
+                        }
+                    }
+                }
+
+                // The factored form's chunk at lane 0's place u into each row's sum: its scales' product times the chunk's
+                // sum, less (or plus, where the minimums are added) its minimums' product times x's sum there.
+                void Fold(int u)
+                {
+                    var (scale, minimum) = (block.ScaleProduct(u), block.MinProduct(u));
+                    for (int r = 0; r < rowClass; r++)
+                    {
+                        var term = scale is { } sc ? chunkAcc[r].V * sc : chunkAcc[r].V;
+                        if (minimum is { } mn)
+                        {
+                            term = reader.Description.MinsAdded ? term + mn * xAcc[r].V : term - mn * xAcc[r].V;
+                        }
+
+                        acc[r].V = acc[r].V + term;
+                        chunkAcc[r].V = k.Constant(kind, 0L);
+                        if (xAcc.Length > 0)
+                        {
+                            xAcc[r].V = k.Constant(kind, 0L);
+                        }
                     }
                 }
             }

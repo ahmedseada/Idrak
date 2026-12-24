@@ -187,10 +187,18 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The lanes of the stored product: the rows lane (x exact), the integer lanes with x as 1 or 2 int8 digits (their
-    // number). A choice is the lane's number times 16 plus its place: the rows lane's split place times the groups' count
-    // plus its group's place (VulkanKernels.DescribedPlaces; split 1's places are the groups' own), an integer lane's group
-    // place (a lane a block).
-    private const int LaneRows = 0, LaneDot1 = 1, LaneDot2 = 2, Lanes = 3;
+    // number), and the rows lane's factored form (x exact, each chunk's factors applied once to its sums: its own bits, held
+    // to the float64 bound as every lane is). A choice is the lane's number times 16 plus its place: the rows lane's (and
+    // its factored form's) split place times the groups' count plus its group's place (VulkanKernels.DescribedPlaces; split
+    // 1's places are the groups' own), an integer lane's group place (a lane a block).
+    private const int LaneRows = 0, LaneDot1 = 1, LaneDot2 = 2, LaneFactored = 3, Lanes = 4;
+
+    // Whether a lane is the rows lane or its factored form (x exact, the rows lane's places).
+    private static bool RowsLane(int lane) => lane is LaneRows or LaneFactored;
+
+    // Whether the rows lane's factored form runs for a reader here: its type's factors repeat over chunks
+    // (VulkanKernels.FactoredStep) and the form is enabled (IDRAK_VULKAN_HIDE rowsfactored takes it away).
+    private bool FactoredRows(VulkanReader reader) => Has(VulkanFeatures.FactoredRows) && VulkanKernels.FactoredStep(RowsReaderOf(reader)) > 0;
 
     /// <summary>The decode lanes' kernels of one type on a device: [lane, place, rows class, aligned, subgroups], each made the first time it runs.</summary>
     private sealed class ProductKernels
@@ -220,7 +228,7 @@ internal sealed unsafe partial class VulkanBackend
     // butterfly; null where the place is not the lane's or its workgroup memory passes the device's.
     private VulkanKernel? RowsKernel(VulkanReader reader, ProductKernels kernels, int lane, int place, int classAt, bool aligned)
     {
-        if (lane == LaneRows ? !RowsPlace(reader, place) : (uint)place >= (uint)VulkanKernels.DescribedGroups.Length)
+        if (RowsLane(lane) ? !RowsPlace(reader, place) || lane == LaneFactored && !FactoredRows(reader) : (uint)place >= (uint)VulkanKernels.DescribedGroups.Length)
         {
             return null;
         }
@@ -237,8 +245,8 @@ internal sealed unsafe partial class VulkanBackend
         {
             if (kernels.Kernels[at] is null)
             {
-                var built = VulkanKernels.DescribedRows(lane == LaneRows ? RowsReaderOf(reader) : reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups,
-                    DescribedWidth, digits: lane, splitAt: SplitAtOf(place));
+                var built = VulkanKernels.DescribedRows(RowsLane(lane) ? RowsReaderOf(reader) : reader, group, VulkanKernels.DescribedRowClasses[classAt], aligned, subgroups,
+                    DescribedWidth, digits: RowsLane(lane) ? 0 : lane, splitAt: SplitAtOf(place), factored: lane == LaneFactored);
                 if (built.SharedBytes > Limits.SharedBytes)
                 {
                     return null;
@@ -333,7 +341,7 @@ internal sealed unsafe partial class VulkanBackend
     private int[] ProductCandidates(VulkanReader reader, int blocks)
     {
         int formula = FormulaPlace(reader, blocks);
-        var candidates = new List<int>(VulkanKernels.DescribedPlaces + 2 * VulkanKernels.DescribedGroups.Length) { LaneRows * 16 + formula };
+        var candidates = new List<int>(2 * VulkanKernels.DescribedPlaces + 2 * VulkanKernels.DescribedGroups.Length) { LaneRows * 16 + formula };
         for (int place = 0; place < VulkanKernels.DescribedPlaces; place++)
         {
             if (place != formula && RowsPlace(reader, place))
@@ -342,7 +350,15 @@ internal sealed unsafe partial class VulkanBackend
             }
         }
 
-        for (int lane = LaneDot1; lane < Lanes; lane++)
+        for (int place = 0; FactoredRows(reader) && place < VulkanKernels.DescribedPlaces; place++)
+        {
+            if (RowsPlace(reader, place))
+            {
+                candidates.Add(LaneFactored * 16 + place);
+            }
+        }
+
+        for (int lane = LaneDot1; lane <= LaneDot2; lane++)
         {
             if (DotLane(reader, lane))
             {
@@ -442,7 +458,8 @@ internal sealed unsafe partial class VulkanBackend
 
     // Whether a stored choice is one of this lane set's (an older one is measured again).
     private bool ValidChoice(VulkanReader reader, int choice) => choice >= 0
-        && (choice / 16 == LaneRows ? RowsPlace(reader, choice % 16) : DotLane(reader, choice / 16) && choice % 16 < VulkanKernels.DescribedGroups.Length);
+        && (RowsLane(choice / 16) ? RowsPlace(reader, choice % 16) && (choice / 16 == LaneRows || FactoredRows(reader))
+            : DotLane(reader, choice / 16) && choice % 16 < VulkanKernels.DescribedGroups.Length);
 
     // Runs the product with `choice` (`given`: x's digits a group of products of x made, read by an integer lane in their
     // format; else it makes its own and releases them after its passes); false where its kernel is not made here.
@@ -452,7 +469,7 @@ internal sealed unsafe partial class VulkanBackend
         int lane = choice / 16, place = choice % 16, classAt = RowClassAt(m);
         var kernels = Kept(VulkanTypePlan.Of(weight.Description!)).Form(VulkanForm.Decode, static () => new ProductKernels());
         bool aligned = rowBytes % 4 == 0 && reader.PatternBytes % 4 == 0;
-        if (lane >= Lanes || lane != LaneRows && !DotLane(reader, lane) || RowsKernel(reader, kernels, lane, place, classAt, aligned) is not { } kernel)
+        if (lane >= Lanes || !RowsLane(lane) && !DotLane(reader, lane) || RowsKernel(reader, kernels, lane, place, classAt, aligned) is not { } kernel)
         {
             return false;
         }
@@ -460,7 +477,7 @@ internal sealed unsafe partial class VulkanBackend
         int rowClass = VulkanKernels.DescribedRowClasses[classAt];
         int rowsPer = DescribedWidth / GroupOf(place);
         uint groups = (uint)Math.Clamp((n + rowsPer - 1) / rowsPer, 1, Limits.MaxGroupsX);
-        if (lane == LaneRows)
+        if (RowsLane(lane))
         {
             Span<byte> b = stackalloc byte[24];
             for (int first = 0; first < m; first += rowClass)
@@ -536,10 +553,10 @@ internal sealed unsafe partial class VulkanBackend
 
     // A choice's name, for the proof's lines.
     private static string WayName(int choice) => string.Create(CultureInfo.InvariantCulture,
-        $"{(choice / 16 == LaneRows ? "rows lane, x exact" : $"integer lane, x as {choice / 16} int8 digit{(choice / 16 == 1 ? "" : "s")}")}, {GroupOf(choice % 16)} lanes a row{(SplitOf(choice % 16) > 1 ? $", {SplitOf(choice % 16)} lanes a block" : "")}");
+        $"{(choice / 16 == LaneRows ? "rows lane, x exact" : choice / 16 == LaneFactored ? "rows lane, x exact, each chunk's factors once" : $"integer lane, x as {choice / 16} int8 digit{(choice / 16 == 1 ? "" : "s")}")}, {GroupOf(choice % 16)} lanes a row{(SplitOf(choice % 16) > 1 ? $", {SplitOf(choice % 16)} lanes a block" : "")}");
 
     // How a choice takes x.
-    private static XRounding RoundingOf(int choice) => choice / 16 == LaneRows ? XRounding.Exact : new XRounding(XForm.Int8Blocks, choice / 16);
+    private static XRounding RoundingOf(int choice) => RowsLane(choice / 16) ? XRounding.Exact : new XRounding(XForm.Int8Blocks, choice / 16);
 
     /// <summary>
     /// How way <paramref name="way"/> takes x (the rows lane exactly, an integer lane as its int8 digits), or the measured

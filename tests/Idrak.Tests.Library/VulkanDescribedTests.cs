@@ -204,7 +204,7 @@ internal abstract partial class Tests
         ("vulkan described: x's int8 digits (1, 2 and 3 a value; chunk sums of 32, of 16, none) equal the host's rounding bit for bit (each block's scale and inverse by exact division, a zero block, values from 1e-6 to 1e3)", VulkanXDigits),
         ("vulkan described: the rows lane reads a type's small int8 tables from workgroup memory only where they are its reader's only tables (IQ4_NL and IQ4_XS so; IQ1_S, whose codebook's places are a workgroup table, as its other lanes, as every type without register tables), the numbers the same either way", VulkanRowsReaders),
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
-        ("vulkan described: every built-in type the device reads gives float64's stored product over the CPU's read of its rows (4 rows of x by 16 rows of the type, 256 values each or a whole pattern: each place of the rows lane within float32's rounding of the terms' magnitudes, the measured product within the proof's 0.04 of the outputs' rms; integer codes of 8 bits and more over values past ±1, so a 64-bit integer's high word and a code's every field count)", VulkanDescribedProducts),
+        ("vulkan described: every built-in type the device reads gives float64's stored product over the CPU's read of its rows (4 rows of x by 16 rows of the type, 256 values each or a whole pattern: each place of the rows lane and of its factored form (each chunk's factors once) within float32's rounding of the terms' magnitudes, the measured product within the proof's 0.04 of the outputs' rms; integer codes of 8 bits and more over values past ±1, so a 64-bit integer's high word and a code's every field count)", VulkanDescribedProducts),
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
@@ -1040,7 +1040,7 @@ internal abstract partial class Tests
                 }
 
                 var got = new float[M * N];
-                for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
+                for (int g = 0; g < VulkanBackend.GroupedPlaces; g++)              // the rows lane's places, then its factored form's
                 {
                     if (!backend.StoredRowsLane(g, made[1], made[0], made[2], M, N, k))
                     {

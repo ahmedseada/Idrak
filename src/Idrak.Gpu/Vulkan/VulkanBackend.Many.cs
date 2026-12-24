@@ -15,8 +15,11 @@ namespace Idrak.Gpu.Vulkan;
 // reads the type.
 internal sealed partial class VulkanBackend
 {
-    // A group's lanes: each product by its own measured lane, then the rows lane's one dispatch at a place (+ 1: a split's place times the groups' count plus a group's place).
+    // A group's lanes: each product by its own measured lane, then the rows lane's one dispatch at a place (+ 1: a split's place times the groups' count plus a group's place; past the places, its factored form's at the place less their count).
     private const int ManySplit = 0;
+
+    /// <summary>The grouped kernels' places: the rows lane's (VulkanKernels.DescribedPlaces), then its factored form's at each.</summary>
+    internal static int GroupedPlaces => 2 * VulkanKernels.DescribedPlaces;
 
     // The grouped kernels' kinds: 2 weights, 3 weights, the gate/up pair with its activation (GroupedGated), one weight
     // with the residual and its norm (GroupedAddNorm: only where the device has the Vulkan memory model).
@@ -24,20 +27,21 @@ internal sealed partial class VulkanBackend
 
     /// <summary>
     /// One type's grouped rows kernels on a device: [kind (weights - 2, the gated pair or the residual and norm), the rows
-    /// lane's place (VulkanKernels.DescribedPlaces), rows class place], each made the first time it runs; null where its
-    /// place is not one the type takes, its workgroup memory passes the device's, or its kind is not made here.
+    /// lane's place (VulkanKernels.DescribedPlaces; past them its factored form's, GroupedPlaces), rows class place], each
+    /// made the first time it runs; null where its place is not one the type takes, its workgroup memory passes the device's,
+    /// or its kind is not made here.
     /// </summary>
     private sealed class GroupedKernels(VulkanBackend backend, VulkanReader reader)
     {
-        private readonly VulkanKernel?[] _kernels = new VulkanKernel?[4 * VulkanKernels.DescribedPlaces * 4];
-        private readonly bool[] _made = new bool[4 * VulkanKernels.DescribedPlaces * 4];
+        private readonly VulkanKernel?[] _kernels = new VulkanKernel?[4 * GroupedPlaces * 4];
+        private readonly bool[] _made = new bool[4 * GroupedPlaces * 4];
         private readonly Lock _gate = new();
 
         public VulkanKernel? this[int products, int place, int classAt]
         {
             get
             {
-                int at = ((products - 2) * VulkanKernels.DescribedPlaces + place) * 4 + classAt;
+                int at = ((products - 2) * GroupedPlaces + place) * 4 + classAt;
                 lock (_gate)
                 {
                     if (!_made[at])
@@ -56,9 +60,11 @@ internal sealed partial class VulkanBackend
     // words follows from the type alone: a row is whole pattern blocks). The residual and norm's kernels are built at the
     // rows lane's width as the row kernels are (their norm's reductions through workgroup memory: the same bits at any
     // width or finish).
-    private VulkanKernel? MakeGrouped(VulkanReader reader, int kind, int place, int classAt)
+    private VulkanKernel? MakeGrouped(VulkanReader reader, int kind, int grouped, int classAt)
     {
-        if (kind == GroupedAddNorm && !Has(VulkanFeatures.MemoryModel) || !RowsPlace(reader, place))
+        bool factored = grouped >= VulkanKernels.DescribedPlaces;
+        int place = grouped % VulkanKernels.DescribedPlaces;
+        if (kind == GroupedAddNorm && !Has(VulkanFeatures.MemoryModel) || !RowsPlace(reader, place) || factored && !FactoredRows(reader))
         {
             return null;
         }
@@ -72,9 +78,10 @@ internal sealed partial class VulkanBackend
         bool held = Has(VulkanFeatures.AddNormHeld);
         int tailButterfly = held && Limits.SubgroupReductions ? Math.Min(DescribedWidth, Limits.Butterfly) : 0;
         var built = kind == GroupedAddNorm
-            ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true, splitAt: splitAt, heldTail: held),
-                DescribedWidth, tailButterfly)
-            : VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, digits: 0, kind == GroupedGated ? 2 : kind, gated: kind == GroupedGated, splitAt: splitAt);
+            ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true, splitAt: splitAt, heldTail: held,
+                factored: factored), DescribedWidth, tailButterfly)
+            : VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, digits: 0, kind == GroupedGated ? 2 : kind, gated: kind == GroupedGated, splitAt: splitAt,
+                factored: factored);
         return built.SharedBytes > Limits.SharedBytes ? null
             : new VulkanKernel(built) { DefaultSubgroupSize = true };
     }
@@ -160,16 +167,25 @@ internal sealed partial class VulkanBackend
     }
 
     // The group's candidates: each product by its own lane first (the default), then the one dispatch at the rows lane's
-    // formula place, then at the other places the type takes (1 + the place).
-    private static int[] ManyCandidates(VulkanReader reader, int blocks)
+    // formula place, then at the other places the type takes (1 + the place), then its factored form's at each place the
+    // type takes (1 + the places' count + the place) where the type has one.
+    private int[] ManyCandidates(VulkanReader reader, int blocks)
     {
         int formula = FormulaPlace(reader, blocks);
-        var candidates = new List<int>(1 + VulkanKernels.DescribedPlaces) { ManySplit, 1 + formula };
+        var candidates = new List<int>(1 + GroupedPlaces) { ManySplit, 1 + formula };
         for (int place = 0; place < VulkanKernels.DescribedPlaces; place++)
         {
             if (place != formula && RowsPlace(reader, place))
             {
                 candidates.Add(1 + place);
+            }
+        }
+
+        for (int place = 0; FactoredRows(reader) && place < VulkanKernels.DescribedPlaces; place++)
+        {
+            if (RowsPlace(reader, place))
+            {
+                candidates.Add(1 + VulkanKernels.DescribedPlaces + place);
             }
         }
 
@@ -243,7 +259,7 @@ internal sealed partial class VulkanBackend
 
         int place = choice - 1, classAt = RowClassAt(m);
         var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => new GroupedKernels(this, reader));
-        if ((uint)place >= (uint)VulkanKernels.DescribedPlaces || kernels[products.Length, place, classAt] is not { } kernel)
+        if ((uint)place >= (uint)GroupedPlaces || kernels[products.Length, place, classAt] is not { } kernel)
         {
             return false;
         }
@@ -300,9 +316,9 @@ internal sealed partial class VulkanBackend
         return TryTuned(key, out int lane) && FusedLane(lane) ? lane != ManySplit : null;
     }
 
-    // Whether a stored choice is one of a fused pass's lanes (ManyCandidates: ManySplit, or 1 + a rows lane's place), from the
+    // Whether a stored choice is one of a fused pass's lanes (ManyCandidates: ManySplit, or 1 + a grouped place), from the
     // choice itself (an older one is measured again).
-    private static bool FusedLane(int lane) => (uint)lane <= (uint)VulkanKernels.DescribedPlaces;
+    private static bool FusedLane(int lane) => (uint)lane <= (uint)GroupedPlaces;
 
     // The one-word count of the residual and norm pass's finished workgroups (zero between dispatches: the last workgroup
     // sets it back), made zeroed the first time the pass runs outside a graph's recording.
@@ -371,7 +387,7 @@ internal sealed partial class VulkanBackend
 
         int place = lane - 1, classAt = RowClassAt(m);
         var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => new GroupedKernels(this, reader));
-        if ((uint)place >= (uint)VulkanKernels.DescribedPlaces || kernels[GroupedAddNorm, place, classAt] is not { } kernel
+        if ((uint)place >= (uint)GroupedPlaces || kernels[GroupedAddNorm, place, classAt] is not { } kernel
             || (_epilogueCount is null && _capture is not null))
         {
             return false;
@@ -450,7 +466,7 @@ internal sealed partial class VulkanBackend
 
         int place = lane - 1, classAt = RowClassAt(m);
         var kernels = Kept(VulkanTypePlan.Of(reader.Description)).Form(VulkanForm.Fused, () => new GroupedKernels(this, reader));
-        if ((uint)place >= (uint)VulkanKernels.DescribedPlaces || kernels[GroupedGated, place, classAt] is not { } kernel)
+        if ((uint)place >= (uint)GroupedPlaces || kernels[GroupedGated, place, classAt] is not { } kernel)
         {
             return false;
         }
@@ -485,8 +501,11 @@ internal sealed partial class VulkanBackend
 
     /// <summary>
     /// Tests: a stored product by the rows lane at a place (x exact: a split's place times the groups' count plus a group's
-    /// place, VulkanKernels.DescribedPlaces), not measured; false where it does not run here (a split the type does not take).
+    /// place, VulkanKernels.DescribedPlaces; past them its factored form at the place less their count, GroupedPlaces), not
+    /// measured; false where it does not run here (a split the type does not take, no factored form).
     /// </summary>
     internal bool StoredRowsLane(int place, Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks) && RunProduct(LaneRows * 16 + place, reader, x, weight, y, m, n, k, rowBytes, blocks);
+        (uint)place < (uint)GroupedPlaces && ProductShape(x, weight, y, m, n, k, out var reader, out long rowBytes, out int blocks)
+        && RunProduct((place >= VulkanKernels.DescribedPlaces ? LaneFactored : LaneRows) * 16 + place % VulkanKernels.DescribedPlaces, reader, x, weight, y, m, n, k,
+            rowBytes, blocks);
 }

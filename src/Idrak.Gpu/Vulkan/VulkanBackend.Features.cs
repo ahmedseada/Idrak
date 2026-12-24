@@ -177,6 +177,14 @@ internal enum VulkanFeatures : ulong
     /// beside the lanes they stage, taken with those by 16-byte loads (every device has them; a name to turn them off).
     /// </summary>
     Coop2Cover = 1UL << 35,
+
+    /// <summary>
+    /// The decoding products' rows lane in its factored form (VulkanKernels.DescribedRows, factored: each chunk's sums of the
+    /// values before their factors and of x, its scales' and minimums' products applied once a chunk; its own bits, held to
+    /// the float64 bound), measured candidates beside the rows lane at each place, alone and in the grouped, gated and
+    /// residual-norm passes (every device has them; a name to turn them off).
+    /// </summary>
+    FactoredRows = 1UL << 36,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -301,7 +309,7 @@ internal sealed record VulkanFeatureSet
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
                         | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms
                         | VulkanFeatures.SubmitParts | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes
-                        | VulkanFeatures.Coop2Quads | VulkanFeatures.HalfHeads | VulkanFeatures.AddNormHeld | VulkanFeatures.Coop2Cover;
+                        | VulkanFeatures.Coop2Quads | VulkanFeatures.HalfHeads | VulkanFeatures.AddNormHeld | VulkanFeatures.Coop2Cover | VulkanFeatures.FactoredRows;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -539,7 +547,7 @@ internal sealed record VulkanFeatureSet
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
         f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms | VulkanFeatures.SubmitParts
              | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes | VulkanFeatures.Coop2Quads
-             | VulkanFeatures.HalfHeads | VulkanFeatures.AddNormHeld | VulkanFeatures.Coop2Cover;
+             | VulkanFeatures.HalfHeads | VulkanFeatures.AddNormHeld | VulkanFeatures.Coop2Cover | VulkanFeatures.FactoredRows;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 

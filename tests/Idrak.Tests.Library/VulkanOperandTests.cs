@@ -468,7 +468,7 @@ internal abstract partial class Tests
 
                     var cleared = new float[m * N];
                     Array.Fill(cleared, float.NaN);
-                    for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
+                    for (int g = 0; g < VulkanBackend.GroupedPlaces; g++)
                     {
                         string at = $"{what}, {PlaceName(g)}";
                         if (!backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K))
@@ -492,7 +492,7 @@ internal abstract partial class Tests
                     var composed = normalized.ToArray();
                     Check(device.Backend.StoredMatMulAddRmsNorm(x, weight, y.Storage, m, N, K, residual, sum.Storage, gain, normalized.Storage, Eps, Offset), $"{what}: the measured pass runs");
                     bool asComposed = normalized.ToArray().AsSpan().SequenceEqual(composed);
-                    bool asFused = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
+                    bool asFused = Enumerable.Range(0, VulkanBackend.GroupedPlaces).Any(g =>
                     {
                         if (!backend.StoredRowsLane(g, x, weight, ownY.Storage, m, N, K))
                         {
@@ -523,7 +523,7 @@ internal abstract partial class Tests
 
     // A rows lane's place (VulkanKernels.DescribedPlaces) as the checks name it: its group and its split.
     private static string PlaceName(int place) =>
-        $"group {VulkanKernels.DescribedGroups[place % VulkanKernels.DescribedGroups.Length]}, {VulkanKernels.DescribedSplits[place / VulkanKernels.DescribedGroups.Length]} lanes a block";
+        $"group {VulkanKernels.DescribedGroups[place % VulkanKernels.DescribedGroups.Length]}, {VulkanKernels.DescribedSplits[place % VulkanKernels.DescribedPlaces / VulkanKernels.DescribedGroups.Length]} lanes a block{(place >= VulkanKernels.DescribedPlaces ? ", factored" : "")}";
 
     // StoredMatMulGatedPairKernel's lanes (VulkanBackend.Many.cs): each gated pass at a rows lane's place against the rows
     // lane's own dispatches at that place and the gated_activation kernel on their outputs; the composed lane and the
@@ -567,7 +567,7 @@ internal abstract partial class Tests
                     foreach (int activation in new[] { 0, 1, 2 })
                     {
                         string what = $"{type.Name}, {m} rows, activation {activation}";
-                        for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
+                        for (int g = 0; g < VulkanBackend.GroupedPlaces; g++)
                         {
                             if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K))
                             {
@@ -587,7 +587,7 @@ internal abstract partial class Tests
                         var composed = hidden.ToArray();
                         Check(device.Backend.StoredMatMulGatedPair(activation, x.Storage, m, K, pair, hidden.Storage), $"{what}: the measured pass runs");
                         bool asComposed = hidden.ToArray().AsSpan().SequenceEqual(composed);
-                        bool asFused = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
+                        bool asFused = Enumerable.Range(0, VulkanBackend.GroupedPlaces).Any(g =>
                         {
                             if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, ownGate.Storage, m, N, K))
                             {
@@ -652,7 +652,7 @@ internal abstract partial class Tests
                     {
                         var group = widths.Select((n, p) => (weights[p].Storage, outputs[p].Storage, n)).ToArray();
                         string what = $"{type.Name}, {widths.Length} weights, {m} rows";
-                        for (int g = 0; g < VulkanKernels.DescribedPlaces; g++)
+                        for (int g = 0; g < VulkanBackend.GroupedPlaces; g++)
                         {
                             if (!backend.StoredRowsLane(g, x.Storage, weights[0].Storage, own[0].Storage, m, widths[0], K))
                             {
@@ -675,7 +675,7 @@ internal abstract partial class Tests
                         var split = outputs.Select(o => o.ToArray()).ToArray();
                         Check(device.Backend.StoredMatMulMany(x.Storage, m, K, group), $"{what}: the measured group runs");
                         bool asSplit = outputs.Select((o, p) => o.ToArray().AsSpan().SequenceEqual(split[p])).All(same => same);
-                        bool asOne = Enumerable.Range(0, VulkanKernels.DescribedPlaces).Any(g =>
+                        bool asOne = Enumerable.Range(0, VulkanBackend.GroupedPlaces).Any(g =>
                         {
                             for (int p = 0; p < widths.Length; p++)
                             {
