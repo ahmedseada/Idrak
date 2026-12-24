@@ -18,6 +18,7 @@ internal abstract partial class Tests
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
+        ("tuning: a decoding step's set whose step time jumps inside it (a device leaving a low clock state after an idle gap) starts its chunks over: StepRetimes.Drift (each chunk its faster half, the most one lane's two chunks lie apart) past ComputeResources.StepDrift restarts the set, at most ComputeResources.StepRestarts times, and the lanes are decided on chunks of one speed (the composition that won on the jump loses to the faster fused pass); with no restarts the jump decides; an even drift and a chunk's slow half restart nothing; the settings refuse values out of range", TuneStepDrift),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
@@ -1256,6 +1257,71 @@ internal abstract partial class Tests
 
         Check(passes.Decided(p) && passes.Value(p) == 4 && passLanes.SequenceEqual([3, 4, 4, 3, 3, 4, 4, 3]),
             $"one lane a pass, forwards then backwards, twice; the faster pass wins ({string.Join(" ", passLanes)} -> {passes.Value(p)})");
+    }
+
+    // Pure (no device): a decoding step's set whose step time jumps inside it (seen on CUDA: a re-opened tie's first chunks
+    // far slower after the CPU tuner left the device idle, the step's own speed back from one chunk to the next): played
+    // as CudaBackend.Retime.cs and VulkanBackend.Retime.cs drive it, on made-up chunks: lanes 0 (the composition,
+    // standing) and 12 (the fused pass, the faster), the device slower by a factor for the first three chunks.
+    internal static void TuneStepDrift(Device device)
+    {
+        CpuOnly(device);
+        Check(StepRetimes.Drift([3.0f, 3.0f, 1.9f, 1.9f, 3.0f, 3.0f, 3.0f, 3.0f], 2, 4) is > 0.57f and < 0.59f,
+            "a lane whose chunks lie 3.0 and 1.9 apart drifted by their difference over the faster");
+        Check(StepRetimes.Drift([1.99f, 1.85f, 1.86f, 1.85f, 1.9f, 1.9f, 1.9f, 1.9f], 2, 4) < 0.01f,
+            "a chunk's slow half (the first replays after a recording) is no drift: each chunk counts as its faster half");
+
+        double drift = ComputeResources.StepDrift;
+        int restarts = ComputeResources.StepRestarts;
+        try
+        {
+            Check(drift == 0.03 && restarts == 2 || Environment.GetEnvironmentVariable("IDRAK_TUNE_STEP_DRIFT") is not null
+                  || Environment.GetEnvironmentVariable("IDRAK_TUNE_STEP_RESTARTS") is not null, $"defaults: 3 % and 2 restarts ({drift}, {restarts})");
+            (ComputeResources.StepDrift, ComputeResources.StepRestarts) = (0.03, 2);
+            var (chosen, chunks, restarted, ending) = PlayJump(slowChunks: 3);
+            Check(chosen == 12 && chunks == 8 && restarted == 1 && ending.Contains("after starting them over 1 time", StringComparison.Ordinal),
+                $"the jump restarts the set once; on chunks of one speed the fused pass wins ({chosen}, {chunks} chunks, {restarted} restarts; {ending})");
+            var (even, evenChunks, evenRestarts, _) = PlayJump(slowChunks: 0, rampPerChunk: 0.005f);
+            Check(even == 12 && evenChunks == 4 && evenRestarts == 0, $"an even drift (0.5 % a chunk) restarts nothing: A B B A cancels it ({even}, {evenChunks} chunks)");
+            var (always, alwaysChunks, alwaysRestarts, _) = PlayJump(slowChunks: 3, everyPass: true);
+            Check(always == 0 && alwaysChunks == 12 && alwaysRestarts == 2,
+                $"a jump in every pass: the restarts capped at 2, the set decided on its last chunks ({always}, {alwaysChunks} chunks, {alwaysRestarts} restarts)");
+            ComputeResources.StepRestarts = 0;
+            var (unguarded, unguardedChunks, _, _) = PlayJump(slowChunks: 3);
+            Check(unguarded == 0 && unguardedChunks == 4, $"with no restarts the jump decides: the composition ({unguarded}, {unguardedChunks} chunks)");
+        }
+        finally
+        {
+            (ComputeResources.StepDrift, ComputeResources.StepRestarts) = (drift, restarts);
+        }
+
+        bool refusedDrift = false, refusedRestarts = false;
+        try { ComputeResources.StepDrift = 0; } catch (ArgumentOutOfRangeException) { refusedDrift = true; }
+        try { ComputeResources.StepRestarts = -1; } catch (ArgumentOutOfRangeException) { refusedRestarts = true; }
+        Check(refusedDrift && refusedRestarts && ComputeResources.StepDrift == drift && ComputeResources.StepRestarts == restarts,
+            "a drift bound of 0 and a negative restart count are refused");
+
+        // One set of lanes 0 and 12 decided on made-up chunks: the step's time a chunk, 1.63 times the lane's for the first
+        // `slowChunks` (of each pass of four chunks, `everyPass`), times 1 + rampPerChunk for each chunk before; the lane
+        // chosen, the chunks taken, the restarts and the set's ending.
+        static (int Chosen, int Chunks, int Restarts, string Ending) PlayJump(int slowChunks, float rampPerChunk = 0, bool everyPass = false)
+        {
+            var steps = new StepRetimes();
+            int set = steps.Open([0, 12]);
+            steps.Asked(set, 1);
+            int taken = 0;
+            while (steps.Pending(1) && taken < 64)
+            {
+                steps.Next(1, out _);
+                float lane = steps.Value(set) == 12 ? 1.85f : 1.89f;
+                float time = lane * ((everyPass ? taken % 4 : taken) < slowChunks ? 1.63f : 1f) * (1 + rampPerChunk * taken);
+                steps.Sample(time, time);
+                taken++;
+            }
+
+            var (_, _, ending) = steps.Cost(set);
+            return (steps.Value(set), taken, ending.Contains("over 1 time", StringComparison.Ordinal) ? 1 : ending.Contains("over 2 times", StringComparison.Ordinal) ? 2 : 0, ending);
+        }
     }
 
     // Pure (no device): the share test and the first round's give-up of a prompt's whole-pass sets (PassSpread,

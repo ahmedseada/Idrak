@@ -218,6 +218,43 @@ public static class ComputeResources
     public static bool StepInnerLanes { get; set; } = Environment.GetEnvironmentVariable("IDRAK_TUNE_INNER_LANES") is "1";
 
     /// <summary>
+    /// How far apart a decoding step's re-time in the real step (CUDA's and Vulkan's step ties) may find one lane's two
+    /// chunks (forwards and backwards, each its faster half) and still decide, as a share of the faster: further apart, the
+    /// step's own time moved inside the set (a device leaving a low clock state part way through it, after an idle gap),
+    /// which the chunks' order (A B B A) cancels only where the time drifts evenly, and the set starts its chunks over, at
+    /// most <see cref="StepRestarts"/> times. The lane first and last in the order straddles any such move. 0.03 by default
+    /// (the 3 % a tie may differ by); IDRAK_TUNE_STEP_DRIFT sets it.
+    /// </summary>
+    public static double StepDrift
+    {
+        get => s_stepDrift;
+        set
+        {
+            if (!(value > 0 && value < 1))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The step's drift bound is a share above 0 and below 1.");
+            }
+
+            s_stepDrift = value;
+        }
+    }
+
+    /// <summary>
+    /// How many times a decoding step's re-time may start a set's chunks over where its lanes' chunks drifted apart past
+    /// <see cref="StepDrift"/>; past them the set is decided on its last chunks. 2 by default; 0 never starts one over;
+    /// IDRAK_TUNE_STEP_RESTARTS sets it. Each restart is a set's chunks more in a fill.
+    /// </summary>
+    public static int StepRestarts
+    {
+        get => s_stepRestarts;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_stepRestarts = value;
+        }
+    }
+
+    /// <summary>
     /// The folder the library keeps what it downloads, prepares and measures in: downloads (<c>downloads/</c>), prepared
     /// <c>.gguf</c> models (<c>gguf/</c>), the CPU's, Vulkan's, CUDA's, HIP's and the cluster's measured choices and
     /// compiled kernels, the feature cache and the noise model. Set it at start-up, before the first device or download
@@ -280,6 +317,10 @@ public static class ComputeResources
     private static TimeSpan s_tuningBudget = TimeSpan.FromMilliseconds(EnvironmentDouble("IDRAK_TUNE_BUDGET_MS") is { } budget && budget > 0 ? budget : 500);
 
     private static double s_stepTieBand = EnvironmentDouble("IDRAK_TUNE_STEP_BAND") is { } band && band >= 0 && band < 1 ? band : 0.10;
+
+    private static double s_stepDrift = EnvironmentDouble("IDRAK_TUNE_STEP_DRIFT") is { } drift && drift > 0 && drift < 1 ? drift : 0.03;
+
+    private static int s_stepRestarts = EnvironmentInt("IDRAK_TUNE_STEP_RESTARTS") is { } restarts && restarts >= 0 ? restarts : 2;
 
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 

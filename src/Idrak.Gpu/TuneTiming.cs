@@ -509,7 +509,10 @@ internal static class TuneTiming
 /// the step's own neighbours and caches with it. One set at a time, the most recently opened of those the latest recording
 /// of the step asked: its lanes take whole chunks of decoding steps in turns, forwards then backwards (A B B A), each chunk
 /// replaying a recording of the step made with that lane, timed by halves on the device (two samples a chunk); after every
-/// lane's two chunks the lane of the least median step time wins by any amount. Every other set runs the lane it stands
+/// lane's two chunks the lane of the least median step time wins by any amount, unless one lane's two chunks lie further
+/// apart than <see cref="ComputeResources.StepDrift"/> (<see cref="Drift"/>: the step's time jumped inside the set, as a
+/// device leaving a low clock state does), where the set starts its chunks over, at most
+/// <see cref="ComputeResources.StepRestarts"/> times. Every other set runs the lane it stands
 /// for (the replay's winner until decided). An active set the latest recording did not ask (its choice left the step) is
 /// decided with what it has. Inner choices first (<see cref="HoldsForInner"/>, the rule HIP's segments keep too): a set
 /// the step asks only on one of the active set's lanes (first asked by a recording made with that lane, opened before it:
@@ -564,6 +567,11 @@ internal sealed class StepRetimes
         // For the log: when it first took the chunks and when it was decided (Stopwatch ticks; 0: not yet), and how it ended.
         public long Began, Ended;
         public string Ending = "";
+
+        // A decoding step's set: the times it started its chunks over (the step's time moved inside it: Drift), the drift
+        // of its latest complete chunks, and the chunks it timed in all (its turns count those of its latest start).
+        public int Restarts, Timed;
+        public float Drift;
 
         public void End(string ending) => (Ended, Ending) = (Stopwatch.GetTimestamp(), ending);
 
@@ -687,7 +695,7 @@ internal sealed class StepRetimes
     {
         var set = _sets[index]!;
         long end = set.Ended != 0 ? set.Ended : Stopwatch.GetTimestamp();
-        return (set.Turn, set.Began == 0 ? 0 : (end - set.Began) / (double)Stopwatch.Frequency, set.Ending.Length > 0 ? set.Ending : "undecided");
+        return (set.Timed, set.Began == 0 ? 0 : (end - set.Began) / (double)Stopwatch.Frequency, set.Ending.Length > 0 ? set.Ending : "undecided");
     }
 
     /// <summary><see cref="Cost"/> as the log's words: "N chunks timed in S s, how it ended" (<paramref name="ending"/> where given).</summary>
@@ -746,6 +754,34 @@ internal sealed class StepRetimes
 
         return best;
     }
+
+    /// <summary>
+    /// How far a decoding step's set's chunks drifted: <paramref name="samples"/> holds each of <paramref name="lanes"/>
+    /// lanes' two chunks (forwards, then backwards; two halves each, a lane's at its place times <paramref name="stride"/>);
+    /// each chunk counts as its faster half (a half the step's first replays after a recording slowed is left out), and the
+    /// result is the most one lane's two chunks differ by, as a share of the faster. Lanes short of both chunks are skipped.
+    /// </summary>
+    internal static float Drift(ReadOnlySpan<float> samples, int lanes, int stride)
+    {
+        float most = 0;
+        for (int i = 0; i < lanes; i++)
+        {
+            var own = samples.Slice(i * stride, 2 * Halves);
+            float forwards = MathF.Min(own[0], own[1]), backwards = MathF.Min(own[2], own[3]), faster = MathF.Min(forwards, backwards);
+            if (faster > 0 && float.IsFinite(forwards) && float.IsFinite(backwards))
+            {
+                most = MathF.Max(most, MathF.Abs(forwards - backwards) / faster);
+            }
+        }
+
+        return most;
+    }
+
+    // How a decoding step's set ended, for the log: over every lane's chunks, and where it started them over, how often and
+    // how far its last chunks lay apart.
+    private static string StepEnding(StepSet set) => set.Restarts == 0 ? "decided over every lane's chunks"
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"decided over every lane's chunks after starting them over {set.Restarts} time{(set.Restarts == 1 ? "" : "s")} (a lane's chunks drifted past {100 * ComputeResources.StepDrift:0.#} %; its last ones {100 * set.Drift:0.#} % apart)");
 
     // The complete rounds of whole-pass set `set` (each lane's two passes of a round taken).
     private static int RoundsOf(StepSet set)
@@ -970,6 +1006,7 @@ internal sealed class StepRetimes
 
         int was = set.Lanes[lane];
         set.Turn++;
+        set.Timed++;
 
         // Whole passes are decided by their paired rounds once every round is taken (Decide; a drift of the passes' times
         // cancels within each round, which an unpaired look after the first round did not: the laptop's Q8_0 down product
@@ -979,6 +1016,24 @@ internal sealed class StepRetimes
         // read 72 among the slowest after its forwards chunks, kept the replay's 33, and decoded 2 % slower than with 72,
         // which every chunk chose).
         bool passes = set.Chunks > Halves;
+        if (set.Done && !passes)
+        {
+            // A step's time that moved inside the set (a device leaving a low clock state part way through it, after an
+            // idle gap: measured 2026-12-24 on CUDA, a re-opened tie's first chunks far slower than the step's own speed,
+            // which came back from one chunk to the next) is cancelled by the order A B B A only where it moves evenly;
+            // one that jumps misranks the lanes (the gate/up pair's fused pass, the faster in that step, lost to the
+            // composition so). The lane first and last in the order straddles any such jump: where a lane's two chunks
+            // lie further apart than ComputeResources.StepDrift, the set starts its chunks over, at most
+            // ComputeResources.StepRestarts times.
+            set.Drift = Drift(set.Samples, set.Lanes.Length, set.Chunks * Halves);
+            if (set.Drift > ComputeResources.StepDrift && set.Restarts < ComputeResources.StepRestarts)
+            {
+                set.Restarts++;
+                set.Turn = 0;
+                Array.Clear(set.Counts);
+            }
+        }
+
         if (!set.Done)
         {
             if (set.Lanes[set.OrderOf(set.Turn)] != was)
@@ -991,7 +1046,7 @@ internal sealed class StepRetimes
 
         Decide(set);
         set.End(set.GaveUp ? "given up after its rounds: its paired rounds straddle within the 3 % a tie may differ by"
-            : passes ? "decided over every lane's paired rounds" : "decided over every lane's chunks");
+            : passes ? "decided over every lane's paired rounds" : StepEnding(set));
         int decided = _active;
         _active = -1;
         if (set.Lanes[set.Decided] != was)
