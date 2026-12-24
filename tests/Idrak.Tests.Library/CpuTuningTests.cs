@@ -4,6 +4,7 @@
 using System.Numerics;
 using Idrak;
 using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Diagnostics;
 using Idrak.Layers;
 
 // The CPU's tiling, blocking and threading choices come from what the machine reports (cores, vector width and
@@ -21,10 +22,72 @@ internal abstract partial class Tests
         ("cpu tuning: the cores are named by their groups from /proc/cpuinfo and cpufreq (part numbers and highest frequencies, raw; the system's name where given; x86's model name as before)", CpuCoreGroups),
         ("cpu tuning: the measured choices are timed alike (every candidate settled in turns, then the same rounds forwards and backwards; a tie within 3 % re-timed head to head, the faster winning) and kept per machine (a file of its own, its identity the processor, threads and instruction sets) under the vector paths setting: a scalar choice never taken under auto, nor auto's under scalar; IDRAK_TUNING_CACHE=0 keeps none", CpuChoicesKept),
         ("cpu tuning: a kept choice names what its candidates are (their code, CpuCode's fingerprint of the IL they reach with every token named, and their names): read under the same, measured again under any other, each shape keeping its four most recently measured; the described lane's code reaches every instruction set's kernels and the float32 product, and no attention", CpuChoicesNamed),
+        ("cpu tuning: a hold on the CPU's measurements (CpuTuning.HoldMeasurements, over a device's proof) measures nothing and keeps nothing: an operation at a shape none measured runs under it unmeasured, twice, nothing in the machine's file; once the hold ends the same shape is measured and kept; the results equal bit for bit", CpuHeldMeasurements),
         ("cpu tuning: the vector paths (IDRAK_CPU_VECTORS auto, native, portable, scalar) parse; portable 128-bit vectors where the runtime reports no NEON; the description says what runs", CpuVectorPathsChosen),
         ("cpu tuning: one result on every CPU (plan 37, P0 and P0b): exp, log, the sigmoids, GELU, softmax, log-softmax, sin, cos and pow with their gradients, layer norm, batch statistics over short runs in chunks, the gated activations, few-row products, the sums past one chunk, the sampler's weights and the host's double functions (PortableMath) hash to the pinned bits (the same with DOTNET_EnableAVX512=0, DOTNET_EnableAVX2=0, DOTNET_EnableHWIntrinsic=0 and IDRAK_CPU_VECTORS=scalar, portable or native)", CpuOneResult),
         ("cpu tuning: the portable math (plan 37, P0b): the CPU's float sin and cos lanes give their scalar form's bits and are within an ulp of MathF's over [-1e4, 1e4]; PortableMath's sin, cos, tan, atan, atan2, tanh, pow, log2 and log10 are within a few ulp of Math's, with its special cases; integer powers, log2 of powers of two and log10 of powers of ten exact", CpuPortableMath),
     ];
+
+    // A hold on the CPU's measurements (a device's proof runs its CPU references under it): an element-wise operation at a
+    // shape no choice holds (a fresh folder, the process's choices forgotten) measures no width and keeps none under it; the
+    // same shape asked once the hold ends is measured and kept in the machine's file; the widths split the work alone.
+    private static void CpuHeldMeasurements(Device device)
+    {
+        CpuOnly(device);
+        if (!System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+        {
+            Skip("no vectors accelerated: one width, nothing measured either way");
+        }
+
+        string folder = Path.Combine(Path.GetTempPath(), "idrak-cpu-held-" + Guid.NewGuid().ToString("N"));
+        string? setting = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+        bool autotune = CpuTuning.Autotune;
+        var tunings = new TuningCounter();
+        try
+        {
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", folder);
+            CpuTuning.Autotune = true;
+            CpuBackend.ForgetChoices();
+            string file = CpuChoices.FilePath ?? throw new Exception("no file under a folder setting");
+            float[] Run()
+            {
+                using var x = Tensor.From([.. Enumerable.Range(0, 3001).Select(i => i * 0.001f)], [3001], device);
+                using var y = x.Exp();
+                return y.ToArray();
+            }
+
+            bool Kept() => File.Exists(file) && File.ReadAllLines(file).Any(l => l.StartsWith("lanes Unary Exp 2^12x2^0 ", StringComparison.Ordinal));
+            using (Telemetry.Subscribe(tunings))
+            {
+                float[] held;
+                using (CpuTuning.HoldMeasurements())
+                {
+                    held = Run();
+                    Run();
+                }
+
+                int underHold = tunings.Total;
+                bool keptUnderHold = Kept();
+                var measured = Run();
+                Check(underHold == 0 && !keptUnderHold, $"under the hold nothing is measured or kept: {underHold} tunings, kept {keptUnderHold}");
+                Check(tunings.Total > 0 && Kept(), $"once the hold ends the shape is measured and kept: {tunings.Total} tunings, kept {Kept()}");
+                Check(held.AsSpan().SequenceEqual(measured), "the held run gives the measured run's result bit for bit");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", setting);
+            CpuTuning.Autotune = autotune;
+            CpuBackend.ForgetChoices();
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
 
     // RoundTimes' runs counted per candidate.
     private struct CountedRuns : CpuChoices.ICandidates

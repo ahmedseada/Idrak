@@ -16,6 +16,33 @@ internal static class CpuTuning
     /// <summary>Measure the described lane's variants at each shape (default); off (IDRAK_AUTOTUNE=0): its unmeasured variant.</summary>
     internal static bool Autotune = !TuningFiles.IsOff(Environment.GetEnvironmentVariable("IDRAK_AUTOTUNE"));
 
+    // Spans of HoldMeasurements open (a device's proof: its CPU references at shapes no model runs).
+    private static int s_held;
+
+    /// <summary>
+    /// Whether a span of <see cref="HoldMeasurements"/> is open: the CPU's choices (widths, the described lane's variants,
+    /// the reads) then measure nothing and keep nothing, each taking its choice without measuring (the machine's file's
+    /// where it holds one), so the shape measures at its first use once the span ends.
+    /// </summary>
+    internal static bool Held => Volatile.Read(ref s_held) > 0;
+
+    /// <summary>
+    /// Holds the CPU's measurements while a device's proof runs its CPU references (DeviceProof.Prove, as it holds the
+    /// device's own: Backend.HoldMeasurements): shapes no model runs, whose choices only split the work and never change a
+    /// result. The CPU's own shapes measure as before at their first use outside it. Disposing ends the span.
+    /// </summary>
+    internal static MeasurementHold HoldMeasurements()
+    {
+        Interlocked.Increment(ref s_held);
+        return new MeasurementHold();
+    }
+
+    /// <summary>A span of <see cref="HoldMeasurements"/>.</summary>
+    internal readonly struct MeasurementHold : IDisposable
+    {
+        public void Dispose() => Interlocked.Decrement(ref s_held);
+    }
+
     /// <summary>Overrides the element-wise parallel cut-over (IDRAK_CPU_PARALLEL_ELEMENTS; tests and benchmarks).</summary>
     internal static int? ParallelElementsOverride = EnvironmentInt("IDRAK_CPU_PARALLEL_ELEMENTS");
 

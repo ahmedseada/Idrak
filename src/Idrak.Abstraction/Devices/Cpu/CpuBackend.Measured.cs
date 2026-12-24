@@ -131,6 +131,10 @@ internal sealed partial class CpuBackend
             best = candidates[0];
             ProductRoutes.Chose("cpu", shape, $"{LanesName(best)} (the only candidate)");
         }
+        else if (CpuTuning.Held && CpuTuning.Autotune)
+        {
+            return best;                                                    // held (a device's proof): unmeasured, nothing kept
+        }
         else if (CpuTuning.Autotune)
         {
             FusedInHardware.Ensure();

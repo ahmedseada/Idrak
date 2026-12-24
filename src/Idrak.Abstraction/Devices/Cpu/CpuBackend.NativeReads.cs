@@ -69,6 +69,10 @@ internal sealed unsafe partial class CpuBackend
         {
             native = kept == "kind";
         }
+        else if (CpuTuning.Held && CpuTuning.Autotune)
+        {
+            return native;                                                  // held (a device's proof): unmeasured, nothing kept
+        }
         else if (CpuTuning.Autotune)
         {
             var scratch = GC.AllocateUninitializedArray<float>(Math.Max(1, count), pinned: true);

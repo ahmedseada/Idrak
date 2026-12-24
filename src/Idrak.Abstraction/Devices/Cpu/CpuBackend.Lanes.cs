@@ -2196,6 +2196,10 @@ internal sealed partial class CpuBackend
             // (A shape measured in this process keeps its times in the record; one read from the file is listed as kept.)
             ProductRoutes.KeptUnlessRecorded("cpu", ShapeName(product.Description, m, n, k), $"{LaneName(best)} (kept from this machine's measured choices)");
         }
+        else if (CpuTuning.Held && CpuTuning.Autotune)
+        {
+            return best;                                                    // held (a device's proof): unmeasured, nothing kept
+        }
         else if (CpuTuning.Autotune)
         {
             // Every candidate timed alike (CpuChoices.RoundTimes: settled in turns, then rounds forwards and backwards,

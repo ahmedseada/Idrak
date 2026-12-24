@@ -400,8 +400,10 @@ public static class DeviceProof
         var types = handed ?? (depth == ProofDepth.Open ? s_openTypes : s_ownTypes);
 
         // The cases run each lane themselves (StoredProductWay); the products they run besides take the standing or the
-        // formula's choice: nothing measured for shapes no model runs (Backend.HoldMeasurements).
+        // formula's choice: nothing measured for shapes no model runs (Backend.HoldMeasurements), the CPU's references'
+        // included (CpuTuning.HoldMeasurements: their widths and lanes only split the work).
         using var held = backend.HoldMeasurements();
+        using var cpuHeld = CpuTuning.HoldMeasurements();
         var cases = new List<ProvedCase>();
         var typesRefused = new List<string>();
         string? deviceRefused = null;
