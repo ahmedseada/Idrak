@@ -185,7 +185,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         return Tuning.Retimes.Open(key, tie.Lanes, wholePasses: tie.Kind == OpenTieKind.Passes && !PassesHidden, tie.RunMs,
-            stepSized: tie.Kind == OpenTieKind.StepSegments);
+            stepSized: tie.Kind == OpenTieKind.StepSegments, launches: Volatile.Read(ref _launches));
     }
 
     private int RetimeHeld(int code) => TakeTurn(code, Split);
@@ -259,13 +259,13 @@ internal sealed unsafe partial class HipBackend
     internal static readonly bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
     /// <summary>Whether a tie is still re-timed in the real pass or over prompt passes (a bench's fill runs on while one is).</summary>
-    public override bool ChoicesOpen => Autotune && Tuning.Retimes.Pending;
+    public override bool ChoicesOpen => Autotune && Tuning.Retimes.PendingAt(Volatile.Read(ref _launches), steps: false);
 
     /// <summary>
     /// Whether a decoding step's tie (a step-sized product's segment set, timed in the decoding steps) is still undecided:
     /// a fill decodes for it (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
     /// </summary>
-    public override bool StepChoicesOpen => Autotune && Tuning.Retimes.StepPending;
+    public override bool StepChoicesOpen => Autotune && Tuning.Retimes.PendingAt(Volatile.Read(ref _launches), steps: true);
 
     /// <summary>
     /// A prompt's pass begins: the whole-pass set the passes time (one the latest pass did not ask decided with what it has)

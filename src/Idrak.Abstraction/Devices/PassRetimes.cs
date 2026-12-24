@@ -69,15 +69,42 @@ internal sealed class TieRetime
 
     internal long Gap { get; private set; }
 
-    /// <summary>A use at the pass's point <paramref name="point"/> (a point of its own): its gap from the one before counted, the use made the latest.</summary>
-    internal void UsedAtPoint(long point)
+    /// <summary>
+    /// The device's launches at the set's latest use, or at the ask that measured it where it opened there (−1: neither), and
+    /// the most launches between two of them (0: not known yet).
+    /// </summary>
+    internal long LastLaunches { get; private set; } = -1;
+
+    internal long LaunchGap { get; private set; }
+
+    /// <summary>
+    /// Whether the pass or step reached the set's choice: a use, or the ask that measured it (a decoding step's set opened
+    /// inside a running step: <see cref="PassRetimes.Open"/>'s askedAt), which the step evidently runs.
+    /// </summary>
+    internal bool Reached => UsedAt >= 0 || _askedAtOpen;
+
+    private bool _askedAtOpen;
+
+    /// <summary>The ask that measured the set, the device having had <paramref name="launches"/> launches (it opened there).</summary>
+    internal void AskedAtOpen(long launches) => (_askedAtOpen, LastLaunches) = (true, launches);
+
+    /// <summary>
+    /// A use at the pass's point <paramref name="point"/> (a point of its own), the device having had
+    /// <paramref name="launches"/> launches: its gaps from the one before counted, the use made the latest.
+    /// </summary>
+    internal void UsedAtPoint(long point, long launches)
     {
         if (UsedAt >= 0 && point > UsedAt)
         {
             Gap = Math.Max(Gap, point - UsedAt);
         }
 
-        (LastPoint, UsedAt, Uses) = (point, point, Uses + 1);
+        if (LastLaunches >= 0 && launches > LastLaunches)
+        {
+            LaunchGap = Math.Max(LaunchGap, launches - LastLaunches);
+        }
+
+        (LastPoint, UsedAt, Uses, LastLaunches) = (point, point, Uses + 1, launches);
     }
 
     /// <summary>
@@ -424,6 +451,13 @@ internal sealed class PassRetimes
     /// </summary>
     internal const int StepStale = 1024;
 
+    /// <summary>
+    /// Launches a decoding step's set may go unused before its own gap between uses is known (the device runs on, the steps
+    /// as they are, while no other tie marks a point: a set the steps no longer reach would otherwise hold their recording
+    /// off for good, HipBackend.CaptureEnabled). Once it has one, four times its longest gap in launches.
+    /// </summary>
+    internal const long StepStaleLaunches = 16384;
+
     private readonly TieRetime?[] _sets = new TieRetime?[Capacity];
     private readonly int[] _pointSet = new int[Points * PerPoint];
     private readonly int[] _pointSample = new int[Points * PerPoint];
@@ -473,13 +507,18 @@ internal sealed class PassRetimes
     /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
     /// taken (the winner of the head to head where it was measured then stands).
     /// </summary>
-    internal int Open(int[] lanes, bool step = false)
+    internal int Open(int[] lanes, bool step = false, long askedAt = -1)
     {
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
                 _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1, Step = step };
+                if (step && askedAt >= 0)
+                {
+                    _sets[i]!.AskedAtOpen(askedAt);                        // measured at a use of the step: the step reaches it
+                }
+
                 _open++;
                 return i;
             }
@@ -506,7 +545,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        set.UsedAtPoint(point);
+        set.UsedAtPoint(point, launches);
         int at = Slot(point);
         if (Alone && set.Decided < 0)
         {
@@ -572,7 +611,7 @@ internal sealed class PassRetimes
         }
 
         long point = _recorded - 1;
-        set.UsedAtPoint(point);
+        set.UsedAtPoint(point, launches);
         if (set.CycleLeft > 0)
         {
             set.Refuse(set.CycleSample);                                   // a sample begun over its places: taken again
@@ -689,11 +728,11 @@ internal sealed class PassRetimes
     /// <summary>
     /// The place of an open set ready to be decided (complete, spent, or unused for <see cref="Stale"/> points), or −1.
     /// </summary>
-    internal int Ready()
+    internal int Ready(long launches = -1)
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || Unused(set)))
+            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || Unused(set, launches)))
             {
                 return i;
             }
@@ -758,11 +797,29 @@ internal sealed class PassRetimes
     internal bool StepPending => PendingOf(steps: true);
 
     /// <summary>
+    /// <see cref="Pending"/> and <see cref="StepPending"/> where the device has had <paramref name="launches"/> launches: a
+    /// decoding step's set also unused once the device ran past its launch bound without it (<see cref="Unused"/>).
+    /// </summary>
+    internal bool PendingAt(long launches, bool steps) => PendingOf(steps, launches);
+
+    /// <summary>
     /// Whether <paramref name="set"/> has gone unused while others were used for long enough to be decided with what it has
     /// (the pass or step no longer reaching it): <see cref="Stale"/> points; a decoding step's set four times its own longest
-    /// gap between uses, at least <see cref="Stale"/>, and <see cref="StepStale"/> before it has one.
+    /// gap between uses, at least <see cref="Stale"/>, and <see cref="StepStale"/> before it has one, or, the device having
+    /// had <paramref name="launches"/> launches (−1: not known), four times its longest gap in launches, and
+    /// <see cref="StepStaleLaunches"/> before it has one.
     /// </summary>
-    internal bool Unused(TieRetime set) => _recorded - 1 - set.LastPoint >= (!set.Step ? Stale : set.Gap > 0 ? Math.Max(Stale, 4 * set.Gap) : StepStale);
+    internal bool Unused(TieRetime set, long launches = -1)
+    {
+        long lag = _recorded - 1 - set.LastPoint;
+        if (!set.Step)
+        {
+            return lag >= Stale;
+        }
+
+        return lag >= (set.Gap > 0 ? Math.Max(Stale, 4 * set.Gap) : StepStale)
+               || launches >= 0 && set.LastLaunches >= 0 && launches - set.LastLaunches > (set.LaunchGap > 0 ? 4 * set.LaunchGap : StepStaleLaunches);
+    }
 
     /// <summary>For IDRAK_TUNE_LOG: the points <paramref name="set"/> has gone unused for.</summary>
     internal long UnusedFor(TieRetime set) => Math.Max(0, _recorded - 1 - set.LastPoint);
@@ -789,11 +846,11 @@ internal sealed class PassRetimes
     }
 
     // Pending, of every set or of the decoding step's only.
-    private bool PendingOf(bool steps)
+    private bool PendingOf(bool steps, long launches = -1)
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0, UsedAt: >= 0 } set && !Unused(set) && (!steps || set.Step))
+            if (_sets[i] is { Decided: < 0, Reached: true } set && !Unused(set, launches) && (!steps || set.Step))
             {
                 return true;
             }

@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("hip tuning: a prompt's whole-pass tie opened in a pass that held its measurement (no spread to test it there) is tested again at each clean pass's end while it waits for its passes (PassSpread.TooSmallNow): too small a share of a pass goes to its uses' segments then, not after the passes; the open and the give-up say its share and the passes' spread", HipPassShareRetest),
         ("hip tuning: a tie a process leaves open (OpenTies: a short run decides few) is saved as its winner beside an open line (its lanes, how it was re-timed, a use's time, its re-openings); the next process re-opens it at its first use, no new measurement, the winner standing, decides it over its passes and saves the decision (the line gone); a tie no use asks is carried, counted once a process, and the save of the third process in a row that does not ask it drops it, its winner kept (an asked one carried by none); one 3 processes re-opened without deciding is dropped, its winner kept; an older file reads as before and an older reader takes the winner", HipOpenTies),
         ("hip tuning: a decoding step's tie used once a step (a model's head, TieRetime.Step) takes its samples among the step's other ties: unused for PassRetimes.StepStale points before its own gap between uses is known, then four times that gap (at least Stale), so the step's other ties' points between two of its uses do not settle it with no sample; one the steps stop reaching is settled after that and its log says so", HipStepTieOnceAStep),
+        ("hip tuning: a decoding step's tie measured in a step is pending from its measuring ask (no recording takes the steps before its first use), a set the steps stop reaching goes unused by the device's launches (PassRetimes.StepStaleLaunches, then four of its gaps) so it never holds recording off for good, and a step refused recording is stale once the recording epoch moves; played end to end: measured in the first step, its uses taken in the steps run as they are, decided, then recorded within the same generation", HipStepTieRecordedAfter),
         ("hip kernels: KernelPaths' lines name the GCN target, the code object's format and origin and its kernels, each format refused first, each kernel left out with its reason and IDRAK_HIP_HIDE's setting; with no kernels, why", HipKernelPaths),
     ];
 
@@ -960,6 +961,109 @@ internal abstract partial class Tests
         var goneSet = passes[gone];
         Check(goneSet.Decided >= 0 && goneSet.Attempts == 0 && goneSet.Uses == 2,
             $"a tie the steps stop reaching is settled after four of its own gaps, with no sample ({goneSet.Uses} uses, {goneSet.Attempts} sampled, decided {goneSet.Decided})");
+    }
+
+    // A device's recording epochs as a test plays them (ComputeGraph.Refused's staleness): nothing is recorded.
+    private sealed class PlayedEpochs(Func<long> epoch) : IGraphCaptureBackend
+    {
+        public bool CaptureEnabled => false;
+
+        public long RecordingEpoch => epoch();
+
+        public void BeginCapture() => throw new NotSupportedException();
+
+        public (IntPtr Executable, IntPtr Graph, List<Storage> Owned) EndCapture() => throw new NotSupportedException();
+
+        public List<Storage> AbortCapture() => [];
+
+        public void ReplayGraph(IntPtr executable) => throw new NotSupportedException();
+
+        public void DestroyGraph(IntPtr executable, IntPtr graph)
+        {
+        }
+    }
+
+    internal static void HipStepTieRecordedAfter(Device device)
+    {
+        if (!FirstRun(nameof(HipStepTieRecordedAfter)))
+        {
+            return;
+        }
+
+        _ = device;
+
+        // Opened at the ask that measured it (inside a running step): pending at once; opened otherwise, not until its first use.
+        var sets = new Idrak.Abstraction.Devices.PassRetimes();
+        int asked = sets.Open([1, 2], step: true, askedAt: 500);
+        Check(sets.StepPending && sets.PendingAt(600, steps: true), "a step's set opened at its measuring ask is pending at once");
+        var others = new Idrak.Abstraction.Devices.PassRetimes();
+        _ = others.Open([1, 2], step: true);
+        Check(!others.StepPending, "one opened outside a step is pending only from its first use");
+
+        // Never asked again, no other tie marking a point: unused once the device ran PassRetimes.StepStaleLaunches launches
+        // past its ask; with uses 200 launches apart, four of those gaps.
+        long bound = Idrak.Abstraction.Devices.PassRetimes.StepStaleLaunches;
+        Check(sets.PendingAt(500 + bound, steps: true) && !sets.PendingAt(500 + bound + 1, steps: true),
+            $"unused by launches: pending to {bound} launches past its ask, then not (the steps no longer holding recording off)");
+        var clock = new FakePassClock();
+        sets.Use(asked, 700, clock);
+        sets.Use(asked, 900, clock);
+        Check(sets[asked].LaunchGap == 200 && sets.PendingAt(900 + 800, steps: true) && !sets.PendingAt(900 + 801, steps: true),
+            $"with uses 200 launches apart: unused past four of them ({sets[asked].LaunchGap})");
+
+        // A step refused recording: stale once the epoch moves, so it is recorded once the device allows it.
+        long epoch = 7;
+        var refused = ComputeGraph.Refused(Device.Cpu, () => { }, new PlayedEpochs(() => epoch));
+        bool before = refused.Stale;
+        epoch++;
+        Check(!before && refused.Stale, "a step refused recording is stale once the recording epoch moves");
+        refused.Dispose();
+
+        // End to end, as the decoding loop runs it (TextGenerator: the first step as it is, then recorded where the device
+        // allows, a stale step recorded again): the head measured in the first step (lanes 216 233 232, 233 the faster),
+        // the steps run as they are while its tie is pending, a use each, until it is decided; then recorded.
+        var table = new HipTuningTable(new TuningIdentity("test device", "test runtime", "test build"), null);
+        var retimes = table.Retimes;
+        var decided = new List<HipRetimes.Decided>();
+        var head = new TuneKey(TuneOp.ProductRoute, 7000, 1, 151936, 2048);
+        int[] lanes = [216, 233, 232];
+        var played = new FakePassClock();
+        long launches = 200;
+        int code = retimes.Open(head, lanes, wholePasses: false, stepSized: true, launches: launches);
+        table.Record(head, code);
+        bool Recordable() => !retimes.PendingAt(launches, steps: true);       // HipBackend.CaptureEnabled
+        ComputeGraph? graph = null;
+        int recordedAt = -1, asLanes = 0;
+        string how = "";
+        for (int step = 2; step <= 128 && recordedAt < 0; step++)
+        {
+            if (graph is not null && graph.Stale)
+            {
+                graph.Dispose();
+                graph = null;
+            }
+
+            if (graph is null && Recordable())
+            {
+                recordedAt = step;
+                break;
+            }
+
+            graph ??= ComputeGraph.Refused(Device.Cpu, () => { }, new PlayedEpochs(() => table.Changes));
+            launches += 200;
+            decided.Clear();
+            Check(table.TryKnown(head, lanes, out int lane, c => retimes.Use(c, launches, played, decided)), "the step asks the head");
+            asLanes++;
+            played.Now += lane == 233 ? 1.8 : 2.0;
+            foreach (var (k, v, h) in decided)
+            {
+                how = table.Keep(k, v) ? h : how;
+            }
+        }
+
+        graph?.Dispose();
+        Check(recordedAt > 0 && table.TryKnown(head, lanes, out int kept) && kept == 233 && how.Contains("groups of its uses A B B A", StringComparison.Ordinal),
+            $"measured in the first step, its uses taken in {asLanes} steps run as they are, decided ({how}), then recorded at step {recordedAt} of the same generation");
     }
 
     internal static void HipColdTimings(Device device)

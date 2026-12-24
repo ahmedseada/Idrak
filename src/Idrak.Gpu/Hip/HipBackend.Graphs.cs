@@ -159,7 +159,7 @@ internal sealed unsafe partial class HipBackend : IGraphCaptureBackend
     // No graph either while a decoding step's tie is re-timed in the steps (a step-sized product's segment set, TieRetime.Step,
     // undecided and used): a recording runs the lane the set stands for and its replays ask no choice, so the set would take
     // no use; the steps run as they are until it is decided (the decoding loop's next generation records again).
-    bool IGraphCaptureBackend.CaptureEnabled => GraphsRefusal() is null && !(Autotune && Tuning.Retimes.StepPending);
+    bool IGraphCaptureBackend.CaptureEnabled => GraphsRefusal() is null && !(Autotune && Tuning.Retimes.PendingAt(Volatile.Read(ref _launches), steps: true));
 
     long IGraphCaptureBackend.RecordingEpoch => Tuning.Changes;
 

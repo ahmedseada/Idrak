@@ -29,8 +29,10 @@ public sealed class ComputeGraph : IDisposable
     private readonly List<Storage> _owned;
     private bool _disposed;
 
-    // The device's recording epoch the step was recorded at (IGraphCaptureBackend.RecordingEpoch).
+    // The device's recording epoch the step was recorded at (IGraphCaptureBackend.RecordingEpoch), or, for a step a device
+    // that records refused to record now (its CaptureEnabled false), the epoch at the refusal and that device.
     private long _epoch;
+    private IGraphCaptureBackend? _refusedBy;
 
     // A decoding step's recording (DecodingContext.CaptureStep): the context it was recorded on (its number, 0 for none)
     // and the growths of that context's caches at the time (a step recorded before a growth reads freed caches).
@@ -88,9 +90,11 @@ public sealed class ComputeGraph : IDisposable
     /// <summary>
     /// Whether the device would record other work for this step now than it recorded (a choice it re-times in the real step
     /// moved on: IGraphCaptureBackend.RecordingEpoch): a caller that replays the step in chunks records it again before the
-    /// next. False for a step that was not recorded.
+    /// next. A step a device that records refused to record for now (a choice it re-times in the steps themselves, so they
+    /// run as they are) is stale once that epoch moves too, so the caller records it once the device allows it (the choice
+    /// decided) instead of running it as it is to the end. False for a step not recorded otherwise.
     /// </summary>
-    public bool Stale => _graphs is { } graphs && !_disposed && graphs.RecordingEpoch != _epoch;
+    public bool Stale => (_graphs ?? _refusedBy) is { } graphs && !_disposed && graphs.RecordingEpoch != _epoch;
 
     /// <summary>Why recording was not possible, when <see cref="IsRecorded"/> is false on a device that supports graphs.</summary>
     public string? FailureReason { get; }
@@ -110,9 +114,14 @@ public sealed class ComputeGraph : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(work);
         var backend = device.Backend;
-        if (!backend.SupportsGraphs || Volatile.Read(ref s_direct) > 0)
+        if (Volatile.Read(ref s_direct) > 0)
         {
             return new ComputeGraph(device, step, IntPtr.Zero, IntPtr.Zero, [], [], null);
+        }
+
+        if (!backend.SupportsGraphs)
+        {
+            return backend is IGraphCaptureBackend refusing ? Refused(device, step, refusing) : new ComputeGraph(device, step, IntPtr.Zero, IntPtr.Zero, [], [], null);
         }
 
         var graphs = (IGraphCaptureBackend)backend;                       // SupportsGraphs: the device records
@@ -159,6 +168,13 @@ public sealed class ComputeGraph : IDisposable
             return new ComputeGraph(device, step, IntPtr.Zero, IntPtr.Zero, [], [], ex.Message);
         }
     }
+
+    /// <summary>
+    /// <paramref name="step"/> run as it is at every replay, <paramref name="device"/>'s recording (<paramref name="epochs"/>)
+    /// refused for now: stale once its epoch moves (<see cref="Stale"/>). Tests make one over a played device.
+    /// </summary>
+    internal static ComputeGraph Refused(Device device, Action step, IGraphCaptureBackend epochs) =>
+        new(device, step, IntPtr.Zero, IntPtr.Zero, [], [], null) { _refusedBy = epochs, _epoch = epochs.RecordingEpoch };
 
     /// <summary>Runs the recorded work again (asynchronously on the device).</summary>
     public void Replay()

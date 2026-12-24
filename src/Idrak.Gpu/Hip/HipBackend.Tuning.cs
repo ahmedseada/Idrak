@@ -170,7 +170,8 @@ internal sealed unsafe partial class HipBackend
         // until the pass decides, the winner running until then; whole passes carry the winner's run time, which their share
         // test reads (PassSpread).
         int value = busy is null && retime && tied is { Count: > 1 }
-            ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized)
+            ? table.Retimes.Open(key, [.. tied.Select(i => candidates[i])], wholePasses: !PassesHidden && !stepSized, runMs![Array.IndexOf(candidates, chosen)], stepSized,
+                Volatile.Read(ref _launches))
             : chosen;
         if (busy is null)
         {

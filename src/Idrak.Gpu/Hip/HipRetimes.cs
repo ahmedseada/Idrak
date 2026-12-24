@@ -99,9 +99,11 @@ internal sealed class HipRetimes
     /// a marked prompt pass, else by its uses' segments. The code its record holds until decided, or the winner itself where
     /// no place is free. <paramref name="runMs"/>: one use's device time from the measurement (NaN or 0: not known), which
     /// a whole-pass set's share test reads. <paramref name="stepSized"/>: a product of a decoding step's size, whose
-    /// segment set takes its uses in the decoding steps (TieRetime.Step: a fill decodes for it).
+    /// segment set takes its uses in the decoding steps (TieRetime.Step: a fill decodes for it); <paramref name="launches"/>
+    /// (−1: not inside a running step), the device's launches at the ask that measured it: the step reaches the set, which is
+    /// pending at once (no recording takes the steps before its first use, HipBackend.CaptureEnabled).
     /// </summary>
-    internal int Open(TuneKey key, int[] lanes, bool wholePasses, float runMs = float.NaN, bool stepSized = false)
+    internal int Open(TuneKey key, int[] lanes, bool wholePasses, float runMs = float.NaN, bool stepSized = false, long launches = -1)
     {
         ArgumentNullException.ThrowIfNull(lanes);
         if (lanes.Length < 2)
@@ -128,7 +130,7 @@ internal sealed class HipRetimes
                 }
             }
 
-            int index = _sets.Open(lanes, step: stepSized);
+            int index = _sets.Open(lanes, step: stepSized, askedAt: stepSized ? launches : -1);
             if (index < 0)
             {
                 return lanes[0];
@@ -217,7 +219,7 @@ internal sealed class HipRetimes
                 ? _sets.Hold(index, launches, clock, hold)
                 : _sets.Use(index, launches, clock);
             _sets.Drain(clock);
-            for (int ready; (ready = _sets.Ready()) >= 0;)
+            for (int ready; (ready = _sets.Ready(launches)) >= 0;)
             {
                 var means = new float[_sets[ready].Lanes.Length];
                 var scores = new float[_sets[ready].Lanes.Length];
@@ -364,6 +366,18 @@ internal sealed class HipRetimes
             {
                 return _sets.Pending || _passSets.Pending(_passes);
             }
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Pending"/> and <see cref="StepPending"/> where the device has had <paramref name="launches"/> launches (a
+    /// decoding step's set the device ran on past its launch bound without is no longer pending: PassRetimes.Unused).
+    /// </summary>
+    internal bool PendingAt(long launches, bool steps)
+    {
+        lock (_gate)
+        {
+            return _sets.PendingAt(launches, steps) || !steps && _passSets.Pending(_passes);
         }
     }
 
