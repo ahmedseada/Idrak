@@ -99,6 +99,19 @@ internal abstract partial class DesktopTests : Tests
             Check(command.ShortForms.Values.All(v => command.ValueOptions.Contains(v) || command.Flags.Contains(v)), $"{command.Name}: every short form names an option");
         }
 
+        // Every option serve's and ui's help lists on an option line is one its parser takes, or one every command takes
+        // (ui: serve's server options, --moe-experts among them); ui takes none of serve's MCP options, as its help says.
+        foreach (var command in Idrak.Cli.Commands.ServeCommands.All.Where(c => c.Name is "serve" or "ui"))
+        {
+            var taken = command.ValueOptions.Concat(command.Flags).Concat(CommandContext.CommonValueOptions).Concat(CommandContext.CommonFlags).ToHashSet(StringComparer.Ordinal);
+            var untaken = System.Text.RegularExpressions.Regex.Matches(Help.Body(command), @"^\s+(?:-\w, )?(--[a-z0-9-]+)", System.Text.RegularExpressions.RegexOptions.Multiline)
+                .Select(m => m.Groups[1].Value).Where(o => !taken.Contains(o)).Distinct().ToList();
+            Check(untaken.Count == 0, $"{command.Name}'s help lists options its parser refuses: {string.Join(", ", untaken)}");
+        }
+
+        var ui = Idrak.Cli.Commands.ServeCommands.All.First(c => c.Name == "ui");
+        Check(new[] { "--mcp", "--tools", "--transport" }.All(o => !ui.ValueOptions.Contains(o) && !ui.Flags.Contains(o)) && Help.Body(ui).Contains("'idrak serve --mcp'", StringComparison.Ordinal),
+            "ui takes no MCP option, and its help says so");
         Check(ServeCli("serve").Code == 2, "serve without a model is a usage error");
         Check(ServeCli("serve", TestData("gguf/tiny-qwen3-q8.gguf"), "--keep-alive", "soon").Code == 2, "a bad --keep-alive is a usage error");
         Check(ServeCli("serve", TestData("gguf/tiny-qwen3-q8.gguf"), "--log-content").Code == 2, "--log-content needs --log-requests");

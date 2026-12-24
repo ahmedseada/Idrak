@@ -203,8 +203,9 @@ internal sealed class UiCommand : Command
     public override string Usage => $"""
         MODEL [MODEL...] [options]
 
-        Starts the same server as 'idrak serve' (every serve option applies) and opens its chat page (/ui) in the
-        browser; the page streams answers from the OpenAI-style API.
+        Starts the same server as 'idrak serve' (its server options below apply) and opens its chat page (/ui) in the
+        browser; the page streams answers from the OpenAI-style API. serve's MCP options (--mcp, --tools, --transport
+        and the --mcp-* ones) do not: MCP replaces the chat API the page talks to; serve them with 'idrak serve --mcp'.
 
         Options:
               --no-browser           print the page's address instead of opening it
@@ -215,7 +216,8 @@ internal sealed class UiCommand : Command
           idrak ui qwen -p 8080 --no-browser
         """;
 
-    public override IReadOnlyCollection<string> ValueOptions => [.. ServeOptions.ValueOptions, .. ModelChoices.ValueOptions, ModelChoices.DeviceLayersOption];
+    // serve's server options, --moe-experts included (its help lists them all: ServeCommand.OptionsHelp); not its MCP ones.
+    public override IReadOnlyCollection<string> ValueOptions => [.. ServeOptions.ValueOptions, .. ModelChoices.ValueOptions, ModelChoices.DeviceLayersOption, ModelChoices.MoeExpertsOption];
 
     public override IReadOnlyCollection<string> Flags => [.. ServeOptions.Flags, "--no-browser"];
 

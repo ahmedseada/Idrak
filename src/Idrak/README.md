@@ -48,8 +48,9 @@ that names them adds the `using` line.
 
 ## Backends
 
-The CPU device is in `Idrak.Abstraction`; the CUDA, Vulkan and HIP device code is in `Idrak.Gpu`. This package brings
-both.
+The CPU device is in `Idrak.Abstraction`, which this package brings; the CUDA, Vulkan and HIP device code is in
+`Idrak.Gpu`, which it does not: an app that wants CUDA, Vulkan or HIP adds `Idrak.Gpu` beside it
+(`dotnet add package Idrak.Gpu`).
 
 | Backend | How it works | Needs |
 |---------|--------------|-------|
