@@ -67,8 +67,13 @@ internal sealed partial class VulkanBackend
         bool aligned = reader.PatternBytes % 4 == 0;
         int group = GroupOf(place), splitAt = SplitAtOf(place), rowClass = VulkanKernels.DescribedRowClasses[classAt];
         bool subgroups = Limits.SubgroupReductions && group <= Limits.Butterfly;
+        // The residual and norm pass's tail held in registers and reduced through subgroups where it may (IDRAK_VULKAN_HIDE
+        // addnormheld: through workgroup memory, read twice): the same bits.
+        bool held = Has(VulkanFeatures.AddNormHeld);
+        int tailButterfly = held && Limits.SubgroupReductions ? Math.Min(DescribedWidth, Limits.Butterfly) : 0;
         var built = kind == GroupedAddNorm
-            ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true, splitAt: splitAt), DescribedWidth, 0)
+            ? VulkanKernels.BuiltAt(() => VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, addNorm: true, splitAt: splitAt, heldTail: held),
+                DescribedWidth, tailButterfly)
             : VulkanKernels.DescribedRows(rows, group, rowClass, aligned, subgroups, DescribedWidth, digits: 0, kind == GroupedGated ? 2 : kind, gated: kind == GroupedGated, splitAt: splitAt);
         return built.SharedBytes > Limits.SharedBytes ? null
             : new VulkanKernel(built) { DefaultSubgroupSize = true };

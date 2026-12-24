@@ -100,6 +100,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         ("stagedterms", VulkanFeatures.StagedTerms), ("parts", VulkanFeatures.SubmitParts),
         ("coop2staged", VulkanFeatures.Coop2Staged), ("coop2half", VulkanFeatures.Coop2Half), ("coop2piped", VulkanFeatures.Coop2Piped),
         ("coop2bytes", VulkanFeatures.Coop2Bytes), ("coop2quads", VulkanFeatures.Coop2Quads), ("halfheads", VulkanFeatures.HalfHeads),
+        ("addnormheld", VulkanFeatures.AddNormHeld),
     ];
 
     /// <summary>The setting of this process (read once).</summary>

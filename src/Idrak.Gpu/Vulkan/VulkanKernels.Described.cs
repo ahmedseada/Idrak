@@ -1582,11 +1582,13 @@ internal static partial class VulkanKernels
     /// dispatches). The workgroup that sees the count of workgroups less one sets it back to 0 and normalizes every row of
     /// the pass over sum read with non-private loads, in add_rms_norm_affine's own order (RowWork: the same bits at any
     /// width), so normalized holds what the rows dispatch then add_rms_norm_affine give. Built at the kernel's width
-    /// (BuiltAt) for the norm's reductions.
+    /// (BuiltAt) for the norm's reductions. With <paramref name="heldTail"/> (_held) a row the last workgroup can hold
+    /// (RowWork.Holds) is read once into registers, its sums and gains in one round of loads, and normalized from there
+    /// (RowWork.Held: the same order, the same bits).
     /// </para>
     /// </remarks>
     internal static SpirvKernel DescribedRows(VulkanReader reader, int group, int rowClass, bool aligned, bool subgroups, int width, int digits = 0, int products = 1,
-        bool gated = false, bool addNorm = false, int splitAt = 0)
+        bool gated = false, bool addNorm = false, int splitAt = 0, bool heldTail = false)
     {
         // A pattern block of whole 16-byte runs (its rows of them too) is read 16 bytes at a time: a quarter of the loads.
         bool vector = aligned && reader.PatternBytes % 16 == 0;
@@ -1616,7 +1618,7 @@ internal static partial class VulkanKernels
 
         bool mins = narrow is not null && reader.MinStep > 0;
         var k = new KernelBuilder(string.Create(CultureInfo.InvariantCulture,
-            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(split > 1 ? $"_s{split}" : "")}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}"), width);
+            $"described_{(digits > 0 ? $"dot{digits}" : "rows")}_{reader.Description.KeyNumber:x8}_m{rowClass}_g{group}{(split > 1 ? $"_s{split}" : "")}{(aligned ? "" : "_any")}{(subgroups ? "" : "_plain")}{(products > 1 ? $"_x{products}" : "")}{(gated ? "_gated" : "")}{(addNorm ? "_addnorm" : "")}{(addNorm && heldTail ? "_held" : "")}"), width);
         if (addNorm)
         {
             k.DeviceOrdering();                                            // before any barrier or workgroup-memory access
@@ -1755,9 +1757,22 @@ internal static partial class VulkanKernels
                     k.If(k.Int(rr) < rows, () =>
                     {
                         var o = (first + rr) * n;
-                        var squares = work.RowSumOfSquares(n, j => sum!.Visible(o + j));
-                        var scale = 1f / k.Sqrt(squares / n.ToFloat() + eps);
-                        read.Each(gain!, null, n, work.Columns, (j, g) => normalized![o + j] = sum!.Visible(o + j) * scale * (g() + offset));
+                        void Composed()
+                        {
+                            var squares = work.RowSumOfSquares(n, j => sum!.Visible(o + j));
+                            var scale = 1f / k.Sqrt(squares / n.ToFloat() + eps);
+                            read.Each(gain!, null, n, work.Columns, (j, g) => normalized![o + j] = sum!.Visible(o + j) * scale * (g() + offset));
+                        }
+
+                        if (!heldTail)
+                        {
+                            Composed();
+                            return;
+                        }
+
+                        // The row held: its sums and gains loaded at once, normalized from registers (the same bits).
+                        k.If(work.Holds(n), () => work.Held(n, j => [sum!.Visible(o + j), gain![j]], loaded => loaded[0], null,
+                            squares => 1f / k.Sqrt(squares / n.ToFloat() + eps), (j, v, loaded, scale) => normalized![o + j] = v * scale * (loaded[1] + offset)), Composed);
                     });
                 }
             });

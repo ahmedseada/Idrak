@@ -25,8 +25,9 @@ internal sealed partial class VulkanBackend
     /// <summary>The variable that turns the hand-off check off (0, false, off or no: the kernels offered unchecked).</summary>
     internal const string HandOffCheckVariable = "IDRAK_VULKAN_HANDOFF_CHECK";
 
-    // The verdict's slot name in the tuning cache (its version after the slash).
-    private const string HandOffKey = "handoff-check/1";
+    // The verdict's slot name in the tuning cache (its version after the slash, raised when the kernels it vouches for change:
+    // 2 for the residual and norm pass's last workgroup holding its row, VulkanFeatures.AddNormHeld).
+    private const string HandOffKey = "handoff-check/2";
 
     // The check's pass: one row of k columns by n rows of a zeroed weight (y is 0, residual + y the residual: the hand-off
     // is what it tests), over enough workgroups that several hand off; how many times it runs.
