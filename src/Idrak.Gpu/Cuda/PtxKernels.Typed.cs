@@ -3874,20 +3874,48 @@ internal static partial class PtxKernels
             }
         }
 
+        // The words form's x of step s32 for each row: its eight values, two vector loads at xAt.
+        string[][] WordsX(int s32)
+        {
+            var xs = new string[rows][];
+            for (int r = 0; r < rows; r++)
+            {
+                xs[r] = new string[8];
+                for (int i = 0; i < 8; i++)
+                {
+                    xs[r][i] = e.F();
+                }
+
+                for (int half = 0; half < 2; half++)
+                {
+                    e.L($"ld.global.nc.v4.f32 {{{xs[r][4 * half]}, {xs[r][4 * half + 1]}, {xs[r][4 * half + 2]}, {xs[r][4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + 16 * half)}];");
+                }
+            }
+
+            return xs;
+        }
+
         // The words form's pattern block (RowsForm.Words): each step of 32's two int8 words (DotWord: the lane's values 4t ..
         // 4t + 3 and 16 + 4t .. 16 + 4t + 3), each value made float32 by a byte permute under 2^23 (its int8 + 128 the
         // float's low byte, less 2^23 + 128: exact), its chunks' factors as the dp4a form reads them; then for each row of
-        // x, its eight values (two vector loads), and for each chunk its values times x's in k's order into a fresh partial
-        // (the first a product), times the chunk's scale, plus the chunk's minimum times the lane's sum of its x values (in
-        // k's order), added to the row's sum. Each lane's sums in k's order; the four lanes then added as the other forms'.
+        // x, its eight values (two vector loads, issued a step ahead), and for each chunk its values times x's in k's order
+        // into a fresh partial (the first a product), times the chunk's scale, plus the chunk's minimum times the lane's sum
+        // of its x values (in k's order), added to the row's sum. Each lane's sums in k's order; the four lanes then added as
+        // the other forms'.
         void WordsBody(DescribedBlock read)
         {
             int chunk = p.NarrowChunk, parts = chunk == 32 ? 1 : 2;
             float unit = MathF.ScaleB(1f, -p.NarrowShift);
             string exponent = e.B();
             e.L($"mov.b32 {exponent}, 0x4B000000;");
-            for (int s32 = 0; s32 < p.PatternValues / 32; s32++)
+
+            // Each step's x loaded a step ahead of its use (WordsX): the step's loads are in flight while the step before
+            // it decodes its codes and sums (x is read through L1 and L2, whose latency the products waited on).
+            int steps = p.PatternValues / 32;
+            var current = WordsX(0);
+            for (int s32 = 0; s32 < steps; s32++)
             {
+                var ahead = s32 + 1 < steps ? WordsX(s32 + 1) : null;
                 var fields = p.NarrowFields[s32];
                 var numbers = new string[8];
                 for (int half = 0; half < 2; half++)
@@ -3924,17 +3952,7 @@ internal static partial class PtxKernels
 
                 for (int r = 0; r < rows; r++)
                 {
-                    var xs8 = new string[8];
-                    for (int half = 0; half < 2; half++)
-                    {
-                        for (int i = 0; i < 4; i++)
-                        {
-                            xs8[4 * half + i] = e.F();
-                        }
-
-                        e.L($"ld.global.nc.v4.f32 {{{xs8[4 * half]}, {xs8[4 * half + 1]}, {xs8[4 * half + 2]}, {xs8[4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + 16 * half)}];");
-                    }
-
+                    var xs8 = current[r];
                     for (int part = 0; part < parts; part++)
                     {
                         // The chunk's values among the lane's eight: all of them (a chunk of 32), else each half's four.
@@ -3963,6 +3981,8 @@ internal static partial class PtxKernels
                         e.L($"add.rn.f32 {acc[0][r]}, {acc[0][r]}, {value};");
                     }
                 }
+
+                current = ahead!;
             }
         }
 
