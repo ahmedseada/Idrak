@@ -14,8 +14,8 @@ internal readonly record struct Coop2Spec(int Threads, bool Grouped = false, int
 
 // The cooperative_matrix2 int8 lane of the prompt products (VulkanBackend.Described.Prompt.cs), on the device's matrix
 // units at workgroup scope (NV cooperative_matrix2: the workgroup holds each matrix, signed 8-bit operands and int32 sums),
-// for a type whose codes read as int8s the integer lanes take (VulkanReader.Narrow { Lanes: true }) but are not their own
-// int8s as stored (those take the int8-matrix lane): y [m, n] = x [m, k] · Wᵀ, x as the int8 digits its gate asks for
+// for a type whose codes read as int8s the integer lanes take (VulkanReader.Narrow { Lanes: true }; codes that are their own
+// int8s as stored too, a candidate beside the int8-matrix lane): y [m, n] = x [m, k] · Wᵀ, x as the int8 digits its gate asks for
 // (XDigitFormat, written once a call by the digit kernel). A workgroup computes 64 rows of x by 64 rows of W, or (RowTiles
 // 2) two tiles of 64 rows of x by the same 64 rows of W. k a pattern block a step: W's 64 blocks staged as stored (as the
 // decode tile stages them), then a block of 32 values

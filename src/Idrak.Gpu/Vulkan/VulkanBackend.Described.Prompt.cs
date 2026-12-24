@@ -22,9 +22,10 @@ namespace Idrak.Gpu.Vulkan;
 // the integer lanes take (VulkanReader.Narrow) and the device has integer dot products (IDRAK_VULKAN_HIDE dot), the
 // integer-dot tile (VulkanKernels.DotTile.cs: x as the int8 digits its gate asks for) in each of its shapes, or, where its
 // codes are their own int8s as stored (VulkanReader.CodeBytes) and the device reports int8 matrices (IDRAK_VULKAN_HIDE
-// coop.s8), the int8-matrix lane instead (VulkanKernels.DescribedS8.cs: the same digits); where they are not and the
-// device has cooperative_matrix2's per-element operations (coop2), the cooperative_matrix2 int8 lane
-// (VulkanKernels.DescribedCoop2.cs: the codes read as int8s at run-time positions in registers); where the description has a
+// coop.s8), the int8-matrix lane instead (VulkanKernels.DescribedS8.cs: the same digits); where the device has
+// cooperative_matrix2's per-element operations (coop2), the cooperative_matrix2 int8 lane (VulkanKernels.DescribedCoop2.cs:
+// the codes read as int8s at run-time positions in registers; codes that are their own int8s as stored too, beside the
+// int8-matrix lane: IDRAK_VULKAN_HIDE coop2bytes); where the description has a
 // float16 reading (VulkanReader.Half: the codes exact int8s, every scale one number a pattern block, no minimums, x more than
 // one int8 digit by its gate) and the device has cooperative_matrix2 and float16, the cooperative_matrix2 float16 lane
 // (VulkanKernels.Coop2Half.cs: x as float16 terms, the block's factors once a pattern block; IDRAK_VULKAN_HIDE coop2half). Each
@@ -107,8 +108,9 @@ internal sealed unsafe partial class VulkanBackend
         public Coop2TermSpec? Coop2TermSpec => coop2TermSpec;
 
         /// <summary>
-        /// The cooperative_matrix2 int8 lane (null where the codes are their own int8s as stored, the reading has no int8 lane,
-        /// the device reports no workgroup-scope int8 shape that tiles it, or its workgroup memory passes the device's).
+        /// The cooperative_matrix2 int8 lane (null where the reading has no int8 lane, the device reports no workgroup-scope
+        /// int8 shape that tiles it, or its workgroup memory passes the device's; over codes that are their own int8s as
+        /// stored it runs only where the backend enables coop2bytes).
         /// </summary>
         public VulkanKernel? Coop2 => coop2;
 
@@ -252,12 +254,13 @@ internal sealed unsafe partial class VulkanBackend
                 }
             }
 
-            // The cooperative_matrix2 int8 lane for the other int8 readings, at the workgroup-scope int8 shape of the most
-            // invocations that tiles it (it runs only where this backend enables cooperative_matrix2's per-element operations).
+            // The cooperative_matrix2 int8 lane for every int8 reading (codes that are their own int8s as stored too, beside
+            // the int8-matrix lane), at the workgroup-scope int8 shape of the most invocations that tiles it (it runs only where
+            // this backend enables cooperative_matrix2's per-element operations; over codes stored as int8s, also coop2bytes).
             VulkanKernel? coop2 = null, coop2Tall = null, coop2Piped = null, coop2PipedTall = null;
             Coop2Spec? coop2Spec = null;
             var device = Probe.Value.Devices[_ordinal].Features;
-            if (reader is { Narrow.Lanes: true, CodeBytes: null } && Coop2Threads(device) is int threads)
+            if (reader is { Narrow.Lanes: true } && Coop2Threads(device) is int threads)
             {
                 var spec = new Coop2Spec(threads);
                 var spirv = VulkanKernels.Coop2Tile(reader, spec);
@@ -844,10 +847,11 @@ internal sealed unsafe partial class VulkanBackend
         && k > 0 && k % reader.PatternValues == 0;
 
     // Whether the cooperative_matrix2 int8 lane takes the shape here: its kernel made, cooperative_matrix2 enabled
-    // (IDRAK_VULKAN_HIDE coop2) with its per-element operations, 8-bit integers, k a whole number of pattern blocks.
+    // (IDRAK_VULKAN_HIDE coop2) with its per-element operations, 8-bit integers, over codes that are their own int8s as
+    // stored the lanes over them enabled (coop2bytes), k a whole number of pattern blocks.
     private bool Coop2Takes(PromptKernels kernels, int k) =>
         kernels.Coop2 is not null && Has(VulkanFeatures.Coop2 | VulkanFeatures.Int8) && (Features.Coop2Parts & Coop2PerElement) != 0 && kernels.Reader is { } reader
-        && k > 0 && k % reader.PatternValues == 0;
+        && (reader.CodeBytes is null || Has(VulkanFeatures.Coop2Bytes)) && k > 0 && k % reader.PatternValues == 0;
 
     // cooperative_matrix2's per-element operations among its reported parts (VulkanFeatureSet.Coop2Parts bit 4).
     private const uint Coop2PerElement = 1u << 4;
