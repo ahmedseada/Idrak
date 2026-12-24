@@ -163,7 +163,7 @@ internal sealed record CudaDeviceLimits
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
         ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
-        ("writers", CudaFeatures.XWriters),
+        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile),
     ];
 
     /// <summary>
@@ -199,7 +199,7 @@ internal sealed record CudaDeviceLimits
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
         | (ptx >= 83 ? CudaFeatures.GraphLoop : 0)
-        | CudaFeatures.XWriters;
+        | CudaFeatures.XWriters | CudaFeatures.GatedTile;
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -595,9 +595,17 @@ internal enum CudaFeatures
     /// </summary>
     XWriters = 262144,
 
+    /// <summary>
+    /// Not an instruction: a prompt's gate/up pair by the fused tile of its products' narrow lane (CudaBackend.PromptGated.cs:
+    /// one kernel, act(gate) · up its epilogue, offered beside the composition and measured); every device has it where
+    /// the narrow lane runs. Without it (IDRAK_CUDA_HIDE=tile.gated) the pair is the composition alone: the two products,
+    /// then the gated activation (the same bits).
+    /// </summary>
+    GatedTile = 524288,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile,
 }
 
 /// <summary>

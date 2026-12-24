@@ -1579,6 +1579,48 @@ internal static partial class PtxKernels
         }
     }
 
+    /// <summary>
+    /// The module of a plan's fused gate/up tile (a prompt's pair: CudaBackend.PromptGated.cs): the narrow product in tile
+    /// shape <paramref name="shape"/> and variant <paramref name="variant"/> (no stream-k) over a gate and an up weight with
+    /// act(gate) · up of activation <paramref name="activation"/> as its epilogue (DescribedNarrow's `gated`), in the
+    /// described module's header, tables and copies for <paramref name="features"/>; no kernel where the plan has no narrow
+    /// lane, the shape has no pair form, the device lacks the int8 tensor cores or ldmatrix, the pragma's variant is asked
+    /// without the pragma, or its shared memory passes <paramref name="sharedLimit"/>.
+    /// </summary>
+    internal static (DescribedKernel[] Kernels, string Source) DescribedNarrowGatedModule(PtxHeader header, DescribedPlan p, int align, int shape, int variant, int activation,
+        int sharedLimit, CudaFeatures features)
+    {
+        bool before = t_asyncCopy;
+        t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
+        try
+        {
+            bool throughput = (variant & NarrowThroughput) != 0;
+            bool takes = (features & (CudaFeatures.MmaInt8 | CudaFeatures.LoadMatrix)) == (CudaFeatures.MmaInt8 | CudaFeatures.LoadMatrix) && p.NarrowChunk > 0
+                && NarrowPairs(shape) && (variant & NarrowStreamed) == 0 && activation is >= 0 and <= 3 && (!throughput || (features & CudaFeatures.MmaThroughput) != 0)
+                && DescribedNarrowShared(p, align, shape) <= sharedLimit;
+            var sb = new StringBuilder($".version {header.Version(throughput ? "9.3" : "7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n");
+            if (!takes)
+            {
+                return ([], sb.ToString());
+            }
+
+            int tableWords = DescribedModuleTables(sb, p);
+            if (p.NarrowTable is { } table)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $".const .align 4 .b8 described_narrow[{table.Length}] = {{{string.Join(", ", table.Select(v => ((byte)v).ToString(CultureInfo.InvariantCulture)))}}};");
+            }
+
+            int start = sb.Length;
+            DescribedNarrow(sb, p, align, tableWords, shape, variant, activation);
+            return ([Declared(sb, start, DescribedNarrowGatedName(p, align, shape, variant, activation), DescribedRole.NarrowGated, shape * NarrowVariants + variant,
+                DescribedNarrowShared(p, align, shape))], sb.ToString());
+        }
+        finally
+        {
+            t_asyncCopy = before;
+        }
+    }
+
     // Whether the described kernels being generated on this thread copy by cp.async (DescribedModule's features).
     [ThreadStatic]
     private static bool t_asyncCopy;
@@ -1606,6 +1648,9 @@ internal static partial class PtxKernels
 
         /// <summary>The gradient module's (DescribedGradientModule): the input's gradient through the stored weight, dx += dy · W.</summary>
         Gradient,
+
+        /// <summary>The fused gate/up tile's module (DescribedNarrowGatedModule): the narrow product of a gate and an up weight with act(gate) · up as its epilogue.</summary>
+        NarrowGated,
     }
 
     /// <summary>
@@ -2932,9 +2977,11 @@ internal static partial class PtxKernels
     // The 16-byte cp.async copies of a staged row's window: each copy (rr, cc) of `rows` rows of `chunks` chunks, from
     // `count` copies a thread (`threads` threads), with row rr at n0 + rr of W (rows past n not copied), its address, the
     // row's end and the copy's place in a stage. `distinct` rows of W where fewer than `rows`: staged row rr is W's row n0
-    // + rr % distinct, at the span rr / distinct of the turn's (`spanBytes` apart).
+    // + rr % distinct, at the span rr / distinct of the turn's (`spanBytes` apart). `second` (a pair of weights, each warp
+    // `pairRows` staged rows): staged row rr of warp rr / pairRows, place p = rr % pairRows, is the first weight's row
+    // where p < pairRows / 2, else the second's, row n0 + (rr / pairRows) · pairRows / 2 + p % (pairRows / 2) of it.
     private static (string Valid, string At, string End, string Dst)[] DescribedCopies(DescribedEmit e, string thread, int threads, int rows, int chunks, int stride,
-        string first, string n, string lastRow, string rb, string w, int distinct = 0, int spanBytes = 0)
+        string first, string n, string lastRow, string rb, string w, int distinct = 0, int spanBytes = 0, string? second = null, int pairRows = 0)
     {
         int count = (rows * chunks + threads - 1) / threads;
         var copies = new (string, string, string, string)[count];
@@ -2946,11 +2993,25 @@ internal static partial class PtxKernels
             e.L($"div.u32 {rr}, {index}, {chunks};");
             e.L($"rem.u32 {cc}, {index}, {chunks};");
             e.L($"setp.lt.u32 {valid}, {index}, {rows * chunks};");
-            string own = rr;
+            string own = rr, weight = w;
             if (turned)
             {
                 own = e.B();
                 e.L($"rem.u32 {own}, {rr}, {distinct};");
+            }
+
+            if (second is not null)
+            {
+                string place = e.B(), upper = e.P(), base0 = e.W();
+                own = e.B();
+                e.L($"div.u32 {own}, {rr}, {pairRows};");
+                e.L($"mul.lo.u32 {own}, {own}, {pairRows / 2};");
+                e.L($"rem.u32 {place}, {rr}, {pairRows / 2};");
+                e.L($"add.u32 {own}, {own}, {place};");
+                e.L($"rem.u32 {place}, {rr}, {pairRows};");
+                e.L($"setp.ge.u32 {upper}, {place}, {pairRows / 2};");
+                e.L($"selp.b64 {base0}, {second}, {w}, {upper};");
+                weight = base0;
             }
 
             e.L($"add.u32 {r}, {first}, {own};");
@@ -2958,7 +3019,7 @@ internal static partial class PtxKernels
             e.L($"and.pred {valid}, {valid}, {inside};");
             e.L($"min.u32 {r}, {r}, {lastRow};");
             e.L($"mul.wide.u32 {at}, {r}, {rb};");
-            e.L($"add.u64 {at}, {at}, {w};");
+            e.L($"add.u64 {at}, {at}, {weight};");
             e.L($"cvt.u64.u32 {end}, {rb};");
             e.L($"add.u64 {end}, {end}, {at};");
             e.L($"mul.wide.u32 {ccBytes}, {cc}, 16;");
@@ -5173,6 +5234,22 @@ internal static partial class PtxKernels
             $"_narrow{NarrowTiles[shape].RowsW}x{NarrowTiles[shape].RowsX}{(NarrowTiles[shape].SplitWarps > 1 ? $"w{NarrowTiles[shape].SplitWarps}" : "")}{(NarrowTiles[shape].Direct ? $"d{NarrowTiles[shape].Stages}" : "")}{((variant & NarrowStreamed) != 0 ? "_sk" : "")}{((variant & NarrowThroughput) != 0 ? "_mt" : "")}");
 
     /// <summary>
+    /// The fused gate/up tile of the narrow product in tile shape <paramref name="shape"/> and variant
+    /// <paramref name="variant"/> (no stream-k) with activation <paramref name="activation"/> (GatedActivation's kind): its
+    /// kernel's name, the product's own with "_gated" and the activation.
+    /// </summary>
+    internal static string DescribedNarrowGatedName(DescribedPlan p, int align, int shape, int variant, int activation) =>
+        DescribedNarrowName(p, align, shape, variant) + string.Create(CultureInfo.InvariantCulture, $"_gated{activation}");
+
+    /// <summary>
+    /// Whether tile shape <paramref name="shape"/> has the fused gate/up form (DescribedNarrow's `gated`): a prompt's tile
+    /// (staged x, its warps not splitting the spans) whose warps hold an even count of 16-row tiles of W, each warp's first
+    /// half the gate's rows and its second half the up's rows of the same outputs.
+    /// </summary>
+    internal static bool NarrowPairs(int shape) =>
+        shape >= 0 && shape < PromptTiles && NarrowTiles[shape] is { SplitWarps: 1, Direct: false, TilesW: var tilesW } && tilesW % 2 == 0;
+
+    /// <summary>
     /// The narrow product's variants a tile shape is compiled in (bits): <see cref="NarrowStreamed"/>, stream-k (a persistent
     /// grid, each block a contiguous run of the (tile, span) steps; a tile split between blocks has each block's sums in a
     /// plane of partials, added in the planes' order by the block that ends last), and <see cref="NarrowThroughput"/>, PTX
@@ -5222,10 +5299,25 @@ internal static partial class PtxKernels
     // split between blocks has each block's sums stored into plane j of p_parts (j its place among the tile's blocks), and
     // the block that ends last (the tile's count in p_counts, zero before and after) adds the planes in their order into
     // y: each output the same sums in the same order whichever block ends last.
-    private static void DescribedNarrow(StringBuilder sb, DescribedPlan p, int align, int tableWords, int shape, int variant = 0)
+    // `gated` (an activation of GatedActivation's, or -1): the fused gate/up tile (NarrowPairs' shapes, unsplit, no
+    // stream-k): y [m, n] = act(x · Gᵀ) · (x · Uᵀ) for G at p_w and U at p_u (n rows each, one type), a block RowsW / 2
+    // outputs by RowsX rows of x, x staged once for both. Each warp's first TilesW / 2 tiles of 16 weight rows are the gate's
+    // rows of its outputs, its last TilesW / 2 the up's rows of the same outputs, so each lane holds an output's gate and up
+    // sums in the same places of the two halves; every sum is the product's own (the same instructions, in k's order),
+    // and the epilogue is gated_act_f32's instructions (GatedActivationText: its registers %af, %ap and %s_kind, the kind a
+    // constant) on the two sums, so each output is the composition's bit for bit: the two products by this lane, then
+    // GatedActivation. Nothing of gate or up is written to memory.
+    private static void DescribedNarrow(StringBuilder sb, DescribedPlan p, int align, int tableWords, int shape, int variant = 0, int gated = -1)
     {
         var tile = NarrowTiles[shape];
         bool streamed = (variant & NarrowStreamed) != 0;
+        bool gatedPair = gated >= 0;
+        if (gatedPair && (streamed || !NarrowPairs(shape) || gated > 3))
+        {
+            throw new ArgumentException($"No fused gate/up form of the narrow product in tile shape {shape}, variant {variant}, activation {gated}.");
+        }
+
+        int halfTiles = tile.TilesW / 2;                                   // (pair: each warp's tiles of the gate, then of the up)
         var e = new DescribedEmit();
         int threads = tile.Threads, rowsW = tile.RowsW, rowsX = tile.RowsX;
         int spanValues = DescribedMmaSpan(p), subs = spanValues / 64, spanBytes = spanValues / p.PatternValues * p.PatternBytes;
@@ -5247,8 +5339,10 @@ internal static partial class PtxKernels
         bool direct = tile.Direct;
         int wStages = direct ? tile.Stages : 2;
 
-        var (pointers, values) = DescribedParameters(e, ["p_q", "p_s", "p_w", "p_y", "p_sums", "p_parts", "p_counts"], ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
+        var (pointers, values) = DescribedParameters(e, gatedPair ? ["p_q", "p_s", "p_w", "p_y", "p_sums", "p_parts", "p_counts", "p_u"] : ["p_q", "p_s", "p_w", "p_y", "p_sums", "p_parts", "p_counts"],
+            ["p_m", "p_n", "p_k", "p_kp", "p_rb", "p_per"]);
         var (q, s, w, y, xsums, parts0, counts) = (pointers[0], pointers[1], pointers[2], pointers[3], pointers[4], pointers[5], pointers[6]);
+        string? upW = gatedPair ? pointers[7] : null;
         var (m, n, kp, rb, per) = (values[0], values[1], values[3], values[4], values[5]);
         string tid = e.B(), lane = e.B(), warp = e.B(), g = e.B(), t = e.B(), wa = e.B(), wb = e.B(), n0 = e.B(), m0 = e.B(), z = e.B(), smem = e.B();
         e.L($"mov.u32 {tid}, %tid.x;");
@@ -5271,7 +5365,7 @@ internal static partial class PtxKernels
         if (!streamed)
         {
             e.L($"mov.u32 {n0}, %ctaid.x;");
-            e.L($"mul.lo.u32 {n0}, {n0}, {rowsW};");
+            e.L($"mul.lo.u32 {n0}, {n0}, {(gatedPair ? rowsW / 2 : rowsW)};");    // (pair: the block's first output, RowsW / 2 a block)
             e.L($"mov.u32 {m0}, %ctaid.y;");
             e.L($"mul.lo.u32 {m0}, {m0}, {rowsX};");
             e.L($"mov.u32 {z}, %ctaid.z;");
@@ -5388,7 +5482,7 @@ internal static partial class PtxKernels
         e.L($"add.u32 {msBytes}, {m}, 3;");
         e.L($"and.b32 {msBytes}, {msBytes}, -4;");
         e.L($"shl.b32 {msBytes}, {msBytes}, 2;");
-        var wCopies = DescribedCopies(e, copier, copiers, rowsW, chunks, stride, n0, n, lastRow, rb, w);
+        var wCopies = DescribedCopies(e, copier, copiers, rowsW, chunks, stride, n0, n, lastRow, rb, w, second: upW, pairRows: gatedPair ? 16 * tile.TilesW : 0);
 
         // x's code copies: rowsX rows of 4 chunks of 16 bytes, (rr, cc) of copy index tid + threads · j, each digit's plane.
         int xCopies = direct ? 0 : rowsX * 4 / copiers;
@@ -5579,6 +5673,15 @@ internal static partial class PtxKernels
             }
         }
 
+        // Pair: the warp's first output (16 · TilesW / 2 outputs a warp: its tile ia of the gate's rows and tile
+        // ia + TilesW / 2 of the up's rows are outputs n0 + wOut0 + 16 (ia mod TilesW / 2) ..).
+        string wOut0 = "";
+        if (gatedPair)
+        {
+            wOut0 = e.B();
+            e.L($"mul.lo.u32 {wOut0}, {wa}, {16 * halfTiles};");
+        }
+
         int aRows = 2 * tile.TilesW;
         var aRow = new string[aRows];
         var aAt = new string[aRows];
@@ -5589,10 +5692,21 @@ internal static partial class PtxKernels
             aAt[ar] = e.W();
             e.L($"add.u32 {aRow[ar]}, {wRow0}, {g};");
             e.L($"add.u32 {aRow[ar]}, {aRow[ar]}, {16 * (ar / 2) + 8 * (ar % 2)};");
-            e.L($"add.u32 {r}, {n0}, {aRow[ar]};");
+            if (gatedPair)
+            {
+                // The A row's weight and global row: the gate's for the warp's first half of tiles, the up's for its second.
+                e.L($"add.u32 {r}, {wOut0}, {g};");
+                e.L($"add.u32 {r}, {r}, {16 * (ar / 2 % halfTiles) + 8 * (ar % 2)};");
+                e.L($"add.u32 {r}, {n0}, {r};");
+            }
+            else
+            {
+                e.L($"add.u32 {r}, {n0}, {aRow[ar]};");
+            }
+
             e.L($"min.u32 {r}, {r}, {lastRow};");
             e.L($"mul.wide.u32 {aAt[ar]}, {r}, {rb};");
-            e.L($"add.u64 {aAt[ar]}, {aAt[ar]}, {w};");
+            e.L($"add.u64 {aAt[ar]}, {aAt[ar]}, {(gatedPair && ar / 2 >= halfTiles ? upW : w)};");
             e.L($"mul.lo.u32 {aRow[ar]}, {aRow[ar]}, {stride};");
         }
 
@@ -6164,7 +6278,50 @@ internal static partial class PtxKernels
         string yPlane = e.W(), target = e.W();
         e.L($"mul.wide.u32 {yPlane}, {m}, {n};");
         e.L($"shl.b64 {yPlane}, {yPlane}, 2;");
-        if (!streamed)
+        if (gatedPair)
+        {
+            // Pair: output n0 + wOut0 + 16 ia + 8 h + g of x row m0 + xRow0 + 8 jx + 2t + cx is act(gate) · up of the gate's
+            // sum in tile ia and the up's in tile ia + TilesW / 2 (the same lane, the same place), by gated_act_f32's
+            // instructions on them (its registers %af, %ap and %s_kind, the kind this kernel's constant; a label a value).
+            e.L($"mov.u32 %s_kind, {gated};");
+            int activations = 0;
+            for (int ia = 0; ia < halfTiles; ia++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    string colW = e.B(), inW = e.P();
+                    e.L($"add.u32 {colW}, {n0}, {wOut0};");
+                    e.L($"add.u32 {colW}, {colW}, {g};");
+                    e.L($"add.u32 {colW}, {colW}, {16 * ia + 8 * h};");
+                    e.L($"setp.lt.u32 {inW}, {colW}, {n};");
+                    for (int jx = 0; jx < tile.TilesX; jx++)
+                    {
+                        for (int cx = 0; cx < 2; cx++)
+                        {
+                            string rowX = e.B(), inX = e.P(), at = e.W(), colWide = e.W(), value = e.F();
+                            e.L($"add.u32 {rowX}, {m0}, {xRow0};");
+                            e.L($"mad.lo.u32 {rowX}, {t}, 2, {rowX};");
+                            e.L($"add.u32 {rowX}, {rowX}, {8 * jx + cx};");
+                            e.L($"setp.lt.u32 {inX}, {rowX}, {m};");
+                            e.L($"and.pred {inX}, {inX}, {inW};");
+                            e.L($"mul.wide.u32 {at}, {rowX}, {n};");
+                            e.L($"cvt.u64.u32 {colWide}, {colW};");
+                            e.L($"add.u64 {at}, {at}, {colWide};");
+                            e.L($"shl.b64 {at}, {at}, 2;");
+                            e.L($"add.u64 {at}, {at}, {y};");
+                            int gateAt = (ia * tile.TilesX + jx) * 4 + 2 * h + cx, upAt = ((ia + halfTiles) * tile.TilesX + jx) * 4 + 2 * h + cx;
+                            e.L($"mov.f32 %af1, {acc[gateAt]};");
+                            e.L($"mov.f32 %af2, {acc[upAt]};");
+                            e.Block(GatedActivationText("%af", "%ap", string.Create(CultureInfo.InvariantCulture, $"GACT{activations}")));
+                            activations++;
+                            e.L($"mul.f32 {value}, %af5, %af19;");
+                            e.L($"@{inX} st.global.f32 [{at}], {value};");
+                        }
+                    }
+                }
+            }
+        }
+        else if (!streamed)
         {
             string zWide = e.W();
             e.L($"cvt.u64.u32 {zWide}, {z};");
@@ -6279,8 +6436,8 @@ internal static partial class PtxKernels
         e.L($"ret;");
         string head = (variant & NarrowThroughput) != 0 ? ThroughputPragma : "";
         sb.AppendLine(CultureInfo.InvariantCulture, $$"""
-            .visible .entry {{DescribedNarrowName(p, align, shape, variant)}}(
-                .param .u64 p_q, .param .u64 p_s, .param .u64 p_w, .param .u64 p_y, .param .u64 p_sums, .param .u64 p_parts, .param .u64 p_counts,
+            .visible .entry {{(gatedPair ? DescribedNarrowGatedName(p, align, shape, variant, gated) : DescribedNarrowName(p, align, shape, variant))}}(
+                .param .u64 p_q, .param .u64 p_s, .param .u64 p_w, .param .u64 p_y, .param .u64 p_sums, .param .u64 p_parts, .param .u64 p_counts,{{(gatedPair ? " .param .u64 p_u," : "")}}
                 .param .u32 p_m, .param .u32 p_n, .param .u32 p_k, .param .u32 p_kp, .param .u32 p_rb, .param .u32 p_per
             )
             .maxntid {{threads}}, 1, 1
@@ -6288,6 +6445,13 @@ internal static partial class PtxKernels
             {{head}}
             """);
         sb.Append(e.Declarations());
+        if (gatedPair)
+        {
+            sb.AppendLine("    .reg .f32 %af<20>;");                     // (GatedActivationText's registers)
+            sb.AppendLine("    .reg .pred %ap<8>;");
+            sb.AppendLine("    .reg .b32 %s_kind;");
+        }
+
         sb.Append(e.ToString());
         sb.AppendLine("}");
         sb.AppendLine();

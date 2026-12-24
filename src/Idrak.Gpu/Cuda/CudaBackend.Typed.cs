@@ -257,6 +257,13 @@ internal sealed unsafe partial class CudaBackend
         // turn, as a tile's last block adds the partials and none waits for another).
         public int[] NarrowResident { get; } = new int[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants];
 
+        // The fused gate/up tiles (NarrowGatedOf, CudaBackend.PromptGated.cs: each its own module, loaded the first time a
+        // prompt's pair asks for it), [(shape · NarrowVariants + variant) · 4 + activation]: null where it does not load;
+        // NarrowGatedTried once asked (written after NarrowGated).
+        public CudaFunction?[] NarrowGated { get; } = new CudaFunction?[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants * 4];
+
+        public bool[] NarrowGatedTried { get; } = new bool[PtxKernels.NarrowTiles.Length * PtxKernels.NarrowVariants * 4];
+
         // The stored lookup: a table's rows read through the plan (zero where the module has none: its shared memory past the device's).
         public CudaFunction? Gather { get; }
 

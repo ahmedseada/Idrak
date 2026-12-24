@@ -488,7 +488,12 @@ internal sealed unsafe partial class CudaBackend
 
     public override bool? StoredEpilogueFused(int kind, int detail, TypeDescription description, int m, int n, int k)
     {
-        if (m <= 0 || m > PtxKernels.TypedGemvRows[^1])
+        if (m > PtxKernels.TypedGemvRows[^1])
+        {
+            return kind == 0 ? PromptEpilogueFused(detail, description, m, n, k) : false;      // a prompt's pair (CudaBackend.PromptGated.cs)
+        }
+
+        if (m <= 0)
         {
             return false;
         }
@@ -506,10 +511,20 @@ internal sealed unsafe partial class CudaBackend
     public override bool StoredMatMulGatedPairKernel(int activation, Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products,
         Storage hidden)
     {
-        if (products.Length != 2 || products[0].Columns != products[1].Columns || activation is < 0 or > 2 || m <= 0 || m > PtxKernels.TypedGemvRows[^1]
+        if (products.Length != 2 || products[0].Columns != products[1].Columns || activation is < 0 || m <= 0
             || products[0].Values.Description is not { } description || !Equals(products[1].Values.Description, description))
         {
             return false;                                                  // (a pair of two types: the caller composes)
+        }
+
+        if (m > PtxKernels.TypedGemvRows[^1])
+        {
+            return PromptGatedPair(activation, x, m, k, products, hidden, description);   // a prompt's pair (CudaBackend.PromptGated.cs)
+        }
+
+        if (activation > 2)
+        {
+            return false;
         }
 
         var array = products.ToArray();
