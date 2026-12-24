@@ -175,17 +175,22 @@ internal static partial class VulkanKernels
     /// order of its own (the workgroup a head sums over the workgroup's lanes, so the two lanes may differ in the last
     /// bit; the device measures which runs, VulkanBackend.Fused.cs). A team's row is staged in its own slice of workgroup
     /// memory and ordered by subgroup barriers: the workgroup's rows advance together (a uniform trip count), a team past
-    /// the last row skipping the work between the barriers. The gains as <see cref="NormRopeHeads"/>'s.
+    /// the last row skipping the work between the barriers. The gains as <see cref="NormRopeHeads"/>'s. With
+    /// <paramref name="halfCache"/> (norm_rope_heads_teams_h, float32 gains) its keys and values go into a float16 cache as
+    /// norm_rope_heads_h writes them: stride is the cache row's words (cols / 2), each word the row's values 2w and 2w + 1
+    /// rounded to float16 by the lane of w.
     /// </summary>
-    internal static SpirvKernel NormRopeHeadsTeams(int width, int team, VulkanReader? reader = null)
+    internal static SpirvKernel NormRopeHeadsTeams(int width, int team, VulkanReader? reader = null, bool halfCache = false)
     {
-        if (team <= 0 || (team & (team - 1)) != 0 || width % team != 0)
+        if (team <= 0 || (team & (team - 1)) != 0 || width % team != 0 || halfCache && reader is not null)
         {
-            throw new ArgumentOutOfRangeException(nameof(team), team, $"A power of two dividing the width ({width}).");
+            throw new ArgumentOutOfRangeException(nameof(team), team, $"A power of two dividing the width ({width}); a float16 cache's with float32 gains.");
         }
 
         int teams = width / team;
-        var k = new KernelBuilder(reader is null ? "norm_rope_heads_teams" : "norm_rope_heads_teams_" + reader.Description.KeyNumber.ToString("x8", System.Globalization.CultureInfo.InvariantCulture), width);
+        string name = halfCache ? "norm_rope_heads_teams_h"
+            : reader is null ? "norm_rope_heads_teams" : "norm_rope_heads_teams_" + reader.Description.KeyNumber.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+        var k = new KernelBuilder(name, width);
         var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
         var (gainQ, gainK) = (k.Buffer("gainQ"), k.Buffer("gainK"));
         var (cos, sin, positions, position) = (k.Buffer("cos"), k.Buffer("sin"), k.Buffer("positions"), k.Buffer("position"));
@@ -270,7 +275,18 @@ internal static partial class VulkanKernels
             {
                 var output = ((b * kvHeads + h) * capacity + start.V + s) * stride;
                 var isKey = segment.Eq(1);
-                k.For(lane, cols, team, j => k.If(isKey, () => yk[output + j] = row[first + j], () => yv[output + j] = row[first + j]));
+                if (halfCache)
+                {
+                    k.For(lane, stride, team, w =>
+                    {
+                        var word = k.PackHalves(row[first + 2 * w], row[first + 2 * w + 1]);
+                        k.If(isKey, () => yk[output + w] = word, () => yv[output + w] = word);
+                    });
+                }
+                else
+                {
+                    k.For(lane, cols, team, j => k.If(isKey, () => yk[output + j] = row[first + j], () => yv[output + j] = row[first + j]));
+                }
             }));
             k.SubgroupBarrier();                                          // the row read before the next one is staged
         }, k.GroupsX);

@@ -155,6 +155,13 @@ internal enum VulkanFeatures : ulong
     /// turn them off).
     /// </summary>
     Coop2Quads = 1UL << 32,
+
+    /// <summary>
+    /// The float16 cache's heads' pass by a team of a subgroup's lanes a head (VulkanKernels.NormRopeHeadsTeams' float16
+    /// form, VulkanBackend.Fused.cs), measured candidates beside its workgroup a head, taken with subgroup shuffles (every
+    /// device has them; a name to turn them off).
+    /// </summary>
+    HalfHeads = 1UL << 33,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -278,7 +285,7 @@ internal sealed record VulkanFeatureSet
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
                         | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms
                         | VulkanFeatures.SubmitParts | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes
-                        | VulkanFeatures.Coop2Quads;
+                        | VulkanFeatures.Coop2Quads | VulkanFeatures.HalfHeads;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -515,7 +522,8 @@ internal sealed record VulkanFeatureSet
         f |= floats.SignedZeroInfNanPreserveFloat32 != 0 ? VulkanFeatures.InfNan : 0;
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
         f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms | VulkanFeatures.SubmitParts
-             | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes | VulkanFeatures.Coop2Quads;
+             | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes | VulkanFeatures.Coop2Quads
+             | VulkanFeatures.HalfHeads;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 

@@ -90,15 +90,32 @@ internal sealed partial class VulkanBackend
 
         if (halfCache)
         {
-            // The float16 cache's pass (norm_rope_heads_h, a workgroup a head): the team lane below writes float32 slots,
-            // and its gains are float32 words (gains kept as stored: the caller composes).
+            // The float16 cache's pass (its gains float32 words; gains kept as stored: the caller composes): a workgroup a
+            // head (norm_rope_heads_h, the default) against a team of a subgroup's lanes a head (norm_rope_heads_teams_h,
+            // IDRAK_VULKAN_HIDE halfheads takes them away), measured once per head size, row count class and rotation order
+            // (its own key: variant 1).
             if (stored is not null)
             {
                 return false;
             }
 
-            DispatchKernel(HalfKernel(VulkanKernels.HalfForm.NormRopeHeads, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
-            return true;
+            int all = rows1 + 2 * rows2;
+            int[] halves = HalfHeadCandidates;
+            int halfChoice = halves[0];
+            if (HeadRowsLane is int forcedHalf && HalfHeadOffered(forcedHalf))
+            {
+                halfChoice = forcedHalf;
+            }
+            else if (halves.Length > 1)
+            {
+                var halfKey = new VulkanTuneKey(VulkanTuneOp.HeadRows, 1, cols, TuneSizes.Class(all), interleaved ? 1 : 0);
+                if (!TryTuned(halfKey, out halfChoice) || !HalfHeadOffered(halfChoice))
+                {
+                    halfChoice = CanTune ? MeasureHalfHeads(halfKey, halves, all, operands, push) : halves[0];
+                }
+            }
+
+            return RunHalfHeads(halfChoice, all, operands, push);
         }
 
         // A row is one head: a workgroup a head (the device's width first, then its other widths and reductions) against a
@@ -244,6 +261,88 @@ internal sealed partial class VulkanBackend
 
             return kernel;
         }
+    }
+
+    /// <summary>
+    /// The float16 cache's heads' pass's candidates (choices as <see cref="HeadRowCandidates"/>'): a workgroup a head at the
+    /// device's width (norm_rope_heads_h, the default, first); then, where the device has subgroup shuffles and the backend
+    /// enables them (IDRAK_VULKAN_HIDE halfheads), a team of the butterfly's lanes a head at one, two, four and eight teams a
+    /// workgroup (norm_rope_heads_teams_h, within its limits).
+    /// </summary>
+    internal int[] HalfHeadCandidates => _halfHeadCandidates ??= MakeHalfHeadCandidates();
+
+    private int[]? _halfHeadCandidates;
+
+    private int[] MakeHalfHeadCandidates()
+    {
+        var list = new List<int> { WithWidth(Width, 0) };
+        int team = Limits.Butterfly;
+        if (Has(VulkanFeatures.HalfHeads) && Limits.SubgroupReductions && team >= 4)
+        {
+            for (int teams = 1; teams <= HeadTeamWidths; teams *= 2)
+            {
+                int width = team * teams;
+                if (width <= Limits.MaxInvocations && width <= Limits.MaxSizeX && 4L * teams * VulkanKernels.NormRopeMaxCols <= Limits.SharedBytes)
+                {
+                    list.Add(WithWidth(width, HeadTeams));
+                }
+            }
+        }
+
+        return [.. list];
+    }
+
+    // Whether `choice` (a stored or forced one) is a candidate of HalfHeadCandidates (at most five: a walk over them).
+    private bool HalfHeadOffered(int choice)
+    {
+        foreach (int candidate in HalfHeadCandidates)
+        {
+            if (candidate == choice)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The float16 cache's team lanes' kernels by log2 of their teams a workgroup, each made the first time it runs.
+    private readonly VulkanKernel?[] _halfHeadTeams = new VulkanKernel?[4];
+
+    // The float16 cache's heads' pass by candidate `choice` (HalfHeadCandidates).
+    private bool RunHalfHeads(int choice, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    {
+        if ((choice & HeadTeams) == 0)
+        {
+            DispatchKernel(HalfKernel(VulkanKernels.HalfForm.NormRopeHeads, Width, Limits.SubgroupReductions), RowGroups(rows), 1, 1, operands, push);
+            return true;
+        }
+
+        int teams = WidthOf(choice) / Limits.Butterfly, at = BitOperations.Log2((uint)teams);
+        if (Volatile.Read(ref _halfHeadTeams[at]) is not { } kernel)
+        {
+            lock (_halfHeadTeams)
+            {
+                if (_halfHeadTeams[at] is not { } made)
+                {
+                    made = new VulkanKernel(VulkanKernels.NormRopeHeadsTeams(teams * Limits.Butterfly, Limits.Butterfly, halfCache: true));
+                    Volatile.Write(ref _halfHeadTeams[at], made);
+                }
+
+                kernel = made;
+            }
+        }
+
+        DispatchKernel(kernel, RowGroups((rows + teams - 1L) / teams), 1, 1, operands, push);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int MeasureHalfHeads(VulkanTuneKey key, int[] candidates, int rows, ReadOnlySpan<Storage> operands, ReadOnlySpan<byte> push)
+    {
+        var saved = operands.ToArray();
+        var pushed = push.ToArray();
+        return Tune(key, candidates, 0, choice => RunHalfHeads(choice, rows, saved, pushed));   // the workgroup a head (the default) first
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

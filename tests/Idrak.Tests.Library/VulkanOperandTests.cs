@@ -11,6 +11,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] VulkanOperandGroup =
     [
         ("vulkan fused heads: every lane of the queries' and keys' norms with the rotation (a workgroup a head at each width and reduction, a team of a subgroup's lanes a head at each width) gives the CPU's heads (norms or none, every pair or some, interleaved or not, values copied, a cache at a position with padded rows) within the sums' rounding, the same bits on every run", VulkanHeadRowLanes),
+        ("vulkan fused heads: every lane of the float16 cache's heads' pass (a workgroup a head, a team of a subgroup's lanes a head at each width: halfheads) gives the CPU's queries and its keys and values within float16's rounding, two runs the same bits", VulkanHalfHeadLanes),
         ("vulkan strided copy: views of floats and of a type's codes of 1, 2, 4 and 8 bytes (permutations, slices at an offset, broadcasts, steps, one element) are copied on the device as the CPU copies them, bit for bit, with no host copy", VulkanStridedCopy),
         ("vulkan fused passes: the gate/up pair's gated pass over stored weights (SiLU, tanh GELU, ReLU) at each group gives the gate's and the up's outputs the bits of their own rows dispatches there and act(gate) · up the gated_activation kernel's bits on them (1 to 8 rows); the measured pass the bits of one of its lanes, and StoredEpilogueFused says what it measured", VulkanStoredGated),
         ("vulkan fused passes: a group of 2 or 3 stored weights sharing x (types of blocks starting on words and not, a float of 2 bytes) in one dispatch at each group gives each output the bits of the rows lane's own dispatch at that group (1 to 8 rows, rows not filling a workgroup), and the measured group gives the bits of one of its lanes", VulkanStoredGroups),
@@ -636,6 +637,103 @@ internal abstract partial class Tests
 
         Check(teams > 0 || !backend.Limits.SubgroupReductions, "the device has subgroup shuffles, yet no team lane is a candidate");
         Console.WriteLine($"  {candidates.Length} lanes ({teams} a team a head), {cases} lane and shape cases: the CPU's heads");
+    }
+
+    // The float16 cache's heads' pass by each candidate the device measures (VulkanBackend.HalfHeadCandidates, forced by
+    // HeadRowsLane) against the CPU's pass into a float32 cache on the same operands: the queries within 2e-5, each key and
+    // value the CPU's within float16's rounding (the words unpacked), two runs the same bits.
+    internal static void VulkanHalfHeadLanes(Device device)
+    {
+        if (device.Backend is not VulkanBackend backend || VulkanKernelsOff)
+        {
+            Skip($"Vulkan's own lanes (not on {device})");
+            return;
+        }
+
+        var random = new Random(59);
+        const int Batch = 2, Steps = 3, Heads = 4, KvHeads = 2, Positions = 16, Capacity = 8;
+        int[] candidates = backend.HalfHeadCandidates;
+        int teams = candidates.Count(c => (c & (1 << 22)) != 0), cases = 0;
+        float[] Draw(int count, double low, double span) => [.. Enumerable.Range(0, count).Select(_ => (float)(low + random.NextDouble() * span))];
+        try
+        {
+            foreach (int cols in new[] { 128, 80 })
+            {
+                foreach (int half in new[] { cols / 2, 16, 0 })
+                {
+                    foreach (bool interleaved in new[] { false, true })
+                    {
+                        foreach (bool norms in new[] { true, false })
+                        {
+                            int rows1 = Batch * Steps * Heads, rows2 = Batch * Steps * KvHeads;
+                            var data = new[]
+                            {
+                                Draw(rows1 * cols, -2, 4), Draw(rows2 * cols, -2, 4), Draw(rows2 * cols, -2, 4), Draw(cols, -0.5, 2), Draw(cols, -0.5, 2),
+                                Draw(Positions * Math.Max(half, 1), -1, 2), Draw(Positions * Math.Max(half, 1), -1, 2), [3f, 5f, 9f], [2f],
+                            };
+
+                            // The pass on `on` by the lane in force into a cache of `stride` words a row: queries, keys, values.
+                            float[][] Run(Device on, int stride)
+                            {
+                                var t = data.Select((values, i) => Tensor.From(values, [values.Length], on)).ToArray();
+                                using var yq = Tensor.Zeros([rows1 * cols], on);
+                                using var yk = Tensor.Zeros([Batch * KvHeads * Capacity * stride], on);
+                                using var yv = Tensor.Zeros([Batch * KvHeads * Capacity * stride], on);
+                                try
+                                {
+                                    bool ran = on.Backend.NormRopeHeads(t[0].Storage, t[1].Storage, t[2].Storage, Batch, Steps, Heads, KvHeads, cols,
+                                        norms ? t[3].Storage : null, 1e-6f, 0.5f, norms ? t[4].Storage : null, 1e-5f, 0f,
+                                        half > 0 ? t[5].Storage : null, half > 0 ? t[6].Storage : null, half > 0 ? t[7].Storage : null, half, interleaved,
+                                        yq.Storage, yk.Storage, yv.Storage, t[8].Storage, Capacity, stride);
+                                    Check(ran, $"NormRopeHeads did not run on {on}");
+                                    return [yq.ToArray(), yk.ToArray(), yv.ToArray()];
+                                }
+                                finally
+                                {
+                                    foreach (var tensor in t)
+                                    {
+                                        tensor.Dispose();
+                                    }
+                                }
+                            }
+
+                            VulkanBackend.HeadRowsLane = null;
+                            var expected = Run(Device.Cpu, cols);
+                            foreach (int lane in candidates)
+                            {
+                                VulkanBackend.HeadRowsLane = lane;
+                                var first = Run(device, cols / 2);
+                                var second = Run(device, cols / 2);
+                                string what = $"lane {lane:x}, cols {cols}, {half} pairs{(interleaved ? " interleaved" : "")}, {(norms ? "norms" : "no norm")}";
+                                AssertClose(expected[0], first[0], 2e-5f, $"{what}: queries");
+                                for (int i = 1; i < 3; i++)
+                                {
+                                    int off = 0;
+                                    for (int e = 0; e < expected[i].Length; e++)
+                                    {
+                                        int word = BitConverter.SingleToInt32Bits(first[i][e / cols * (cols / 2) + e % cols / 2]);
+                                        float got = (float)BitConverter.UInt16BitsToHalf((ushort)(e % 2 == 0 ? word : word >> 16));
+                                        off += Math.Abs(got - expected[i][e]) <= Math.Abs(expected[i][e]) * (1f / 1024f) + 1e-6f ? 0 : 1;
+                                    }
+
+                                    Check(off == 0, $"{what}: {off} {(i == 1 ? "keys" : "values")} past float16's rounding of the CPU's");
+                                    Check(first[i].AsSpan().SequenceEqual(second[i]), $"{what}: two runs differ");
+                                }
+
+                                cases++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            VulkanBackend.HeadRowsLane = null;
+        }
+
+        Check(teams > 0 || !backend.Limits.SubgroupReductions || !backend.Has(VulkanFeatures.HalfHeads), "the device has subgroup shuffles, yet no team lane of the float16 cache is a candidate");
+        Console.WriteLine($"  {candidates.Length} lanes ({teams} a team a head), {cases} lane and shape cases: the CPU's heads, the cache's float16 rounding");
     }
 
     // StridedCopy of views on the device against the CPU's copy of the same view of the same bytes.
