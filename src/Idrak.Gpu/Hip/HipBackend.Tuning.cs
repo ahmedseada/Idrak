@@ -163,11 +163,25 @@ internal sealed unsafe partial class HipBackend
         bool stepSized = rows > 0 && rows <= GcnKernels.GemvRows;
         bool retime = RetimedInPass(inPass && CanRetime, cold, flush != 0);
         var tied = retime || LogTuning ? new List<int>() : null;
-        var medians = LogTuning ? new float[candidates.Length] : null;
+        bool widens = retime && stepSized && ComputeResources.StepTieBand > 0;
+        var medians = LogTuning || widens ? new float[candidates.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
         var runMs = retime ? new float[candidates.Length] : null;
         var phases = LogTuning ? new MeasurePhases() : null;
         int chosen = MeasureOnDevice(candidates, formula, run, tied, medians, confirmation, runMs, flush, flushFloats, phases);
+        if (widens)
+        {
+            // A decoding step's product: the steps decide among every lane within the step's band of the measurement's
+            // winner (its segments as the step runs them), not the head to head's alone.
+            int before = tied!.Count;
+            TuneTiming.WidenForStep(tied, Array.IndexOf(candidates, chosen), medians, ComputeResources.StepTieBand);
+            if (LogTuning && tied.Count > Math.Max(before, 1))
+            {
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (the decoding step's tie widened: within {100 * ComputeResources.StepTieBand:0.#} % of the measurement's winner {chosen}, ")
+                    + string.Join(" ", tied.Skip(Math.Max(before, 1)).Select(i => candidates[i])) + " join the lanes the steps re-time)");
+            }
+        }
         float warmedMs = _deviceWarmedMs;
         (_deviceWarmedMs, _warmWithCandidates) = (float.NaN, false);      // the warm-up's on this attempt's log line alone
         string? busy = CalibrateAfter();
@@ -189,7 +203,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         table.Retimes.Measured();                                          // inside a prompt's pass: that pass is no sample
-        if (medians is not null)
+        if (LogTuning && medians is not null)                              // medians are kept for a step's band too
         {
             LogScreened(key, candidates, phases!);
             LogMeasured(key, candidates, formula, chosen, value, medians, confirmation![0], tied, inPass, flush != 0 ? "cold L2" : "warm", warmedMs, _deviceWarmCapped, phases);

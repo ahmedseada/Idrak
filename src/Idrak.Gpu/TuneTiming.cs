@@ -443,6 +443,56 @@ internal static class TuneTiming
         return total;
     }
 
+    /// <summary>
+    /// A decoding step's tie widened for the real step (<see cref="ComputeResources.StepTieBand"/>): <paramref name="tied"/>
+    /// (the head to head's set, its winner first) takes every other candidate whose median (<paramref name="medians"/>, time
+    /// over the reference's) is within <paramref name="band"/> of the winner's, fastest first, after the set's own. The step
+    /// decides among them as it runs them (StepRetimes); nothing else changes. A measurement with no tie (<paramref name="tied"/>
+    /// empty) starts from its <paramref name="winner"/> and becomes a tie where another candidate is within the band. Nothing
+    /// where the band is 0.
+    /// </summary>
+    internal static void WidenForStep(List<int> tied, int winner, ReadOnlySpan<float> medians, double band)
+    {
+        if (band <= 0 || medians.IsEmpty || (uint)winner >= (uint)medians.Length)
+        {
+            return;
+        }
+
+        int first = tied.Count > 0 ? tied[0] : winner;
+        float limit = (float)(medians[first] * (1 + band));
+        var extra = new List<int>();
+        for (int c = 0; c < medians.Length; c++)
+        {
+            if (c != first && !tied.Contains(c) && float.IsFinite(medians[c]) && medians[c] <= limit)
+            {
+                extra.Add(c);
+            }
+        }
+
+        if (extra.Count == 0)
+        {
+            return;
+        }
+
+        for (int i = 1; i < extra.Count; i++)                              // fastest first (a few lanes: in place)
+        {
+            int moved = extra[i], j = i;
+            for (; j > 0 && medians[extra[j - 1]] > medians[moved]; j--)
+            {
+                extra[j] = extra[j - 1];
+            }
+
+            extra[j] = moved;
+        }
+
+        if (tied.Count == 0)
+        {
+            tied.Add(first);                                               // a single winner becomes a tie the step decides
+        }
+
+        tied.AddRange(extra);
+    }
+
     /// <summary>The median of <paramref name="values"/> (sorted in place; the mean of the middle two for an even count).</summary>
     internal static float Median(Span<float> values)
     {
@@ -457,11 +507,15 @@ internal static class TuneTiming
 /// choice's replayed measurement (one product over its weights rotated past the L2 after the kernel before it) short-lists,
 /// and the decoding step as the decode runs it decides, the kernels after the product (launched as its dependents) and
 /// the step's own neighbours and caches with it. One set at a time, the most recently opened of those the latest recording
-/// of the step asked (a lane's own choices, measured in its first runs before the lane's, after the lane): its lanes take
-/// whole chunks of decoding steps in turns, forwards then backwards (A B B A), each chunk replaying a recording of the
-/// step made with that lane, timed by halves on the device (two samples a chunk); after every lane's two chunks the lane
-/// of the least median step time wins by any amount. Every other set runs the lane it stands for (the replay's winner
-/// until decided). An active set the latest recording did not ask (its choice left the step) is decided with what it has.
+/// of the step asked: its lanes take whole chunks of decoding steps in turns, forwards then backwards (A B B A), each chunk
+/// replaying a recording of the step made with that lane, timed by halves on the device (two samples a chunk); after every
+/// lane's two chunks the lane of the least median step time wins by any amount. Every other set runs the lane it stands
+/// for (the replay's winner until decided). An active set the latest recording did not ask (its choice left the step) is
+/// decided with what it has. Inner choices first (<see cref="HoldsForInner"/>, the rule HIP's segments keep too): a set
+/// the step asks only on one of the active set's lanes (first asked by a recording made with that lane, opened before it:
+/// a choice inside that lane, such as a composition's products against a fused pass) takes the chunks first, the active
+/// set held on that lane meanwhile (its value that lane); once no such set is undecided, the held set's chunks start
+/// again, so its lanes are compared with their inner choices decided in the real step.
 /// <see cref="Epoch"/> changes whenever a value the sets give changes (a turn to another lane, a decision): a step recorded
 /// at another epoch is recorded again before its chunks are timed. Fixed arrays, by place: no lookup.
 /// A second instance times a prompt's ties over whole prompt passes (<see cref="IsPassCode"/>: the backend's
@@ -487,9 +541,12 @@ internal sealed class StepRetimes
     // Samples a chunk gives at most (its halves).
     private const int Halves = 2;
 
-    private sealed class StepSet(int[] lanes, long opened, int chunks)
+    private sealed class StepSet(int[] lanes, long opened, int chunks, bool inner)
     {
         public readonly int[] Lanes = lanes;
+
+        // Whether it may be taken as a choice inside another set's lane (inner first; Open's `inner`).
+        public readonly bool Inner = inner;
         public readonly float[] Samples = new float[lanes.Length * chunks * Halves];
         public readonly int[] Counts = new int[lanes.Length];
         public readonly long Opened = opened;
@@ -497,6 +554,12 @@ internal sealed class StepRetimes
         public int Turn, Decided = -1;
         public long Asked = -1;
         public bool GaveUp;
+
+        // The recording that first asked it after one that did not (an inner choice shows there), and, while it is held for
+        // its inner choices (inner first), the lane position it holds and the recording the hold began at (−1: not held).
+        public long ArrivedAt = -1;
+        public int HeldAt = -1;
+        public long HeldFrom = -1;
 
         // For the log: when it first took the chunks and when it was decided (Stopwatch ticks; 0: not yet), and how it ended.
         public long Began, Ended;
@@ -524,6 +587,9 @@ internal sealed class StepRetimes
     private long _opened;
     private int _active = -1;
 
+    // The sets held for their inner choices (inner first), the latest last.
+    private readonly List<int> _held = [];
+
     /// <summary>Changes whenever a value the sets give changes: a recording made at another is stale.</summary>
     internal long Epoch { get; private set; }
 
@@ -550,15 +616,19 @@ internal sealed class StepRetimes
         return (uint)index < Capacity;
     }
 
-    /// <summary>Opens a set of <paramref name="lanes"/> (the replay's winner first): its place, or −1 where every place is taken.</summary>
-    internal int Open(int[] lanes)
+    /// <summary>
+    /// Opens a set of <paramref name="lanes"/> (the replay's winner first): its place, or −1 where every place is taken.
+    /// <paramref name="inner"/>: whether it may be taken first as a choice inside another set's lane (inner first); false
+    /// for a lane's own settings the backend keeps out of it, which then wait their turn as the newest asked.
+    /// </summary>
+    internal int Open(int[] lanes, bool inner = true)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lanes.Length, 2);
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane);
+                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane, inner);
                 return i;
             }
         }
@@ -715,8 +785,11 @@ internal sealed class StepRetimes
     internal int Value(int index)
     {
         var set = _sets[index]!;
-        return set.Decided >= 0 ? set.Lanes[set.Decided] : index == _active ? set.Lanes[set.OrderOf(set.Turn)] : set.Lanes[0];
+        return set.Decided >= 0 ? set.Lanes[set.Decided] : index == _active ? set.Lanes[set.OrderOf(set.Turn)] : set.HeldAt >= 0 ? set.Lanes[set.HeldAt] : set.Lanes[0];
     }
+
+    /// <summary>Whether set <paramref name="index"/> is held on a lane while choices inside it take the chunks first (inner first).</summary>
+    internal bool Held(int index) => _sets[index]!.HeldAt >= 0;
 
     /// <summary>The lane set <paramref name="index"/> is saved as until decided: the decided one, else the replay's winner.</summary>
     internal int Standing(int index)
@@ -729,7 +802,16 @@ internal sealed class StepRetimes
     internal bool AskedIn(int index, long capture) => _sets[index]!.Asked == capture;
 
     /// <summary>Set <paramref name="index"/> was asked while recording <paramref name="capture"/> (the step holds its choice).</summary>
-    internal void Asked(int index, long capture) => _sets[index]!.Asked = capture;
+    internal void Asked(int index, long capture)
+    {
+        var set = _sets[index]!;
+        if (set.Asked < capture - 1)
+        {
+            set.ArrivedAt = capture;                                       // not asked by the recording before: arrived now
+        }
+
+        set.Asked = capture;
+    }
 
     /// <summary>Whether a set the recording <paramref name="capture"/> asked is undecided (a fill decodes on while one is).</summary>
     internal bool Pending(long capture)
@@ -747,12 +829,15 @@ internal sealed class StepRetimes
 
     /// <summary>
     /// The set to time the chunks of recording <paramref name="capture"/> (−1: none): the active one where that recording
-    /// asked it, else (the active one decided with what it has: <paramref name="settled"/>, else −1) the most recently
-    /// opened undecided set it asked.
+    /// asked it, unless a choice inside the lane it runs is undecided (inner first: that choice taken, the active set held
+    /// on its lane); else (the active one decided with what it has: <paramref name="settled"/>, else −1) a held set's next
+    /// inner choice, or the held set itself again (its chunks started over), or the most recently opened undecided set it
+    /// asked.
     /// </summary>
     internal int Next(long capture, out int settled)
     {
         settled = -1;
+        _held.RemoveAll(h => _sets[h] is not { Decided: < 0 });              // released or decided meanwhile
         if (_active >= 0 && _sets[_active] is { } current && current.Asked != capture)
         {
             int was = Value(_active);
@@ -766,24 +851,99 @@ internal sealed class StepRetimes
             }
         }
 
+        // Inner first: a choice inside the lane the active set runs now (first asked on that lane, opened before the set)
+        // takes the chunks before it; the active set holds that lane meanwhile.
+        if (_active >= 0 && _sets[_active] is { } running)
+        {
+            int inner = Inner(capture, running, capture), at = running.OrderOf(running.Turn);
+            if (HoldsForInner(running.Lanes, running.Decided, running.Lanes[at], inner >= 0))
+            {
+                (running.HeldAt, running.HeldFrom) = (at, capture);
+                _held.Add(_active);
+                _active = inner;
+            }
+        }
+
+        // A held set's next inner choice, else the held set again, its chunks started over (its lanes now with their inner
+        // choices decided).
+        while (_active < 0 && _held.Count > 0)
+        {
+            int held = _held[^1];
+            var outer = _sets[held]!;
+            if (Inner(capture, outer, outer.HeldFrom) is int next and >= 0)
+            {
+                _active = next;
+                break;
+            }
+
+            _held.RemoveAt(_held.Count - 1);
+            int was = Value(held);
+            (outer.HeldAt, outer.HeldFrom, outer.Turn) = (-1, -1, 0);
+            Array.Clear(outer.Counts);
+            _active = held;
+            if (Value(held) != was)
+            {
+                Epoch++;
+            }
+        }
+
         if (_active < 0)
         {
             long newest = -1;
             for (int i = 0; i < Capacity; i++)
             {
-                if (_sets[i] is { Decided: < 0 } set && set.Asked == capture && set.Opened > newest)
+                if (_sets[i] is { Decided: < 0, HeldAt: < 0 } set && set.Asked == capture && set.Opened > newest)
                 {
                     (newest, _active) = (set.Opened, i);
                 }
             }
+        }
 
-            if (_active >= 0 && _sets[_active]!.Began == 0)
-            {
-                _sets[_active]!.Began = Stopwatch.GetTimestamp();             // its first chunk: the cost the log shows
-            }
+        if (_active >= 0 && _sets[_active]!.Began == 0)
+        {
+            _sets[_active]!.Began = Stopwatch.GetTimestamp();                 // its first chunk: the cost the log shows
         }
 
         return _active;
+    }
+
+    /// <summary>
+    /// Inner choices first, the one rule every backend's re-time in the real step keeps (the decoding step's chunks here, for
+    /// CUDA and Vulkan; HIP's segments, HipRetimes.Use): an undecided set (<paramref name="decided"/> below 0) about to run
+    /// <paramref name="lane"/>, one of its <paramref name="lanes"/>, whose path asks a choice still re-timed inside it
+    /// (<paramref name="innerOpen"/>: a composition's group or its products' lanes, against a fused pass) takes no sample
+    /// there and holds on that lane until the inner choice is decided. The inner choice samples first, and every sample the
+    /// set counts is taken once it is decided, so its lanes are compared with their inner choices decided in the real step,
+    /// not the isolated measurement's winners (a composition timed with misranked inner winners loses to a fused pass it
+    /// beats once they are decided). Which lane asks an inner choice is the caller's to tell: HIP's routing names the
+    /// composition's choices (HipBackend.SplitArmOpen); a decoding step's sets see them arrive (<see cref="Next"/>: first
+    /// asked by a recording made with that lane, opened before the set), and a set held after its chunks began starts them
+    /// over.
+    /// </summary>
+    internal static bool HoldsForInner(ReadOnlySpan<int> lanes, int decided, int lane, bool innerOpen) =>
+        innerOpen && decided < 0 && lanes.IndexOf(lane) >= 0;
+
+    // The oldest undecided set that recording `capture` asked and that arrived at or after `from` (first asked then, after a
+    // recording that did not ask it: with the lane `outer` ran), after `outer` itself was asked (a recording asking both
+    // for the first time tells nothing), and was opened before `outer`: a choice inside that lane (−1: none).
+    private int Inner(long capture, StepSet outer, long from)
+    {
+        if (outer.Decided >= 0)
+        {
+            return -1;
+        }
+
+        int oldest = -1;
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is { Decided: < 0, HeldAt: < 0, Inner: true } set && !ReferenceEquals(set, outer) && set.Asked == capture && set.ArrivedAt >= from
+                && set.ArrivedAt > outer.ArrivedAt && set.Opened < outer.Opened && (oldest < 0 || set.Opened < _sets[oldest]!.Opened))
+            {
+                oldest = i;
+            }
+        }
+
+        return oldest;
     }
 
     /// <summary>
@@ -907,6 +1067,7 @@ internal sealed class StepRetimes
             _active = -1;
         }
 
+        _held.Remove(index);
         _sets[index] = null;
     }
 
@@ -915,6 +1076,7 @@ internal sealed class StepRetimes
     {
         Array.Clear(_sets);
         _active = -1;
+        _held.Clear();
         Epoch++;
     }
 }

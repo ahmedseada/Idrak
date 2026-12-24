@@ -911,7 +911,8 @@ internal sealed unsafe partial class CudaBackend
         double settledMs = 0, timedMs = 0;
         var graphs = new (IntPtr Executable, IntPtr Graph, List<Storage> Owned, int Runs)[list.Length * parts];
         int chosen;
-        var medians = LogTuning ? new float[list.Length] : null;
+        bool widens = replay.Step && !_limits.ReplayTiesAlone && ComputeResources.StepTieBand > 0;
+        var medians = LogTuning || widens ? new float[list.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
         var tied = new List<int>();
         try
@@ -998,6 +999,19 @@ internal sealed unsafe partial class CudaBackend
             // structure).
             chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
             timedMs = phase?.Elapsed.TotalMilliseconds ?? 0;
+            if (widens)
+            {
+                // The decoding step decides among every lane within the step's band of the replay's winner, not the head
+                // to head's alone: a product replayed on its own ranks its lanes other than the step runs them.
+                int before = tied.Count;
+                TuneTiming.WidenForStep(tied, Array.IndexOf(list, chosen), medians, ComputeResources.StepTieBand);
+                if (LogTuning && tied.Count > Math.Max(before, 1))
+                {
+                    Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (the decoding step's tie widened: within {100 * ComputeResources.StepTieBand:0.#} % of the replay's winner {chosen}, ")
+                        + string.Join(" ", tied.Skip(Math.Max(before, 1)).Select(i => list[i])) + " join the lanes the step re-times)");
+                }
+            }
             if (LogTuning)
             {
                 Console.Error.WriteLine("idrak tune times (us a run): " + string.Join(", ", list.Select((c, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -1500,7 +1514,7 @@ internal sealed unsafe partial class CudaBackend
             tiedOut.AddRange(tied.Select(i => list[i]));
         }
 
-        if (medians is not null)
+        if (LogTuning && medians is not null)                              // medians are kept for a step's band too
         {
             var launches = _candidateLaunches is { } l && l.Length == list.Length ? l : null;
             string where = !retimed ? inPass || step ? " (no place to re-time it in the pass or step)" : ""

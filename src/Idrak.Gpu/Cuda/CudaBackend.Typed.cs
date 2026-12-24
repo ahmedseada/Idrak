@@ -470,6 +470,10 @@ internal sealed unsafe partial class CudaBackend
     // The split the type's kernels are loaded with: the candidates' first (a lane's own split is given to it as launched).
     private static int Carveout(DescribedPlan plan) => CarveoutCandidates(plan)[0];
 
+    // Whether `key` is a lane's own setting (its split, its rows and warps: the lane key's variant · 100000 + a code, as
+    // LaneCarveoutKey and the rows product's two-step search make them), not a choice among compositions or kernels.
+    internal static bool IsLaneKey(TuneKey key) => key.Variant >= 100000;
+
     // The key of the split of the lane chosen at `key` (a key of its own: the lane key's variant · 100000 + 90000 + the lane).
     private static TuneKey LaneCarveoutKey(TuneKey key, int lane) => key with { Variant = key.Variant * 100000 + 90000 + lane };
 

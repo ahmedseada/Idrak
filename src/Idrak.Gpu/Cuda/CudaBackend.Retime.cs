@@ -246,12 +246,13 @@ internal sealed unsafe partial class CudaBackend
             return lanes[0];
         }
 
-        int index = _steps.Open(lanes);
+        bool inner = ComputeResources.StepInnerLanes || !IsLaneKey(key);   // a lane's own settings: inner first only where set
+        int index = _steps.Open(lanes, inner);
         if (index < 0 && _steps.Unasked() is int unasked and >= 0)
         {
             _steps.Settle(unasked);                                         // a set the step never asked keeps its winner
             KeepStepLocked(unasked);
-            index = _steps.Open(lanes);
+            index = _steps.Open(lanes, inner);
         }
 
         if (index < 0)

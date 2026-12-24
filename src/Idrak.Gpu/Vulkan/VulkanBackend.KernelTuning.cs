@@ -995,8 +995,23 @@ internal sealed unsafe partial class VulkanBackend
             double settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;      // the graphs recorded and the clocks settled
             phase?.Restart();
             var tied = new List<int>();
-            var medians = LogTuning ? new float[list.Length] : null;
+            bool widens = !VulkanHide.Process.ReplayTiesAlone && ComputeResources.StepTieBand > 0;
+            var medians = LogTuning || widens ? new float[list.Length] : null;
             int chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
+            if (widens)
+            {
+                // The decoding step decides among every lane within the step's band of the replay's winner, not the head
+                // to head's alone: a product replayed on its own ranks its lanes other than the step runs them.
+                int before = tied.Count;
+                TuneTiming.WidenForStep(tied, Array.IndexOf(list, chosen), medians, ComputeResources.StepTieBand);
+                if (LogTuning && tied.Count > Math.Max(before, 1))
+                {
+                    Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} (the decoding step's tie widened: within {100 * ComputeResources.StepTieBand:0.#} % of the replay's winner {chosen}, ")
+                        + string.Join(" ", tied.Skip(Math.Max(before, 1)).Select(i => list[i])) + " join the lanes the step re-times)");
+                }
+            }
+
             return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, false,
                 $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}"
                 + Phases(phases, settledMs, warmedMs, phase), step: true);

@@ -18,6 +18,7 @@ internal abstract partial class Tests
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
+        ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
@@ -959,6 +960,96 @@ internal abstract partial class Tests
 
     // Pure (no device): StepRetimes with a played decode, as CudaBackend.Retime.cs and VulkanBackend.Retime.cs drive it: each
     // chunk replays the latest recording, recorded again where the epoch moved.
+    // A gate/up pair's step played: the fused pass E (12, the replay's winner) against its composition (0), whose group G (16
+    // the replay's winner, 0 each product by its own lane) and the products' route R (62 the replay's winner, 76) are choices
+    // inside it, opened before E (measured in its first runs). A step's time by the lanes it runs: fused 8668; composed with
+    // G 16 8699, with G 0 and R 62 8670, with G 0 and R 76 8490. E timed with the replay's inner winners loses to the fused
+    // pass; with G and R decided first in the step, the composition wins.
+    internal static void TuneInnerFirst(Device device)
+    {
+        CpuOnly(device);
+        var steps = new StepRetimes();
+        int r = steps.Open([62, 76]), g = steps.Open([16, 0]), e = steps.Open([12, 0]);
+        float Time() => steps.Value(e) == 12 ? 8668f : steps.Value(g) == 16 ? 8699f : steps.Value(r) == 62 ? 8670f : 8490f;
+        var order = new List<string>();
+        long capture = 0;
+        for (int chunk = 0; chunk < 200 && !(steps.Decided(e) && steps.Decided(g) && steps.Decided(r)); chunk++)
+        {
+            // A recording of the step: E always; its composition asks G; G's composition asks R.
+            long epoch = steps.Epoch;
+            capture++;
+            steps.Asked(e, capture);
+            if (steps.Value(e) == 0)
+            {
+                steps.Asked(g, capture);
+                if (steps.Value(g) == 0)
+                {
+                    steps.Asked(r, capture);
+                }
+            }
+
+            if (steps.Next(capture, out _) < 0)
+            {
+                break;
+            }
+
+            if (steps.Epoch != epoch)
+            {
+                continue;                                                    // a value moved: the step is recorded again first
+            }
+
+            int decided = steps.Sample(Time(), Time());
+            if (decided >= 0)
+            {
+                order.Add(decided == r ? "route" : decided == g ? "group" : "pair");
+            }
+        }
+
+        Check(steps.Decided(e) && steps.Value(e) == 0 && steps.Value(g) == 0 && steps.Value(r) == 76 && order.SequenceEqual(["route", "group", "pair"]),
+            $"inner choices first: the route decided 76, the group 0, then the pair's composition 0 over the fused pass ({string.Join(" ", order)}; "
+            + $"pair {(steps.Decided(e) ? steps.Value(e) : -1)}, group {(steps.Decided(g) ? steps.Value(g) : -1)}, route {(steps.Decided(r) ? steps.Value(r) : -1)})");
+
+        // A set opened as no inner choice (a lane's own setting the backend keeps out of inner first) is never taken first:
+        // the outer set, asked with it on its second lane, takes its chunks undisturbed and decides first.
+        var kept = new StepRetimes();
+        int setting = kept.Open([5, 6], inner: false), outer = kept.Open([1, 2]);
+        var keptOrder = new List<int>();
+        for (long at = 1; at < 40 && !kept.Decided(outer); at++)
+        {
+            kept.Asked(outer, at);
+            if (kept.Value(outer) == 2)
+            {
+                kept.Asked(setting, at);
+            }
+
+            int active = kept.Next(at, out _);
+            keptOrder.Add(active);
+            kept.Sample(1f, 1f);
+        }
+
+        Check(kept.Decided(outer) && !kept.Decided(setting) && !kept.Held(outer) && keptOrder.All(a => a == outer),
+            $"a set opened as no inner choice waits its turn: the outer set decides first, never held ({string.Join(" ", keptOrder)})");
+
+        // CUDA keeps a lane's own settings (its split, rows and warps: the lane key's variant · 100000 + a code) out of inner
+        // first unless ComputeResources.StepInnerLanes is set; the choices among compositions and kernels count.
+        var route = new TuneKey(TuneOp.ProductRoute, 6000, 1, 6144, 2048, 16, 0, 1);
+        Check(!CudaBackend.IsLaneKey(route) && !CudaBackend.IsLaneKey(route with { Variant = 7000 }) && !CudaBackend.IsLaneKey(route with { Variant = 4000 })
+              && CudaBackend.IsLaneKey(route with { Variant = 6000 * 100000 + 90000 + 76 }) && CudaBackend.IsLaneKey(route with { Variant = 6000 * 100000 + 6051 }),
+            "a lane's own settings' keys are told apart from the route's, the group's and the fused pair's");
+
+        // The step's band: every candidate within it of the winner joins the tie, fastest first; none past it.
+        var tied = new List<int> { 2, 0 };
+        TuneTiming.WidenForStep(tied, 2, [1.00f, 1.20f, 0.95f, 1.04f, 1.06f], 0.10);
+        var single = new List<int>();
+        TuneTiming.WidenForStep(single, 0, [0.90f, 1.20f, 0.97f], 0.10);
+        var none = new List<int>();
+        TuneTiming.WidenForStep(none, 0, [0.90f, 1.20f], 0.10);
+        var off = new List<int> { 1, 0 };
+        TuneTiming.WidenForStep(off, 1, [1.00f, 0.95f, 1.00f], 0);
+        Check(tied.SequenceEqual([2, 0, 3]) && single.SequenceEqual([0, 2]) && none.Count == 0 && off.SequenceEqual([1, 0]),
+            $"the step's band: 3 (4 % behind) joins, 4 (11.6 %) does not; a single winner becomes a tie; none within: none; band 0: unchanged ({string.Join(" ", tied)} | {string.Join(" ", single)} | {string.Join(" ", none)} | {string.Join(" ", off)})");
+    }
+
     internal static void TuneTiesInStep(Device device)
     {
         if (device.Type != DeviceType.Cpu)

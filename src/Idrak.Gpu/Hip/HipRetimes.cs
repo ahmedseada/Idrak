@@ -215,7 +215,7 @@ internal sealed class HipRetimes
                 return set.Value;
             }
 
-            int lane = hold != NoHold && set.Decided < 0 && Array.IndexOf(set.Lanes, hold) >= 0
+            int lane = StepRetimes.HoldsForInner(set.Lanes, set.Decided, hold, hold != NoHold)      // inner choices first: the one rule
                 ? _sets.Hold(index, launches, clock, hold, stepLaunches)
                 : _sets.Use(index, launches, clock, stepLaunches);
             _sets.Drain(clock);

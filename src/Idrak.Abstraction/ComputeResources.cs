@@ -177,6 +177,37 @@ public static class ComputeResources
     }
 
     /// <summary>
+    /// How far behind the measurement's winner a decoding step's candidate may be and still be re-timed in the real step
+    /// (CUDA's and Vulkan's decoding-step ties, HIP's step-sized ones): a product measured on its own ranks its lanes
+    /// other than the step runs them (a lane of two launches can measure a few percent behind and run faster in the step),
+    /// so every candidate within this share of the winner's time joins the tie the step decides, beside the head to head's
+    /// (within 3 %). 0.10 by default (10 %); IDRAK_TUNE_STEP_BAND sets it (0 keeps the head to head's alone). Each lane added
+    /// is a step's chunks more in a first fill.
+    /// </summary>
+    public static double StepTieBand
+    {
+        get => s_stepTieBand;
+        set
+        {
+            if (!(value >= 0 && value < 1))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The step's tie band is a share from 0 to below 1.");
+            }
+
+            s_stepTieBand = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether a lane's own settings (CUDA's: its L1/shared split, its rows and warps) are decided in the decoding step
+    /// before the choice among the lanes they belong to (inner first), as the choices inside a composition are (a fused
+    /// pass's group and its products' route, always first). Off by default: every lane of a tie then has its settings
+    /// decided first, many chunks more in a first fill for no measured gain; the choice among the lanes is made with each
+    /// lane's settings as measured. IDRAK_TUNE_INNER_LANES=1 sets it.
+    /// </summary>
+    public static bool StepInnerLanes { get; set; } = Environment.GetEnvironmentVariable("IDRAK_TUNE_INNER_LANES") is "1";
+
+    /// <summary>
     /// The folder the library keeps what it downloads, prepares and measures in: downloads (<c>downloads/</c>), prepared
     /// <c>.gguf</c> models (<c>gguf/</c>), the CPU's, Vulkan's, CUDA's, HIP's and the cluster's measured choices and
     /// compiled kernels, the feature cache and the noise model. Set it at start-up, before the first device or download
@@ -237,6 +268,8 @@ public static class ComputeResources
     private static double s_tuningNeighbourOctaves = EnvironmentDouble("IDRAK_TUNE_NEIGHBOUR_OCTAVES") is { } octaves && octaves >= 0 ? octaves : 1;
 
     private static TimeSpan s_tuningBudget = TimeSpan.FromMilliseconds(EnvironmentDouble("IDRAK_TUNE_BUDGET_MS") is { } budget && budget > 0 ? budget : 500);
+
+    private static double s_stepTieBand = EnvironmentDouble("IDRAK_TUNE_STEP_BAND") is { } band && band >= 0 && band < 1 ? band : 0.10;
 
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 
