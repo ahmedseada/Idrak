@@ -150,14 +150,19 @@ internal static partial class VulkanKernels
         var tid = k.LocalX;
         var (m0, n0) = (k.GroupY * rows, k.GroupX * Edge);
         var xRegs = Registers(k, quads ? 4 * ((xQuadTotal + threads - 1) / threads) : (xTotal + threads - 1) / threads, k.UInt(0));
-        var scaleRegs = Registers(k, (rows + threads - 1) / threads, k.Float(0f));
-        var sumRegs = Registers(k, mins ? scaleRegs.Length * parts : 0, k.Float(0f));
+        // x's factors a pattern block at a time (by 16-byte loads) where it is several steps: each row's scales of the block's
+        // steps are consecutive words (and its chunk sums), from a whole multiple of the steps, since k is whole blocks.
+        bool blockFactors = quads && runs > 1 && runs % 4 == 0 && runs * parts % 4 == 0;
+        int factorSlots = (rows + threads - 1) / threads, factorSteps = blockFactors ? runs : 1;
+        var scaleRegs = Registers(k, factorSlots * factorSteps, k.Float(0f));
+        var sumRegs = Registers(k, mins ? factorSlots * factorSteps * parts : 0, k.Float(0f));
         var wRegs = Registers(k, wQuads ? 4 * ((wQuadTotal + threads - 1) / threads) : cover ? 4 * ((coverTotal + threads - 1) / threads)
             : (wTotal + threads - 1) / threads, k.UInt(0));
 
         // x's digits of the step at value `at` of k and its rows' scales (and chunk sums) into the registers (zeros past m):
-        // a word a slot, or (quads) a 16-byte word a slot ([digit][row][the step's two]).
-        void LoadX(Val at)
+        // a word a slot, or (quads) a 16-byte word a slot ([digit][row][the step's two]). With blockFactors the factors of
+        // every step of the block are loaded at its first step (`step` 0), by 16-byte loads ([slot][step]).
+        void LoadX(Val at, int step)
         {
             for (int p = 0; !quads && p < xRegs.Length; p++)
             {
@@ -185,7 +190,7 @@ internal static partial class VulkanKernels
                 });
             }
 
-            for (int p = 0; p < scaleRegs.Length; p++)
+            for (int p = 0; !blockFactors && p < factorSlots; p++)
             {
                 int pp = p;
                 var r = tid + p * threads;
@@ -205,11 +210,46 @@ internal static partial class VulkanKernels
                     }
                 });
             }
+
+            for (int p = 0; blockFactors && step == 0 && p < factorSlots; p++)
+            {
+                int pp = p;
+                var r = tid + p * threads;
+                for (int i = 0; i < runs; i++)
+                {
+                    scaleRegs[p * runs + i].V = k.Float(0f);
+                }
+
+                for (int i = 0; i < (mins ? runs * parts : 0); i++)
+                {
+                    sumRegs[p * runs * parts + i].V = k.Float(0f);
+                }
+
+                k.If(Inside(k, tid, p, threads, rows) & (m0 + r < rowsOf.Count), () =>
+                {
+                    var row = rowsOf.Row(m0 + r);
+                    var first = (row * (depth / Depth) + at / Depth).ToUInt() >> 2;      // the block's first scale's 16-byte word
+                    for (int q = 0; q < runs / 4; q++)
+                    {
+                        var (a, b, c, d) = xScales.UInt4(first + k.UInt((uint)q));
+                        (scaleRegs[pp * runs + 4 * q].V, scaleRegs[pp * runs + 4 * q + 1].V, scaleRegs[pp * runs + 4 * q + 2].V, scaleRegs[pp * runs + 4 * q + 3].V)
+                            = (a.AsFloat(), b.AsFloat(), c.AsFloat(), d.AsFloat());
+                    }
+
+                    var firstSum = (row * (depth / chunk) + at / chunk).ToUInt() >> 2;
+                    for (int q = 0; q < (mins ? runs * parts / 4 : 0); q++)
+                    {
+                        var (a, b, c, d) = xSums!.UInt4(firstSum + k.UInt((uint)q));
+                        int at4 = pp * runs * parts + 4 * q;
+                        (sumRegs[at4].V, sumRegs[at4 + 1].V, sumRegs[at4 + 2].V, sumRegs[at4 + 3].V) = (a.AsFloat(), b.AsFloat(), c.AsFloat(), d.AsFloat());
+                    }
+                });
+            }
         }
 
         // The registers into x's stage at word `stage`: the digits as loaded, each row's scale times the unshift, and with
-        // minimums its scale times each chunk sum.
-        void StoreX(Val stage)
+        // minimums its scale times each chunk sum (with blockFactors those of step `step` of the block).
+        void StoreX(Val stage, int step)
         {
             for (int p = 0; !quads && p < xRegs.Length; p++)
             {
@@ -233,16 +273,16 @@ internal static partial class VulkanKernels
                 });
             }
 
-            for (int p = 0; p < scaleRegs.Length; p++)
+            for (int p = 0; p < factorSlots; p++)
             {
-                int pp = p;
+                int pp = p, at = blockFactors ? p * runs + step : p;           // the slot's scale of the step
                 var r = tid + p * threads;
                 k.If(Inside(k, tid, p, threads, rows), () =>
                 {
-                    stages[stage + scaleAt + r] = k.MulRounded(scaleRegs[pp].V, k.Float(unshift));
+                    stages[stage + scaleAt + r] = k.MulRounded(scaleRegs[at].V, k.Float(unshift));
                     for (int part = 0; part < (mins ? parts : 0); part++)
                     {
-                        stages[stage + sumAt + r * parts + part] = k.MulRounded(scaleRegs[pp].V, sumRegs[pp * parts + part].V);
+                        stages[stage + sumAt + r * parts + part] = k.MulRounded(scaleRegs[at].V, sumRegs[at * parts + part].V);
                     }
                 });
             }
@@ -313,9 +353,9 @@ internal static partial class VulkanKernels
         {
             k.If(split.First < split.Last, () =>
             {
-                LoadX(split.First * pattern);
+                LoadX(split.First * pattern, 0);
                 LoadW(split.First);
-                StoreX(k.Int(0));
+                StoreX(k.Int(0), 0);
                 StoreW(k.Int(wAt));
                 k.Barrier();
             });
@@ -333,13 +373,13 @@ internal static partial class VulkanKernels
                     {
                         k.If(more, () =>
                         {
-                            LoadX((block + 1) * pattern);
+                            LoadX((block + 1) * pattern, 0);
                             LoadW(block + 1);
                         });
                     }
                     else
                     {
-                        LoadX(block * pattern + Depth * (s + 1));
+                        LoadX(block * pattern + Depth * (s + 1), s + 1);
                     }
 
                     Products(half * xStage, wStage0, s);
@@ -347,7 +387,7 @@ internal static partial class VulkanKernels
                     {
                         k.If(more, () =>
                         {
-                            StoreX((half ^ 1) * xStage);
+                            StoreX((half ^ 1) * xStage, 0);
                             if (wStages == 2)
                             {
                                 StoreW(((index + 1) & 1) * wWords + wAt);
@@ -356,7 +396,7 @@ internal static partial class VulkanKernels
                     }
                     else
                     {
-                        StoreX((half ^ 1) * xStage);
+                        StoreX((half ^ 1) * xStage, s + 1);
                     }
 
                     k.Barrier();
