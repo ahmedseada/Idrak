@@ -162,10 +162,11 @@ internal sealed class BenchCommand : Command
             try
             {
                 runDocument["device_name"] = run.Device.Name;
-                if (run.Device.Backend.Hardware.Facts is { Count: > 0 } facts)
+                if (context.Verbose && run.Device.Backend.Hardware.Facts is { Count: > 0 } facts)
                 {
-                    // What the device reports and chose (BackendHardware.Facts): its storage memory, where long-lived
-                    // tensors live, its kernel width and the like, as `idrak devices -v` lists them.
+                    // -v: what the device reports and chose (BackendHardware.Facts): its storage memory, where long-lived
+                    // tensors live, its kernel width and the like, as `idrak devices -v` lists them. Only with -v: gathering
+                    // them takes seconds of the process's time (not of the timed runs).
                     var factsJson = new JsonObject();
                     foreach (var fact in facts)
                     {

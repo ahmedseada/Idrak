@@ -12,9 +12,10 @@ namespace Idrak.Gpu.Vulkan;
 // by every pass). The other storages (each pass's inputs and outputs, written and read by the host every pass) stay in the
 // memory chosen by what a step pays (VulkanBackend.StorageMemory.cs). Long-lived storages are read by the device on every
 // pass and copied by the host once, so they go where the device reads fastest: of the candidates measured at start
-// (StorageTiming.Device: an element-wise kernel's reads), the fastest; candidates within 3 % of it (TuneTiming.Margin) tie
-// and are re-timed head to head on the device's reads alone, the faster winning by any amount (the owner's tie rule), and
-// the choice is cached with the storages' own (LongLivedKey). Not mapped where that is the staging
+// (StorageTiming.Device: an element-wise kernel's reads), the fastest; candidates within 3 % of it (TuneTiming.Margin) tie.
+// A tie that holds the other storages' memory keeps long-lived storages there: moving them costs the load (their copies)
+// and buys nothing measurable. Otherwise the tie is re-timed head to head on the device's reads alone, the faster winning
+// by any amount, and the choice is cached with the storages' own (LongLivedKey). Not mapped where that is the staging
 // candidate (an integrated device read memory it never maps faster than the same memory mapped; its copies then go
 // through the staging buffer, once each). IDRAK_VULKAN_WEIGHT_STORAGE names the memory instead (staging, mapped-device,
 // mapped-cached, mapped-uncached; "same": with the other storages, as before), where the device offers it; a memory a
@@ -229,6 +230,26 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
         return any ? TuneTiming.TieSet(times, TuneTiming.Margin, into) : 0;
     }
 
+    /// <summary>
+    /// Whether the tie set of the long-lived storages' memory (<see cref="PlacementTies"/>) holds the other storages' own,
+    /// <paramref name="storage"/>: then long-lived storages stay with them (a move would cost the load and buy nothing
+    /// measurable).
+    /// </summary>
+    internal static bool TieKeepsStorages(IReadOnlyList<StorageTiming> timings, IReadOnlyList<StorageCandidate> candidates, StorageMemory storage)
+    {
+        Span<int> tie = stackalloc int[Math.Max(1, timings.Count)];
+        int members = PlacementTies(timings, candidates, tie);
+        for (int i = 0; i < members; i++)
+        {
+            if (timings[tie[i]].Kind == storage)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // Chooses the long-lived storages' memory once the storages' own is kept (at start, before any long-lived storage):
     // the setting where the device offers what it names, else the cached choice, else the measured one (a tie re-timed
     // head to head on the device's reads, then cached).
@@ -258,7 +279,16 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
         int members = PlacementTies(StorageTimings, _storageCandidates, tie);
         if (members == 0)
         {
-            UsePlacement(null, "with the other storages (no device reads measured)");
+            UsePlacement(null, "no device reads measured");
+            return;
+        }
+
+        if (TieKeepsStorages(StorageTimings, _storageCandidates, StorageKind))
+        {
+            UsePlacement(null, "their memory's device reads tie the fastest: a move buys nothing measurable");
+            var tieChoices = new string?[ChoiceSlots];
+            tieChoices[LongLivedSlot] = StorageName(StorageKind);
+            CacheChoices(tieChoices);
             return;
         }
 

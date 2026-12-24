@@ -11,7 +11,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VulkanPlacementGroup =
     [
-        ("vulkan placement: long-lived storages take the measured memory the device reads fastest (an integrated device's unmapped staging over its mapped host-cached memory), memories within 3 % of it a tie re-timed head to head (a discrete card's device-local memory, mapped and not), none of their own where that is the other storages' memory or nothing was measured; IDRAK_VULKAN_WEIGHT_STORAGE names one where the device offers it (same: with the other storages), else the measured choice", VulkanPlacementChoice),
+        ("vulkan placement: long-lived storages take the measured memory the device reads fastest (an integrated device's unmapped staging over its mapped host-cached memory), memories within 3 % of it a tie (a discrete card's device-local memory, mapped and not), which keeps the other storages' memory where it holds it and is otherwise re-timed head to head, none of their own where that is the other storages' memory or nothing was measured; IDRAK_VULKAN_WEIGHT_STORAGE names one where the device offers it (same: with the other storages), else the measured choice", VulkanPlacementChoice),
         ("vulkan placement: on the device: storages made in a long-lived scope live in the long-lived memory (mapped or not as it is; those under its smallest, in the storages' own) and others in the storages' own, each kind's freed blocks reused only by its own kind; a storage's values and a stored product's outputs (a few rows and a prompt's) the same bits wherever the weight lives; a setting naming a memory the device does not offer is said; on Vulkan devices", VulkanPlacementOnDevice),
     ];
 
@@ -40,6 +40,12 @@ internal abstract partial class Tests
             "a discrete card's device-local memory, mapped and not, 1.2 % apart: a tie re-timed head to head");
         Check(VulkanBackend.PlacementTies(measured, [new(MappedCached, 1)], tie) == 1 && tie[0] == 1, "only what the device offers ties");
         Check(VulkanBackend.PlacementTies([], apu, tie) == 0, "nothing measured: no tie set");
+        VulkanBackend.StorageTiming[] discrete = [new(Staging, 967.92, 13.84, 12.14, 167.6), new(MappedDevice, 946.97, 22.78, 11.66, 126.4)];
+        Check(VulkanBackend.TieKeepsStorages(discrete, [new(Staging, 1), new(MappedDevice, 4)], MappedDevice),
+            "a discrete card's mapped device memory in the tie with its staging (2 % apart): long-lived storages stay with the other storages");
+        Check(!VulkanBackend.TieKeepsStorages(measured, apu, MappedCached), "the integrated device's mapped host-cached memory 14 % slower than staging: out of the tie, they move");
+        Check(!VulkanBackend.TieKeepsStorages([new(Staging, 38.42, 6.4, 5.3, 2911), new(MappedCached, 31.01, 14.6, 10.5, 50)], apu, MappedCached),
+            "staging 24 % faster than the storages' mapped host-cached memory: they move");
 
         // A discrete card: its device-local memory is the storages' own and reads fastest; a mapped window of it a little slower.
         VulkanBackend.StorageCandidate[] card = [new(Staging, 0), new(MappedDevice, 2)];
