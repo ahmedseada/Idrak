@@ -1299,7 +1299,7 @@ internal sealed unsafe partial class VulkanBackend
     // kernels' variants.
     private string KernelTuningPrefix() =>
         $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}/" : "")}"
-        + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(uint)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
+        + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(ulong)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
 
     // Reads the stored kernel choices ("prefix op variant a b c d e f", tab, value, tab, device name); `keepKnown`: only
     // those not known here (a cluster's rank 0 reading what others stored since). Unreadable files are ignored. Called

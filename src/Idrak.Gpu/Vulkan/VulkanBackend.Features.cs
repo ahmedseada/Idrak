@@ -14,7 +14,7 @@ namespace Idrak.Gpu.Vulkan;
 /// and the path without it stays.
 /// </summary>
 [Flags]
-internal enum VulkanFeatures : uint
+internal enum VulkanFeatures : ulong
 {
     /// <summary>None.</summary>
     None = 0,
@@ -147,6 +147,14 @@ internal enum VulkanFeatures : uint
     /// device has them; a name to turn them off).
     /// </summary>
     Coop2Bytes = 1u << 31,
+
+    /// <summary>
+    /// The prompt products' cooperative_matrix2 int8 lanes staged ahead by 16-byte loads (VulkanKernels.Coop2Piped.cs,
+    /// <see cref="Coop2Spec.Quads"/>: the staged int8 lanes' bits; x's digits and W's words read 16 bytes at a time where they
+    /// start on 16 bytes), measured candidates beside the lanes they stage, taken with them (every device has them; a name to
+    /// turn them off).
+    /// </summary>
+    Coop2Quads = 1UL << 32,
 }
 
 /// <summary>The extensions the features' probe reads the device's listing for (each bit one name of <see cref="VulkanFeatureSet.ExtensionNames"/>).</summary>
@@ -247,7 +255,7 @@ internal sealed record VulkanFeatureSet
         var names = new List<string>();
         foreach (var (name, bits) in VulkanHide.Names)
         {
-            if (bits != Cooperative && System.Numerics.BitOperations.PopCount((uint)bits) == 1 && (features & bits) != 0)
+            if (bits != Cooperative && System.Numerics.BitOperations.PopCount((ulong)bits) == 1 && (features & bits) != 0)
             {
                 names.Add(name);
             }
@@ -269,7 +277,8 @@ internal sealed record VulkanFeatureSet
         bool Listed(VulkanExtensions e) => (listed & e) != 0;
         var available = VulkanFeatures.Storage16 | VulkanFeatures.Int16 | VulkanFeatures.Int64 | VulkanFeatures.Float64 | VulkanFeatures.Subgroups
                         | VulkanFeatures.Timestamps | VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms
-                        | VulkanFeatures.SubmitParts | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes;
+                        | VulkanFeatures.SubmitParts | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes
+                        | VulkanFeatures.Coop2Quads;
         available |= v12 || Listed(VulkanExtensions.Storage8) ? VulkanFeatures.Storage8 : 0;
         available |= v12 || Listed(VulkanExtensions.Float16Int8) ? VulkanFeatures.Int8 | VulkanFeatures.Float16 : 0;
         available |= v13 || Listed(VulkanExtensions.IntegerDot) ? VulkanFeatures.Dot : 0;
@@ -506,7 +515,7 @@ internal sealed record VulkanFeatureSet
         f |= floats.SignedZeroInfNanPreserveFloat32 != 0 ? VulkanFeatures.InfNan : 0;
         f |= Listed(VulkanExtensions.Push) ? VulkanFeatures.Push : 0;
         f |= VulkanFeatures.Graphs | VulkanFeatures.AttentionBlocks | VulkanFeatures.FloatRows | VulkanFeatures.StagedTerms | VulkanFeatures.SubmitParts
-             | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes;
+             | VulkanFeatures.Coop2Staged | VulkanFeatures.Coop2Half | VulkanFeatures.Coop2Piped | VulkanFeatures.Coop2Bytes | VulkanFeatures.Coop2Quads;
         f |= layout.WorkgroupMemoryExplicitLayout != 0 ? VulkanFeatures.Layout : 0;
         f |= memoryModel.VulkanMemoryModel != 0 && memoryModel.VulkanMemoryModelDeviceScope != 0 ? VulkanFeatures.MemoryModel : 0;
 

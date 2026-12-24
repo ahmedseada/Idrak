@@ -35,7 +35,7 @@ internal abstract partial class Tests
             var lowered = device13.Lower(VulkanHide.Parse(name));
             Check((lowered.Features & bits) == 0, $"{name}: its features hidden");
             Check(lowered.Lowered == "no " + name, $"{name}: said as '{lowered.Lowered}'");
-            if (BitOperations.PopCount((uint)bits) == 1)
+            if (BitOperations.PopCount((ulong)bits) == 1)
             {
                 Check((lowered.Features | (full & bits)) == (full & ~(name switch
                 {
