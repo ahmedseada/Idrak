@@ -56,10 +56,11 @@ internal sealed unsafe partial class HipBackend
                 && !string.Equals(name, "rows.preload", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.ahead", StringComparison.OrdinalIgnoreCase)
                
-                && !string.Equals(name, "rows.quads", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "rows.quads", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "rows.quads.ahead", StringComparison.OrdinalIgnoreCase))
             {
                 throw new ArgumentException(
-                    $"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated, attention.deep, rows.preload, rows.ahead, rows.quads)");
+                    $"{HideVariable}: unknown '{name}' (known: retime.pass, retime.passes, retime.group, offload, stage, prefetch, digits, tile.piped, tile.piped2, attention.tiled.h, attention.tiled.stored, tile.gated, attention.deep, rows.preload, rows.ahead, rows.quads, rows.quads.ahead)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
