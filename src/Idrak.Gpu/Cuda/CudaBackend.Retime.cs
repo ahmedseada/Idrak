@@ -652,14 +652,9 @@ internal sealed unsafe partial class CudaBackend
         lock (_tuned)
         {
             // A pass is clean where no measurement ran inside it, no profile timed it and it is not the first at its count of
-            // positions (PassSpread.FirstAt: the pass that loads that count's kernels and compiles its code, many times a warm
-            // one: in the spread it hands every tie to segments).
-            bool first = _passSpread.FirstAt(_passAt);
-            bool clean = !_passMeasured && _profile is null && !first;
-            if (clean)
-            {
-                _passSpread.Passed(_passAt, ms);                            // the passes' own spread
-            }
+            // positions (PassSpread.Ended: the first loads that count's kernels and compiles its code, many times a warm one:
+            // in the spread it would hand every tie to segments); a clean pass's time is the passes' own spread.
+            bool clean = _passSpread.Ended(_passAt, ms, _passMeasured || _profile is not null);
 
             // The segment sets no use asked through this whole pass, begun after they were opened or last asked: settled.
             for (int place = 0; place < PassRetimes.Capacity; place++)

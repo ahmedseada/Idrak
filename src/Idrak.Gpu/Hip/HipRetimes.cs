@@ -300,14 +300,9 @@ internal sealed class HipRetimes
             }
 
             _passOpen = false;
-            // A pass is no sample where a measurement ran inside it or it is the first at its count of positions
-            // (PassSpread.FirstAt: the pass that loads that count's kernels and compiles its code, many times a warm one).
-            bool first = _spread.FirstAt(_passAt), cold = _passMeasured || first;      // (FirstAt sees every pass)
-            bool clean = !cold && ms > 0;
-            if (!cold)
-            {
-                _spread.Passed(_passAt, ms);                                // a clean pass: the passes' own spread
-            }
+            // A pass is no sample where a measurement ran inside it, it was not timed or it is the first at its count of
+            // positions (PassSpread.Ended, as CUDA's and Vulkan's); a clean pass's time is the passes' own spread.
+            bool clean = _spread.Ended(_passAt, ms, _passMeasured);
 
             // The sets this pass opened, whose share of a pass the passes' spread already outweighs: segments now; and those
             // still waiting for their passes, tested again now that a clean pass gives the spread.
@@ -337,7 +332,7 @@ internal sealed class HipRetimes
             }
 
             int index = _passActive;
-            if (index < 0 || float.IsNaN(ms) || cold || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
+            if (index < 0 || !clean || !_passSets.Holds(index) || _passSets.Decided(index) || !_passSets.AskedIn(index, _passes)
                 || _passPositions[index] != 0 && _passPositions[index] != _passAt)
             {
                 return;

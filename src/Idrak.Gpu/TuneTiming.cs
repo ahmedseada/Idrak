@@ -1141,6 +1141,24 @@ internal sealed class PassSpread
         return first;
     }
 
+    /// <summary>
+    /// A prompt pass of <paramref name="positions"/> positions ended, <paramref name="ms"/> its device time (NaN: not timed),
+    /// <paramref name="measured"/> where a measurement ran inside it or a profile timed it: whether it is clean (none of
+    /// those, timed, and not the first at its count: <see cref="FirstAt"/>, which sees every pass), its time then kept in the
+    /// spread (<see cref="Passed"/>). The one rule CUDA's, HIP's and Vulkan's PassEnds ask: a slow first pass is no sample.
+    /// </summary>
+    internal bool Ended(int positions, float ms, bool measured)
+    {
+        bool first = FirstAt(positions);
+        bool clean = !measured && !first && ms > 0;
+        if (clean)
+        {
+            Passed(positions, ms);
+        }
+
+        return clean;
+    }
+
     /// <summary>A clean prompt pass of <paramref name="positions"/> positions took <paramref name="ms"/> on the device.</summary>
     internal void Passed(int positions, float ms)
     {

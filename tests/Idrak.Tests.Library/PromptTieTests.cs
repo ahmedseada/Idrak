@@ -29,6 +29,26 @@ internal abstract partial class Tests
             $"the pair's key the same for its products' lane launched either way ({dependent} / {independent}), another lane's its own ({other})");
     }
 
+    // The pass-end rule CUDA's, HIP's and Vulkan's PassEnds ask (PassSpread.Ended), as HipRetimes' pure test of the spread
+    // (TuningTests) drives HIP's: a slow first pass at its count of positions (its kernels loaded, its code compiled) is no
+    // sample, the three clean passes after it give the spread alone; a pass a measurement ran inside, an untimed one and the
+    // first after a pass of another count are no sample either, and leave the spread as it was.
+    internal static void PassEndRule(Device device)
+    {
+        _ = device;
+        float noise = 1.4826f / MathF.Sqrt(1.5f) / MathF.Sqrt(StepRetimes.PassChunks / 2f);
+        var spread = new PassSpread();
+        bool[] clean = [spread.Ended(512, 5000f, false), spread.Ended(512, 1000f, false), spread.Ended(512, 1002f, false), spread.Ended(512, 1000f, false)];
+        Check(clean.SequenceEqual([false, true, true, true]), $"the slow first pass no sample, the three after it clean ({string.Join(" ", clean)})");
+        float alone = noise * 2f / 1000f;
+        Check(Math.Abs(spread.Spread(512) - alone) < 1e-5f && Math.Abs(spread.MedianMs(512) - 1000f) < 1e-3f,
+            $"the spread the three clean passes' alone: {spread.Spread(512)} (expected {alone}), median {spread.MedianMs(512)}");
+        Check(!spread.Ended(512, 1300f, measured: true) && !spread.Ended(512, float.NaN, false) && Math.Abs(spread.Spread(512) - alone) < 1e-5f,
+            "a pass a measurement ran inside, and an untimed one: no sample, the spread as it was");
+        Check(!spread.Ended(256, 900f, false) && spread.Ended(256, 400f, false) && !spread.Ended(512, 1000f, false) && spread.Ended(512, 1000f, false),
+            "the first pass after a pass of another count: no sample, the next one clean");
+    }
+
     // On CUDA: a tie re-timed by its uses' segments (re-opened from the cache file at its first use, inside a prompt pass)
     // that no use asks through the next whole pass is settled on its standing winner there (its record that lane, saved,
     // no open line left for a later process); one asked outside a prompt pass is not; and PassSpread.FirstAt: a pass is
