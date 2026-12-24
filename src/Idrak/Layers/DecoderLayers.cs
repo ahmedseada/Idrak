@@ -260,8 +260,8 @@ internal sealed class LazyLayer(int index) : Module, ICachedModule, IHandingLaye
     public Tensor ForwardCached(Tensor input, DecodingContext context) => Layers.Block(Index).ForwardCached(input, context);
 
     // The runner's hand-off (Sequential): to the block built for this layer, as given.
-    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context) =>
-        ((IHandingLayer)Layers.Block(Index)).Run(input, handed, handOn, context);
+    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow) =>
+        ((IHandingLayer)Layers.Block(Index)).Run(input, handed, handOn, context, lastRow);
 
     /// <inheritdoc />
     public override string ToString() => $"LazyLayer({Name}: read on first use)";

@@ -14,6 +14,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] Generation =
     [
+        ("generation: a prompt's pass that reads its last position only runs its last decoder block's work after attention on that position alone (Sequential.LastLayerLastRow, IDRAK_PROMPT_LAST_ROW): plain, sandwich-norm, parallel, sliding-window and mixture-of-experts decoders, one row and rows that start apart: the last logits within float rounding of the pass over every position, the keys and values the same (the next steps' logits bit for bit), a greedy text the same, a pass over every position the same bits either way", PromptLastRow),
         ("generation: parser splits thinking, content and tool calls from any chunking", ParserSplitsOutput),
         ("generation: word tokenizer splits, maps unknown words and decodes piecewise", WordTokenizerBehaviour),
         ("generation: ChatML template renders system, tools, turns and think modes", TemplateRendering),

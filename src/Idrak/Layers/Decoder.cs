@@ -50,7 +50,7 @@ public sealed partial class RMSNorm : Module, INamedWeights, IStoredWeights, IHa
     // As the layers' runner gives it (Sequential): the normalization the layer before computed ahead for this norm (a
     // decoder block's last residual addition fused with it), taken as the output where handed (the digits with it are for
     // the products after the norm: the caller's), else the norm of the input.
-    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context) =>
+    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow) =>
         handed is { } given && Checkpointing.Inference
             ? Forwarded(input, given.Normalized, static normalized => new HandedRun(normalized, null, Took: true), static run => run.Output)
             : new HandedRun(Forward(input), null);
@@ -1153,20 +1153,21 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
 
     // As the layers' runner gives it (Sequential): the input's normalization by this block's attention norm computed by the
     // block before (`handed`, with its digits for the queries, keys and values; the runner's), and the next layer's
-    // computed here when the runner takes it (`handOn`). Uncached, inside Forward's hooks (Module.Forwarded).
-    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context) =>
-        context is not null ? Handing(input, handed, handOn, context)
+    // computed here when the runner takes it (`handOn`); with `lastRow` (cached), the last position's output alone. Uncached,
+    // inside Forward's hooks (Module.Forwarded).
+    HandedRun IHandingLayer.Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow) =>
+        context is not null ? Handing(input, handed, handOn, context, lastRow)
             : Forwarded(input, (Block: this, Input: input, Handed: handed, HandOn: handOn), static a => a.Block.Handing(a.Input, a.Handed, a.HandOn, null),
                 static run => run.Output);
 
-    private HandedRun Handing(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context)
+    private HandedRun Handing(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow = false)
     {
         if (context is not null)
         {
             Layers?.Watch(context);                                      // a placement that follows the memory moves layers at its step boundaries
         }
 
-        return PlacedOn is null ? Run(input, context, handed, handOn) : Placed(input, context, handed, handOn);
+        return PlacedOn is null ? Run(input, context, handed, handOn, lastRow) : Placed(input, context, handed, handOn, lastRow);
     }
 
     // The decoder's layers this block belongs to when they are placed, built lazily or moved (DecoderLayers), or null.
@@ -1175,7 +1176,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     // A block of a split model: the activation crosses to its device (and on to the next part's), counted as bus traffic
     // (OffloadTraffic); the cache is the context's counterpart on its device. Inference only: a crossing is a copy that
     // records no gradient, and a recorded graph cannot read the activation back.
-    private HandedRun Placed(Tensor input, DecodingContext? context, HandedNorm? handed, bool handOn)
+    private HandedRun Placed(Tensor input, DecodingContext? context, HandedNorm? handed, bool handOn, bool lastRow)
     {
         var device = PlacedOn!;
         bool crosses = input.Device != device || OutputTo is not null;
@@ -1190,7 +1191,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
         }
 
         // A normalization handed by the block before is on the device it was computed on: taken where the input stays there.
-        var run = Run(CrossTo(input, device), context?.On(device), input.Device == device ? handed : null, handOn && OutputTo is null);
+        var run = Run(CrossTo(input, device), context?.On(device), input.Device == device ? handed : null, handOn && OutputTo is null, lastRow);
         return OutputTo is { } next ? new HandedRun(CrossTo(run.Output, next), null) : run;
     }
 
@@ -1209,15 +1210,24 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     // allocation per block and step).
     private Tensor Attended(Tensor x, DecodingContext? context) => context is null ? Attention.Forward(x) : Attention.ForwardCached(x, context);
 
+    // The last position of [batch, time, width] (a step's last row, LastPositionOnly's).
+    private static Tensor LastRow(Tensor x) => x.Narrow(1, x.Shape[1] - 1, 1);
+
     // With a context, the attention's heads without its output projection, which inference then runs together with the
     // residual addition and the next normalization where the device can (few rows). `handed`: the input's normalization by
     // the attention norm, computed by the block before with its digits for the queries, keys and values (the caller's, who
     // disposes of them); `handOn`: the caller takes the next layer's normalization, computed here with the last residual
     // addition (NextNorm) and its digits for the next block's queries, keys and values (NextReaders).
-    private HandedRun Run(Tensor input, DecodingContext? context, HandedNorm? handed, bool handOn)
+    // `lastRow` (cached, a step whose context reads the last position only: the runner's last cached layer): the attention
+    // runs over every position (its keys and values written for each), then its heads, the residual and everything after
+    // them (the output projection, the feed-forward block and its norms) on the last position alone, [batch, 1, width]: the
+    // rows the step's caller never reads are not computed. Not for a block with cross-attention (as it was: every position).
+    private HandedRun Run(Tensor input, DecodingContext? context, HandedNorm? handed, bool handOn, bool lastRow = false)
     {
+        lastRow &= context is not null && Cross is null && input.Rank == 3 && input.Shape[1] > 1;
         var qkvDigits = handed?.Digits;
         var normalized = handed is { } given ? given.Normalized : AttentionNorm.Forward(input);
+        var residual = lastRow ? LastRow(input) : input;                  // the residual's rows: those whose outputs are read
         bool inference = Checkpointing.Inference && !Dropping;
         Tensor x, fedInput;
         XDigits? fedDigits = null;
@@ -1227,30 +1237,30 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
             // A norm after attention (a sandwich block) joins the pass: the projection, that norm, the residual addition and
             // the next norm as one launch where the device can; the normalized rows' digits written for the gate and up
             // projections where the device writes them in the layout they take.
-            var readers = feeding?.InputReaders(input.Size / Math.Max(1, input.Shape[^1]));
+            var readers = feeding?.InputReaders(residual.Size / Math.Max(1, residual.Shape[^1]));
             if (context is not null && PostAttentionNorm is null or RMSNorm)
             {
-                (x, fedInput, fedDigits) = AddProjected(Attention.HeadsCached(normalized, context, qkvDigits), Attention.Output, input, norm, PostAttentionNorm as RMSNorm,
-                    readers);
+                var heads = Attention.HeadsCached(normalized, context, qkvDigits);
+                (x, fedInput, fedDigits) = AddProjected(lastRow ? LastRow(heads) : heads, Attention.Output, residual, norm, PostAttentionNorm as RMSNorm, readers);
             }
             else
             {
-                (x, fedInput, fedDigits) = Linear.AddRmsNormFor(input, Attend(normalized, context), norm, readers);   // one pass
+                (x, fedInput, fedDigits) = Linear.AddRmsNormFor(residual, Attend(normalized, context, lastRow), norm, readers);   // one pass
             }
         }
         else
         {
-            var attended = Attend(normalized, context);
+            var attended = Attend(normalized, context, lastRow);
             if (Parallel)
             {
-                var parallel = FeedForward.Forward(normalized);
-                var partial = Dropping ? ResidualDropout!.AddTo(input, attended) : input + attended;
+                var parallel = FeedForward.Forward(lastRow ? LastRow(normalized) : normalized);
+                var partial = Dropping ? ResidualDropout!.AddTo(residual, attended) : residual + attended;
                 var sum = Dropping ? ResidualDropout!.AddTo(partial, parallel) : partial + parallel;
                 ActivationMemory.Release([sum, normalized], attended, parallel, partial);   // their backward reads no values
                 return new HandedRun(sum, null);
             }
 
-            x = Dropping ? ResidualDropout!.AddTo(input, attended) : input + attended;          // dropout fused in
+            x = Dropping ? ResidualDropout!.AddTo(residual, attended) : residual + attended;    // dropout fused in
             ActivationMemory.Release([x, normalized], attended);
             if (Cross is not null)
             {
@@ -1303,9 +1313,10 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
         return new HandedRun(result, null);
     }
 
-    private Tensor Attend(Tensor normalized, DecodingContext? context)
+    // `lastRow`: the heads over every position (their keys and values written), the output projection on the last one.
+    private Tensor Attend(Tensor normalized, DecodingContext? context, bool lastRow = false)
     {
-        var attended = Attended(normalized, context);
+        var attended = lastRow ? Attention.Output.Forward(LastRow(Attention.HeadsCached(normalized, context!))) : Attended(normalized, context);
         if (PostAttentionNorm is null)
         {
             return attended;

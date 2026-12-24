@@ -27,7 +27,10 @@ internal interface IHandingLayer
     /// The layer over <paramref name="input"/> (cached where <paramref name="context"/> is given). <paramref name="handed"/>:
     /// the input's normalization by the layer's first norm, computed by the layer before (null: the layer normalizes
     /// itself); the caller's, disposed of by it. <paramref name="handOn"/>: the caller takes the next layer's normalization
-    /// computed ahead (else the layer computes none).
+    /// computed ahead (else the layer computes none). <paramref name="lastRow"/>: only the input's last position's output is
+    /// read (the last cached layer of a step whose context reads the last position only, DecodingContext.LastPositionOnly):
+    /// a layer may run its work after attention on that row alone, its keys and values still written for every position,
+    /// and give [batch, 1, width]; a layer that does not gives every position (the runner narrows it).
     /// </summary>
-    HandedRun Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context);
+    HandedRun Run(Tensor input, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow = false);
 }

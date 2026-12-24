@@ -98,13 +98,27 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idr
     private bool HandsOn(int i, int layers, Substituted? before, int last = -1) =>
         i + 1 < layers && i != last && _modules[i] is IHandingLayer && _modules[i + 1] is IHandingLayer && before?.At != i + 1;
 
+    /// <summary>The variable that turns the last layer's last-position run off (<see cref="LastLayerLastRow"/>): "IDRAK_PROMPT_LAST_ROW".</summary>
+    internal const string LastRowVariable = "IDRAK_PROMPT_LAST_ROW";
+
+    /// <summary>
+    /// Whether a step whose context reads the last position only (DecodingContext.LastPositionOnly: a prompt's pass for the
+    /// next token) runs its last cached layer's work after attention on that position alone (a decoder block: the output
+    /// projection, the residual and the feed-forward block; its keys and values still written for every position): true
+    /// unless IDRAK_PROMPT_LAST_ROW is 0, false, off or no (every position, then narrowed, as before). Tests set it.
+    /// </summary>
+    internal static bool LastLayerLastRow { get; set; } =
+        Environment.GetEnvironmentVariable(LastRowVariable) is not { } setting || !(setting.Equals("0", StringComparison.Ordinal) || setting.Equals("false", StringComparison.OrdinalIgnoreCase)
+                                                                                 || setting.Equals("off", StringComparison.OrdinalIgnoreCase) || setting.Equals("no", StringComparison.OrdinalIgnoreCase));
+
     // Layer i as the runner calls it: a hand-off taking layer with the normalization handed to it, any other layer as it is.
-    private HandedRun LayerRun(int i, Tensor x, HandedNorm? handed, bool handOn, DecodingContext? context)
+    // `lastRow`: only its last position's output is read (IHandingLayer.Run's).
+    private HandedRun LayerRun(int i, Tensor x, HandedNorm? handed, bool handOn, DecodingContext? context, bool lastRow = false)
     {
         var module = _modules[i];
         if (module is IHandingLayer handing)
         {
-            return handing.Run(x, handed, handOn, context);
+            return handing.Run(x, handed, handOn, context, lastRow);
         }
 
         return new HandedRun(context is not null && module is ICachedModule cached ? cached.ForwardCached(x, context) : module.Forward(x), null);
@@ -272,9 +286,10 @@ public sealed class Sequential : Module, IEnumerable<Module>, ICachedModule, Idr
                 x = put.Substitute(x);
             }
 
-            // (the last cached layer's output narrowed to its last position: it hands nothing on, the next norm runs on that row)
-            var run = LayerRun(i, x, handed, HandsOn(i, layers, before, lastCached), context);
-            return i == lastCached && run.Output.Rank == 3 ? run with { Output = run.Output.Narrow(1, run.Output.Shape[1] - 1, 1) } : run;
+            // (the last cached layer's output narrowed to its last position: it hands nothing on, the next norm runs on that row; a
+            // decoder block runs its work after attention on that row alone, its keys and values written for every position)
+            var run = LayerRun(i, x, handed, HandsOn(i, layers, before, lastCached), context, lastRow: i == lastCached && LastLayerLastRow);
+            return i == lastCached && run.Output.Rank == 3 && run.Output.Shape[1] > 1 ? run with { Output = run.Output.Narrow(1, run.Output.Shape[1] - 1, 1) } : run;
         }
 
         // A pass stopped part-way (cancelled) leaves the step uncompleted: disposing its scope withdraws it.
