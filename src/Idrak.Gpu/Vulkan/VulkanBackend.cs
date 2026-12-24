@@ -193,6 +193,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         CheckHandOff();                                                    // at that width (VulkanBackend.HandOff.cs)
         MeasureReserveFloor();                                             // what the start took beyond Idrak's own (VulkanBackend.Spans.cs)
+        BoundBatches();                                                    // a batch's device time bounded from here (VulkanBackend.BatchTime.cs)
     }
 
     /// <summary>Whether dispatches push their descriptors (VK_KHR_push_descriptor) instead of allocating descriptor sets.</summary>
@@ -1057,6 +1058,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             SubmitAndWait();
             FreeTimestamps();
             FreeProfile();
+            FreeBatchClock();
             lock (_pool)
             {
                 foreach (var pool in (Stack<VulkanBlock>?[][])[_pool, _placedPool])

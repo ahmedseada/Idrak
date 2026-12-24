@@ -20,7 +20,92 @@ internal abstract partial class Tests
         ("vulkan runtime: no vendor ids or card names in the code of src/Idrak.Gpu/Vulkan (comments may say where something was measured)", VulkanNoVendorNames),
         ("vulkan runtime: the pipeline cache file is read back as written, and refused and deleted where it is another device's (foreign), another driver's (stale), cut short, changed on disk, of another format, past its bound or its driver header is not the device's; it lies beside the tuning cache, off with IDRAK_VULKAN_PIPELINE_CACHE=0", d => { CpuOnly(d); VulkanPipelineCacheFileChecks(); }),
         ("vulkan runtime: a backend's pipeline cache is written to its file when it is disposed, the file is the device's (its header and the driver's), a backend after reads it and finds every pipeline in it where the driver keeps them, and a corrupted file is dropped and written again", VulkanPipelineCacheOnDevice),
+        ("vulkan runtime: a batch's device time is bounded (IDRAK_VULKAN_BATCH_MS): the commands a batch of a kind may hold follow the retired ones (as many as take the bound at the latest one's time a command, growing at most twice a batch, from one command, at most the batch size); a setting of 0 turns it off", VulkanBatchCapRule),
+        ("vulkan runtime: on the device a long pass of dependent commands is cut into batches of about the bound's device time each (a prompt's pass apart from other work), past the first few from one command, and gives the same bits as without the bound; on Vulkan devices", VulkanBatchBoundOnDevice),
     ];
+
+    // The batch caps' rule (VulkanBackend.BatchCap), on made-up batches.
+    internal static void VulkanBatchCapRule(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(VulkanBatchCapRule)))
+        {
+            return;
+        }
+
+        const double Bound = 250_000;
+        Check(VulkanBackend.BatchCap(1, 1, 20, Bound, 1745) == 2, "a first batch of one quick command: the cap doubles, no more");
+        Check(VulkanBackend.BatchCap(16, 16, 20, Bound, 1745) == 32, "quick batches: twice a batch");
+        Check(VulkanBackend.BatchCap(110, 110, 1_000_000, Bound, 1745) == 27, "a batch of a second's work: the cap falls at once to what takes the bound");
+        Check(VulkanBackend.BatchCap(27, 27, 240_000, Bound, 1745) == 28, "a batch near the bound: about as many again");
+        Check(VulkanBackend.BatchCap(1000, 1000, 1000, Bound, 1745) == 1745, "at most the batch size");
+        Check(VulkanBackend.BatchCap(8, 0, 0, Bound, 1745) == 8 && VulkanBackend.BatchCap(8, 8, 1e9, 0, 1745) == 8, "nothing counted, or no bound: the cap stays");
+        Check(VulkanBackend.BatchCap(8, 8, 1e9, Bound, 1745) == 1, "a batch far past the bound: one command");
+    }
+
+    // A long pass of dependent element-wise additions over a few MiB, recorded with the bound off (its bits the reference),
+    // then timed batch by batch under a bound large enough for every cap to grow (the device's time a command), then under a
+    // bound of about thirty commands' time from caps of one command, as a prompt's pass: the same bits; the pass's commands
+    // in batches of its own kind, more of them than the commands over twice that; each batch past the slow start within a
+    // few bounds (commands of one length: a cut passes the bound by about a command; the device's own noise beside it).
+    internal static void VulkanBatchBoundOnDevice(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan || VulkanKernelsOff)
+        {
+            return;
+        }
+
+        var backend = (VulkanBackend)device.Backend;
+        if (!backend.DeviceTimestamps)
+        {
+            Console.WriteLine("    no device timestamps: no bound here");
+            return;
+        }
+
+        const int N = 1 << 20, Commands = 400;
+        double bound = backend.BatchBoundMs;
+        var x = backend.Allocate(N, zeroed: false);
+        var y = backend.Allocate(N, zeroed: true);
+        try
+        {
+            backend.Upload([.. Enumerable.Range(0, N).Select(i => 1e-3f * (i % 97))], x);
+            float[] Run(double ms, bool pass, out List<(int Kind, int Commands, double Us)>? batches)
+            {
+                batches = backend.BoundBatchesForTests(ms, keep: true);
+                backend.Upload(new float[N], y);
+                backend.PassKindForTests(pass);
+                for (int c = 0; c < Commands; c++)
+                {
+                    backend.Binary(BinaryOp.Add, y, x, y, N);                  // y += x, each after the last
+                }
+
+                backend.PassKindForTests(false);
+                var values = new float[N];
+                backend.Download(y, values);
+                return values;
+            }
+
+            var reference = Run(0, pass: false, out _);
+            _ = Run(1e9, pass: false, out var free);
+            double perCommand = free!.Sum(b => b.Us) / Math.Max(1, free!.Sum(b => b.Commands));
+            double small = 30 * perCommand / 1000;                             // ms: about thirty commands a batch
+            var bounded = Run(small, pass: true, out var cut);
+            Check(bounded.AsSpan().SequenceEqual(reference), "the bounded pass's values are the unbounded one's, bit for bit");
+            var passBatches = cut!.Where(b => b.Kind == 0).ToList();
+            int settled = passBatches.Count - Math.Min(passBatches.Count, 8);
+            double worst = passBatches.Skip(8).Select(b => b.Us).DefaultIfEmpty(0).Max();
+            Check(passBatches.Count >= Commands / 60 && passBatches.Sum(b => b.Commands) >= Commands,
+                $"{passBatches.Count} batches of the pass ({passBatches.Sum(b => b.Commands)} commands) under a bound of {small:F3} ms, {perCommand:F1} us a command");
+            Check(worst <= 4 * small * 1000, $"past the slow start the longest batch took {worst / 1000:F3} ms, the bound {small:F3} ms ({settled} batches)");
+            Console.WriteLine($"    {Commands} commands of {perCommand:F1} us: {free!.Count} batches unbounded (caps grown from one), {passBatches.Count} under {small:F3} ms, the longest past the first 8 {worst / 1000:F3} ms");
+        }
+        finally
+        {
+            backend.BoundBatchesForTests(bound, keep: false);
+            x.Release();
+            y.Release();
+        }
+    }
 
     // A pipeline cache file's identity, the driver data a device's driver would give (its header, then the pipelines'
     // bytes), and every way a kept file is refused.

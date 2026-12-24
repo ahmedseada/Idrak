@@ -169,6 +169,9 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         public string Last = "";                                               // the last command recorded by name (a lost device names it)
         public bool ProfileTimed;                                              // its first timestamp written (IDRAK_VULKAN_PROFILE)
         public readonly List<ProfiledCommand> Profiled = [];                   // its commands, for the trace's lines
+        public int Kind;                                                       // the work it holds (VulkanBackend.BatchTime.cs: 0 a prompt's pass, 1 other)
+        public bool Clocked;                                                   // its first timestamp of the bound's clock written
+        public bool Measured;                                                  // a measurement recorded into it (its time teaches no cap)
     }
 
     // What a batch's last command is called when it replayed a recorded graph.
@@ -509,6 +512,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
             batch.Last = "";
             _boundPipeline = 0;
             ProfileBatchBegun(batch);                                          // IDRAK_VULKAN_PROFILE: its first timestamp
+            BatchClockBegun(batch);                                            // the device time bound's (VulkanBackend.BatchTime.cs)
         }
 
         bool hazard = forceBarrier;
@@ -565,11 +569,13 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
 
     // After a command: a long batch goes to the device now, so it starts working while more is recorded; and so does a batch
     // recorded for as long as a part is (_batchTicks: a prompt's pass, its products long on the device and many on the host,
-    // runs while the host records the rest instead of after it). Not a recorded graph's (it is replayed whole).
+    // runs while the host records the rest instead of after it), and one holding as much device work as a batch may
+    // (PastBatchCap: VulkanBackend.BatchTime.cs). Not a recorded graph's (it is replayed whole).
     private void Recorded()
     {
         if (++_batch.Count >= _maxBatchCommands
-            || _batchTicks > 0 && _capture is null && System.Diagnostics.Stopwatch.GetTimestamp() - _batch.Begun >= _batchTicks)
+            || _batchTicks > 0 && _capture is null && System.Diagnostics.Stopwatch.GetTimestamp() - _batch.Begun >= _batchTicks
+            || PastBatchCap(_batch))
         {
             Submit();
         }
@@ -620,6 +626,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         ProfileBatchEnds(batch);                                               // IDRAK_VULKAN_PROFILE: its last timestamp
+        BatchClockEnds(batch);                                                 // the device time bound's
         var barrier = new VkMemoryBarrier
         {
             SType = StructureMemoryBarrier,
@@ -711,6 +718,8 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         {
             ProfileRetired(batch, System.Diagnostics.Stopwatch.GetTimestamp() - waited);
         }
+
+        BatchClockRetired(batch);                                              // its device time: its kind's cap follows it
 
         Check(vkResetFences(_device, 1, &fence), nameof(vkResetFences));
         foreach (var pool in batch.Pools)

@@ -353,9 +353,13 @@ internal sealed partial class VulkanBackend
         return _passSets.Value(index);
     }
 
-    /// <summary>A prompt's pass begins: the set the passes time runs its turn's lane through it, timed from here (as CUDA's).</summary>
+    /// <summary>
+    /// A prompt's pass begins: its batches are a pass's (their device time bounded by their own kind's cap:
+    /// VulkanBackend.BatchTime.cs); the set the passes time runs its turn's lane through it, timed from here (as CUDA's).
+    /// </summary>
     public override void PassBegins(int positions)
     {
+        BatchKind(inPass: true);
         if (VulkanHide.Process.PassTiesInSegments || !Autotune || _leader is not null || !DeviceTimestamps)
         {
             return;
@@ -379,9 +383,16 @@ internal sealed partial class VulkanBackend
 
     /// <summary>
     /// The prompt's pass is issued: its device time is the active set's sample where the pass ran that set's turn whole (as
-    /// CUDA's); the decision replaces the set's code and is stored.
+    /// CUDA's); the decision replaces the set's code and is stored. The batches after it are no pass's.
     /// </summary>
     public override void PassEnds()
+    {
+        PassTimed();
+        BatchKind(inPass: false);
+    }
+
+    // The end of a prompt's pass the passes time: its sample, the sets it decides.
+    private void PassTimed()
     {
         if (!_passOpen)
         {
