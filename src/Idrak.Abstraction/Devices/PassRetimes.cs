@@ -19,7 +19,12 @@ namespace Idrak.Abstraction.Devices;
 /// </summary>
 internal sealed class TieRetime
 {
-    /// <summary>Groups of the lanes' turns (forwards, backwards) the decision waits for.</summary>
+    /// <summary>
+    /// Groups of the lanes' turns (forwards, backwards) the decision waits for, whatever the lanes: three, so the median of
+    /// their ratios leaves out a group the pass upset (a single group, as a tie of four or more lanes took when the groups
+    /// were cut to about twelve samples, decided the laptop's decoding gate/up pair on a 0.7 % reading the replayed step
+    /// did not bear out).
+    /// </summary>
     internal const int Groups = 3;
 
     /// <summary>Uses a sample may take in all (refusals included) before the set is decided with what it has.</summary>
@@ -504,7 +509,7 @@ internal sealed class PassRetimes
 
     /// <summary>
     /// Opens a tie set of <paramref name="lanes"/> (the head to head's winner where it was measured first; every lane of the
-    /// tie re-timed, in as many groups as give about twelve samples, at least one): its place, or −1 where every place is
+    /// tie re-timed, in <see cref="TieRetime.Groups"/> groups whatever its lanes): its place, or −1 where every place is
     /// taken (the winner of the head to head where it was measured then stands).
     /// </summary>
     internal int Open(int[] lanes, bool step = false, long askedAt = -1)
@@ -513,7 +518,7 @@ internal sealed class PassRetimes
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new TieRetime(lanes, Math.Max(1, 2 * TieRetime.Groups / lanes.Length)) { LastPoint = _recorded - 1, Step = step };
+                _sets[i] = new TieRetime(lanes) { LastPoint = _recorded - 1, Step = step };
                 if (step && askedAt >= 0)
                 {
                     _sets[i]!.AskedAtOpen(askedAt);                        // measured at a use of the step: the step reaches it

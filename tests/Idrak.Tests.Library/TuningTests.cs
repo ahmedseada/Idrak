@@ -1378,13 +1378,37 @@ internal abstract partial class Tests
             $"not used again: stale after {points} points, the head to head's winner where it was measured kept");
         passes.Clear();
 
-        // Groups: about twelve samples a set whatever its lanes (three lanes: two groups; six: one), at least one group:
-        // every lane of a tie is re-timed, however many tie.
-        Check(new TieRetime([1, 2]).Samples == 12 && new TieRetime([1, 2, 3], 2).Samples == 12 && new TieRetime([1, 2, 3, 4, 5, 6], 1).Samples == 12,
-            "twelve samples a set");
+        // Groups: three a set whatever its lanes (TieRetime.Groups: the median of three groups' ratios leaves out a group the
+        // pass upset; one group, which a tie of four or more lanes took, decided on a single A B B A): every lane re-timed.
+        int pair = passes.Open([1, 2]), four = passes.Open([1, 2, 3, 4]);
+        Check(passes[pair].Samples == 12 && passes[four].Samples == 24, $"three groups a set: two lanes {passes[pair].Samples} samples, four {passes[four].Samples}");
         int wide = passes.Open([1, 2, 3, 4, 5, 6, 7, 8]);
-        Check(passes[wide].Lanes.Length == 8 && passes[wide].Samples == 16, "a wide tie: every lane re-timed, one group");
+        Check(passes[wide].Lanes.Length == 8 && passes[wide].Samples == 48, "a wide tie: every lane re-timed, three groups");
         passes.Clear();
+
+        // A four-lane tie (the decoding gate/up pair's: 100 the fused pass, 0 the composition, 99, 164) whose first group
+        // reads the composition 6 % faster, the pass upset there, while it runs 5 % slower in the others: not decided on that
+        // group, and the median of three groups chooses the fused pass.
+        var gate = new PassRetimes();
+        var gateClock = new FakePassClock();
+        int g = gate.Open([100, 0, 99, 164]);
+        long gateLaunches = 0;
+        bool afterOne = false;
+        for (int use = 0; use < 400 && gate[g].Decided < 0; use++)
+        {
+            int lane = gate.Use(g, ++gateLaunches, gateClock);
+            int sample = gate[g].Attempts - 1;
+            double cost = lane switch { 100 => 1.0, 0 => 1.05, 99 => 1.10, _ => 1.03 };
+            gateClock.Now += lane == 0 && sample < 8 ? 0.94 : cost;
+            gate.Drain(gateClock);
+            afterOne |= sample == 10 && gate[g].Decided < 0;
+            for (int ready; (ready = gate.Ready()) >= 0;)
+            {
+                gate[ready].Decide(new float[gate[ready].Lanes.Length]);
+            }
+        }
+
+        Check(afterOne && gate[g].Value == 100 && gate[g].Complete, $"a four-lane tie waits for three groups and the median chooses the fused pass ({gate[g].Value}, past its first group undecided {afterOne})");
     }
 
     // Pure (no device): a clock that drifts through the whole measurement (a device still raising its clocks, or one
