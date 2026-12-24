@@ -91,7 +91,7 @@ internal sealed partial class PdfDocumentBuilder : IDocumentBuilder
     private readonly bool _classic;
     private readonly List<int> _pages = [];
     private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use
-    private readonly PdfRuns<IFontFace, PdfWriterFont> _byFace = PdfRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
+    private readonly SortedRuns<IFontFace, PdfWriterFont> _byFace = SortedRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
     private PdfWriterFont? _lastFont;                                          // the font last asked for: runs mostly repeat a face
     private readonly List<(string Name, byte[] Key, int Spec)> _attachments = [];
     private PdfPageBuilder? _page;

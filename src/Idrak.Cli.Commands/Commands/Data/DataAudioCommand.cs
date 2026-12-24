@@ -430,8 +430,8 @@ internal sealed class DataAudioCommand : Command
     private static List<(string Path, string Relative)> Inputs(IEnumerable<string> arguments)
     {
         var inputs = new List<(string, string)>();
-        var names = new NameRuns(StringComparer.OrdinalIgnoreCase);
-        var seen = new NameRuns(StringComparer.Ordinal);
+        var names = SortedRuns.Names(StringComparer.OrdinalIgnoreCase);
+        var seen = SortedRuns.Names(StringComparer.Ordinal);
         foreach (string argument in arguments)
         {
             bool folder = Directory.Exists(argument);

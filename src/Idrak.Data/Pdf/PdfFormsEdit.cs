@@ -191,11 +191,11 @@ internal sealed class PdfFormEditor
     private readonly List<PdfMadeAppearance> _made = [];
     // What each widget shows, the dictionaries held inside other objects moved to objects of their own and those removed:
     // by reference, in sorted runs (a file chooses how many widgets and dictionaries there are).
-    private readonly PdfRuns<PdfFormWidget, PdfShownAppearance> _shown = PdfRuns.ByReference<PdfFormWidget, PdfShownAppearance>();
-    private readonly PdfRuns<PdfDictionary, ObjectEdit> _moved = PdfRuns.ByReference<PdfDictionary, ObjectEdit>();
-    private readonly PdfRuns<PdfDictionary, bool> _removedDirect = PdfRuns.ByReference<PdfDictionary, bool>();
+    private readonly SortedRuns<PdfFormWidget, PdfShownAppearance> _shown = SortedRuns.ByReference<PdfFormWidget, PdfShownAppearance>();
+    private readonly SortedRuns<PdfDictionary, ObjectEdit> _moved = SortedRuns.ByReference<PdfDictionary, ObjectEdit>();
+    private readonly SortedRuns<PdfDictionary, bool> _removedDirect = SortedRuns.ByReference<PdfDictionary, bool>();
     private readonly List<(PdfWriterFont Font, string Name)> _resourceNames = [];         // the faces' resource names (a few), walked
-    private readonly PdfRuns<string, bool> _flattened = PdfRuns.ByName<bool>();         // the names of the fields flattened
+    private readonly SortedRuns<string, bool> _flattened = SortedRuns.ByName<bool>();         // the names of the fields flattened
     private readonly PdfObjectSet _removedNodes;                                        // the field and widget objects removed, by number
     private readonly List<int> _removedNumbers = [];                                    // the same numbers, in the order removed
     private readonly List<PdfNewField> _added = [];

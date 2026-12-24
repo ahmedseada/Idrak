@@ -337,7 +337,7 @@ internal static class ImagePredict
     // Mask PNGs (the grey level is the class) or .npy feature files, one per image, named after it.
     private static void Write(ImageModel model, Result[] results, string folder)
     {
-        var used = new NameRuns(StringComparer.OrdinalIgnoreCase);
+        var used = SortedRuns.Names(StringComparer.OrdinalIgnoreCase);
         foreach (var result in results)
         {
             string stem = Path.GetFileNameWithoutExtension(result.File), extension = model.Task == ImageTask.Segmentation ? ".png" : ".npy";

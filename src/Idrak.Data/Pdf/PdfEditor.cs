@@ -58,7 +58,7 @@ internal sealed partial class PdfEditor : IDocumentEditor
     private readonly List<PdfSignRequest> _signatures = [];
     private Stream _destination;
     private readonly List<PdfWriterFont> _fontOrder = [];                      // the faces' fonts, by first use
-    private readonly PdfRuns<IFontFace, PdfWriterFont> _byFace = PdfRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
+    private readonly SortedRuns<IFontFace, PdfWriterFont> _byFace = SortedRuns.ByReference<IFontFace, PdfWriterFont>();   // a file embeds as many faces as it likes
     private PdfWriterFont? _lastFont;                                          // the font last asked for: runs mostly repeat a face
     private readonly List<(ImageData? Image, DocumentImageEncoding Encoding, int Number)> _images = [];
     private DocumentInfo? _info;

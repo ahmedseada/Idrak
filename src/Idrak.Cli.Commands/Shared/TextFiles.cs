@@ -14,7 +14,7 @@ internal static class TextFiles
     public static IReadOnlyList<string> Expand(IEnumerable<string> inputs)
     {
         var files = new List<string>();
-        var seen = new NameRuns(StringComparer.Ordinal);
+        var seen = SortedRuns.Names(StringComparer.Ordinal);
         foreach (string input in inputs)
         {
             IEnumerable<string> found = Directory.Exists(input)

@@ -443,11 +443,11 @@ internal sealed partial class PdfEditor
 /// A page's annotations by Id and by object number, made on its first removal and kept while it is edited (its places do
 /// not move until it is saved), in place of a walk of the page's /Annots for each removal. The Ids are read in order only
 /// as far as a search needs, as a removal read them (an entry that cannot be read fails each search that reaches it), and
-/// kept by Id (PdfRuns, a repeated Id's first place); the references' numbers are (number, place) pairs sorted once.
+/// kept by Id (SortedRuns, a repeated Id's first place); the references' numbers are (number, place) pairs sorted once.
 /// </summary>
 internal sealed class PdfAnnotsIds
 {
-    private readonly PdfRuns<string, int> _ids = PdfRuns.ByName<int>();       // the Ids read, each at its first place
+    private readonly SortedRuns<string, int> _ids = SortedRuns.ByName<int>();       // the Ids read, each at its first place
     private readonly long[] _numbers;                                          // each reference's number, then place
     private int _read;                                                         // the entries read for their Ids, in order
 
