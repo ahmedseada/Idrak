@@ -163,7 +163,7 @@ internal sealed record CudaDeviceLimits
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
         ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
-        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile), ("rows.words", CudaFeatures.RowsWords),
+        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile), ("rows.words", CudaFeatures.RowsWords), ("rows.wide", CudaFeatures.RowsWide),
     ];
 
     /// <summary>
@@ -199,7 +199,7 @@ internal sealed record CudaDeviceLimits
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
         | (ptx >= 83 ? CudaFeatures.GraphLoop : 0)
-        | CudaFeatures.XWriters | CudaFeatures.GatedTile | CudaFeatures.RowsWords;
+        | CudaFeatures.XWriters | CudaFeatures.GatedTile | CudaFeatures.RowsWords | CudaFeatures.RowsWide;
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -611,9 +611,17 @@ internal enum CudaFeatures
     /// </summary>
     RowsWords = 1048576,
 
+    /// <summary>
+    /// Not an instruction: the generation lanes' wide form (PtxKernels.RowsForm.Wide: the words form over the integer lane's
+    /// wide reading, each thread's 8 contiguous values of a step, its codes of a plane in one load, the weights read where
+    /// they lie), offered beside the other few-row lanes and measured; every device has it where the reading holds. Without
+    /// it (IDRAK_CUDA_HIDE=rows.wide) the few rows' products take the other lanes alone.
+    /// </summary>
+    RowsWide = 2097152,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile | RowsWords,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile | RowsWords | RowsWide,
 }
 
 /// <summary>

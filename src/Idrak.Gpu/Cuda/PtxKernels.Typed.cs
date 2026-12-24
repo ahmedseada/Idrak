@@ -562,6 +562,45 @@ internal sealed partial class DescribedPlan
     /// <summary>Per step of 32 values, each chunk's factor group (one for a chunk of 32, the two halves' for 16).</summary>
     public int[][] NarrowGroups { get; private set; } = [];
 
+    /// <summary>
+    /// The integer lane's codes read wide (RowsForm.Wide): per step of 32 values, thread 0's fields of the 8 contiguous
+    /// values a thread takes (values 8t + 0 .. 7 for thread t), by plane; each plane's byte and bit offset of thread t's
+    /// fields from thread 0's in WideDeltaBytes and WideDeltaShifts. Empty where the codes have no wide reading (WideReason).
+    /// </summary>
+    public Field[][][] WideFields { get; private set; } = [];
+
+    /// <inheritdoc cref="WideFields"/>
+    public int[][] WideDeltaBytes { get; private set; } = [];
+
+    /// <inheritdoc cref="WideFields"/>
+    public int[][] WideDeltaShifts { get; private set; } = [];
+
+    // Why the integer lane's codes have no wide reading, where they have the narrow one.
+    private string? _wideReason = "the integer lane does not read the plan";
+
+    /// <summary>
+    /// Why the generation products over the integer lane's int8s read wide against x as it is (RowsForm.Wide: each thread's
+    /// 8 contiguous values of a step, its codes in one load a plane where they lie in 8 bytes) do not read the plan, or null
+    /// where they do: the words form's reading (<see cref="WordsReason"/>), its codes neither a codebook's entries nor a
+    /// plane of digits, each plane's fields following one offset a thread.
+    /// </summary>
+    public string? WideReason => WordsReason is { } words ? words : NarrowBook ? "a codebook's entries are read four values a word" : _wideReason;
+
+    /// <summary>The largest power of two (at most 16) dividing every thread's byte offset of a plane in the wide reading.</summary>
+    public int WideDeltaAlign(int plane)
+    {
+        int align = 16;
+        foreach (int d in WideDeltaBytes[plane])
+        {
+            while (align > 1 && d % align != 0)
+            {
+                align /= 2;
+            }
+        }
+
+        return align;
+    }
+
     // The integer lane's reading of the plan (NarrowChunk and the rest), or why it does not read it.
     private string? Narrow(int[] valueGroups)
     {
@@ -733,6 +772,20 @@ internal sealed partial class DescribedPlan
             {
                 return fragments;
             }
+
+            // The wide reading (RowsForm.Wide): thread t's values 8t + 0 .. 7 of each step.
+            var wideFields = new Field[steps][][];
+            var (wideBytes, wideShifts) = (new int[planes][], new int[planes][]);
+            for (int q = 0; q < planes; q++)
+            {
+                (wideBytes[q], wideShifts[q]) = (new int[4], new int[4]);
+            }
+
+            _wideReason = NarrowFragments(wideFields, wideBytes, wideShifts, steps, planes, FieldsOf, wide: true);
+            if (_wideReason is null)
+            {
+                (WideFields, WideDeltaBytes, WideDeltaShifts) = (wideFields, wideBytes, wideShifts);
+            }
         }
 
         // Each chunk's values share one factor group: of 32 where every step's do, else of 16.
@@ -769,7 +822,9 @@ internal sealed partial class DescribedPlan
     public int[]?[] NarrowRadixSets { get; private set; } = [];
 
     // The planes of bits' fields in the int8 fragments (Narrow): each step's values' fields and each plane's offset a thread.
-    private static string? NarrowFragments(Field[][][] fields, int[][] deltaBytes, int[][] deltaShifts, int steps, int planes, Func<int, Field[]> FieldsOf)
+    // `wide`: the wide reading's values (thread t's 8t + 0 .. 7 of each step, RowsForm.Wide), else the fragments' (4t + 0 .. 3,
+    // 16 + 4t + 0 .. 3).
+    private static string? NarrowFragments(Field[][][] fields, int[][] deltaBytes, int[][] deltaShifts, int steps, int planes, Func<int, Field[]> FieldsOf, bool wide = false)
     {
         // Each thread's offset of a plane's fields from thread 0's: one (byte, bit) pair for every field; else (a plane of
         // fields packed across bytes, as IQ1_S's 3-bit high bits in 16-bit words: +3 bits a thread for one value, +1 byte
@@ -786,11 +841,11 @@ internal sealed partial class DescribedPlan
             fields[s] = new Field[8][];
             for (int i = 0; i < 8; i++)
             {
-                int u = 32 * s + (i < 4 ? i : 12 + i);
+                int u = 32 * s + (wide || i < 4 ? i : 12 + i);
                 fields[s][i] = FieldsOf(u);
                 for (int t = 1; t < 4; t++)
                 {
-                    var other = FieldsOf(u + 4 * t);
+                    var other = FieldsOf(u + (wide ? 8 : 4) * t);
                     for (int p = 0; p < planes; p++)
                     {
                         int db = other[p].Byte - fields[s][i][p].Byte, ds = other[p].Shift - fields[s][i][p].Shift;
@@ -800,7 +855,7 @@ internal sealed partial class DescribedPlan
                         }
                         else if (bitDeltas[p][t] != 8 * db + ds)
                         {
-                            return $"plane {p}'s fields do not follow one offset a thread in the int8 fragments (step {s}, value {i}, thread {t})";
+                            return $"plane {p}'s fields do not follow one offset a thread in the int8 {(wide ? "wide reading" : "fragments")} (step {s}, value {i}, thread {t})";
                         }
                         else
                         {
@@ -1177,24 +1232,32 @@ internal static partial class PtxKernels
         /// chunk's minimum times the lane's sum of x there) into the row's sum. A generation lane of its own.
         /// </summary>
         Words,
+
+        /// <summary>
+        /// The words form over the integer lane's wide reading (DescribedPlan.WideFields): each thread takes 8 contiguous
+        /// values of a step (8t + 0 .. 7), its codes of a plane in one load where they lie in 8 bytes, and x's 8 values
+        /// contiguous; a thread's values one chunk's (its scale and minimum chosen by its place where a chunk is 16
+        /// values). Reading the weights where they lie only. A generation lane of its own.
+        /// </summary>
+        Wide,
     }
 
     /// <summary>The kinds of a rows product kernel in sizes of its own (its name's part, RowsKindSuffix): the plain and direct
     /// rows, a group's many and many direct, the two epilogues, and the generation forms plain and direct.</summary>
     internal enum RowsKind : byte
     {
-        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect, Words, WordsDirect,
+        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect, Words, WordsDirect, Wide, WideDirect,
     }
 
     /// <summary>The kinds RowsKind has.</summary>
-    internal const int RowsKinds = 12;
+    internal const int RowsKinds = 14;
 
     /// <summary>A rows kind's part of the kernel's name.</summary>
     internal static string RowsKindSuffix(RowsKind kind) => kind switch
     {
         RowsKind.Direct => "_direct", RowsKind.Many => "_many", RowsKind.ManyDirect => "_many_direct", RowsKind.Gated => "_gated", RowsKind.AddNorm => "_addnorm",
         RowsKind.Decode => "_decode", RowsKind.DecodeDirect => "_decode_direct", RowsKind.Dot => "_dot", RowsKind.DotDirect => "_dot_direct",
-        RowsKind.Words => "_words", RowsKind.WordsDirect => "_words_direct", _ => "",
+        RowsKind.Words => "_words", RowsKind.WordsDirect => "_words_direct", RowsKind.Wide => "_wide", RowsKind.WideDirect => "_wide_direct", _ => "",
     };
 
     /// <summary>The rows kind of a generation form, direct or not.</summary>
@@ -1203,11 +1266,12 @@ internal static partial class PtxKernels
         RowsForm.Decode => direct ? RowsKind.DecodeDirect : RowsKind.Decode,
         RowsForm.Dot => direct ? RowsKind.DotDirect : RowsKind.Dot,
         RowsForm.Words => direct ? RowsKind.WordsDirect : RowsKind.Words,
+        RowsForm.Wide => direct ? RowsKind.WideDirect : RowsKind.Wide,
         _ => direct ? RowsKind.Direct : RowsKind.Plain,
     };
 
     /// <summary>The kernel names' part of a rows form ("" for the default's).</summary>
-    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", RowsForm.Words => "_words", _ => "" };
+    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", RowsForm.Words => "_words", RowsForm.Wide => "_wide", _ => "" };
 
     // A generation module's head: the arch-specific target where it converts float4 pairs (ConvertFloat4: PTX 9.2), sm_80
     // where it copies by cp.async, sm_61 where it has dp4a, else sm_50.
@@ -1234,10 +1298,17 @@ internal static partial class PtxKernels
     internal static bool WordsReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.RowsWords) != 0 && p.WordsReason is null;
 
     /// <summary>
+    /// Whether the generation lanes' wide product (RowsForm.Wide: the words form over the integer lane's wide reading, the
+    /// weights read where they lie) reads the plan here (DescribedPlan.WideReason; IDRAK_CUDA_HIDE's rows.wide hides it:
+    /// CudaFeatures.RowsWide).
+    /// </summary>
+    internal static bool WideReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.RowsWide) != 0 && p.WideReason is null;
+
+    /// <summary>
     /// The generation module of a plan (few rows: DescribedRowCounts up to TypedGemvRows' last): the rows product in the
     /// decode form (RowsForm.Decode), the dp4a form (RowsForm.Dot) and the words form (RowsForm.Words), staged and reading
-    /// the weights where they lie, at the module's sizes (other sizes: DescribedRowsModule's kinds "_dot", "_decode",
-    /// "_words" and their "_direct"), where each reads the
+    /// the weights where they lie, and the wide form (RowsForm.Wide) reading them where they lie, at the module's sizes
+    /// (other sizes: DescribedRowsModule's kinds "_dot", "_decode", "_words", "_wide" and their "_direct"), where each reads the
     /// plan and fits <paramref name="sharedLimit"/>; with <paramref name="quant"/>, x's rounding to int8 (DescribedQuant:
     /// butterflies below sm_80) for a device whose described module has none. Null kernels where it has none.
     /// </summary>
@@ -1248,7 +1319,8 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific), wordsForm = WordsReads(p, features);
+            bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific), wordsForm = WordsReads(p, features),
+                wideForm = WideReads(p, features);
             var sb = new StringBuilder(GenerationHeader(header, dot, convert && decode, specific));
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
@@ -1262,12 +1334,12 @@ internal static partial class PtxKernels
             for (int r = 0; r < DescribedRowCounts.Length && DescribedRowCounts[r] <= TypedGemvRows[^1]; r++)
             {
                 int rows = DescribedRowCounts[r];
-                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode), (RowsForm.Words, wordsForm)])
+                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode), (RowsForm.Words, wordsForm), (RowsForm.Wide, wideForm)])
                 {
                     foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
                     {
                         int shared = DescribedRowsShared(p, align, rows, Epilogue.None, direct);
-                        if (!on || shared > sharedLimit)
+                        if (!on || shared > sharedLimit || form == RowsForm.Wide && !direct)
                         {
                             continue;
                         }
@@ -1277,6 +1349,7 @@ internal static partial class PtxKernels
                         {
                             RowsForm.Dot => direct ? DescribedRole.DotDirect : DescribedRole.Dot,
                             RowsForm.Words => direct ? DescribedRole.WordsDirect : DescribedRole.Words,
+                            RowsForm.Wide => DescribedRole.WideDirect,
                             _ => direct ? DescribedRole.DecodeDirect : DescribedRole.Decode,
                         }, r, shared);
                     }
@@ -1555,10 +1628,11 @@ internal static partial class PtxKernels
         t_asyncCopy = (features & CudaFeatures.AsyncCopy) != 0;
         try
         {
-            // A generation form's kind ("_dot", "_decode", "_words", each with its "_direct"): its head as the generation module's.
+            // A generation form's kind ("_dot", "_decode", "_words", "_wide", each with its "_direct"): its head as the generation module's.
             var form = kind.StartsWith(FormSuffix(RowsForm.Dot), StringComparison.Ordinal) ? RowsForm.Dot
                 : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode
-                : kind.StartsWith(FormSuffix(RowsForm.Words), StringComparison.Ordinal) ? RowsForm.Words : RowsForm.Float;
+                : kind.StartsWith(FormSuffix(RowsForm.Words), StringComparison.Ordinal) ? RowsForm.Words
+                : kind.StartsWith(FormSuffix(RowsForm.Wide), StringComparison.Ordinal) ? RowsForm.Wide : RowsForm.Float;
             bool convert = form == RowsForm.Decode && DecodeConverts(p, features, specific);
             var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n")
                 : GenerationHeader(header, form == RowsForm.Dot, convert, specific));
@@ -1683,6 +1757,9 @@ internal static partial class PtxKernels
 
         /// <summary>The generation module's (DescribedGenerationModule): the rows product's words form (RowsForm.Words), staged and direct.</summary>
         Words, WordsDirect,
+
+        /// <summary>The generation module's: the rows product's wide form (RowsForm.Wide), reading the weights where they lie.</summary>
+        WideDirect,
     }
 
     /// <summary>
@@ -2128,6 +2205,9 @@ internal static partial class PtxKernels
             _loads.Add((which, b, count, into));
             return (into, 0, wide);
         }
+
+        /// <summary>Bytes [b, b + count) of plane `plane` loaded now (at most 8), for the fields read after to take their parts of.</summary>
+        public void Hold(int plane, int b, int count) => _ = Bytes(plane, b, count);
 
         // A field's bits in a 32-bit register (a 64-bit field: its 64-bit register), sign-extended where `signed`.
         private string FieldBits(DescribedPlan.Field f, bool signed)
@@ -2923,8 +3003,9 @@ internal static partial class PtxKernels
         return (bytes, shifts, aligns);
     }
 
-    // The same in the integer lane's reading (NarrowDeltaBytes, NarrowDeltaShifts): the dp4a form's.
-    private static (string?[] Bytes, string?[] Shifts, int[] Align) DescribedNarrowDeltas(DescribedEmit e, DescribedPlan p, string t, int align)
+    // The same in the integer lane's reading (NarrowDeltaBytes, NarrowDeltaShifts): the dp4a form's; `wide`, its wide reading's
+    // (WideDeltaBytes, WideDeltaShifts: RowsForm.Wide).
+    private static (string?[] Bytes, string?[] Shifts, int[] Align) DescribedNarrowDeltas(DescribedEmit e, DescribedPlan p, string t, int align, bool wide = false)
     {
         int planes = p.Description.Planes.Count;
         var bytes = new string?[planes];
@@ -2932,9 +3013,9 @@ internal static partial class PtxKernels
         var aligns = new int[planes];
         for (int q = 0; q < planes; q++)
         {
-            bytes[q] = e.OfThread(t, p.NarrowDeltaBytes[q]);
-            shifts[q] = e.OfThread(t, p.NarrowDeltaShifts[q]);
-            aligns[q] = Math.Min(Math.Min(align, 16), p.NarrowDeltaAlign(q));
+            bytes[q] = e.OfThread(t, (wide ? p.WideDeltaBytes : p.NarrowDeltaBytes)[q]);
+            shifts[q] = e.OfThread(t, (wide ? p.WideDeltaShifts : p.NarrowDeltaShifts)[q]);
+            aligns[q] = Math.Min(Math.Min(align, 16), wide ? p.WideDeltaAlign(q) : p.NarrowDeltaAlign(q));
         }
 
         return (bytes, shifts, aligns);
@@ -3144,10 +3225,15 @@ internal static partial class PtxKernels
     private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
         bool direct = false, RowsSizes? rowsSizes = null, RowsForm form = RowsForm.Float, bool convert = false, bool experts = false)
     {
-        bool dot = form == RowsForm.Dot, words = form == RowsForm.Words, narrowRead = dot || words;
+        bool dot = form == RowsForm.Dot, wideRead = form == RowsForm.Wide, words = form == RowsForm.Words || wideRead, narrowRead = dot || words;
         if (form != RowsForm.Float && (many || epilogue != Epilogue.None || p.Wide))
         {
             throw new ArgumentException("The generation forms are of the plain product of a plan read in float32.", nameof(form));
+        }
+
+        if (wideRead && !direct)
+        {
+            throw new ArgumentException("The wide form reads the weights where they lie.", nameof(form));
         }
 
         if (experts && (form != RowsForm.Float || many || epilogue == Epilogue.AddNorm))
@@ -3364,9 +3450,9 @@ internal static partial class PtxKernels
         e.L($"mul.lo.u32 {ring}, {warp}, {weights * stages * stageBytes};");
         e.L($"add.u32 {ring}, {ring}, {smem};");
         e.L($"add.u32 {ring}, {ring}, {tables};");
-        var (deltaByte, deltaShift, planeAlign) = narrowRead ? DescribedNarrowDeltas(e, p, t, align) : DescribedDeltas(e, p, t, align);
+        var (deltaByte, deltaShift, planeAlign) = narrowRead ? DescribedNarrowDeltas(e, p, t, align, wideRead) : DescribedDeltas(e, p, t, align);
         var (within, factorWithin) = narrowRead ? ((string?)null, new string?[p.Factors.Length]) : DescribedWithin(e, p, t);
-        int[]? narrowShift = narrowRead ? [.. p.NarrowDeltaShifts.Select(d => d.Max())] : null;
+        int[]? narrowShift = narrowRead ? [.. (wideRead ? p.WideDeltaShifts : p.NarrowDeltaShifts).Select(d => d.Max())] : null;
 
         // The dp4a form: the codebook's global array and the thread's place in an entry (NarrowBook), lane t = 0 (the one
         // that adds a chunk's minimum term), the digits' planes' stride (m · p_kp bytes) and the scales' rows' (ms floats).
@@ -3429,7 +3515,7 @@ internal static partial class PtxKernels
 
         // x's bytes a value at the thread's k; its first value of a step (2t of 16; the dp4a form's 4t of 32). The dp4a
         // form's places of the pattern block being read (DotPlaces).
-        int xb = dot ? 1 : eb, firstShift = narrowRead ? 2 : 1;
+        int xb = dot ? 1 : eb, firstShift = wideRead ? 3 : narrowRead ? 2 : 1;
         string[] xsAt = [], xsumAt = [];
         string[][] xDigit = [];
 
@@ -3888,7 +3974,8 @@ internal static partial class PtxKernels
 
                 for (int half = 0; half < 2; half++)
                 {
-                    e.L($"ld.global.nc.v4.f32 {{{xs[r][4 * half]}, {xs[r][4 * half + 1]}, {xs[r][4 * half + 2]}, {xs[r][4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + 16 * half)}];");
+                    // (the wide reading's 8 values are contiguous: 8t + 0 .. 7; the fragments' 4t + 0 .. 3 and 16 + 4t ..)
+                    e.L($"ld.global.nc.v4.f32 {{{xs[r][4 * half]}, {xs[r][4 * half + 1]}, {xs[r][4 * half + 2]}, {xs[r][4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + (wideRead ? 4 : 16) * half)}];");
                 }
             }
 
@@ -3913,11 +4000,42 @@ internal static partial class PtxKernels
             // it decodes its codes and sums (x is read through L1 and L2, whose latency the products waited on).
             int steps = p.PatternValues / 32;
             var current = WordsX(0);
+
+            // The wide reading (RowsForm.Wide): a thread's 8 values lie in one chunk; where a chunk is 16 values, threads 2
+            // and 3 take the step's second.
+            string? upper = null;
+            if (wideRead && parts == 2)
+            {
+                upper = e.P();
+                e.L($"setp.ge.u32 {upper}, {t}, 2;");
+            }
+
             for (int s32 = 0; s32 < steps; s32++)
             {
                 var ahead = s32 + 1 < steps ? WordsX(s32 + 1) : null;
-                var fields = p.NarrowFields[s32];
+                var fields = wideRead ? p.WideFields[s32] : p.NarrowFields[s32];
                 var numbers = new string[8];
+                if (wideRead)
+                {
+                    // Each plane's bytes of the thread's 8 values in one load where they lie in 5 to 8 bytes (the words
+                    // below read their parts of it).
+                    for (int q = 0; q < fields[0].Length; q++)
+                    {
+                        int low = int.MaxValue, high = 0;
+                        foreach (var own in fields)
+                        {
+                            var f = own[q];
+                            low = Math.Min(low, f.Byte);
+                            high = Math.Max(high, f.Byte + (f.Shift + narrowShift![q] + f.Bits + 7) / 8);
+                        }
+
+                        if (high - low is > 4 and <= 8)
+                        {
+                            read.Hold(q, low, high - low);
+                        }
+                    }
+                }
+
                 for (int half = 0; half < 2; half++)
                 {
                     string word = DotWord(read, fields, half, s32), biased = e.B();
@@ -3950,13 +4068,32 @@ internal static partial class PtxKernels
                     }
                 }
 
+                if (upper is not null)
+                {
+                    // The wide reading's thread takes its chunk's factors: the step's first chunk's, or its second's.
+                    string chosen = e.F();
+                    e.L($"selp.f32 {chosen}, {scale[1]}, {scale[0]}, {upper};");
+                    scale = [chosen];
+                    if (minimum[0] is { } first && minimum[1] is { } second)
+                    {
+                        string min = e.F();
+                        e.L($"selp.f32 {min}, {second}, {first}, {upper};");
+                        minimum = [min];
+                    }
+                    else
+                    {
+                        minimum = [null];
+                    }
+                }
+
                 for (int r = 0; r < rows; r++)
                 {
                     var xs8 = current[r];
-                    for (int part = 0; part < parts; part++)
+                    for (int part = 0; part < scale.Length; part++)
                     {
-                        // The chunk's values among the lane's eight: all of them (a chunk of 32), else each half's four.
-                        int from = chunk == 32 ? 0 : 4 * part, count = chunk == 32 ? 8 : 4;
+                        // The chunk's values among the lane's eight: all of them (a chunk of 32, or the wide reading's), else
+                        // each half's four.
+                        int from = chunk == 32 || wideRead ? 0 : 4 * part, count = chunk == 32 || wideRead ? 8 : 4;
                         string partial = e.F();
                         e.L($"mul.rn.f32 {partial}, {numbers[from]}, {xs8[from]};");
                         for (int i = from + 1; i < from + count; i++)
