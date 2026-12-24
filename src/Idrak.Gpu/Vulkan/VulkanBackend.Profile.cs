@@ -208,13 +208,18 @@ internal sealed unsafe partial class VulkanBackend
         ProfileLine(string.Create(CultureInfo.InvariantCulture, $"pipeline\t{kernel.Name}\t{Us(us)}\t{callers}"));
     }
 
-    // A host event: a read or write of device memory (its bytes), a graph recorded or replayed (its commands).
+    // A host event: a read or write of device memory (its bytes), a graph recorded or replayed (its commands); a read with
+    // its callers (a read waits for the device: who asks for one is the question a trace answers).
     private static void ProfileEvent(string kind, long amount)
     {
-        if (s_profileFile is not null)
+        if (s_profileFile is null)
         {
-            ProfileLine(string.Create(CultureInfo.InvariantCulture, $"{kind}\t{amount}"));
+            return;
         }
+
+        string callers = kind != "read" ? "" : "\t" + string.Join(" < ", Environment.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Skip(3).Take(10).Select(f => f.Length > 140 ? f[..140] : f));                       // past StackTrace, this and the read
+        ProfileLine(string.Create(CultureInfo.InvariantCulture, $"{kind}\t{amount}{callers}"));
     }
 
     // Frees the trace's query pool (the backend's disposal), its lines written out.
