@@ -160,7 +160,8 @@ internal abstract partial class Tests
 
     // The tiled form over a float16 cache (attention_tiled_r{R}_h, GcnKernels.AttentionTiled.cs): each row's output against
     // the float64 reference over the values the cache holds, its log-sum-exp against the CPU's tiled attention over them;
-    // without a window, attention_decode_h's bits (a block a row); the same bits on two grids and wave orders.
+    // without a window, attention_decode_h's bits (a block a row); the same bits on two grids and wave orders. For heads up
+    // to 128 its split-rows form (attention_tiled_r{R}_hs) too, attention_tiled_r{R}_h's bits in every case.
     internal static void GcnHalfTiled(Device device)
     {
         _ = device;
@@ -177,7 +178,9 @@ internal abstract partial class Tests
             (19, 19, 300, 256, 0, 0f),                                            // the largest head
             (11, 11, 40, 24, 5, 0f),                                              // a window
             (9, 9, 30, 38, 0, 2f),                                                // a soft-cap
+            (17, 17, 260, 128, 0, 0f),                                            // the split-rows form's largest head, a row past 256 keys
         ];
+        int splitCases = 0;
         foreach (var (rph, steps, capacity, dim, window, softcap) in cases)
         {
             int rows = Heads * rph, position = capacity - steps;
@@ -188,9 +191,11 @@ internal abstract partial class Tests
             float[][] cpu = RowsOnCpu([q, HalfRounded(keys), HalfRounded(values), [position], new float[rows * dim], new float[rows]],
                 (b, s) => b.AttentionTiledKernel(s[0], s[1], s[2], s[3], s[4], s[5], Heads, rph, steps, capacity, dim, Scale, variant));
             float[][] inputs = [q, HalfWords(keys), HalfWords(values), [position], new float[rows * dim], new float[rows]];
-            foreach (int perBlock in GcnKernels.AttentionTiledRows)
+            var plainRuns = new Dictionary<string, float[][]>();
+            bool[] forms = dim <= GcnKernels.AttentionTiledSplitMaxDim ? [false, true] : [false];
+            foreach (var (perBlock, split) in GcnKernels.AttentionTiledRows.ToArray().SelectMany(perBlock => forms.Select(split => (perBlock, split))))
             {
-                string kernel = GcnKernels.AttentionTiledKernel(perBlock, half: true);
+                string kernel = split ? GcnKernels.AttentionTiledSplitKernel(perBlock) : GcnKernels.AttentionTiledKernel(perBlock, half: true);
                 int blocksPerHead = (rph + perBlock - 1) / perBlock, blocks = Heads * blocksPerHead;
                 foreach (var isa in AttentionIsas)
                 {
@@ -201,6 +206,20 @@ internal abstract partial class Tests
                     float[][] first = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (Math.Min(blocks, 2), 1), 1));
                     float[][] second = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (blocks, 1), 7));
                     RowsSameBits(first, second, what);
+                    string plainKey = $"{perBlock} {isa}";
+                    if (!split)
+                    {
+                        plainRuns[plainKey] = first;
+                    }
+                    else
+                    {
+                        splitCases++;
+                        foreach (int o in (int[])[4, 5])
+                        {
+                            Check(MemoryMarshal.AsBytes(first[o].AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(plainRuns[plainKey][o].AsSpan())),
+                                $"{what}: storage {o} differs from {GcnKernels.AttentionTiledKernel(perBlock, half: true)}'s bit for bit");
+                        }
+                    }
                     worst[kernel] = MathF.Max(worst.GetValueOrDefault(kernel), RowsCompare(reference, first[4], $"{what}, the output against the float64 reference"));
                     string lseKernel = $"{kernel} (log-sum-exp)";
                     worst[lseKernel] = MathF.Max(worst.GetValueOrDefault(lseKernel), RowsCompare(cpu[5], first[5], $"{what}, the log-sum-exp"));
@@ -218,6 +237,8 @@ internal abstract partial class Tests
             }
         }
 
+        int expected = cases.Count(c => c.Dim <= GcnKernels.AttentionTiledSplitMaxDim) * GcnKernels.AttentionTiledRows.Length * AttentionIsas.Length;
+        Check(splitCases == expected, $"the split-rows kernels ran {splitCases} cases, not the {expected} of the heads up to {GcnKernels.AttentionTiledSplitMaxDim} on each family");
         RowsReport(worst);
     }
 

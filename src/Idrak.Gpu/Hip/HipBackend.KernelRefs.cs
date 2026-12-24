@@ -7,12 +7,13 @@ internal sealed unsafe partial class HipBackend
 {
     // The kernels whose names an operation computes: the gate/up pair's and the experts' pair's of each activation, the
     // sampler of each form (GcnKernels.SamplerForm's order), the tiled attention of 2, 4 and 8 rows a block in turn (over a
-    // float32 cache, a float16 one, rows of bfloat16 and rows of int8 codes after their scale).
+    // float32 cache, a float16 one and its split-rows form, rows of bfloat16 and rows of int8 codes after their scale).
     private static readonly GcnKernelRef[] GatedKernels = [.. GcnKernels.GatedKinds.Select(name => new GcnKernelRef(name))];
     private static readonly GcnKernelRef[] ExpertGatedKernels = [.. GcnKernels.ExpertGatedKinds.Select(name => new GcnKernelRef(name))];
     private static readonly GcnKernelRef[] SamplerKernels = [Kernel.SampleRowsF32, Kernel.SampleCandidatesF32, Kernel.SampleCandidatesGreedyF32];
     private static readonly GcnKernelRef[] TiledKernels = [Kernel.AttentionTiledR2F32, Kernel.AttentionTiledR4F32, Kernel.AttentionTiledR8F32];
     private static readonly GcnKernelRef[] TiledHalfKernels = [Kernel.AttentionTiledR2H, Kernel.AttentionTiledR4H, Kernel.AttentionTiledR8H];
+    private static readonly GcnKernelRef[] TiledHalfSplitKernels = [Kernel.AttentionTiledR2Hs, Kernel.AttentionTiledR4Hs, Kernel.AttentionTiledR8Hs];
     private static readonly GcnKernelRef[] TiledBrainKernels = [Kernel.AttentionTiledR2Sb, Kernel.AttentionTiledR4Sb, Kernel.AttentionTiledR8Sb];
     private static readonly GcnKernelRef[] TiledCodesKernels = [Kernel.AttentionTiledR2S8, Kernel.AttentionTiledR4S8, Kernel.AttentionTiledR8S8];
 
@@ -49,6 +50,9 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef AttentionTiledR2H = new("attention_tiled_r2_h");
         internal static readonly GcnKernelRef AttentionTiledR4H = new("attention_tiled_r4_h");
         internal static readonly GcnKernelRef AttentionTiledR8H = new("attention_tiled_r8_h");
+        internal static readonly GcnKernelRef AttentionTiledR2Hs = new("attention_tiled_r2_hs");
+        internal static readonly GcnKernelRef AttentionTiledR4Hs = new("attention_tiled_r4_hs");
+        internal static readonly GcnKernelRef AttentionTiledR8Hs = new("attention_tiled_r8_hs");
         internal static readonly GcnKernelRef AttentionTiledR2Sb = new("attention_tiled_r2_sb");
         internal static readonly GcnKernelRef AttentionTiledR4Sb = new("attention_tiled_r4_sb");
         internal static readonly GcnKernelRef AttentionTiledR8Sb = new("attention_tiled_r8_sb");

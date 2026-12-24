@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using System.Numerics;
 
 namespace Idrak.Gpu.Hip;
 
@@ -23,6 +24,14 @@ namespace Idrak.Gpu.Hip;
 // two words (four values) a step of the dot products and a value's word and half for each thread's dimension, the sums in
 // float32 in attention_decode_h's order, so without a window its rows are attention_decode_h's bits. Heads even.
 //
+// attention_tiled_r{R}_hs ("split rows") is attention_tiled_r{R}_h for heads up to half the block (AttentionTiledSplitMaxDim):
+// phases 1 and 2 are the same (a key a thread, the same trees), and in phase 3, where a thread of the _h form owns one
+// dimension and the threads past the head have none, the block's halves take the rows apart: thread t of the first half
+// owns dimension t for the first R / 2 rows, thread t of the second half dimension t - 128 for the other R / 2. Each
+// (row, dimension) still adds the tile's keys in key order after the same rescale, so its sums, and its rows, are the
+// _h form's bits (attention_decode_h's without a window), with each thread's work in that phase halved. The halves are
+// whole waves, so no wave branches on them.
+//
 // attention_tiled_r{R}_sb and _s8 are the same over a cache of stored rows (GcnKernels.Stored.cs, HipBackend.Stored.cs):
 // rows of bfloat16 values two to a word (as the float16 cache's, each value widened as the high half of a float32), and
 // rows of int8 codes after their float32 scale (1 + dim / 4 words: the scale's word, then a word of four codes a step of
@@ -34,6 +43,7 @@ namespace Idrak.Gpu.Hip;
 // |------------------------|--------------------------------------------------------------------------------------|-------------------------------------|----------------------|-------|-------|
 // | attention_tiled_rR_f32 | q, keys, values, pos, y, lse; rph, steps, cap, dim, scale, window, softcap, bph, n   | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 8 / R |
 // | attention_tiled_rR_h   | as attention_tiled_rR_f32's (keys and values a float16 cache's words)                | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
+// | attention_tiled_rR_hs  | as attention_tiled_rR_h's (a head up to 128)                                         | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
 // | attention_tiled_rR_sb  | as attention_tiled_rR_f32's (keys and values rows of bfloat16 words)                 | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
 // | attention_tiled_rR_s8  | as attention_tiled_rR_f32's (keys and values rows of a scale and int8 codes)         | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 2 / R |
 //
@@ -53,6 +63,12 @@ internal static partial class GcnKernels
 
     /// <summary>The tiled attention kernel of <paramref name="rows"/> rows a block (2, 4 or 8), over a float32 cache or, with <paramref name="half"/>, a float16 one.</summary>
     internal static string AttentionTiledKernel(int rows, bool half = false) => AttentionTiledKernel(rows, half ? AttentionCache.Half16 : AttentionCache.Float32);
+
+    /// <summary>The largest head size the tiled attention's split-rows form takes (attention_tiled_r{R}_hs): one dimension a thread of half the block.</summary>
+    internal const int AttentionTiledSplitMaxDim = RowThreads / 2;
+
+    /// <summary>The split-rows tiled attention kernel over a float16 cache of <paramref name="rows"/> rows a block (2, 4 or 8): attention_tiled_r{R}_hs.</summary>
+    internal static string AttentionTiledSplitKernel(int rows) => AttentionTiledKernel(rows, AttentionCache.Half16) + "s";
 
     /// <summary>The tiled attention kernel of <paramref name="rows"/> rows a block (2, 4 or 8) over a cache of <paramref name="cache"/>'s rows.</summary>
     internal static string AttentionTiledKernel(int rows, AttentionCache cache)
@@ -84,11 +100,19 @@ internal static partial class GcnKernels
         return text.ToString();
     }
 
-    // Over a `cache` of stored rows, attention_tiled_r{R}_h, _sb or _s8 (see the file's remarks).
-    private static GcnKernelSource AttentionTiled(int rows, AttentionCache cache = AttentionCache.Float32)
+    // Over a `cache` of stored rows, attention_tiled_r{R}_h, _sb or _s8; with `split` (a float16 cache), attention_tiled_r{R}_hs
+    // (see the file's remarks).
+    private static GcnKernelSource AttentionTiled(int rows, AttentionCache cache = AttentionCache.Float32, bool split = false)
     {
+        if (split && cache != AttentionCache.Half16)
+        {
+            throw new ArgumentException("the split-rows form is the float16 cache's", nameof(split));
+        }
+
         bool pairs = cache is AttentionCache.Half16 or AttentionCache.Brain16, codes = cache == AttentionCache.Codes8, stored = pairs || codes;
-        var w = new RowWriter(AttentionTiledKernel(rows, cache), arrays: rows, extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
+        int held = split ? rows / 2 : rows;                                      // the rows a thread accumulates in phase 3
+        var w = new RowWriter(split ? AttentionTiledSplitKernel(rows) : AttentionTiledKernel(rows, cache), arrays: rows,
+            extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
         int weightsLds = w.ExtraLdsBase, queryLds = w.ExtraLdsBase + 4 * AttentionTile * rows;
         var a = w.Arguments(["q", "keys", "values", "pos", "y", "lse"], ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]);
         string dim = a.Scalar("dim"), scale = a.Scalar("scale"), softcap = a.Scalar("softcap"), rph = a.Scalar("rph"), window = a.Scalar("window");
@@ -120,8 +144,23 @@ internal static partial class GcnKernels
             s_sub_u32 {last}, {a.Scalar("cap")}, 1
             s_mul_i32 {capRow}, {a.Scalar("cap")}, {(codes ? rowWords : dim)}
             s_sub_u32 {lastDim}, {dim}, 1
-            v_min_u32_e32 {valueAt}, {lastDim}, {w.Tid}
             """);
+        // This thread's dimension in phase 3 and the output: its thread index, or with `split` its index within its half of
+        // the block (the second half's lanes take the rows from R / 2: `high`, whole waves), and the bytes of its output
+        // and of its rows' weights in LDS from the first row's.
+        string localDim = split ? w.V() : w.Tid, localDim4 = split ? w.V() : dimBytes, high = split ? w.SPair() : "", heldWeights = split ? w.V() : "";
+        if (split)
+        {
+            w.L($"""
+                v_and_b32_e32 {localDim}, 0x{AttentionTiledSplitMaxDim - 1:x}, {w.Tid}
+                v_lshlrev_b32_e32 {localDim4}, 2, {localDim}
+                v_lshrrev_b32_e32 {heldWeights}, {BitOperations.Log2((uint)AttentionTiledSplitMaxDim)}, {w.Tid}
+                v_cmp_ne_u32_e64 {high}, 0, {heldWeights}
+                v_lshlrev_b32_e32 {heldWeights}, {BitOperations.Log2((uint)(1024 * held))}, {heldWeights}
+                """);
+        }
+
+        w.L($"v_min_u32_e32 {valueAt}, {lastDim}, {localDim}");
         if (pairs)
         {
             // A head's rows of dim / 2 words (dim even); dimension d in word d / 2, its half d mod 2.
@@ -223,18 +262,23 @@ internal static partial class GcnKernels
         w.L($"s_or_b64 exec, exec, {inDim}");
         w.L($"s_barrier");
 
-        // Each row's running maximum, sum and accumulator (this thread's dimension).
+        // Each row's running maximum and sum, and the accumulator of each row this thread holds (its dimension; with `split`,
+        // the rows of its half: k, or R / 2 + k in the second half).
         var max = new string[rows];
         var sum = new string[rows];
-        var acc = new string[rows];
+        var acc = new string[held];
         for (int r = 0; r < rows; r++)
         {
-            (max[r], sum[r], acc[r]) = (w.V(), w.V(), w.V());
+            (max[r], sum[r]) = (w.V(), w.V());
             w.L($"""
                 v_mov_b32_e32 {max[r]}, {RowWriter.NegativeInfinity}
                 v_mov_b32_e32 {sum[r]}, 0
-                v_mov_b32_e32 {acc[r]}, 0
                 """);
+            if (r < held)
+            {
+                acc[r] = w.V();
+                w.L($"v_mov_b32_e32 {acc[r]}, 0");
+            }
         }
 
         string c0 = w.S();
@@ -482,13 +526,31 @@ internal static partial class GcnKernels
         w.L($"""
             s_mul_i32 {tileAt}, {c0}, {rowBytes}
             v_add_u32_e32 {o}, {tileAt}, {valueAt}
-            v_mov_b32_e32 {weightRead}, 0x{weightsLds:x}
             s_mov_b32 {j}, 0
             s_and_b32 {count4}, {count}, -4
             """);
-        for (int r = 0; r < rows; r++)
+        if (split)
         {
-            w.L($"v_mul_f32_e32 {acc[r]}, {acc[r]}, {alpha[r]}");
+            w.L($"v_add_u32_e32 {weightRead}, 0x{weightsLds:x}, {heldWeights}");
+        }
+        else
+        {
+            w.L($"v_mov_b32_e32 {weightRead}, 0x{weightsLds:x}");
+        }
+
+        string rowAlpha = split ? w.V() : "";
+        for (int k = 0; k < held; k++)
+        {
+            // A held row's rescale: its row's (with `split`, row R / 2 + k in the second half).
+            if (split)
+            {
+                w.L($"v_cndmask_b32_e64 {rowAlpha}, {alpha[k]}, {alpha[held + k]}, {high}");
+                w.L($"v_mul_f32_e32 {acc[k]}, {acc[k]}, {rowAlpha}");
+            }
+            else
+            {
+                w.L($"v_mul_f32_e32 {acc[k]}, {acc[k]}, {alpha[k]}");
+            }
         }
 
         w.Label(".Lt_acc");
@@ -516,12 +578,12 @@ internal static partial class GcnKernels
 
         string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
         int wFirst = AttentionFirst(weights);
-        for (int r = 0; r < rows; r++)
+        for (int k = 0; k < held; k++)
         {
-            w.L($"ds_read_b128 {weights}, {weightRead} offset:{1024 * r}");
+            w.L($"ds_read_b128 {weights}, {weightRead} offset:{1024 * k}");
             for (int e = 0; e < 4; e++)
             {
-                w.L($"v_fma_f32 {acc[r]}, %v{wFirst + e}, {vs[e]}, {acc[r]}");
+                w.L($"v_fma_f32 {acc[k]}, %v{wFirst + e}, {vs[e]}, {acc[k]}");
             }
         }
 
@@ -543,10 +605,10 @@ internal static partial class GcnKernels
             AttentionWidenPart(w, cache, v1, halfShift);
         }
 
-        for (int r = 0; r < rows; r++)
+        for (int k = 0; k < held; k++)
         {
-            w.L($"ds_read_b32 {w1}, {weightRead} offset:{1024 * r}");
-            w.L($"v_fma_f32 {acc[r]}, {w1}, {v1}, {acc[r]}");
+            w.L($"ds_read_b32 {w1}, {weightRead} offset:{1024 * k}");
+            w.L($"v_fma_f32 {acc[k]}, {w1}, {v1}, {acc[k]}");
         }
 
         w.L($"""
@@ -560,7 +622,8 @@ internal static partial class GcnKernels
         w.L($"s_branch .Lt_tile");
         w.Label(".Lt_tiles_end");
 
-        // Each row's output (the rows below rph) and its log-sum-exp, computed by every thread, stored by those of the head.
+        // Each row's output (the rows below rph) and its log-sum-exp, computed by every thread, stored by those of the head
+        // that hold the row (with `split`, the lanes of its half).
         string inverse = w.V(), output = w.V(), logSumExp = w.V(), dimSaved = w.SPair();
         for (int r = 0; r < rows; r++)
         {
@@ -572,12 +635,27 @@ internal static partial class GcnKernels
                 v_rcp_f32_e32 {inverse}, {sum[r]}
                 v_cmp_lt_f32_e32 vcc, 0, {sum[r]}
                 v_cndmask_b32_e32 {inverse}, 0, {inverse}, vcc
-                v_mul_f32_e32 {output}, {acc[r]}, {inverse}
+                v_mul_f32_e32 {output}, {acc[r % held]}, {inverse}
                 v_log_f32_e32 {logSumExp}, {sum[r]}
                 v_fma_f32 {logSumExp}, {logSumExp}, {ln2}, {max[r]}
-                v_cmp_gt_u32_e32 vcc, {dim}, {w.Tid}
+                v_cmp_gt_u32_e32 vcc, {dim}, {localDim}
+                """);
+            if (split)
+            {
+                // Row r is held by the second half's lanes from R / 2 on, by the first half's before.
+                if (r >= held)
+                {
+                    w.L($"s_and_b64 vcc, vcc, {high}");
+                }
+                else
+                {
+                    w.L($"s_andn2_b64 vcc, vcc, {high}");
+                }
+            }
+
+            w.L($"""
                 s_and_saveexec_b64 {dimSaved}, vcc
-                global_store_dword {dimBytes}, {output}, {outputs[r]}
+                global_store_dword {localDim4}, {output}, {outputs[r]}
                 s_or_b64 exec, exec, {dimSaved}
                 s_cmp_eq_u64 {lse}, 0
                 s_cbranch_scc1 .Lt_out{r}

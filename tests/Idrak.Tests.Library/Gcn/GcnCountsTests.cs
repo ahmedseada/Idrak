@@ -228,7 +228,8 @@ internal abstract partial class Tests
             CountsLine($"{kernel}, {TiledHeads} heads x {TiledRows} rows (causal), head {TiledDim}, {perBlock} rows a block ({isa}; per row x seen position x dimension)", causal, one);
         }
 
-        // The same over a float16 cache (its words as stored): attention_decode_h a block a row against attention_tiled_rR_h.
+        // The same over a float16 cache (its words as stored): attention_decode_h a block a row against attention_tiled_rR_h
+        // and its split-rows form attention_tiled_rR_hs.
         float[][] TiledHalf()
         {
             float[][] inputs = Tiled();
@@ -241,11 +242,13 @@ internal abstract partial class Tests
         CountsLine($"attention_decode_h as the tiled form, {TiledHeads} heads x {TiledRows} rows (causal), head {TiledDim}, a block a row ({isa}; per row x seen position x dimension)", causal, one);
         foreach (int perBlock in GcnKernels.AttentionTiledRows)
         {
-            string kernel = GcnKernels.AttentionTiledKernel(perBlock, half: true);
             int bph = TiledRows / perBlock;
-            _ = RowsOnGcn(TiledHalf(), (m, a) => one[0] = DecodingDispatch(kernel, isa, m, (TiledHeads * bph, 1, 1), 1, a[0], a[1], a[2], a[3], a[4], a[5], TiledRows, TiledRows,
-                TiledRows, TiledDim, Bits(0.125f), 0, 0, (ulong)bph, (ulong)(TiledHeads * bph)));
-            CountsLine($"{kernel}, {TiledHeads} heads x {TiledRows} rows (causal), head {TiledDim}, {perBlock} rows a block ({isa}; per row x seen position x dimension)", causal, one);
+            foreach (string kernel in (string[])[GcnKernels.AttentionTiledKernel(perBlock, half: true), GcnKernels.AttentionTiledSplitKernel(perBlock)])
+            {
+                _ = RowsOnGcn(TiledHalf(), (m, a) => one[0] = DecodingDispatch(kernel, isa, m, (TiledHeads * bph, 1, 1), 1, a[0], a[1], a[2], a[3], a[4], a[5], TiledRows, TiledRows,
+                    TiledRows, TiledDim, Bits(0.125f), 0, 0, (ulong)bph, (ulong)(TiledHeads * bph)));
+                CountsLine($"{kernel}, {TiledHeads} heads x {TiledRows} rows (causal), head {TiledDim}, {perBlock} rows a block ({isa}; per row x seen position x dimension)", causal, one);
+            }
         }
 
         // A decoding step's small kernels at a model of 2,048 values a row (16 query and 8 key/value heads of 128, a gated

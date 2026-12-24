@@ -151,7 +151,7 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
         int dim, float scale, AttentionVariant variant)
     {
         var cache = spans.Kernel == Kernel.AttentionSpansS8 ? GcnKernels.AttentionCache.Codes8 : GcnKernels.AttentionCache.Brain16;
-        Span<int> lanes = stackalloc int[GcnKernels.AttentionTiledRows.Length + 1];
+        Span<int> lanes = stackalloc int[2 * GcnKernels.AttentionTiledRows.Length + 1];
         int offered = OfferedLanes(cache, heads, rows, steps, capacity, dim, lanes);
         if (offered == 0 || lanes[offered - 1] < 2)
         {

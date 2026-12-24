@@ -35,7 +35,7 @@ internal abstract partial class Tests
         ("gcn kernels: stored cache: attention_tiled_r2/r4/r8_sb and _s8 (a block's rows sharing each tile of the rows as stored: bfloat16 values, int8 codes after their scale) equal a float64 reference over the values the rows hold (heads of 24, 40, 64 and 256, two query heads a cache row, rows of a head not a multiple of the block's, a window, a soft-cap; the log-sum-exp the CPU's tiled attention's over those values) and attention_spans_sb's and _s8's bits causal from the position without a window, the same bits on two grids and wave orders", GcnStoredTiled),
         ("gcn kernels: stored cache: attention_spans_sb and attention_spans_s8 equal a float64 reference over the values the rows hold (tables with grouped heads and an empty range, causal with a window and a cap, a position bias past some slots, three splits merged both ways), the same bits on two grids and wave orders", GcnStoredSpans),
         ("gcn kernels: stored cache: norm_rope_heads_h, norm_rope_heads_sb and norm_rope_heads_s8 (the fused heads' pass into a float16 cache, bfloat16 rows and int8 rows after their scale; heads of 40 and 520, norms and rotation or neither) write each key and value row as the cache's write rounds norm_rope_heads_f32's floats, bit for bit (ties, a zero row, a NaN row, an infinity), and its queries; the same bits on two grids and wave orders", GcnStoredNormRope),
-        ("gcn kernels: float16 cache: attention_tiled_r2/r4/r8_h (a block's rows sharing each tile of the cache's float16 words, widened in registers) equal a float64 reference over the values the cache holds (heads of 24, 38, 64 and 256, two query heads a cache head, rows of a head not a multiple of the block's, a window, a soft-cap; the log-sum-exp the CPU's tiled attention's over those values) and attention_decode_h bit for bit without a window, the same bits on two grids and wave orders", GcnHalfTiled),
+        ("gcn kernels: float16 cache: attention_tiled_r2/r4/r8_h (a block's rows sharing each tile of the cache's float16 words, widened in registers) and, for heads up to 128, their split-rows form attention_tiled_r2/r4/r8_hs (the block's halves taking the rows apart in the values' pass) equal a float64 reference over the values the cache holds (heads of 24, 38, 64, 128 and 256, two query heads a cache head, rows of a head not a multiple of the block's, a window, a soft-cap; the log-sum-exp the CPU's tiled attention's over those values) and attention_decode_h bit for bit without a window, the split-rows form the _h form's bit for bit in every case, the same bits on two grids and wave orders", GcnHalfTiled),
         ("gcn kernels: float16 cache: attention_spans_h equals a float64 reference over the values the cache holds: tables of ranges (grouped heads, two tables, an empty range, a soft-cap), causal from the position (a window and a cap), a position bias (slots past its columns: none), three splits merged both ways; the same bits on two grids and wave orders", GcnHalfSpans),
     ];
 
@@ -143,7 +143,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = AttentionAndShapes.Select(k => k.Name).ToArray();
-        Check(names.Length == 35 && names.Distinct().Count() == names.Length, $"35 attention, shape, stored-cache and conversion kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 38 && names.Distinct().Count() == names.Length, $"38 attention, shape, stored-cache and conversion kernels, each once: {string.Join(", ", names)}");
         var vgprs = new List<(string Name, GcnIsaVersion Isa, int Vgprs)>();
         foreach (string name in names)
         {
@@ -157,7 +157,8 @@ internal abstract partial class Tests
                 bool rows = name is "attention_decode_f32" or "attention_spans_f32" or "attention_decode_h" or GcnKernels.AttentionDecodeDeepName or "attention_spans_h" or "attention_spans_sb"
                     or "attention_spans_s8";
                 int tiled = name.StartsWith("attention_tiled_r", StringComparison.Ordinal) ? name["attention_tiled_r".Length] - '0' : 0;
-                bool named = tiled == 0 || Enum.GetValues<GcnKernels.AttentionCache>().Any(cache => GcnKernels.AttentionTiledKernel(tiled, cache) == name);
+                bool named = tiled == 0 || Enum.GetValues<GcnKernels.AttentionCache>().Any(cache => GcnKernels.AttentionTiledKernel(tiled, cache) == name)
+                    || GcnKernels.AttentionTiledSplitKernel(tiled) == name;
                 int lds = rows ? GcnKernels.AttentionLdsBytes : tiled > 0 ? GcnKernels.AttentionTiledLdsBytes(tiled) : name == "kv_write_s8" ? GcnKernels.StoredWriteLdsBytes : 0;
                 Check(code.LdsBytes == lds && named,
                     $"{name} ({isa}): {code.LdsBytes} bytes of LDS ({lds}: {(rows ? "the reductions, a tile's weights and the query" : tiled > 0 ? "a row's reductions, tile weights and query" : "none")})");

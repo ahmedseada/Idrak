@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
 using Idrak;
 using Idrak.Abstraction.Devices;
 using Idrak.Generation;
@@ -1044,8 +1045,9 @@ internal abstract partial class Tests
                 }
             }
 
-            // The same prompt over a float16 cache: attention_tiled_r{R}_h against attention_decode_h, keyed apart (flag 8);
-            // with IDRAK_HIP_HIDE's attention.tiled.h no tiled pass (the caller decodes, as before).
+            // The same prompt over a float16 cache: attention_tiled_r{R}_h and its split-rows form attention_tiled_r{R}_hs against
+            // attention_decode_h, keyed apart (flag 8, and 32 where the split lanes are offered); with IDRAK_HIP_HIDE's
+            // attention.tiled.h no tiled pass (the caller decodes, as before), with attention.tiled.hs no split lane.
             if (device.Backend.SupportsHalfKeyValues(dim))
             {
                 using var halfCache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
@@ -1064,10 +1066,13 @@ internal abstract partial class Tests
                 }
                 else
                 {
-                    var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, false, default, GcnKernels.AttentionCache.Half16);
+                    bool split = !HipBackend.TiledHalfSplitHidden && dim <= GcnKernels.AttentionTiledSplitMaxDim;
+                    var key = HipBackend.PromptLaneKey(heads, rowsPerHead, capacity, dim, false, default, GcnKernels.AttentionCache.Half16, split);
+                    int[] offered = split ? [1, 2, 4, 8, HipBackend.SplitLaneBase + 2, HipBackend.SplitLaneBase + 4, HipBackend.SplitLaneBase + 8] : [1, 2, 4, 8];
                     float[] first = HalfPrompt() ?? throw new InvalidOperationException("no tiled pass over the float16 cache");
                     double measured = RelativeRms(first, halved);
-                    Check(hip.Tuning.TryKnown(key, [1, 2, 4, 8], out int chosen), "a prompt's lane over a float16 cache: known after its first call (measured, or kept in the cache folder)");
+                    Check(hip.Tuning.TryKnown(key, offered, out int chosen),
+                        $"a prompt's lane over a float16 cache: known after its first call (measured, or kept in the cache folder), among {string.Join(",", offered)}");
                     long count = Backend.TuningMeasurements;
                     double again = RelativeRms(HalfPrompt()!, halved);
                     Check(Backend.TuningMeasurements == count, "a prompt's lane over a float16 cache: read again without measuring");
@@ -1078,13 +1083,24 @@ internal abstract partial class Tests
                         HipBackend.ForcedAttentionRows = rows;
                         try
                         {
-                            double error = RelativeRms(HalfPrompt()!, halved);
+                            float[] plain = HalfPrompt()!;
+                            double error = RelativeRms(plain, halved);
                             lines.Add($"prompt, float16 cache: {rows} rows a block forced: {error:E2} (stored)");
                             Check(error <= 1e-5, $"a prompt over a float16 cache at {rows} rows a block: {error:E2} from the float64 reference over the cache as stored");
+                            if (split && rows >= 2)
+                            {
+                                // The split-rows kernel at those rows: attention_tiled_r{R}_h's bits.
+                                HipBackend.ForcedAttentionSplit = true;
+                                float[] halves = HalfPrompt()!;
+                                lines.Add($"prompt, float16 cache: {rows} rows a block, split rows forced: {RelativeRms(halves, halved):E2} (stored)");
+                                Check(MemoryMarshal.AsBytes(halves.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(plain.AsSpan())),
+                                    $"a prompt over a float16 cache at {rows} rows a block: attention_tiled_r{rows}_hs differs from attention_tiled_r{rows}_h bit for bit");
+                            }
                         }
                         finally
                         {
                             HipBackend.ForcedAttentionRows = HipRowsSetting;
+                            HipBackend.ForcedAttentionSplit = false;
                         }
                     }
                 }
