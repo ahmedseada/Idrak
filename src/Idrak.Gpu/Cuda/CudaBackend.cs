@@ -665,11 +665,19 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // A hint the driver may refuse (an older device).
     private static void OneCarveout(IntPtr function, int percent) => _ = cuFuncSetAttribute(function, FunctionAttributePreferredSharedMemoryCarveout, percent);
 
-    // Loads a module and keeps it for the dispose (LoadImage does the loading).
+    // Loads a module and keeps it for the dispose: through the CUDA kernel cache where it is on (LoadThroughCache), else the
+    // driver's own compile (LoadImage). With IDRAK_TUNE_LOG, each load's size, way and time.
     private IntPtr LoadModule(string ptx, string what = "the Idrak kernels")
     {
         long before = DriverFree();                                       // the module's load, toward the reserve's floor
-        IntPtr module = LoadImage(ptx, what);
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        IntPtr module = LoadThroughCache(ptx, out string how) is { } kept ? kept : LoadImage(ptx, what);
+        if (LogTuning)
+        {
+            Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"idrak cuda module {what}: {ptx.Length / 1024.0:F0} KiB of PTX {how} in {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms on thread {Environment.CurrentManagedThreadId}"));
+        }
+
         DriverTook(before);
         lock (_modules)
         {
@@ -677,6 +685,89 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         return module;
+    }
+
+    // The cubins this process keeps (ComputeResources.CudaParallelCompile: IDRAK_CUDA_KERNEL_CACHE's folder, or none).
+    private static readonly CudaKernelCache s_kernelCache = CudaKernelCache.FromEnvironment();
+
+    // A module through the CUDA kernel cache (ComputeResources.CudaParallelCompile): the cubin kept for its PTX, this device
+    // and driver where one is (one the driver refuses deleted and compiled again), else the PTX compiled by the driver's
+    // linker on this thread (others' at once on theirs: one context compiles one module at a time through the driver's own
+    // compile, its linker on every thread that calls it) and kept. Null where the cache is off or the linker refuses the
+    // text: the driver's own compile then loads it, or says why it cannot. `how`: which way, for the log.
+    private IntPtr? LoadThroughCache(string ptx, out string how)
+    {
+        how = "compiled by the driver";
+        if (!ComputeResources.CudaParallelCompile || s_kernelCache.Folder is null)
+        {
+            return null;
+        }
+
+        string target = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"sm_{_computeMajor}{_computeMinor}");
+        string key = CudaKernelCache.Key(ptx, $"{_deviceName}; {target}", $"CUDA {_driverVersion}; {TuningCache.DriverRelease()}");
+        if (s_kernelCache.Load(key, target) is { } kept)
+        {
+            if (LoadCubin(kept) is { } cached)
+            {
+                how = "loaded from the kernel cache";
+                return cached;
+            }
+
+            s_kernelCache.Delete(key, target);                            // the driver refused it: compiled again
+        }
+
+        if (Link(ptx) is not { } cubin || LoadCubin(cubin) is not { } module)
+        {
+            return null;
+        }
+
+        s_kernelCache.Store(key, target, cubin);
+        how = "compiled by the driver's linker";
+        return module;
+    }
+
+    // A cubin loaded on the current context, or null where the driver refuses it.
+    private static IntPtr? LoadCubin(byte[] cubin)
+    {
+        fixed (byte* p = cubin)
+        {
+            return cuModuleLoadData(out IntPtr module, p) == 0 ? module : null;
+        }
+    }
+
+    // `ptx` compiled by the driver's linker into a cubin on the current context, or null where it refuses the text (the
+    // driver's own compile then says why).
+    private static byte[]? Link(string ptx)
+    {
+        const int LogSize = 16 * 1024;
+        byte[] image = Encoding.ASCII.GetBytes(ptx + "\0");
+        byte[] errors = new byte[LogSize];
+        int* options = stackalloc int[] { JitErrorLogBuffer, JitErrorLogBufferSizeBytes };
+        fixed (byte* p = image, log = errors, name = "module\0"u8)
+        {
+            void** values = stackalloc void*[] { log, (void*)LogSize };
+            if (cuLinkCreate_v2(2, options, values, out IntPtr state) != 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                if (cuLinkAddData_v2(state, JitInputPtx, p, (nuint)image.Length, name, 0, null, null) != 0
+                    || cuLinkComplete(state, out IntPtr cubin, out nuint size) != 0 || size == 0 || size > (nuint)Array.MaxLength)
+                {
+                    return null;
+                }
+
+                var code = GC.AllocateUninitializedArray<byte>((int)size);
+                new ReadOnlySpan<byte>((void*)cubin, (int)size).CopyTo(code);
+                return code;
+            }
+            finally
+            {
+                _ = cuLinkDestroy(state);
+            }
+        }
     }
 
     private static IntPtr LoadImage(string ptx, string what)

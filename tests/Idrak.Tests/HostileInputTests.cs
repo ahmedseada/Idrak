@@ -28,6 +28,7 @@ internal abstract partial class DesktopTests : Tests
         ("cli images: through a proxy an https image URL goes by a tunnel to the address checked (CONNECT to it, never a second lookup); a proxy's refusal names its status; a plain http URL through a proxy and any URL under RefuseThroughProxy are refused; serve's --refuse-proxied-image-urls and IDRAK_SERVE_REFUSE_PROXIED_IMAGE_URLS set it", d => { CpuOnly(d); ImageUrlProxyTunnel(); }),
         ("gguf: a hostile header fails naming the cause before anything is sized by it: too many dimensions, a duplicate tensor name, a tensor count or a string longer than the file", d => { CpuOnly(d); GgufHostileHeaders(); }),
         ("hip cache: a kept code object carries its hash; one changed on disk, cut short or without a hash is refused, deleted and named, never loaded", d => { CpuOnly(d); HipCacheTampered(); }),
+        ("cuda cache: a kept cubin carries its hash; one changed on disk, cut short or without a hash is refused, deleted and named, never loaded; its key changes with the PTX, the device and the driver; IDRAK_CUDA_KERNEL_CACHE=0 keeps none; past its size the least recently written go (CudaKernelCache)", d => { CpuOnly(d); CudaCacheKept(); }),
         ("matmul bias: a weight that is not a matrix (rank 1) takes MatMul's path and its shape message, not an index error; a matrix weight gives x·w + bias", MatMulBiasShapes),
     ];
 
@@ -225,6 +226,60 @@ internal abstract partial class DesktopTests : Tests
 
             string? longName = Refusal("long-name", HostileGguf(1, w => { w.Write(1UL << 20); w.Write("abc"u8); }));
             Check(longName is not null && longName.Contains("a string of 1048576 bytes", StringComparison.Ordinal), $"a name longer than the file is refused naming its length: {longName ?? "opened"}");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void CudaCacheKept()
+    {
+        string folder = TempFolder();
+        try
+        {
+            var cache = new Idrak.Gpu.Cuda.CudaKernelCache(folder);
+            string key = Idrak.Gpu.Cuda.CudaKernelCache.Key(".version 8.0\n.target sm_80\n", "device; sm_80", "CUDA 13000; 1.0");
+            Check(key != Idrak.Gpu.Cuda.CudaKernelCache.Key(".version 8.0\n.target sm_86\n", "device; sm_80", "CUDA 13000; 1.0")
+                  && key != Idrak.Gpu.Cuda.CudaKernelCache.Key(".version 8.0\n.target sm_80\n", "other; sm_80", "CUDA 13000; 1.0")
+                  && key != Idrak.Gpu.Cuda.CudaKernelCache.Key(".version 8.0\n.target sm_80\n", "device; sm_80", "CUDA 13010; 1.0"),
+                "the key changes with the PTX, the device and the driver");
+            byte[] code = [.. Enumerable.Range(0, 1000).Select(i => (byte)(i * 11))];
+            cache.Store(key, "sm_80", code);
+            string path = cache.PathOf(key, "sm_80")!;
+            Check(cache.Load(key, "sm_80") is { } back && back.SequenceEqual(code) && cache.LastRefusal is null && new FileInfo(path).Length > code.Length
+                  && Path.GetFileName(path).StartsWith("sm_80-", StringComparison.Ordinal) && path.EndsWith(".cubin", StringComparison.Ordinal),
+                $"a stored cubin comes back, kept with its hash: {path}");
+
+            byte[] kept = File.ReadAllBytes(path);
+            kept[^1] ^= 0xFF;                                                    // one byte of the cubin changed on disk
+            File.WriteAllBytes(path, kept);
+            Check(cache.Load(key, "sm_80") is null && cache.LastRefusal is { } changed && changed.Contains("do not match", StringComparison.Ordinal)
+                  && changed.Contains(path, StringComparison.Ordinal) && !File.Exists(path), $"a changed cubin is refused naming the file, and deleted: {cache.LastRefusal}");
+
+            cache.Store(key, "sm_80", code);
+            File.WriteAllBytes(path, File.ReadAllBytes(path)[..10]);
+            Check(cache.Load(key, "sm_80") is null && cache.LastRefusal is not null && !File.Exists(path), $"a file cut short is refused and deleted: {cache.LastRefusal}");
+
+            File.WriteAllBytes(path, code);                                      // a cubin kept without its hash
+            Check(cache.Load(key, "sm_80") is null && cache.LastRefusal is { } bare && bare.Contains("no content hash", StringComparison.Ordinal) && !File.Exists(path),
+                $"a file without a hash is refused and deleted: {cache.LastRefusal}");
+
+            // Past its size the least recently written go: three cubins of 1000 bytes, kept to two's worth.
+            string[] keys = ["a", "b", "c"];
+            foreach (string k in keys)
+            {
+                cache.Store(k, "sm_80", code);
+                File.SetLastWriteTimeUtc(cache.PathOf(k, "sm_80")!, DateTime.UtcNow.AddMinutes(keys.AsSpan().IndexOf(k) - 10));
+            }
+
+            long left = cache.Trim(2 * (code.Length + 40) + 10);
+            Check(!File.Exists(cache.PathOf("a", "sm_80")!) && File.Exists(cache.PathOf("b", "sm_80")!) && File.Exists(cache.PathOf("c", "sm_80")!) && left <= 2 * (code.Length + 40) + 10,
+                $"trimmed to its size, the least recently written gone first ({left} bytes left)");
+
+            Check(Idrak.Gpu.Cuda.CudaKernelCache.DefaultFolder(name => name == "IDRAK_CUDA_KERNEL_CACHE" ? "0" : null) is null
+                  && Idrak.Gpu.Cuda.CudaKernelCache.DefaultFolder(name => name == "IDRAK_CACHE" ? folder : null) == Path.Combine(folder, "cuda", "kernels"),
+                "IDRAK_CUDA_KERNEL_CACHE=0 keeps none; by default it lives under the cache folder's cuda/kernels");
         }
         finally
         {

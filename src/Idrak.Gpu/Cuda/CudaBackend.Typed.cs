@@ -728,8 +728,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Loads the rows product's kernels in `sizes` that are not loaded yet side by side (each a module of its own, the
-    // driver's compiler on a thread of its own), as a measurement's candidates: one after another, their compiles took most
-    // of a model's first run (Q5_0, measuring every lane at its own sizes).
+    // driver's linker on a thread of its own: ComputeResources.CudaParallelCompile, on ComputeResources.CudaCompileThreads),
+    // as a measurement's candidates: one after another, their compiles took most of a model's first run (Q5_0, measuring
+    // every lane at its own sizes).
     private void PreloadRowsVariants(DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct,
         PtxKernels.RowsSizes[] sizes)
     {
@@ -742,7 +743,8 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        Parallel.ForEach(missing, z => RowsVariant(plan, align, pairs, rows, kind, z, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, z), parallel: true));
+        var parallelism = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, ComputeResources.CudaCompileThreads ?? ComputeResources.MaxCpuThreads) };
+        Parallel.ForEach(missing, parallelism, z => RowsVariant(plan, align, pairs, rows, kind, z, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, z), parallel: true));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

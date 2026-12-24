@@ -93,6 +93,27 @@ public static class ComputeResources
     public static TimeSpan? CpuPoolIdle { get; set; } = EnvironmentInt("IDRAK_CPU_POOL_IDLE_MS") is { } idle ? TimeSpan.FromMilliseconds(idle) : null;
 
     /// <summary>
+    /// Whether a CUDA device compiles its kernels' PTX through the driver's linker into code it keeps itself (the CUDA kernel
+    /// cache, IDRAK_CUDA_KERNEL_CACHE): the driver compiles one module at a time on a device's context, its linker on as
+    /// many threads at once as call it, so the modules a device loads together (a measurement's candidates) compile side by
+    /// side on <see cref="CudaCompileThreads"/>, and a later process loads the kept code without compiling. On by default;
+    /// false (IDRAK_CUDA_PARALLEL_COMPILE=0) loads the PTX through the driver's own compile and its cache, one at a time.
+    /// </summary>
+    public static bool CudaParallelCompile { get; set; } = Environment.GetEnvironmentVariable("IDRAK_CUDA_PARALLEL_COMPILE") is not ("0" or "false");
+
+    /// <summary>
+    /// How many of a CUDA device's kernel modules compile at once where it loads several together (<see cref="CudaParallelCompile"/>).
+    /// Null (the default): <see cref="MaxCpuThreads"/>; IDRAK_CUDA_COMPILE_THREADS sets it.
+    /// </summary>
+    public static int? CudaCompileThreads { get; set; } = EnvironmentInt("IDRAK_CUDA_COMPILE_THREADS");
+
+    /// <summary>
+    /// The most MiB the CUDA kernel cache keeps (the compiled code of <see cref="CudaParallelCompile"/>): past it, the least
+    /// recently written files go. 1024 by default (a model's kernels take tens of MiB); IDRAK_CUDA_KERNEL_CACHE_MB sets it.
+    /// </summary>
+    public static long CudaKernelCacheBytes { get; set; } = (EnvironmentInt("IDRAK_CUDA_KERNEL_CACHE_MB") is { } mib and > 0 ? mib : 1024) * 1048576L;
+
+    /// <summary>
     /// How long a size of a CUDA, Vulkan or HIP device's pool (its cached device blocks, and the pinned system blocks it keeps
     /// for reuse) stays cached with none of its blocks taken or given back before they go back to the driver: a running
     /// model takes and gives back its sizes every step, so they stay; a released model's, and sizes never taken again, go

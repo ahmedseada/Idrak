@@ -141,6 +141,25 @@ internal static unsafe partial class CudaDriver
     public static partial int cuModuleLoadDataEx(out IntPtr module, byte* image, uint numOptions, int* options, void** optionValues);
 
     [LibraryImport(Library)]
+    public static partial int cuModuleLoadData(out IntPtr module, byte* image);
+
+    // The driver's linker: PTX compiled into a cubin on the calling thread (several threads at once on one context).
+    [LibraryImport(Library)]
+    public static partial int cuLinkCreate_v2(uint numOptions, int* options, void** optionValues, out IntPtr state);
+
+    [LibraryImport(Library)]
+    public static partial int cuLinkAddData_v2(IntPtr state, int type, byte* data, nuint size, byte* name, uint numOptions, int* options, void** optionValues);
+
+    [LibraryImport(Library)]
+    public static partial int cuLinkComplete(IntPtr state, out IntPtr cubin, out nuint size);
+
+    [LibraryImport(Library)]
+    public static partial int cuLinkDestroy(IntPtr state);
+
+    /// <summary>CU_JIT_INPUT_PTX: cuLinkAddData's input kind for PTX text.</summary>
+    public const int JitInputPtx = 1;
+
+    [LibraryImport(Library)]
     public static partial int cuModuleGetFunction(out IntPtr function, IntPtr module, byte* name);
 
     /// <summary>The offset and size of a kernel's parameter <paramref name="index"/>; CUDA_ERROR_INVALID_VALUE past its last (CUDA 12.4 drivers on).</summary>
