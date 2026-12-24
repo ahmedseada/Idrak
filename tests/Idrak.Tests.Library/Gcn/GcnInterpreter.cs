@@ -82,15 +82,17 @@ internal sealed record GcnDispatch
 /// <summary>
 /// The instructions a run executed by class (summed over its waves): vector memory (global and flat loads, stores and
 /// atomics), scalar memory (s_load), LDS (ds_*, the lane permutes included), s_waitcnt and s_barrier; the evidence of a
-/// kernel's cost the interpreter can give (rules 80-83), per element of a kernel's work.
+/// kernel's cost the interpreter can give (rules 80-83), per element of a kernel's work. VectorWaits: the waits that
+/// retired a vector memory operation still in flight (vmcnt's, ISA 12's loadcnt), each a memory round trip its wave waited on.
 /// </summary>
 // MemoryRounds: the waits that waited on a vector memory operation issued since the wave's last such wait, summed over the
 // waves: each one a memory latency the wave sits through in turn (a wait for loads issued together with one already waited
 // for is not one), so a loop that waits for each step's loads counts every step, loads issued a batch ahead once a batch.
-internal readonly record struct GcnCounts(long VectorMemory, long ScalarMemory, long Lds, long Waits, long Barriers, long MemoryRounds = 0)
+internal readonly record struct GcnCounts(long VectorMemory, long ScalarMemory, long Lds, long Waits, long Barriers, long MemoryRounds = 0, long VectorWaits = 0)
 {
     public static GcnCounts operator +(GcnCounts a, GcnCounts b) =>
-        new(a.VectorMemory + b.VectorMemory, a.ScalarMemory + b.ScalarMemory, a.Lds + b.Lds, a.Waits + b.Waits, a.Barriers + b.Barriers, a.MemoryRounds + b.MemoryRounds);
+        new(a.VectorMemory + b.VectorMemory, a.ScalarMemory + b.ScalarMemory, a.Lds + b.Lds, a.Waits + b.Waits, a.Barriers + b.Barriers, a.MemoryRounds + b.MemoryRounds,
+            a.VectorWaits + b.VectorWaits);
 }
 
 /// <summary>What a run did: the instructions its waves executed (and by class), its waves and its workgroups.</summary>
@@ -261,7 +263,7 @@ internal sealed partial class GcnMachine
     private ulong random;
     private long instructions;
     private readonly byte[] classes;
-    private long vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds;
+    private long vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits;
 
     // Completion counters (rule 86's signalling, never sums): per atomic address, the workgroups that released their
     // global stores to it (every one retired by a wait before the atomic) and how many store records existed then; and
@@ -394,7 +396,7 @@ internal sealed partial class GcnMachine
             }
         }
 
-        return new GcnRunResult(instructions, Group * waveCount, Group, new GcnCounts(vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds));
+        return new GcnRunResult(instructions, Group * waveCount, Group, new GcnCounts(vectorMemory, scalarMemory, ldsOps, waits, barriers, memoryRounds, vectorWaits));
     }
 
     private void Validate()
@@ -1139,6 +1141,7 @@ internal sealed partial class GcnMachine
     /// <summary>s_wait_loadcnt (ISA 12): the loads and atomics with a return complete in order; the oldest beyond <paramref name="loads"/> are done.</summary>
     internal void WaitLoads(GcnWave wave, int loads)
     {
+        vectorWaits += wave.VmQueue.Count > loads ? 1 : 0;
         CountRound(wave, wave.VmQueue.Count - loads);
         while (wave.VmQueue.Count > loads)
         {
@@ -1201,6 +1204,7 @@ internal sealed partial class GcnMachine
     /// </summary>
     internal void Wait(GcnWave wave, int vm, int lgkm)
     {
+        vectorWaits += wave.VmQueue.Count > vm ? 1 : 0;
         CountRound(wave, wave.VmQueue.Count - vm);
         while (wave.VmQueue.Count > vm)
         {

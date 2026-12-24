@@ -30,13 +30,14 @@ internal sealed unsafe partial class HipBackend
     // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), a prompt's fused gate/up tiles of
     // each activation, wide then narrow (GcnKernels.TileGated.cs, HipBackend.TileGated.cs), then the few-row forms with
     // their loads issued ahead (StagedWays a form, each form's for the round's loads at once, then each form's for a block
-    // ahead).
+    // ahead), and the few-row forms reading a periodic plan 16 bytes at a time (HipBackend.RowsQuads.cs: 16 places a form,
+    // SplitForms forms).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
         DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
         DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedTilePipedLane = DescribedXDigitsKernel + 1, DescribedTilePiped2Lane = DescribedTilePipedLane + 1,
         DescribedTileGatedFirst = DescribedTilePiped2Lane + 1, DescribedStagedFirst = DescribedTileGatedFirst + 8,
-        DescribedKernelSlots = DescribedStagedFirst + 2 * SplitForms * StagedWays;
+        DescribedQuadFirst = DescribedStagedFirst + 2 * SplitForms * StagedWays, DescribedKernelSlots = DescribedQuadFirst + 16 * SplitForms;
 
     // A few-row form's ways with its loads issued ahead: 64 · (1 the round's loads at once, 2 a block ahead) + 16 · (0 a lane
     // a pattern, else 1 + the split's index in GcnKernels.DescribedSplits) + the place; StagedWays slots a form and kind.
@@ -52,7 +53,7 @@ internal sealed unsafe partial class HipBackend
     internal static bool RowsAheadHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "rows.ahead");
 
     // Whether `lane` (a slot) is a few-row form's with its loads issued ahead.
-    private static bool IsStagedLane(int lane) => lane >= DescribedStagedFirst;
+    private static bool IsStagedLane(int lane) => lane >= DescribedStagedFirst && lane < DescribedQuadFirst;
 
     /// <summary>Whether IDRAK_HIP_HIDE's "tile.piped" leaves the pipelined tile out of the stored products' candidates (tests set it).</summary>
     internal static bool TilePipedHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "tile.piped");
@@ -82,12 +83,13 @@ internal sealed unsafe partial class HipBackend
     private const int SplitPlain = 0, SplitMany = 1, SplitGated = 3, SplitAddNorm = 7, SplitExperts = 8, SplitExpertsGated = 9, SplitForms = 13, FormSplitSlots = 48;
 
     // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's and a digits lane's too.
-    private static int RowsPlace(int lane) => lane >= DescribedStagedFirst ? (lane - DescribedStagedFirst) % 16 : lane >= DescribedDigitsFirst ? lane - DescribedDigitsFirst
+    private static int RowsPlace(int lane) => lane >= DescribedQuadFirst ? (lane - DescribedQuadFirst) % 16 : lane >= DescribedStagedFirst ? (lane - DescribedStagedFirst) % 16 : lane >= DescribedDigitsFirst ? lane - DescribedDigitsFirst
         : lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
 
     // A few-row form's way: its place (below 16: a lane a pattern), or 16 + 16 · the split's index in GcnKernels.DescribedSplits
-    // + the place (a pattern shared); of the plain kernel's lane `lane` (DescribedLanes', not the tile).
-    private static int Way(int lane) => lane >= DescribedSplitFirst ? 16 + lane - DescribedSplitFirst : lane;
+    // + the place (a pattern shared), or QuadWays + the place (the fields read 16 bytes at a time); of the plain kernel's lane
+    // `lane` (DescribedLanes', not the tile).
+    private static int Way(int lane) => IsQuadLane(lane) ? QuadWays + (lane - DescribedQuadFirst) % 16 : lane >= DescribedSplitFirst ? 16 + lane - DescribedSplitFirst : lane;
 
     // The lists a product's choice reads on every call (DescribedState.Lists), each made once a lane class (LaneClass): the
     // plain product's lanes (DescribedLanes), the few-row forms' ways (FormWays), a group's candidates (GroupCandidates),
@@ -169,6 +171,11 @@ internal sealed unsafe partial class HipBackend
             int ahead = kind == StagedRound ? GcnKernels.RowsAheadRound : GcnKernels.RowsAheadBlock;
             foreach (int way in ways)
             {
+                if (way >= QuadWays)
+                {
+                    continue;                                              // a periodic plan's 16-byte reading: not with loads ahead
+                }
+
                 int place = way % 16, splitAt = way < 16 ? 0 : (way - 16) / 16 + 1, split = splitAt == 0 ? 1 : GcnKernels.DescribedSplits[splitAt - 1];
                 if (place < 4 && GcnKernels.DescribedRowsAheadOffered(plan, 1, split, ahead))
                 {
@@ -279,8 +286,10 @@ internal sealed unsafe partial class HipBackend
         return (batches.Count > 0 ? string.Join("; ", batches) : null, least == long.MaxValue ? 0 : least);
     }
 
-    // The slot of a form's kernel at way `way`: below 16 its own slots' (`single` its place 0's), else the form's split slots'.
-    private static int FormSlot(int single, int form, int way) => way < 16 ? single + way : way < StagedWays ? DescribedSplitFirst + FormSplitSlots * form + way - 16
+    // The slot of a form's kernel at way `way`: below 16 its own slots' (`single` its place 0's), from QuadWays the form's
+    // quads slots', below StagedWays the form's split slots', else its staged slots'.
+    private static int FormSlot(int single, int form, int way) => way < 16 ? single + way : way >= QuadWays ? DescribedQuadFirst + 16 * form + way - QuadWays
+        : way < StagedWays ? DescribedSplitFirst + FormSplitSlots * form + way - 16
         : DescribedStagedFirst + StagedWays * ((way / StagedWays - 1) * SplitForms + form) + way % StagedWays;
 
     // A staged slot's kernel (a few-row form with its loads issued ahead; `rows`, `lanes`: its place's): the plain kernel, the
@@ -524,6 +533,11 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
+        for (int l = 0; QuadsOffered(plan) && l < lanes.Length; l++)
+        {
+            list.Add(FormSlot(0, SplitPlain, QuadWays + 4 * r + l));      // a periodic plan's fields 16 bytes at a time (HipBackend.RowsQuads.cs)
+        }
+
         for (int l = 0; digits && plan is { DigitsReadable: true } && m <= rows[^1] && l < lanes.Length; l++)
         {
             list.Add(DescribedDigitsFirst + 4 * r + l);
@@ -744,6 +758,7 @@ internal sealed unsafe partial class HipBackend
                     DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
                     DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
                     DescribedTilePiped2Lane => GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads),
+                    >= DescribedQuadFirst => QuadSource(plan, lane, rows, lanes),
                     >= DescribedStagedFirst => StagedSource(plan, lane, rows, lanes),
                     >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
                     >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
@@ -1213,8 +1228,10 @@ internal sealed unsafe partial class HipBackend
             GcnFunction? made = null;
             try
             {
-                int place = way % 16, split = way < 16 ? 1 : GcnKernels.DescribedSplits[way / 16 - 1];
-                var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber, split);
+                bool quads = way >= QuadWays;
+                int place = way % 16, split = way < 16 || quads ? 1 : GcnKernels.DescribedSplits[way / 16 - 1];
+                var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber, split,
+                    quads);
                 var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
                 made = LoadGcn(target =>
                 {

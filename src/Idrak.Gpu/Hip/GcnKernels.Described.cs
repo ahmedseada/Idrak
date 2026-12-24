@@ -62,10 +62,11 @@ internal static partial class GcnKernels
 
     /// <summary>
     /// The name of <paramref name="plan"/>'s few-row kernel of <paramref name="rows"/> rows of x and <paramref name="lanes"/>
-    /// lanes a row, a pattern shared by <paramref name="split"/> of them (1: a lane a pattern).
+    /// lanes a row, a pattern shared by <paramref name="split"/> of them (1: a lane a pattern); <paramref name="quads"/>: a
+    /// periodic plan's fields read 16 bytes at a time, its factors once a row (GcnKernels.RowsQuads.cs).
     /// </summary>
-    internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes, int split = 1, int ahead = 0) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}");
+    internal static string DescribedRowsName(HipTypePlan plan, int rows, int lanes, int split = 1, int ahead = 0, bool quads = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_rows_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}{QuadsSuffix(quads)}");
 
     // A few-row form's name's part for a pattern shared by `split` lanes ("" for a lane a pattern).
     private static string SplitSuffix(int split) => split > 1 ? string.Create(CultureInfo.InvariantCulture, $"_s{split}") : "";
@@ -117,29 +118,30 @@ internal static partial class GcnKernels
     ];
 
     /// <summary>The name of <paramref name="plan"/>'s grouped kernel of <paramref name="products"/> weights (a pattern shared by <paramref name="split"/> lanes).</summary>
-    internal static string DescribedManyName(HipTypePlan plan, int rows, int lanes, int products, int split = 1, int ahead = 0) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_many{products}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}");
+    internal static string DescribedManyName(HipTypePlan plan, int rows, int lanes, int products, int split = 1, int ahead = 0, bool quads = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_many{products}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}{QuadsSuffix(quads)}");
 
     /// <summary>The name of <paramref name="plan"/>'s gate/up pair kernel of activation <paramref name="activation"/> (a pattern shared by <paramref name="split"/> lanes).</summary>
-    internal static string DescribedGatedName(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, int ahead = 0) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}");
+    internal static string DescribedGatedName(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, int ahead = 0, bool quads = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_gated{activation}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{AheadSuffix(ahead)}{QuadsSuffix(quads)}");
 
     /// <summary>
     /// The few-row kernel of <paramref name="plan"/> (see the file's header); <paramref name="split"/> over 1: a pattern
     /// shared by that many of a row's lanes (DescribedSplitOffered), lane t of them decoding its runs of four values
-    /// (HipTypePlan.SplitSteps), so neighbouring lanes read neighbouring words of the pattern and of x;
+    /// (HipTypePlan.SplitSteps), so neighbouring lanes read neighbouring words of the pattern and of x; <paramref name="quads"/>:
+    /// a periodic plan's fields read 16 bytes at a time and its factors once a row (DescribedQuadsOffered), the same bits;
     /// <paramref name="ahead"/>: its loads issued ahead (<see cref="RowsAheadBlock"/> or <see cref="RowsAheadRound"/>; 0 as
     /// needed), its sums the same bits.
     /// </summary>
-    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes, int split = 1, int ahead = 0) => RowsKernel(plan, rows, lanes, 1, -1, split, ahead);
+    internal static GcnKernelSource DescribedRowsKernel(HipTypePlan plan, int rows, int lanes, int split = 1, int ahead = 0, bool quads = false) => RowsKernel(plan, rows, lanes, 1, -1, split, ahead, quads);
 
     /// <summary>
     /// The grouped few-row kernel of <paramref name="plan"/>: <paramref name="products"/> (2 or 3) weights of one type over
     /// one x in one launch, the blocks below b1 the first weight's rows, then the second's and the third's, each output the
     /// few-row kernel's of the same rows, lanes, <paramref name="split"/> and <paramref name="ahead"/>, bit for bit.
     /// </summary>
-    internal static GcnKernelSource DescribedManyKernel(HipTypePlan plan, int rows, int lanes, int products, int split = 1, int ahead = 0) =>
-        products is 2 or 3 ? RowsKernel(plan, rows, lanes, products, -1, split, ahead)
+    internal static GcnKernelSource DescribedManyKernel(HipTypePlan plan, int rows, int lanes, int products, int split = 1, int ahead = 0, bool quads = false) =>
+        products is 2 or 3 ? RowsKernel(plan, rows, lanes, products, -1, split, ahead, quads)
             : throw new ArgumentOutOfRangeException(nameof(products), products, "A group of 2 or 3 weights.");
 
     /// <summary>
@@ -148,12 +150,12 @@ internal static partial class GcnKernels
     /// <paramref name="split"/> and <paramref name="ahead"/>) and hidden = act(gate) · up as GatedActivation computes it
     /// (<paramref name="activation"/>: 0 SiLU, 1 tanh GELU, 2 ReLU, 3 tanh · sigmoid; PointwiseWriter.Gated's sequence).
     /// </summary>
-    internal static GcnKernelSource DescribedGatedKernel(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, int ahead = 0) =>
-        activation is >= 0 and < 4 ? RowsKernel(plan, rows, lanes, 2, activation, split, ahead) : throw new ArgumentOutOfRangeException(nameof(activation), activation, "0 to 3.");
+    internal static GcnKernelSource DescribedGatedKernel(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, int ahead = 0, bool quads = false) =>
+        activation is >= 0 and < 4 ? RowsKernel(plan, rows, lanes, 2, activation, split, ahead, quads) : throw new ArgumentOutOfRangeException(nameof(activation), activation, "0 to 3.");
 
     // The few-row kernels (see the file's header): one weight (products 1), a group of weights in one launch (2 or 3, the
     // blocks partitioned among them), or the gate/up pair (activation 0 to 3: both weights' rows by each lane).
-    private static GcnKernelSource RowsKernel(HipTypePlan plan, int rows, int lanes, int products, int activation, int split = 1, int ahead = 0)
+    private static GcnKernelSource RowsKernel(HipTypePlan plan, int rows, int lanes, int products, int activation, int split = 1, int ahead = 0, bool quads = false)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
         {
@@ -167,8 +169,8 @@ internal static partial class GcnKernels
 
         bool grouped = products > 1, gated = activation >= 0;
         int sets = gated ? 2 : 1;                                          // the sums a lane keeps for each row of x
-        var w = new ProductWriter(gated ? DescribedGatedName(plan, rows, lanes, activation, split, ahead)
-            : grouped ? DescribedManyName(plan, rows, lanes, products, split, ahead) : DescribedRowsName(plan, rows, lanes, split, ahead));
+        var w = new ProductWriter(gated ? DescribedGatedName(plan, rows, lanes, activation, split, ahead, quads)
+            : grouped ? DescribedManyName(plan, rows, lanes, products, split, ahead, quads) : DescribedRowsName(plan, rows, lanes, split, ahead, quads));
         // Each wave's own LDS: `sets · rows` rows of 128 floats (the tree's lanes past the stride read the upper half, never written).
         w.Head(grouped ? DescribedManyArguments : DescribedArguments, DescribedThreads, lds: 4 * sets * rows * 128 * 4, workgroupIds: 2);
         string m = w.Scalar("m"), k = w.Scalar("k"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
@@ -238,7 +240,7 @@ internal static partial class GcnKernels
 
         string rowOffset = w.V();
         w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
-        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0, split, ahead);
+        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0, split, ahead, quads);
 
         // The row's first lane stores its sums (and the pair's act(gate) · up), the rows of W below n and of x below m.
         string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair();
@@ -288,13 +290,21 @@ internal static partial class GcnKernels
     // `ahead` over 0: each block of four values' W words (UnitReader.PreloadValue) and x issued that many blocks before its
     // decode (RowsAheadRound: every block of the round before the first is decoded), so a lane's loads are in flight
     // together; the decodes and the products in the same order: the same bits.
+    // `quads` (a periodic plan, DescribedQuadsOffered): each pattern's fields read 16 bytes at a time, and each weight's
+    // factors (the row's, Fixed) read once before its rounds and handed to each round's reader: the same instructions on the
+    // same words, so the same bits.
     private static string[,] RowsProduct(IGcnText w, HipTypePlan plan, int rows, int lanes, string[] weights, string tables, string[] xRows, string rowOffset,
-        string units, string part, string lane, string wave, int lds, int split = 1, int ahead = 0)
+        string units, string part, string lane, string wave, int lds, int split = 1, int ahead = 0, bool quads = false)
     {
         int sets = weights.Length, shift = BitOperations.Log2((uint)lanes);
         if (split > 1 && !DescribedSplitOffered(plan, lanes, split))
         {
             throw new ArgumentException($"No described few-row form of {lanes} lanes a row sharing a pattern among {split} of them for this type.");
+        }
+
+        if (quads && (split > 1 || !DescribedQuadsOffered(plan)))
+        {
+            throw new ArgumentException("No described few-row form reading this type's fields 16 bytes at a time (a periodic plan's, a lane a pattern).");
         }
 
         int[]? steps = split > 1 ? plan.SplitSteps(split) : null;
@@ -359,6 +369,8 @@ internal static partial class GcnKernels
 
         for (int s = 0; s < sets; s++)
         {
+            // The weight's factors of the row, once (quads).
+            string?[]? rowFactors = quads ? new UnitReader(w, temps, plan, weights[s], tables, rowOffset, rowOffset).FixedNumbers() : null;
             string u = w.V(), round = w.S(), valid = w.SPair(), whole = w.SPair(), at = w.V(), head = w.NewLabel(), end = w.NewLabel();
             w.L($"s_mov_b32 {round}, 0");
             w.L($"v_mov_b32_e32 {u}, {firstPattern}");
@@ -387,7 +399,7 @@ internal static partial class GcnKernels
                 regions = new SplitRegions(laneOffsets, laneShifts!, mostWords);
             }
 
-            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset, regions);
+            var reader = new UnitReader(w, temps, plan, weights[s], tables, offset, rowOffset, regions, quads, rowFactors);
             if (ahead > 0)
             {
                 RowsBlocksAhead(w, temps, plan, rows, xRows, xOffset, reader, split, ahead, valid, whole, acc, s);
@@ -576,8 +588,8 @@ internal static partial class GcnKernels
     /// The name of <paramref name="plan"/>'s residual and norm pass (its gain's type's number where the gain is kept as a
     /// type: <paramref name="gainKey"/>, 0 none; a pattern shared by <paramref name="split"/> lanes).
     /// </summary>
-    internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes, int gainKey = 0, int split = 1) =>
-        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.NamePart}_m{rows}_l{lanes}{(gainKey != 0 ? $"_g{gainKey:x8}" : "")}{SplitSuffix(split)}");
+    internal static string DescribedAddNormName(HipTypePlan plan, int rows, int lanes, int gainKey = 0, int split = 1, bool quads = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"described_addnorm_{plan.NamePart}_m{rows}_l{lanes}{(gainKey != 0 ? $"_g{gainKey:x8}" : "")}{SplitSuffix(split)}{QuadsSuffix(quads)}");
 
     /// <summary>
     /// The residual and norm pass of <paramref name="plan"/> (Backend.StoredMatMulAddRmsNorm, few rows: m at most
@@ -589,7 +601,7 @@ internal static partial class GcnKernels
     /// type's number <paramref name="gainKey"/>) is read through it in registers (ElementRead's load, then its float32 made
     /// before use; a table type's table at gaintables): the same bits as the pass over the gain's float32 values.
     /// </summary>
-    internal static GcnKernelSource DescribedAddNormKernel(HipTypePlan plan, int rows, int lanes, ElementRead? gain = null, int gainKey = 0, int split = 1)
+    internal static GcnKernelSource DescribedAddNormKernel(HipTypePlan plan, int rows, int lanes, ElementRead? gain = null, int gainKey = 0, int split = 1, bool quads = false)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes))
         {
@@ -597,7 +609,7 @@ internal static partial class GcnKernels
         }
 
         int productLds = 4 * rows * 128 * 4;
-        var w = new RowWriter(DescribedAddNormName(plan, rows, lanes, gain is null ? 0 : gainKey, split), arrays: 1, extraLds: productLds + 16);
+        var w = new RowWriter(DescribedAddNormName(plan, rows, lanes, gain is null ? 0 : gainKey, split, quads), arrays: 1, extraLds: productLds + 16);
         var a = w.Arguments(DescribedAddNormPointers, DescribedAddNormScalars);
         var text = new RowText(w);
         string m = a.Scalar("m"), n = a.Scalar("n"), k = a.Scalar("k"), units = a.Scalar("units"), rowBytes = a.Scalar("rowbytes");
@@ -627,7 +639,7 @@ internal static partial class GcnKernels
 
         string rowOffset = w.V();
         w.L($"v_mul_lo_u32 {rowOffset}, {readRow}, {rowBytes}");
-        var acc = RowsProduct(text, plan, rows, lanes, [a.Pointer("w")], tables, xRows, rowOffset, units, part, lane, wave, w.ExtraLdsBase, split);
+        var acc = RowsProduct(text, plan, rows, lanes, [a.Pointer("w")], tables, xRows, rowOffset, units, part, lane, wave, w.ExtraLdsBase, split, quads: quads);
 
         // The row's first lane stores y and sum = residual + y, the rows of W below n and of x below m.
         string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair(), columnBytes = w.V();
@@ -740,8 +752,8 @@ internal static partial class GcnKernels
     }
 
     /// <summary>The name of <paramref name="plan"/>'s stored experts' kernel (a pair's of activation <paramref name="activation"/>, else −1; a pattern shared by <paramref name="split"/> lanes).</summary>
-    internal static string DescribedExpertsName(HipTypePlan plan, int rows, int lanes, int activation, int split = 1) => string.Create(CultureInfo.InvariantCulture,
-        $"described_experts{(activation >= 0 ? $"_gated{activation}" : "")}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}");
+    internal static string DescribedExpertsName(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, bool quads = false) => string.Create(CultureInfo.InvariantCulture,
+        $"described_experts{(activation >= 0 ? $"_gated{activation}" : "")}_{plan.NamePart}_m{rows}_l{lanes}{SplitSuffix(split)}{QuadsSuffix(quads)}");
 
     /// <summary>
     /// The products of a mixture's experts kept as <paramref name="plan"/>'s type over rows grouped by expert (the
@@ -751,7 +763,7 @@ internal static partial class GcnKernels
     /// rows, lanes and <paramref name="split"/> over just those rows, bit for bit), a pair's both weights and act(gate) · up as GatedActivation computes it
     /// (<paramref name="activation"/> 0 to 3; −1 the product alone).
     /// </summary>
-    internal static GcnKernelSource DescribedExpertsKernel(HipTypePlan plan, int rows, int lanes, int activation, int split = 1)
+    internal static GcnKernelSource DescribedExpertsKernel(HipTypePlan plan, int rows, int lanes, int activation, int split = 1, bool quads = false)
     {
         if (!plan.Readable || !DescribedRows.Contains(rows) || !DescribedLanes.Contains(lanes) || activation is < -1 or > 3)
         {
@@ -760,7 +772,7 @@ internal static partial class GcnKernels
 
         bool pair = activation >= 0;
         int sets = pair ? 2 : 1, slot = pair ? 16 : 8;
-        var w = new ProductWriter(DescribedExpertsName(plan, rows, lanes, activation, split));
+        var w = new ProductWriter(DescribedExpertsName(plan, rows, lanes, activation, split, quads));
         w.Head(DescribedExpertArguments(pair), DescribedThreads, lds: 4 * sets * rows * 128 * 4, workgroupIds: 3, loadDwords: DescribedExpertTable / 4);
         string k = w.Scalar("k"), n = w.Scalar("n"), units = w.Scalar("units"), rowBytes = w.Scalar("rowbytes");
         string xBase = w.Pointer("x"), yBase = w.Pointer("y"), tables = w.Pointer("tables");
@@ -820,7 +832,7 @@ internal static partial class GcnKernels
             xRows[i] = w.Strided(xBase, r, k);
         }
 
-        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0, split);
+        var acc = RowsProduct(new ProductText(w), plan, rows, lanes, weights, tables, xRows, rowOffset, units, part, lane, wave, 0, split, quads: quads);
         string stores = w.SPair(), inRange = w.SPair(), saved = w.SPair(), skip = w.NewLabel();
         w.L($"v_cmp_eq_u32_e64 {stores}, 0, {part}");
         w.L($"v_cmp_gt_u32_e64 {inRange}, {n}, {column}");
@@ -1440,6 +1452,10 @@ internal static partial class GcnKernels
         // holds: the pattern starts on a whole word); 0 where its words are loaded one at a time.
         private readonly int _quads;
 
+        // A periodic plan's fields read 16 bytes at a time (`quads`, DescribedQuadsOffered): `_runs` runs of four words from
+        // word `_runFirst` of the pattern (its fields' words and no other, so nothing past the row is read); none: -1, 0.
+        private readonly int _runFirst = -1, _runs;
+
         // A split lane's code fields (HipTypePlan.SplitSteps): field index j's words read from its region (SplitRegions),
         // each word loaded once a region, and where the region starts within a word each word joined with the next at the
         // lane's bit, once; null for a lane that reads its pattern itself.
@@ -1455,12 +1471,20 @@ internal static partial class GcnKernels
         /// A reader of the pattern whose first byte is <paramref name="offset"/> (a register) bytes past
         /// <paramref name="weights"/>, of the unit whose first byte is <paramref name="unitOffset"/> (a periodic plan's
         /// factors count from it). <paramref name="regions"/>, for a lane of a split pattern: each code field index's
-        /// region (HipTypePlan.SplitSteps), the value asked being lane 0's place.
+        /// region (HipTypePlan.SplitSteps), the value asked being lane 0's place. <paramref name="quads"/>: a periodic plan's
+        /// fields read 16 bytes at a time (DescribedQuadsOffered); <paramref name="read"/>: the numbers of its Fixed factors
+        /// already read (FixedNumbers' of a reader of the unit), at each factor's index (the scales', then the minimums').
         /// </summary>
-        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, SplitRegions? regions = null)
+        public UnitReader(IGcnText w, Temps t, HipTypePlan plan, string weights, string tables, string offset, string unitOffset, SplitRegions? regions = null,
+            bool quads = false, string?[]? read = null)
         {
             (_w, _t, _plan, _weights, _tables, _offset, _unitOffset) = (w, t, plan, weights, tables, offset, unitOffset);
             _regions = regions;
+            if (quads)
+            {
+                (_runFirst, _runs) = FieldRuns(plan);
+            }
+
             // The bytes the pattern's fields and factors reach (a periodic plan's fields may start past its stride's first).
             int extent = plan.PatternBytes;
             foreach (var f in plan.Fields.SelectMany(v => v).Concat(plan.Scales.Concat(plan.Mins).Where(f => !f.Fixed).SelectMany(f => f.Chunks.SelectMany(c => c))))
@@ -1491,6 +1515,10 @@ internal static partial class GcnKernels
             {
                 _numbers[f] = new string?[1];
                 _numberChunk[f] = [-1];
+                if (factors[f].Fixed && factors[f].Number.Width == 1 && read?[f] is { } number)
+                {
+                    (_numbers[f][0], _numberChunk[f][0]) = (number, 0);    // the row's, read once before the rounds
+                }
             }
 
             if (!plan.WordPatterns)
@@ -1536,6 +1564,19 @@ internal static partial class GcnKernels
             if (_words[i] is { } known)
             {
                 return known;
+            }
+
+            if (i >= _runFirst && i < _runFirst + 4 * _runs)
+            {
+                // A periodic plan's run of four of its fields' words, loaded at once (each kept for the values that read it).
+                int first = _t.Quad(), at = _runFirst + (i - _runFirst) / 4 * 4;
+                _w.L($"global_load_dwordx4 %v[{first}:{first + 3}], {Near(_w, _offset, 4 * at, out int imm)}, {_weights}{ProductWriter.Offset(imm)}");
+                for (int j = 0; j < 4; j++)
+                {
+                    _words[at + j] = string.Create(CultureInfo.InvariantCulture, $"%v{first + j}");
+                }
+
+                return _words[i]!;
             }
 
             string word;
@@ -1779,6 +1820,26 @@ internal static partial class GcnKernels
             }
 
             return _numbers[f][0]!;
+        }
+
+        /// <summary>
+        /// The numbers of the plan's Fixed factors of one value a factor (the scales', then the minimums', at their indexes;
+        /// null for the others), read from the unit as the values read them, each in a register of its own: read once a row
+        /// and handed to each pattern's reader (its constructor's <c>read</c>).
+        /// </summary>
+        public string?[] FixedNumbers()
+        {
+            var factors = _plan.Scales.Concat(_plan.Mins).ToArray();
+            var numbers = new string?[factors.Length];
+            for (int f = 0; f < factors.Length; f++)
+            {
+                if (factors[f].Fixed && factors[f].Number.Width == 1)
+                {
+                    numbers[f] = FactorNumber(f, factors[f], 0);
+                }
+            }
+
+            return numbers;
         }
 
         /// <summary>
