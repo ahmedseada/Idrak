@@ -441,6 +441,7 @@ internal sealed unsafe partial class VulkanBackend
             {
                 DestroyBlock(_staging);
                 _staging = null;
+                _stagingFilled = 0;
             }
 
             (Dispatches, Submissions, Barriers) = (0, 0, 0);

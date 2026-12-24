@@ -132,6 +132,10 @@ internal sealed unsafe partial class VulkanBackend
         return
         [
             new("kernel width", string.Create(culture, $"{Width} ({WidthChoice})")),
+            new("storage memory", DescribeStorage()),
+            new("long-lived storages", _placed is { } placed
+                ? string.Create(culture, $"{StorageName(placed.Kind)}:{placed.Type} ({PlacementChoice}{(_placedFull ? "; it held no more: the rest with the other storages" : "")}), from {PlacedMinBytes >> 10:N0} KiB")
+                : $"with the other storages ({PlacementChoice})"),
             new("workgroup hand-off", HandOffChoice),
             new("subgroup sizes", string.Create(culture, $"{Facts.MinSubgroupSize}-{Facts.MaxSubgroupSize}, default {Facts.SubgroupSize}")),
             new("subgroup size control", SubgroupSizeControl

@@ -162,6 +162,19 @@ internal sealed class BenchCommand : Command
             try
             {
                 runDocument["device_name"] = run.Device.Name;
+                if (run.Device.Backend.Hardware.Facts is { Count: > 0 } facts)
+                {
+                    // What the device reports and chose (BackendHardware.Facts): its storage memory, where long-lived
+                    // tensors live, its kernel width and the like, as `idrak devices -v` lists them.
+                    var factsJson = new JsonObject();
+                    foreach (var fact in facts)
+                    {
+                        factsJson[fact.Key] = fact.Value;
+                    }
+
+                    runDocument["device_facts"] = factsJson;
+                }
+
                 var results = model is null ? BenchKernels(context, run, runDocument) : BenchModel(context, model, run, runDocument);
                 all.AddRange(results.Select(r => (label, r)));
                 runDocument["results"] = new JsonArray([.. results.Select(r => (JsonNode)ToJson(r, label))]);

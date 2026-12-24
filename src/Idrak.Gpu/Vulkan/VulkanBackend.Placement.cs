@@ -40,6 +40,13 @@ internal sealed unsafe partial class VulkanBackend : ILongLivedAllocations
     // The cached choice's name in the tuning file (after the device's TuningKey): a memory's name.
     internal const string LongLivedKey = "storage-memory/2/long-lived";
 
+    /// <summary>
+    /// The smallest long-lived storage placed in their own memory (bytes; IDRAK_VULKAN_WEIGHT_STORAGE_MIN_BYTES, default
+    /// 64 KiB): smaller ones (a norm's gains, a scale) gain nothing from the device's faster reads and the host may read
+    /// them, so they stay with the other storages, read in place where those are mapped.
+    /// </summary>
+    internal long PlacedMinBytes { get; } = BytesSetting("IDRAK_VULKAN_WEIGHT_STORAGE_MIN_BYTES") ?? 64 << 10;
+
     /// <summary>How the long-lived storages' memory was chosen (the device's summary).</summary>
     internal string PlacementChoice { get; private set; } = "with the other storages";
 

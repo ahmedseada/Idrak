@@ -259,6 +259,7 @@ internal sealed partial class VulkanBackend
                 {
                     DestroyBlock(_staging);
                     _staging = null;
+                    _stagingFilled = 0;
                 }
             }
         }

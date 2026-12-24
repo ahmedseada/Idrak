@@ -12,7 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] VulkanPlacementGroup =
     [
         ("vulkan placement: long-lived storages take the measured memory the device reads fastest (an integrated device's unmapped staging over its mapped host-cached memory), memories within 3 % of it a tie re-timed head to head (a discrete card's device-local memory, mapped and not), none of their own where that is the other storages' memory or nothing was measured; IDRAK_VULKAN_WEIGHT_STORAGE names one where the device offers it (same: with the other storages), else the measured choice", VulkanPlacementChoice),
-        ("vulkan placement: on the device: storages made in a long-lived scope live in the long-lived memory (mapped or not as it is) and others in the storages' own, each kind's freed blocks reused only by its own kind; a storage's values and a stored product's outputs (a few rows and a prompt's) the same bits wherever the weight lives; a setting naming a memory the device does not offer is said; on Vulkan devices", VulkanPlacementOnDevice),
+        ("vulkan placement: on the device: storages made in a long-lived scope live in the long-lived memory (mapped or not as it is; those under its smallest, in the storages' own) and others in the storages' own, each kind's freed blocks reused only by its own kind; a storage's values and a stored product's outputs (a few rows and a prompt's) the same bits wherever the weight lives; a setting naming a memory the device does not offer is said; on Vulkan devices", VulkanPlacementOnDevice),
     ];
 
     internal static void VulkanPlacementChoice(Device device)
@@ -70,7 +70,7 @@ internal abstract partial class Tests
         long bytes = type.ByteCount((long)N * K);
         var stored = new byte[(bytes + 3) / 4 * 4];
         type.Write(values, stored.AsSpan(0, (int)bytes));
-        var floats = new float[4099];
+        var floats = new float[32771];                                      // past the smallest placed (64 KiB by default)
         for (int i = 0; i < floats.Length; i++)
         {
             floats[i] = (float)(random.NextDouble() * 2 - 1) * 1e3f;
@@ -139,6 +139,12 @@ internal abstract partial class Tests
 
                 made.Add(placedFloats);
                 Check(backend.PlacementOfForTests(placedFloats).Placed, $"{where}: a storage made in nested scopes placed");
+                using (backend.LongLivedAllocations())
+                {
+                    var small = backend.Allocate((int)(backend.PlacedMinBytes / sizeof(float) / 4), zeroed: false);
+                    made.Add(small);
+                    Check(!backend.PlacementOfForTests(small).Placed, $"{where}: a long-lived storage under {backend.PlacedMinBytes} bytes placed");
+                }
                 backend.Upload(floats, placedFloats);
                 var back = new float[floats.Length];
                 backend.Download(placedFloats, back);

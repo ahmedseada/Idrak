@@ -56,6 +56,14 @@ internal sealed unsafe partial class VulkanBackend : Backend
     // The staging buffer, created on first use; copies larger than it go in chunks.
     private VulkanBlock? _staging;
 
+    // The long-lived storages' batched staging copies (UploadThroughStaging): the buffer's two halves taken in turn, the
+    // offset filled in the current one, which half, the batch that last read each, and whether any copy has not been waited
+    // for.
+    private long _stagingFilled;
+    private int _stagingHalf;
+    private readonly ulong[] _stagingHalfUse = new ulong[2];
+    private bool _stagingPending;
+
     // Whether dispatches push their descriptors (decided once the queue runs: VulkanBackend.Tuning.cs).
     private bool _usePush;
 
@@ -660,7 +668,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         int capacity = (int)Math.Min(SizeClasses.Size(cls), int.MaxValue);
         long bytes = BlockBytes(capacity);
         bool releaseCache = _memory.MustReleaseCacheFor(bytes);              // throws over the limit
-        bool placed = PlacesHere();                                          // a long-lived storage in its own memory (VulkanBackend.Placement.cs)
+        bool placed = bytes >= PlacedMinBytes && PlacesHere();                // a long-lived storage in its own memory (VulkanBackend.Placement.cs)
         VulkanBlock? block = null;
         lock (_pool)
         {
@@ -878,6 +886,41 @@ internal sealed unsafe partial class VulkanBackend : Backend
     private void UploadThroughStaging(ReadOnlySpan<float> source, VulkanBlock block, long offset = 0)
     {
         var staging = Staging();
+        if (block.Placed)
+        {
+            // A long-lived storage (VulkanBackend.Placement.cs: a model's weights, made once): its copies batched in the
+            // staging buffer's halves in turn at rising offsets, recorded in queue order; a half is written again only once
+            // the batch that last read it has run (no wait on the rest of the queue).
+            long half = StagingBytes / 2 / 256 * 256;
+            for (long done = 0; done < source.Length;)
+            {
+                long start = _stagingHalf * half, at = Math.Max(start, (_stagingFilled + 255) & ~255L);
+                int count = (int)Math.Min(source.Length - done, Math.Max(0, start + half - at) / sizeof(float));
+                if (count == 0)
+                {
+                    _stagingHalfUse[_stagingHalf] = staging.LastUse;     // this half full: the other next, once its copies ran
+                    _stagingHalf ^= 1;
+                    WaitForUse(_stagingHalfUse[_stagingHalf]);
+                    _stagingFilled = _stagingHalf * half;
+                    continue;
+                }
+
+                source.Slice((int)done, count).CopyTo(new Span<float>(staging.Mapped + at, count));
+                if (!_stagingCoherent)
+                {
+                    FlushOrInvalidate(staging, flush: true);
+                }
+
+                RecordCopy(staging, at, block, (offset + done) * sizeof(float), count * sizeof(float));
+                _stagingFilled = at + (long)count * sizeof(float);
+                _stagingPending = true;
+                done += count;
+            }
+
+            return;
+        }
+
+        FlushStagingUploads();                                             // the batched copies run before the buffer is reused
         for (long done = 0; done < source.Length;)
         {
             int count = (int)Math.Min(source.Length - done, StagingBytes / sizeof(float));
@@ -929,6 +972,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 return;
             }
 
+            FlushStagingUploads();                                         // the batched copies run before the buffer is reused
             var staging = Staging();
             for (long done = 0; done < destination.Length;)
             {
@@ -943,6 +987,15 @@ internal sealed unsafe partial class VulkanBackend : Backend
                 new ReadOnlySpan<float>(staging.Mapped, count).CopyTo(destination.Slice((int)done, count));
                 done += count;
             }
+        }
+    }
+
+    // Runs the long-lived storages' batched staging copies (UploadThroughStaging) and frees the buffer for reuse. Under the gate.
+    private void FlushStagingUploads()
+    {
+        if (_stagingPending)
+        {
+            SubmitAndWait();                                               // which frees the buffer (SubmitAndWait)
         }
     }
 
@@ -1021,6 +1074,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
             {
                 DestroyBlock(_staging);
                 _staging = null;
+                _stagingFilled = 0;
             }
 
             VulkanBlock[] live;

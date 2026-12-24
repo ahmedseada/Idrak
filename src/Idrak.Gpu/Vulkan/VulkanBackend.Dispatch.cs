@@ -665,6 +665,24 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     {
         Submit();
         WaitUntil(ulong.MaxValue);
+        (_stagingFilled, _stagingHalf, _stagingPending) = (0, 0, false);   // every batched staging copy has run (VulkanBackend.cs)
+        (_stagingHalfUse[0], _stagingHalfUse[1]) = (0, 0);
+    }
+
+    // Waits until batch `use` (a block's LastUse once) has run, submitting it first when it is the one being recorded.
+    private void WaitForUse(ulong use)
+    {
+        if (use <= _completed)
+        {
+            return;
+        }
+
+        if (use == _recording)
+        {
+            Submit();
+        }
+
+        WaitUntil(use);
     }
 
     // Waits until the work using `block` has finished, so the host may read or write it.
