@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Globalization;
 using Idrak;
 using Idrak.Abstraction.Diagnostics;
 using Idrak.Gpu.Cuda;
@@ -30,6 +31,11 @@ internal abstract partial class Tests
         Check((noWide.Features & CudaFeatures.RowsWide) == 0 && noWide.Features == (limits.Features & ~CudaFeatures.RowsWide) && noWide.Lowered == "no rows.wide",
             $"rows.wide hides the wide lanes alone: {noWide.Lowered} ({CudaDeviceLimits.NamesOf(noWide.Features)})");
         Check(CudaDeviceLimits.FeatureNames.Count(f => f.Name == "rows.wide") == 1, "rows.wide is one of IDRAK_CUDA_HIDE's names");
+        Check((limits.Features & CudaFeatures.RowsXShared) != 0, "every device's features hold the x-staged wide lanes");
+        var noStaged = limits.Lower("Rows.XShared");
+        Check((noStaged.Features & CudaFeatures.RowsXShared) == 0 && noStaged.Features == (limits.Features & ~CudaFeatures.RowsXShared) && noStaged.Lowered == "no rows.xshared",
+            $"rows.xshared hides the x-staged wide lanes alone: {noStaged.Lowered} ({CudaDeviceLimits.NamesOf(noStaged.Features)})");
+        Check(CudaDeviceLimits.FeatureNames.Count(f => f.Name == "rows.xshared") == 1, "rows.xshared is one of IDRAK_CUDA_HIDE's names");
     }
 
     // On a CUDA device: the words lanes are among a few rows' ways for each type the integer lane reads (4 rows: the
@@ -57,18 +63,37 @@ internal abstract partial class Tests
             using var weight = Tensor.Stored(type, [.. Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1))], [N, K], device);
             using var x = Tensor.From([.. Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1))], [M, K], device);
             using var y = Tensor.Zeros([M, N], device);
-            int ways = cuda.StoredProductWays(type.Description, M, K), words = 0, wide = 0;
+            int ways = cuda.StoredProductWays(type.Description, M, K), words = 0, wide = 0, staged = 0, sameBits = 0;
+            var wideOut = new float[4][];
+            var stagedOut = new float[4][];
             for (int way = 0; way < ways; way++)
             {
                 string? named = cuda.StoredProductWay(way, x.Storage, weight.Storage, y.Storage, M, N, K);
                 words += named is not null && named.Contains("a word at a time", StringComparison.Ordinal) ? 1 : 0;
-                wide += named is not null && named.Contains("8 contiguous values a thread", StringComparison.Ordinal) ? 1 : 0;
+                bool wideWay = named is not null && named.Contains("8 contiguous values a thread", StringComparison.Ordinal);
+                bool stagedWay = wideWay && named!.Contains("x staged in shared memory", StringComparison.Ordinal);
+                wide += wideWay && !stagedWay ? 1 : 0;
+                staged += stagedWay ? 1 : 0;
+                if (wideWay)
+                {
+                    // The split from the way's name ("N warps a group of 8 rows"), its output kept by it.
+                    string text = named!, tail = text[(text.LastIndexOf("; ", StringComparison.Ordinal) + 2)..];
+                    int split = System.Numerics.BitOperations.Log2(uint.Parse(tail[..tail.IndexOf(' ')], CultureInfo.InvariantCulture));
+                    (stagedWay ? stagedOut : wideOut)[split] = y.ToArray();
+                }
+            }
+
+            for (int split = 0; split < 4; split++)
+            {
+                sameBits += wideOut[split] is { } a && stagedOut[split] is { } b && a.AsSpan().SequenceEqual(b) ? 1 : 0;
             }
 
             var proved = ProofCases.StoredReference.Run(cuda, type, seed++, ProofDepth.Full);
-            Console.WriteLine($"  {name}: {words} words ways and {wide} wide ways of {ways} (wide: {plan.WideReason ?? "read"}); StoredReference {proved.Outcome}{(proved.Difference is { } d ? ": " + d : "")}");
+            Console.WriteLine($"  {name}: {words} words ways, {wide} wide ways and {staged} x-staged wide ways of {ways} (wide: {plan.WideReason ?? "read"}); StoredReference {proved.Outcome}{(proved.Difference is { } d ? ": " + d : "")}");
             Check(words == 8, $"{name}: the words lanes among {M} rows' ways, staged and direct by split: {words} of {ways}");
             Check(wide == (plan.WideReason is null ? 4 : 0), $"{name}: the wide lanes among {M} rows' ways, direct by split, where the wide reading holds ({plan.WideReason ?? "it does"}): {wide} of {ways}");
+            Check(staged == (plan.WideReason is null ? 4 : 0), $"{name}: the x-staged wide lanes among {M} rows' ways (x's {M} rows of {K} fit a block), direct by split: {staged} of {ways}");
+            Check(sameBits == staged, $"{name}: each x-staged wide lane gives its wide lane's bits, split by split ({sameBits} of {staged} the same)");
             Check(proved.Outcome == ProofOutcome.Agrees, $"{name}: StoredReference {proved.Outcome}: {proved.Difference}");
         }
     }

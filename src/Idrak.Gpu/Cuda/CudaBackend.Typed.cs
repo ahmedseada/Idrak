@@ -334,7 +334,7 @@ internal sealed unsafe partial class CudaBackend
             }
 
             (Dot, DotDirect, Decode, DecodeDirect) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
-            (Words, WordsDirect, WideDirect) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
+            (Words, WordsDirect, WideDirect, WideSharedDirect) = (new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few], new CudaFunction?[few]);
             All = new CudaFunction[kernels.Length];
             for (int made = 0; made < kernels.Length; made++)
             {
@@ -349,6 +349,7 @@ internal sealed unsafe partial class CudaBackend
                     case PtxKernels.DescribedRole.Words: Words[kernel.Index] = function; break;
                     case PtxKernels.DescribedRole.WordsDirect: WordsDirect[kernel.Index] = function; break;
                     case PtxKernels.DescribedRole.WideDirect: WideDirect[kernel.Index] = function; break;
+                    case PtxKernels.DescribedRole.WideSharedDirect: WideSharedDirect[kernel.Index] = function; break;
                     case PtxKernels.DescribedRole.Quant: Quant = function; break;
                     default: throw new CudaException($"{kernel.Name}: a generation kernel of no lane's role ({kernel.Role})");
                 }
@@ -372,6 +373,9 @@ internal sealed unsafe partial class CudaBackend
 
         // The wide form's (PtxKernels.RowsForm.Wide), reading the weights where they lie, by rows count.
         public CudaFunction?[] WideDirect { get; }
+
+        // The wide form's with x staged in shared memory (PtxKernels.RowsForm.WideShared), by rows count.
+        public CudaFunction?[] WideSharedDirect { get; }
 
         // x rounded to int8 (DescribedQuant), where the described module has none.
         public CudaFunction? Quant { get; }
@@ -744,8 +748,13 @@ internal sealed unsafe partial class CudaBackend
         }
 
         var parallelism = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, ComputeResources.CudaCompileThreads ?? ComputeResources.MaxCpuThreads) };
-        Parallel.ForEach(missing, parallelism, z => RowsVariant(plan, align, pairs, rows, kind, z, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, z), parallel: true));
+        Parallel.ForEach(missing, parallelism, z => RowsVariant(plan, align, pairs, rows, kind, z, RowsLoadShared(plan, align, rows, kind, epilogue, direct, z), parallel: true));
     }
+
+    // The dynamic shared memory a rows product variant is loaded with: its own (DescribedRowsShared), or for the wide form
+    // with x staged (RowsKind.WideSharedDirect, whose launches add x's rows of k floats) what a block may take here.
+    private int RowsLoadShared(DescribedPlan plan, int align, int rows, PtxKernels.RowsKind kind, PtxKernels.Epilogue epilogue, bool direct, PtxKernels.RowsSizes sizes) =>
+        kind == PtxKernels.RowsKind.WideSharedDirect ? _limits.SharedPerBlockOptin : PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, sizes);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private CudaFunction? LoadRowsVariant(CudaTypePlan.OnDevice kept, DescribedPlan plan, int align, bool pairs, int rows, PtxKernels.RowsKind kind, PtxKernels.RowsSizes sizes,
@@ -826,7 +835,8 @@ internal sealed unsafe partial class CudaBackend
             for (int i = 0; i < offered; i++)
             {
                 var candidate = WithSize(sizes, direct, place, candidates[i]);
-                if (PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate) <= _limits.SharedPerBlockOptin
+                if ((kind == PtxKernels.RowsKind.WideSharedDirect ? XStagedFits(plan, align, rows, spacer.K, candidate)
+                        : PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate) <= _limits.SharedPerBlockOptin)
                     && candidate.Threads <= _limits.MaxThreadsPerBlock && candidate.Holds(split))
                 {
                     firstAt = candidates[i] == first ? count : firstAt;
@@ -1000,7 +1010,7 @@ internal sealed unsafe partial class CudaBackend
         {
             var candidate = WithSize(sizes, direct, place, set[i]);
             bool always = i == kept;
-            if (always || RowsVariant(plan, align, pairs, rows, kind, candidate, PtxKernels.DescribedRowsShared(plan, align, rows, epilogue, direct, candidate)) is not null)
+            if (always || RowsVariant(plan, align, pairs, rows, kind, candidate, RowsLoadShared(plan, align, rows, kind, epilogue, direct, candidate)) is not null)
             {
                 keptAt = always ? loads : keptAt;
                 set[loads++] = set[i];
@@ -2133,25 +2143,28 @@ internal sealed unsafe partial class CudaBackend
 
     // The words form's lanes (PtxKernels.RowsForm.Words: the integer lane's int8s against x as it is) 90 + split, reading
     // the weights where they lie 94 + split; the wide form's (PtxKernels.RowsForm.Wide: the words form over the integer
-    // lane's wide reading, the weights read where they lie) 140 + split.
-    private const int DescribedWordsLane = 90, DescribedWordsDirectLane = 94, DescribedWideDirectLane = 140;
+    // lane's wide reading, the weights read where they lie) 140 + split, with x staged in shared memory (RowsForm.WideShared)
+    // 144 + split.
+    private const int DescribedWordsLane = 90, DescribedWordsDirectLane = 94, DescribedWideDirectLane = 140, DescribedWideSharedLane = 144;
 
     private static bool IsGenerationLane(int lane) => lane is >= DescribedDotLane and < DescribedDecodeDirectLane + 4 and not (>= DescribedDotDirectLane + 4 and < DescribedDecodeLane)
         || IsWordsLane(lane) || IsWideLane(lane);
 
     private static bool IsWordsLane(int lane) => lane is >= DescribedWordsLane and < DescribedWordsDirectLane + 4;
 
-    private static bool IsWideLane(int lane) => lane is >= DescribedWideDirectLane and < DescribedWideDirectLane + 4;
+    private static bool IsWideLane(int lane) => lane is >= DescribedWideDirectLane and < DescribedWideSharedLane + 4;
+
+    private static bool IsWideSharedLane(int lane) => lane is >= DescribedWideSharedLane and < DescribedWideSharedLane + 4;
 
     private static bool IsDotLane(int lane) => lane is >= DescribedDotLane and < DescribedDotDirectLane + 4;
 
     // A generation lane's form, whether it reads the weights where they lie, and its split.
     private static PtxKernels.RowsForm FormOf(int lane) => IsDotLane(lane) ? PtxKernels.RowsForm.Dot : IsWordsLane(lane) ? PtxKernels.RowsForm.Words
-        : IsWideLane(lane) ? PtxKernels.RowsForm.Wide : PtxKernels.RowsForm.Decode;
+        : IsWideSharedLane(lane) ? PtxKernels.RowsForm.WideShared : IsWideLane(lane) ? PtxKernels.RowsForm.Wide : PtxKernels.RowsForm.Decode;
 
     private static bool DirectOf(int lane) => IsWideLane(lane) || (lane - DescribedDotLane) % 10 >= 4;
 
-    private static int GenerationSplit(int lane) => IsWideLane(lane) ? lane - DescribedWideDirectLane : (lane - DescribedDotLane) % 10 % 4;
+    private static int GenerationSplit(int lane) => IsWideLane(lane) ? (lane - DescribedWideDirectLane) % 4 : (lane - DescribedDotLane) % 10 % 4;
 
     // The narrow lanes' range (every tile shape's).
     private static readonly int NarrowLaneEnd = DescribedNarrowLane + 16 * PtxKernels.NarrowTiles.Length;
@@ -2515,6 +2528,11 @@ internal sealed unsafe partial class CudaBackend
         return count;
     }
 
+    // Whether the wide form with x staged (PtxKernels.RowsForm.WideShared) holds x's `rows` rows of k floats past its own
+    // shared memory at sizes `sizes` within what a block may take on this device.
+    private bool XStagedFits(DescribedPlan plan, int align, int rows, int k, PtxKernels.RowsSizes sizes) =>
+        PtxKernels.DescribedXAt(plan, align, rows, sizes) + PtxKernels.DescribedXBytes(rows, k) <= _limits.SharedPerBlockOptin;
+
     // The generation lanes where their module has the shape's kernels (few rows): the dp4a form where x's digits pass the
     // type's gate (DescribedPlan.DotReason) and x can be rounded here, the decode form, the words form (x as it is, rows of
     // whole pattern blocks); each by split, staged then direct.
@@ -2532,7 +2550,8 @@ internal sealed unsafe partial class CudaBackend
         bool dot = plan.Admits(RoutedRounding(DescribedDotLane, plan)) && (functions.Quant != 0 || generation.Quant != 0);
         foreach (var (lane, kernels, on) in (ReadOnlySpan<(int, CudaFunction?[], bool)>)[(DescribedDotLane, generation.Dot, dot), (DescribedDotDirectLane, generation.DotDirect, dot),
             (DescribedDecodeLane, generation.Decode, true), (DescribedDecodeDirectLane, generation.DecodeDirect, true),
-            (DescribedWordsLane, generation.Words, true), (DescribedWordsDirectLane, generation.WordsDirect, true), (DescribedWideDirectLane, generation.WideDirect, true)])
+            (DescribedWordsLane, generation.Words, true), (DescribedWordsDirectLane, generation.WordsDirect, true), (DescribedWideDirectLane, generation.WideDirect, true),
+            (DescribedWideSharedLane, generation.WideSharedDirect, XStagedFits(plan, align, PtxKernels.DescribedRowCounts[variant], k, PtxKernels.RowsSizes.First(plan)))])
         {
             if (!on || kernels[variant] == null || (DirectOf(lane) || IsWordsLane(lane) || IsWideLane(lane)) && k % plan.PatternValues != 0)
             {
@@ -2553,10 +2572,10 @@ internal sealed unsafe partial class CudaBackend
     private bool RunDescribedForm(DescribedPlan plan, PtxKernels.RowsForm form, Storage x, Storage w, Storage y, int m, int n, int k, int split, bool direct,
         PtxKernels.RowsSizes? sizes = null, (ulong Codes, ulong Scales, ulong Sums)? rounded = null, LaneCarve carve = default)
     {
-        bool pairs = k % 2 == 0, dot = form == PtxKernels.RowsForm.Dot, words = form is PtxKernels.RowsForm.Words or PtxKernels.RowsForm.Wide;
+        bool pairs = k % 2 == 0, dot = form == PtxKernels.RowsForm.Dot, words = form is PtxKernels.RowsForm.Words or PtxKernels.RowsForm.Wide or PtxKernels.RowsForm.WideShared;
         if (m is < 0 or > 8 || !RowsRow(plan, w.Description!, k, out int rowBytes, out int align) || (long)Math.Max(m, 1) * DescribedPadded(plan, k) > int.MaxValue / 2
             || Described(plan, align, pairs) is not { } functions || GenerationOf(plan, align, pairs, functions) is not { } generation || (direct || words) && k % plan.PatternValues != 0
-            || form == PtxKernels.RowsForm.Wide && !direct)
+            || form is PtxKernels.RowsForm.Wide or PtxKernels.RowsForm.WideShared && !direct)
         {
             return false;
         }
@@ -2580,15 +2599,27 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z);
+        int shared = PtxKernels.DescribedRowsShared(plan, align, rows, direct: direct, sizes: z), loadShared = shared;
+        if (form == PtxKernels.RowsForm.WideShared)
+        {
+            if (!XStagedFits(plan, align, rows, k, z))
+            {
+                // x's rows do not fit a block's shared memory at these sizes: the wide lane of the same split (its bits).
+                return RunDescribedForm(plan, PtxKernels.RowsForm.Wide, x, w, y, m, n, k, split, direct, sizes, rounded, carve);
+            }
+
+            (shared, loadShared) = ((int)(PtxKernels.DescribedXAt(plan, align, rows, z) + PtxKernels.DescribedXBytes(rows, k)), _limits.SharedPerBlockOptin);
+        }
+
         CudaFunction? function = z == PtxKernels.RowsSizes.First(plan) ? (form switch
             {
                 PtxKernels.RowsForm.Dot => direct ? generation.DotDirect : generation.Dot,
                 PtxKernels.RowsForm.Words => direct ? generation.WordsDirect : generation.Words,
                 PtxKernels.RowsForm.Wide => generation.WideDirect,
+                PtxKernels.RowsForm.WideShared => generation.WideSharedDirect,
                 _ => direct ? generation.DecodeDirect : generation.Decode,
             })[variant]
-            : RowsVariant(plan, align, pairs, rows, PtxKernels.FormKind(form, direct), z, shared);
+            : RowsVariant(plan, align, pairs, rows, PtxKernels.FormKind(form, direct), z, loadShared);
         CudaFunction? quant = functions.Quant != null ? functions.Quant : generation.Quant;
         if (function == null || dot && quant == null && rounded is null)
         {
@@ -2754,6 +2785,8 @@ internal sealed unsafe partial class CudaBackend
         _ when IsTermLane(lane) => TermLaneName(lane),
         _ when IsDotLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, rows product by dp4a (the codes made int8 in registers, x as int8 digits a block of 32{(DirectOf(lane) ? ", the stored bytes read where they lie" : "")}; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
+        _ when IsWideSharedLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"described lane, rows product over the codes made int8 in registers 8 contiguous values a thread, x staged in shared memory a block (each plane's bytes in one load, four values made float32 by byte permutes, each chunk's sum scaled after, the stored bytes read where they lie; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
         _ when IsWideLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"described lane, rows product over the codes made int8 in registers 8 contiguous values a thread (each plane's bytes of them in one load, four values made float32 by byte permutes, x as it is, each chunk's sum scaled after, the stored bytes read where they lie; {1 << GenerationSplit(lane)} warps a group of 8 rows)"),
         _ when IsWordsLane(lane) => string.Create(System.Globalization.CultureInfo.InvariantCulture,

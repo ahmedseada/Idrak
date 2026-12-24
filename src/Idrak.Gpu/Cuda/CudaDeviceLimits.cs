@@ -188,7 +188,7 @@ internal sealed record CudaDeviceLimits
         ("target.a", CudaFeatures.TargetArch), ("target.f", CudaFeatures.TargetFamily), ("pragma", CudaFeatures.MmaThroughput),
         ("dp4a", CudaFeatures.Dot4), ("cvt.fp4", CudaFeatures.ConvertFloat4),
         ("movmatrix", CudaFeatures.MoveMatrix), ("cluster", CudaFeatures.Clusters), ("loop", CudaFeatures.GraphLoop),
-        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile), ("rows.words", CudaFeatures.RowsWords), ("rows.wide", CudaFeatures.RowsWide),
+        ("writers", CudaFeatures.XWriters), ("tile.gated", CudaFeatures.GatedTile), ("rows.words", CudaFeatures.RowsWords), ("rows.wide", CudaFeatures.RowsWide), ("rows.xshared", CudaFeatures.RowsXShared),
     ];
 
     /// <summary>
@@ -224,7 +224,7 @@ internal sealed record CudaDeviceLimits
         | (capability >= 75 && ptx >= 78 ? CudaFeatures.MoveMatrix : 0)
         | (capability >= 90 && ptx >= 80 ? CudaFeatures.Clusters : 0)
         | (ptx >= 83 ? CudaFeatures.GraphLoop : 0)
-        | CudaFeatures.XWriters | CudaFeatures.GatedTile | CudaFeatures.RowsWords | CudaFeatures.RowsWide;
+        | CudaFeatures.XWriters | CudaFeatures.GatedTile | CudaFeatures.RowsWords | CudaFeatures.RowsWide | CudaFeatures.RowsXShared;
 
     /// <summary>
     /// <paramref name="features"/> less the architecture-specific targets the driver does not load at PTX ISA
@@ -652,9 +652,17 @@ internal enum CudaFeatures
     /// </summary>
     RowsWide = 2097152,
 
+    /// <summary>
+    /// Not an instruction: the wide lanes with x staged in shared memory (PtxKernels.RowsForm.WideShared: each block's rows
+    /// of x copied there once, every step reading them there), offered where x's rows fit a block's shared memory and
+    /// measured; the same bits as the wide lanes. Without it (IDRAK_CUDA_HIDE=rows.xshared) the wide lanes read x from
+    /// global memory alone.
+    /// </summary>
+    RowsXShared = 4194304,
+
     /// <summary>Every feature (a module's text generated as on the newest device).</summary>
     Every = DependentLaunch | AsyncCopy | LoadMatrix | MmaInt8 | MmaBFloat16 | MmaHalf | SharedOptin | MmaFloat8 | MmaFloat4 | Graphs
-            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile | RowsWords | RowsWide,
+            | TargetArch | TargetFamily | MmaThroughput | Dot4 | ConvertFloat4 | MoveMatrix | Clusters | GraphLoop | XWriters | GatedTile | RowsWords | RowsWide | RowsXShared,
 }
 
 /// <summary>

@@ -1248,24 +1248,33 @@ internal static partial class PtxKernels
         /// values). Reading the weights where they lie only. A generation lane of its own.
         /// </summary>
         Wide,
+
+        /// <summary>
+        /// The wide form with x staged in shared memory: each block copies its rows of x (k floats each) into shared
+        /// memory once, after the kernels before, and every step reads x's values there (its loads off the global load
+        /// queue the weights' take). The same values in the same order as the wide form: its bits. Reading the weights
+        /// where they lie only; offered where x's rows fit a block's shared memory (DescribedXBytes).
+        /// </summary>
+        WideShared,
     }
 
     /// <summary>The kinds of a rows product kernel in sizes of its own (its name's part, RowsKindSuffix): the plain and direct
     /// rows, a group's many and many direct, the two epilogues, and the generation forms plain and direct.</summary>
     internal enum RowsKind : byte
     {
-        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect, Words, WordsDirect, Wide, WideDirect,
+        Plain, Direct, Many, ManyDirect, Gated, AddNorm, Decode, DecodeDirect, Dot, DotDirect, Words, WordsDirect, Wide, WideDirect, WideShared, WideSharedDirect,
     }
 
     /// <summary>The kinds RowsKind has.</summary>
-    internal const int RowsKinds = 14;
+    internal const int RowsKinds = 16;
 
     /// <summary>A rows kind's part of the kernel's name.</summary>
     internal static string RowsKindSuffix(RowsKind kind) => kind switch
     {
         RowsKind.Direct => "_direct", RowsKind.Many => "_many", RowsKind.ManyDirect => "_many_direct", RowsKind.Gated => "_gated", RowsKind.AddNorm => "_addnorm",
         RowsKind.Decode => "_decode", RowsKind.DecodeDirect => "_decode_direct", RowsKind.Dot => "_dot", RowsKind.DotDirect => "_dot_direct",
-        RowsKind.Words => "_words", RowsKind.WordsDirect => "_words_direct", RowsKind.Wide => "_wide", RowsKind.WideDirect => "_wide_direct", _ => "",
+        RowsKind.Words => "_words", RowsKind.WordsDirect => "_words_direct", RowsKind.Wide => "_wide", RowsKind.WideDirect => "_wide_direct",
+        RowsKind.WideShared => "_widex", RowsKind.WideSharedDirect => "_widex_direct", _ => "",
     };
 
     /// <summary>The rows kind of a generation form, direct or not.</summary>
@@ -1275,11 +1284,12 @@ internal static partial class PtxKernels
         RowsForm.Dot => direct ? RowsKind.DotDirect : RowsKind.Dot,
         RowsForm.Words => direct ? RowsKind.WordsDirect : RowsKind.Words,
         RowsForm.Wide => direct ? RowsKind.WideDirect : RowsKind.Wide,
+        RowsForm.WideShared => direct ? RowsKind.WideSharedDirect : RowsKind.WideShared,
         _ => direct ? RowsKind.Direct : RowsKind.Plain,
     };
 
     /// <summary>The kernel names' part of a rows form ("" for the default's).</summary>
-    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", RowsForm.Words => "_words", RowsForm.Wide => "_wide", _ => "" };
+    internal static string FormSuffix(RowsForm form) => form switch { RowsForm.Dot => "_dot", RowsForm.Decode => "_decode", RowsForm.Words => "_words", RowsForm.Wide => "_wide", RowsForm.WideShared => "_widex", _ => "" };
 
     // A generation module's head: the arch-specific target where it converts float4 pairs (ConvertFloat4: PTX 9.2), sm_80
     // where it copies by cp.async, sm_61 where it has dp4a, else sm_50.
@@ -1313,6 +1323,23 @@ internal static partial class PtxKernels
     internal static bool WideReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.RowsWide) != 0 && p.WideReason is null;
 
     /// <summary>
+    /// Whether the generation lanes' wide product with x staged in shared memory (RowsForm.WideShared) reads the plan here:
+    /// the wide form's reading (<see cref="WideReads"/>) and IDRAK_CUDA_HIDE's rows.xshared not given (CudaFeatures.RowsXShared).
+    /// </summary>
+    internal static bool WideSharedReads(DescribedPlan p, CudaFeatures features) => (features & CudaFeatures.RowsXShared) != 0 && WideReads(p, features);
+
+    /// <summary>
+    /// The shared memory a block of the wide form with x staged (RowsForm.WideShared) takes for x past the kernel's own
+    /// (<see cref="DescribedRowsShared"/>, rounded up to 16 bytes): its <paramref name="rows"/> rows of
+    /// <paramref name="k"/> floats.
+    /// </summary>
+    internal static long DescribedXBytes(int rows, int k) => (long)rows * k * 4;
+
+    /// <summary>Where the wide form's staged x starts in a block's shared memory: past the kernel's own, on 16 bytes.</summary>
+    internal static int DescribedXAt(DescribedPlan p, int align, int rows, RowsSizes? sizes = null) =>
+        (DescribedRowsShared(p, align, rows, Epilogue.None, direct: true, sizes) + 15) / 16 * 16;
+
+    /// <summary>
     /// The generation module of a plan (few rows: DescribedRowCounts up to TypedGemvRows' last): the rows product in the
     /// decode form (RowsForm.Decode), the dp4a form (RowsForm.Dot) and the words form (RowsForm.Words), staged and reading
     /// the weights where they lie, and the wide form (RowsForm.Wide) reading them where they lie, at the module's sizes
@@ -1328,7 +1355,7 @@ internal static partial class PtxKernels
         try
         {
             bool dot = DotReads(p, features), convert = DecodeConverts(p, features, specific), decode = DecodeReads(p, features, specific), wordsForm = WordsReads(p, features),
-                wideForm = WideReads(p, features);
+                wideForm = WideReads(p, features), wideShared = WideSharedReads(p, features);
             var sb = new StringBuilder(GenerationHeader(header, dot, convert && decode, specific));
             int words = DescribedModuleTables(sb, p);
             var kernels = new List<DescribedKernel>();
@@ -1342,14 +1369,20 @@ internal static partial class PtxKernels
             for (int r = 0; r < DescribedRowCounts.Length && DescribedRowCounts[r] <= TypedGemvRows[^1]; r++)
             {
                 int rows = DescribedRowCounts[r];
-                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode), (RowsForm.Words, wordsForm), (RowsForm.Wide, wideForm)])
+                foreach (var (form, on) in (ReadOnlySpan<(RowsForm, bool)>)[(RowsForm.Dot, dot), (RowsForm.Decode, decode), (RowsForm.Words, wordsForm), (RowsForm.Wide, wideForm),
+                    (RowsForm.WideShared, wideShared)])
                 {
                     foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
                     {
                         int shared = DescribedRowsShared(p, align, rows, Epilogue.None, direct);
-                        if (!on || shared > sharedLimit || form == RowsForm.Wide && !direct)
+                        if (!on || shared > sharedLimit || form is RowsForm.Wide or RowsForm.WideShared && !direct)
                         {
                             continue;
+                        }
+
+                        if (form == RowsForm.WideShared)
+                        {
+                            shared = sharedLimit;                      // x's rows past the kernel's own: up to what a block may take
                         }
 
                         DescribedRows(sb, p, align, pairs, rows, words, direct: direct, form: form, convert: convert);
@@ -1358,6 +1391,7 @@ internal static partial class PtxKernels
                             RowsForm.Dot => direct ? DescribedRole.DotDirect : DescribedRole.Dot,
                             RowsForm.Words => direct ? DescribedRole.WordsDirect : DescribedRole.Words,
                             RowsForm.Wide => DescribedRole.WideDirect,
+                            RowsForm.WideShared => DescribedRole.WideSharedDirect,
                             _ => direct ? DescribedRole.DecodeDirect : DescribedRole.Decode,
                         }, r, shared);
                     }
@@ -1640,6 +1674,7 @@ internal static partial class PtxKernels
             var form = kind.StartsWith(FormSuffix(RowsForm.Dot), StringComparison.Ordinal) ? RowsForm.Dot
                 : kind.StartsWith(FormSuffix(RowsForm.Decode), StringComparison.Ordinal) ? RowsForm.Decode
                 : kind.StartsWith(FormSuffix(RowsForm.Words), StringComparison.Ordinal) ? RowsForm.Words
+                : kind.StartsWith(FormSuffix(RowsForm.WideShared), StringComparison.Ordinal) ? RowsForm.WideShared
                 : kind.StartsWith(FormSuffix(RowsForm.Wide), StringComparison.Ordinal) ? RowsForm.Wide : RowsForm.Float;
             bool convert = form == RowsForm.Decode && DecodeConverts(p, features, specific);
             var sb = new StringBuilder(form == RowsForm.Float ? (t_asyncCopy ? $".version {header.Version("7.0")}\n.target {header.Target(TensorCoreTarget)}\n.address_size 64\n" : $".version {header.Version("6.0")}\n.target {header.Target("sm_50")}\n.address_size 64\n")
@@ -1768,6 +1803,9 @@ internal static partial class PtxKernels
 
         /// <summary>The generation module's: the rows product's wide form (RowsForm.Wide), reading the weights where they lie.</summary>
         WideDirect,
+
+        /// <summary>The generation module's: the wide form with x staged in shared memory (RowsForm.WideShared).</summary>
+        WideSharedDirect,
     }
 
     /// <summary>
@@ -3233,7 +3271,8 @@ internal static partial class PtxKernels
     private static void DescribedRows(StringBuilder sb, DescribedPlan p, int align, bool pairs, int rows, int tableWords, bool many = false, Epilogue epilogue = Epilogue.None,
         bool direct = false, RowsSizes? rowsSizes = null, RowsForm form = RowsForm.Float, bool convert = false, bool experts = false)
     {
-        bool dot = form == RowsForm.Dot, wideRead = form == RowsForm.Wide, words = form == RowsForm.Words || wideRead, narrowRead = dot || words;
+        bool dot = form == RowsForm.Dot, xShared = form == RowsForm.WideShared, wideRead = form == RowsForm.Wide || xShared, words = form == RowsForm.Words || wideRead,
+            narrowRead = dot || words;
         if (form != RowsForm.Float && (many || epilogue != Epilogue.None || p.Wide))
         {
             throw new ArgumentException("The generation forms are of the plain product of a plan read in float32.", nameof(form));
@@ -3241,7 +3280,7 @@ internal static partial class PtxKernels
 
         if (wideRead && !direct)
         {
-            throw new ArgumentException("The wide form reads the weights where they lie.", nameof(form));
+            throw new ArgumentException("The wide forms read the weights where they lie.", nameof(form));
         }
 
         if (experts && (form != RowsForm.Float || many || epilogue == Epilogue.AddNorm))
@@ -3561,6 +3600,9 @@ internal static partial class PtxKernels
         }
 
         string[] block = [], xAt = [];
+
+        // The wide form with x staged (RowsForm.WideShared): x's rows' and this thread's places in shared memory.
+        string[] stagedRow = [], stagedAt = [];
         string[][] planeBase = [];
         string kThread = "";
         if (!direct)
@@ -3746,6 +3788,17 @@ internal static partial class PtxKernels
                     e.L($"add.u64 {xAt[r]}, {xRow[r]}, {kBytes};");
                 }
 
+                if (xShared)
+                {
+                    // x's staged rows in shared memory at this thread's values (WordsX reads them there).
+                    stagedAt = new string[rows];
+                    for (int r = 0; r < rows; r++)
+                    {
+                        stagedAt[r] = e.B();
+                        e.L($"mad.lo.u32 {stagedAt[r]}, {kThread}, 4, {stagedRow[r]};");
+                    }
+                }
+
                 if (dot)
                 {
                     DotPlaces(kIndex);
@@ -3785,6 +3838,45 @@ internal static partial class PtxKernels
             }
 
             e.Wait();
+            if (xShared)
+            {
+                // The block's rows of x (rows past m read row m - 1, as x's rows do) into shared memory past the kernel's
+                // own, 16 bytes a copy (k a whole number of pattern blocks: no copy crosses a row), once, after the kernels
+                // before: cp.async where the device has it (every copy issued before the one wait), else a load and a store;
+                // through L1 either way (cp.async.ca), where the SM's other blocks' copies of the same x hit (through L2
+                // alone, cp.async.cg, a head of many small blocks read x's copies from L2 past its weights' bytes).
+                string xsBase = e.B(), total = e.B(), i = e.B(), past = e.P(), xr = e.B(), column = e.B(), from = e.W(), to = e.B();
+                string copy = e.Label("XCOPY"), copied = e.Label("XCOPIED");
+                e.L($"add.u32 {xsBase}, {smem}, {DescribedXAt(p, align, rows, sizes)};");
+                e.L($"mul.lo.u32 {total}, {k}, {rows};");
+                e.L($"shl.b32 {i}, {tid}, 2;");
+                e.Mark(copy);
+                e.L($"setp.ge.u32 {past}, {i}, {total};");
+                e.L($"@{past} bra {copied};");
+                e.L($"div.u32 {xr}, {i}, {k};");
+                e.L($"mul.lo.u32 {column}, {xr}, {k};");
+                e.L($"sub.u32 {column}, {i}, {column};");
+                e.L($"add.u32 {xr}, {xr}, {xr0};");
+                e.L($"min.u32 {xr}, {xr}, {lastX};");
+                e.L($"mad.lo.u32 {xr}, {xr}, {k}, {column};");
+                e.L($"mul.wide.u32 {from}, {xr}, 4;");
+                e.L($"add.u64 {from}, {from}, {x};");
+                e.L($"mad.lo.u32 {to}, {i}, 4, {xsBase};");
+                e.Copy(null, to, from, 16, "16", cache: "ca");
+                e.L($"add.u32 {i}, {i}, {4 * threads};");
+                e.L($"bra {copy};");
+                e.Mark(copied);
+                e.Commit();
+                e.WaitGroup(0);
+                e.L($"bar.sync 0;");
+                stagedRow = new string[rows];
+                for (int r = 0; r < rows; r++)
+                {
+                    stagedRow[r] = e.B();
+                    e.L($"mad.lo.u32 {stagedRow[r]}, {k}, {4 * r}, {xsBase};");
+                }
+            }
+
             e.Mark(loop);
             e.L($"mad.lo.u32 {lastOfTurn}, {dwarps}, {sizes.Turn - 1}, {pb};");
             e.L($"setp.ge.u32 {anyBlock}, {lastOfTurn}, {blocks};");
@@ -3982,8 +4074,9 @@ internal static partial class PtxKernels
 
                 for (int half = 0; half < 2; half++)
                 {
-                    // (the wide reading's 8 values are contiguous: 8t + 0 .. 7; the fragments' 4t + 0 .. 3 and 16 + 4t ..)
-                    e.L($"ld.global.nc.v4.f32 {{{xs[r][4 * half]}, {xs[r][4 * half + 1]}, {xs[r][4 * half + 2]}, {xs[r][4 * half + 3]}}}, [{xAt[r]}+{4 * (32 * s32 + (wideRead ? 4 : 16) * half)}];");
+                    // (the wide reading's 8 values are contiguous: 8t + 0 .. 7; the fragments' 4t + 0 .. 3 and 16 + 4t ..;
+                    // the staged x's in shared memory)
+                    e.L($"ld.{(xShared ? "shared" : "global.nc")}.v4.f32 {{{xs[r][4 * half]}, {xs[r][4 * half + 1]}, {xs[r][4 * half + 2]}, {xs[r][4 * half + 3]}}}, [{(xShared ? stagedAt[r] : xAt[r])}+{4 * (32 * s32 + (wideRead ? 4 : 16) * half)}];");
                 }
             }
 
