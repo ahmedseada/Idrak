@@ -2700,6 +2700,7 @@ internal sealed unsafe partial class CudaBackend
 
         var (lane, sizes) = sized[way - lanes];
         bool direct = lane >= DescribedDirectLane;
+        PreloadSizeWays(plan, description, sized, m, k);
         return RunDescribedRows(plan, x, weight, y, m, n, k, lane - (direct ? DescribedDirectLane : DescribedRowsLane), direct, sizes)
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"{RoutedName(lane)}, sizes: {sizes.Stages} stages, spans of {sizes.Span} pattern blocks, {sizes.Turn} a turn, {sizes.Ahead} ahead, {sizes.Lanes} lanes a row, {sizes.Warps} warps a block")
@@ -2798,5 +2799,23 @@ internal sealed unsafe partial class CudaBackend
         }
 
         return [.. ways];
+    }
+
+    // The rows product's kernels of a proof's sized ways (SizeWays: each a module of its own), those not loaded yet loaded
+    // side by side as the first is run (PreloadRowsVariants): one after another, as each way asked for its own, they took
+    // most of the proof's compiles.
+    private void PreloadSizeWays(DescribedPlan plan, TypeDescription description, (int Lane, PtxKernels.RowsSizes Sizes)[] sized, int m, int k)
+    {
+        if (!RowsRow(plan, description, k, out _, out int align) || Described(plan, align, k % 2 == 0) is null)
+        {
+            return;
+        }
+
+        int rows = DescribedRowsOf(m);
+        foreach (bool direct in (ReadOnlySpan<bool>)[false, true])
+        {
+            var sizes = sized.Where(way => (way.Lane >= DescribedDirectLane) == direct).Select(way => way.Sizes).ToArray();
+            PreloadRowsVariants(plan, align, k % 2 == 0, rows, direct ? PtxKernels.RowsKind.Direct : PtxKernels.RowsKind.Plain, PtxKernels.Epilogue.None, direct, sizes);
+        }
     }
 }
