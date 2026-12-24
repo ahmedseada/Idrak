@@ -11,6 +11,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] HipProductChoiceGroup =
     [
         ("hip products: the float32 product's candidates at a shape: the tiled kernel always, the few-row kernel where it takes the product (no bias, a not transposed, at most two groups of 8 rows), CUDA's formula first while nothing is measured (the few-row kernel over n·k of 65,536 or more)", HipFloatCandidates),
+        ("hip products: a decoding step's stored product (one row of x), its groups of 2 and 3 weights and its gate/up pair offer each few-row way with its loads issued ahead too: a block ahead for every way, a round's at once where its blocks of four values are at most 8 (q4_k's splits among 8 and 16, q8_0's every split); rows.preload hides the round's, rows.ahead the block's; none at 2 rows of x", HipStagedLanes),
         ("hip products: the described lane's lists a product's choice reads on every call (the plain product's lanes, the few-row forms' ways, a group's candidates), kept once a class in a plan's state: the lists made afresh at every m from 1 to 70 over rows of 1 to 200 patterns, for q4_k, q8_0, bfloat16 and q6_k (whose patterns split, by 4 and 8 or by 4 alone) and iq2_xs (a lane a pattern only), then 0 bytes allocated over 1,000 rounds of reading them again (on the test's thread, the least of up to three batches of them: a read's allocation would be in every batch, the runtime's own work on the thread now and then in one)", HipDescribedLists),
     ];
 
@@ -31,6 +32,55 @@ internal abstract partial class Tests
             Check(difference is null, $"{type.Name}: {difference}");
             var (where, bytes) = HipBackend.DescribedListsForTests(plan, repeatedRows, repeatedUnits, 1000);
             Check(bytes == 0, $"{type.Name}: reading the kept lists again allocated {bytes} bytes over 1,000 rounds ({where})");
+        }
+    }
+
+    internal static void HipStagedLanes(Device device)
+    {
+        if (!FirstRun(nameof(HipStagedLanes)))
+        {
+            return;
+        }
+
+        _ = device;
+        var saved = (HipBackend.RowsPreloadHidden, HipBackend.RowsAheadHidden);
+        try
+        {
+            foreach (var type in BuiltInTypes.All.Types.Where(t => t.Name is "q4_k" or "q8_0"))
+            {
+                var plan = HipTypePlan.Of(type.Description).For(2048)!;
+                int units = 2048 / plan.PatternValues;
+
+                // The few-row ways at one row of x: a lane a pattern at each number of lanes, then each split offered.
+                int ways = GcnKernels.DescribedLanes.Length, roundWays = 0;
+                foreach (int lanes in GcnKernels.DescribedLanes)
+                {
+                    foreach (int split in GcnKernels.DescribedSplits)
+                    {
+                        ways += GcnKernels.DescribedSplitOffered(plan, lanes, split) ? 1 : 0;
+                        roundWays += GcnKernels.DescribedSplitOffered(plan, lanes, split) && GcnKernels.DescribedRowsAheadOffered(plan, 1, split, GcnKernels.RowsAheadRound) ? 1 : 0;
+                    }
+
+                    roundWays += GcnKernels.DescribedRowsAheadOffered(plan, 1, 1, GcnKernels.RowsAheadRound) ? 1 : 0;
+                }
+
+                foreach (var (preload, ahead) in new[] { (false, false), (true, false), (false, true), (true, true) })
+                {
+                    (HipBackend.RowsPreloadHidden, HipBackend.RowsAheadHidden) = (preload, ahead);
+                    var got = HipBackend.StagedLanesForTests(plan, 1, units);
+                    var expected = (Round: preload ? 0 : roundWays, Block: ahead ? 0 : ways);
+                    Check(got.Round == expected.Round && got.Block == expected.Block && got.GroupRound == expected.Round && got.GroupBlock == expected.Block,
+                        $"{type.Name}, rows.preload {(preload ? "hidden" : "offered")}, rows.ahead {(ahead ? "hidden" : "offered")}: {got}, expected {expected.Round} a round at once and {expected.Block} a block ahead, for the product and the groups alike");
+                    var two = HipBackend.StagedLanesForTests(plan, 2, units);
+                    Check(two == (0, 0, 0, 0), $"{type.Name} at 2 rows of x: {two}");
+                }
+
+                Check(roundWays > 0 && roundWays < ways, $"{type.Name}: {roundWays} of {ways} ways take a round's loads at once");
+            }
+        }
+        finally
+        {
+            (HipBackend.RowsPreloadHidden, HipBackend.RowsAheadHidden) = saved;
         }
     }
 

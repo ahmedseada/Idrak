@@ -108,7 +108,7 @@ internal sealed unsafe partial class HipBackend
 
     // A pair's group's candidates that run here (GroupChoice's for two products).
     private int[] ManyRunnable(DescribedState state, HipTypePlan plan, int m, int units) =>
-        RunnableOf(state, plan, ListManyRunnable, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units));
+        RunnableOf(state, plan, ListManyRunnable, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units, staged: true));
 
     // The gate/up pair's composition (its Split) as the step composes it: the pair by its group's route (its measured
     // choice, StoredMatMulManyKernel's), then act(gate) · up into hidden; false where the products do not run here.

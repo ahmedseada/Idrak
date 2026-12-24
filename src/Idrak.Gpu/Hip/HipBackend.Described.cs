@@ -27,13 +27,32 @@ internal sealed unsafe partial class HipBackend
     // of each activation (16 lanes each), the stored gradient's of each launch's rows (4), the few-row forms whose
     // patterns a row's lanes share (SplitForms forms, FormSplitSlots each: 16 places for each of GcnKernels.DescribedSplits),
     // the digits lane's (16 places: rows' index · 4 + lanes' index) with its x digits kernel (GcnKernels.Digits.cs), the
-    // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), and a prompt's fused gate/up
-    // tiles of each activation, wide then narrow (GcnKernels.TileGated.cs, HipBackend.TileGated.cs).
+    // pipelined tiles (GcnKernels.TilePiped.cs: described_tile_p and described_tile_p2), a prompt's fused gate/up tiles of
+    // each activation, wide then narrow (GcnKernels.TileGated.cs, HipBackend.TileGated.cs), then the few-row forms with
+    // their loads issued ahead (StagedWays a form, each form's for the round's loads at once, then each form's for a block
+    // ahead).
     private const int DescribedTileLane = 16, DescribedGatherKernel = 17, DescribedManyFirst = 18, DescribedGatedFirst = DescribedManyFirst + 32,
         DescribedAddNormFirst = DescribedGatedFirst + 64, DescribedExpertsFirst = DescribedAddNormFirst + 16, DescribedExpertsGatedFirst = DescribedExpertsFirst + 16,
         DescribedGradientFirst = DescribedExpertsGatedFirst + 64, DescribedSplitFirst = DescribedGradientFirst + 4, DescribedDigitsFirst = DescribedSplitFirst + FormSplitSlots * SplitForms,
         DescribedXDigitsKernel = DescribedDigitsFirst + 16, DescribedTilePipedLane = DescribedXDigitsKernel + 1, DescribedTilePiped2Lane = DescribedTilePipedLane + 1,
-        DescribedTileGatedFirst = DescribedTilePiped2Lane + 1, DescribedKernelSlots = DescribedTileGatedFirst + 8;
+        DescribedTileGatedFirst = DescribedTilePiped2Lane + 1, DescribedStagedFirst = DescribedTileGatedFirst + 8,
+        DescribedKernelSlots = DescribedStagedFirst + 2 * SplitForms * StagedWays;
+
+    // A few-row form's ways with its loads issued ahead: 64 · (1 the round's loads at once, 2 a block ahead) + 16 · (0 a lane
+    // a pattern, else 1 + the split's index in GcnKernels.DescribedSplits) + the place; StagedWays slots a form and kind.
+    private const int StagedWays = 64, StagedRound = 1, StagedBlock = 2;
+
+    /// <summary>
+    /// Whether IDRAK_HIP_HIDE's "rows.preload" leaves the few-row forms whose round's loads are issued at once out of a
+    /// decoding product's candidates (one row of x: rows, the groups of 2 and 3 weights, the gate/up pair; tests set it).
+    /// </summary>
+    internal static bool RowsPreloadHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "rows.preload");
+
+    /// <summary>Whether IDRAK_HIP_HIDE's "rows.ahead" leaves the few-row forms whose loads are issued a block ahead out of a decoding product's candidates (tests set it).</summary>
+    internal static bool RowsAheadHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "rows.ahead");
+
+    // Whether `lane` (a slot) is a few-row form's with its loads issued ahead.
+    private static bool IsStagedLane(int lane) => lane >= DescribedStagedFirst;
 
     /// <summary>Whether IDRAK_HIP_HIDE's "tile.piped" leaves the pipelined tile out of the stored products' candidates (tests set it).</summary>
     internal static bool TilePipedHidden { get; set; } = HideNames(Environment.GetEnvironmentVariable(HideVariable), "tile.piped");
@@ -63,7 +82,8 @@ internal sealed unsafe partial class HipBackend
     private const int SplitPlain = 0, SplitMany = 1, SplitGated = 3, SplitAddNorm = 7, SplitExperts = 8, SplitExpertsGated = 9, SplitForms = 13, FormSplitSlots = 48;
 
     // A few-row lane's place (its rows' index · 4 + its lanes' index), a shared pattern's lane's and a digits lane's too.
-    private static int RowsPlace(int lane) => lane >= DescribedDigitsFirst ? lane - DescribedDigitsFirst : lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
+    private static int RowsPlace(int lane) => lane >= DescribedStagedFirst ? (lane - DescribedStagedFirst) % 16 : lane >= DescribedDigitsFirst ? lane - DescribedDigitsFirst
+        : lane >= DescribedSplitFirst ? (lane - DescribedSplitFirst) % 16 : lane;
 
     // A few-row form's way: its place (below 16: a lane a pattern), or 16 + 16 · the split's index in GcnKernels.DescribedSplits
     // + the place (a pattern shared); of the plain kernel's lane `lane` (DescribedLanes', not the tile).
@@ -74,8 +94,10 @@ internal sealed unsafe partial class HipBackend
     // and the lanes of each whose kernels load here (RunnableOf): the plain product's, the groups' of 2 and of 3 weights,
     // the pairs' of each activation, the residual and norm pass's over a float32 gain, the experts' products' and pairs'
     // of each activation.
+    // ListGroupStaged: a group's candidates with the forms' loads issued ahead (the groups of 2 and 3 weights and the gate/up
+    // pair; the residual and norm pass keeps ListGroup's).
     private const int ListLanes = 0, ListWays = 1, ListGroup = 2, ListRunnable = 3, ListManyRunnable = 4, ListGatedRunnable = 6, ListAddNormRunnable = 10,
-        ListExpertsRunnable = 11, ListKinds = 16, LaneClasses = 24;
+        ListExpertsRunnable = 11, ListGroupStaged = 16, ListKinds = 17, LaneClasses = 24;
 
     // The class of a product's lists (all that DescribedLanes reads of m and units): few rows (m at most 8) the launch's
     // rows' index · 4 + the formula's lanes' index; more, 16 + the formula's lanes' index · 2 + whether a row is whole
@@ -125,7 +147,35 @@ internal sealed unsafe partial class HipBackend
     {
         int laneClass = LaneClass(plan, Math.Min(m, 8), units);
         return Listed(state, ListWays, laneClass)
-               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane)).Select(Way)]);
+               ?? Kept(state, ListWays, laneClass, [.. LanesOf(state, plan, Math.Min(m, 8), units).Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane) && !IsStagedLane(lane)).Select(Way)]);
+    }
+
+    // A form's ways (FormWays') with its loads issued ahead, for one row of x: each way's for the round's loads at once (where
+    // GcnKernels.DescribedRowsAheadOffered offers it) and for a block ahead, unless IDRAK_HIP_HIDE hides them; none past one row.
+    private static IEnumerable<int> StagedWaysOf(HipTypePlan plan, int m, IEnumerable<int> ways)
+    {
+        if (m != 1)
+        {
+            yield break;
+        }
+
+        for (int kind = StagedRound; kind <= StagedBlock; kind++)
+        {
+            if (kind == StagedRound ? RowsPreloadHidden : RowsAheadHidden)
+            {
+                continue;
+            }
+
+            int ahead = kind == StagedRound ? GcnKernels.RowsAheadRound : GcnKernels.RowsAheadBlock;
+            foreach (int way in ways)
+            {
+                int place = way % 16, splitAt = way < 16 ? 0 : (way - 16) / 16 + 1, split = splitAt == 0 ? 1 : GcnKernels.DescribedSplits[splitAt - 1];
+                if (place < 4 && GcnKernels.DescribedRowsAheadOffered(plan, 1, split, ahead))
+                {
+                    yield return StagedWays * kind + 16 * splitAt + place;
+                }
+            }
+        }
     }
 
     // List `kind`'s lanes whose kernels load here at `laneClass` (`candidates`: the plain product's lanes, a group's or
@@ -158,6 +208,19 @@ internal sealed unsafe partial class HipBackend
     }
 
     /// <summary>
+    /// Tests: how many of a product's lanes at <paramref name="m"/> rows over rows of <paramref name="units"/> patterns
+    /// (DescribedLanes') issue a round's loads at once and how many a block ahead, and how many of a group's candidates do
+    /// (the groups of 2 and 3 weights' and the gate/up pair's).
+    /// </summary>
+    internal static (int Round, int Block, int GroupRound, int GroupBlock) StagedLanesForTests(HipTypePlan plan, int m, int units)
+    {
+        int[] lanes = DescribedLanes(plan, m, units), group = GroupCandidates(new DescribedState(), plan, m, units, staged: true);
+        static int Kind(int lane) => (lane - DescribedStagedFirst) / (StagedWays * SplitForms) + 1;
+        return (lanes.Count(l => IsStagedLane(l) && Kind(l) == StagedRound), lanes.Count(l => IsStagedLane(l) && Kind(l) == StagedBlock),
+            group.Count(c => c != Split && (c - 1) / StagedWays == StagedRound), group.Count(c => c != Split && (c - 1) / StagedWays == StagedBlock));
+    }
+
+    /// <summary>
     /// Tests: the lists a product's choice reads, kept in a plan's state made here, against the lists made afresh at each m
     /// of <paramref name="rows"/> and each row of <paramref name="units"/> patterns, then the bytes <paramref name="calls"/>
     /// rounds of reading them all again allocate on this thread (none where nothing is made again: the least of up to three
@@ -171,9 +234,10 @@ internal sealed unsafe partial class HipBackend
             foreach (int m in rows)
             {
                 int[] lanes = DescribedLanes(plan, m, u), few = DescribedLanes(plan, Math.Min(m, 8), u);
-                int[] ways = [.. few.Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane)).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
+                int[] ways = [.. few.Where(lane => !IsTileLane(lane) && !IsDigitsLane(lane) && !IsStagedLane(lane)).Select(Way)], group = [Split, .. ways.Select(way => 1 + way)];
+                int[] staged = [.. group, .. StagedWaysOf(plan, m, ways).Select(way => 1 + way)];
                 if (!LanesOf(state, plan, m, u).AsSpan().SequenceEqual(lanes) || !FormWays(state, plan, m, u).AsSpan().SequenceEqual(ways)
-                    || m <= 8 && !GroupCandidates(state, plan, m, u).AsSpan().SequenceEqual(group))
+                    || m <= 8 && (!GroupCandidates(state, plan, m, u).AsSpan().SequenceEqual(group) || !GroupCandidates(state, plan, m, u, staged: true).AsSpan().SequenceEqual(staged)))
                 {
                     return (string.Create(CultureInfo.InvariantCulture, $"{m} rows over {u} patterns: lanes {string.Join(",", LanesOf(state, plan, m, u))} kept, {string.Join(",", lanes)} made"), 0);
                 }
@@ -195,7 +259,8 @@ internal sealed unsafe partial class HipBackend
                 {
                     foreach (int m in rows)
                     {
-                        _ = LanesOf(state, plan, m, u).Length + FormWays(state, plan, m, u).Length + (m <= 8 ? GroupCandidates(state, plan, m, u).Length : 0);
+                        _ = LanesOf(state, plan, m, u).Length + FormWays(state, plan, m, u).Length
+                            + (m <= 8 ? GroupCandidates(state, plan, m, u).Length + GroupCandidates(state, plan, m, u, staged: true).Length : 0);
                     }
                 }
 
@@ -215,7 +280,23 @@ internal sealed unsafe partial class HipBackend
     }
 
     // The slot of a form's kernel at way `way`: below 16 its own slots' (`single` its place 0's), else the form's split slots'.
-    private static int FormSlot(int single, int form, int way) => way < 16 ? single + way : DescribedSplitFirst + FormSplitSlots * form + way - 16;
+    private static int FormSlot(int single, int form, int way) => way < 16 ? single + way : way < StagedWays ? DescribedSplitFirst + FormSplitSlots * form + way - 16
+        : DescribedStagedFirst + StagedWays * ((way / StagedWays - 1) * SplitForms + form) + way % StagedWays;
+
+    // A staged slot's kernel (a few-row form with its loads issued ahead; `rows`, `lanes`: its place's): the plain kernel, the
+    // groups of 2 and 3 weights and the gate/up pair's (the forms StagedWaysOf is asked for).
+    private static GcnKernelSource StagedSource(HipTypePlan plan, int lane, int rows, int lanes)
+    {
+        int at = lane - DescribedStagedFirst, kind = at / (StagedWays * SplitForms), form = at / StagedWays % SplitForms, splitAt = at % StagedWays / 16;
+        int split = splitAt == 0 ? 1 : GcnKernels.DescribedSplits[splitAt - 1], ahead = kind == 0 ? GcnKernels.RowsAheadRound : GcnKernels.RowsAheadBlock;
+        return form switch
+        {
+            SplitPlain => GcnKernels.DescribedRowsKernel(plan, rows, lanes, split, ahead),
+            < SplitGated => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + form - SplitMany, split, ahead),
+            < SplitAddNorm => GcnKernels.DescribedGatedKernel(plan, rows, lanes, form - SplitGated, split, ahead),
+            _ => throw new ArgumentException($"No few-row form {form} with its loads issued ahead."),
+        };
+    }
 
     // A split slot's kernel (`rows`, `lanes`: its place's).
     private static GcnKernelSource SplitSource(HipTypePlan plan, int lane, int rows, int lanes)
@@ -429,6 +510,17 @@ internal sealed unsafe partial class HipBackend
                 {
                     list.Add(FormSlot(0, SplitPlain, 16 + 16 * s + 4 * r + l));
                 }
+            }
+        }
+
+        // One row of x (a decoding step): each of those few-row lanes with its loads issued ahead too (the round's at once,
+        // a block ahead), the same bits: the tuner's to choose.
+        if (plan is not null && m == 1)
+        {
+            int[] ways = [.. list.Where(lane => !IsTileLane(lane)).Select(Way)];
+            foreach (int way in StagedWaysOf(plan, m, ways))
+            {
+                list.Add(FormSlot(0, SplitPlain, way));
             }
         }
 
@@ -652,6 +744,7 @@ internal sealed unsafe partial class HipBackend
                     DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
                     DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
                     DescribedTilePiped2Lane => GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads),
+                    >= DescribedStagedFirst => StagedSource(plan, lane, rows, lanes),
                     >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
                     >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
                     >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
@@ -969,7 +1062,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         var key = kind == 0 ? GatedKey(plan, detail, m, n, k) : AddNormKey(plan, m, n, k);
-        return EpilogueFused(Tuning, key, GroupCandidates(Described(plan), plan, m, k / plan.PatternValues));   // a tie still open: null (HipBackend.Compositions.cs)
+        return EpilogueFused(Tuning, key, GroupCandidates(Described(plan), plan, m, k / plan.PatternValues, staged: kind == 0));   // a tie still open: null (HipBackend.Compositions.cs)
     }
 
     // The residual and norm pass's measured choice's key.
@@ -1141,11 +1234,18 @@ internal sealed unsafe partial class HipBackend
 
     // A group's candidates: the split (the formula's), then the grouped kernel at each of its ways (FormWays: the launch of
     // the fewest rows that hold m at each number of lanes, the single product's formula first, then the patterns shared),
-    // each 1 + its way; made once a class.
-    private static int[] GroupCandidates(DescribedState state, HipTypePlan plan, int m, int units)
+    // each 1 + its way; made once a class. `staged` (the groups of 2 and 3 weights and the gate/up pair, not the residual and
+    // norm pass): then, for one row of x, those ways with the loads issued ahead (StagedWaysOf), in a list of their own.
+    private static int[] GroupCandidates(DescribedState state, HipTypePlan plan, int m, int units, bool staged = false)
     {
         int laneClass = LaneClass(plan, m, units);
-        return Listed(state, ListGroup, laneClass) ?? Kept(state, ListGroup, laneClass, [Split, .. FormWays(state, plan, m, units).Select(way => 1 + way)]);
+        if (!staged)
+        {
+            return Listed(state, ListGroup, laneClass) ?? Kept(state, ListGroup, laneClass, [Split, .. FormWays(state, plan, m, units).Select(way => 1 + way)]);
+        }
+
+        return Listed(state, ListGroupStaged, laneClass) ?? Kept(state, ListGroupStaged, laneClass,
+            [Split, .. FormWays(state, plan, m, units).Select(way => 1 + way), .. StagedWaysOf(plan, m, FormWays(state, plan, m, units)).Select(way => 1 + way)]);
     }
 
     // The group's choice at `key`: known, or nothing to measure (Tune's without measuring), else measured (MeasureGroup).
@@ -1153,7 +1253,7 @@ internal sealed unsafe partial class HipBackend
         int units, int rowBytes, int activation, Storage? hidden)
     {
         int kind = activation >= 0 ? ListGatedRunnable + activation : ListManyRunnable + group.Length - 2;
-        int[] runnable = RunnableOf(state, plan, kind, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units));
+        int[] runnable = RunnableOf(state, plan, kind, LaneClass(plan, m, units), GroupCandidates(state, plan, m, units, staged: true));
         return TryChosen(key, runnable, 0, out int chosen, turn: GroupTurn(state, plan, m, k, units, group, activation)) ? chosen
             : MeasureGroup(key, runnable, plan, state, x, m, k, group.ToArray(), units, rowBytes, activation, hidden);
     }
