@@ -26,12 +26,18 @@ namespace Idrak.Gpu.Vulkan;
 // The int8 lane staged ahead by 16-byte loads (Coop2Spec.Quads): x's digits and W's words read 16 bytes at a time where
 // their words start on 16 bytes (x's always: a step is 32 bytes of a row of whole steps; W's where a pattern block is whole
 // 16-byte words, its rows of whole blocks then too), a quarter of the loads; staged as the lane stages them otherwise. The
-// same words in the same places: the lane's bits.
+// same words in the same places: the lane's bits. Its covering form (Coop2Spec.Covering, Coop2CoverLane and
+// Coop2CoverTallLane, for a pattern block that is not whole 16-byte words: Q8_0's 34 bytes, Q4_0's 18, Q6_K's 210) reads
+// each of W's blocks by the aligned 16-byte words that cover it, two for each 16-byte word of the block's staged words, and
+// joins each staged word in registers from the two of them it straddles, as the word-a-slot load joins it from two 32-bit
+// loads: the same words in the same places, so the same bits, a third of the loads and none of them dependent. Its last
+// row's last 16-byte word lies inside the storage only where the n rows' bytes end on a 16-byte word, so only such a product
+// runs it (the backend runs the lane by 16-byte loads, of the same bits, in its place elsewhere).
 internal static partial class VulkanKernels
 {
     /// <summary>The cooperative_matrix2 int8 lane staged ahead's kernel name.</summary>
     internal static string Coop2PipedTileName(VulkanReader reader, Coop2Spec spec) => string.Create(CultureInfo.InvariantCulture,
-        $"prompt_coop2p_s8_{reader.Description.KeyNumber:x8}_{Coop2Edge * spec.RowTiles}x{Coop2Edge}_t{spec.Threads}_d{reader.Narrow?.Digits ?? 0}{(spec.Quads ? "_q" : "")}");
+        $"prompt_coop2p_s8_{reader.Description.KeyNumber:x8}_{Coop2Edge * spec.RowTiles}x{Coop2Edge}_t{spec.Threads}_d{reader.Narrow?.Digits ?? 0}{(spec.Quads ? spec.Covering ? "_qc" : "_q" : "")}");
 
     /// <summary>The cooperative_matrix2 float16 lane staged ahead's kernel name.</summary>
     internal static string Coop2HalfPipedTileName(VulkanReader reader, Coop2HalfSpec spec) => string.Create(CultureInfo.InvariantCulture,
@@ -56,11 +62,17 @@ internal static partial class VulkanKernels
         int blockWords = (patternBytes + 3) / 4, wStride = blockWords + 1, tiles = spec.RowTiles, rows = Coop2Edge * tiles;
         const int Edge = Coop2Edge, BlockWords = XDigitFormat.Block / 4, Stride = BlockWords + CoopPadWords, Depth = XDigitFormat.Block;
         int scaleAt = digits * rows * Stride, sumAt = scaleAt + rows, xStage = sumAt + (mins ? rows * parts : 0);
-        bool quads = spec.Quads, wQuads = quads && patternBytes % 16 == 0;
+        bool quads = spec.Quads, wQuads = quads && patternBytes % 16 == 0, cover = spec.Covering;
+        if (cover && (!quads || wQuads))
+        {
+            throw new ArgumentOutOfRangeException(nameof(spec), spec, "The covering form reads by 16-byte loads a pattern block that is not whole 16-byte words.");
+        }
+
         int wStages = runs == 1 ? 2 : 1, wAt = 2 * xStage, wWords = Edge * wStride;
         int xTotal = digits * rows * BlockWords, wTotal = Edge * blockWords;
         const int StepQuads = BlockWords / 4;                                  // a row's 16-byte words of a step
         int xQuadTotal = digits * rows * StepQuads, blockQuads = patternBytes / 16, wQuadTotal = Edge * blockQuads;
+        int coverQuads = (blockWords + 3) / 4, coverTotal = Edge * coverQuads;    // the covering form's 16-byte words of a block's staged words
         var scope = MatrixScope.Workgroup;
         var k = new KernelBuilder(Coop2PipedTileName(reader, spec), threads);
         var (xDigits, xScales) = (k.Buffer("digits"), k.Buffer("scales"));
@@ -140,7 +152,8 @@ internal static partial class VulkanKernels
         var xRegs = Registers(k, quads ? 4 * ((xQuadTotal + threads - 1) / threads) : (xTotal + threads - 1) / threads, k.UInt(0));
         var scaleRegs = Registers(k, (rows + threads - 1) / threads, k.Float(0f));
         var sumRegs = Registers(k, mins ? scaleRegs.Length * parts : 0, k.Float(0f));
-        var wRegs = Registers(k, wQuads ? 4 * ((wQuadTotal + threads - 1) / threads) : (wTotal + threads - 1) / threads, k.UInt(0));
+        var wRegs = Registers(k, wQuads ? 4 * ((wQuadTotal + threads - 1) / threads) : cover ? 4 * ((coverTotal + threads - 1) / threads)
+            : (wTotal + threads - 1) / threads, k.UInt(0));
 
         // x's digits of the step at value `at` of k and its rows' scales (and chunk sums) into the registers (zeros past m):
         // a word a slot, or (quads) a 16-byte word a slot ([digit][row][the step's two]).
@@ -241,6 +254,10 @@ internal static partial class VulkanKernels
             {
                 LoadBlockQuads(k, wRegs, tid, threads, blockQuads, n0, n, rowBytes, block, patternBytes, w);
             }
+            else if (cover)
+            {
+                LoadBlockCovering(k, wRegs, tid, threads, coverQuads, n0, n, rowBytes, block, patternBytes, w);
+            }
             else
             {
                 LoadBlocks(k, wRegs, tid, threads, blockWords, n0, n, rowBytes, block, patternBytes, w);
@@ -252,6 +269,10 @@ internal static partial class VulkanKernels
             if (wQuads)
             {
                 StoreBlockQuads(k, wRegs, tid, threads, blockQuads, wStride, stage, stages);
+            }
+            else if (cover)
+            {
+                StoreBlockCovering(k, wRegs, tid, threads, coverQuads, blockWords, wStride, stage, stages);
             }
             else
             {
@@ -627,6 +648,85 @@ internal static partial class VulkanKernels
                 var start = row.ToUInt() * rowBytes + block.ToUInt() * k.UInt((uint)patternBytes);
                 var (w0, w1, w2, w3) = w.UInt4((start >> 4) + q.ToUInt());
                 (registers[4 * pp].V, registers[4 * pp + 1].V, registers[4 * pp + 2].V, registers[4 * pp + 3].V) = (w0, w1, w2, w3);
+            });
+        }
+    }
+
+    // W's pattern block `block` of the workgroup's 64 rows (from row n0) into the registers by the 16-byte words that cover
+    // it, a 16-byte word of its staged words a slot (four registers, [row][its 16-byte word q: staged words 4q to 4q + 3]):
+    // staged word j is LoadBlocks' join of the storage's words first + j and min(first + j + 1, last), the block's first and
+    // last words; the five words a slot joins from (first + 4q on, each clamped to last) lie in the two 16-byte words from
+    // (first + 4q) / 4 (the second no further than last's), each picked from the eight by its place. Zeros past n.
+    private static void LoadBlockCovering(KernelBuilder k, Var[] registers, Val tid, int threads, int coverQuads, Val n0, Val n, Val rowBytes, Val block,
+        int patternBytes, Buf w)
+    {
+        int total = Coop2Edge * coverQuads;
+        for (int p = 0; p < registers.Length / 4; p++)
+        {
+            int pp = p;
+            var l = tid + p * threads;
+            var (c, q) = (l / coverQuads, l % coverQuads);
+            var row = n0 + c;
+            for (int i = 0; i < 4; i++)
+            {
+                registers[4 * p + i].V = k.UInt(0);
+            }
+
+            k.If(Inside(k, tid, p, threads, total) & (row < n), () =>
+            {
+                var start = row.ToUInt() * rowBytes + block.ToUInt() * k.UInt((uint)patternBytes);
+                var (first, last) = (start >> 2, (start + k.UInt((uint)(patternBytes - 1))) >> 2);
+                var shift = (start & k.UInt(3u)) << 3;
+                var from = first + (q * 4).ToUInt();
+                var quad = from >> 2;
+                var (a0, a1, a2, a3) = w.UInt4(quad);
+                var (b0, b1, b2, b3) = w.UInt4(k.Min(quad + k.UInt(1), last >> 2));
+                Val[] eight = [a0, a1, a2, a3, b0, b1, b2, b3];
+                var words = new Val[5];
+                for (int i = 0; i < 5; i++)
+                {
+                    var place = k.Min(from + k.UInt((uint)i), last) - (quad << 2);   // 0 to 7: its word among the eight
+                    words[i] = Pick(k, eight, place);
+                }
+
+                for (int i = 0; i < 4; i++)
+                {
+                    var low = words[i].ShiftRight(shift);
+                    var high = (words[i + 1] << 1).ShiftLeft(k.UInt(31) - shift);
+                    registers[4 * pp + i].V = low | high;
+                }
+            });
+        }
+    }
+
+    // values[place] of eight registers, by place's three bits (a select tree: no indexing of registers).
+    private static Val Pick(KernelBuilder k, Val[] values, Val place)
+    {
+        var (bit0, bit1, bit2) = ((place & k.UInt(1u)).Ne(k.UInt(0u)), (place & k.UInt(2u)).Ne(k.UInt(0u)), (place & k.UInt(4u)).Ne(k.UInt(0u)));
+        var low = k.Select(bit1, k.Select(bit0, values[3], values[2]), k.Select(bit0, values[1], values[0]));
+        var high = k.Select(bit1, k.Select(bit0, values[7], values[6]), k.Select(bit0, values[5], values[4]));
+        return k.Select(bit2, high, low);
+    }
+
+    // The registers LoadBlockCovering filled into W's stage at word `stage` ([row][the block's words + 1]): the block's words
+    // alone (a slot's words past them are not stored).
+    private static void StoreBlockCovering(KernelBuilder k, Var[] registers, Val tid, int threads, int coverQuads, int blockWords, int wStride, Val stage,
+        SharedWords stages)
+    {
+        int total = Coop2Edge * coverQuads;
+        for (int p = 0; p < registers.Length / 4; p++)
+        {
+            int pp = p;
+            var l = tid + p * threads;
+            var (c, q) = (l / coverQuads, l % coverQuads);
+            k.If(Inside(k, tid, p, threads, total), () =>
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    int ii = i;
+                    var word = q * 4 + i;
+                    k.If(word < blockWords, () => stages[stage + c * wStride + word] = registers[4 * pp + ii].V);
+                }
             });
         }
     }

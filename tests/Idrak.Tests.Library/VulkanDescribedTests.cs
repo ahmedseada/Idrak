@@ -31,7 +31,7 @@ internal abstract partial class Tests
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
-        ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads); patterns of one and of several steps, rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2PipedLanes),
+        ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads) and its covering form (coop2cover: W's blocks that are not whole 16-byte words by the 16-byte words that cover them); patterns of one and of several steps, rows and columns past whole tiles (W of 72 rows and of 73, whose rows' bytes may end inside a 16-byte word), an outlier row and a tiny row", VulkanCoop2PipedLanes),
     ];
 
     // The cooperative_matrix2 lanes staged ahead (VulkanKernels.Coop2Piped.cs) against the lanes they stage: each staged way
@@ -39,7 +39,7 @@ internal abstract partial class Tests
     // product's sums are the same integers whatever its tile) over the same x and W, every output the same bits. Where the
     // int8 lanes run here and coop2bytes is enabled, a type whose codes are their own int8s as stored takes them too; where
     // coop2quads is enabled, the int8 lane staged ahead by 16-byte loads is offered for a type of several steps a pattern block and
-    // for one of one step.
+    // for one of one step; where coop2cover is too, its covering form for a type whose pattern block is not whole 16-byte words.
     internal static void VulkanCoop2PipedLanes(Device device)
     {
         if (device.Type != DeviceType.Vulkan)
@@ -50,113 +50,124 @@ internal abstract partial class Tests
         var backend = (VulkanBackend)device.Backend;
         var random = new Random(41);
         var ran = new List<string>();
-        int int8Types = 0, byteTypes = 0, quadsSeveral = 0, quadsOne = 0;
-        const int M = 67, N = 72;
-        foreach (var type in BuiltInTypes.All.Types)
+        int int8Types = 0, byteTypes = 0, quadsSeveral = 0, quadsOne = 0, covering = 0;
+        // W of 72 rows and of 73: every type's rows' bytes end on a 16-byte word at 72 (the covering form's own kernel runs),
+        // some end inside one at 73 (the lane by 16-byte loads runs in its place, its last 16-byte word past the storage).
+        const int M = 67;
+        foreach (int N in (ReadOnlySpan<int>)[72, 73])
         {
-            if (backend.ReaderOf(type.Description) is not { } reader)
+            foreach (var type in BuiltInTypes.All.Types)
             {
-                continue;
-            }
-
-            int k = (768 + reader.PatternValues - 1) / reader.PatternValues * reader.PatternValues;
-            var lanes = backend.Coop2LanesForTests(type.Description, k);
-            if (!lanes.Any(l => l.Piped))
-            {
-                continue;
-            }
-
-            if (lanes.Any(l => l.Piped && l.Form < 3))
-            {
-                int8Types++;
-                byteTypes += reader.CodeBytes is not null ? 1 : 0;
-            }
-
-            if (lanes.Any(l => l.Quads))
-            {
-                quadsSeveral += reader.PatternValues > XDigitFormat.Block ? 1 : 0;
-                quadsOne += reader.PatternValues == XDigitFormat.Block ? 1 : 0;
-            }
-
-            var xs = new float[M * k];
-            for (int i = 0; i < xs.Length; i++)
-            {
-                int row = i / k;
-                xs[i] = (float)(random.NextDouble() * 2 - 1) * (row == 1 && i % k % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f);
-            }
-
-            long bytes = type.ByteCount((long)N * k);
-            var stored = new byte[(bytes + 3) / 4 * 4];
-            if (type.Unwritable is null)
-            {
-                var values = new float[N * k];
-                for (int i = 0; i < values.Length; i++)
+                if (backend.ReaderOf(type.Description) is not { } reader)
                 {
-                    values[i] = (float)(random.NextDouble() * 2 - 1);
+                    continue;
                 }
 
-                type.Write(values, stored.AsSpan(0, (int)bytes));
-            }
-            else
-            {
-                random.NextBytes(stored.AsSpan(0, (int)bytes));
-            }
-
-            var made = new List<Storage>();
-            try
-            {
-                var xV = backend.Allocate(xs.Length, zeroed: false);
-                made.Add(xV);
-                backend.Upload(xs, xV);
-                var wV = backend.Allocate(type, (long)N * k, zeroed: false);
-                made.Add(wV);
-                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), wV);
-                var yV = backend.Allocate(M * N, zeroed: true);
-                made.Add(yV);
-                float[] Run(int way, string what)
+                int k = (768 + reader.PatternValues - 1) / reader.PatternValues * reader.PatternValues;
+                var lanes = backend.Coop2LanesForTests(type.Description, k);
+                if (!lanes.Any(l => l.Piped))
                 {
-                    backend.Upload(new float[M * N], yV);
-                    Check(backend.StoredProductWay(way, xV, wV, yV, M, N, k) is not null, $"{type.Name}: {what} ran");
-                    var got = new float[M * N];
-                    backend.Download(yV, got);
-                    return got;
+                    continue;
                 }
 
-                int pairs = 0;
-                foreach (var (way, form, piped, quads, splits) in lanes)
+                if (lanes.Any(l => l.Piped && l.Form < 3))
                 {
-                    if (!piped)
-                    {
-                        continue;
-                    }
-
-                    string what = $"the {(form == 3 ? "float16 lane" : $"int8 lane over {form} tile{(form == 1 ? "" : "s")} of x's rows")} staged ahead{(quads ? " by 16-byte loads" : "")}, k in {splits}";
-                    var unstaged = lanes.Where(l => !l.Piped && l.Splits == splits && (l.Form == form || form < 3 && l.Form < 3)).OrderBy(l => l.Form == form ? 0 : 1).ToArray();
-                    Check(unstaged.Length > 0, $"{type.Name}: {what}: no unstaged lane of its form and splits offered");
-                    if (unstaged.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    var want = Run(unstaged[0].Way, $"the lane {what} stages");
-                    var got = Run(way, what);
-                    int differ = 0;
-                    for (int i = 0; i < got.Length; i++)
-                    {
-                        differ += BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(want[i]) ? 1 : 0;
-                    }
-
-                    Check(differ == 0, $"{type.Name}: {what} differs from the unstaged lane in {differ} of {got.Length} outputs");
-                    pairs++;
+                    int8Types++;
+                    byteTypes += reader.CodeBytes is not null ? 1 : 0;
                 }
 
-                ran.Add($"{type.Name} ({pairs})");
-            }
-            finally
-            {
-                foreach (var s in made)
+                if (lanes.Any(l => l.Quads))
                 {
-                    s.Release();
+                    quadsSeveral += reader.PatternValues > XDigitFormat.Block ? 1 : 0;
+                    quadsOne += reader.PatternValues == XDigitFormat.Block ? 1 : 0;
+                }
+
+                if (lanes.Any(l => l.Cover))
+                {
+                    Check(reader.PatternBytes % 16 != 0, $"{type.Name}: the covering form offered for a pattern block of whole 16-byte words ({reader.PatternBytes} bytes)");
+                    covering++;
+                }
+
+                var xs = new float[M * k];
+                for (int i = 0; i < xs.Length; i++)
+                {
+                    int row = i / k;
+                    xs[i] = (float)(random.NextDouble() * 2 - 1) * (row == 1 && i % k % 70 == 7 ? 1000f : row == 2 ? 1e-6f : 1f);
+                }
+
+                long bytes = type.ByteCount((long)N * k);
+                var stored = new byte[(bytes + 3) / 4 * 4];
+                if (type.Unwritable is null)
+                {
+                    var values = new float[N * k];
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        values[i] = (float)(random.NextDouble() * 2 - 1);
+                    }
+
+                    type.Write(values, stored.AsSpan(0, (int)bytes));
+                }
+                else
+                {
+                    random.NextBytes(stored.AsSpan(0, (int)bytes));
+                }
+
+                var made = new List<Storage>();
+                try
+                {
+                    var xV = backend.Allocate(xs.Length, zeroed: false);
+                    made.Add(xV);
+                    backend.Upload(xs, xV);
+                    var wV = backend.Allocate(type, (long)N * k, zeroed: false);
+                    made.Add(wV);
+                    backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), wV);
+                    var yV = backend.Allocate(M * N, zeroed: true);
+                    made.Add(yV);
+                    float[] Run(int way, string what)
+                    {
+                        backend.Upload(new float[M * N], yV);
+                        Check(backend.StoredProductWay(way, xV, wV, yV, M, N, k) is not null, $"{type.Name}: {what} ran");
+                        var got = new float[M * N];
+                        backend.Download(yV, got);
+                        return got;
+                    }
+
+                    int pairs = 0;
+                    foreach (var (way, form, piped, quads, cover, splits) in lanes)
+                    {
+                        if (!piped)
+                        {
+                            continue;
+                        }
+
+                        string what = $"the {(form == 3 ? "float16 lane" : $"int8 lane over {form} tile{(form == 1 ? "" : "s")} of x's rows")} staged ahead{(quads ? " by 16-byte loads" : "")}{(cover ? ", W's blocks by the 16-byte words that cover them" : "")}, k in {splits}";
+                        var unstaged = lanes.Where(l => !l.Piped && l.Splits == splits && (l.Form == form || form < 3 && l.Form < 3)).OrderBy(l => l.Form == form ? 0 : 1).ToArray();
+                        Check(unstaged.Length > 0, $"{type.Name}: {what}: no unstaged lane of its form and splits offered");
+                        if (unstaged.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        var want = Run(unstaged[0].Way, $"the lane {what} stages");
+                        var got = Run(way, what);
+                        int differ = 0;
+                        for (int i = 0; i < got.Length; i++)
+                        {
+                            differ += BitConverter.SingleToInt32Bits(got[i]) != BitConverter.SingleToInt32Bits(want[i]) ? 1 : 0;
+                        }
+
+                        Check(differ == 0, $"{type.Name}: {what} differs from the unstaged lane in {differ} of {got.Length} outputs");
+                        pairs++;
+                    }
+
+                    ran.Add($"{type.Name}/{N} ({pairs})");
+                }
+                finally
+                {
+                    foreach (var s in made)
+                    {
+                        s.Release();
+                    }
                 }
             }
         }
@@ -174,6 +185,11 @@ internal abstract partial class Tests
         if (int8Types > 0 && backend.Has(VulkanFeatures.Coop2Quads))
         {
             Check(quadsSeveral > 0 && quadsOne > 0, $"{device}: the int8 lane staged ahead by 16-byte loads ran for {quadsSeveral} types of several steps a pattern block and {quadsOne} of one (coop2quads enabled; both expected)");
+        }
+
+        if (int8Types > 0 && backend.Has(VulkanFeatures.Coop2Quads | VulkanFeatures.Coop2Cover))
+        {
+            Check(covering > 0, $"{device}: the covering form of the int8 lane staged ahead by 16-byte loads ran for no type (coop2cover enabled; Q8_0's 34-byte blocks, Q4_0's 18 expected)");
         }
 
         Console.WriteLine($"    {device}: the staged lanes gave their lanes' bits for {ran.Count} types (staged ways each): {string.Join(", ", ran)}");

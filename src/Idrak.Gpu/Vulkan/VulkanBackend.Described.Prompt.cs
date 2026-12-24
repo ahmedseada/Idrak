@@ -53,8 +53,18 @@ internal sealed unsafe partial class VulkanBackend
         VulkanKernel? coop2 = null, Coop2Spec? coop2Spec = null, VulkanKernel? coop2Terms = null, Coop2TermSpec? coop2TermSpec = null, VulkanKernel? coop2Tall = null,
         VulkanKernel?[]? termsStaged = null, VulkanKernel? xTerms = null, VulkanKernel? coop2Half = null, Coop2HalfSpec? coop2HalfSpec = null,
         VulkanKernel? coop2Piped = null, VulkanKernel? coop2PipedTall = null, VulkanKernel? coop2HalfPiped = null, VulkanKernel? coop2Quads = null,
-        VulkanKernel? coop2QuadsTall = null)
+        VulkanKernel? coop2QuadsTall = null, VulkanKernel? coop2Cover = null, VulkanKernel? coop2CoverTall = null)
     {
+        /// <summary>
+        /// The int8 lane staged ahead by 16-byte loads in its covering form over one tile of 64 rows of x (VulkanKernels.Coop2Piped.cs,
+        /// <see cref="Coop2Spec.Covering"/>: W's blocks by the 16-byte words that cover them, the staged lane's bits); null where
+        /// a pattern block is whole 16-byte words, where <see cref="Coop2Quads"/> is null, or its workgroup memory passes the device's.
+        /// </summary>
+        public VulkanKernel? Coop2Cover => coop2Cover;
+
+        /// <summary>The same over two tiles of 64 rows of x; null where <see cref="Coop2QuadsTall"/> is, or as <see cref="Coop2Cover"/>.</summary>
+        public VulkanKernel? Coop2CoverTall => coop2CoverTall;
+
         /// <summary>
         /// The cooperative_matrix2 int8 lane staged ahead by 16-byte loads over one tile of 64 rows of x (VulkanKernels.Coop2Piped.cs,
         /// <see cref="Coop2Spec.Quads"/>: the staged lane's bits); null where <see cref="Coop2Piped"/> is, or its workgroup
@@ -176,11 +186,13 @@ internal sealed unsafe partial class VulkanBackend
     // cooperative_matrix2 term lane, the cooperative_matrix2 int8 lane over two tiles of x's rows, the few-row rows lane in
     // passes of 8 at its formula's group, the cooperative_matrix2 float16 lane (past the staged term lane's, which run to
     // 127), the cooperative_matrix2 lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane),
-    // and the int8 lane staged ahead by 16-byte loads over one and two tiles of x's rows. The numbers run from PromptTileLane,
-    // fewer than 64 apart (AddPrompt's mask of the lanes offered).
+    // and the int8 lane staged ahead by 16-byte loads over one and two tiles of x's rows, then its covering form (W's blocks
+    // that are not whole 16-byte words by the 16-byte words that cover them) over one and two. The numbers run from
+    // PromptTileLane, fewer than 64 apart (AddPrompt's mask of the lanes offered); PromptLanesMost bounds the candidates a
+    // shape is offered (the lanes and each split lane's splits of k).
     private const int PromptTileLane = 100, DecodeTileLane = 108, DotTileLane = 112, PromptTermLane = 116, S8Lane = 117, Coop2Lane = 118, Coop2TermLane = 119,
         Coop2TallLane = 120, PromptTermStagedLane = 121, PromptRowsLane = 124, Coop2HalfLane = 128, Coop2PipedLane = 129, Coop2PipedTallLane = 130,
-        Coop2HalfPipedLane = 131, Coop2QuadsLane = 132, Coop2QuadsTallLane = 133, PromptLanesMost = 48;
+        Coop2HalfPipedLane = 131, Coop2QuadsLane = 132, Coop2QuadsTallLane = 133, Coop2CoverLane = 134, Coop2CoverTallLane = 135, PromptLanesMost = 96;
 
     // The staged term lane's lanes: one a place of VulkanKernels.TermsStagedTiles, from PromptTermStagedLane on, past the
     // few-rows rows lane's number; and the place of a lane (-1 for another lane).
@@ -203,7 +215,7 @@ internal sealed unsafe partial class VulkanBackend
     // Whether a lane runs over splits of k: the int8 lanes over x's digits (the integer-dot tile, int8-matrix and
     // cooperative_matrix2 lanes) and the cooperative_matrix2 float16 lanes.
     private static bool SplitLane(int lane) => lane is S8Lane or Coop2Lane or Coop2TallLane or Coop2HalfLane or Coop2PipedLane or Coop2PipedTallLane or Coop2HalfPipedLane
-        or Coop2QuadsLane or Coop2QuadsTallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length;
+        or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane or Coop2CoverTallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length;
 
     // The largest log2 of the splits of k offered: 2^s splits while each keeps at least SplitValues values, at most MostSplitLog.
     private static int SplitLogs(int k)
@@ -271,7 +283,8 @@ internal sealed unsafe partial class VulkanBackend
             // The cooperative_matrix2 int8 lane for every int8 reading (codes that are their own int8s as stored too, beside
             // the int8-matrix lane), at the workgroup-scope int8 shape of the most invocations that tiles it (it runs only where
             // this backend enables cooperative_matrix2's per-element operations; over codes stored as int8s, also coop2bytes).
-            VulkanKernel? coop2 = null, coop2Tall = null, coop2Piped = null, coop2PipedTall = null, coop2Quads = null, coop2QuadsTall = null;
+            VulkanKernel? coop2 = null, coop2Tall = null, coop2Piped = null, coop2PipedTall = null, coop2Quads = null, coop2QuadsTall = null, coop2Cover = null,
+                coop2CoverTall = null;
             Coop2Spec? coop2Spec = null;
             var device = Probe.Value.Devices[_ordinal].Features;
             if (reader is { Narrow.Lanes: true } && Coop2Threads(device) is int threads)
@@ -294,6 +307,15 @@ internal sealed unsafe partial class VulkanBackend
                     // Staged ahead by 16-byte loads (their own candidates: a quarter of the loads).
                     coop2Quads = coop2Piped is null ? null : FitKernel(VulkanKernels.Coop2PipedTile(reader, spec with { Quads = true }), device);
                     coop2QuadsTall = coop2PipedTall is null ? null : FitKernel(VulkanKernels.Coop2PipedTile(reader, spec with { RowTiles = 2, Quads = true }), device);
+
+                    // Their covering form where a pattern block is not whole 16-byte words (their own candidates: W's blocks by
+                    // the 16-byte words that cover them).
+                    if (reader.PatternBytes % 16 != 0)
+                    {
+                        coop2Cover = coop2Quads is null ? null : FitKernel(VulkanKernels.Coop2PipedTile(reader, spec with { Quads = true, Covering = true }), device);
+                        coop2CoverTall = coop2QuadsTall is null ? null
+                            : FitKernel(VulkanKernels.Coop2PipedTile(reader, spec with { RowTiles = 2, Quads = true, Covering = true }), device);
+                    }
                 }
             }
 
@@ -316,7 +338,7 @@ internal sealed unsafe partial class VulkanBackend
 
             return new PromptKernels(kind, [], null, null, reader, decodeTiles, dotTiles: dotTiles, s8: s8, s8Spec: s8Spec, coop2: coop2, coop2Spec: coop2Spec,
                 coop2Tall: coop2Tall, xTerms: halfTerms, coop2Half: coop2Half, coop2HalfSpec: coop2HalfSpec, coop2Piped: coop2Piped, coop2PipedTall: coop2PipedTall,
-                coop2HalfPiped: coop2HalfPiped, coop2Quads: coop2Quads, coop2QuadsTall: coop2QuadsTall);
+                coop2HalfPiped: coop2HalfPiped, coop2Quads: coop2Quads, coop2QuadsTall: coop2QuadsTall, coop2Cover: coop2Cover, coop2CoverTall: coop2CoverTall);
         }
 
         var tiles = new VulkanKernel?[VulkanKernels.PromptTiles.Length];
@@ -456,8 +478,8 @@ internal sealed unsafe partial class VulkanBackend
                 Offer(into, ref count, ref offered, Coop2TallLane);
             }
 
-            // Staged ahead (IDRAK_VULKAN_HIDE coop2piped takes them away), then staged ahead by 16-byte loads (coop2quads): one
-            // product's rows.
+            // Staged ahead (IDRAK_VULKAN_HIDE coop2piped takes them away), then staged ahead by 16-byte loads (coop2quads), then
+            // their covering form (coop2cover): one product's rows.
             for (int lane = Coop2PipedLane; !experts && lane <= Coop2PipedTallLane; lane++)
             {
                 if (Coop2PipedTakes(kernels, lane, k))
@@ -466,7 +488,7 @@ internal sealed unsafe partial class VulkanBackend
                 }
             }
 
-            for (int lane = Coop2QuadsLane; !experts && lane <= Coop2QuadsTallLane; lane++)
+            for (int lane = Coop2QuadsLane; !experts && lane <= Coop2CoverTallLane; lane++)
             {
                 if (Coop2PipedTakes(kernels, lane, k))
                 {
@@ -787,6 +809,16 @@ internal sealed unsafe partial class VulkanBackend
                 (lane == Coop2QuadsLane ? 1 : 2) * VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge, kernels.Reader!, x, weight, y, m, n, k, splits, digits);
         }
 
+        if (lane is Coop2CoverLane or Coop2CoverTallLane)
+        {
+            // Its covering kernel where the n rows' bytes end on a 16-byte word (its last row's last 16-byte word then inside
+            // the storage), else the lane by 16-byte loads it covers for, whose bits it has.
+            bool whole = (long)n * (k / kernels.Reader!.PatternValues) * kernels.Reader.PatternBytes % 16 == 0;
+            var covering = lane == Coop2CoverLane ? whole ? kernels.Coop2Cover : kernels.Coop2Quads : whole ? kernels.Coop2CoverTall : kernels.Coop2QuadsTall;
+            return Coop2PipedTakes(kernels, lane, k) && RunOnDigits(covering, (lane == Coop2CoverLane ? 1 : 2) * VulkanKernels.Coop2Edge, VulkanKernels.Coop2Edge,
+                kernels.Reader!, x, weight, y, m, n, k, splits, digits);
+        }
+
         if (lane == Coop2HalfPipedLane)
         {
             return Coop2PipedTakes(kernels, lane, k) && RunOnHalves(kernels.Coop2HalfPiped, kernels, x, weight, y, m, n, k, splits, terms);
@@ -925,7 +957,7 @@ internal sealed unsafe partial class VulkanBackend
         (uint)(lane - DotTileLane) < (uint)kernels.DotTiles.Length ? DotTileTakes(kernels, k)
         : lane == S8Lane ? S8Takes(kernels, k)
         : lane == Coop2Lane ? Coop2Takes(kernels, k)
-        : lane is Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane ? Coop2PipedTakes(kernels, lane, k)
+        : lane is Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane or Coop2CoverTallLane ? Coop2PipedTakes(kernels, lane, k)
         : lane == Coop2TallLane && Coop2Takes(kernels, k) && kernels.Coop2Tall is not null;
 
     // The format the prompt lanes over x's int8 digits take x in for a reader: its narrow reading's digits, the chunk sums
@@ -959,13 +991,16 @@ internal sealed unsafe partial class VulkanBackend
         spirv.SharedBytes + device.Coop2Limits.ReservedShared <= Limits.SharedBytes ? Kernel(spirv, defaultSubgroupSize: true) : null;
 
     // Whether a cooperative_matrix2 lane staged ahead takes the shape here: the lane it stages takes it, its own kernel made,
-    // and the staged lanes enabled (IDRAK_VULKAN_HIDE coop2piped; those by 16-byte loads also coop2quads).
+    // and the staged lanes enabled (IDRAK_VULKAN_HIDE coop2piped; those by 16-byte loads also coop2quads; their covering
+    // form also coop2cover).
     private bool Coop2PipedTakes(PromptKernels kernels, int lane, int k) => Has(VulkanFeatures.Coop2Piped) && lane switch
     {
         Coop2PipedLane => Coop2Takes(kernels, k) && kernels.Coop2Piped is not null,
         Coop2PipedTallLane => Coop2Takes(kernels, k) && kernels.Coop2PipedTall is not null,
         Coop2QuadsLane => Has(VulkanFeatures.Coop2Quads) && Coop2Takes(kernels, k) && kernels.Coop2Quads is not null,
         Coop2QuadsTallLane => Has(VulkanFeatures.Coop2Quads) && Coop2Takes(kernels, k) && kernels.Coop2QuadsTall is not null,
+        Coop2CoverLane => Has(VulkanFeatures.Coop2Quads | VulkanFeatures.Coop2Cover) && Coop2Takes(kernels, k) && kernels.Coop2Cover is not null,
+        Coop2CoverTallLane => Has(VulkanFeatures.Coop2Quads | VulkanFeatures.Coop2Cover) && Coop2Takes(kernels, k) && kernels.Coop2CoverTall is not null,
         Coop2HalfPipedLane => Coop2HalfTakes(kernels, k) && kernels.Coop2HalfPiped is not null,
         _ => false,
     };
@@ -1104,27 +1139,28 @@ internal sealed unsafe partial class VulkanBackend
     /// over two, 3: the float16 lane), whether it is staged ahead, whether by 16-byte loads, and its splits of k; none
     /// where not offered.
     /// </summary>
-    internal (int Way, int Form, bool Piped, bool Quads, int Splits)[] Coop2LanesForTests(TypeDescription description, int k)
+    internal (int Way, int Form, bool Piped, bool Quads, bool Cover, int Splits)[] Coop2LanesForTests(TypeDescription description, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
         Span<int> candidates = stackalloc int[PromptLanesMost];
         int count = PromptOf(description) is { Any: true } kernels ? AddPrompt(kernels, k, candidates) : 0;
-        var ways = new List<(int, int, bool, bool, int)>();
+        var ways = new List<(int, int, bool, bool, bool, int)>();
         for (int way = 0; way < count; way++)
         {
             int lane = LaneOf(candidates[way]);
             int form = lane switch
             {
-                Coop2Lane or Coop2PipedLane or Coop2QuadsLane => 1,
-                Coop2TallLane or Coop2PipedTallLane or Coop2QuadsTallLane => 2,
+                Coop2Lane or Coop2PipedLane or Coop2QuadsLane or Coop2CoverLane => 1,
+                Coop2TallLane or Coop2PipedTallLane or Coop2QuadsTallLane or Coop2CoverTallLane => 2,
                 Coop2HalfLane or Coop2HalfPipedLane => 3,
                 _ => 0,
             };
 
             if (form > 0)
             {
-                ways.Add((way, form, lane is Coop2PipedLane or Coop2PipedTallLane or Coop2HalfPipedLane or Coop2QuadsLane or Coop2QuadsTallLane,
-                    lane is Coop2QuadsLane or Coop2QuadsTallLane, SplitsOf(candidates[way])));
+                ways.Add((way, form, lane is Coop2PipedLane or Coop2PipedTallLane or Coop2HalfPipedLane or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane
+                    or Coop2CoverTallLane, lane is Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane or Coop2CoverTallLane, lane is Coop2CoverLane or Coop2CoverTallLane,
+                    SplitsOf(candidates[way])));
             }
         }
 
@@ -1261,13 +1297,15 @@ internal sealed unsafe partial class VulkanBackend
                 $"described lane, int8 matrices (W's codes as stored, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a block made float32 through workgroup memory, its factors after in registers; {s8.Shape}, workgroups of {s8.Width})");
         }
 
-        if (lane is Coop2Lane or Coop2TallLane or Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane && kernels.Coop2Spec is { } coop2)
+        if (lane is Coop2Lane or Coop2TallLane or Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane or Coop2CoverTallLane
+            && kernels.Coop2Spec is { } coop2)
         {
             int digits = kernels.Reader?.Narrow?.Digits ?? 0;
             string staged = lane is Coop2PipedLane or Coop2PipedTallLane ? "; each step staged ahead"
-                : lane is Coop2QuadsLane or Coop2QuadsTallLane ? "; each step staged ahead by 16-byte loads" : "";
+                : lane is Coop2QuadsLane or Coop2QuadsTallLane ? "; each step staged ahead by 16-byte loads"
+                : lane is Coop2CoverLane or Coop2CoverTallLane ? "; each step staged ahead by 16-byte loads, W's blocks by the 16-byte words that cover them" : "";
             return string.Create(CultureInfo.InvariantCulture,
-                $"described lane, cooperative_matrix2 int8 matrices (W's codes as int8s in registers by a per-element read, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a chunk, its factors after in registers; {(lane is Coop2TallLane or Coop2PipedTallLane or Coop2QuadsTallLane ? 2 : 1) * VulkanKernels.Coop2Edge} x {VulkanKernels.Coop2Edge}, workgroups of {coop2.Threads}{staged})");
+                $"described lane, cooperative_matrix2 int8 matrices (W's codes as int8s in registers by a per-element read, x as {digits} int8 digit{(digits == 1 ? "" : "s")} a block of 32; int32 sums a chunk, its factors after in registers; {(lane is Coop2TallLane or Coop2PipedTallLane or Coop2QuadsTallLane or Coop2CoverTallLane ? 2 : 1) * VulkanKernels.Coop2Edge} x {VulkanKernels.Coop2Edge}, workgroups of {coop2.Threads}{staged})");
         }
 
         if (lane is Coop2HalfLane or Coop2HalfPipedLane && kernels is { Coop2HalfSpec: { } halfSpec, Reader.Half: { } half })
@@ -1300,8 +1338,8 @@ internal sealed unsafe partial class VulkanBackend
     private static XRounding PromptLaneRounding(int lane, PromptKernels kernels) =>
         lane is Coop2HalfLane or Coop2HalfPipedLane && kernels.HalfForm is { } halfForm ? halfForm.Rounding
         : (lane is PromptTermLane or Coop2TermLane || StagedTileOf(lane) >= 0) && kernels.TermForm is { } form ? form.Rounding
-        : (lane is S8Lane or Coop2Lane or Coop2TallLane or Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane
-           || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length)
+        : (lane is S8Lane or Coop2Lane or Coop2TallLane or Coop2PipedLane or Coop2PipedTallLane or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane
+           or Coop2CoverTallLane || (uint)(lane - DotTileLane) < (uint)VulkanKernels.DotTileRows.Length)
           && kernels.Reader?.Narrow is { } narrow ? new XRounding(XForm.Int8Blocks, narrow.Digits)
         : XRounding.Exact;
 
@@ -1328,7 +1366,7 @@ internal sealed unsafe partial class VulkanBackend
 
         int lane = LaneOf(candidates[way]);
         bool staged = StagedTileOf(lane) >= 0, coop2 = lane is Coop2TermLane or Coop2Lane or Coop2TallLane or Coop2HalfLane or Coop2PipedLane or Coop2PipedTallLane or Coop2HalfPipedLane
-            or Coop2QuadsLane or Coop2QuadsTallLane;
+            or Coop2QuadsLane or Coop2QuadsTallLane or Coop2CoverLane or Coop2CoverTallLane;
         return (lane is PromptTermLane or S8Lane || staged || coop2, staged, coop2);
     }
 

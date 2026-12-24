@@ -8,11 +8,12 @@ namespace Idrak.Gpu.Vulkan;
 /// <summary>
 /// A cooperative_matrix2 int8 lane's kernel (<see cref="VulkanKernels.Coop2Tile"/>): the workgroup's invocations (the
 /// reported flexible int8 shape's), whether it computes one expert's rows (<see cref="VulkanKernels.ProductRows"/>), its
-/// tiles of 64 rows of x (each with its own sums, every one over the same B: W's int8s made once for all of them), and (the
+/// tiles of 64 rows of x (each with its own sums, every one over the same B: W's int8s made once for all of them), (the
 /// lane staged ahead only, <see cref="VulkanKernels.Coop2PipedTile"/>) whether it reads x's digits and W's words 16 bytes at
-/// a time where their words start on 16 bytes.
+/// a time where their words start on 16 bytes, and (with Quads, for a pattern block that is not whole 16-byte words)
+/// whether it reads W's blocks by the 16-byte words that cover each, its words realigned in registers.
 /// </summary>
-internal readonly record struct Coop2Spec(int Threads, bool Grouped = false, int RowTiles = 1, bool Quads = false);
+internal readonly record struct Coop2Spec(int Threads, bool Grouped = false, int RowTiles = 1, bool Quads = false, bool Covering = false);
 
 // The cooperative_matrix2 int8 lane of the prompt products (VulkanBackend.Described.Prompt.cs), on the device's matrix
 // units at workgroup scope (NV cooperative_matrix2: the workgroup holds each matrix, signed 8-bit operands and int32 sums),
