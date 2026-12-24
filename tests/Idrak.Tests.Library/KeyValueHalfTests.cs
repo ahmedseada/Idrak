@@ -936,14 +936,21 @@ internal abstract partial class Tests
                 return y.ToArray();
             }
 
-            // The decoding kernel's key: attention_decode_f32's (0) or attention_decode_h's (2), its rows' class, the capacity, the head size.
-            var key = new TuneKey(TuneOp.DecodeSplits, half ? 2 : 0, Idrak.Gpu.TuneSizes.Class(heads * rowsPerHead), capacity, dim);
+            // The decoding kernel's key as the backend makes it (HipBackend.SplitKey: the capacity's class): attention_decode_f32's
+            // (0) or attention_decode_h's (2), + DeepVariant where its deep form is measured beside it, whose counts are then
+            // candidates too (past 64: the deep form at that count less 64).
+            bool deep = half && HipBackend.DeepOffered(dim);
+            var key = HipBackend.SplitKey(HipBackend.DecodeSplitVariant(half ? "attention_decode_h" : "attention_decode_f32", default, capacity, logSumExp: false)
+                + (deep ? HipBackend.DeepVariant : 0), heads * rowsPerHead, capacity, dim);
+            var both = new int[2 * counts.Length];
+            counts.CopyTo(both, 0);
+            int[] candidates = deep ? both[..HipBackend.DeepSplitCandidates(both, counts.Length)] : counts;
             double measured = RelativeRms(Decode(), stored);
-            Check(hip.Tuning.TryKnown(key, counts, out int chosen), $"{format}: decoding's split count known after the first decoding (measured, or kept in the cache folder)");
+            Check(hip.Tuning.TryKnown(key, candidates, out int chosen), $"{format}: decoding's split count known after the first decoding (measured, or kept in the cache folder)");
             long before = Backend.TuningMeasurements;
             double again = RelativeRms(Decode(), stored);
             Check(Backend.TuningMeasurements == before, $"{format}: the split count read again without measuring");
-            lines.Add($"{format}: measured {chosen} splits: {measured:E2}, then {again:E2} (stored)");
+            lines.Add($"{format}: measured {(chosen > GcnKernels.AttentionMostSplits ? $"{chosen - GcnKernels.AttentionMostSplits} splits of the deep form" : $"{chosen} splits")}: {measured:E2}, then {again:E2} (stored)");
             Check(measured <= (half ? 1e-5 : 1e-6) && again <= (half ? 1e-5 : 1e-6), $"{format}: the measured split ({chosen}): {measured:E2} and {again:E2} from the float64 reference");
             foreach (int count in counts)
             {

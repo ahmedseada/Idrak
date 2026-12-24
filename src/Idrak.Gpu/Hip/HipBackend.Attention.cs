@@ -78,7 +78,17 @@ internal sealed unsafe partial class HipBackend
 
     // A known choice past it takes the deep form (its count the choice less this); a key's variant + DeepVariant where the
     // deep form is measured beside the plain one (a key of its own: a choice made without it is not read as made with it).
-    private const int DeepSplit = GcnKernels.AttentionMostSplits, DeepVariant = 128;
+    private const int DeepSplit = GcnKernels.AttentionMostSplits;
+
+    /// <summary>A decoding split key's variant past the kernel's where its deep form is measured beside it (<see cref="DeepOffered"/>).</summary>
+    internal const int DeepVariant = 128;
+
+    /// <summary>
+    /// Whether a float16 cache's decoding of head size <paramref name="dim"/> measures attention_decode_h_deep beside
+    /// attention_decode_h (its key's variant + <see cref="DeepVariant"/>): a head of a multiple of 8 up to
+    /// GcnKernels.AttentionDeepMaxDim, IDRAK_HIP_HIDE's attention.deep not set (where the device loads the kernel).
+    /// </summary>
+    internal static bool DeepOffered(int dim) => dim % 8 == 0 && dim <= GcnKernels.AttentionDeepMaxDim && !AttentionDeepHidden;
 
     /// <summary>
     /// Whether IDRAK_HIP_HIDE's "attention.deep" leaves the float16 cache's decoding kernel with deep loads
@@ -481,8 +491,7 @@ internal sealed unsafe partial class HipBackend
         arguments[at++] = U((int)rows);
         // A float16 cache's head of a multiple of 8 (rows of whole 16 bytes) up to 256: its deep form measured beside it
         // (attention.deep).
-        var deepFunction = deep && half && ReferenceEquals(kernel, Kernel.AttentionDecodeH) && dim % 8 == 0 && dim <= GcnKernels.AttentionDeepMaxDim && !AttentionDeepHidden
-            ? AttentionKernel(Kernel.AttentionDecodeHDeep, dim) : null;
+        var deepFunction = deep && half && ReferenceEquals(kernel, Kernel.AttentionDecodeH) && DeepOffered(dim) ? AttentionKernel(Kernel.AttentionDecodeHDeep, dim) : null;
         var launch = new SplitLaunch(function, merge, (int)rows, capacity, dim, steps, partArgument, 3, chunkArgument, P(y), logSumExp is null ? 0UL : P(logSumExp),
             (1, (int)rows, 0, 0, dim), deepFunction);
         split = DecodeSplit(DecodeSplitVariant(kernel.Name, variant, capacity, logSumExp is not null), launch, arguments[..at], split, out bool takesDeep);
