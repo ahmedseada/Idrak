@@ -19,7 +19,7 @@ internal abstract partial class Tests
         ("kv float16: every path besides the lanes reads the cache as stored (the span kernels, tiled and generic): causal ranges with a window, a cap and a position bias, image spans (two tables, grouped heads, a cap, an empty range), decoding at head sizes the lanes do not take (80 to 600), against the float64 reference", KeyValueHalfSpans),
         ("kv float16: the layers attend over a float16 cache as stored, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and, with them off, the composed path; an image block in the prompt), and a position bias in both", KeyValueHalfLayers),
         ("kv cache: the CPU's decoding over runs of 64 positions (a key/value head's paired rows reading the keys once, the runs merged in order by their log-sum-exps) against the float64 reference within float32 arithmetic (1e-6 of the rms): positions on and around the runs' edges, one row a head and paired rows, two steps, a window with a soft-cap; the same bits run again and on one thread", CpuDecodeRuns),
-        ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read", CpuHalfCache),
+        ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs; rows of every length to 40, a NaN in each vector round and the tail); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read", CpuHalfCache),
     ];
 
     // The CPU's decoding attention over runs of positions (CpuBackend.DecodeRuns) against the float64 reference
@@ -131,6 +131,26 @@ internal abstract partial class Tests
         KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, withNaN, nanWritten);
         Idrak.Abstraction.Types.F16.Type.Write(withNaN, nanOwn);
         Check(nanWritten.AsSpan().SequenceEqual(nanOwn), "a float16 row holding NaNs as written: the bytes of the type's own writer");
+
+        // Rows of every length to 40 (the CPU's 16-value and 8-value vector rounds and the value-at-a-time tail), and a row
+        // of 45 with a NaN in its first round, its second, its 8-value round and its tail: the type's own writer's bytes.
+        for (int n = 1; n <= 40; n++)
+        {
+            var (some, own) = (new byte[2 * n], new byte[2 * n]);
+            KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, row.AsSpan(3, n), some);
+            Idrak.Abstraction.Types.F16.Type.Write(row.AsSpan(3, n), own);
+            Check(some.AsSpan().SequenceEqual(own), $"a float16 row of {n} values as written: the bytes of the type's own writer");
+        }
+
+        foreach (int at in new[] { 3, 20, 35, 43 })
+        {
+            float[] some = [.. row.AsSpan(0, 45)];
+            some[at] = at % 2 == 0 ? float.NaN : BitConverter.UInt32BitsToSingle(0xFFC0_0001);
+            var (someWritten, own) = (new byte[90], new byte[90]);
+            KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, some, someWritten);
+            Idrak.Abstraction.Types.F16.Type.Write(some, own);
+            Check(someWritten.AsSpan().SequenceEqual(own), $"a float16 row of 45 values, a NaN at {at}, as written: the bytes of the type's own writer");
+        }
 
         int cases = 0;
         double most = 0;

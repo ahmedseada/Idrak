@@ -24,7 +24,7 @@ internal abstract partial class Tests
         ("typed operands: the queries' and keys' norm and rotation (RmsNormRope, and NormRopeHeads into a cache) over gains kept as stored in every built-in type of one value a block read each gain value through its type where the norm uses it: the float32 gains' bits, on the CPU", StoredGainsInHeadNorms),
         ("typed operands: on every device, the element-wise and row operations, the sums, Copy2D, ArgMax and the float32 product read an input of every built-in type through its type a chunk at a time (rows across its units, past two chunks): the same bits as on its values as float32", TypedInputsReadThroughTheirTypes),
         ("typed operands: values float32 cannot hold (float64, int64, int32, uint32, uint64) are computed in float64 by unary, binary, affine, the sums and the product, never narrowed (the float64 result rounded once); an operation without a float64 lane refuses them, naming itself", WideInputsInFloat64),
-        ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, and Gather gives the same rows by either read", NativeKindLaneReads),
+        ("typed operands: the 16-bit floats' native lane (bfloat16, float16 by their bits) reads every one of the 65,536 codes as the type's own read does, bit for bit, at once and in pieces of every length to 40 (each vector round and the tail), and Gather gives the same rows by either read", NativeKindLaneReads),
         ("typed operands: proof 4: no operation makes a wider copy of an operand: once warm, the managed bytes Unary, Sum, Softmax, Gather, MatMul and StoredMatMul allocate on an input of each built-in type stay below a quarter of the input's values as float32", NoWiderCopies),
         ("typed operands: the layout, grouped-norm, layer norm gradient, attention (a typed cache and query), image, CTC, top-k, routing, experts', loss, optimizer and cache-write operations read an input of every built-in type through its type where they read it (a row, a group's run, a plane, a block of keys, a strided view's window): the same bits as on its values as float32; a typed cache is written as its type writes it", TypedOperandsWhereRead),
         ("typed operands: sampling, the heads' norm and rotation, resizing (floats, and an 8-bit image as bytes) and the recurrent steps' typed weights (forward and back) give every built-in type's float32 values' bits; operands written in place (SGD's and Adam's parameters and moments, the cross-entropy's logits) hold the float32 results written through their type; views that are no plane (a product's operand, attention's cache, a cache's source) are read in place, typed or not, with their contiguous copies' bits", TypedOperandsInPlaceAndViews),
@@ -994,6 +994,20 @@ internal abstract partial class Tests
 
             int at = Enumerable.Range(0, codes.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(expected[i]) != BitConverter.SingleToInt32Bits(actual[i]), -1);
             Check(at < 0, $"{type.Name}: code 0x{(at < 0 ? 0 : at):X4} reads 0x{(at < 0 ? 0 : BitConverter.SingleToInt32Bits(actual[at])):X8} by the kind's lane, 0x{(at < 0 ? 0 : BitConverter.SingleToInt32Bits(expected[at])):X8} by the type's read");
+
+            // The same codes read in pieces of every length to 40, then 333 and 1000, over and over (each vector round and the
+            // tail, a NaN anywhere in them): the same bits.
+            int[] lengths = [.. Enumerable.Range(1, 40), 333, 1000];
+            var pieces = new float[codes.Length];
+            for (int from = 0, p = 0; from < codes.Length; p = (p + 1) % lengths.Length)
+            {
+                int n = Math.Min(lengths[p], codes.Length - from);
+                CpuBackend.NativeRead(type, codes.AsSpan(from, n), pieces.AsSpan(from, n));
+                from += n;
+            }
+
+            at = Enumerable.Range(0, codes.Length).FirstOrDefault(i => BitConverter.SingleToInt32Bits(expected[i]) != BitConverter.SingleToInt32Bits(pieces[i]), -1);
+            Check(at < 0, $"{type.Name}: code 0x{(at < 0 ? 0 : at):X4} reads 0x{(at < 0 ? 0 : BitConverter.SingleToInt32Bits(pieces[at])):X8} by the kind's lane in pieces, 0x{(at < 0 ? 0 : BitConverter.SingleToInt32Bits(expected[at])):X8} by the type's read");
 
             // Gather over a table of the type: the same rows by either read.
             using var scope = new TensorScope();

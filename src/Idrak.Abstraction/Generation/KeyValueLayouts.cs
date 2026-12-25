@@ -336,8 +336,9 @@ public static class KeyValueLayouts
     }
 
     // A float16 row (a value to two bytes) written by the runtime's conversion, the nearest float16 with a tie to the even
-    // one, as the type's own writer gives (the same bytes, a value at a time where the writer walks its description); false
-    // for any other type, and for values holding a NaN (whose payload the type's writer gives).
+    // one, as the type's own writer gives (the same bytes, a value at a time where the writer walks its description), in the
+    // CPU's vector lanes (CpuBackend.HalvesOf: the same operations lane by lane); false for any other type, and for values
+    // holding a NaN (whose payload the type's writer gives, over every byte of the row).
     private static bool HalvesWritten(IElementType row, ReadOnlySpan<float> values, Span<byte> stored)
     {
         var d = row.Description;
@@ -346,18 +347,10 @@ public static class KeyValueLayouts
             return false;
         }
 
-        foreach (float v in values)
-        {
-            if (float.IsNaN(v))
-            {
-                return false;
-            }
-        }
-
         var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(stored[..(2 * values.Length)]);
-        for (int i = 0; i < values.Length; i++)
+        if (!Devices.Cpu.CpuBackend.HalvesOf(values, halves))
         {
-            halves[i] = BitConverter.HalfToUInt16Bits((Half)values[i]);
+            return false;
         }
 
         if (!BitConverter.IsLittleEndian)
