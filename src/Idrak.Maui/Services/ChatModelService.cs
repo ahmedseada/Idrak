@@ -55,7 +55,7 @@ public sealed class ChatModelService : IChatModelService
         int context = Math.Min(request.Context, spec.MaxPositions);
         long weights = WeightBytes(spec);
         var layout = LayoutOf(request.KeyValueFormat);
-        long cache = ModelMemory.KeyValueCacheBytes(spec, context, layout);
+        long cache = ModelMemory.KeyValueCacheBytes(spec, context, layout) + ModelMemory.StateBytes(spec);
         var (available, limit) = Available(device);
         return (new ChatMemoryEstimate(request.Model, device.ToString(), weights, cache, available, limit), folder);
     }

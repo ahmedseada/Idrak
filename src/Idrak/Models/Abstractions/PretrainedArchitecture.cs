@@ -161,6 +161,12 @@ public sealed record PretrainedBuildContext(JsonObject Config, DecoderSpec Spec,
 /// <summary>Settings for building a <see cref="DecoderSpec"/> into a network (Idrak's <c>DecoderBuilder.Build</c>).</summary>
 public sealed record DecoderBuildOptions
 {
+    /// <summary>
+    /// What plug-ins provide that the layers resolve by name: a linear mixer's forms, gate steps and fused kernels, a state
+    /// kind (<see cref="LinearMixerSpec"/>); empty: the library's own.
+    /// </summary>
+    public IReadOnlyList<object> Provided { get; init; } = [];
+
     /// <summary>Where the layers are created (the default device when null).</summary>
     public Device? Device { get; init; }
 

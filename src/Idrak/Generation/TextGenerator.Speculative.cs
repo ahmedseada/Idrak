@@ -192,6 +192,11 @@ public sealed partial class TextGenerator
             (int Id, float Probability) first;
             try
             {
+                if (kept is not null && shared > 0 && shared <= decoding.Length && !decoding.CanTruncate(shared))
+                {
+                    shared = decoding.SnapshotLengths.Where(l => l > 0 && l <= shared).DefaultIfEmpty(0).Max();   // a state: its snapshots only
+                }
+
                 if (kept is not null && shared > 0 && shared <= decoding.Length)
                 {
                     decoding.Truncate(shared);
@@ -285,6 +290,10 @@ public sealed partial class TextGenerator
                 long verifyStart = Telemetry.StartStage();
                 int length = decoding.Length, fed = pending + proposed;
                 float[] input = ArrayPool<float>.Shared.Rent(fed);
+                float[] refeed = [];
+                // A model with per-sequence state cannot be cut back by its position: a snapshot here, before the pass,
+                // which the rounds that refuse a proposal return to (and feed the kept tokens again).
+                bool stateful = decoding.StateBytes > 0 && proposed > 0 && decoding.Snapshot();
                 try
                 {
                     for (int i = 0; i < pending; i++)
@@ -295,6 +304,11 @@ public sealed partial class TextGenerator
                     for (int i = 0; i < proposed; i++)
                     {
                         input[pending + i] = ids[i];
+                    }
+
+                    if (stateful)
+                    {
+                        refeed = input.AsSpan(0, fed).ToArray();
                     }
 
                     using var noGrad = Autograd.NoGrad();
@@ -355,7 +369,20 @@ public sealed partial class TextGenerator
                 history.RemoveRange(before + accepted, proposed - accepted);
                 history.Add(chosen.Id);
                 reply.Add(chosen.Id, chosen.Probability);
-                decoding.Truncate(length + pending + accepted);              // the cache holds history[window..^1] again
+                int rewindTo = length + pending + accepted;
+                if (decoding.CanTruncate(rewindTo))
+                {
+                    decoding.Truncate(rewindTo);                                     // the cache holds history[window..^1] again
+                }
+                else
+                {
+                    // The state rewound to the pass's start and the kept tokens fed again (their logits not read).
+                    decoding.Truncate(length);
+                    using var noGrad = Autograd.NoGrad();
+                    using var scope = new TensorScope();
+                    using var again = TokenIds.Of(refeed.AsSpan(0, pending + accepted), [1, pending + accepted], Device);
+                    Model.ForwardCached(again, decoding);
+                }
                 session.Accept(accepted, chosen.Id);
                 reply.CheckLoop();
                 produced += accepted + 1;

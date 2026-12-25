@@ -1268,6 +1268,13 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                 // Image tokens are the same ids whatever the image: the kept cache is reused up to the first image only.
                 shared = Math.Min(Math.Min(shared, history.Count - 1), images.Count > 0 ? images.Min(i => i.Position) : int.MaxValue);
+                // A model with per-sequence state rewinds only to a snapshot (DecodingContext.CanTruncate): the longest kept
+                // within the shared prefix, or none (the prompt fed whole).
+                if (kept is not null && shared > 0 && shared <= decoding.Length && !decoding.CanTruncate(shared))
+                {
+                    shared = decoding.SnapshotLengths.Where(l => l > 0 && l <= shared).DefaultIfEmpty(0).Max();
+                }
+
                 try
                 {
                     bool reused = kept is not null && shared > 0 && shared <= decoding.Length;
@@ -1297,6 +1304,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                     // The prompt's whole pages, published: a generation that starts alike, now or later, reads them.
                     decoding.Pages?.Publish(decoding, history);
+
+                    // A kept context's state at the prompt's end: the next prompt that shares it comes back here.
+                    if (KeepCache && decoding.StateBytes > 0)
+                    {
+                        decoding.Snapshot();
+                    }
 
                     // A decoding step is never stopped part-way: a cancellation that comes during one ends the reply
                     // after it (the loop's check), the cache kept, instead of throwing it away with the step. Only the

@@ -206,11 +206,58 @@ public static class DecoderBuilder
                 }
             }
 
+            // Layer i's linear mixer from its weights under `{p}.mixer.` (LinearMixerSpec names them).
+            LinearAttentionMixer LinearMixer(string p)
+            {
+                var m = spec.LinearMixer!;
+                var s = m.Shape;
+                string at = $"{p}.mixer";
+                int qk = s.KeyHeads * s.KeyDim, values = s.ValueHeads * s.ValueDim, channels = 2 * qk + values, heads = s.Heads * s.ValueDim;
+                Linear[] projections = m.FusedProjection
+                    ? [Projection($"{at}.in_proj", spec.Dim, channels, false)]
+                    : [Projection($"{at}.q_proj", spec.Dim, qk, false), Projection($"{at}.k_proj", spec.Dim, qk, false), Projection($"{at}.v_proj", spec.Dim, values, false)];
+                var gateForm = LinearAttentionGates.Of(s.Gate, options.Provided);
+                int gateValues = gateForm.Input(s)?.Values ?? 0;
+                bool gateProjected = gateValues > 0 && (m.GateSteps.Count == 0 || !m.GateSteps[0].Step.Equals("constant", StringComparison.OrdinalIgnoreCase));
+                var gateTensors = new List<(string, Tensor)>();
+                foreach (var step in m.GateSteps)
+                {
+                    if (step.Tensor is { } named && !gateTensors.Any(g => g.Item1 == named))
+                    {
+                        int[] shape = step.Shape is { } given ? [.. given] : [s.Heads * Math.Max(1, gateValues)];
+                        gateTensors.Add((named, Tensor($"{at}.{named}", shape, () => new float[shape.Aggregate(1, (a, d) => a * d)])));
+                    }
+                }
+
+                Tensor? normGain = m.OutputNorm == LinearOutputNorm.None ? null
+                    : Tensor($"{at}.norm.weight", [m.OutputNormPerHead ? heads : s.ValueDim], () => Enumerable.Repeat(1f - m.OutputNormOffset, m.OutputNormPerHead ? heads : s.ValueDim).ToArray());
+                Tensor? skip = m.Skip switch
+                {
+                    LinearSkip.PerHead => Tensor($"{at}.D", [s.Heads], () => Enumerable.Repeat(1f, s.Heads).ToArray()),
+                    LinearSkip.PerHeadChannel => Tensor($"{at}.D", [s.Heads, s.ValueDim], () => Enumerable.Repeat(1f, heads).ToArray()),
+                    _ => null,
+                };
+                return new LinearAttentionMixer(m, spec.Dim, projections, Projection($"{at}.out_proj", heads, spec.Dim, false),
+                    gateProjected ? Projection($"{at}.gate_proj", spec.Dim, s.Heads * gateValues, false) : null,
+                    m.Beta ? Projection($"{at}.beta_proj", spec.Dim, s.Heads, false) : null,
+                    m.OutputNorm == LinearOutputNorm.GatedRms ? Projection($"{at}.z_proj", spec.Dim, heads, false) : null,
+                    m.ConvWidth > 0 ? Tensor($"{at}.conv.weight", [channels, m.ConvWidth], () => Uniform(channels * m.ConvWidth, 1f / MathF.Sqrt(m.ConvWidth))) : null,
+                    m.ConvWidth > 0 && m.ConvBias ? Tensor($"{at}.conv.bias", [channels], () => new float[channels]) : null,
+                    normGain, skip, gateTensors, options.Provided);
+            }
+
             DecoderBlock MakeBlockOn(int i)
             {
                 string p = $"layers.{i}";
                 var attentionNorm = norms[i] ?? Normalization($"{p}.attn_norm", spec.Dim);
-                var attention = new CausalSelfAttention(
+                ITokenMixer mixer = spec.IsLinearLayer(i) ? LinearMixer(p) : AttentionOf(i, p);
+                var feedForwardNorm = spec.ParallelBlocks ? null : Normalization($"{p}.mlp_norm", spec.Dim);
+                return Block(i, p, attentionNorm, mixer, feedForwardNorm);
+            }
+
+            CausalSelfAttention AttentionOf(int i, string p)
+            {
+                return new CausalSelfAttention(
                     Projection($"{p}.attn.q", spec.Dim, spec.Heads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
@@ -222,8 +269,12 @@ public static class DecoderBuilder
                     SlidingWindow = spec.IsWindowed(i) ? spec.SlidingWindow : null,
                     ScoreScale = spec.AttentionScale ?? 1f / MathF.Sqrt(spec.HeadDim),
                     ScoreSoftcap = spec.AttentionSoftcap,
+                    OutputGate = spec.AttentionOutputGate ? Projection($"{p}.attn.gate", spec.Dim, spec.Heads * spec.HeadDim, false) : null,
                 };
-                var feedForwardNorm = spec.ParallelBlocks ? null : Normalization($"{p}.mlp_norm", spec.Dim);
+            }
+
+            DecoderBlock Block(int i, string p, Module attentionNorm, ITokenMixer mixer, Module? feedForwardNorm)
+            {
                 FeedForward Dense(string name, int hidden) => new(
                     spec.Gated ? Projection($"{name}.gate", spec.Dim, hidden, spec.FeedForwardBias) : null,
                     Projection($"{name}.up", spec.Dim, hidden, spec.FeedForwardBias),
@@ -293,7 +344,7 @@ public static class DecoderBuilder
                 }
 
                 Module feedForward = spec.IsExpertLayer(i) ? Mixture() : Dense($"{p}.mlp", spec.FfDim);
-                return new DecoderBlock(attentionNorm, attention, feedForwardNorm, feedForward,
+                return new DecoderBlock(attentionNorm, mixer, feedForwardNorm, feedForward,
                     spec.PostNorms ? Normalization($"{p}.post_attn_norm", spec.Dim) : null,
                     spec.PostNorms ? Normalization($"{p}.post_mlp_norm", spec.Dim) : null,
                     spec.Dropout > 0f ? new Dropout(spec.Dropout, new Random(random.Next())) : null) { Name = p };

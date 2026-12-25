@@ -117,7 +117,7 @@ public sealed partial class RMSNorm : Module, INamedWeights, IStoredWeights, IHa
 /// all cached positions, masked), as before the kernels took a window.
 /// </para>
 /// </summary>
-public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCacheInfo, IPositionLimit
+public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCacheInfo, IPositionLimit, ITokenMixer
 {
     private Tensor _cos = null!;
     private Tensor _sin = null!;
@@ -218,6 +218,27 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
     /// <summary>Output projection ("o").</summary>
     public Linear Output { get; }
+
+    /// <summary>
+    /// A gate on the attended heads before <see cref="Output"/>, or null: heads ⊙ sigmoid(gate(x)), x the layer's input,
+    /// [batch, time, heads · headDim] (a gated attention's output gate, set before the layer is first run).
+    /// </summary>
+    public Linear? OutputGate { get; init; }
+
+    // The output gate's values while a plain pass runs (ForwardCore: Merge applies them), else null.
+    private Tensor? _gating;
+
+    /// <inheritdoc />
+    public int Width => Query.InFeatures;
+
+    /// <inheritdoc />
+    Tensor ITokenMixer.MixedCached(Tensor input, DecodingContext context) => HeadsCached(input, context);
+
+    /// <inheritdoc />
+    public long MoveTo(DecodingContext context, Device device) => context.MoveCache(this, device);
+
+    /// <inheritdoc />
+    public long CachedBytes(DecodingContext context) => context.FindCache(this)?.Bytes ?? 0;
 
     /// <summary>RMS normalization of each query head, or null.</summary>
     public RMSNorm? QueryNorm { get; }
@@ -368,6 +389,11 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         yield return Key;
         yield return Value;
         yield return Output;
+        if (OutputGate is not null)
+        {
+            yield return OutputGate;
+        }
+
         if (QueryNorm is not null)
         {
             yield return QueryNorm;
@@ -386,6 +412,25 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
+    {
+        if (OutputGate is null)
+        {
+            return PlainForward(input);
+        }
+
+        _gating = OutputGate.Forward(input).Sigmoid();
+        try
+        {
+            return PlainForward(input);
+        }
+        finally
+        {
+            _gating = null;
+        }
+    }
+
+    // The plain pass (Merge applies the output gate's values, _gating, where there is one).
+    private Tensor PlainForward(Tensor input)
     {
         int n = input.Shape[0], t = input.Shape[1];
         if (t > MaxPositions)
@@ -477,6 +522,13 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // ForwardCached without the output projection: the heads' results side by side, [n, t, heads·d]. `digits`: the input's
     // digits written for the projections (the caller's, who disposes of them after).
     internal Tensor HeadsCached(Tensor input, DecodingContext context, XDigits? digits = null)
+    {
+        var heads = HeadsOverCache(input, context, digits);
+        return OutputGate is null ? heads : heads * OutputGate.Forward(input).Sigmoid();
+    }
+
+    // The attended heads over the cache, before the output gate.
+    private Tensor HeadsOverCache(Tensor input, DecodingContext context, XDigits? digits)
     {
         int n = input.Shape[0], t = input.Shape[1];
         var positions = context.Positions ?? throw new InvalidOperationException("Call DecodingContext.BeginStep first.");
@@ -739,6 +791,11 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     private Tensor Merge(Tensor context, int n, int t)
     {
         var merged = MergeHeads(context, n, t);
+        if (_gating is { } gating)
+        {
+            merged = merged * gating;
+        }
+
         var output = Output.Forward(merged);
         return output;
     }
@@ -1029,9 +1086,28 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     /// <param name="residualDropout">Dropout on the attention and feed-forward outputs before each residual addition (training only), or null.</param>
     public DecoderBlock(Module attentionNorm, CausalSelfAttention attention, Module? feedForwardNorm, Module feedForward,
         Module? postAttentionNorm = null, Module? postFeedForwardNorm = null, Dropout? residualDropout = null)
+        : this(attentionNorm, (ITokenMixer)attention, feedForwardNorm, feedForward, postAttentionNorm, postFeedForwardNorm, residualDropout)
     {
-        (AttentionNorm, Attention, FeedForwardNorm, FeedForward, PostAttentionNorm, PostFeedForwardNorm) =
-            (attentionNorm, attention, feedForwardNorm, feedForward, postAttentionNorm, postFeedForwardNorm);
+    }
+
+    /// <summary>
+    /// A block whose token mixer is <paramref name="mixer"/>: attention over a cache, or any other layer of the mixer contract
+    /// (a recurrent layer over a per-sequence state, a short convolution), the mixer a <see cref="Module"/>; the rest as the
+    /// attention block's.
+    /// </summary>
+    /// <exception cref="ArgumentException">The mixer is not a <see cref="Module"/>.</exception>
+    public DecoderBlock(Module attentionNorm, ITokenMixer mixer, Module? feedForwardNorm, Module feedForward,
+        Module? postAttentionNorm = null, Module? postFeedForwardNorm = null, Dropout? residualDropout = null)
+    {
+        ArgumentNullException.ThrowIfNull(mixer);
+        if (mixer is not Module mixerModule)
+        {
+            throw new ArgumentException($"A block's token mixer is a Module; {mixer.GetType().Name} is not.", nameof(mixer));
+        }
+
+        (AttentionNorm, _mixer, FeedForwardNorm, FeedForward, PostAttentionNorm, PostFeedForwardNorm) =
+            (attentionNorm, mixer, feedForwardNorm, feedForward, postAttentionNorm, postFeedForwardNorm);
+        var attention = mixerModule;
         ResidualDropout = residualDropout;
         if (residualDropout is not null)
         {
@@ -1085,7 +1161,14 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     public Module AttentionNorm { get; }
 
     /// <summary>The attention layer.</summary>
-    public CausalSelfAttention Attention { get; }
+    /// <exception cref="InvalidOperationException">The block's mixer is not attention (read <see cref="Mixer"/>).</exception>
+    public CausalSelfAttention Attention => _mixer as CausalSelfAttention
+        ?? throw new InvalidOperationException($"This block mixes its tokens by {_mixer.GetType().Name}, not attention: read its Mixer.");
+
+    /// <summary>The block's token mixer: its attention, or the mixer it was made with.</summary>
+    public ITokenMixer Mixer => _mixer;
+
+    private readonly ITokenMixer _mixer;
 
     /// <summary>Normalization before the cross-attention, or null for a block without one.</summary>
     public Module? CrossNorm { get; }
@@ -1129,11 +1212,11 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
 
     /// <inheritdoc />
     /// <remarks>The attention's query projection's input features.</remarks>
-    public int Width => Attention.Query.InFeatures;
+    public int Width => _mixer.Width;
 
     /// <inheritdoc />
     public override IEnumerable<Module> Children() =>
-        new Module?[] { AttentionNorm, Attention, CrossNorm, Cross, FeedForwardNorm, FeedForward, PostAttentionNorm, PostFeedForwardNorm, ResidualDropout }.OfType<Module>();
+        new Module?[] { AttentionNorm, (Module)_mixer, CrossNorm, Cross, FeedForwardNorm, FeedForward, PostAttentionNorm, PostFeedForwardNorm, ResidualDropout }.OfType<Module>();
 
     /// <summary>
     /// The device this block computes on when its model is split between devices (<see cref="Models.Abstractions.WeightPlacements"/>: its
@@ -1208,7 +1291,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
 
     // Attention, cached when there is a context (the context passed along rather than captured in delegates: no
     // allocation per block and step).
-    private Tensor Attended(Tensor x, DecodingContext? context) => context is null ? Attention.Forward(x) : Attention.ForwardCached(x, context);
+    private Tensor Attended(Tensor x, DecodingContext? context) => context is null ? _mixer.Forward(x) : _mixer.ForwardCached(x, context);
 
     // The last position of [batch, time, width] (a step's last row, LastPositionOnly's).
     private static Tensor LastRow(Tensor x) => x.Narrow(1, x.Shape[1] - 1, 1);
@@ -1240,8 +1323,8 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
             var readers = feeding?.InputReaders(residual.Size / Math.Max(1, residual.Shape[^1]));
             if (context is not null && PostAttentionNorm is null or RMSNorm)
             {
-                var heads = Attention.HeadsCached(normalized, context, qkvDigits);
-                (x, fedInput, fedDigits) = AddProjected(lastRow ? LastRow(heads) : heads, Attention.Output, residual, norm, PostAttentionNorm as RMSNorm, readers);
+                var heads = _mixer is CausalSelfAttention attention ? attention.HeadsCached(normalized, context, qkvDigits) : _mixer.MixedCached(normalized, context);
+                (x, fedInput, fedDigits) = AddProjected(lastRow ? LastRow(heads) : heads, _mixer.Output, residual, norm, PostAttentionNorm as RMSNorm, readers);
             }
             else
             {
@@ -1316,7 +1399,7 @@ public sealed class DecoderBlock : Module, ICachedModule, IDecoderBlock, IHandin
     // `lastRow`: the heads over every position (their keys and values written), the output projection on the last one.
     private Tensor Attend(Tensor normalized, DecodingContext? context, bool lastRow = false)
     {
-        var attended = lastRow ? Attention.Output.Forward(LastRow(Attention.HeadsCached(normalized, context!))) : Attended(normalized, context);
+        var attended = lastRow ? _mixer.Output.Forward(LastRow(_mixer.MixedCached(normalized, context!))) : Attended(normalized, context);
         if (PostAttentionNorm is null)
         {
             return attended;

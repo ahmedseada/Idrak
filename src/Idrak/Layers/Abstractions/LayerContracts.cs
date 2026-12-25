@@ -32,6 +32,38 @@ public interface IOffloadableLayer
 }
 
 /// <summary>
+/// A decoder block's token mixer (<see cref="DecoderBlock.Mixer"/>): what mixes each position with the earlier ones, over
+/// [batch, time, width] — attention over a key/value cache (<see cref="CausalSelfAttention"/>), a recurrent layer over a
+/// per-sequence state (<see cref="IStatefulModule"/>, <see cref="DecodingContext.StateFor"/>), a short convolution, or a
+/// plug-in's own. It ends in an output projection (<see cref="Output"/>), which the block runs with the residual addition
+/// and the next norm where the device can (<see cref="MixedCached"/> gives what goes into it). A mixer is a
+/// <see cref="Module"/>.
+/// </summary>
+public interface ITokenMixer : ICachedModule
+{
+    /// <summary>The width it reads and writes.</summary>
+    int Width { get; }
+
+    /// <summary>Its output projection, from what <see cref="MixedCached"/> gives to the width.</summary>
+    Linear Output { get; }
+
+    /// <summary>A plain pass over [batch, time, width] (no context): the mixer's output, after <see cref="Output"/>.</summary>
+    Tensor Forward(Tensor input);
+
+    /// <summary>
+    /// The new positions of [batch, newSteps, width] over <paramref name="context"/> (its cache or state read and written),
+    /// before <see cref="Output"/>: [batch, newSteps, Output's inputs].
+    /// </summary>
+    Tensor MixedCached(Tensor input, DecodingContext context);
+
+    /// <summary>Moves what it keeps in <paramref name="context"/> (its cache or state) to the counterpart on <paramref name="device"/>, between steps: the bytes moved.</summary>
+    long MoveTo(DecodingContext context, Device device);
+
+    /// <summary>The bytes it keeps in <paramref name="context"/> now (its cache or state, with their snapshots).</summary>
+    long CachedBytes(DecodingContext context);
+}
+
+/// <summary>
 /// One block of a decoder stack (attention and a feed-forward block over [batch, time, width]): images enter a decoder's
 /// sequence before its first block, and training checkpoints block by block.
 /// </summary>

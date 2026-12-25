@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Generation;
+using Idrak.Diagnostics;
+using Idrak.Generation;
+using Idrak.Layers;
+using Idrak.Layers.Abstractions;
+using Idrak.Models.Abstractions;
+
+// A hybrid decoder (linear-mixer layers between attention layers, DecoderSpec.LinearMixer) through the library's paths,
+// and a plug-in's own token mixer built only from public pieces (the state contract, the causal convolution, existing
+// operations) in a decoder block.
+internal abstract partial class Tests
+{
+    internal static readonly (string Name, Action<Device> Run)[] LinearMixerGroup =
+    [
+        ("linear attention: a hybrid decoder (linear-mixer layers between attention layers, an output gate on the attention, the D skip term, a convolution with its carry): its plain pass, its cached prompt and its token-by-token steps give the same logits; its blocks name their mixers (Attention refuses a linear block); its spec round-trips JSON; its memory counts the state apart from the cache; a generator reuses a shared prompt through the state's snapshot and answers as a fresh one does", HybridDecoderPaths),
+        ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
+    ];
+
+    private static DecoderSpec HybridSpec(int vocabulary) => new()
+    {
+        Vocabulary = vocabulary, Dim = 16, Layers = 3, Heads = 4, KvHeads = 2, HeadDim = 6, FfDim = 24, MaxPositions = 64,
+        Rope = new RopeSettings(500f, null, false), AttentionOutputGate = true,
+        LinearMixer = new LinearMixerSpec
+        {
+            Shape = new LinearAttentionShape(4, 2, 4, 6, 5, "delta", "per-head", LinearQueryKeyNorm.L2, 1e-6f, 1f / MathF.Sqrt(6f)),
+            ConvWidth = 3,
+            GateSteps = [new("add-bias", "dt_bias"), new("softplus"), new("scale", Constant: -0.5f)],
+            Beta = true,
+            Skip = LinearSkip.PerHead,
+            OutputNorm = LinearOutputNorm.GatedRms,
+        },
+        LinearLayers = [true, false, true],
+    };
+
+    internal static void HybridDecoderPaths(Device device)
+    {
+        var (tiny, tokenizer) = TinyLanguageModel(device, context: 64);
+        tiny.Dispose();
+        var spec = HybridSpec(tokenizer.VocabularySize);
+        using var model = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 5 });
+        model.Eval();
+        int vocabulary = tokenizer.VocabularySize;
+        float[] ids = [3, 7, 1, 4, 2, 6, 5];
+
+        // The blocks name their mixers.
+        var blocks = model.Descendants().OfType<DecoderBlock>().ToArray();
+        Check(blocks.Length == 3 && blocks[0].Mixer is LinearAttentionMixer && blocks[1].Mixer is CausalSelfAttention { OutputGate: not null } && blocks[2].Mixer is LinearAttentionMixer,
+            "layers 0 and 2 mix by the linear mixer, layer 1 by attention with its output gate");
+        Check(Throws<InvalidOperationException>(() => _ = blocks[0].Attention), "Attention refuses a linear block (read its Mixer)");
+        Check(blocks[1].Attention.OutputGate is not null, "an attention block's Attention is as before");
+
+        // The plain pass, the cached prompt and token-by-token steps.
+        float[] Plain()
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var scope = new TensorScope();
+            using var input = Tensor.From(ids, [1, ids.Length], device);
+            var logits = model.Forward(input).ToArray();
+            return logits[^vocabulary..];
+        }
+
+        float[] Cached(int split)
+        {
+            using var context = new DecodingContext(device, 1, 64) { LastPositionOnly = true };
+            using var noGrad = Autograd.NoGrad();
+            float[] last = [];
+            int done = 0;
+            while (done < ids.Length)
+            {
+                int count = split == 0 ? ids.Length : done == 0 ? split : 1;
+                using var scope = new TensorScope();
+                using var input = Tensor.From(ids[done..(done + count)], [1, count], device);
+                last = model.ForwardCached(input, context).ToArray()[^vocabulary..];
+                done += count;
+            }
+
+            Check(context.StateBytes > 0 && context.CacheBytes > 0, "a cached pass holds the linear layers' state and the attention layer's cache");
+            return last;
+        }
+
+        var plain = Plain();
+        foreach (var (what, split) in new[] { ("the cached prompt", 0), ("a prompt then token by token", 3), ("token by token", 1) })
+        {
+            var cached = Cached(split);
+            double worst = plain.Zip(cached, (a, b) => Math.Abs(a - b) / (1 + Math.Abs(a))).Max();
+            Check(worst < 1e-4, $"{what}: the last position's logits match the plain pass's (largest relative difference {worst:G3})");
+        }
+
+        // The spec round-trips JSON; the memory estimate counts the state apart from the cache.
+        var again = DecoderSpec.FromJson(spec.ToJson());
+        Check(again.LinearMixer is { } m && m.ToJson().ToJsonString() == spec.LinearMixer!.ToJson().ToJsonString() && again.LinearLayers!.SequenceEqual(spec.LinearLayers!)
+            && again.AttentionOutputGate, "the spec's linear mixer, linear layers and output gate round-trip JSON");
+        var s = spec.LinearMixer!.Shape;
+        int channels = 2 * s.KeyHeads * s.KeyDim + s.ValueHeads * s.ValueDim;
+        long state = 2L * (4L * s.Heads * s.KeyDim * s.ValueDim + 4L * (spec.LinearMixer.ConvWidth - 1) * channels);
+        Check(ModelMemory.StateBytes(spec) == state, $"the state estimate is two linear layers' ({ModelMemory.StateBytes(spec)}, expected {state})");
+        long cacheOne = 2L * spec.KvHeads * 64 * spec.HeadDim * 4;
+        Check(ModelMemory.KeyValueCacheBytes(spec, 64, KeyValueLayouts.For(KeyValueFormat.Float32)) == cacheOne, "the cache estimate counts the attention layer alone");
+
+        // A kept context reuses a shared prompt through the state's snapshot: the same answers as a fresh generator's.
+        var greedy = new GenerationOptions { Temperature = 0f, TopK = 1, NumPredict = 6, Seed = 0 };
+        var keeping = new TextGenerator(model, tokenizer, 64) { KeepCache = true };
+        string first = keeping.Generate("hello there", greedy).Text;
+        string second = keeping.Generate("hello there friend", greedy).Text;
+        var fresh = new TextGenerator(model, tokenizer, 64) { KeepCache = false };
+        Check(fresh.Generate("hello there", greedy).Text == first && fresh.Generate("hello there friend", greedy).Text == second,
+            $"a kept context's answers equal a fresh generator's ('{first}', '{second}')");
+    }
+
+    // ------------------------------------------------------------------ a plug-in's own token mixer
+
+    // An in-projection to 2·C, a short causal convolution over the first C channels with its carry (the state contract's
+    // "carry" kind), gated by sigmoid of the other C, and an out-projection: built from public pieces alone.
+    private sealed class GatedConvMixer : Module, ITokenMixer, IStatefulModule
+    {
+        private readonly Linear _in;
+        private readonly Tensor _conv;
+        private readonly int _channels, _width;
+
+        public GatedConvMixer(int width, int channels, int convWidth, Device device, Random random)
+        {
+            float[] Values(int count, float bound) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() * 2 - 1) * bound)];
+            (_channels, _width) = (channels, convWidth);
+            Width = width;
+            _in = Linear.FromWeights(Tensor.Persistent(Values(width * 2 * channels, 0.5f), [width, 2 * channels], device));
+            Output = Linear.FromWeights(Tensor.Persistent(Values(channels * width, 0.5f), [channels, width], device));
+            _conv = Tensor.Persistent(Values(channels * convWidth, 0.7f), [channels, convWidth], device);
+            States = [new SequenceStateSpec("carry", [convWidth - 1, channels], SequenceStateKinds.CarryName)];
+        }
+
+        public int Width { get; }
+
+        public Linear Output { get; }
+
+        public IReadOnlyList<SequenceStateSpec> States { get; }
+
+        public override IEnumerable<Module> Children() => [_in, Output];
+
+        public override IEnumerable<Tensor> Parameters() => [.. base.Parameters(), _conv];
+
+        protected override Tensor ForwardCore(Tensor input)
+        {
+            using var state = SequenceState.Create(States, input.Shape[0], input.Device);
+            return Output.Forward(Mix(input, state));
+        }
+
+        public Tensor ForwardCached(Tensor input, DecodingContext context) => Output.Forward(MixedCached(input, context));
+
+        public Tensor MixedCached(Tensor input, DecodingContext context) => Mix(input, context.StateFor(this, States));
+
+        public long MoveTo(DecodingContext context, Device device) => context.MoveState(this, device);
+
+        public long CachedBytes(DecodingContext context) => context.FindState(this)?.Bytes ?? 0;
+
+        private Tensor Mix(Tensor x, SequenceState state)
+        {
+            var projected = _in.Forward(x);
+            var a = projected.Narrow(2, 0, _channels).Contiguous();
+            var b = projected.Narrow(2, _channels, _channels).Contiguous();
+            var convolved = Tensor.CausalConv(a, _conv, null, state["carry"], ConvActivation.None);
+            return convolved * b.Sigmoid();
+        }
+    }
+
+    internal static void PluginTokenMixer(Device device)
+    {
+        var random = new Random(9);
+        const int Width = 12, Channels = 10;
+        var mixer = new GatedConvMixer(Width, Channels, 4, device, random);
+        var feedForward = new FeedForward(Width, 20, gated: true, FeedForwardActivation.Silu, device: device, random: random);
+        using var block = new DecoderBlock(new RMSNorm(Width, device: device), mixer, new RMSNorm(Width, device: device), feedForward);
+        block.Eval();
+        Check(ReferenceEquals(block.Mixer, mixer) && Throws<InvalidOperationException>(() => _ = block.Attention), "the block mixes by the plug-in's mixer");
+        var x = Enumerable.Range(0, 2 * 9 * Width).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        float[] Plain()
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var scope = new TensorScope();
+            using var input = Tensor.From(x, [2, 9, Width], device);
+            return block.Forward(input).ToArray();
+        }
+
+        float[] Cached(int split)
+        {
+            using var context = new DecodingContext(device, 2, 16);
+            using var noGrad = Autograd.NoGrad();
+            var y = new float[x.Length];
+            int done = 0;
+            while (done < 9)
+            {
+                int count = split == 0 ? 9 : done == 0 ? split : 1;
+                using var scope = new TensorScope();
+                using var input = Tensor.From(Slice(x, 2, 9, Width, done, count), [2, count, Width], device);
+                context.BeginStep(count);
+                Place(block.ForwardCached(input, context).ToArray(), y, 2, 9, Width, done, count);
+                context.EndStep(count);
+                done += count;
+            }
+
+            Check(context.StateBytes == 4L * 2 * 3 * Channels, $"the mixer's carry is held for both sequences ({context.StateBytes} bytes)");
+            return y;
+        }
+
+        var plain = Plain();
+        foreach (var (what, split) in new[] { ("a cached prompt", 0), ("a prompt then token by token", 4), ("token by token", 1) })
+        {
+            var cached = Cached(split);
+            double worst = plain.Zip(cached, (a, b) => Math.Abs(a - b) / (1 + Math.Abs(a))).Max();
+            Check(worst < 1e-5, $"the plug-in's mixer, {what}: the block's outputs match its plain pass's (largest relative difference {worst:G3})");
+        }
+    }
+}

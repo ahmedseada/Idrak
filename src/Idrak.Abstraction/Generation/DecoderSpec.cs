@@ -159,6 +159,24 @@ public sealed record DecoderSpec
     /// <summary>The rotary settings of the windowed layers (Gemma 3's local base), or null to use <see cref="Rope"/> in every layer.</summary>
     public RopeSettings? SlidingWindowRope { get; init; }
 
+    /// <summary>
+    /// The token mixer of the layers that mix by linear attention over a per-sequence state instead of attention
+    /// (<see cref="LinearLayers"/>), or null for none.
+    /// </summary>
+    public LinearMixerSpec? LinearMixer { get; init; }
+
+    /// <summary>Which layers mix by <see cref="LinearMixer"/>, one entry per layer; null: every layer, when a linear mixer is set.</summary>
+    public IReadOnlyList<bool>? LinearLayers { get; init; }
+
+    /// <summary>Whether layer <paramref name="layer"/> mixes by <see cref="LinearMixer"/>.</summary>
+    public bool IsLinearLayer(int layer) => LinearMixer is not null && (LinearLayers is not { } layers || layers[layer]);
+
+    /// <summary>
+    /// Whether the attention layers gate their heads before the output projection: heads ⊙ sigmoid(gate(x)), a projection of
+    /// the layer's input to heads · headDim ("attn.gate").
+    /// </summary>
+    public bool AttentionOutputGate { get; init; }
+
     /// <summary>The factor on the attention scores (1 / √<see cref="HeadDim"/> when null; Gemma 2 and 3: query_pre_attn_scalar^-1/2).</summary>
     public float? AttentionScale { get; init; }
 
@@ -213,7 +231,8 @@ public sealed record DecoderSpec
     // The parameters with `experts` experts counted in each mixture-of-experts layer.
     private long Count(int experts)
     {
-        long attention = (long)Dim * HeadDim * (Heads + 2 * KvHeads) + (long)Heads * HeadDim * Dim;
+        long attention = (long)Dim * HeadDim * (Heads + 2 * KvHeads) + (long)Heads * HeadDim * Dim + (AttentionOutputGate ? (long)Dim * Heads * HeadDim : 0);
+        long linear = LinearMixer is { } m ? LinearParameters(m) : 0;
         int projections = Gated ? 3 : 2;
         long dense = (long)Dim * FfDim * projections;
         long sparse = (long)Dim * Experts + (long)experts * Dim * ExpertHidden * projections
@@ -222,10 +241,22 @@ public sealed record DecoderSpec
         long layers = 0;
         for (int i = 0; i < Layers; i++)
         {
-            layers += attention + (IsExpertLayer(i) ? sparse : dense) + norms;
+            layers += (IsLinearLayer(i) ? linear : attention) + (IsExpertLayer(i) ? sparse : dense) + norms;
         }
 
         return (long)Vocabulary * Dim * (TieEmbeddings ? 1 : 2) + (LearnedPositions ? (long)MaxPositions * Dim : 0) + layers + Dim;
+    }
+
+    // A linear mixer's weights: its projections (q|k|v, the gate's, β's, z's, the output), the convolution, the norm and D.
+    private long LinearParameters(LinearMixerSpec m)
+    {
+        var s = m.Shape;
+        long channels = 2L * s.KeyHeads * s.KeyDim + (long)s.ValueHeads * s.ValueDim, heads = (long)s.Heads * s.ValueDim;
+        long gateValues = s.Gate.Equals("per-key-channel", StringComparison.OrdinalIgnoreCase) ? (long)s.Heads * s.KeyDim : s.Heads;
+        return Dim * channels + heads * Dim + (m.GateSteps.Count > 0 || !s.Gate.Equals("none", StringComparison.OrdinalIgnoreCase) ? Dim * gateValues : 0)
+            + (m.Beta ? (long)Dim * s.Heads : 0) + (m.OutputNorm == LinearOutputNorm.GatedRms ? Dim * heads : 0)
+            + channels * m.ConvWidth + (m.OutputNorm != LinearOutputNorm.None ? m.OutputNormPerHead ? heads : s.ValueDim : 0)
+            + (m.Skip == LinearSkip.PerHead ? s.Heads : m.Skip == LinearSkip.PerHeadChannel ? heads : 0);
     }
 
     /// <summary>
@@ -282,6 +313,21 @@ public sealed record DecoderSpec
         if (SlidingWindowRope is { } local)
         {
             json["slidingWindowRope"] = RopeJson(local);
+        }
+
+        if (LinearMixer is { } mixer)
+        {
+            json["linearMixer"] = mixer.ToJson();
+        }
+
+        if (LinearLayers is { } linear)
+        {
+            json["linearLayers"] = new JsonArray([.. linear.Select(l => (JsonNode)l)]);
+        }
+
+        if (AttentionOutputGate)
+        {
+            json["attentionOutputGate"] = true;
         }
 
         if (AttentionScale is { } attentionScale)
@@ -385,6 +431,9 @@ public sealed record DecoderSpec
             Experts = (int?)json["experts"] ?? 0, ExpertsPerToken = (int?)json["expertsPerToken"] ?? 0, ExpertFfDim = (int?)json["expertFfDim"] ?? 0,
             SharedExpertFfDim = (int?)json["sharedExpertFfDim"] ?? 0, NormalizeTopK = (bool?)json["normalizeTopK"] ?? true,
             ExpertLayers = json["expertLayers"] is JsonArray expertLayers ? [.. expertLayers.Select(l => (bool)l!)] : null,
+            LinearMixer = json["linearMixer"] is JsonObject mixer ? LinearMixerSpec.FromJson(mixer) : null,
+            LinearLayers = json["linearLayers"] is JsonArray linear ? [.. linear.Select(l => (bool)l!)] : null,
+            AttentionOutputGate = (bool?)json["attentionOutputGate"] ?? false,
         };
     }
 

@@ -139,6 +139,65 @@ public sealed class SequenceState : IDisposable
         _tensors = tensors;
     }
 
+    /// <summary>
+    /// A state for <paramref name="batch"/> sequences of <paramref name="specs"/> on <paramref name="device"/> held by no
+    /// context (a plain pass's, or a test's), set as each spec's kind starts (<paramref name="provided"/>: plug-ins' kinds);
+    /// the caller disposes of it.
+    /// </summary>
+    /// <exception cref="ArgumentException">Two specs share a name, a shape is not positive, or a kind is not registered.</exception>
+    /// <exception cref="NotSupportedException">A spec asks for an element type other than float32 (not kept yet).</exception>
+    public static SequenceState Create(IReadOnlyList<SequenceStateSpec> specs, int batch, Device device, IEnumerable<object>? provided = null)
+    {
+        ArgumentNullException.ThrowIfNull(specs);
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batch);
+        var kinds = new ISequenceStateKind[specs.Count];
+        var names = new List<string>(specs.Count);
+        for (int i = 0; i < specs.Count; i++)
+        {
+            var spec = specs[i];
+            ArgumentNullException.ThrowIfNull(spec);
+            if (names.Contains(spec.Name))
+            {
+                throw new ArgumentException($"Two state tensors are named '{spec.Name}'.", nameof(specs));
+            }
+
+            names.Add(spec.Name);
+            if (spec.Shape.Count == 0 || spec.Shape.Any(d => d <= 0))
+            {
+                throw new ArgumentException($"The state tensor '{spec.Name}' has the shape [{string.Join(", ", spec.Shape)}]: every dimension is positive.", nameof(specs));
+            }
+
+            if (spec.Type is not null)
+            {
+                throw new NotSupportedException($"The state tensor '{spec.Name}' asks for {spec.Type.Name}: a decoding context keeps float32 states only for now.");
+            }
+
+            try
+            {
+                kinds[i] = SequenceStateKinds.Of(spec.Kind, provided);
+            }
+            catch (NotSupportedException e)
+            {
+                throw new ArgumentException(e.Message, nameof(specs), e);
+            }
+        }
+
+        var tensors = new Tensor[specs.Count];
+        using (device.Backend.LongLivedAllocations())
+        {
+            for (int i = 0; i < specs.Count; i++)
+            {
+                int[] shape = [batch, .. specs[i].Shape];
+                tensors[i] = Tensor.Empty(shape, device, zeroed: true, track: false);
+            }
+        }
+
+        var state = new SequenceState([.. specs], kinds, tensors);
+        state.Initialize();
+        return state;
+    }
+
     /// <summary>What the layer declared, in its order.</summary>
     public IReadOnlyList<SequenceStateSpec> Specs { get; }
 

@@ -32,6 +32,12 @@ public sealed partial class DecodingContext
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(specs);
+        if (_pagePool is not null && !_states.Contains(owner))
+        {
+            // Shared pages hold the caches' positions only: a state would be read back from none of them.
+            throw new NotSupportedException("A context opened from shared key/value pages (KeyValuePages) keeps no per-sequence state: decode a model with recurrent layers without pages.");
+        }
+
         if (_states.TryGetValue(owner, out var state))
         {
             if (!SameSpecs(state.Specs, specs))
@@ -42,49 +48,7 @@ public sealed partial class DecodingContext
             return state;
         }
 
-        var kinds = new ISequenceStateKind[specs.Count];
-        var names = new NameList();
-        for (int i = 0; i < specs.Count; i++)
-        {
-            var spec = specs[i];
-            ArgumentNullException.ThrowIfNull(spec);
-            if (!names.Add(spec.Name))
-            {
-                throw new ArgumentException($"Two state tensors are named '{spec.Name}'.", nameof(specs));
-            }
-
-            if (spec.Shape.Count == 0 || spec.Shape.Any(d => d <= 0))
-            {
-                throw new ArgumentException($"The state tensor '{spec.Name}' has the shape [{string.Join(", ", spec.Shape)}]: every dimension is positive.", nameof(specs));
-            }
-
-            if (spec.Type is not null)
-            {
-                throw new NotSupportedException($"The state tensor '{spec.Name}' asks for {spec.Type.Name}: a decoding context keeps float32 states only for now.");
-            }
-
-            try
-            {
-                kinds[i] = SequenceStateKinds.Of(spec.Kind, provided);
-            }
-            catch (NotSupportedException e)
-            {
-                throw new ArgumentException(e.Message, nameof(specs), e);
-            }
-        }
-
-        var tensors = new Tensor[specs.Count];
-        using (Device.Backend.LongLivedAllocations())
-        {
-            for (int i = 0; i < specs.Count; i++)
-            {
-                int[] shape = [Batch, .. specs[i].Shape];
-                tensors[i] = Tensor.Empty(shape, Device, zeroed: true, track: false);
-            }
-        }
-
-        state = new SequenceState([.. specs], kinds, tensors);
-        state.Initialize();
+        state = SequenceState.Create(specs, Batch, Device, provided);
         _states.Add(owner, state);
         return state;
     }
@@ -430,22 +394,5 @@ public sealed partial class DecodingContext
         }
 
         return true;
-    }
-
-    // The names seen so far (a handful a layer: a list).
-    private sealed class NameList
-    {
-        private readonly List<string> _names = [];
-
-        public bool Add(string name)
-        {
-            if (_names.Contains(name))
-            {
-                return false;
-            }
-
-            _names.Add(name);
-            return true;
-        }
     }
 }

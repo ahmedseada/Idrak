@@ -84,7 +84,8 @@ public static class ModelMemory
     /// The bytes of the key/value cache a decoder allocates for <paramref name="capacity"/> positions of
     /// <paramref name="batch"/> sequences in <paramref name="layout"/>: every layer holds keys and values of
     /// <see cref="DecoderSpec.KvHeads"/> heads for the whole capacity (windowed layers too), plus per-row scales when
-    /// the layout has them.
+    /// the layout has them. Layers that mix by a linear mixer (<see cref="DecoderSpec.IsLinearLayer"/>) hold no cache
+    /// (their per-sequence state: <see cref="StateBytes"/>).
     /// </summary>
     public static long KeyValueCacheBytes(DecoderSpec spec, int capacity, IKeyValueLayout layout, int batch = 1)
     {
@@ -92,7 +93,27 @@ public static class ModelMemory
         ArgumentNullException.ThrowIfNull(layout);
         long rows = (long)batch * spec.KvHeads * capacity;
         long perLayer = 2 * rows * (layout.RowWidth(spec.HeadDim) + (layout is IScaledLayout ? 1 : 0)) * 4;
-        return spec.Layers * perLayer;
+        int attentionLayers = Enumerable.Range(0, spec.Layers).Count(i => !spec.IsLinearLayer(i));
+        return attentionLayers * perLayer;
+    }
+
+    /// <summary>
+    /// The bytes of the per-sequence state a decoder's linear-mixer layers keep for <paramref name="batch"/> sequences (each
+    /// layer's <see cref="LinearMixerSpec.States"/>), with <paramref name="snapshots"/> copies of it kept to rewind to: the
+    /// same at any length.
+    /// </summary>
+    public static long StateBytes(DecoderSpec spec, int batch = 1, int snapshots = 0)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        if (spec.LinearMixer is not { } mixer)
+        {
+            return 0;
+        }
+
+        var s = mixer.Shape;
+        int channels = 2 * s.KeyHeads * s.KeyDim + s.ValueHeads * s.ValueDim;
+        long perLayer = mixer.States(channels).Sum(state => state.Bytes) * batch;
+        return Enumerable.Range(0, spec.Layers).Count(spec.IsLinearLayer) * perLayer * (1 + Math.Max(0, snapshots));
     }
 
     /// <summary>
@@ -117,6 +138,10 @@ public static class ModelMemory
         }
 
         parts.Add(new MemoryPart("kv cache", KeyValueCacheBytes(spec, capacity, layout, batch), $"{layout}, {capacity} positions"));
+        if (spec.LinearMixer is not null)
+        {
+            parts.Add(new MemoryPart("state", StateBytes(spec, batch), "the linear layers' per-sequence state, the same at any length"));
+        }
         return parts;
     }
 

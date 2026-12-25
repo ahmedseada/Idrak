@@ -122,7 +122,7 @@ internal sealed class DecoderLayers
             var next = i + 1 < count ? NormOf(i + 1) : _finalNorm;
             var nextTarget = i + 1 < count ? Target(i + 1) : Device;
             block.NextNorm = next is not null && nextTarget == target ? next as RMSNorm : null;
-            block.NextReaders = block.NextNorm is not null && i + 1 < count && _slots[i + 1] is DecoderBlock nextBlock ? nextBlock.Attention.Projections : null;
+            block.NextReaders = block.NextNorm is not null && i + 1 < count && _slots[i + 1] is DecoderBlock { Mixer: CausalSelfAttention nextAttention } ? nextAttention.Projections : null;
         }
     }
 
@@ -189,7 +189,7 @@ internal sealed class DecoderLayers
         if (block is not null)
         {
             layerBytes = _measuredBytes;
-            cacheBytes = context.FindCache(block.Attention)?.Bytes ?? cacheBytes;     // grows with the context
+            cacheBytes = block.Mixer.CachedBytes(context) is > 0 and var held ? held : cacheBytes;    // grows with the context (a state: fixed)
         }
 
         return atLoad with { AvailableBytes = free, LayerBytes = layerBytes, LayerCacheBytes = cacheBytes };
@@ -226,7 +226,7 @@ internal sealed class DecoderLayers
                 block.To(destination);
                 if (context is not null)
                 {
-                    bytes += context.MoveCache(block.Attention, destination);
+                    bytes += block.Mixer.MoveTo(context, destination);
                 }
 
                 OffloadTraffic.CountMoved(bytes);
