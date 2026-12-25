@@ -217,10 +217,15 @@ internal static partial class VulkanKernels
     // VulkanKernels.Half.cs), each widened in a register where a product takes it, in the same order as above. With
     // `form` (VulkanKernels.Stored.cs): a cache of stored rows, bfloat16 words widened as bfloat16's, or int8 rows (the
     // row's float32 scale, then its codes four a word) whose codes are sign-extended in registers: a key's score its scale
-    // times the dot of its codes, a value's weight times its scale (its codes then added as they are).
-    private static SpirvKernel Attention(string name, bool rows = false, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16)
+    // times the dot of its codes, a value's weight times its scale (its codes then added as they are). With a scale a
+    // group of G values (`scales`: rows of dim / G + dim / 4 words, the scales first), each group's dot scaled once by the
+    // key's scale of the group, and each value's code by its own group's scale (the weights then as they are).
+    private static SpirvKernel Attention(string name, bool rows = false, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16,
+        Idrak.Gpu.Cuda.PtxKernels.CodeScales scales = default)
     {
         bool codes = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Codes8, brain = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Brain16;
+        bool grouped = codes && scales != Idrak.Gpu.Cuda.PtxKernels.CodeScales.Row;
+        int g = grouped ? scales.Group : 0, groupBits = grouped ? System.Numerics.BitOperations.Log2((uint)g) : 0;
         int lanes = Block, dimsPerLane = Math.Max(1, AttentionMaxDim / lanes), widthBits = System.Numerics.BitOperations.Log2((uint)lanes);
         int staged = dimsPerLane * lanes;
 
@@ -241,14 +246,15 @@ internal static partial class VulkanKernels
         var scores = k.Shared("scores", staged);
         var weights = k.Shared("weights", staged);
         var exps = weights;
-        var scaled = codes ? k.Shared("scaled", staged) : weights;          // int8 rows: each weight times its value's scale
+        var scaled = codes && !grouped ? k.Shared("scaled", staged) : weights;   // int8 rows of a scale a row: each weight times its value's scale
         var scratch = k.Shared("scratch", lanes);
         var totals = k.Shared("totals", lanes);
         var lane = k.LocalX;
         var start = position[k.Int(0)].ToInt();
         var splits = k.GroupsY;
         var splitBits = k.FindMsb(k.Max(splits, k.Int(1)));
-        var words = !half ? dim : codes ? dim / 4 + 1 : dim / 2;
+        var codesAt = grouped ? dim.ShiftRight(k.Int(groupBits)) : k.Int(1);   // an int8 row's first word of codes (after its scales)
+        var words = !half ? dim : codes ? codesAt + dim / 4 : dim / 2;
 
         // Blocks of B = 2^blockBits positions; parts of 2^laneBits invocations.
         var blockBits = k.Select(dim > 1, k.FindMsb(dim - 1) + 1, k.Int(0));
@@ -263,7 +269,9 @@ internal static partial class VulkanKernels
 
         // Dimension dd of cached row `slot` (= head · capacity + position) of a cache (a float16 cache: its half of the word).
         Val At(Buf cache, Val slot, Val dd) =>
-            codes ? k.BitFieldSExtract(cache.Int(slot * words + 1 + dd.ShiftRight(k.Int(2))), (dd & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
+            grouped ? k.BitFieldSExtract(cache.Int(slot * words + codesAt + dd.ShiftRight(k.Int(2))), (dd & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
+                * cache.UInt(slot * words + dd.ShiftRight(k.Int(groupBits))).AsFloat()
+            : codes ? k.BitFieldSExtract(cache.Int(slot * words + 1 + dd.ShiftRight(k.Int(2))), (dd & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
             : brain ? BrainOf(k, cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1)
             : half ? k.HalfOf(cache.UInt(slot * words + dd.ShiftRight(k.Int(1))), dd & 1) : cache[slot * dim + dd];
 
@@ -298,6 +306,28 @@ internal static partial class VulkanKernels
                 {
                     dot.V = k.Fma(query[d0 + b], k.BitFieldSExtract(bits, 8 * b, 8).ToFloat(), dot.V);
                 }
+            }
+
+            if (grouped)
+            {
+                // The codes' words after the row's scales, each group's dot scaled once by its key scale.
+                var part = k.Local(0f);
+                int perGroup = g / 4, perGroupBits = System.Numerics.BitOperations.Log2((uint)perGroup);
+                Unrolled(k, dim / 4, rounds, w => keys.Int(rowStart + codesAt + w), (w, bits) =>
+                {
+                    var d0 = w * 4;
+                    for (int b = 0; b < 4; b++)
+                    {
+                        part.V = k.Fma(query[d0 + b], k.BitFieldSExtract(bits, 8 * b, 8).ToFloat(), part.V);
+                    }
+
+                    k.If(((w + 1) & (perGroup - 1)).Eq(k.Int(0)), () =>
+                    {
+                        dot.V = k.Fma(part.V, keys.UInt(rowStart + w.ShiftRight(k.Int(perGroupBits))).AsFloat(), dot.V);
+                        part.V = k.Float(0f);
+                    });
+                });
+                return Capped(k, dot.V * scale, softcap);
             }
 
             if (codes)
@@ -391,7 +421,7 @@ internal static partial class VulkanKernels
                         var at = part.ShiftLeft(blockBits) + offset;
                         var e = k.Exp(scores[at] - blockMax.V);
                         exps[at] = e;
-                        if (codes)
+                        if (codes && !grouped)
                         {
                             scaled[at] = e * values.UInt((first + begin + offset) * words).AsFloat();   // the value's scale, in its weight
                         }

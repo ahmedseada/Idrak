@@ -9,6 +9,9 @@ namespace Idrak.Gpu.Cuda;
 // PTX for decoder-only language model layers: RMS normalization and rotary position embeddings.
 internal static partial class PtxKernels
 {
+    /// <summary>The most scale groups a grouped int8 row the fused heads' pass writes (norm_rope_heads_f32's flags bits 12 to 15) holds.</summary>
+    internal const int NormRopeGroups = 16;
+
     /// <summary>Threads of a <c>softmax_ce_rows_f32</c> block (a vocabulary-wide row: more loads in flight than <see cref="RowThreads"/>).</summary>
     public const int SoftmaxCrossEntropyThreads = RowThreads * 4;
 
@@ -439,7 +442,12 @@ internal static partial class PtxKernels
         // of bfloat16 values (flags & 16) take each value rounded once to bfloat16 at its place (kv_write_sb's rounding);
         // rows of int8 codes after their float32 scale (flags & 32: 4 + cols bytes a row) take the row's values made twice,
         // first for their largest magnitude (reduced over the row's threads), then each rounded into its code by the row's
-        // scale (kv_write_s8's rounding: KeyValueLayouts.RoundRows' bits), the scale written by thread 0.
+        // scale (kv_write_s8's rounding: KeyValueLayouts.RoundRows' bits), the scale written by thread 0. Rows of int8 codes
+        // after a scale a group of 2^g values (flags bits 12 to 15: g, from 2 to 5; flags & 64: float16 scales, else
+        // float32; the codes from the first word after the cols / 2^g scales, at most NormRopeGroups of them) take the same
+        // two makings, each value's magnitude into its group's largest (%gm0 .. ), each group's reduced over the row's
+        // threads in turn, then each code by its group's scale (rounded to float16 where they are), each group's scale
+        // written by the thread of its first column.
         const string Store = """
             add.u32 %r27, %r21, {1};
             @%p16 bra {2}_H;
@@ -471,6 +479,40 @@ internal static partial class PtxKernels
             max.f32 %cf0, %cf0, %cf2;
             """;
 
+        // A grouped int8 row's first making: the value's magnitude into its group's largest (the column's group: column >>
+        // %cl, one of %gm0 .. ).
+        string groupLargest = "abs.f32 %cf2, {0};\nshr.b32 %cu1, {1}, %cl;\n" + string.Concat(Enumerable.Range(0, NormRopeGroups).Select(k =>
+            string.Create(CultureInfo.InvariantCulture, $"setp.eq.u32 %cq0, %cu1, {k};\n@%cq0 max.f32 %gm{k}, %gm{k}, %cf2;\n")));
+
+        // A grouped int8 row's second making: its group's scale (its largest over 127, made float16 where the scales are:
+        // %cqh), written by the group's first column at %cd + group · %csb; the value's code as Code's, at %cd + %ccode +
+        // column.
+        string groupCode = "shr.b32 %cu1, {1}, %cl;\nmov.f32 %cf3, 0f00000000;\n" + string.Concat(Enumerable.Range(0, NormRopeGroups).Select(k =>
+            string.Create(CultureInfo.InvariantCulture, $"setp.eq.u32 %cq0, %cu1, {k};\n@%cq0 mov.f32 %cf3, %gm{k};\n"))) + """
+            div.rn.f32 %cf1, %cf3, 0f42FE0000;
+            @%cqh cvt.rn.f16.f32 %hs, %cf1;
+            @%cqh cvt.f32.f16 %cf1, %hs;
+            and.b32 %cu2, {1}, %cgm;
+            setp.eq.u32 %cq1, %cu2, 0;
+            mul.lo.u32 %cu3, %cu1, %csb;
+            cvt.u64.u32 %rd11, %cu3;
+            add.u64 %rd11, %rd11, %cd;
+            and.pred %cq2, %cq1, %cqh;
+            @%cq2 st.global.b16 [%rd11], %hs;
+            and.pred %cq2, %cq1, !%cqh;
+            @%cq2 st.global.f32 [%rd11], %cf1;
+            setp.eq.f32 %cp3, %cf1, 0f00000000;
+            div.rn.f32 %cf2, {0}, %cf1;
+            cvt.rni.s32.f32 %cu0, %cf2;
+            min.s32 %cu0, %cu0, 127;
+            max.s32 %cu0, %cu0, -127;
+            @%cp3 mov.u32 %cu0, 0;
+            add.u32 %cu3, {1}, %ccode;
+            cvt.u64.u32 %rd11, %cu3;
+            add.u64 %rd11, %rd11, %cd;
+            st.global.u8 [%rd11], %cu0;
+            """;
+
         // An int8 row's second making: the value's code, the nearest of value / scale (%cf1), a tie to even, within ±127
         // (a row of zeros, %cp3: 0), after the row's scale at %cd.
         const string Code = """
@@ -488,7 +530,8 @@ internal static partial class PtxKernels
         (string Type, string Name)[] normRopeScalars = [("u32", "cols"), ("f32", "eps"), ("f32", "offset"), ("u32", "heads"), ("f32", "eps2"), ("f32", "offset2"), ("u32", "heads2"),
                 ("u32", "steps"), ("u32", "half"), ("u32", "interleaved"), ("u32", "rows1"), ("u32", "rows2"), ("u32", "flags"), ("u32", "cap"),
                 ("u32", "stride")];
-        const string NormRopeRegisters = "    .reg .b16 %hs;\n    .reg .f32 %cf<4>;\n    .reg .b32 %cu<4>;\n    .reg .pred %cp<4>;\n    .reg .b64 %cd;";
+        string NormRopeRegisters = "    .reg .b16 %hs;\n    .reg .f32 %cf<4>;\n    .reg .b32 %cu<4>;\n    .reg .pred %cp<4>;\n    .reg .b64 %cd;\n"
+            + string.Create(CultureInfo.InvariantCulture, $"    .reg .f32 %gm<{NormRopeGroups}>;\n    .reg .b32 %cl, %cn, %cgm, %csb, %ccode, %cg;\n    .reg .pred %cq<3>, %cqh, %cqg;");
 
         // The row's values made (rotated pairs, then the rest), each handed to `store` (its value's register, its column's
         // register, a label of its own): labels tagged `tag`, so a row may be made more than once.
@@ -607,7 +650,22 @@ internal static partial class PtxKernels
                 mad.lo.u32 %r17, %r17, %r24, %r25;
                 add.u32 %r17, %r17, %r18;
                 mul.lo.u32 %r21, %r17, %r26;
-                add.u32 %r16, %s_cols, 4;
+                shr.u32 %cg, %s_flags, 12;
+                and.b32 %cg, %cg, 15;
+                setp.ne.u32 %cqg, %cg, 0;
+                and.b32 %r16, %s_flags, 64;
+                setp.ne.u32 %cqh, %r16, 0;
+                selp.b32 %cl, %cg, 31, %cqg;
+                mov.u32 %cgm, 1;
+                shl.b32 %cgm, %cgm, %cg;
+                sub.u32 %cgm, %cgm, 1;
+                shr.u32 %cn, %s_cols, %cg;
+                selp.b32 %cn, %cn, 1, %cqg;
+                selp.b32 %csb, 2, 4, %cqh;
+                mul.lo.u32 %ccode, %cn, %csb;
+                add.u32 %ccode, %ccode, 3;
+                and.b32 %ccode, %ccode, 0xFFFFFFFC;
+                add.u32 %r16, %s_cols, %ccode;
                 mul.wide.u32 %cd, %r17, %r16;
                 add.u64 %cd, %cd, %rd10;
                 """ + rowStart + $"""
@@ -627,6 +685,7 @@ internal static partial class PtxKernels
                 """ + "\n" + NormRopeValues("", (value, column, label) => string.Format(CultureInfo.InvariantCulture, Store, value, column, label, brainRound)) + "\n" + $"""
                 bra ROW_END;
                 CODES:
+                @%cqg bra GCODES;
                 mov.f32 %cf0, {Zero};
                 """ + "\n" + NormRopeValues("L", (value, _, _) => string.Format(CultureInfo.InvariantCulture, Largest, value)) + "\n"
                 + reduce("CMAX", "%cf0", "max") + "\n" + """
@@ -635,6 +694,14 @@ internal static partial class PtxKernels
                 @%cp2 st.global.f32 [%cd], %cf1;
                 setp.eq.f32 %cp3, %cf1, 0f00000000;
                 """ + "\n" + NormRopeValues("C", (value, column, _) => string.Format(CultureInfo.InvariantCulture, Code, value, column)) + "\n" + """
+                bra ROW_END;
+                GCODES:
+                """ + string.Concat(Enumerable.Range(0, NormRopeGroups).Select(k => string.Create(CultureInfo.InvariantCulture, $"mov.f32 %gm{k}, {Zero};\n")))
+                + NormRopeValues("GL", (value, column, _) => string.Format(CultureInfo.InvariantCulture, groupLargest, value, column)) + "\n"
+                + string.Concat(Enumerable.Range(0, NormRopeGroups).Select(k => string.Create(CultureInfo.InvariantCulture,
+                    $"setp.le.u32 %cq0, %cn, {k};\n@%cq0 bra GMAX_END;\n") + reduce(string.Create(CultureInfo.InvariantCulture, $"GMAX{k}"), string.Create(CultureInfo.InvariantCulture, $"%gm{k}"), "max") + "\n"))
+                + "GMAX_END:\n"
+                + NormRopeValues("GC", (value, column, _) => string.Format(CultureInfo.InvariantCulture, groupCode, value, column)) + "\n" + """
                 ROW_END:
                 """;
         Block("norm_rope_heads_f32", normRopePointers, normRopeScalars, NormRopeBody((label, reg, op) => BlockReduce(label, reg, op, Zero)),

@@ -146,7 +146,7 @@ public interface IMergedHeadsLayout : IKeyValueLayout
 
 /// <summary>
 /// A key/value cache format the fused projection kernel (norms, rotary positions, head layout) may write keys and values
-/// straight into. The built-in float32 and float16 formats are, and the stored rows (int8, bfloat16): the kernel rounds
+/// straight into. The built-in float32 and float16 formats are, and the stored rows (int8, int8row, bfloat16): the kernel rounds
 /// each key and value row once into the row type as <see cref="KeyValueLayouts.RoundRows"/> does, on a device whose kernel
 /// writes that type (elsewhere the layout's own write takes the rows).
 /// </summary>
@@ -287,8 +287,8 @@ public interface IRowStartsLayout : IKeyValueLayout
 /// <summary>
 /// The built-in key/value cache formats' layouts (<see cref="KeyValueFormat"/>): float32, float16, and the precision
 /// gate's choice between them (<see cref="KeyValueFormat.Auto"/>, <see cref="Chosen"/>); and the built-in stored rows,
-/// int8 rows with a float32 scale a row and bfloat16 (<see cref="Stored"/>: any element type's rows), each key and value
-/// rounded once into the type as it is written.
+/// int8 rows with a scale per <see cref="Int8Group"/> values (int8), bfloat16, and int8 rows with one float32 scale a row
+/// (int8row) (<see cref="Stored"/>: any element type's rows), each key and value rounded once into the type as it is written.
 /// </summary>
 public static class KeyValueLayouts
 {
@@ -296,8 +296,19 @@ public static class KeyValueLayouts
     private static readonly KeyValueLayout[] BuiltIn = [new Float32Layout(), new Float16Layout()];
     private static readonly KeyValueLayout AutoChoice = new AutoLayout();
 
-    // The built-in stored rows: an int8 row with its float32 scale (I8's ForRow), and bfloat16.
-    private static readonly KeyValueLayout[] StoredBuiltIn = [new StoredLayout(Types.I8.Type), new StoredLayout(Types.BF16.Type)];
+    /// <summary>
+    /// The values the built-in int8 layout's rows give each scale (where the head size is a multiple of it; else the largest
+    /// power of two that divides the head size: a row is a whole number of groups).
+    /// </summary>
+    public const int Int8Group = 32;
+
+    // The built-in int8 layout's scales' type.
+    private static readonly NumberType Int8Scale = NumberType.Floating(8, 23);
+
+    // The built-in stored rows: int8 rows of a scale per Int8Group values (GroupScale of I8), bfloat16, and int8 rows of
+    // one float32 scale a row (int8row: I8's ForRow, RowScale).
+    private static readonly KeyValueLayout[] StoredBuiltIn =
+        [new StoredLayout(Types.I8.Type, "int8", Int8Group, Int8Scale), new StoredLayout(Types.BF16.Type), new StoredLayout(Types.I8.Type, "int8row")];
 
     // The float32 layout, whose paths the stored layouts attend by (the device's kernels read the typed cache).
     private static Float32Layout Plain => (Float32Layout)BuiltIn[(int)KeyValueFormat.Float32];
@@ -305,21 +316,23 @@ public static class KeyValueLayouts
     // Rows of float16 values: the float16 layout's cache where a device has no float16 kernels for the head size.
     private static readonly StoredLayout StoredF16 = new(Types.F16.Type);
 
-    /// <summary>The variable <see cref="DefaultFormat"/> and <see cref="DefaultLayout"/> are read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32", "int8", "bfloat16" or "auto").</summary>
+    /// <summary>The variable <see cref="DefaultFormat"/> and <see cref="DefaultLayout"/> are read from: "IDRAK_KV_CACHE_TYPE" ("float16", "float32", "int8", "bfloat16", "int8row" or "auto").</summary>
     public const string FormatVariable = "IDRAK_KV_CACHE_TYPE";
 
     private static KeyValueFormat? s_defaultFormat;
 
     /// <summary>
     /// The built-in layouts, as an input edge walks them asking each its <see cref="KeyValueLayout.Name"/>: float32, float16,
-    /// the stored rows of int8 (a float32 scale a row) and of bfloat16, and auto (the gate's choice).
+    /// the stored rows of int8 (a scale per <see cref="Int8Group"/> values), of bfloat16 and of int8row (a float32 scale a
+    /// row), and auto (the gate's choice).
     /// </summary>
-    public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], StoredBuiltIn[0], StoredBuiltIn[1], AutoChoice];
+    public static IReadOnlyList<KeyValueLayout> BuiltIns { get; } = [BuiltIn[0], BuiltIn[1], StoredBuiltIn[0], StoredBuiltIn[1], StoredBuiltIn[2], AutoChoice];
 
     /// <summary>
-    /// The layout caching keys and values as rows of <paramref name="element"/> (<see cref="IElementType.ForRow"/> of the
-    /// head size: an int8 row holds its float32 scale), each key and value rounded once into the type as it is written and
-    /// read as stored by every attention: the built-in one of that type's description, else one of its own.
+    /// The layout caching keys and values as rows of <paramref name="element"/>, each key and value rounded once into the
+    /// type as it is written and read as stored by every attention: the built-in one of that type's description (int8's:
+    /// the int8 layout, a scale per <see cref="Int8Group"/> values), else one of its rows (<see cref="IElementType.ForRow"/>
+    /// of the head size: an int8 row holds its float32 scale).
     /// </summary>
     public static KeyValueLayout Stored(IElementType element)
     {
@@ -373,10 +386,12 @@ public static class KeyValueLayouts
 
     /// <summary>
     /// Rounds float32 keys or values into <paramref name="row"/>'s stored rows, whole units of it, as every device's cache
-    /// write does (each row once, the same bytes on every device): a row of integer codes with one float32 scale over the
-    /// row (int8's row, <see cref="IElementType.ForRow"/>) by its largest magnitude, its scale that over the largest code
-    /// (127 for int8) and each code the nearest to the value over the scale, a tie to the even code (a row of zeros: scale
-    /// and codes 0); a per-element type to its nearest number, a tie to the even code (its own writer, as
+    /// write does (each row once, the same bytes on every device): a row of integer codes with a scale (float32 or float16)
+    /// over each group of the row's values (a group the row: int8's row, <see cref="IElementType.ForRow"/>; a group of
+    /// <see cref="Int8Group"/>: the int8 layout's, <see cref="Types.GroupScale"/>) by the group's largest magnitude, its scale
+    /// that over the largest code (127 for int8) rounded to the scale's type, the nearest with a tie to the even one, and
+    /// each code the nearest to the value over the scale as stored, a tie to the even code, within the largest (a group of
+    /// zeros: scale and codes 0); a per-element type to its nearest number, a tie to the even code (its own writer, as
     /// <see cref="IElementType.Write(ReadOnlySpan{float}, Span{byte})"/>). The type's own writer of a scaled block searches
     /// its scale by squared error, which a cache written every step does not pay for.
     /// </summary>
@@ -385,7 +400,7 @@ public static class KeyValueLayouts
     {
         ArgumentNullException.ThrowIfNull(row);
         var d = row.Description;
-        if (ScaledRow(d) is not var (scaleOffset, codeOffset, codeBytes))
+        if (ScaledRow(d) is not var (scaleOffset, codeOffset, codeBytes, group, half))
         {
             if (!HalvesWritten(row, values, stored))
             {
@@ -401,39 +416,56 @@ public static class KeyValueLayouts
             throw new ArgumentException($"{values.Length} values are not whole rows of {n} for {stored.Length} bytes of {row.Name}.", nameof(values));
         }
 
-        int largest = (1 << (8 * codeBytes - 1)) - 1;
+        int largest = (1 << (8 * codeBytes - 1)) - 1, scaleBytes = half ? 2 : 4;
         for (int r = 0; r < values.Length / n; r++)
         {
-            var x = values.Slice(r * n, n);
             var block = stored.Slice(r * d.Bytes, d.Bytes);
-            float extreme = 0f;
-            foreach (float v in x)
+            for (int g = 0; g < n / group; g++)
             {
-                extreme = MathF.Max(extreme, MathF.Abs(v));
-            }
-
-            float scale = extreme / largest;
-            System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(block[scaleOffset..], scale);
-            for (int i = 0; i < n; i++)
-            {
-                int code = scale == 0f ? 0 : (int)Math.Clamp(MathF.Round(x[i] / scale, MidpointRounding.ToEven), -largest, largest);
-                var at = block.Slice(codeOffset + i * codeBytes, codeBytes);
-                for (int b = 0; b < codeBytes; b++)
+                var x = values.Slice(r * n + g * group, group);
+                float extreme = 0f;
+                foreach (float v in x)
                 {
-                    at[b] = (byte)(code >> (8 * b));
+                    extreme = MathF.Max(extreme, MathF.Abs(v));
+                }
+
+                float scale = extreme / largest;
+                var at = block[(scaleOffset + g * scaleBytes)..];
+                if (half)
+                {
+                    var rounded = (Half)scale;
+                    System.Buffers.Binary.BinaryPrimitives.WriteHalfLittleEndian(at, rounded);
+                    scale = (float)rounded;
+                }
+                else
+                {
+                    System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(at, scale);
+                }
+
+                for (int i = 0; i < group; i++)
+                {
+                    int code = scale == 0f ? 0 : (int)Math.Clamp(MathF.Round(x[i] / scale, MidpointRounding.ToEven), -largest, largest);
+                    var codeAt = block.Slice(codeOffset + (g * group + i) * codeBytes, codeBytes);
+                    for (int b = 0; b < codeBytes; b++)
+                    {
+                        codeAt[b] = (byte)(code >> (8 * b));
+                    }
                 }
             }
         }
     }
 
-    // A row of signed integer codes of whole bytes in one plane with one float32 scale over the whole row (no minimum,
-    // sum, offset or group): the scale's byte, the first code's byte and a code's bytes; null for another description.
-    internal static (int Scale, int Codes, int CodeBytes)? ScaledRow(TypeDescription d) =>
-        d is { Scales: [{ Type: { Kind: NumberKind.Float, Bits: 32, Exponent: 8, Mantissa: 23, ExponentBias: 127 }, Pieces: null, Bias: 0 } scale], Mins: null or [], Sums: null or [],
-                Code: { Kind: NumberKind.Integer, Signed: true, Bits: var bits }, CodeOffset: 0, Group: 1,
+    // A row of signed integer codes of whole bytes in one plane after its scales, one float32 or float16 scale over each
+    // group of the row's values (no minimum, sum, offset or code group): the first scale's byte, the first code's byte, a
+    // code's bytes, the values a scale covers and whether the scales are float16; null for another description.
+    internal static (int Scale, int Codes, int CodeBytes, int Group, bool Half)? ScaledRow(TypeDescription d) =>
+        d is { Scales: [{ Type: { Kind: NumberKind.Float, Signed: true, Subnormals: true, Specials: FloatSpecials.Ieee } scaleType, Pieces: null, Bias: 0 } scale],
+                Mins: null or [], Sums: null or [], Code: { Kind: NumberKind.Integer, Signed: true, Bits: var bits }, CodeOffset: 0, Group: 1,
                 Planes: [{ Group: 1, Stride: 0, Stream: false, Places: null, Radix: 0 } plane] }
-            && scale.Values == d.Values && bits % 8 == 0 && plane.Bits == bits && plane.Offset + d.Values * (bits / 8) <= d.Bytes
-            ? (scale.Offset, plane.Offset, bits / 8) : null;
+            && scaleType is { Bits: 32, Exponent: 8, Mantissa: 23, ExponentBias: 127 } or { Bits: 16, Exponent: 5, Mantissa: 10, ExponentBias: 15 }
+            && scale.Values > 0 && d.Values % scale.Values == 0 && bits % 8 == 0 && plane.Bits == bits
+            && scale.Offset + d.Values / scale.Values * (scaleType.Bits / 8) <= plane.Offset && plane.Offset + d.Values * (bits / 8) <= d.Bytes
+            ? (scale.Offset, plane.Offset, bits / 8, scale.Values, scaleType.Bits == 16) : null;
 
     /// <summary>The name a report gives <paramref name="layout"/>: its <see cref="KeyValueLayout.Name"/>, or "custom" for a layout of another base.</summary>
     public static string NameOf(IKeyValueLayout layout)
@@ -741,33 +773,78 @@ public static class KeyValueLayouts
         }
     }
 
-    // Rows of an element type (its ForRow of the head size: int8's holds its float32 scale), the cache's keys and values
-    // tensors of that type: written through the device's write, which rounds each new row once into the type, and attended
-    // over by the float32 layout's paths, whose kernels read the typed cache as stored (a row range at a time, each value
-    // widened only where a product takes it). The fused projection writes the rows itself where the device's kernel
-    // rounds them into the type (IFusedWriteLayout, as RoundRows: the same bytes as the write); rows of different lengths
-    // decode in float32 (no IRowStartsLayout).
-    private sealed class StoredLayout(IElementType element) : KeyValueLayout, IStoredKeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IMergedHeadsLayout,
-        IFusedWriteLayout
+    // Rows of an element type, the cache's keys and values tensors of that type: written through the device's write, which
+    // rounds each new row once into the type, and attended over by the float32 layout's paths, whose kernels read the typed
+    // cache as stored (a row range at a time, each value widened only where a product takes it). A row is the type's
+    // ForRow of the head size (int8's holds its float32 scale), or with `group` (the layout's own: the int8 layout's
+    // Int8Group) the type's codes after a scale of `scale` per group of the row (GroupScale: the group the largest power of
+    // two up to `group` that divides the head size). `name` the layout's, where not the type's. The fused projection writes
+    // the rows itself where the device's kernel rounds them into the type (IFusedWriteLayout, as RoundRows: the same bytes
+    // as the write); rows of different lengths decode in float32 (no IRowStartsLayout).
+    private sealed class StoredLayout(IElementType element, string? name = null, int group = 0, NumberType? scale = null) : KeyValueLayout, IStoredKeyValueLayout,
+        IRecordableLayout, ISlidingWindowLayout, IMergedHeadsLayout, IFusedWriteLayout
     {
         public IElementType Element => element;
 
-        public override string Name => element.Name;
+        public override string Name => name ?? element.Name;
 
-        public override string Summary => $"rows of {element.Name} (each key and value rounded once as it is written)";
+        public override string Summary => group > 0
+            ? $"rows of {element.Name} codes, a {(scale!.Bits == 16 ? "float16" : "float32")} scale per {group} values (each key and value rounded once as it is written)"
+            : $"rows of {element.Name} (each key and value rounded once as it is written)";
 
-        public IElementType? StoredRow(int headDim, Device device) => element.ForRow(headDim);
+        // A row of `headDim` values on `device`: the layout's own; with groups, on a device whose kernels read no rows of a
+        // scale a group yet but read one of a scale a row (the type's ForRow: int8row's), that one, said once a layout
+        // (Telemetry.DeviceFailed: its device, the layout's name, why) so a cache never takes another form in silence.
+        public IElementType? StoredRow(int headDim, Device device)
+        {
+            ArgumentNullException.ThrowIfNull(device);
+            var row = RowOf(headDim);
+            if (group <= 0 || device.Backend.StoredKeyValueRefusal(row, headDim, 0) is not { } why
+                || element.ForRow(headDim) is not { } whole || device.Backend.StoredKeyValueRefusal(whole, headDim, 0) is not null)
+            {
+                return row;
+            }
+
+            if (Interlocked.Exchange(ref _keptWhole, 1) == 0)
+            {
+                Diagnostics.Telemetry.DeviceFailed(new Diagnostics.DeviceFailed(device.Backend.Kind, Name,
+                    $"the {Name} cache keeps one float32 scale a row ({whole.Name}) on {device}: {why}", RetriedOnHost: false,
+                    Hint: $"its kernels read no rows of a scale per {group} values yet; int8row names this form everywhere"));
+            }
+
+            return whole;
+        }
+
+        // Whether a device's rows of one scale a row were said (StoredRow).
+        private int _keptWhole;
+
+        // The type of a row of `headDim` values.
+        private IElementType RowOf(int headDim)
+        {
+            if (group <= 0)
+            {
+                return element.ForRow(headDim);
+            }
+
+            int g = group;
+            while (g > 1 && headDim % g != 0)
+            {
+                g /= 2;                                                     // (a whole number of groups a row)
+            }
+
+            return Types.GroupScale.Of(element, headDim, g, scale!);
+        }
 
         // Four-byte words a row takes: its stored bytes, which must be whole words (the cache's slots move as words, and a
         // device reads a row from a word's start).
         public override int RowWidth(int headDim) => RowRefusal(headDim) is { } why ? throw new NotSupportedException($"A key/value cache of {why}.")
-            : checked((int)(element.ForRow(headDim).ByteCount(headDim) / sizeof(float)));
+            : checked((int)(RowOf(headDim).ByteCount(headDim) / sizeof(float)));
 
         // Why a row of `headDim` values is not whole words, or null.
         internal string? RowRefusal(int headDim)
         {
-            long bytes = element.ForRow(headDim).ByteCount(headDim);
-            return bytes % sizeof(float) == 0 ? null : $"{element.Name} holds whole four-byte words a row; a row of {headDim} values takes {bytes} bytes";
+            long bytes = RowOf(headDim).ByteCount(headDim);
+            return bytes % sizeof(float) == 0 ? null : $"{Name} holds whole four-byte words a row; a row of {headDim} values takes {bytes} bytes";
         }
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position) => WriteRows(keys, values, cache, position);

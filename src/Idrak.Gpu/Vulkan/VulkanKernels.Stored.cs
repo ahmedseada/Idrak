@@ -7,7 +7,8 @@ namespace Idrak.Gpu.Vulkan;
 
 // The key/value caches of stored rows (VulkanBackend.Stored.cs, KeyValueLayouts.Stored), read the way the row type's
 // description says (PtxKernels.StoredReadOf): rows of bfloat16 values two a word as the float16 cache's, or rows of
-// 1 + dim / 4 words, the row's float32 scale then its int8 codes four a word. Each way has its write, rounding each row
+// int8 codes after their float32 scales (PtxKernels.CodeScales: one a row, 1 + dim / 4 words; or one a group of G values,
+// dim / G + dim / 4 words, the group's scales first), the codes four a word. Each way has its write, rounding each row
 // once as KeyValueLayouts.RoundRows does (the same bits as the CPU's and CUDA's), the attention layer's fused heads' pass
 // writing its rows with the same rounding (NormRopeHeads' stored forms), its decoding kernel (Attention's stored forms) a
 // decoding step runs, and its span kernel (SpanAttention's stored forms), which every other attention over such a cache
@@ -69,20 +70,27 @@ internal static partial class VulkanKernels
         _ => null,
     };
 
-    /// <summary>The stored cache's kernel of <paramref name="form"/> for workgroups of <paramref name="width"/>, as <see cref="Half"/> builds its own.</summary>
-    public static SpirvKernel Stored(StoredForm form, int width, int butterfly = 0)
+    /// <summary>Whether this backend's kernels read int8 rows of <paramref name="scales"/>: float32 scales, one a row or one a group.</summary>
+    internal static bool CodesTake(PtxKernels.CodeScales scales) => !scales.Half;
+
+    /// <summary>
+    /// The stored cache's kernel of <paramref name="form"/> for workgroups of <paramref name="width"/>, as <see cref="Half"/>
+    /// builds its own; int8 rows' forms for <paramref name="scales"/> (their kernels' names tagged with it).
+    /// </summary>
+    public static SpirvKernel Stored(StoredForm form, int width, int butterfly = 0, PtxKernels.CodeScales scales = default)
     {
         CheckWidth(width, butterfly);
+        string tag = scales.Tag;
         return Building(width, butterfly, form switch
         {
             StoredForm.BrainWrite => BrainWrite,
             StoredForm.BrainSpans => static () => SpanAttention("attention_spans_sb", logSumExp: false, half: true, PtxKernels.StoredRead.Brain16),
-            StoredForm.CodesWrite => CodesWrite,
-            StoredForm.CodesSpans => static () => SpanAttention("attention_spans_s8", logSumExp: false, half: true, PtxKernels.StoredRead.Codes8),
+            StoredForm.CodesWrite => () => CodesWrite(scales),
+            StoredForm.CodesSpans => () => SpanAttention("attention_spans_s8" + tag, logSumExp: false, half: true, PtxKernels.StoredRead.Codes8, scales),
             StoredForm.BrainDecode => static () => Attention("attention_decode_sb", half: true, form: PtxKernels.StoredRead.Brain16),
-            StoredForm.CodesDecode => static () => Attention("attention_decode_s8", half: true, form: PtxKernels.StoredRead.Codes8),
+            StoredForm.CodesDecode => () => Attention("attention_decode_s8" + tag, half: true, form: PtxKernels.StoredRead.Codes8, scales: scales),
             StoredForm.BrainNormRope => static () => NormRopeHeads("norm_rope_heads_sb", storedRows: PtxKernels.StoredRead.Brain16),
-            StoredForm.CodesNormRope => static () => NormRopeHeads("norm_rope_heads_s8", storedRows: PtxKernels.StoredRead.Codes8),
+            StoredForm.CodesNormRope => () => NormRopeHeads("norm_rope_heads_s8" + tag, storedRows: PtxKernels.StoredRead.Codes8, scales: scales),
             _ => throw new ArgumentOutOfRangeException(nameof(form), form, "A stored cache kernel's form."),
         });
     }
@@ -159,11 +167,104 @@ internal static partial class VulkanKernels
         return sum;
     }
 
+    // sum + Σ_i scale(i) · Σ_e query[queryAt + e] · code_e over a stage of TiledAttentionDepth dimensions in groups of g
+    // (a power of two from 4 to 32): each group's dot (as CodesDot's, in dimension order) scaled once by `scale`(i), the
+    // key's scale of the stage's group i.
+    private static Val CodesDotGrouped(KernelBuilder k, SharedArray query, Val queryAt, SharedWords staged, Val wordAt, Val sum, int g, Func<int, Val> scale)
+    {
+        for (int i = 0; i < TiledAttentionDepth / g; i++)
+        {
+            Val part = k.Float(0f);
+            for (int e = i * (g / 4); e < (i + 1) * (g / 4); e++)
+            {
+                var word = staged[wordAt + e].AsInt();
+                for (int b = 0; b < 4; b++)
+                {
+                    part = k.Fma(query[queryAt + (4 * e + b)], k.BitFieldSExtract(word, 8 * b, 8).ToFloat(), part);
+                }
+            }
+
+            sum = k.Fma(part, scale(i), sum);
+        }
+
+        return sum;
+    }
+
     // Keys and values [heads, steps, dim] rounded into caches of rows of 1 + dim / 4 words at slots position[0] + s
     // (slots past the capacity are not written): a workgroup a row, the keys' rows then the values' (rows = 2 · heads ·
     // steps), as KeyValueLayouts.RoundRows rounds it: the row's largest magnitude by the workgroup, its scale that over 127,
     // each code the nearest of value / scale, a tie to even, within ±127 (a row of zeros: scale and codes 0). The divisions
     // are correctly rounded (DividedExactly), as the host's: the same bits on every device.
+    //
+    // With a scale a group of G values (`scales`): rows of dim / G + dim / 4 words, the scales first: an invocation a group
+    // (the row's groups over the workgroup), the group's largest magnitude, its scale, then its G / 4 words of codes, each
+    // as above (KeyValueLayouts.RoundRows' rounding a group at a time).
+    private static SpirvKernel CodesWrite(PtxKernels.CodeScales scales)
+    {
+        if (scales == PtxKernels.CodeScales.Row)
+        {
+            return CodesWrite();
+        }
+
+        int g = scales.Group;
+        var k = new KernelBuilder("kv_write_s8" + scales.Tag, Block);
+        var (keys, values, cacheKeys, cacheValues, position) = (k.Buffer("keys"), k.Buffer("values"), k.Buffer("cacheKeys"), k.Buffer("cacheValues"),
+            k.Buffer("position"));
+        var (heads, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
+        var lane = k.LocalX;
+        var start = position[k.Int(0)].ToInt();
+        var n = heads * steps;
+        var groups = dim / g;
+        var words = groups + dim / 4;
+        EachRow(k, 2 * n, row =>
+        {
+            var value = row >= n;
+            var j = k.Select(value, row - n, row);
+            var (h, t) = (j / steps, j % steps);
+            var slot = start + t;
+            k.If(slot < capacity, () =>
+            {
+                var at = (h * capacity + slot) * words;
+                k.For(lane, groups, Block, gi =>
+                {
+                    Val Read(int e)
+                    {
+                        var x = k.Local(ScalarKind.Float);
+                        k.If(value, () => x.V = values[j * dim + gi * g + e], () => x.V = keys[j * dim + gi * g + e]);
+                        return x.V;
+                    }
+
+                    var largest = k.Local(0f);
+                    for (int e = 0; e < g; e++)
+                    {
+                        largest.V = k.Max(largest.V, k.Abs(Read(e)));
+                    }
+
+                    var scale = DividedExactly(k, largest.V, k.Float(127f));
+                    var zero = largest.V.Eq(k.Float(0f));
+                    k.If(value, () => cacheValues[at + gi] = scale, () => cacheKeys[at + gi] = scale);
+                    for (int w = 0; w < g / 4; w++)
+                    {
+                        var packed = k.Local(k.UInt(0));
+                        for (int b = 0; b < 4; b++)
+                        {
+                            var x = Read(4 * w + b);
+                            var magnitude = k.RoundEven(DividedExactly(k, k.Abs(x), scale));
+                            var code = k.Min(magnitude, k.Float(127f)).ToInt();
+                            var signed = k.Select(x < 0f, k.Int(0) - code, code);
+                            var stored = k.Select(zero, k.Int(0), signed);
+                            packed.V = packed.V | (stored.AsUInt() & 0xFF) << 8 * b;
+                        }
+
+                        int word = w;
+                        k.If(value, () => cacheValues[at + groups + gi * (g / 4) + word] = packed.V, () => cacheKeys[at + groups + gi * (g / 4) + word] = packed.V);
+                    }
+                });
+            });
+        });
+        return k.Build();
+    }
+
     private static SpirvKernel CodesWrite()
     {
         var k = new KernelBuilder("kv_write_s8", Block);

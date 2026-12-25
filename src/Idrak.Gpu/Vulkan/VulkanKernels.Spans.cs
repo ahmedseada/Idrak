@@ -66,10 +66,15 @@ internal static partial class VulkanKernels
     // With `form` (half only): the cache's rows of another stored type (VulkanKernels.Stored.cs): Brain16, bfloat16 values
     // two a word as the float16 cache's, each widened as bfloat16's (its bits a float32's high half); Codes8, rows of
     // 1 + dim / 4 words, the row's float32 scale then its int8 codes four a word, staged as stored, each code widened in a
-    // register, a key's score its scale times the dot of its codes, a value's weight times its scale.
-    private static SpirvKernel SpanAttention(string name, bool logSumExp, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16)
+    // register, a key's score its scale times the dot of its codes, a value's weight times its scale. With a scale a
+    // group of G values (`scales`: rows of dim / G + dim / 4 words, the scales first), each group's dot within a stage
+    // scaled once by the key's scale of the group, and each value's code by its own group's scale.
+    private static SpirvKernel SpanAttention(string name, bool logSumExp, bool half = false, Idrak.Gpu.Cuda.PtxKernels.StoredRead form = Idrak.Gpu.Cuda.PtxKernels.StoredRead.Half16,
+        Idrak.Gpu.Cuda.PtxKernels.CodeScales scales = default)
     {
         bool codes = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Codes8, brain = half && form == Idrak.Gpu.Cuda.PtxKernels.StoredRead.Brain16;
+        bool grouped = codes && scales != Idrak.Gpu.Cuda.PtxKernels.CodeScales.Row;
+        int g = grouped ? scales.Group : 0;
         int width = Block, rows = TiledAttentionRows(width), tile = TiledAttentionPositions(width);
         const int Depth = TiledAttentionDepth, Stride = Depth + 1, Words = Depth / 2, WordStride = Words + 1;
         int outputs = AttentionMaxDim / tile, perStage = Depth / tile, stages = AttentionMaxDim / Depth;
@@ -117,7 +122,8 @@ internal static partial class VulkanKernels
         var queries = k.Shared("queries", rows * Stride);
         var staged = half ? null : k.Shared("staged", tile * Stride);
         var stagedWords = half ? k.SharedWords("stagedWords", tile * WordStride) : null;
-        var words = !half ? dim : codes ? dim / 4 + 1 : dim / 2;            // a cached row's words (int8 rows: the scale's, then the codes')
+        var words = !half ? dim : codes ? (grouped ? dim / g : k.Int(1)) + dim / 4 : dim / 2;   // a cached row's words (int8 rows: the scales', then the codes')
+        var codesAt = grouped ? dim / g : k.Int(1);                          // an int8 row's first word of codes
         var scores = k.Shared("scores", width);
         var maxes = k.Shared("max", rows);
         var alphas = k.Shared("alpha", rows);
@@ -202,7 +208,7 @@ internal static partial class VulkanKernels
                         if (codes)
                         {
                             StageWords(k, tid, width, stagedWords!, tile, WordStride, (kc, e) => (c0 + kc < end) & (d0 + 4 * e < dim),
-                                (kc, e) => keys.UInt((first + c0 + kc) * words + 1 + d0 / 4 + e), Depth / 4);
+                                (kc, e) => keys.UInt((first + c0 + kc) * words + codesAt + d0 / 4 + e), Depth / 4);
                         }
                         else if (half)
                         {
@@ -221,7 +227,16 @@ internal static partial class VulkanKernels
                         }
 
                         k.Barrier();
-                        var sum = codes ? CodesDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V)
+                        // With groups, the key's scale of the stage's group i (0 past the head size or the block's keys).
+                        Val KeyScale(int i)
+                        {
+                            var groupScale = k.Local(0f);
+                            k.If((c0 + c < end) & (d0 + i * g < dim), () => groupScale.V = keys.UInt((first + c0 + c) * words + d0 / g + i).AsFloat());
+                            return groupScale.V;
+                        }
+
+                        var sum = grouped ? CodesDotGrouped(k, queries, r * Stride, stagedWords!, c * WordStride, score.V, g, KeyScale)
+                            : codes ? CodesDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V)
                             : brain ? BrainDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V)
                             : half ? HalfDot(k, queries, r * Stride, stagedWords!, c * WordStride, score.V) : score.V;
                         for (int e = 0; e < (half ? 0 : Depth); e++)
@@ -233,7 +248,7 @@ internal static partial class VulkanKernels
                         k.Barrier();                                              // the stage is read before the next is written
                     });
 
-                    if (codes)
+                    if (codes && !grouped)
                     {
                         // The key's scale, applied once to the dot of its codes.
                         var keyScale = k.Local(0f);
@@ -304,7 +319,7 @@ internal static partial class VulkanKernels
                             if (codes)
                             {
                                 StageWords(k, tid, width, stagedWords!, tile, Depth / 4, (vc, e) => (vc < positions) & (stage * Depth + 4 * e < dim),
-                                    (vc, e) => values.UInt((first + c0 + vc) * words + 1 + stage * (Depth / 4) + e), Depth / 4);
+                                    (vc, e) => values.UInt((first + c0 + vc) * words + codesAt + stage * (Depth / 4) + e), Depth / 4);
                             }
                             else if (half)
                             {
@@ -332,11 +347,16 @@ internal static partial class VulkanKernels
                             k.For(k.Int(0), positions, 1, vc =>
                             {
                                 // An int8 row's weight times its scale (the codes widened as they are added).
-                                var p = codes ? scores[r * tile + vc] * values.UInt((first + c0 + vc) * words).AsFloat() : scores[r * tile + vc];
+                                var p = codes && !grouped ? scores[r * tile + vc] * values.UInt((first + c0 + vc) * words).AsFloat() : scores[r * tile + vc];
                                 for (int i = 0; i < perStage; i++)
                                 {
+                                    // With groups, the code times its dimension's group's scale (0 past the head size).
+                                    var valueScale = grouped
+                                        ? k.Select(k.Int(stage * Depth) + c + i * tile < dim,
+                                            values.UInt((first + c0 + vc) * words + (k.Int(stage * Depth) + c + i * tile) / g).AsFloat(), k.Float(0f))
+                                        : k.Float(1f);
                                     var v = codes ? k.BitFieldSExtract(stagedWords![vc * (Depth / 4) + c.ShiftRight(k.Int(2)) + i * (tile / 4)].AsInt(),
-                                            (c & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat()
+                                            (c & 3).ShiftLeft(k.Int(3)), k.Int(8)).ToFloat() * valueScale
                                         : brain ? BrainOf(k, stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
                                         : half ? k.HalfOf(stagedWords![vc * Words + c.ShiftRight(k.Int(1)) + i * (tile / 2)], c & 1)
                                         : staged![vc * Depth + c + i * tile];

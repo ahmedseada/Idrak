@@ -54,9 +54,10 @@ internal sealed partial class VulkanBackend
         // (norm_rope_heads_sb, norm_rope_heads_s8: a workgroup a head, float32 gains), each row rounded once as
         // KeyValueLayouts.RoundRows rounds it; other types, or gains kept as stored, are the layout's write.
         VulkanKernels.StoredForm? rowForm = null;
+        Cuda.PtxKernels.CodeScales rowScales = default;
         if (yk.Typed || yv.Typed)
         {
-            var read = Cuda.PtxKernels.StoredReadOf(yk.Type.Description);
+            var read = StoredReadHere(yk.Type, out rowScales);
             rowForm = VulkanKernels.StoredNormRopeOf(read);
             if (rowForm is null || stored is not null || position is null || !yk.Typed || !yv.Typed || yv.Type.Description != yk.Type.Description
                 || stride != cols || StoredDim(read, cols) is not null)
@@ -84,7 +85,7 @@ internal sealed partial class VulkanBackend
             .F(epsQ).F(offsetQ).F(epsK).F(offsetK).Bytes;
         if (rowForm is { } form)
         {
-            DispatchKernel(StoredKernel(form, Width, Limits.SubgroupReductions), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
+            DispatchKernel(StoredKernel(form, Width, Limits.SubgroupReductions, rowScales), RowGroups(rows1 + 2L * rows2), 1, 1, operands, push);
             return true;
         }
 

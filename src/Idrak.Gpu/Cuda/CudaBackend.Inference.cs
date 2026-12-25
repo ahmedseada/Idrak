@@ -737,17 +737,20 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
         var stored = storedQ ?? storedK;
 
-        // A cache of stored rows (typed keys and values, rows of cols values): bfloat16 rows (16), or int8 rows of a float32
-        // scale and cols codes (32), each row rounded once as KeyValueLayouts.RoundRows rounds it; other types are the
-        // layout's write.
+        // A cache of stored rows (typed keys and values, rows of cols values): bfloat16 rows (16), int8 rows of a float32
+        // scale and cols codes (32), or int8 rows of a scale a group of 2^g values (32, g in bits 12 to 15, 64 for float16
+        // scales; at most NormRopeGroups groups), each row rounded once as KeyValueLayouts.RoundRows rounds it; other types
+        // are the layout's write.
         int rowFlag = 0;
         if (yk.Typed || yv.Typed)
         {
-            var read = PtxKernels.StoredReadOf(yk.Type.Description);
+            var read = PtxKernels.StoredReadOf(yk.Type.Description, out var scales);
             rowFlag = read switch
             {
                 PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => 16,
-                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => 32,
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 && scales == PtxKernels.CodeScales.Row => 32,
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 && scales.Group > 0 && scales.Groups(cols) <= PtxKernels.NormRopeGroups
+                    => 32 | (scales.Half ? 64 : 0) | (BitOperations.Log2((uint)scales.Group) << 12),
                 _ => 0,
             };
             if (rowFlag == 0 || position is null || !yk.Typed || !yv.Typed || yv.Type.Description != yk.Type.Description || stride != cols)

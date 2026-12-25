@@ -9,8 +9,9 @@ using Idrak.Gpu.Cuda;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
-// The key/value caches of stored rows (KeyValueLayouts.Stored: int8 rows with a float32 scale a row, bfloat16, and float16
-// on a device without float16 kernels of its own): the write rounds each row once into the type, bit for bit as
+// The key/value caches of stored rows (KeyValueLayouts.Stored: int8 rows with a scale per 32 values, int8row's with a
+// float32 scale a row, bfloat16, and float16 on a device without float16 kernels of its own): the write rounds each row
+// once into the type, bit for bit as
 // KeyValueLayouts.RoundRows; every attention reads the cache as stored, against a float64 reference over the cache as stored
 // (float32 arithmetic) and within the format's bound of the keys and values as given; the layers over such a cache as
 // over a float32 one within its rounding; the names, and a device that holds no such cache refusing it up front.
@@ -18,21 +19,22 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] KeyValueStoredGroup =
     [
-        ("kv stored: int8 rows (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 row by its largest magnitude, a per-element type to nearest); decoding, a prompt, a window and a cap, a position bias (the composed path) and image spans read the cache as stored through the layout, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
+        ("kv stored: int8 rows (a scale per 32 values), int8row's (a float32 scale a row), bfloat16 and, without float16 kernels, float16 rows: the write rounds each key and value row once into the type, bit for bit as KeyValueLayouts.RoundRows (an int8 group by its largest magnitude, a per-element type to nearest); decoding, a prompt, a window and a cap, a position bias (the composed path) and image spans read the cache as stored through the layout, against the float64 reference over the cache as stored and within the format's bound over the keys and values as given", KeyValueStoredAttention),
         ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
-        ("kv stored: the built-in names (float32, float16, int8, bfloat16, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
+        ("kv stored: the built-in names (float32, float16, int8, bfloat16, int8row, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row and of a row of groups; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
         ("kv stored: the fused heads' pass (Backend.NormRopeHeads: norms, rotation, the heads' layout) writes the keys and values into a cache of stored rows, each row bit for bit as KeyValueLayouts.RoundRows rounds the same pass's float32 keys and values, its queries the same bits, the slots it does not write left zero; the CPU, CUDA, Vulkan and HIP fuse it", KeyValueStoredFused),
     ];
 
     // The small decoder with a head size of 8: an int8 row (its scale and 8 codes) and a bfloat16 row are whole words.
     private static DecoderSpec StoredSpec => SmallSpec with { HeadDim = 8 };
 
-    // The stored layouts `device` holds a cache of head size `dim` in: int8 and bfloat16 rows, and float16 where the device
-    // has no float16 kernels of its own (its float16 cache is then stored rows of float16).
+    // The stored layouts `device` holds a cache of head size `dim` in: int8 (a scale per 32 values), int8row (a scale a
+    // row) and bfloat16 rows, and float16 where the device has no float16 kernels of its own (its float16 cache is then
+    // stored rows of float16).
     private static List<(KeyValueLayout Layout, IElementType Row)> StoredLayouts(Device device, int dim)
     {
         var held = new List<(KeyValueLayout, IElementType)>();
-        foreach (string name in new[] { "int8", "bfloat16", "float16" })
+        foreach (string name in new[] { "int8", "int8row", "bfloat16", "float16" })
         {
             var layout = KeyValueLayouts.Of(name);
             if (((IStoredKeyValueLayout)layout).StoredRow(dim, device) is { } row && device.Backend.StoredKeyValueRefusal(row, dim, 0) is null)
@@ -569,7 +571,7 @@ internal abstract partial class Tests
 
     internal static void KeyValueStoredNames(Device device)
     {
-        Check(KeyValueLayouts.BuiltIns.Select(l => l.Name).SequenceEqual(["float32", "float16", "int8", "bfloat16", "auto"]),
+        Check(KeyValueLayouts.BuiltIns.Select(l => l.Name).SequenceEqual(["float32", "float16", "int8", "bfloat16", "int8row", "auto"]),
             $"the built-in layouts: {string.Join(", ", KeyValueLayouts.BuiltIns.Select(l => l.Name))}");
         Check(ReferenceEquals(KeyValueLayouts.Of(" INT8 "), KeyValueLayouts.Of("int8")) && ReferenceEquals(KeyValueLayouts.Of("BFloat16"), KeyValueLayouts.Stored(Idrak.Abstraction.Types.BF16.Type))
               && KeyValueLayouts.NameOf(KeyValueLayouts.Of("int8")) == "int8" && KeyValueLayouts.FormatOf(KeyValueLayouts.Of("int8")) == KeyValueFormat.Custom,
@@ -586,6 +588,22 @@ internal abstract partial class Tests
             $"an int8 row: {string.Join(" ", bytes)}");
         KeyValueLayouts.RoundRows(int8Row, [0f, 0f, 0f, 0f], bytes);
         Check(bytes.All(b => b == 0), "a row of zeros");
+
+        // A row of two groups of 4 (the int8 layout's form, GroupScale): each group's scale its own largest over 127, the
+        // scales first, then the codes; float16 scales rounded to the nearest float16 first, each code by the scale as stored.
+        float[] two = [1f, -2f, 0.5f, 4f, 0.25f, 0.75f, -1f, 0f];
+        foreach (var scaleType in new[] { NumberType.Floating(8, 23), NumberType.Floating(5, 10) })
+        {
+            IElementType groups = Idrak.Abstraction.Types.GroupScale.Of(Idrak.Abstraction.Types.I8.Type, 8, 4, scaleType);
+            var grouped = new byte[groups.ByteCount(8)];
+            KeyValueLayouts.RoundRows(groups, two, grouped);
+            bool half = scaleType.Bits == 16;
+            float[] scales = [.. new[] { 4f / 127f, 1f / 127f }.Select(s => half ? (float)(Half)s : s)];
+            float[] stored = half ? [(float)BitConverter.ToHalf(grouped, 0), (float)BitConverter.ToHalf(grouped, 2)] : [BitConverter.ToSingle(grouped, 0), BitConverter.ToSingle(grouped, 4)];
+            sbyte[] codes = [.. two.Select((x, i) => (sbyte)Math.Clamp(MathF.Round(x / scales[i / 4], MidpointRounding.ToEven), -127, 127))];
+            Check(grouped.Length == (half ? 4 : 8) + 8 && stored.SequenceEqual(scales) && grouped.Skip(half ? 4 : 8).Select(b => (sbyte)b).SequenceEqual(codes),
+                $"a row of two groups ({(half ? "float16" : "float32")} scales): {string.Join(" ", grouped)}");
+        }
         var brain = new byte[4];
         KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.BF16.Type, [1f + 1f / 256, 3f], brain);
         Check(BitConverter.ToUInt16(brain, 0) == 0x3F80 && BitConverter.ToUInt16(brain, 2) == 0x4040, $"bfloat16: {BitConverter.ToString(brain)} (1 + 2^-8 a tie to even 1)");
@@ -593,7 +611,14 @@ internal abstract partial class Tests
         // A row of whole words: an odd head size of bfloat16 takes a half word.
         var odd = Failure<NotSupportedException>(() => KeyValueLayouts.Of("bfloat16").RowWidth(5));
         Check(odd.Message.Contains("whole four-byte words", StringComparison.Ordinal), odd.Message);
-        Check(KeyValueLayouts.Of("int8").RowWidth(128) == 33 && KeyValueLayouts.Of("bfloat16").RowWidth(128) == 64, "a row's words: int8's 128 values and scale, bfloat16's 128 values");
+        // The int8 layout's rows on this device: a scale per 32 values where its kernels read them (the CPU, CUDA and
+        // Vulkan); one a row (int8row's) on HIP, whose kernels read no grouped rows yet.
+        var int8Rows = ((IStoredKeyValueLayout)KeyValueLayouts.Of("int8")).StoredRow(128, device)!;
+        int expectedGroup = device.Backend is Idrak.Gpu.Hip.HipBackend ? 128 : 32;
+        Check(int8Rows.Description.Scales is [{ Values: var perScale }] && perScale == expectedGroup,
+            $"int8's rows of 128 on {device}: {int8Rows.Name} (a scale per {expectedGroup} expected)");
+        Check(KeyValueLayouts.Of("int8").RowWidth(128) == 36 && KeyValueLayouts.Of("int8row").RowWidth(128) == 33 && KeyValueLayouts.Of("bfloat16").RowWidth(128) == 64,
+            $"a row's words: int8's 128 values and 4 scales, int8row's 128 values and scale, bfloat16's 128 values ({KeyValueLayouts.Of("int8").RowWidth(128)})");
 
         string? saved = Environment.GetEnvironmentVariable(KeyValueLayouts.FormatVariable);
         try
@@ -622,7 +647,7 @@ internal abstract partial class Tests
             Check(notWords.Message.Contains("whole four-byte words", StringComparison.Ordinal) && notWords.Message.Contains("float32", StringComparison.Ordinal), notWords.Message);
         }
 
-        foreach (var layout in new[] { KeyValueLayouts.Of("int8"), KeyValueLayouts.Of("bfloat16") })
+        foreach (var layout in new[] { KeyValueLayouts.Of("int8"), KeyValueLayouts.Of("int8row"), KeyValueLayouts.Of("bfloat16") })
         {
             var row = ((IStoredKeyValueLayout)layout).StoredRow(StoredSpec.HeadDim, device)!;
             if (device.Backend.StoredKeyValueRefusal(row, StoredSpec.HeadDim, 0) is { } why)

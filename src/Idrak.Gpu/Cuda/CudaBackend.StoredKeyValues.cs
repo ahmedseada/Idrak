@@ -5,9 +5,10 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Gpu.Cuda;
 
-// The key/value caches of stored rows (KeyValueLayouts.Stored): rows of int8 codes after their float32 scale, of
-// bfloat16 and of float16 values, told from the row type's description (PtxKernels.StoredReadOf). Each class of head size
-// and way of reading has its module (PtxKernels.SpansStored.cs): the cache's write, rounding each row once as
+// The key/value caches of stored rows (KeyValueLayouts.Stored): rows of int8 codes after their scales (one float32 or
+// float16 scale over the row, or one a group of its values: PtxKernels.CodeScales), of bfloat16 and of float16 values,
+// told from the row type's description (PtxKernels.StoredReadOf). Each class of head size, way of reading and form of the
+// scales has its module (PtxKernels.SpansStored.cs): the cache's write, rounding each row once as
 // KeyValueLayouts.RoundRows does, and the span kernel every attention over such a cache runs but a decoding step (a
 // prompt, the composed paths, image spans), which reads the rows as stored and widens each value in a register only. A
 // decoding step over bfloat16 or int8 rows runs the decoding lane below (PtxKernels.AttentionStored), and the attention
@@ -15,17 +16,21 @@ namespace Idrak.Gpu.Cuda;
 // write's rounding.
 internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
 {
-    // A slot per way of reading and class of head size, made up front; each loaded when a head size of it is first used.
-    private readonly HalfSpanKernels[,] _stored = MakeStoredSlots();
+    // A slot per way of reading, class of head size and form of int8 rows' scales (CodeScales.Place; 0 for other rows),
+    // made up front; each loaded when a head size of it is first used.
+    private readonly HalfSpanKernels[,,] _stored = MakeStoredSlots();
 
-    private static HalfSpanKernels[,] MakeStoredSlots()
+    private static HalfSpanKernels[,,] MakeStoredSlots()
     {
-        var slots = new HalfSpanKernels[4, PtxKernels.SpanHalfGenericClasses];
+        var slots = new HalfSpanKernels[4, PtxKernels.SpanHalfGenericClasses, PtxKernels.CodeScales.Places];
         for (int read = 0; read < 4; read++)
         {
             for (int c = 0; c < PtxKernels.SpanHalfGenericClasses; c++)
             {
-                slots[read, c] = new HalfSpanKernels();
+                for (int place = 0; place < PtxKernels.CodeScales.Places; place++)
+                {
+                    slots[read, c, place] = new HalfSpanKernels();
+                }
             }
         }
 
@@ -38,10 +43,10 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
     string? IStoredKeyValueBackend.WhyNoStoredKeyValues(IElementType row, int dim, long bytes)
     {
         ArgumentNullException.ThrowIfNull(row);
-        var read = PtxKernels.StoredReadOf(row.Description);
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
         if (read == PtxKernels.StoredRead.None)
         {
-            return $"{Name}'s kernels read cache rows of 16-bit floats and of 8-bit codes after their float32 scale, not {row.Name}";
+            return $"{Name}'s kernels read cache rows of 16-bit floats and of 8-bit codes after their float32 or float16 scales (one a row, or one a group of 4 to 32 values), not {row.Name}";
         }
 
         int d = PtxKernels.SpanStoredDim(dim, read);
@@ -50,13 +55,13 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             return $"{Name} holds caches of {row.Name} of head sizes up to {PtxKernels.SpanHalfGenericMaxDim} {(read == PtxKernels.StoredRead.Codes8 ? "a multiple of 4" : "even")}, not {dim}";
         }
 
-        if (PtxKernels.SpanStoredShared(d, read) > _limits.SharedPerBlockOptin)
+        if (PtxKernels.SpanStoredShared(d, read, scales) > _limits.SharedPerBlockOptin)
         {
-            return $"{Name}'s cache kernel of {row.Name} of head size {dim} takes {PtxKernels.SpanStoredShared(d, read):N0} bytes of shared memory a block, more than the "
+            return $"{Name}'s cache kernel of {row.Name} of head size {dim} takes {PtxKernels.SpanStoredShared(d, read, scales):N0} bytes of shared memory a block, more than the "
                 + $"{_limits.SharedPerBlockOptin:N0} the device gives one";
         }
 
-        if (Stored(read, dim) is null)
+        if (Stored(read, dim, scales) is null)
         {
             return $"{Name}'s cache kernels of {row.Name} of head size {dim} did not load here";
         }
@@ -68,8 +73,8 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         int heads, int steps, int capacity, int dim)
     {
         using var operation = EnterOperation();
-        var read = PtxKernels.StoredReadOf(row.Description);
-        var kernels = StoredOf(read, row, dim);
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        var kernels = StoredOf(read, row, dim, scales);
         if (read == PtxKernels.StoredRead.Codes8)
         {
             int rows = 2 * heads * steps;                                   // a warp a row: the keys' rows, then the values'
@@ -91,13 +96,13 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             return;
         }
 
-        var read = PtxKernels.StoredReadOf(row.Description);
-        var kernels = StoredOf(read, row, dim);
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        var kernels = StoredOf(read, row, dim, scales);
         int d = PtxKernels.SpanStoredDim(dim, read);
         static ulong Optional(Storage? storage) => storage is null ? 0UL : P(storage);
         bool repeatable = MayRepeat([P(y)], [P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias)]);
         int blockRows = PtxKernels.SpanHalfGenericRows(d);
-        var settings = new LaunchSettings(Shared: (uint)PtxKernels.SpanStoredShared(d, read), Repeatable: repeatable);
+        var settings = new LaunchSettings(Shared: (uint)PtxKernels.SpanStoredShared(d, read, scales), Repeatable: repeatable);
         Launch(settings, kernels.Attention, (uint)((rows + blockRows - 1) / blockRows), (uint)heads, 1, 128, 1,
             P(q), P(keys), P(values), Optional(starts), Optional(ends), Optional(position), Optional(bias), P(y), U(rows), U(capacity), U(dim), F(scale),
             U(heads / kvHeads), U(Math.Max(1, headsPerTable)), F(variant.Softcap), U(Math.Max(1, steps)), U(variant.Window), U(Math.Max(1, biasRows)),
@@ -106,16 +111,17 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
 
     // ------------------------------------------------------------------ the decoding lane
 
-    // The SIMT decoding lane over stored rows (PtxKernels.AttentionStored): a slot per way of reading (bfloat16, int8) and
-    // head size the lanes take (a multiple of 32 up to AttentionMaxDim), loaded on first use; its splits combined by the
-    // plain module's combine.
+    // The SIMT decoding lane over stored rows (PtxKernels.AttentionStored): a slot per way of reading (bfloat16, int8), form
+    // of int8 rows' scales (CodeScales.Place) and head size the lanes take (a multiple of 32 up to AttentionMaxDim), loaded
+    // on first use; its splits combined by the plain module's combine.
     private sealed class StoredLaneKernels
     {
         public readonly CudaFunction?[] Kernels = new CudaFunction?[PtxKernels.StoredSlots];
         public bool Loaded;
     }
 
-    private readonly StoredLaneKernels[] _storedLanes = [.. Enumerable.Range(0, 2 * (PtxKernels.AttentionMaxDim / 32)).Select(_ => new StoredLaneKernels())];
+    private readonly StoredLaneKernels[] _storedLanes =
+        [.. Enumerable.Range(0, (1 + PtxKernels.CodeScales.Places) * (PtxKernels.AttentionMaxDim / 32)).Select(_ => new StoredLaneKernels())];
 
     // Decoding over a cache of stored rows through the SIMT lane: its split count measured per shape over the filled
     // lengths (as float16's SIMT lane), the splits combined; false where the lane does not take the rows or the head size
@@ -124,8 +130,8 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         using var operation = EnterOperation();
-        var read = PtxKernels.StoredReadOf(row.Description);
-        if (variant.Merged > 0 || StoredLane(read, dim) is not { } kernels || Lanes(dim) is not { } lanes || lanes.Plain[PtxKernels.CombineSlot] == 0)
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        if (variant.Merged > 0 || StoredLane(read, dim, scales) is not { } kernels || Lanes(dim) is not { } lanes || lanes.Plain[PtxKernels.CombineSlot] == 0)
         {
             return false;
         }
@@ -227,23 +233,24 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         }
     }
 
-    // The stored lane of `read` and head size `dim` (loaded on first use), or null where it does not take them or its module
-    // did not load.
-    private CudaFunction?[]? StoredLane(PtxKernels.StoredRead read, int dim)
+    // The stored lane of `read` (int8 rows' `scales`) and head size `dim` (loaded on first use), or null where it does not
+    // take them or its module did not load.
+    private CudaFunction?[]? StoredLane(PtxKernels.StoredRead read, int dim, PtxKernels.CodeScales scales = default)
     {
-        if (!PtxKernels.AttentionTakes(dim) || read is not (PtxKernels.StoredRead.Brain16 or PtxKernels.StoredRead.Codes8))
+        if (!PtxKernels.AttentionTakes(dim) || read is not (PtxKernels.StoredRead.Brain16 or PtxKernels.StoredRead.Codes8)
+            || (read == PtxKernels.StoredRead.Codes8 && !PtxKernels.SimtTakes(dim, scales)))
         {
             return null;
         }
 
-        var slot = _storedLanes[(read == PtxKernels.StoredRead.Codes8 ? 1 : 0) * (PtxKernels.AttentionMaxDim / 32) + dim / 32 - 1];
+        var slot = _storedLanes[(read == PtxKernels.StoredRead.Codes8 ? 1 + scales.Place : 0) * (PtxKernels.AttentionMaxDim / 32) + dim / 32 - 1];
         if (!Volatile.Read(ref slot.Loaded))
         {
             lock (slot)
             {
                 if (!slot.Loaded)
                 {
-                    LoadStoredLane(slot, read, dim);
+                    LoadStoredLane(slot, read, dim, scales);
                     Volatile.Write(ref slot.Loaded, true);
                 }
             }
@@ -253,14 +260,14 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void LoadStoredLane(StoredLaneKernels slot, PtxKernels.StoredRead read, int dim)
+    private void LoadStoredLane(StoredLaneKernels slot, PtxKernels.StoredRead read, int dim, PtxKernels.CodeScales scales)
     {
         var kernels = new List<PtxKernels.AttentionKernel>();
-        string what = $"the stored rows' decoding lane ({read}) of head size {dim}";
+        string what = $"the stored rows' decoding lane ({read}{scales.Tag}) of head size {dim}";
         var text = Ptx(header =>
         {
             kernels.Clear();
-            return PtxKernels.AttentionStored(header, dim, read, kernels);
+            return PtxKernels.AttentionStored(header, dim, read, kernels, scales) ?? "";
         });
         if (LoadModuleText(what, text, out string? reason) is not { } loaded)
         {
@@ -284,13 +291,13 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         }
     }
 
-    // The stored-row module of `read` for head size `dim`'s class, or the reason there is none.
-    private HalfSpanKernels StoredOf(PtxKernels.StoredRead read, IElementType row, int dim) =>
-        Stored(read, dim) ?? throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}.");
+    // The stored-row module of `read` (int8 rows' `scales`) for head size `dim`'s class, or the reason there is none.
+    private HalfSpanKernels StoredOf(PtxKernels.StoredRead read, IElementType row, int dim, PtxKernels.CodeScales scales) =>
+        Stored(read, dim, scales) ?? throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}.");
 
-    // The stored-row module of `read` for head size `dim`'s class (loaded on first use), or null where no class takes the
-    // head size or its module cannot run here.
-    private HalfSpanKernels? Stored(PtxKernels.StoredRead read, int dim)
+    // The stored-row module of `read` (int8 rows' `scales`) for head size `dim`'s class (loaded on first use), or null where
+    // no class takes the head size or its module cannot run here.
+    private HalfSpanKernels? Stored(PtxKernels.StoredRead read, int dim, PtxKernels.CodeScales scales)
     {
         int d = PtxKernels.SpanStoredDim(dim, read);
         if (d == 0)
@@ -298,14 +305,14 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             return null;
         }
 
-        var slot = _stored[(int)read, PtxKernels.SpanHalfGenericSlot(d)];
+        var slot = _stored[(int)read, PtxKernels.SpanHalfGenericSlot(d), read == PtxKernels.StoredRead.Codes8 ? scales.Place : 0];
         if (!Volatile.Read(ref slot.Loaded))
         {
             lock (slot)
             {
                 if (!slot.Loaded)
                 {
-                    LoadStored(slot, read, d);
+                    LoadStored(slot, read, d, scales);
                     Volatile.Write(ref slot.Loaded, true);
                 }
             }
@@ -318,17 +325,17 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
     // memory the device's reported limits do not hold is left (judged before it is loaded); one the driver refuses is a
     // failure.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void LoadStored(HalfSpanKernels slot, PtxKernels.StoredRead read, int d)
+    private void LoadStored(HalfSpanKernels slot, PtxKernels.StoredRead read, int d, PtxKernels.CodeScales scales)
     {
-        int dynamicBytes = PtxKernels.SpanStoredShared(d, read);
-        string attention = PtxKernels.SpanStoredName(read, d);
+        int dynamicBytes = PtxKernels.SpanStoredShared(d, read, scales);
+        string attention = PtxKernels.SpanStoredName(read, d, scales);
         if (dynamicBytes > _limits.SharedPerBlockOptin)
         {
             KeepPath($"{attention}: not loaded, {SharedReason(attention, 0, dynamicBytes)}");
             return;
         }
 
-        var ((moduleName, _), text) = Ptx(header => PtxKernels.SpanStoredModule(header, d, read), made => made.Source);
+        var ((moduleName, _), text) = Ptx(header => PtxKernels.SpanStoredModule(header, d, read, scales), made => made.Source);
         if (LoadModuleText(moduleName, text, out string? reason) is not { } loaded)
         {
             KeepPath($"{moduleName}: not loaded ({reason})");
@@ -340,7 +347,7 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         try
         {
             slot.Attention = loaded.Function(attention, PtxKernels.SpanHalfParameterCount, dynamicBytes, -1);
-            slot.Write = loaded.Function(PtxKernels.StoredWriteName(read), PtxKernels.StoredWriteParameterCount, 0, -1);
+            slot.Write = loaded.Function(PtxKernels.StoredWriteName(read, scales), PtxKernels.StoredWriteParameterCount, 0, -1);
         }
         catch (CudaException e)
         {

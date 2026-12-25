@@ -49,12 +49,12 @@ internal abstract partial class Tests
         _ = device;
         const int Heads = 3, Steps = 5, Capacity = 9, Dim = 40, Position = 6;      // slots 6 to 10: 9 and 10 past the capacity
         var random = new Random(64);
-        foreach (string name in (string[])["bfloat16", "int8"])
+        foreach (string name in (string[])["bfloat16", "int8row"])
         {
             var row = StoredRowOf(name, Dim);
             int rowWords = checked((int)(row.ByteCount(Dim) / 4));
             float[] keys = RowsRandom(random, Heads * Steps * Dim, 3f), values = RowsRandom(random, Heads * Steps * Dim, 1e-3f);
-            if (name == "int8")
+            if (name == "int8row")
             {
                 // A row of ties at the codes (its largest 127, so the scale 1: 2.5 to 2, 3.5 to 4), a row of zeros (scale 0),
                 // a row with two NaNs (the first, with a payload, its scale), one with an infinity, one of tiny values.
@@ -94,11 +94,11 @@ internal abstract partial class Tests
             }
 
             int rows = 2 * Heads * Steps, n = Heads * Steps * (Dim / 2);
-            string kernel = name == "int8" ? "kv_write_s8" : "kv_write_sb";
+            string kernel = name == "int8row" ? "kv_write_s8" : "kv_write_sb";
             foreach (var isa in AttentionIsas)
             {
                 ShapesCase($"{kernel} ({isa}), {Heads} heads x {Steps} steps of {Dim} at {Position} into {Capacity}", [keys, values, cacheKeys, cacheValues, [Position]],
-                    name == "int8" ? rows : ShapeGrid(n) + 1, [2, 3],
+                    name == "int8row" ? rows : ShapeGrid(n) + 1, [2, 3],
                     (b, s) =>
                     {
                         b.Upload(wantKeys, s[2]);
@@ -106,7 +106,7 @@ internal abstract partial class Tests
                     },
                     (m, a, grid, seed) =>
                     {
-                        if (name == "int8")
+                        if (name == "int8row")
                         {
                             AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], Heads * Steps, Steps, Capacity, Dim, (ulong)rowWords,
                                 (ulong)rows);
@@ -136,9 +136,9 @@ internal abstract partial class Tests
             ("causal, a position bias past some slots", 2, 2, 1, 6, 3, 40, 25, 40, 0, 0f, 4, 22, 0),
             ("causal over three splits", 2, 1, 1, 2, 1, 600, 590, 64, 0, 0f, 2, 600, 256),
         ];
-        foreach (string form in (string[])["bfloat16", "int8"])
+        foreach (string form in (string[])["bfloat16", "int8row"])
         {
-            string kernel = form == "int8" ? "attention_spans_s8" : "attention_spans_sb";
+            string kernel = form == "int8row" ? "attention_spans_s8" : "attention_spans_sb";
             foreach (var (name, heads, kvHeads, hpt, rows, steps, capacity, position, dim, window, softcap, biasRows, biasColumns, chunk) in cases)
             {
                 var row = StoredRowOf(form, dim);
@@ -217,7 +217,7 @@ internal abstract partial class Tests
             (11, 11, 40, 24, 5, 0f),                                              // a window
             (9, 9, 30, 40, 0, 2f),                                                // a soft-cap
         ];
-        foreach (var (form, cache) in new[] { ("bfloat16", GcnKernels.AttentionCache.Brain16), ("int8", GcnKernels.AttentionCache.Codes8) })
+        foreach (var (form, cache) in new[] { ("bfloat16", GcnKernels.AttentionCache.Brain16), ("int8row", GcnKernels.AttentionCache.Codes8) })
         {
             string spans = cache == GcnKernels.AttentionCache.Codes8 ? "attention_spans_s8" : "attention_spans_sb";
             foreach (var (rph, steps, capacity, dim, window, softcap) in cases)
@@ -313,7 +313,7 @@ internal abstract partial class Tests
                         IElementType? row = form switch
                         {
                             "sb" => StoredRowOf("bfloat16", cols),
-                            "s8" => StoredRowOf("int8", cols),
+                            "s8" => StoredRowOf("int8row", cols),
                             _ => null,
                         };
                         int words = form == "s8" ? 1 + cols / 4 : cols / 2;

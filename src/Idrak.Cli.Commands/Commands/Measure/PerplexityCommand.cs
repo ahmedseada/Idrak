@@ -27,7 +27,7 @@ internal sealed class PerplexityCommand : Command
         "the key/value cache generation takes); every token after the first of a window is scored (from the\n" +
         "--score-from'th). Lower is better; compare runs on the same text, window, scored tokens and cache.\n\n" +
         "Options:\n" +
-        "  -k, --kv FORMAT       the key/value cache the windows are read through: float32, float16, int8, bfloat16\n" +
+        "  -k, --kv FORMAT       the key/value cache the windows are read through: float32, float16, int8, int8row, bfloat16\n" +
         "                        or auto (default IDRAK_KV_CACHE_TYPE, else auto: the precision gate's choice, as\n" +
         "                        generation's)\n" +
         "      --context N       the model's context length; --adapter DIR: merge an adapter first\n" +

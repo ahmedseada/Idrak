@@ -7,14 +7,24 @@ using Idrak.Gpu.Cuda;
 namespace Idrak.Gpu.Vulkan;
 
 // The key/value caches of stored rows (KeyValueLayouts.Stored) on Vulkan: rows of bfloat16 values and rows of int8 codes
-// after their float32 scale, told from the row type's description (PtxKernels.StoredReadOf; float16 rows are the float16
-// cache's own kernels'). Each way has its write, rounding each row once as KeyValueLayouts.RoundRows does, and its span
-// kernel (VulkanKernels.Stored.cs), which every attention over such a cache runs, reading the rows as stored.
+// after their float32 scales (one a row, or one a group of its values: PtxKernels.CodeScales), told from the row type's
+// description (PtxKernels.StoredReadOf; float16 rows are the float16 cache's own kernels'). Each way has its write,
+// rounding each row once as KeyValueLayouts.RoundRows does, and its span kernel (VulkanKernels.Stored.cs), which every
+// attention over such a cache runs, reading the rows as stored.
 internal sealed partial class VulkanBackend : IStoredKeyValueBackend
 {
-    // The stored caches' kernels: a slot per form, width class and reductions (subgroups or not), built on first use.
-    private readonly VulkanKernel?[] _storedKernels = new VulkanKernel?[VulkanKernels.StoredForms * WidthClasses * 2];
+    // The stored caches' kernels: a slot per form, width class, reductions (subgroups or not) and form of int8 rows'
+    // scales (CodeScales.Place), built on first use.
+    private readonly VulkanKernel?[] _storedKernels = new VulkanKernel?[VulkanKernels.StoredForms * WidthClasses * 2 * PtxKernels.CodeScales.Places];
     private readonly Lock _storedLock = new();
+
+    // How rows of `row` are read here: as PtxKernels.StoredReadOf says, int8 rows only of the scales this backend's kernels
+    // take (VulkanKernels.CodesTake: float32 ones, a row's or a group's), else none.
+    private static PtxKernels.StoredRead StoredReadHere(IElementType row, out PtxKernels.CodeScales scales)
+    {
+        var read = PtxKernels.StoredReadOf(row.Description, out scales);
+        return read == PtxKernels.StoredRead.Codes8 && !VulkanKernels.CodesTake(scales) ? PtxKernels.StoredRead.None : read;
+    }
 
     // Why a cache tensor of `bytes` bytes of rows of `row` would not be held here: rows no kernel here reads, a head size
     // they do not take, kernels off, a kernel binding more storages than the device gives a stage, or a tensor larger than
@@ -22,10 +32,10 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
     string? IStoredKeyValueBackend.WhyNoStoredKeyValues(IElementType row, int dim, long bytes)
     {
         ArgumentNullException.ThrowIfNull(row);
-        var read = PtxKernels.StoredReadOf(row.Description);
+        var read = StoredReadHere(row, out var scales);
         if (VulkanKernels.StoredFormsOf(read) is not var (write, spans))
         {
-            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scale (float16 rows are the float16 cache's own), not {row.Name}";
+            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scales, one a row or one a group of 4 to 32 values (float16 rows are the float16 cache's own), not {row.Name}";
         }
 
         if (KernelsOff)
@@ -40,7 +50,7 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
 
         foreach (var form in new[] { write, spans })
         {
-            if (StoredKernel(form, Width, Limits.SubgroupReductions).Bindings > _physical.Properties.MaxPerStageDescriptorStorageBuffers)
+            if (StoredKernel(form, Width, Limits.SubgroupReductions, scales).Bindings > _physical.Properties.MaxPerStageDescriptorStorageBuffers)
             {
                 return $"{Name} binds fewer storages a stage than its cache kernels of {row.Name} take";
             }
@@ -63,7 +73,8 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
         if (read == PtxKernels.StoredRead.Codes8)
         {
             // A workgroup a row: the keys' rows, then the values'.
-            DispatchKernel(StoredKernel(write, Width, Limits.SubgroupReductions), RowGroups(2L * heads * steps), 1, 1, [keys, values, cacheKeys, cacheValues, position],
+            _ = StoredReadHere(row, out var scales);
+            DispatchKernel(StoredKernel(write, Width, Limits.SubgroupReductions, scales), RowGroups(2L * heads * steps), 1, 1, [keys, values, cacheKeys, cacheValues, position],
                 new Push(b).I(heads).I(steps).I(capacity).I(dim).Bytes);
             return;
         }
@@ -105,16 +116,19 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
             .I(Math.Max(1, steps)).I(variant.Window).I(Math.Max(1, biasRows)).I(biasColumns).Bytes;
         int rowsPerBlock = VulkanKernels.TiledAttentionRows(Width);
         long blocks = (long)heads * ((rows + rowsPerBlock - 1) / rowsPerBlock);
-        DispatchKernel(StoredKernel(spans, Width, Limits.SubgroupReductions), RowGroups(blocks), 1, 1, storages, push);
+        _ = StoredReadHere(row, out var scales);
+        DispatchKernel(StoredKernel(spans, Width, Limits.SubgroupReductions, scales), RowGroups(blocks), 1, 1, storages, push);
     }
 
     // Decoding through the stored rows' decoding kernel (attention_decode_sb, attention_decode_s8: the float16 cache's
     // decoding kernel with the rows read as stored), its width and splits measured per shape as every decoding kernel's
-    // (Attend: format 140 bfloat16 rows, 150 int8 rows; 143 and 153 windowed: apart from the float16 lanes' 24 + 8 · offered and the block lane's 90), the splits merged by attention_combine.
+    // (Attend: format 140 bfloat16 rows, 150 int8 rows of a scale a row, 200 + 4 · CodeScales.Place int8 rows of a scale a
+    // group; 3 more windowed: apart from the float16 lanes' 24 + 8 · offered and the block lane's 90), the splits merged by
+    // attention_combine.
     bool IStoredKeyValueBackend.AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        var read = PtxKernels.StoredReadOf(row.Description);
+        var read = StoredReadHere(row, out var scales);
         if (variant.Merged > 0 || VulkanKernels.StoredDecodeOf(read) is not { } form)
         {
             return false;
@@ -122,7 +136,8 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
 
         StoredFits(row, dim, q, keys, values, position, y);
         Span<Storage> storages = [q, keys, values, position, y];
-        Attend(AttentionKernel.OfStored(form), read == PtxKernels.StoredRead.Codes8 ? 150 : 140, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        int format = read != PtxKernels.StoredRead.Codes8 ? 140 : scales == PtxKernels.CodeScales.Row ? 150 : 200 + 4 * scales.Place;
+        Attend(AttentionKernel.OfStored(form, scales), format, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         return true;
     }
 
@@ -138,7 +153,7 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
     private (PtxKernels.StoredRead Read, VulkanKernels.StoredForm Write, VulkanKernels.StoredForm Spans) StoredFits(IElementType row, int dim,
         params ReadOnlySpan<Storage> storages)
     {
-        var read = PtxKernels.StoredReadOf(row.Description);
+        var read = StoredReadHere(row, out _);
         if (VulkanKernels.StoredFormsOf(read) is not var (write, spans) || StoredDim(read, dim) is not null)
         {
             throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}.");
@@ -155,11 +170,12 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
     }
 
     // The stored cache's kernel of `form` at `width`, its reductions in subgroups where the device has them and `subgroups`
-    // asks: built into its slot the first time.
-    private VulkanKernel StoredKernel(VulkanKernels.StoredForm form, int width, bool subgroups)
+    // asks, for int8 rows of `scales`: built into its slot the first time.
+    private VulkanKernel StoredKernel(VulkanKernels.StoredForm form, int width, bool subgroups, PtxKernels.CodeScales scales = default)
     {
         bool sub = subgroups && Limits.SubgroupReductions;
-        int slot = ((int)form * WidthClasses + BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth)) * 2 + (sub ? 1 : 0);
+        int slot = ((((int)form * WidthClasses + BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth)) * 2 + (sub ? 1 : 0))
+            * PtxKernels.CodeScales.Places) + scales.Place;
         if (Volatile.Read(ref _storedKernels[slot]) is { } built)
         {
             return built;
@@ -169,7 +185,7 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
         {
             if (_storedKernels[slot] is not { } kept)
             {
-                kept = new VulkanKernel(VulkanKernels.Stored(form, width, sub ? Math.Min(width, Limits.Butterfly) : 0));
+                kept = new VulkanKernel(VulkanKernels.Stored(form, width, sub ? Math.Min(width, Limits.Butterfly) : 0, scales));
                 Volatile.Write(ref _storedKernels[slot], kept);
             }
 

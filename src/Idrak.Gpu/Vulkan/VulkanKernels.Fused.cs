@@ -37,7 +37,7 @@ internal static partial class VulkanKernels
     /// each word four codes by the invocation of w.
     /// </summary>
     internal static SpirvKernel NormRopeHeads(string name, VulkanReader? reader = null, bool halfCache = false,
-        Cuda.PtxKernels.StoredRead storedRows = Cuda.PtxKernels.StoredRead.None)
+        Cuda.PtxKernels.StoredRead storedRows = Cuda.PtxKernels.StoredRead.None, Cuda.PtxKernels.CodeScales scales = default)
     {
         var k = new KernelBuilder(name, Block);
         var (q, key, value) = (k.Buffer("q"), k.Buffer("k"), k.Buffer("v"));
@@ -129,6 +129,43 @@ internal static partial class VulkanKernels
                     {
                         var word = BrainBits(k, row[2 * w]) | BrainBits(k, row[2 * w + 1]) << 16;
                         k.If(isKey, () => yk[at + w] = word, () => yv[at + w] = word);
+                    });
+                }
+                else if (storedRows == Cuda.PtxKernels.StoredRead.Codes8 && scales != Cuda.PtxKernels.CodeScales.Row)
+                {
+                    // A scale a group of G values (dim / G + dim / 4 words, the scales first): an invocation a group of the
+                    // staged row, its largest magnitude, its scale, then its words of codes, as kv_write_s8's groups.
+                    int g = scales.Group;
+                    var groups = cols / g;
+                    var words = groups + cols / 4;
+                    var at = slot * words;
+                    k.For(lane, groups, Block, gi =>
+                    {
+                        var largest = k.Local(0f);
+                        for (int e = 0; e < g; e++)
+                        {
+                            largest.V = k.Max(largest.V, k.Abs(row[gi * g + e]));
+                        }
+
+                        var groupScale = DividedExactly(k, largest.V, k.Float(127f));
+                        var zero = largest.V.Eq(k.Float(0f));
+                        k.If(isKey, () => yk[at + gi] = groupScale, () => yv[at + gi] = groupScale);
+                        for (int w = 0; w < g / 4; w++)
+                        {
+                            var packed = k.Local(k.UInt(0));
+                            for (int u = 0; u < 4; u++)
+                            {
+                                var x = row[gi * g + 4 * w + u];
+                                var magnitude = k.RoundEven(DividedExactly(k, k.Abs(x), groupScale));
+                                var code = k.Min(magnitude, k.Float(127f)).ToInt();
+                                var signed = k.Select(x < 0f, k.Int(0) - code, code);
+                                var kept = k.Select(zero, k.Int(0), signed);
+                                packed.V = packed.V | (kept.AsUInt() & 0xFF) << 8 * u;
+                            }
+
+                            int word = w;
+                            k.If(isKey, () => yk[at + groups + gi * (g / 4) + word] = packed.V, () => yv[at + groups + gi * (g / 4) + word] = packed.V);
+                        }
                     });
                 }
                 else if (storedRows == Cuda.PtxKernels.StoredRead.Codes8)
