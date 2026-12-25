@@ -136,11 +136,12 @@ public abstract class PretrainedArchitecture : IPretrainedArchitecture
     public IReadOnlyList<string> Names { get; init; } = [];
 
     /// <summary>
-    /// The usual layout rule: every projection (attention, feed-forward, head) is stored as [out, in], the PyTorch Linear
-    /// layout, and transposed to Idrak's [in, out].
+    /// The usual layout rule: every projection (attention, a linear mixer's "*_proj", feed-forward, head) is stored as
+    /// [out, in], the PyTorch Linear layout, and transposed to Idrak's [in, out].
     /// </summary>
     public static bool TransposedProjection(string name) =>
         name.Contains(".attn.", StringComparison.Ordinal) && !name.Contains("_norm", StringComparison.Ordinal) && name.EndsWith(".weight", StringComparison.Ordinal)
+        || name.Contains(".mixer.", StringComparison.Ordinal) && name.EndsWith("_proj.weight", StringComparison.Ordinal)
         || name.Contains(".mlp.", StringComparison.Ordinal) && name.EndsWith(".weight", StringComparison.Ordinal)
         || name == "head.weight";
 }

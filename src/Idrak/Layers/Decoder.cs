@@ -152,18 +152,31 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <summary>Creates the layer from existing projections (for example loaded weights); the layer takes ownership.</summary>
     public CausalSelfAttention(Linear query, Linear key, Linear value, Linear output, RMSNorm? queryNorm, RMSNorm? keyNorm,
         int heads, int kvHeads, int headDim, RopeSettings? rope, int maxPositions)
+        : this(query, key, value, output, queryNorm, keyNorm, heads, kvHeads, headDim, rope, maxPositions, queryGate: false)
+    {
+    }
+
+    /// <summary>
+    /// Creates the layer from existing projections (for example loaded weights), the layer taking ownership; with
+    /// <paramref name="queryGate"/>, the query projection gives each head's query and then its output gate (2 · heads ·
+    /// headDim outputs, <see cref="QueryGate"/>).
+    /// </summary>
+    public CausalSelfAttention(Linear query, Linear key, Linear value, Linear output, RMSNorm? queryNorm, RMSNorm? keyNorm,
+        int heads, int kvHeads, int headDim, RopeSettings? rope, int maxPositions, bool queryGate)
     {
         if (heads % kvHeads != 0)
         {
             throw new ArgumentException($"Query heads ({heads}) must be a multiple of key/value heads ({kvHeads}).");
         }
 
-        if (query.OutFeatures != heads * headDim || key.OutFeatures != kvHeads * headDim || value.OutFeatures != kvHeads * headDim
+        if (query.OutFeatures != (queryGate ? 2 : 1) * heads * headDim || key.OutFeatures != kvHeads * headDim || value.OutFeatures != kvHeads * headDim
             || output.InFeatures != heads * headDim)
         {
-            throw new ArgumentException("The projection sizes do not match heads × head size.");
+            throw new ArgumentException(queryGate ? "The projection sizes do not match heads × head size (the query's twice: each head's query, then its gate)."
+                : "The projection sizes do not match heads × head size.");
         }
 
+        QueryGate = queryGate;
         (Query, Key, Value, Output, QueryNorm, KeyNorm) = (query, key, value, output, queryNorm, keyNorm);
         _projections = [query, key, value];
         query.Name = "q";
@@ -225,7 +238,14 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// </summary>
     public Linear? OutputGate { get; init; }
 
-    // The output gate's values while a plain pass runs (ForwardCore: Merge applies them), else null.
+    /// <summary>
+    /// Whether <see cref="Query"/> gives each head's output gate after its query ([.., heads, 2, headDim]): the heads are
+    /// gated by sigmoid of it before <see cref="Output"/>, as <see cref="OutputGate"/> gates them, from the one product.
+    /// </summary>
+    public bool QueryGate { get; }
+
+    // The output gate's values while a pass runs (ForwardCore, or the query's own gate as Project splits it: Merge and
+    // HeadsCached apply them), else null.
     private Tensor? _gating;
 
     /// <inheritdoc />
@@ -421,12 +441,17 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {
-        if (OutputGate is null)
+        if (QueryGate && OutputGate is not null)
+        {
+            throw new InvalidOperationException("The layer's query holds its output gate (QueryGate): it takes no OutputGate projection besides.");
+        }
+
+        if (OutputGate is null && !QueryGate)
         {
             return PlainForward(input);
         }
 
-        _gating = OutputGate.Forward(input).Sigmoid();
+        _gating = OutputGate?.Forward(input).Sigmoid();
         try
         {
             return PlainForward(input);
@@ -531,8 +556,22 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     // digits written for the projections (the caller's, who disposes of them after).
     internal Tensor HeadsCached(Tensor input, DecodingContext context, XDigits? digits = null)
     {
-        var heads = HeadsOverCache(input, context, digits);
-        return OutputGate is null ? heads : heads * OutputGate.Forward(input).Sigmoid();
+        if (!QueryGate)
+        {
+            var heads = HeadsOverCache(input, context, digits);
+            return OutputGate is null ? heads : heads * OutputGate.Forward(input).Sigmoid();
+        }
+
+        try
+        {
+            var heads = HeadsOverCache(input, context, digits);
+            var gating = _gating ?? throw new InvalidOperationException("The query's output gate was not split from its projection on this pass.");
+            return heads * gating;
+        }
+        finally
+        {
+            _gating = null;
+        }
     }
 
     // The attended heads over the cache, before the output gate.
@@ -737,6 +776,14 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         int n = input.Shape[0], t = input.Shape[1], d = HeadDim;
         var (cosTable, sinTable) = rotary is { } rows ? (rows.Cos, rows.Sin) : (_cos, _sin);
         var projected = digits is null ? Linear.ForwardMany(input, _projections) : Linear.ForwardOnDigits(input, digits, _projections);
+        if (QueryGate)
+        {
+            // Each head's query, then its output gate: split once, the gate's sigmoid kept for Merge or HeadsCached.
+            var both = projected[0].Reshape(n, t, Heads, 2, d);
+            _gating = both.Narrow(3, 1, 1).Contiguous().Reshape(n, t, Heads * d).Sigmoid();
+            projected = [both.Narrow(3, 0, 1).Contiguous().Reshape(n, t, Heads * d), projected[1], projected[2]];
+        }
+
         if (Checkpointing.Inference && !packed && RMSNorm.NormRopeHeads(projected[0], projected[1], projected[2], Heads, KvHeads, d, QueryNorm, KeyNorm,
                 Rope is null ? null : cosTable, Rope is null ? null : sinTable, positions, Rope?.Interleaved ?? false,
                 cache is { FusedWriteLayout: not null } ? cache : null, cache is { FusedWriteLayout: not null } ? position : null) is { } heads)

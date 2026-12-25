@@ -173,9 +173,16 @@ public sealed record DecoderSpec
 
     /// <summary>
     /// Whether the attention layers gate their heads before the output projection: heads ⊙ sigmoid(gate(x)), a projection of
-    /// the layer's input to heads · headDim ("attn.gate").
+    /// the layer's input to heads · headDim ("attn.gate", or the query's own rows where <see cref="AttentionGateInQuery"/>).
     /// </summary>
     public bool AttentionOutputGate { get; init; }
+
+    /// <summary>
+    /// Whether <see cref="AttentionOutputGate"/>'s gate is stored in the query projection ("attn.q", 2 · heads · headDim
+    /// outputs): each head's query rows, then its gate's rows. The projection is run once and split per head as it runs,
+    /// the weights kept as stored. Needs <see cref="AttentionOutputGate"/>.
+    /// </summary>
+    public bool AttentionGateInQuery { get; init; }
 
     /// <summary>The factor on the attention scores (1 / √<see cref="HeadDim"/> when null; Gemma 2 and 3: query_pre_attn_scalar^-1/2).</summary>
     public float? AttentionScale { get; init; }
@@ -330,6 +337,11 @@ public sealed record DecoderSpec
             json["attentionOutputGate"] = true;
         }
 
+        if (AttentionGateInQuery)
+        {
+            json["attentionGateInQuery"] = true;
+        }
+
         if (AttentionScale is { } attentionScale)
         {
             json["attentionScale"] = attentionScale;
@@ -434,6 +446,7 @@ public sealed record DecoderSpec
             LinearMixer = json["linearMixer"] is JsonObject mixer ? LinearMixerSpec.FromJson(mixer) : null,
             LinearLayers = json["linearLayers"] is JsonArray linear ? [.. linear.Select(l => (bool)l!)] : null,
             AttentionOutputGate = (bool?)json["attentionOutputGate"] ?? false,
+            AttentionGateInQuery = (bool?)json["attentionGateInQuery"] ?? false,
         };
     }
 

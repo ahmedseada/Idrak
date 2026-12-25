@@ -34,6 +34,18 @@ public enum LinearSkip
 }
 
 /// <summary>
+/// How a linear-attention mixer's state heads share fewer key heads (q and k): which key head state head h reads.
+/// </summary>
+public enum LinearHeadSharing
+{
+    /// <summary>Each key head by a run of state heads side by side: h · KeyHeads / Heads (as the operation reads them, <see cref="LinearAttentionShape.KeyHeadOf"/>).</summary>
+    Grouped,
+
+    /// <summary>The key heads repeated in turn: h mod KeyHeads (q and k repeated to the state heads before the operation).</summary>
+    Tiled,
+}
+
+/// <summary>
 /// One step of a linear-attention mixer's gate source (<see cref="LinearGateSteps"/>): applied in order to its gate
 /// projection's output to give the gate form's input (log-decays g ≤ 0).
 /// </summary>
@@ -88,6 +100,9 @@ public sealed record LinearMixerSpec
     /// <summary>What a plain gain is offset by (as the decoder's norms: 1 where the stored gain is w − 1).</summary>
     public float OutputNormOffset { get; init; }
 
+    /// <summary>Which key head each state head reads where there are fewer key heads (<see cref="LinearHeadSharing"/>).</summary>
+    public LinearHeadSharing KeyHeadSharing { get; init; }
+
     /// <summary>The per-sequence state a mixer of this spec keeps: the operation's [Heads, KeyDim, ValueDim], and the convolution's carry where it has one.</summary>
     public IReadOnlyList<SequenceStateSpec> States(int channels) => ConvWidth > 1
         ? [Shape.StateSpec(), new SequenceStateSpec("conv", [ConvWidth - 1, channels], SequenceStateKinds.CarryName)]
@@ -104,7 +119,7 @@ public sealed record LinearMixerSpec
             ["step"] = s.Step, ["tensor"] = s.Tensor, ["constant"] = s.Constant, ["shape"] = s.Shape is null ? null : new JsonArray([.. s.Shape.Select(d => (JsonNode)d)]),
         })]),
         ["beta"] = Beta, ["skip"] = Skip.ToString(), ["outputNorm"] = OutputNorm.ToString(), ["outputNormEpsilon"] = OutputNormEpsilon,
-        ["outputNormPerHead"] = OutputNormPerHead, ["outputNormOffset"] = OutputNormOffset,
+        ["outputNormPerHead"] = OutputNormPerHead, ["outputNormOffset"] = OutputNormOffset, ["keyHeadSharing"] = KeyHeadSharing.ToString(),
     };
 
     /// <summary>The spec <see cref="ToJson"/> wrote.</summary>
@@ -129,6 +144,7 @@ public sealed record LinearMixerSpec
             OutputNormEpsilon = (float)json["outputNormEpsilon"]!,
             OutputNormPerHead = (bool)json["outputNormPerHead"]!,
             OutputNormOffset = (float)json["outputNormOffset"]!,
+            KeyHeadSharing = json["keyHeadSharing"] is { } sharing ? Enum.Parse<LinearHeadSharing>((string)sharing!) : LinearHeadSharing.Grouped,
         };
     }
 

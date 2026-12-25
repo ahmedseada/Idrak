@@ -7,9 +7,10 @@ namespace Idrak.Text.Plugins.Qwen;
 
 /// <summary>
 /// The Qwen family's names and parts: Hugging Face's <c>Qwen2ForCausalLM</c>, <c>Qwen3ForCausalLM</c> and their
-/// mixtures of experts <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c> (config.json's "architectures", read
-/// by <see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe" and "qwen3moe"
-/// (<see cref="QwenArchitectures.Gguf"/>), its GGUF pre-tokenizers' split pattern
+/// mixtures of experts <c>Qwen2MoeForCausalLM</c> and <c>Qwen3MoeForCausalLM</c>, and the hybrid Qwen3.5 decoders
+/// <c>Qwen3_5ForCausalLM</c> and <c>Qwen3_5MoeForCausalLM</c> (linear-attention layers between gated attention layers;
+/// config.json's "architectures", read by <see cref="QwenArchitectures"/>), llama.cpp's "qwen2", "qwen3", "qwen2moe",
+/// "qwen3moe", "qwen35" and "qwen35moe" (<see cref="QwenArchitectures.Gguf"/>), its GGUF pre-tokenizers' split pattern
 /// (<see cref="QwenArchitectures.SplitPattern"/>), the XML tool-call format "qwen3-coder", and Qwen's
 /// fill-in-the-middle format "qwen" (<see cref="FillInMiddle"/>). Nothing is registered: <see cref="BuiltInFamilies"/>
 /// hands them over, and a loader asks each by the names it states. The vision-language Qwen models are
@@ -28,6 +29,12 @@ public static class QwenPlugin
 
     /// <summary>Qwen3's mixture of experts: "Qwen3MoeForCausalLM".</summary>
     public const string Qwen3MoeForCausalLM = "Qwen3MoeForCausalLM";
+
+    /// <summary>Qwen3.5's text decoder (gated delta-rule linear attention between gated attention layers): "Qwen3_5ForCausalLM".</summary>
+    public const string Qwen3_5ForCausalLM = "Qwen3_5ForCausalLM";
+
+    /// <summary>Qwen3.5's text decoder with experts: "Qwen3_5MoeForCausalLM".</summary>
+    public const string Qwen3_5MoeForCausalLM = "Qwen3_5MoeForCausalLM";
 
     /// <summary>The XML tool-call format with one element per parameter in <see cref="ToolCallFormats"/>: "qwen3-coder".</summary>
     public const string ToolCallFormat = "qwen3-coder";

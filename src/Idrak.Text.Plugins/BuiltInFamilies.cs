@@ -31,6 +31,7 @@ public sealed class BuiltInFamilies : IFamilyProvider
     public IReadOnlyList<IPretrainedArchitecture> Families { get; } = Array.AsReadOnly<IPretrainedArchitecture>(
     [
         QwenArchitectures.Qwen2(), QwenArchitectures.Qwen3(), QwenArchitectures.Qwen2Moe(), QwenArchitectures.Qwen3Moe(),
+        QwenArchitectures.Qwen35(), QwenArchitectures.Qwen35Moe(),
         LlamaArchitectures.Llama(), MistralArchitectures.Mistral(), MistralArchitectures.Mixtral(),
         GemmaArchitectures.Gemma(), GemmaArchitectures.Gemma2(), GemmaArchitectures.Gemma3(),
     ]);

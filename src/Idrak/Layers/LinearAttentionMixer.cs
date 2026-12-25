@@ -209,9 +209,19 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
             var q = qkv.Narrow(2, 0, qk).Contiguous().Reshape(batch, time, s.KeyHeads, s.KeyDim);
             var k = qkv.Narrow(2, qk, qk).Contiguous().Reshape(batch, time, s.KeyHeads, s.KeyDim);
             var v = qkv.Narrow(2, 2 * qk, values).Contiguous().Reshape(batch, time, s.ValueHeads, s.ValueDim);
+            var shape = s;
+            if (Spec.KeyHeadSharing == LinearHeadSharing.Tiled && s.KeyHeads < s.Heads)
+            {
+                // State head h reads key head h mod KeyHeads: q and k repeated in turn to the state heads.
+                int repeats = s.Heads / s.KeyHeads;
+                q = q.Reshape(batch, time, 1, s.KeyHeads, s.KeyDim).Expand(batch, time, repeats, s.KeyHeads, s.KeyDim).Contiguous().Reshape(batch, time, s.Heads, s.KeyDim);
+                k = k.Reshape(batch, time, 1, s.KeyHeads, s.KeyDim).Expand(batch, time, repeats, s.KeyHeads, s.KeyDim).Contiguous().Reshape(batch, time, s.Heads, s.KeyDim);
+                shape = s with { KeyHeads = s.Heads };
+            }
+
             var gateForm = LinearAttentionGates.Of(s.Gate, _provided);
             Tensor? g = null;
-            if (gateForm.Input(s) is { } gateInput)
+            if (gateForm.Input(shape) is { } gateInput)
             {
                 g = Gate?.Forward(x) ?? Tensor.Zeros([batch, time, s.Heads * gateInput.Values], x.Device);
                 foreach (var step in Spec.GateSteps)
@@ -223,7 +233,7 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
             }
 
             Tensor[] inputs = BetaProjection is null ? [] : [BetaProjection.Forward(x).Sigmoid().Contiguous().Reshape(batch, time, s.Heads)];
-            var y = Tensor.LinearAttention(q, k, v, g, inputs, state[0], s, starts, _provided);
+            var y = Tensor.LinearAttention(q, k, v, g, inputs, state[0], shape, starts, _provided);
             if (Skip is not null)
             {
                 int group = s.Heads / s.ValueHeads;

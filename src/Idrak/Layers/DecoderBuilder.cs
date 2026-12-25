@@ -259,19 +259,21 @@ public static class DecoderBuilder
 
             CausalSelfAttention AttentionOf(int i, string p)
             {
+                // The output gate: its own projection, or the query's rows after each head's query (AttentionGateInQuery).
+                bool inQuery = spec.AttentionOutputGate && spec.AttentionGateInQuery;
                 return new CausalSelfAttention(
-                    Projection($"{p}.attn.q", spec.Dim, spec.Heads * spec.HeadDim, spec.QkvBias),
+                    Projection($"{p}.attn.q", spec.Dim, (inQuery ? 2 : 1) * spec.Heads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, spec.QkvBias),
                     Projection($"{p}.attn.o", spec.Heads * spec.HeadDim, spec.Dim, spec.OutputBias),
                     spec.QkNorm ? Rms($"{p}.attn.q_norm.weight", spec.HeadDim) : null,
                     spec.QkNorm ? Rms($"{p}.attn.k_norm.weight", spec.HeadDim) : null,
-                    spec.Heads, spec.KvHeads, spec.HeadDim, spec.IsWindowed(i) ? spec.SlidingWindowRope ?? spec.Rope : spec.Rope, maxPositions)
+                    spec.Heads, spec.KvHeads, spec.HeadDim, spec.IsWindowed(i) ? spec.SlidingWindowRope ?? spec.Rope : spec.Rope, maxPositions, queryGate: inQuery)
                 {
                     SlidingWindow = spec.IsWindowed(i) ? spec.SlidingWindow : null,
                     ScoreScale = spec.AttentionScale ?? 1f / MathF.Sqrt(spec.HeadDim),
                     ScoreSoftcap = spec.AttentionSoftcap,
-                    OutputGate = spec.AttentionOutputGate ? Projection($"{p}.attn.gate", spec.Dim, spec.Heads * spec.HeadDim, false) : null,
+                    OutputGate = spec.AttentionOutputGate && !inQuery ? Projection($"{p}.attn.gate", spec.Dim, spec.Heads * spec.HeadDim, false) : null,
                 };
             }
 
