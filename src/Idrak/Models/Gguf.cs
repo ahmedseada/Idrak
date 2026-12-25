@@ -383,6 +383,47 @@ public sealed class GgufFile : IDisposable
 
     private long _position;
 
+    // Each metadata entry's key and where its value lies (its type id, then the value) in the file, in file order.
+    private readonly List<(string Key, long At, long Bytes)> _entries = [];
+
+    /// <summary>The bytes of the file's header, its metadata and its tensor index (what comes before the data's alignment).</summary>
+    public long HeaderBytes { get; private set; }
+
+    /// <summary>
+    /// The file's metadata entries in file order, each as GGUF stores it (its value's type id, then the value, unchanged):
+    /// what a writer copies to keep a file's metadata whole, every key's type as the file gave it (GgufWriter).
+    /// </summary>
+    public IReadOnlyList<GgufMetadataEntry> Entries()
+    {
+        var entries = new List<GgufMetadataEntry>(_entries.Count);
+        foreach (var (key, at, bytes) in _entries)
+        {
+            var value = new byte[checked((int)bytes)];
+            ReadAt(value, at);
+            entries.Add(new GgufMetadataEntry(key, value));
+        }
+
+        return entries;
+    }
+
+    /// <summary>The bytes [<paramref name="offset"/>, + <paramref name="destination"/>'s length) of the file, as they lie.</summary>
+    internal void ReadRange(Span<byte> destination, long offset) => ReadAt(destination, offset);
+
+    /// <summary>The GGUF type id that names <paramref name="type"/> (<see cref="TypeOfId"/>'s inverse, by description), or null for a type GGUF has no id for.</summary>
+    public static int? IdOfType(IElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        for (int id = 0; id < 64; id++)
+        {
+            if (TypeOfId(id) is { } named && named.Description == type.Description)
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
+
     private void ReadHeader()
     {
         Span<byte> magic = stackalloc byte[4];
@@ -407,7 +448,9 @@ public sealed class GgufFile : IDisposable
         for (long i = 0; i < keys; i++)
         {
             string key = Str();
+            long valueAt = _position;
             Metadata[key] = Value((int)U32(), 0);
+            _entries.Add((key, valueAt, _position - valueAt));
         }
 
         var infos = new List<(string Name, int Type, long[] Dims, long Offset)>();
@@ -441,6 +484,7 @@ public sealed class GgufFile : IDisposable
 
         long alignment = Get("general.alignment", 32L);
         alignment = alignment > 0 ? alignment : 32;
+        HeaderBytes = _position;
         long dataStart = (_position + alignment - 1) / alignment * alignment;
         foreach (var (name, type, dims, offset) in infos)
         {

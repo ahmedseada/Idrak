@@ -407,6 +407,10 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     /// <summary>The type the stored weights are written as (<see cref="PretrainedOptions.Weights"/>), or null: kept as stored.</summary>
     public IElementType? Writes { get; init; }
 
+    // Where given, each stored tensor written as another type than it is stored in (Writes) is listed as it is made: its
+    // stored name and the tensor holding its bytes (ConvertedCopies writes a converted copy of the checkpoint from them).
+    internal List<(string Stored, Tensor Kept)>? Converted { get; init; }
+
     public float[]? Read(string name, IReadOnlyList<int> shape)
     {
         if (Stored(name, shape) is not { } stored)
@@ -701,6 +705,14 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
                 if (piece is not null)
                 {
                     ArrayPool<float>.Shared.Return(piece);
+                }
+            }
+
+            if (Converted is { } converted)
+            {
+                lock (converted)
+                {
+                    converted.Add((storedName, kept));
                 }
             }
         }

@@ -53,6 +53,13 @@ using Idrak.Tests.Runner;
 
 // The device kinds the runner walks for IDRAK_DEVICES and --list-devices: the library's (cpu, cuda, vulkan, hip), then the
 // test kinds (minimal, staging), reached by name only. Each name is found by comparing each kind's own name.
+// The tests never write into the real cache's converted copies (a load whose weights are written as another type keeps
+// one there): none kept, in this process and in the children it starts (IDRAK_CONVERTED_CACHE_MB=0), and a folder of the
+// run's own where a test asks for them (GgufConvertedCopies sets its own).
+Environment.SetEnvironmentVariable("IDRAK_CONVERTED_CACHE_MB", "0");
+Idrak.Abstraction.ComputeResources.ConvertedCacheBytes = 0;
+Idrak.Models.ConvertedCopies.Folder = Path.Combine(Path.GetTempPath(), $"idrak-tests-converted-{Environment.ProcessId}");
+
 IDeviceKind[] kinds = [.. Idrak.Gpu.BuiltInDevices.All.Kinds, Tests.MinimalKind, DesktopTests.StagingKind];
 
 if (args is ["--sandbox-child", var sandboxScenario])

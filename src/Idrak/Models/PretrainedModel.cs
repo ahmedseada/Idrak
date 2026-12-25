@@ -200,6 +200,10 @@ public sealed record PretrainedOptions
     /// </summary>
     public IElementType? Weights { get; init; }
 
+    // Where given, the converted copy of a GGUF source (Weights) is written there whatever the converted copies' cache
+    // holds (PretrainedModel.ConvertGguf), and no copy in the cache is read instead of the source.
+    internal string? WriteConvertedTo { get; init; }
+
     /// <summary>How the tokenizer is read (which file, its piece cache); null takes the variables, then the defaults.</summary>
     public TokenizerOptions? Tokenizer { get; init; }
 
@@ -480,6 +484,29 @@ public sealed class PretrainedModel : IDisposable
     }
 
     /// <summary>
+    /// Writes the GGUF file <paramref name="source"/> (or the folder describing it, GgufModel.Prepare) as
+    /// <paramref name="destination"/> (a GGUF file) with every projection's
+    /// weight and the token table written as <paramref name="weights"/> by its type's encoder, as a load with
+    /// <see cref="PretrainedOptions.Weights"/> writes them (the same bytes), every other tensor and the metadata as the
+    /// source holds them, beside the copy's own keys (<c>idrak.converted.*</c>): a load of the copy, with or without the same
+    /// Weights, holds the converted load's bits without converting. The model is built on the CPU to convert it. Returns
+    /// what was written.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No tensor was written as the type (none whose rows are whole groups of its blocks).</exception>
+    public static string ConvertGguf(string source, string destination, IElementType weights, IFamilyProvider? families = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentNullException.ThrowIfNull(weights);
+        using var model = Load(source, new PretrainedOptions
+        {
+            Device = Idrak.Abstraction.Device.Cpu, Families = families, Weights = weights, LazyLayers = false, WriteConvertedTo = Path.GetFullPath(destination),
+        });
+        return model.Notes.LastOrDefault(n => n.StartsWith("converted and written", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"{source}: no tensor was written as {weights.Name} (none whose rows are whole groups of its blocks), so no converted copy was written.");
+    }
+
+    /// <summary>
     /// Reads the model in <paramref name="folder"/> (a model folder, a .gguf file). Every weight is read from disk one
     /// tensor at a time, so the model is never held twice. Its architecture is <see cref="PretrainedOptions.Family"/>, or
     /// the family of <see cref="PretrainedOptions.Families"/> that states the name config.json gives; a vision-language
@@ -496,6 +523,27 @@ public sealed class PretrainedModel : IDisposable
 
         var format = options.Format ?? FormatOf(folder, options.Families);
         folder = format.Prepare(folder);                            // a .gguf file: config, tokenizer and template from its metadata
+
+        // A GGUF source whose weights are written as another type: its converted copy in the cache read instead where one is
+        // kept and valid (ConvertedCopies: keyed by the source's identity, the type and the encoder's version), else the
+        // copy this load makes kept there after it (ComputeResources.ConvertedCacheBytes 0: none).
+        string? convertedKey = null, convertedPath = null, convertedReused = null;
+        if (options.Weights is { } writes && format is GgufCheckpointFormat && !options.Deferred
+            && (options.WriteConvertedTo is not null || ComputeResources.ConvertedCacheBytes is not 0))
+        {
+            string source = GgufModel.SourceOf(folder);
+            using (var sourceFile = GgufFile.Open(source))
+            {
+                convertedKey = ConvertedCopies.Key(sourceFile, writes);
+            }
+
+            convertedPath = options.WriteConvertedTo ?? ConvertedCopies.PathOf(source, writes, convertedKey);
+            if (options.WriteConvertedTo is null && ConvertedCopies.Reuse(convertedPath, convertedKey) is { } reused)
+            {
+                folder = ((GgufCheckpointFormat)format).PrepareBeside(reused, folder);
+                (convertedReused, convertedKey) = (reused, null);
+            }
+        }
 
         var config = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "config.json")))!.AsObject();
         string name = options.Architecture ?? (string?)config["architectures"]?[0]
@@ -517,6 +565,11 @@ public sealed class PretrainedModel : IDisposable
         }
 
         var notes = new List<string>();
+        if (convertedReused is not null)
+        {
+            notes.Add($"converted copy reused: {convertedReused}.");
+        }
+
         var spec = architecture.Spec(config, notes);
         int maxPositions = Math.Min(options.MaxPositions ?? spec.MaxPositions, spec.MaxPositions);
 
@@ -664,12 +717,21 @@ public sealed class PretrainedModel : IDisposable
         }
 
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
-        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress), Writes = options.Weights };
-        weights.Progress?.Begin();
-        var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         // W2: layers built on first use (the checkpoint kept open for them), and layers following the memory at step boundaries.
         bool buildsOwnNetwork = architecture is INetworkBuildingArchitecture;
         bool lazy = (options.LazyLayers ?? WeightPlacements.DefaultLazy) && !options.Deferred && options.MergeAdapter is null && !buildsOwnNetwork;
+        // A converted copy is written from the tensors this build converts (every one of them made now: not a lazy build,
+        // nor a merged adapter's, whose weights are not the checkpoint's).
+        bool keepConverted = convertedKey is not null && !lazy && options.MergeAdapter is null && reader is GgufModel.GgufTensors;
+        if (convertedKey is not null && !keepConverted)
+        {
+            notes.Add($"converted copy not kept: {(lazy ? "a lazy build converts each layer at its first use" : "a merged adapter's weights are not the checkpoint's")}.");
+        }
+
+        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress), Writes = options.Weights,
+            Converted = keepConverted ? [] : null };
+        weights.Progress?.Begin();
+        var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         if ((options.LazyLayers ?? WeightPlacements.DefaultLazy) && !lazy)
         {
             notes.Add("lazy layers: this load reads every layer now (a deferred load, a merged adapter, or a family that builds its own network).");
@@ -704,6 +766,18 @@ public sealed class PretrainedModel : IDisposable
 
         long buildEnded = Stopwatch.GetTimestamp();
         fileTime = reader.ReadTime - fileTime;
+        if (keepConverted && weights.Converted is { Count: > 0 } converted && reader is GgufModel.GgufTensors gguf)
+        {
+            // The converted copy written now, before any tensor moves (an expert's cache copies them in as it runs).
+            try
+            {
+                notes.Add(ConvertedCopies.Keep(gguf, options.Weights!, convertedKey!, convertedPath!, converted, bounded: options.WriteConvertedTo is null));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException && options.WriteConvertedTo is null)
+            {
+                notes.Add($"converted copy not kept: {e.Message}");           // the load goes on: the cache is only a saving
+            }
+        }
 
         var vision = visionFamily?.Read(new VisionCheckpoint(name, config, reader, folder, () => format.Open(folder), notes));
         long visionRead = Stopwatch.GetTimestamp();

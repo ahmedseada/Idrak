@@ -158,6 +158,9 @@ internal static class ModelChoices
         };
     }
 
+    /// <summary>The built-in type <paramref name="name"/> names (<see cref="WeightsOption"/>'s value), refused as a usage error where none does.</summary>
+    public static IElementType TypeNamed(string name) => WeightsOf(name)!;
+
     // The built-in type a person's text names: the list walked, each type's own name compared (no table of names).
     private static IElementType? WeightsOf(string? name)
     {
@@ -364,6 +367,14 @@ internal static class ModelChoices
         }
 
         context.Detail($"loaded {choice.Model} in {watch.Elapsed.TotalSeconds:F1} s on {device}");
+        foreach (string note in model.Notes)
+        {
+            if (note.StartsWith("converted ", StringComparison.Ordinal))
+            {
+                context.Detail(note);                                      // a converted copy reused, kept or not kept
+            }
+        }
+
         try
         {
             CheckAdapterFamily(choice, model.Vision?.Family);

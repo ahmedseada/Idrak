@@ -52,6 +52,11 @@ public sealed class GgufCheckpointFormat(IFamilyProvider? families) : ICheckpoin
     /// <inheritdoc />
     public ITensorStore Open(string folder) => GgufModel.OpenTensors(folder, families);
 
+    // The folder describing `gguf` made under the cache root that holds `prepared` (another file's folder): a converted copy
+    // read in place of its source is described where its source is.
+    internal string PrepareBeside(string gguf, string prepared) =>
+        GgufModel.Prepare(gguf, Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(prepared))), families);
+
     /// <inheritdoc />
     public IEnumerable<string> Notes(string folder) => [$"weights read from {GgufModel.SourceOf(folder)}", .. GgufModel.NotesOf(folder)];
 }

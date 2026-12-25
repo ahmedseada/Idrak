@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
         ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
         ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU, CUDA and Vulkan: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
+        ("gguf: the writer copies a file whole (its metadata entries as stored, every tensor's bytes); a load written as another type keeps its converted copy and a later load reads it (the same bytes and logits bit for bit, the copy a GGUF file of its own), a changed source or a damaged copy converted again, the bound giving back the least recently used, 0 keeping none; idrak's ConvertGguf writes the same file", GgufConvertedCopies),
         ("gguf: a typed file's projections loaded on the CPU are held where the file lies (its mapping: every one read in place, the experts' slices of their stacks too, none of them in the CPU's own memory and nothing copied), their logits the copied load's bit for bit; an expert moved to another device and back takes its mapping again with no copy; IDRAK_MAP_WEIGHTS off copies them into the CPU's memory", GgufWeightsMapped),
     ];
 
@@ -271,6 +272,170 @@ internal abstract partial class Tests
         }
         finally
         {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    internal static void GgufConvertedCopies(Device device)
+    {
+        string cache = TempFolder();
+        long? bound = ComputeResources.ConvertedCacheBytes;
+        string folder = ConvertedCopies.Folder;
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string floats = Path.Combine(cache, "tiny-moe.gguf"), typed = Path.Combine(cache, "tiny-moe-q8.gguf");
+            WriteTinyMoe(floats, typed);
+
+            // The writer: a file copied whole (every entry and every tensor's bytes as the source holds them).
+            string whole = Path.Combine(cache, "whole.gguf");
+            using (var source = GgufFile.Open(floats))
+            {
+                var tensors = source.Tensors.Values.Select(t => new GgufTensorEntry(t.Name, t.Dimensions, t.ElementType!, output =>
+                {
+                    var bytes = new byte[t.ElementType!.ByteCount(t.Count)];
+                    source.ReadRange(bytes, t.Offset);
+                    output.Write(bytes);
+                })).ToList();
+                GgufWriter.Write(whole, source.Entries(), tensors);
+                using var copy = GgufFile.Open(whole);
+                var a = source.Entries();
+                var b = copy.Entries();
+                bool same = a.Count == b.Count && a.Zip(b).All(p => p.First.Key == p.Second.Key && p.First.Encoded.Span.SequenceEqual(p.Second.Encoded.Span))
+                    && source.Tensors.Count == copy.Tensors.Count && source.Tensors.Values.All(t => copy.Tensors.TryGetValue(t.Name, out var c) && c.Type == t.Type
+                        && c.Dimensions.SequenceEqual(t.Dimensions) && Bytes(source, t).AsSpan().SequenceEqual(Bytes(copy, c)));
+                Check(same, $"the writer's copy: {b.Count} of {a.Count} entries, {copy.Tensors.Count} of {source.Tensors.Count} tensors, each as stored");
+            }
+
+            static byte[] Bytes(GgufFile file, GgufTensorInfo t)
+            {
+                var bytes = new byte[t.ElementType!.ByteCount(t.Count)];
+                file.ReadRange(bytes, t.Offset);
+                return bytes;
+            }
+
+            float[] Logits(PretrainedModel m)
+            {
+                using var noGrad = Autograd.NoGrad();
+                m.Network.Eval();
+                using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], device);
+                using var logits = m.Network.Forward(input);
+                return logits.ToArray();
+            }
+
+            List<byte[]> Projections(PretrainedModel m) => [.. Linears(m.Network).Where(l => l.TiedTo is null && l.Stored is not null).Select(l => l.Stored!.ToBytes())];
+            string copies = Path.Combine(cache, "converted");
+            ConvertedCopies.Folder = copies;
+            ComputeResources.ConvertedCacheBytes = null;
+            // Each file described in the test's cache (made again where its time changed).
+            PretrainedModel Load(string file, IElementType? weights) =>
+                PretrainedModel.Load(GgufModel.Prepare(file, cache, families), new PretrainedOptions { Device = device, Families = families, Weights = weights });
+            string? Note(PretrainedModel m) => m.Notes.FirstOrDefault(n => n.StartsWith("converted ", StringComparison.Ordinal));
+
+            // Converted and kept; a later load reads the copy: the same bytes and logits bit for bit. A write a stopped process
+            // left half done is given back.
+            Directory.CreateDirectory(copies);
+            string halfDone = Path.Combine(copies, "stopped.gguf.writing-0123");
+            File.WriteAllBytes(halfDone, new byte[100]);
+            var q8 = Idrak.Types.Q8_0.Type;
+            float[] convertedLogits;
+            List<byte[]> convertedBytes;
+            using (var converted = Load(floats, q8))
+            {
+                (convertedLogits, convertedBytes) = (Logits(converted), Projections(converted));
+                Check(Note(converted)?.StartsWith("converted and kept", StringComparison.Ordinal) == true && Directory.GetFiles(copies, "*.gguf").Length == 1 && !File.Exists(halfDone),
+                    $"the first load converts and keeps its copy, the half-done write given back: {Note(converted) ?? "no note"}");
+            }
+
+            string kept = Directory.GetFiles(copies, "*.gguf").Single();
+            using (var reused = Load(floats, q8))
+            {
+                Check(Note(reused)?.StartsWith("converted copy reused", StringComparison.Ordinal) == true, $"the second load reads the copy: {Note(reused) ?? "no note"}");
+                var bytes = Projections(reused);
+                Check(bytes.Count == convertedBytes.Count && bytes.Zip(convertedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second)),
+                    $"the copy's projections are the converted load's, byte for byte ({bytes.Count} of {convertedBytes.Count})");
+                Check(Logits(reused).AsSpan().SequenceEqual(convertedLogits), "the copy's logits are the converted load's, bit for bit");
+            }
+
+            // The copy is a GGUF file of its own: loaded as it is (no type asked), the same logits; its experts and
+            // projections stored as q8_0, the router as the source stores it.
+            using (var copy = Load(kept, null))
+            {
+                Check(Logits(copy).AsSpan().SequenceEqual(convertedLogits) && Note(copy) is null, "the copy loaded as a file of its own: the converted load's logits, bit for bit");
+            }
+
+            using (var file = GgufFile.Open(kept))
+            {
+                var router = file.Tensors.Values.Where(t => t.Name.Contains("ffn_gate_inp", StringComparison.Ordinal)).ToList();
+                var experts = file.Tensors.Values.Where(t => t.Name.Contains("_exps", StringComparison.Ordinal)).ToList();
+                Check(router.All(t => t.ElementType == Idrak.Abstraction.Types.F32.Type) && experts.Count > 0 && experts.All(t => t.ElementType == q8)
+                      && file.Get("idrak.converted.type", "") == q8.Name,
+                    $"the copy: the experts' stacks q8_0 ({experts.Count}), the router as stored ({string.Join(", ", router.Select(t => t.ElementType?.Name))})");
+            }
+
+            // A changed source (its time of change) is converted again: its copy is another's, the stale one never read.
+            File.SetLastWriteTimeUtc(floats, File.GetLastWriteTimeUtc(floats).AddMinutes(1));
+            using (var changed = Load(floats, q8))
+            {
+                Check(Note(changed)?.StartsWith("converted and kept", StringComparison.Ordinal) == true && Directory.GetFiles(copies, "*.gguf").Length == 2,
+                    $"a changed source converts again: {Note(changed) ?? "no note"}");
+            }
+
+            // A damaged copy (cut short) is not read: deleted, converted again.
+            string latest = Directory.GetFiles(copies, "*.gguf").Single(f => f != kept);
+            using (var stream = new FileStream(latest, FileMode.Open))
+            {
+                stream.SetLength(stream.Length / 2);
+            }
+
+            using (var damaged = Load(floats, q8))
+            {
+                Check(Note(damaged)?.StartsWith("converted and kept", StringComparison.Ordinal) == true, $"a damaged copy converts again: {Note(damaged) ?? "no note"}");
+                Check(Logits(damaged).AsSpan().SequenceEqual(convertedLogits), "converted again, the same logits bit for bit");
+            }
+
+            // The bound: room for one copy gives back the least recently used (the stale one), a bound below one copy keeps
+            // none, 0 converts with no copy and no note.
+            long size = new FileInfo(latest).Length;
+            ComputeResources.ConvertedCacheBytes = size + size / 2;
+            File.SetLastAccessTimeUtc(kept, DateTime.UtcNow.AddHours(-1));
+            File.SetLastWriteTimeUtc(floats, File.GetLastWriteTimeUtc(floats).AddMinutes(1));
+            using (var bounded = Load(floats, q8))
+            {
+                Check(Note(bounded)?.Contains("least recently used given back", StringComparison.Ordinal) == true && !File.Exists(kept),
+                    $"past the bound, the least recently used given back: {Note(bounded) ?? "no note"}");
+            }
+
+            ComputeResources.ConvertedCacheBytes = 1;
+            File.SetLastWriteTimeUtc(floats, File.GetLastWriteTimeUtc(floats).AddMinutes(1));
+            using (var tooBig = Load(floats, q8))
+            {
+                Check(Note(tooBig)?.StartsWith("converted copy not kept", StringComparison.Ordinal) == true, $"a copy past the bound alone is not kept: {Note(tooBig) ?? "no note"}");
+            }
+
+            ComputeResources.ConvertedCacheBytes = 0;
+            int before = Directory.GetFiles(copies, "*.gguf").Length;
+            File.SetLastWriteTimeUtc(floats, File.GetLastWriteTimeUtc(floats).AddMinutes(1));
+            using (var none = Load(floats, q8))
+            {
+                Check(Note(none) is null && Directory.GetFiles(copies, "*.gguf").Length == before && Logits(none).AsSpan().SequenceEqual(convertedLogits),
+                    $"0 keeps none: {Note(none) ?? "no note"}, {Directory.GetFiles(copies, "*.gguf").Length} copies");
+            }
+
+            // ConvertGguf writes the copy where it is asked: the file the cache keeps for the same source, byte for byte.
+            ComputeResources.ConvertedCacheBytes = null;
+            string asked = Path.Combine(cache, "asked-q8_0.gguf");
+            string said = PretrainedModel.ConvertGguf(GgufModel.Prepare(floats, cache, families), asked, q8, families);
+            using (var again = Load(floats, q8))
+            {
+                string cached = Directory.GetFiles(copies, "*.gguf").OrderByDescending(File.GetLastAccessTimeUtc).First();
+                Check(File.ReadAllBytes(asked).AsSpan().SequenceEqual(File.ReadAllBytes(cached)), $"ConvertGguf's file is the cache's, byte for byte ({said})");
+            }
+        }
+        finally
+        {
+            ConvertedCopies.Folder = folder;
+            ComputeResources.ConvertedCacheBytes = bound;
             Directory.Delete(cache, recursive: true);
         }
     }

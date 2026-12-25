@@ -634,6 +634,30 @@ public static class ComputeResources
     public static bool MapWeights { get; set; } = !SwitchedOff(Environment.GetEnvironmentVariable("IDRAK_MAP_WEIGHTS"));
 
     /// <summary>
+    /// The most bytes the converted copies of checkpoints may take in the cache folder (<see cref="CacheFolder"/>'s
+    /// <c>converted</c>): a load that writes its weights as another type (PretrainedOptions.Weights) from a GGUF file keeps
+    /// the converted file there, keyed by the source's identity, the type and the encoder's version, and a later load reuses
+    /// it instead of converting again; past this, the least recently used copies go first, and a copy larger than the
+    /// bound alone is not kept. Null (the default): half the cache folder's drive's free space when a copy is written;
+    /// 0: none kept (every such load converts). IDRAK_CONVERTED_CACHE_MB sets it in MiB.
+    /// </summary>
+    public static long? ConvertedCacheBytes
+    {
+        get => s_convertedCacheBytes;
+        set
+        {
+            if (value is < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The converted copies' bound is 0 (none kept) or more bytes, or null: measured.");
+            }
+
+            s_convertedCacheBytes = value;
+        }
+    }
+
+    private static long? s_convertedCacheBytes = EnvironmentMebibytes("IDRAK_CONVERTED_CACHE_MB");
+
+    /// <summary>
     /// The size of the chunks a device places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and
     /// attention caches), so the driver's page rounding of each block (a block of a page and a little more takes two
     /// pages) is paid once a chunk. Null (the default): 32 of the device's allocation pages, as its driver reports them; 0:

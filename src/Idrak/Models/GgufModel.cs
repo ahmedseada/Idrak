@@ -312,7 +312,7 @@ public static class GgufModel
     }
 
     // The GGUF file's tensors under Hugging Face names, in Hugging Face layouts.
-    private sealed class GgufTensors : ITensorStore
+    internal sealed class GgufTensors : ITensorStore
     {
         // A Hugging Face tensor: the GGUF tensor holding it, which expert of a tensor of all the experts (-1 for the whole
         // tensor), its shape, and what llama.cpp added to its values (subtracted on reading).
@@ -752,6 +752,54 @@ public static class GgufModel
             : null;
 
         public void Dispose() => _file.Dispose();
+
+        // The file this store reads (ConvertedCopies writes a converted copy beside it from its tensors).
+        internal GgufFile File => _file;
+
+        // Each GGUF tensor's Hugging Face tensors, sorted by the GGUF tensor's name then by expert (made at the first ask).
+        private (string Gguf, int Expert, string Hf)[]? _parts;
+
+        /// <summary>
+        /// The Hugging Face tensors the GGUF tensor <paramref name="gguf"/> holds, in the order its bytes lie: each expert's
+        /// rows of a stack of experts, else the one tensor (none where the store gives it no name); and the heads whose
+        /// rows Llama's file interleaves (null: its rows lie as the Hugging Face tensor has them).
+        /// </summary>
+        internal (string[] Parts, int? Heads) PartsOf(string gguf)
+        {
+            var parts = Volatile.Read(ref _parts);
+            if (parts is null)
+            {
+                parts = [.. _names.Select(p => (p.Value.Gguf, Math.Max(0, p.Value.Expert), p.Key))];
+                Array.Sort(parts, (a, b) => string.CompareOrdinal(a.Gguf, b.Gguf) is var c and not 0 ? c : a.Expert.CompareTo(b.Expert));
+                Volatile.Write(ref _parts, parts);
+            }
+
+            int lo = 0, hi = parts.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (string.CompareOrdinal(parts[mid].Gguf, gguf) < 0)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+
+            var found = new List<string>();
+            for (int i = lo; i < parts.Length && parts[i].Gguf == gguf; i++)
+            {
+                found.Add(parts[i].Hf);
+            }
+
+            return ([.. found], Permuted(gguf));
+        }
+
+        // The stored row a Hugging Face row of a q / k tensor lies at (Llama's interleaved halves), for a writer putting
+        // rows back as the file holds them.
+        internal static int StoredRowOf(int r, int headDim) => StoredRow(r, headDim);
 
         // Row h·headDim + 2i + a moves to h·headDim + a·headDim/2 + i, in place (one head's rows are buffered at a time).
         private static void Unpermute(float[] values, int heads, int rows, int columns)
