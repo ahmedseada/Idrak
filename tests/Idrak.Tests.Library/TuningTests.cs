@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("tuning: the Vulkan kernel generators' digest in the kernel choices' prefix (VulkanBackend.GeneratorDigest: 16 hex digits, the same in every call, another set of generators another), and the shared cache file keeps a device's kernel choices for IDRAK_VULKAN_TUNING_KEEP builds (the running build's and the newest others by their latest line; lines from before fingerprints count as one build), other devices' lines and the runtime's choices as they are", TuneVulkanBuilds),
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
+        ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
@@ -1279,6 +1280,23 @@ internal abstract partial class Tests
         var own = limits.Lower("sizes.wide");
         Check(own.WideOwnSizes && !own.SizesJoint && !own.SizesEachRows && own.Lowered == "no sizes.wide", $"sizes.wide read by its name alone: {own.Lowered}");
         Check(!limits.WideOwnSizes && !limits.Lower("sizes.joint").WideOwnSizes, "no sizes.wide: the wide form measured once at the winner's split");
+    }
+
+    // Pure (no device): the warm-up a CUDA replayed measurement takes before its timings (CudaBackend.ReplayWarm).
+    internal static void TuneReplayWarm(Device device)
+    {
+        CpuOnly(device);
+        Check(CudaBackend.ReplayWarm(double.MaxValue, settleEach: false) == TuneTiming.WarmMinMs && CudaBackend.ReplayWarm(200, settleEach: false) == TuneTiming.WarmMinMs,
+            "after a pause (the first, or past the busy window): the clocks settled over the least warm-up");
+        Check(CudaBackend.ReplayWarm(0, settleEach: false) is null && CudaBackend.ReplayWarm(199.9, settleEach: false) is null,
+            "right after another: each graph replayed once, no settling");
+        Check(CudaBackend.ReplayWarm(10, settleEach: true) is { } each && each > 0 && each < TuneTiming.WarmMinMs && CudaBackend.ReplayWarm(1000, settleEach: true) == TuneTiming.WarmMinMs,
+            "settle.each: right after another the short warm-up, after a pause the least");
+
+        var limits = CudaLimitFixtures.Documented(8, 6, 30);
+        var settles = limits.Lower("settle.each");
+        Check(settles.SettleEach && !settles.ReplayTiesAlone && !settles.WideOwnSizes && settles.Lowered == "no settle.each", $"settle.each read by its name alone: {settles.Lowered}");
+        Check(!limits.SettleEach && !limits.Lower("retime.replay").SettleEach && limits.Lower("SETTLE.EACH").SettleEach, "no settle.each: settled once; the name in any case");
     }
 
     // Pure (no device): the split counts CUDA's decoding attention lanes offer (CudaBackend.DecodeSplitCounts).

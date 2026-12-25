@@ -896,11 +896,23 @@ internal sealed unsafe partial class CudaBackend
     // the fill longer, the picks' regret lower).
     private const int ReplayRounds = TuneTiming.Rounds / 2;
 
-    // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it warms up for BusyWarmMs of
-    // Device time only (TuneTiming.Warm settles the clocks over at least WarmMinMs after a pause).
+    // When the last replayed measurement ended (a Stopwatch timestamp): one within BusyMs of it finds the device at its
+    // clocks (they drop only after a pause), its warm-up ReplayWarm's.
     private long _measuredAt;
     private const double BusyMs = 200;
     private const float BusyWarmMs = 5f;
+
+    /// <summary>
+    /// The warm-up a replayed measurement takes before its timings, <paramref name="sinceMs"/> after the last one ended:
+    /// right after another (within BusyMs), null: each graph replayed once (its first replay loads it), the clocks settled
+    /// already, once, by the first after a pause; else the least device time TuneTiming.Warm settles the clocks over
+    /// (WarmMinMs, then until two windows agree). Settled again each time, the two windows TuneTiming.Warm waits for took
+    /// a measurement right after another past the BusyWarmMs it was given, over the hundreds a first run makes.
+    /// <paramref name="settleEach"/> (IDRAK_CUDA_HIDE's settle.each): one right after another settles over at least
+    /// BusyWarmMs, as before.
+    /// </summary>
+    internal static float? ReplayWarm(double sinceMs, bool settleEach) =>
+        sinceMs >= BusyMs ? TuneTiming.WarmMinMs : settleEach ? BusyWarmMs : null;
 
     // Runs a replayed measurement's graph holds at most, and copies of its rotated operands at most (the copies of a small
     // weight that would pass twice the L2 are bounded so: past them the runs read what the L2 keeps).
@@ -923,7 +935,7 @@ internal sealed unsafe partial class CudaBackend
 
         int parts = Math.Max(1, replay.Parts);
         var phase = LogTuning ? Stopwatch.StartNew() : null;               // the measurement's phases, for the log
-        double settledMs = 0, timedMs = 0;
+        double recordedMs = 0, settledMs = 0, timedMs = 0;
         var graphs = new (IntPtr Executable, IntPtr Graph, List<Storage> Owned, int Runs)[list.Length * parts];
         int chosen;
         bool widens = replay.Step && !_limits.ReplayTiesAlone && ComputeResources.StepTieBand > 0;
@@ -972,11 +984,10 @@ internal sealed unsafe partial class CudaBackend
                 Check(cuGraphLaunch(graphs[index].Executable, _stream), nameof(cuGraphLaunch));
             }
 
+            recordedMs = phase?.Elapsed.TotalMilliseconds ?? 0;                // the graphs recorded
+            phase?.Restart();
             BeginTiming();
-            // A measurement right after another finds the device at its clocks: a short warm-up (the clocks drop only
-            // after a pause).
-            bool busy = Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds < BusyMs;
-            TuneTiming.Warm(() =>
+            float Pass()
             {
                 Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
                 for (int index = 0; index < graphs.Length; index++)
@@ -988,8 +999,18 @@ internal sealed unsafe partial class CudaBackend
                 Check(cuEventSynchronize(_tuneEvents.End), nameof(cuEventSynchronize));
                 Check(cuEventElapsedTime(out float ms, _tuneEvents.Start, _tuneEvents.End), nameof(cuEventElapsedTime));
                 return ms;
-            }, minMs: busy ? BusyWarmMs : TuneTiming.WarmMinMs);
-            settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;                 // the graphs recorded and the clocks settled
+            }
+
+            if (ReplayWarm(Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds, _limits.SettleEach) is { } warmMs)
+            {
+                TuneTiming.Warm(Pass, minMs: warmMs);
+            }
+            else
+            {
+                Pass();                                                    // right after another: each graph once
+            }
+
+            settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;                 // the clocks settled
             phase?.Restart();
 
             float Time(int c)
@@ -1058,7 +1079,7 @@ internal sealed unsafe partial class CudaBackend
 
         KeepMeasured(key, list, formula, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}")
-            + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; settled {settledMs:F0} ms, timed {timedMs:F0} ms")),
+            + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; recorded {recordedMs:F0} ms, settled {settledMs:F0} ms, timed {timedMs:F0} ms")),
             tied, inPass: !replay.Step && !replay.HandsBack && !_limits.ReplayTiesAlone, step: replay.Step && !replay.HandsBack, tiedOut: tiedOut);
         return chosen;
     }
