@@ -242,7 +242,7 @@ internal sealed unsafe partial class CudaBackend
         var (q, s, g) = rounded ?? Float4Quantize(plan, functions, x, m, k, carve);
         var tile = PtxKernels.Float4Tiles[shape];
         int stages = k / tile.StageValues, per = (stages + splits - 1) / splits, used = (stages + per - 1) / per;
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         int baseCode = ((CudaStorage)w).Float4Base;
         var settings = new LaunchSettings(Shared: (uint)PtxKernels.Float4Shared(plan, shape), Carve: carve);
         Launch(settings, functions.Mma[2 * shape + (throughput ? 1 : 0)], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used,

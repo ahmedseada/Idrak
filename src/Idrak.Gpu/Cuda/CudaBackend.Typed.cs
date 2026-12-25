@@ -1546,7 +1546,7 @@ internal sealed unsafe partial class CudaBackend
             Launch(new LaunchSettings(Carve: carve), functions.Pack, (uint)(((long)m * kp / 2 + 255) / 256), 1, 256, 1, P(x), px, U(m), U(k), U(kp));
         }
 
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         var tile = PtxKernels.NarrowTiles[shape];
         var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedMmaShared(plan, align, shape), Carve: carve);
         uint gridX = (uint)((n + tile.RowsW - 1) / tile.RowsW), gridY = (uint)((m + tile.RowsX - 1) / tile.RowsX);
@@ -1596,7 +1596,7 @@ internal sealed unsafe partial class CudaBackend
         int kp = (k + 31) / 32 * 32, steps = kp / 32;
         int per = (steps + splits - 1) / splits, used = (steps + per - 1) / per;
         var (q, s, _) = DescribedQuantize(plan, functions.Quant, x, m, k, kp, sums: false, carve: carve);
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         var settings = new LaunchSettings(Shared: (uint)PtxKernels.DescribedIntShared(plan), Carve: carve);
         Launch(settings, functions.Int, (uint)((n + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile), (uint)((m + PtxKernels.DescribedMmaTile - 1) / PtxKernels.DescribedMmaTile),
             (uint)used, PtxKernels.DescribedMmaThreads, 1, q, s, P(w), P(target), U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
@@ -2009,14 +2009,14 @@ internal sealed unsafe partial class CudaBackend
 
             int grid = (int)Math.Min(total, functions.NarrowResident[index]);
             int planes = (int)Math.Min(grid, spans / Math.Max(1, total / grid) + 2);    // a block takes at least total / grid steps
-            var parts = _splitPartials.Get(this, planes * m * n);
+            var parts = Partials(planes * m * n, m);
             Launch(new LaunchSettings(Shared: shared, Independent: independent, Carve: carve), functions.Narrow[index], (uint)grid, 1, 1, (uint)tile.Threads, 1,
                 q, s, P(w), P(y), sums, P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), U(kp), U(rowBytes), 0UL);
             return true;
         }
 
         int per = (spans + splits - 1) / splits, used = (spans + per - 1) / per;
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         var settings = new LaunchSettings(Shared: shared, Independent: independent, Carve: carve);
         Launch(settings, functions.Narrow[index], (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
             q, s, P(w), P(target), sums, 0UL, 0UL, U(m), U(n), U(k), U(kp), U(rowBytes), U(per));
@@ -2098,7 +2098,7 @@ internal sealed unsafe partial class CudaBackend
         var (rows, columns, _) = PtxKernels.DescribedTiles[shape];
         splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
         int steps = (k + 7) / 8, per = (steps + splits - 1) / splits * 8, used = (k + per - 1) / per;
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         Launch(new LaunchSettings(Carve: carve), functions.Tile[shape], (uint)((n + columns - 1) / columns), (uint)((m + rows - 1) / rows), (uint)used, 256, 1,
             P(x), P(w), P(target), U(m), U(n), U(k), U(per), used == 1 ? 0UL : (ulong)m * (ulong)n);
         if (used > 1)

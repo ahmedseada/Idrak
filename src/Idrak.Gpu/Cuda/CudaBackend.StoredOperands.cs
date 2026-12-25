@@ -265,7 +265,7 @@ internal sealed unsafe partial class CudaBackend
             var (rows, columns) = PtxKernels.GemmTiles[shape];
             int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
             long mn = (long)p.M * p.N;
-            ulong parts = used == 1 ? target : P(_splitPartials.Get(this, checked((int)(used * mn))));
+            ulong parts = used == 1 ? target : P(Partials(checked((int)(used * mn)), p.M));
             Launch(new LaunchSettings(Flops: flops), stored.Tiled(shape), (uint)((p.N + columns - 1) / columns), (uint)((p.M + rows - 1) / rows), (uint)used, 256, 1,
                 p.A, p.B, parts, U(p.M), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
             if (used > 1)

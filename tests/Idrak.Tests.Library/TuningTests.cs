@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
         ("tuning: on CUDA a candidate whose memory does not fit the device is skipped (said to the telemetry), the others measured and their choice kept in this process only; none fitting, the formula's choice unmeasured, never an error for the caller", TuneCandidatesThatFit),
+        ("tuning: on CUDA a prompt's measurement keeps none of its candidates' split partials: a candidate's larger block is the measurement's alone, given back when it ends; a decoding step's and a run's partials are kept as before", TunePartialsNotKept),
         ("tuning: a few rows' stored product takes a measured neighbour's choice (CudaBackend.FewRowsWithin: the counts of 2 to 8 rows within ComputeResources.TuningNeighbourOctaves, the nearest first, one row neither lending nor borrowing, none at a reach of 0); IDRAK_CUDA_HIDE's rows.lend read by its name alone", TuneFewRowsLend),
         ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
         ("tuning: a tie the pass or step cannot tell apart or cannot time ends in bounded time: lanes equal by construction decided over their samples; a set whose samples are all taken but never timed decided with what it has (TieRetime.Exhausted), not held for good; one no pass can time (the CPU's, used only on threads whose pass is not timed) closed on its measurement's winner at the pass's end, its choice kept and no fill held open; a pass's or a decoding step's tie undecided past ComputeResources.RetimeLimit (IDRAK_RETIME_LIMIT_S) closed on its first lane", TuneTiesBounded),
@@ -1569,6 +1570,43 @@ internal abstract partial class Tests
         finally
         {
             ComputeResources.GpuMemoryLimit = limit;
+            CudaBackend.Autotune = autotune;
+        }
+    }
+
+    // A prompt's product measured (more rows than a decoding step's) whose candidates ask split partials of their own sizes:
+    // the kept block grows by none of them, the measurement's block goes back when it ends (the memory in use as before);
+    // a run outside a measurement, and a decoding step's product inside one, grow the kept block as before.
+    internal static void TunePartialsNotKept(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            Skip($"{device}: CUDA's split partials");
+            return;
+        }
+
+        bool autotune = CudaBackend.Autotune;
+        try
+        {
+            CudaBackend.Autotune = true;
+            int kept = cuda.KeptPartialsForTests, rows = 64;
+            int larger = Math.Max(kept, 1 << 20) + (16 << 20);           // past the kept block: 64 MiB more
+            cuda.ReleaseCachedMemory();
+            long inUse = cuda.GetMemoryUsage().InUse;
+            var key = new TuneKey(TuneOp.ProductRoute, 99994, 3, 5, 7);
+            int lane = cuda.TuneForTests(key, [1, 2], 0, c => _ = cuda.PartialsForTests(c == 2 ? larger : 1 << 10, rows));
+            long after = cuda.GetMemoryUsage().InUse;
+            Check(lane is 1 or 2 && cuda.KeptPartialsForTests == kept && after - inUse < 4L * larger / 2,
+                $"the measurement's {4L * larger >> 20} MiB of partials not kept (the kept block {cuda.KeptPartialsForTests} floats, was {kept}; in use {(after - inUse) >> 20} MiB more after it)");
+
+            var step = key with { B = 6 };                                  // (another shape: no neighbour's choice lent to it)
+            _ = cuda.TuneForTests(step, [1, 2], 0, c => _ = cuda.PartialsForTests(c == 2 ? larger : 1 << 10, 1));
+            Check(cuda.KeptPartialsForTests >= larger, $"a decoding step's product measured keeps its partials, as a recorded step may read them ({cuda.KeptPartialsForTests} floats)");
+            _ = cuda.PartialsForTests(larger + 1, rows);
+            Check(cuda.KeptPartialsForTests >= larger + 1, "a run outside a measurement grows the kept block");
+        }
+        finally
+        {
             CudaBackend.Autotune = autotune;
         }
     }

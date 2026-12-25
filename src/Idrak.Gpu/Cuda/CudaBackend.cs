@@ -1890,7 +1890,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         var (rows, columns) = PtxKernels.GemmTiles[shape];
         int steps = (p.K + 7) / 8, per = (steps + wanted - 1) / wanted * 8, used = (p.K + per - 1) / per;
         long mn = (long)p.Rows * p.N;
-        ulong target = used == 1 ? cAt : P(_splitPartials.Get(this, (int)(used * mn)));
+        ulong target = used == 1 ? cAt : P(Partials((int)(used * mn), p.Rows));
         Launch(new LaunchSettings(Flops: flops), GemmTiled()![shape], (uint)((p.N + columns - 1) / columns), (uint)((p.Rows + rows - 1) / rows), (uint)used, 256, 1,
             p.A, p.B, target, U(p.Rows), U(p.N), U(p.K), F(p.Beta), U(per), used == 1 ? 0UL : (ulong)mn);
         if (used > 1)

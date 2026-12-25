@@ -811,7 +811,8 @@ internal sealed unsafe partial class CudaBackend
         Replayed? replay, Action? before, bool inPass, List<int>? tied)
     {
         long began = TuningBegan();
-        int[]? pooled = TuningDepth == 1 && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
+        bool outermost = TuningDepth == 1;
+        int[]? pooled = outermost && ComputeResources.TuningGivesBack ? PoolCounts() : null;   // an outermost measurement
         try
         {
             return TuneMeasuredTimed(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied);
@@ -819,12 +820,22 @@ internal sealed unsafe partial class CudaBackend
         finally
         {
             TuningMeasured(key.Op.ToString(), candidates.Length, began);
+            if (outermost)
+            {
+                _splitPartials.EndMeasuring();                             // the partials a measurement grew, not kept past it
+            }
+
             if (pooled is not null)
             {
                 GiveBackMeasured(pooled, key.Op.ToString());
             }
         }
     }
+
+    // A product's split partials (`length` floats; `m`: its rows): the kept block (KeptScratch), or, for a prompt's product
+    // (more rows than a decoding step's: no graph records it) run inside a measurement on this thread, the measurement's
+    // own, given back when it ends: a lane the run may never choose keeps no scratch past its measurement.
+    private Storage Partials(int length, int m) => _splitPartials.Get(this, length, TuningDepth > 0 && m > PtxKernels.TypedGemvRows[^1]);
 
     private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold, Action<int, int>? part, int parts,
         Replayed? replay, Action? before, bool inPass, List<int>? tied)

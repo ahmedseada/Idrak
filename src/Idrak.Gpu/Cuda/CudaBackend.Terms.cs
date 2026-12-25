@@ -185,7 +185,7 @@ internal sealed unsafe partial class CudaBackend
                 return false;
             }
 
-            var parts = _splitPartials.Get(this, (int)slots);
+            var parts = Partials((int)slots, m);
             Launch(new LaunchSettings(Shared: (uint)shared, Carve: carve), function, (uint)grid, 1, 1, (uint)tile.Threads, 1,
                 P(x), P(w), P(y), P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), 0UL);
             return true;
@@ -193,7 +193,7 @@ internal sealed unsafe partial class CudaBackend
 
         splits = (int)Math.Clamp(int.MaxValue / Math.Max(1L, (long)m * n), 1, splits);
         int per = (stages + splits - 1) / splits, used = (stages + per - 1) / per;
-        var target = used == 1 ? y : _splitPartials.Get(this, used * m * n);
+        var target = used == 1 ? y : Partials(used * m * n, m);
         var settings = new LaunchSettings(Shared: (uint)shared, Carve: carve);
         Launch(settings, function, (uint)((n + tile.RowsW - 1) / tile.RowsW), (uint)((m + tile.RowsX - 1) / tile.RowsX), (uint)used, (uint)tile.Threads, 1,
             P(x), P(w), P(target), 0UL, 0UL, U(m), U(n), U(k), U(per));

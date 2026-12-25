@@ -187,6 +187,12 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Measures <paramref name="key"/> over <paramref name="candidates"/> as a product's choice is measured (tests).</summary>
     internal int TuneForTests(TuneKey key, int[] candidates, int formula, Action<int> run) => Tune(key, candidates, formula, run);
 
+    /// <summary>A product's split partials of <paramref name="length"/> floats for <paramref name="m"/> rows, as a product asks them (tests).</summary>
+    internal Storage PartialsForTests(int length, int m) => Partials(length, m);
+
+    /// <summary>The floats of the kept split partials' block (tests).</summary>
+    internal int KeptPartialsForTests => _splitPartials.KeptLength;
+
     /// <summary>Whether <paramref name="key"/>'s choice is lent: used in this process, never saved (tests).</summary>
     internal bool LentForTests(TuneKey key)
     {
