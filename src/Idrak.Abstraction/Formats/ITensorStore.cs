@@ -51,6 +51,17 @@ public interface ITensorStore : IDisposable
     bool ReadStoredRows(string name, int first, int count, Span<byte> destination) => false;
 
     /// <summary>
+    /// The tensor <paramref name="name"/>'s stored bytes, exactly as <see cref="ReadStored"/> gives them, mapped from the
+    /// store's file where they lie (read-only, <see cref="FileMapping"/>: the system's page cache holds them once), so a
+    /// device whose kernels read system memory in place (the CPU, <see cref="IMappedStorageBackend"/>) holds the weight with
+    /// no copy of it in its own memory. Null where the store cannot (the default): its bytes are not one range of a file as
+    /// they lie (rows put back in another order, a store not of a file); the caller then reads them. The caller owns the
+    /// mapping (a storage over it disposes it when released).
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    FileMapping? MapStored(string name) => null;
+
+    /// <summary>
     /// What the store's format added to every value of the tensor <paramref name="name"/> as it stores it (a converter that
     /// writes a norm's gain as 1 + gain): <see cref="ReadStored"/>'s and <see cref="ReadStoredRows"/>' bytes hold the values
     /// with it added, never changed on reading, so the layer applies it where it reads them; <see cref="Read"/> gives the

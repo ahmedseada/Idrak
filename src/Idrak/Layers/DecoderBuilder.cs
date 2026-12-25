@@ -123,8 +123,10 @@ public static class DecoderBuilder
                         : throw new InvalidDataException($"The weights have no '{name}.weight' [{inputs}, {outputs}]."));
                 var b = bias ? KeptVector($"{name}.bias", outputs, () => new float[outputs]) : null;
                 // A weight its checkpoint stores in a type of its own: kept as stored, [out, in], never widened.
+                // A projection's weight is read only by products: a checkpoint's may be held where its file lies (on a device
+                // whose products read it in place: CheckpointWeights.Kept).
                 var kept = tiedTable is not null ? null
-                    : runsOn is { } runner && weights is Idrak.Models.CheckpointWeights checkpoint ? checkpoint.ReadStoredFor($"{name}.weight", [outputs, inputs], device, runner)
+                    : weights is Idrak.Models.CheckpointWeights checkpoint ? checkpoint.ReadStoredFor($"{name}.weight", [outputs, inputs], device, runsOn ?? device, inPlace: true)
                     : weights?.ReadStored($"{name}.weight", [outputs, inputs], device);
                 if (kept is { } stored)
                 {

@@ -208,6 +208,16 @@ public abstract class Module : ITensorOwner
             return tensor;
         }
 
+        // A weight read in place from a file's mapping (the CPU's MappedStorage) keeps that mapping while it lives on
+        // another device, and moving back takes it again, no copy: a stored weight's values never change in place (an
+        // expert evicted from a device's cache goes back to the file's pages, not into the CPU's own memory).
+        if (tensor.Home is { } home && home.Device == device)
+        {
+            tensor.Home = null;
+            tensor.Dispose();
+            return home;
+        }
+
         // A deferred tensor (plan 23, C8b) is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
         // A tensor of a stored type moves as its stored bytes (never widened), a piece of rows at a time (no array of its
@@ -220,6 +230,12 @@ public abstract class Module : ITensorOwner
         if (tensor.RequiresGrad && !moved.RequiresGrad)
         {
             moved.RequiresGrad = true;
+        }
+
+        if (tensor.Storage is Idrak.Abstraction.Devices.Cpu.MappedStorage && !tensor.RequiresGrad)
+        {
+            moved.Home = tensor;                                           // kept, to come back to (above)
+            return moved;
         }
 
         tensor.Dispose();

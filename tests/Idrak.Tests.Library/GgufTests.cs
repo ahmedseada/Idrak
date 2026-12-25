@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("gguf: a Gemma file's norm gains kept as stored with the converter's 1 in them, the 1 applied in the norm at use: the norms' outputs as before, the gains saved as the family's", GgufGemmaGainsAsStored),
         ("gguf: experts stored together read one expert's rows where they lie, as stored: every expert kept as stored, the bytes and logits of the float32 file written as that type", GgufExpertsAsStored),
         ("gguf: a mixture of experts kept as stored (q8_0, q4_0, float16, bfloat16 experts and router) routes where the tensors are on the CPU, CUDA and Vulkan: its logits and greedy text against a float32 copy of the same values, and against the CPU's", GgufExpertsRouted),
+        ("gguf: a typed file's projections loaded on the CPU are held where the file lies (its mapping: every one read in place, the experts' slices of their stacks too, none of them in the CPU's own memory and nothing copied), their logits the copied load's bit for bit; an expert moved to another device and back takes its mapping again with no copy; IDRAK_MAP_WEIGHTS off copies them into the CPU's memory", GgufWeightsMapped),
     ];
 
     // tiny-llama.gguf made a mixture of three experts a layer (as GgufExpertsAsStored makes it), every matrix (the experts'
@@ -163,53 +164,64 @@ internal abstract partial class Tests
     // weights times 1, 1.25 and 1.5, and a float32 router), once in float32 and once with every matrix and stack of them as
     // q8_0: each expert's rows of the q8_0 stacks are read where they lie, as stored (never float32), and the model is the
     // float32 file's written as q8_0 at load, byte for byte and logit for logit; the experts run as stored products.
+    // tiny-llama.gguf made a mixture of TinyMoeExperts experts a layer (its feed-forward projections stacked, each expert's
+    // its own scaled values, and a router): `floats` with every tensor float32, `typed` with every matrix but the router
+    // written as q8_0.
+    private const int TinyMoeExperts = 3;
+
+    private static void WriteTinyMoe(string floats, string typed)
+    {
+        const int Experts = TinyMoeExperts;
+        string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
+        (string, uint)[] keys = [("llama.expert_count", Experts), ("llama.expert_used_count", 2)];
+        static IEnumerable<(string, ulong[], float[])>? Stack(string name, ulong[] dims, float[] values)
+        {
+            if (name.Split('.') is not ["blk", var layer, var part and ("ffn_gate" or "ffn_up" or "ffn_down"), "weight"])
+            {
+                return null;
+            }
+
+            var stacked = new float[values.Length * Experts];
+            for (int j = 0; j < Experts; j++)
+            {
+                for (int i = 0; i < values.Length; i++)
+                {
+                    stacked[j * values.Length + i] = values[i] * (1f + 0.25f * j);
+                }
+            }
+
+            var parts = new List<(string, ulong[], float[])> { ($"blk.{layer}.{part}_exps.weight", [dims[0], dims[1], Experts], stacked) };
+            if (part == "ffn_gate")
+            {
+                int dim = (int)dims[0];
+                var router = new float[dim * Experts];
+                for (int j = 0; j < Experts; j++)
+                {
+                    for (int c = 0; c < dim; c++)
+                    {
+                        router[j * dim + c] = MathF.Sin(j * 7 + c * 0.3f) * 0.5f;
+                    }
+                }
+
+                parts.Add(($"blk.{layer}.ffn_gate_inp.weight", [dims[0], Experts], router));
+            }
+
+            return parts;
+        }
+
+        RewriteGguf(source, floats, Idrak.Types.Q8_0.Type, 8, keys, Stack, _ => false);
+        RewriteGguf(source, typed, Idrak.Types.Q8_0.Type, 8, keys, Stack, name => !name.Contains("ffn_gate_inp", StringComparison.Ordinal));
+    }
+
     internal static void GgufExpertsAsStored(Device device)
     {
         string cache = TempFolder();
         try
         {
             var families = Idrak.Text.Plugins.BuiltInFamilies.All;
-            string source = Path.Combine(DataFolder(), "gguf", "tiny-llama.gguf");
             string floats = Path.Combine(cache, "tiny-moe.gguf"), typed = Path.Combine(cache, "tiny-moe-q8.gguf");
-            const int Experts = 3;
-            (string, uint)[] keys = [("llama.expert_count", Experts), ("llama.expert_used_count", 2)];
-            static IEnumerable<(string, ulong[], float[])>? Stack(string name, ulong[] dims, float[] values)
-            {
-                if (name.Split('.') is not ["blk", var layer, var part and ("ffn_gate" or "ffn_up" or "ffn_down"), "weight"])
-                {
-                    return null;
-                }
-
-                var stacked = new float[values.Length * Experts];
-                for (int j = 0; j < Experts; j++)
-                {
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        stacked[j * values.Length + i] = values[i] * (1f + 0.25f * j);
-                    }
-                }
-
-                var parts = new List<(string, ulong[], float[])> { ($"blk.{layer}.{part}_exps.weight", [dims[0], dims[1], Experts], stacked) };
-                if (part == "ffn_gate")
-                {
-                    int dim = (int)dims[0];
-                    var router = new float[dim * Experts];
-                    for (int j = 0; j < Experts; j++)
-                    {
-                        for (int c = 0; c < dim; c++)
-                        {
-                            router[j * dim + c] = MathF.Sin(j * 7 + c * 0.3f) * 0.5f;
-                        }
-                    }
-
-                    parts.Add(($"blk.{layer}.ffn_gate_inp.weight", [dims[0], Experts], router));
-                }
-
-                return parts;
-            }
-
-            RewriteGguf(source, floats, Idrak.Types.Q8_0.Type, 8, keys, Stack, _ => false);
-            RewriteGguf(source, typed, Idrak.Types.Q8_0.Type, 8, keys, Stack, name => !name.Contains("ffn_gate_inp", StringComparison.Ordinal));
+            const int Experts = TinyMoeExperts;
+            WriteTinyMoe(floats, typed);
             string folder = GgufModel.Prepare(typed, cache, families);
             using (var store = GgufModel.OpenTensors(folder, families))
             {
@@ -259,6 +271,84 @@ internal abstract partial class Tests
         }
         finally
         {
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    internal static void GgufWeightsMapped(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                          // the CPU holds weights over a file's mapping
+        }
+
+        string cache = TempFolder();
+        bool mapWeights = ComputeResources.MapWeights;
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string floats = Path.Combine(cache, "tiny-moe.gguf"), typed = Path.Combine(cache, "tiny-moe-q8.gguf");
+            WriteTinyMoe(floats, typed);
+            string folder = GgufModel.Prepare(typed, cache, families);
+            long InUse() => Device.Cpu.Backend.GetMemoryUsage().InUse;
+            float[] Logits(PretrainedModel m)
+            {
+                using var noGrad = Autograd.NoGrad();
+                m.Network.Eval();
+                using var input = Tensor.From([1f, 17f, 42f, 5f, 200f, 9f], [1, 6], device);
+                using var logits = m.Network.Forward(input);
+                return logits.ToArray();
+            }
+
+            List<Linear> Typed(PretrainedModel m) => [.. Linears(m.Network).Where(l => l.TiedTo is null && l.Stored?.Type == Idrak.Types.Q8_0.Type)];
+
+            // Mapped: every q8_0 projection whose bytes lie in the file as the product reads them (every expert's, each an
+            // expert's rows of its stack, and the attention's but the query's and the key's, whose rows Llama's file
+            // interleaves and the load puts back in order: copied) read in place, its bytes counted as mapped, nothing
+            // copied; the CPU's own memory holds none of them.
+            ComputeResources.MapWeights = true;
+            var before = MappedWeights.Read();
+            long held = InUse();
+            using var mapped = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = families });
+            var counted = MappedWeights.Read().Since(before);
+            long mappedHeld = InUse() - held;
+            static bool InPlace(Linear l) => l.Stored!.Storage is Idrak.Abstraction.Devices.Cpu.MappedStorage;
+            var projections = Typed(mapped).Where(InPlace).ToList();
+            long bytes = projections.Sum(l => l.Stored!.Type.ByteCount(l.Stored.Size));
+            var mixtures = mapped.Network.Descendants().OfType<MixtureOfExperts>().ToList();
+            var expertProjections = mixtures.SelectMany(m => m.Experts).SelectMany(e => Linears(e)).ToList();
+            int moved = Typed(mapped).Count(l => !InPlace(l));
+            Check(expertProjections.Count == 3 * mixtures.Sum(m => m.Experts.Count) && expertProjections.All(InPlace) && moved == 2 * mixtures.Count
+                  && counted.MappedBytes == bytes && counted.CopiedBytes == 0,
+                $"mapped: {projections.Count} projections ({expertProjections.Count} of the experts'), {moved} copied as their rows are put back in order, {counted.MappedBytes} of {bytes} bytes read in place, {counted.CopiedBytes} copied");
+
+            // Copied (IDRAK_MAP_WEIGHTS off): the same projections in the CPU's memory, the same logits bit for bit.
+            ComputeResources.MapWeights = false;
+            held = InUse();
+            using var copied = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, Families = families });
+            long copiedHeld = InUse() - held;
+            // (A second load shares what the first made once, the rotary tables among it: each load's own count is compared
+            // with the projections' bytes, not with the other's.)
+            Check(Typed(copied).All(l => !InPlace(l)) && copiedHeld >= bytes && mappedHeld < bytes,
+                $"copied: the CPU's memory holds them ({copiedHeld} bytes in use, mapped {mappedHeld}; the projections read in place {bytes})");
+            Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "mapped and copied, the logits bit for bit");
+
+            // An expert moved to another device copies its bytes there once; moved back it takes its mapping again, no copy.
+            var expert = mapped.Network.Descendants().OfType<MixtureOfExperts>().First().Experts[0];
+            var weight = Linears(expert).First(l => l.Stored is not null);
+            var storage = weight.Stored!.Storage;
+            var moving = MappedWeights.Read();
+            expert.To(PlacementDevice(device));
+            var there = MappedWeights.Read().Since(moving);
+            expert.To(Device.Cpu);
+            var back = MappedWeights.Read().Since(moving);
+            Check(ReferenceEquals(weight.Stored!.Storage, storage) && there.CopiedBytes > 0 && back.CopiedBytes == there.CopiedBytes && back.ReleasedBytes == 0,
+                $"an expert's round trip: {there.CopiedBytes} bytes copied there, {back.CopiedBytes - there.CopiedBytes} back, its mapping {(ReferenceEquals(weight.Stored.Storage, storage) ? "taken again" : "lost")}");
+            Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "after the round trip, the logits bit for bit");
+        }
+        finally
+        {
+            ComputeResources.MapWeights = mapWeights;
             Directory.Delete(cache, recursive: true);
         }
     }

@@ -463,6 +463,36 @@ public static class GgufModel
                 : _file.ReadStoredRows(source.Gguf, first, count, destination);
         }
 
+        // Its stored bytes mapped from the file where they lie (an expert's rows where they lie in the tensor of all the
+        // experts, a tensor's whole), as ReadStored gives them: null where they are not one range as they lie (Llama's q / k
+        // rows moved, float32 on a big-endian machine, rows not whole groups of their type's blocks).
+        public Idrak.Abstraction.Devices.FileMapping? MapStored(string name)
+        {
+            var source = _names[name];
+            var type = _file.TypeOf(source.Gguf);
+            if (!BitConverter.IsLittleEndian && type.Native == NativeKind.Float32 || Permuted(source.Gguf) is not null || source.Shape.Length == 0)
+            {
+                return null;
+            }
+
+            long rows = source.Shape[0], columns = 1;
+            foreach (int d in source.Shape)
+            {
+                columns *= d;
+            }
+
+            columns /= Math.Max(1, rows);                                   // a Hugging Face row's values
+            var info = _file.Tensors[source.Gguf];
+            long fileColumns = info.Dimensions.Length > 0 ? info.Dimensions[0] : 1;
+            if (fileColumns == 0 || columns % fileColumns != 0)
+            {
+                return null;
+            }
+
+            long within = columns / fileColumns;                            // the file's rows in one of the tensor's
+            return _file.MapStoredInnerRows(source.Gguf, Math.Max(0, source.Expert) * rows * within, rows * within);
+        }
+
         // The stored row Hugging Face's row r of a q / k tensor of heads lies at: llama.cpp interleaved each head's two rotary
         // halves, so row h·headDim + a·half + i is stored at h·headDim + 2i + a.
         private static int StoredRow(int r, int headDim)

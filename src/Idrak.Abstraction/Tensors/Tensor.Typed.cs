@@ -66,6 +66,17 @@ public sealed partial class Tensor
     }
 
     /// <summary>
+    /// A tensor of <paramref name="shape"/> on <paramref name="device"/> over <paramref name="storage"/>, a storage of stored
+    /// values its device made itself (over a file's mapping: <see cref="IMappedStorageBackend.MapStorage"/>), taken as it
+    /// is: the tensor releases it. No <see cref="TensorScope"/> captures it.
+    /// </summary>
+    internal static Tensor OverStored(Storage storage, ReadOnlySpan<int> shape, Device device)
+    {
+        device.Backend.StoredPlaced(storage, shape);                        // a backend may build the type's kernels ahead
+        return new Tensor(shape.ToArray(), storage, device, track: false);
+    }
+
+    /// <summary>
     /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor's outermost dimension, as its type stores
     /// them, into <paramref name="destination"/> (their bytes; where its rows are not whole groups of the type's blocks, only
     /// all its rows at once): a stored tensor of any size read a piece at a time (<see cref="ToBytes"/> gives one array).

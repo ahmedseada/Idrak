@@ -41,12 +41,12 @@ internal sealed partial class CpuBackend
     /// </summary>
     private bool StoredRouted(Storage x, Storage weight, Storage y, int m, int n, int k)
     {
-        if (weight.Description is not { } description || weight is MappedStorage || m == 0 || n == 0 || k == 0)
+        if (weight.Description is not { } description || m == 0 || n == 0 || k == 0)
         {
             return false;
         }
 
-        var lane = new StoredLane(D(weight), weight.Length, k, RowBytesOf(description, k));
+        var lane = LaneOf(weight, k, RowBytesOf(description, k));
         if (!DescribedProduct(description, lane, LanesOf(weight), D(x), D(y), m, n, k) && !RowScaleProduct(description, weight, D(x), D(y), m, n, k))
         {
             return false;
@@ -89,13 +89,30 @@ internal sealed partial class CpuBackend
     // each row's codes where they lie, then multiplies each output by its row's scale read through its number type.
     private static bool RowScaleProduct(TypeDescription d, Storage weight, float[] x, float[] y, int m, int n, int k)
     {
-        if (RowCodesOf(d, k) is not { } codes)
+        if (RowCodesOf(d, k) is not { } codes || weight is MappedStorage)
         {
-            return false;
+            return false;                                                  // a row-scaled type is Idrak's own: no file maps one
         }
 
         return DescribedProduct(codes, RowCodesLane(d, D(weight), weight.Length, k), LanesOf(weight), x, y, m, n, k);
     }
+
+    /// <summary>
+    /// A stored weight's lane: its words where they lie, in the CPU's own memory (its array) or, a file's mapping
+    /// (<see cref="MappedStorage"/>), read in place from the mapped pages (<see cref="StoredLane.Native"/>, no copy).
+    /// </summary>
+    private static unsafe StoredLane LaneOf(Storage weight, int k, long rowBytes) => weight is MappedStorage mapped
+        ? new StoredLane([], weight.Length, k, rowBytes, Native: (nint)mapped.Mapping.Pointer)
+        : new StoredLane(D(weight), weight.Length, k, rowBytes);
+
+    /// <summary>
+    /// Whether the CPU's described lane reads rows of <paramref name="k"/> values of <paramref name="type"/> where they lie,
+    /// so a weight of that type may be held over a file's mapping (<see cref="IMappedStorageBackend.MapStorage"/>) and
+    /// multiplied in place: a type of its own description the lane has a plan for at k (a row-scaled type of Idrak's own and
+    /// a machine format the products widen are read from the CPU's memory).
+    /// </summary>
+    internal static bool ReadsInPlace(IElementType type, int k) =>
+        type.Native == NativeKind.None && type.Description is { } d && DescribedFormat.Reads(d, k, out _);
 
     // The lane of a row-scaled description's codes where they lie in each row's block, each output times its row's scale
     // (FormatColumns, a tile's columns once their sums are made: the same product, a float32 multiply of each sum by its
@@ -2147,7 +2164,12 @@ internal sealed partial class CpuBackend
 
     // The weight's settled lanes (the weight's own, made the first time one settles; a storage of another kind settles
     // none: the record answers each time).
-    private static ProductLanes LanesOf(Storage weight) => weight is CpuStorage storage ? storage.Lanes ??= new ProductLanes() : new ProductLanes();
+    private static ProductLanes LanesOf(Storage weight) => weight switch
+    {
+        CpuStorage storage => storage.Lanes ??= new ProductLanes(),
+        MappedStorage mapped => mapped.Lanes ??= new ProductLanes(),
+        _ => new ProductLanes(),
+    };
 
     // The rows' class a weight's lane is settled at: exact up to 8, then powers of two (16: 9, 32: 10 ...), so prompts of
     // every length measure a few classes.

@@ -566,8 +566,10 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
     // A weight matrix made on `device` for the device that runs it, `runsOn` (an expert made on the host while a cache on
     // the layer's device runs it): kept in the form runsOn's product takes (float32 as values where its stored product reads
-    // no float32 rows), so the copy it runs is the one a load onto runsOn would have made.
-    internal Tensor? ReadStoredFor(string name, IReadOnlyList<int> stored, Device device, Device runsOn) => Kept(name, stored, device, Writes, weight: true, runsOn);
+    // no float32 rows), so the copy it runs is the one a load onto runsOn would have made. `inPlace`: a projection's weight,
+    // which only products read, so it may be held over the checkpoint file's mapping where `device` reads it there (Kept).
+    internal Tensor? ReadStoredFor(string name, IReadOnlyList<int> stored, Device device, Device runsOn, bool inPlace = false) =>
+        Kept(name, stored, device, Writes, weight: true, runsOn, inPlace);
 
     // A vector the layers read as it is (a norm's gain or shift, a bias): its stored type, whatever the weights are written as.
     public Tensor? ReadAsStored(string name, IReadOnlyList<int> shape, Device device) => Kept(name, shape, device, writes: null, weight: false, device);
@@ -580,7 +582,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     // of that type's blocks, else of its stored type; null where that is the device's own float32 (read as values then),
     // but a weight matrix where the stored product of the device that runs it (`runsOn`) reads float32 rows itself
     // (Backend.StoredFloat32).
-    private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight, Device runsOn)
+    private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight, Device runsOn, bool inPlace = false)
     {
         if (Deferred)
         {
@@ -632,7 +634,15 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         // (int64's 151,936 x 2,048 token table is 2.49 GB), and no copy of them whole is made on the way.
         long start = Stopwatch.GetTimestamp();
         Tensor kept;
-        if (target.Description == type.Description)
+        if (target.Description == type.Description && inPlace && weight && stored.Count == 2 && ComputeResources.MapWeights && device.Backend is IMappedStorageBackend mapper
+            && Idrak.Abstraction.Devices.Cpu.CpuBackend.ReadsInPlace(target, columns) && reader.MapStored(storedName) is { } mapping)
+        {
+            // The same bits where the file holds them, on a device whose products read them in place (the CPU's described
+            // lane): the weight is the file's mapped pages, no copy of it made (the system's page cache holds them once,
+            // given back under pressure and read again from the file).
+            kept = Tensor.OverStored(mapper.MapStorage(mapping, target, values), [.. stored], device);
+        }
+        else if (target.Description == type.Description)
         {
             // The same bits, by the descriptions' value: as stored, each piece read into the tensor's memory; a store that
             // reads no part of a tensor's bytes gives them whole, once.

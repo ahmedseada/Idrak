@@ -647,6 +647,7 @@ public sealed partial class Tensor : IDisposable
         GC.SuppressFinalize(this);
         Grad?.Dispose();
         Grad = null;
+        Interlocked.Exchange(ref _home, null)?.Dispose();                   // a moved weight's mapping it would come back to
         _parents = null;
         _backward = null;
         bool view;
@@ -662,6 +663,20 @@ public sealed partial class Tensor : IDisposable
         {
             DropUnviewed(storage);
         }
+    }
+
+    // Where a weight moved from a file's mapping comes back to (Module.MoveTensor): the tensor over the mapping (the CPU's
+    // MappedStorage), kept while this copy lives on another device; null for any other tensor.
+    private Tensor? _home;
+
+    /// <summary>
+    /// The tensor over a file's mapping this one was moved from (a weight read in place there, copied to another device),
+    /// handed back once to the mover that returns it there: null when there is none. Disposing this tensor disposes it.
+    /// </summary>
+    internal Tensor? Home
+    {
+        get => Volatile.Read(ref _home);
+        set => Volatile.Write(ref _home, value);
     }
 
     /// <inheritdoc />

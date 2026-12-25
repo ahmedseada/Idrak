@@ -224,14 +224,14 @@ internal sealed unsafe partial class CpuBackend
             return;
         }
 
-        if (w.Description is { } description && w is not MappedStorage)
+        if (w.Description is { } description)
         {
             var xs = ArrayPool<float>.Shared.Rent(rows * k);
             var ys = ArrayPool<float>.Shared.Rent(rows * n);
             try
             {
                 new ReadOnlySpan<float>(a, rows * k).CopyTo(xs);
-                var lane = new StoredLane(D(w), w.Length, k, RowBytesOf(description, k));
+                var lane = LaneOf(w, k, RowBytesOf(description, k));         // in place where it is a file's mapping
                 if (DescribedProduct(description, lane, LanesOf(w), xs, ys, rows, n, k) || RowScaleProduct(description, w, xs, ys, rows, n, k))
                 {
                     s_describedMultiplied = true;

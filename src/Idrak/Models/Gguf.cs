@@ -322,7 +322,54 @@ public sealed class GgufFile : IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose() => _file.Dispose();
+    public void Dispose()
+    {
+        _file.Dispose();
+        Interlocked.Exchange(ref _mapping, null)?.Dispose();               // its ranges keep the file mapped until they are disposed
+    }
+
+    // The file mapped for its tensors' ranges (MapStoredInnerRows), made the first time one is asked.
+    private Idrak.Abstraction.Devices.MappedFileReader? _mapping;
+
+    /// <summary>
+    /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor <paramref name="name"/> counted as
+    /// <see cref="ReadStoredInnerRows"/> counts them, as its type stores them, mapped from the file where they lie
+    /// (read-only: the system's page cache holds them once, nothing copied): a device whose kernels read system memory
+    /// in place holds them so. Null where such a row is not whole groups of its type's blocks, or the range is empty.
+    /// </summary>
+    internal Idrak.Abstraction.Devices.FileMapping? MapStoredInnerRows(string name, long first, long count)
+    {
+        var (info, type) = Typed(name);
+        long columns = info.Dimensions.Length > 0 ? info.Dimensions[0] : 1;
+        if (columns == 0 || count <= 0)
+        {
+            return null;
+        }
+
+        long rows = info.Count / columns, rowBytes = type.ByteCount(columns);
+        if (type.ByteCount(2 * columns) != 2 * rowBytes)
+        {
+            return null;
+        }
+
+        if (first < 0 || first + count > rows)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows of {columns}).");
+        }
+
+        var mapping = Volatile.Read(ref _mapping);
+        if (mapping is null)
+        {
+            var made = Idrak.Abstraction.Devices.FileMapping.Open(Path);
+            mapping = Interlocked.CompareExchange(ref _mapping, made, null) ?? made;
+            if (!ReferenceEquals(mapping, made))
+            {
+                made.Dispose();                                            // another thread mapped it first
+            }
+        }
+
+        return mapping.Map(info.Offset + first * rowBytes, rowBytes * count);
+    }
 
     // ------------------------------------------------------------------ header
 

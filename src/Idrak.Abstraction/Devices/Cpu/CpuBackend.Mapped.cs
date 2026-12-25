@@ -8,11 +8,13 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // A storage over a file's mapping (plan 37, W3): a weight's stored bytes read where the file's pages lie, so the CPU's own
 // memory holds no copy of them (the system's page cache holds them once, shared with every reader of the file). Not
 // pooled and not counted in the CPU's memory use; released, it closes its mapping. A download or a copy out of it is
-// counted (MappedWeights), and a write into it makes the pages it touches private (the mapping is copy-on-write), counted
-// too.
+// counted (MappedWeights); a write into it is refused (the mapping is read-only: none of its pages is the process's).
 internal sealed class MappedStorage(CpuBackend backend, FileMapping mapping, int words) : Storage(backend, words)
 {
     public FileMapping Mapping { get; } = mapping;
+
+    // Its product's lane choices (CpuBackend.LanesOf), held by the weight as a CPU storage holds its own.
+    public ProductLanes? Lanes;
 }
 
 internal sealed partial class CpuBackend : IMappedStorageBackend
@@ -44,7 +46,7 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
 
     // Why the CPU copies a mapped weight (MappedWeights' reasons).
     private static readonly CopyReason s_downloaded = MappedWeights.Reason("downloaded (read whole, moved to another device)"),
-        s_cloned = MappedWeights.Reason("copied (cloned)"), s_writtenInPlace = MappedWeights.Reason("written in place (its pages made private)");
+        s_cloned = MappedWeights.Reason("copied (cloned)");
 
     // Words [offset, offset + destination.Length) of a mapped storage copied out of its mapping (the bytes past the
     // mapping's end, in its last word, read as zero), counted as a copy for `reason`.
@@ -58,16 +60,11 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
         MappedWeights.CountCopied(available, reason);
     }
 
-    // Words written into a mapped storage from `offset`: the pages they touch become the process's own (copy-on-write),
-    // counted as a copy; the file never changes.
-    private static void WriteIntoMapping(ReadOnlySpan<float> source, MappedStorage destination, int offset)
-    {
-        var bytes = MemoryMarshal.AsBytes(source);
-        long start = (long)offset * sizeof(float);
-        int fits = (int)Math.Clamp(destination.Mapping.Length - start, 0, bytes.Length);
-        bytes[..fits].CopyTo(destination.Mapping.WritableBytes(start, fits));
-        MappedWeights.CountCopied(fits, s_writtenInPlace);
-    }
+    // A write into a mapped storage: refused, the mapping is read-only (a loaded weight is never written in place; one a
+    // caller means to change is loaded into the CPU's memory: IDRAK_MAP_WEIGHTS=0).
+    private static void WriteIntoMapping(ReadOnlySpan<float> source, MappedStorage destination, int offset) =>
+        throw new NotSupportedException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{source.Length} words written from {offset} into a weight read in place from {destination.Mapping}: the mapping is read-only (ComputeResources.MapWeights, IDRAK_MAP_WEIGHTS=0, keeps loaded weights in the CPU's memory)."));
 
     // Closes a mapped storage's mapping when it is released for good (it holds none of the CPU's memory).
     private static void ReleaseMapping(MappedStorage storage)

@@ -553,6 +553,15 @@ public static class ComputeResources
     public static bool OffloadToHostMemory { get; set; } = Environment.GetEnvironmentVariable("IDRAK_OFFLOAD") is "1" or "true";
 
     /// <summary>
+    /// Whether a checkpoint's projection weights a load keeps in system memory (the CPU's layers, a mixture's experts kept
+    /// off the device) are held where the file lies, mapped read-only, where the store maps them and the CPU's products
+    /// read their type in place: the system's page cache holds their pages once, gives them back under pressure and reads
+    /// them again from the file, so they take none of the process's own memory. On by default; IDRAK_MAP_WEIGHTS=0 (or
+    /// off, false, no) copies them into the CPU's memory instead.
+    /// </summary>
+    public static bool MapWeights { get; set; } = !SwitchedOff(Environment.GetEnvironmentVariable("IDRAK_MAP_WEIGHTS"));
+
+    /// <summary>
     /// The size of the chunks a device places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and
     /// attention caches), so the driver's page rounding of each block (a block of a page and a little more takes two
     /// pages) is paid once a chunk. Null (the default): 32 of the device's allocation pages, as its driver reports them; 0:

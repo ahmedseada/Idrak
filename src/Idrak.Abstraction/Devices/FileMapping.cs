@@ -7,10 +7,11 @@ using System.IO.MemoryMappedFiles;
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// A range of a file mapped into the process copy-on-write (plan 37, W3): the operating system's page cache holds the
+/// A range of a file mapped into the process read-only (plan 37, W3): the operating system's page cache holds the
 /// file's pages once and the process reads them in place, so weights read from a checkpoint this way are not copied a
-/// second time into memory. A write to the range (nothing in the library writes a mapped weight) makes a private copy of
-/// the pages it touches and never reaches the file. A file is mapped once by its reader (<see cref="Open"/>: a checkpoint's
+/// second time into memory, and none of its pages is charged to the process's commit (a copy-on-write view is charged whole
+/// as it is mapped). Nothing writes a range: a storage over one refuses a write (the library writes no loaded weight in
+/// place). A file is mapped once by its reader (<see cref="Open"/>: a checkpoint's
 /// ranges each a view of it) or once for a range alone (<see cref="Map"/>); each range is a view of its own, and the file is
 /// closed when its reader and its last range are disposed.
 /// </summary>
@@ -27,7 +28,7 @@ public sealed unsafe class FileMapping : IDisposable
     private FileMapping(SharedFile file, string path, long offset, long length)
     {
         (_file, Path, Offset, Length) = (file, path, offset, length);
-        _view = file.Map.CreateViewAccessor(offset, length, MemoryMappedFileAccess.CopyOnWrite);
+        _view = file.Map.CreateViewAccessor(offset, length, MemoryMappedFileAccess.Read);
         try
         {
             byte* start = null;
@@ -42,7 +43,7 @@ public sealed unsafe class FileMapping : IDisposable
     }
 
     /// <summary>
-    /// Maps <paramref name="length"/> bytes of <paramref name="path"/> from <paramref name="offset"/> copy-on-write.
+    /// Maps <paramref name="length"/> bytes of <paramref name="path"/> from <paramref name="offset"/> read-only.
     /// </summary>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The range is empty or reaches past the file's end.</exception>
@@ -54,7 +55,7 @@ public sealed unsafe class FileMapping : IDisposable
     }
 
     /// <summary>
-    /// Maps <paramref name="path"/> copy-on-write for its ranges (<see cref="MappedFileReader.Map"/>), its reader's: the file is
+    /// Maps <paramref name="path"/> read-only for its ranges (<see cref="MappedFileReader.Map"/>), its reader's: the file is
     /// closed when the reader and every range are disposed.
     /// </summary>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
@@ -113,8 +114,20 @@ public sealed unsafe class FileMapping : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">The bytes are not within the range.</exception>
     public ReadOnlySpan<byte> Bytes(long start, int count) => new(At(start, count), count);
 
-    // The same bytes, writable: a write makes the pages it touches private (copy-on-write), never reaching the file.
-    internal Span<byte> WritableBytes(long start, int count) => new(At(start, count), count);
+    // The range's first byte, valid until the mapping is disposed: a kernel reading it in place (the CPU's lanes over a
+    // MappedStorage, which holds the mapping).
+    internal byte* Pointer
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return _pointer;
+        }
+    }
+
+    // No write reaches a mapped range: it is mapped read-only, so the system charges none of its pages to the process's
+    // commit (a copy-on-write view is charged whole as it is mapped: a 17 GB checkpoint's weights took 19 GB of commit, the
+    // host's room a placement reads) and they stay the page cache's, given back under pressure and read again from the file.
 
     private byte* At(long start, int count)
     {
@@ -143,7 +156,7 @@ public sealed unsafe class FileMapping : IDisposable
     /// <inheritdoc />
     public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{Path} [{Offset}, +{Length})");
 
-    // A file mapped once (copy-on-write, opened for reading and shared with other readers), with its reader and ranges
+    // A file mapped once (read-only, opened for reading and shared with other readers), with its reader and ranges
     // counted.
     internal sealed class SharedFile(MemoryMappedFile map)
     {
@@ -155,12 +168,12 @@ public sealed unsafe class FileMapping : IDisposable
 
         public static SharedFile Open(string path)
         {
-            // Read access is all a copy-on-write mapping needs; others may read the file (the checkpoint's readers) and
+            // Read access is all a read-only mapping needs; others may read the file (the checkpoint's readers) and
             // delete or replace it (the mapping keeps its pages).
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.RandomAccess);
             try
             {
-                var file = new SharedFile(MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.CopyOnWrite, HandleInheritability.None, leaveOpen: false));
+                var file = new SharedFile(MemoryMappedFile.CreateFromFile(stream, null, 0, MemoryMappedFileAccess.Read, HandleInheritability.None, leaveOpen: false));
                 Interlocked.Increment(ref s_files);
                 return file;
             }
@@ -185,7 +198,7 @@ public sealed unsafe class FileMapping : IDisposable
 }
 
 /// <summary>
-/// A file mapped copy-on-write for its ranges (<see cref="FileMapping.Open"/>), held by its reader (a checkpoint's): each
+/// A file mapped read-only for its ranges (<see cref="FileMapping.Open"/>), held by its reader (a checkpoint's): each
 /// range a view of the one mapping. The file is closed when this and its last range are disposed.
 /// </summary>
 public sealed class MappedFileReader : IDisposable
@@ -201,7 +214,7 @@ public sealed class MappedFileReader : IDisposable
     /// <summary>The file's bytes when it was mapped.</summary>
     public long Length { get; }
 
-    /// <summary>Maps <paramref name="length"/> bytes from <paramref name="offset"/> copy-on-write.</summary>
+    /// <summary>Maps <paramref name="length"/> bytes from <paramref name="offset"/> read-only.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The range is empty or reaches past the file's end.</exception>
     /// <exception cref="IOException">The system refused to map it (the message says why).</exception>
     public FileMapping Map(long offset, long length)
