@@ -168,9 +168,27 @@ public sealed class KeyValuePages : IDisposable
                     table.Add(page);
                     parent = page;
                 }
+
+                // A model with per-sequence state starts at the last page that kept its state, or at none.
+                if (Stateful)
+                {
+                    int keep = table.Count;
+                    while (keep > 0 && table[keep - 1].States is null)
+                    {
+                        keep--;
+                    }
+
+                    foreach (var page in table.GetRange(keep, table.Count - keep))
+                    {
+                        page.Refs--;
+                    }
+
+                    table.RemoveRange(keep, table.Count - keep);
+                }
             }
 
-            context.AttachPages(this, table);
+            var last = table.Count > 0 ? table[^1] : null;
+            context.AttachPages(this, table, last?.StateOwners, last?.States);
         }
         catch
         {
@@ -219,6 +237,12 @@ public sealed class KeyValuePages : IDisposable
                     {
                         _roots.Add(page);
                     }
+                }
+
+                // The state after the page, where the context held it there (its snapshot at the page's end).
+                if (page.Published && page.States is null && context.StatesAt((p + 1) * PageTokens) is { } held)
+                {
+                    (page.StateOwners, page.States) = held;
                 }
 
                 page.Used = ++_clock;
@@ -458,7 +482,21 @@ public sealed class KeyValuePages : IDisposable
         }
 
         blocks.Clear();
+        foreach (var state in page.States ?? [])
+        {
+            state.Dispose();
+        }
+
+        (page.StateOwners, page.States) = (null, null);
     }
+
+    /// <summary>
+    /// Whether the models decoded from this pool keep per-sequence state (recurrent layers, <see cref="IStatefulModule"/>):
+    /// then a context opens only at a page whose state was kept with it (the pages' keys and values alone cannot start
+    /// the state), and publishing keeps each page's state where the context held a snapshot at its end. Set by the
+    /// caller that knows its model, and by a context of this pool when one of its layers makes its state.
+    /// </summary>
+    public bool Stateful { get; set; }
 
     // ids[start, start + count).
     private static int[] Slice(IReadOnlyList<int> ids, int start, int count)
@@ -520,6 +558,12 @@ public sealed class KeyValuePages : IDisposable
 
         // Its tokens once published (then never written again), else null.
         public int[]? Tokens { get; set; }
+
+        // The per-sequence state of the stateful layers after its last position (each owner's), once a context that
+        // published it held a snapshot there; null otherwise. Never written again; freed with the page.
+        public object[]? StateOwners { get; set; }
+
+        public SequenceState[]? States { get; set; }
 
         public bool Published => Tokens is not null;
 

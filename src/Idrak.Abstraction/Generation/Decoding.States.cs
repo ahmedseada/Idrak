@@ -32,10 +32,9 @@ public sealed partial class DecodingContext
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(specs);
-        if (_pagePool is not null && !_states.Contains(owner))
+        if (_pagePool is not null)
         {
-            // Shared pages hold the caches' positions only: a state would be read back from none of them.
-            throw new NotSupportedException("A context opened from shared key/value pages (KeyValuePages) keeps no per-sequence state: decode a model with recurrent layers without pages.");
+            _pagePool.Stateful = true;                                     // its contexts open only where a page kept the state
         }
 
         if (_states.TryGetValue(owner, out var state))
@@ -49,6 +48,12 @@ public sealed partial class DecodingContext
         }
 
         state = SequenceState.Create(specs, Batch, Device, provided);
+        // A context opened at shared pages starts its state from the one kept with them (the snapshot at its start).
+        if (_snapshots.Find(s => s.Length == Length) is { } start && Array.IndexOf(start.Owners, owner) is >= 0 and var at && SameSpecs(start.States[at].Specs, specs))
+        {
+            state.CopyFrom(start.States[at]);
+        }
+
         _states.Add(owner, state);
         return state;
     }
@@ -96,6 +101,36 @@ public sealed partial class DecodingContext
             }
 
             return bytes;
+        }
+    }
+
+    // Copies of every layer's state at `length` (now, or a snapshot's), for shared pages to keep (KeyValuePages.Publish);
+    // null where there is none there, or no layer keeps state.
+    internal (object[] Owners, SequenceState[] States)? StatesAt(int length)
+    {
+        if (_states.Count == 0)
+        {
+            return null;
+        }
+
+        using (Device.Backend.LongLivedAllocations())
+        {
+            if (length == Length && !InStep)
+            {
+                var owners = new object[_states.Count];
+                var copies = new SequenceState[_states.Count];
+                for (int i = 0; i < owners.Length; i++)
+                {
+                    owners[i] = _states.OwnerAt(i);
+                    copies[i] = _states.ValueAt(i).CopyTo(Device);
+                }
+
+                return (owners, copies);
+            }
+
+            return _snapshots.Find(s => s.Length == length) is { } snapshot && snapshot.Owners.Length == _states.Count
+                ? ([.. snapshot.Owners], [.. snapshot.States.Select(s => s.CopyTo(Device))])
+                : null;
         }
     }
 
@@ -281,8 +316,16 @@ public sealed partial class DecodingContext
     // The states rewound to `length` (Truncate): the snapshot kept there restored, the later ones forgotten.
     private void RewindStates(int length)
     {
-        if (_states.Count == 0 || length == Length)
+        if (length == Length)
         {
+            return;
+        }
+
+        if (_states.Count == 0)
+        {
+            // No layer made its state yet (a context opened at shared pages, cut back before its first step): the
+            // snapshots past the length go, as the positions do.
+            DropSnapshotsAfter(length);
             return;
         }
 
@@ -295,17 +338,19 @@ public sealed partial class DecodingContext
             }
         }
 
-        _snapshots.RemoveAll(s =>
-        {
-            if (s.Length <= length)
-            {
-                return false;
-            }
-
-            DisposeStates(s.States);
-            return true;
-        });
+        DropSnapshotsAfter(length);
     }
+
+    private void DropSnapshotsAfter(int length) => _snapshots.RemoveAll(s =>
+    {
+        if (s.Length <= length)
+        {
+            return false;
+        }
+
+        DisposeStates(s.States);
+        return true;
+    });
 
     // The states' rows gathered to `index` (a row per row of the batch: ReorderRows), the snapshots' too.
     private void ReorderStates(IReadOnlyList<int> sources)

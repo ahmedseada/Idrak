@@ -212,9 +212,16 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             pool = _pages;
         }
 
+        pool.Stateful |= StatefulModel;                                     // its contexts open where a page kept the state
         var context = pool.Open(capacity, ids, ids.Count - 1);
         return (context, ids.GetRange(0, context.Length));
     }
+
+    // Whether the model keeps per-sequence state (a recurrent layer: IStatefulModule), which shared pages keep beside
+    // their keys and values only where a snapshot was taken at a page's end.
+    private bool StatefulModel => _statefulModel ??= Model.Descendants().OfType<IStatefulModule>().Any();
+
+    private bool? _statefulModel;
 
     // The modules a prompt's pieces before the last run through (ForwardPieces): up to the last cached (attention) layer,
     // the norm and head after it skipped, their logits never sampled; 0 when the model has no cached layer (one pass).
@@ -1275,9 +1282,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     shared = decoding.SnapshotLengths.Where(l => l > 0 && l <= shared).DefaultIfEmpty(0).Max();
                 }
 
+                // Shared pages keep a stateful model's state only at a page's end where it was snapshotted: the prompt is fed
+                // to its last whole page's end first, the state kept there, then the rest.
+                int pageEnd = decoding.Pages is { } pagePool && StatefulModel ? history.Count / pagePool.PageTokens * pagePool.PageTokens : 0;
                 try
                 {
-                    bool reused = kept is not null && shared > 0 && shared <= decoding.Length;
+                    bool reused = kept is not null && (shared > 0 || pageEnd > 0) && shared <= decoding.Length;
                     var backend = Device.Backend;
                     backend.PassBegins(reused ? history.Count - shared : history.Count);  // a device re-timing a prompt's ties times it
                     try
@@ -1287,7 +1297,21 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                             using var noGrad = Autograd.NoGrad();
                             using var scope = new TensorScope();
                             decoding.Truncate(shared);
-                            sampler.Sample(Feed(history.Count - shared, shared));
+                            if (pageEnd > shared && pageEnd < history.Count)
+                            {
+                                using (var piece = TokenIds.Of(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(history)[shared..pageEnd], [1, pageEnd - shared], Device))
+                                {
+                                    Model.ForwardCached(piece, decoding);
+                                }
+
+                                decoding.Snapshot();
+                                sampler.Sample(Feed(history.Count - pageEnd, pageEnd));
+                            }
+                            else
+                            {
+                                sampler.Sample(Feed(history.Count - shared, shared));
+                            }
+
                             cachedTokens = shared;
                         }
                         else

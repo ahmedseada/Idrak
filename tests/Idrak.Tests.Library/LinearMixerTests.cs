@@ -17,6 +17,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] LinearMixerGroup =
     [
         ("linear attention: a hybrid decoder (linear-mixer layers between attention layers, an output gate on the attention, the D skip term, a convolution with its carry): its plain pass, its cached prompt and its token-by-token steps give the same logits; its blocks name their mixers (Attention refuses a linear block); its spec round-trips JSON; its memory counts the state apart from the cache; a generator reuses a shared prompt through the state's snapshot and answers as a fresh one does", HybridDecoderPaths),
+        ("linear attention: a hybrid decoder through shared pages (TextGenerator.SharePrefix): the state is kept beside the pages at a page's end, a prompt that starts alike opens there with that state and answers as a fresh generator does, pages are shared, and a page with no state kept is not opened at", HybridDecoderPages),
         ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
     ];
 
@@ -109,6 +110,30 @@ internal abstract partial class Tests
         var fresh = new TextGenerator(model, tokenizer, 64) { KeepCache = false };
         Check(fresh.Generate("hello there", greedy).Text == first && fresh.Generate("hello there friend", greedy).Text == second,
             $"a kept context's answers equal a fresh generator's ('{first}', '{second}')");
+    }
+
+    internal static void HybridDecoderPages(Device device)
+    {
+        var (tiny, tokenizer) = TinyLanguageModel(device, context: 64);
+        tiny.Dispose();
+        using var model = HybridSpec(tokenizer.VocabularySize).Build(null, new DecoderBuildOptions { Device = device, Seed = 7 });
+        model.Eval();
+        var greedy = new GenerationOptions { Temperature = 0f, TopK = 1, NumPredict = 5, Seed = 0 };
+        string[] prompts = ["the quick brown fox", "the quick brown dog", "the quick red fox jumps", "a different start"];
+        var fresh = new TextGenerator(model, tokenizer, 64) { KeepCache = false };
+        var expected = prompts.Select(p => fresh.Generate(p, greedy).Text).ToArray();
+        var shared = new TextGenerator(model, tokenizer, 64) { KeepCache = true, SharePrefix = true, PageTokens = 4 };
+        for (int i = 0; i < prompts.Length; i++)
+        {
+            var (text, _, stats) = shared.Generate(prompts[i], greedy);
+            Check(text == expected[i], $"through shared pages, prompt {i} ('{prompts[i]}') answers '{text}', a fresh generator '{expected[i]}'");
+            if (i == 1)
+            {
+                Check(stats.CachedTokens > 0, $"the second prompt opens at a shared page with its state ({stats.CachedTokens} positions read from the pages)");
+            }
+        }
+
+        Check(shared.PageStats is { Pages: > 0 }, "the pages are kept");
     }
 
     // ------------------------------------------------------------------ a plug-in's own token mixer

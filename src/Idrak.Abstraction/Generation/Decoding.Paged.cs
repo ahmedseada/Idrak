@@ -28,8 +28,9 @@ public sealed partial class DecodingContext
     /// <summary>The pages this context reads, in position order (0 for an unpaged context).</summary>
     public int PageCount => _pageTable?.Count ?? 0;
 
-    // Pages the context in `pool` with `table` read: it starts at their positions.
-    internal void AttachPages(KeyValuePages pool, List<KeyValuePages.Page> table)
+    // Pages the context in `pool` with `table` read: it starts at their positions, with the state kept with the last of
+    // them (`owners`, `states`: each stateful layer's after the last page, its own copies made here), or none.
+    internal void AttachPages(KeyValuePages pool, List<KeyValuePages.Page> table, object[]? owners = null, SequenceState[]? states = null)
     {
         if (_pagePool is not null || Length > 0 || _caches.Count > 0 || Batch != 1)
         {
@@ -39,6 +40,15 @@ public sealed partial class DecodingContext
         (_pagePool, _pageTable) = (pool, table);
         Length = table.Count * pool.PageTokens;
         Position.FillInPlace(Length);
+        if (owners is not null && states is not null && Length > 0)
+        {
+            // The state there as a snapshot at the start: each layer's state starts from it (StateFor), and Truncate can
+            // come back to it.
+            using (Device.Backend.LongLivedAllocations())
+            {
+                _snapshots.Add(new StateSnapshot(Length, [.. owners], [.. states.Select(s => s.CopyTo(Device))]));
+            }
+        }
     }
 
     // The pages this context reads in `pool`.
