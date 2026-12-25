@@ -334,8 +334,10 @@ internal sealed unsafe partial class CpuBackend
     /// lane by lane, 16 values a round in 256-bit vectors or 8 in 128-bit ones where the runtime accelerates them (the same
     /// operations on each lane, so the same bits; the vector paths setting's scalar loops convert a value at a time), the
     /// tail a value at a time. False where a value is a NaN (the halves then partly written: the caller's writer gives a
-    /// NaN's payload, over the whole row).
+    /// NaN's payload, over the whole row). Compiled optimized from its first call (a process's first prompt writes its
+    /// cache through it, where the first tier's vector operations are calls).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static bool HalvesOf(ReadOnlySpan<float> values, Span<ushort> halves)
     {
         int count = Math.Min(values.Length, halves.Length);

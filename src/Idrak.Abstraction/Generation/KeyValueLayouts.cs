@@ -341,8 +341,7 @@ public static class KeyValueLayouts
     // holding a NaN (whose payload the type's writer gives, over every byte of the row).
     private static bool HalvesWritten(IElementType row, ReadOnlySpan<float> values, Span<byte> stored)
     {
-        var d = row.Description;
-        if (row.Native != NativeKind.Float16 || d.Values != 1 || d.Bytes != 2 || stored.Length < 2 * values.Length)
+        if (!IsHalvesRow(row) || stored.Length < 2 * values.Length)
         {
             return false;
         }
@@ -362,6 +361,14 @@ public static class KeyValueLayouts
         }
 
         return true;
+    }
+
+    // Whether RoundRows writes `row`'s rows as float16 halves, a value to two bytes (HalvesWritten): a kernel that writes
+    // many rows asks once (CpuBackend.HalvesOf a row, RoundRows only for a row holding a NaN: the same bytes).
+    internal static bool IsHalvesRow(IElementType row)
+    {
+        var d = row.Description;
+        return row.Native == NativeKind.Float16 && d.Values == 1 && d.Bytes == 2;
     }
 
     /// <summary>
@@ -672,7 +679,7 @@ public static class KeyValueLayouts
     // A device without float16 kernels of its own (IHalfKeyValueBackend) holds the cache as stored rows of float16 values
     // (IStoredKeyValueLayout), written and attended over as the stored layouts are, by the kernels that read a cache as its
     // type stores it: the same values, a value to two bytes.
-    private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IStoredKeyValueLayout
+    private sealed class Float16Layout : KeyValueLayout, IRecordableLayout, ISlidingWindowLayout, IFusedWriteLayout, IStoredKeyValueLayout, IMergedHeadsLayout
     {
         public override string Name => "float16";
 
@@ -712,6 +719,12 @@ public static class KeyValueLayouts
 
         public Tensor? AttendVariant(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant) =>
             cache.Keys.Storage.Typed ? StoredF16.AttendVariant(q, cache, context, steps, scale, variant) : Kernels(q, cache, context, steps, scale, variant);
+
+        // Token-major output where the cache is rows of float16 values attended over by the float32 layout's paths (StoredF16:
+        // the float32 layout's tiled pass, the same values written where the output projection reads them, so no copy
+        // rearranges the heads after); a device's own float16 kernels write head-major (null: the caller merges the heads).
+        public Tensor? AttendMerged(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, int kvHeads, AttentionVariant variant) =>
+            cache.Keys.Storage.Typed ? StoredF16.AttendMerged(q, cache, context, steps, scale, kvHeads, variant) : null;
 
         private static Tensor Kernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant)
         {

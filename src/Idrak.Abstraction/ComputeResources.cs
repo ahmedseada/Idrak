@@ -170,6 +170,15 @@ public static class ComputeResources
     /// </summary>
     public static long? CpuPoolGiveBack { get; set; } = EnvironmentInt("IDRAK_CPU_POOL_GIVE_BACK_MB") is { } giveBack ? (long)giveBack << 20 : null;
 
+    /// <summary>
+    /// The most bytes of a typed key/value cache's rows (a float16 or other stored cache) the CPU widens into float32 at once
+    /// for a prompt's attention: the rows a call reads, widened once and read by every query of their head, a group of
+    /// heads at a time, as many as fit (one at least, whatever its rows take), so a prompt of any length reads them widened
+    /// and the buffer stays this size. Null (the default): the CPU's caches together as the machine reports them (its last
+    /// level and every core's L2). The results are the same at any size. IDRAK_CPU_WIDEN_MB sets it in MiB.
+    /// </summary>
+    public static long? CpuWidenedBytes { get; set; } = EnvironmentMebibytes("IDRAK_CPU_WIDEN_MB");
+
     /// <summary>Maximum bytes of tensor memory on each CUDA, Vulkan and HIP device (null = unlimited, up to what the card has). IDRAK_GPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? GpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_GPU_MEMORY_LIMIT_MB");
 

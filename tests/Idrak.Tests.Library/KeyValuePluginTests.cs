@@ -19,7 +19,7 @@ internal abstract partial class Tests
         ("kv float16: every path besides the lanes reads the cache as stored (the span kernels, tiled and generic): causal ranges with a window, a cap and a position bias, image spans (two tables, grouped heads, a cap, an empty range), decoding at head sizes the lanes do not take (80 to 600), against the float64 reference", KeyValueHalfSpans),
         ("kv float16: the layers attend over a float16 cache as stored, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and, with them off, the composed path; an image block in the prompt), and a position bias in both", KeyValueHalfLayers),
         ("kv cache: the CPU's decoding over runs of 64 positions (a key/value head's paired rows reading the keys once, the runs merged in order by their log-sum-exps) against the float64 reference within float32 arithmetic (1e-6 of the rms): positions on and around the runs' edges, one row a head and paired rows, two steps, a window with a soft-cap; the same bits run again and on one thread", CpuDecodeRuns),
-        ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs; rows of every length to 40, a NaN in each vector round and the tail); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read", CpuHalfCache),
+        ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs; rows of every length to 40, a NaN in each vector round and the tail); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read, widened a group of heads at a time (a head, two of three) the bits of all at once; a prompt's heads written token-major by the format (plain, and a window with a soft-cap) with the bits of its heads' own output; the fused heads' pass's rows (a NaN in one) the bytes of RoundRows", CpuHalfCache),
     ];
 
     // The CPU's decoding attention over runs of positions (CpuBackend.DecodeRuns) against the float64 reference
@@ -162,6 +162,7 @@ internal abstract partial class Tests
             (128, 2, 4, 2, 200, 256, 0, 0f, false),
             (128, 3, 2, 1, 500, 512, 192, 5f, false),
             (128, 2, 80, 40, 17, 64, 0, 0f, true),
+            (64, 3, 6, 3, 30, 64, 0, 0f, true),
         })
         {
             int rows = heads * rowsPerHead;
@@ -211,6 +212,26 @@ internal abstract partial class Tests
 
             Check(got.AsSpan().SequenceEqual(again), $"{what}: the same bits run again");
             Check(got.AsSpan().SequenceEqual(unwidened), $"{what}: the rows widened once a call give the bits of every unit's own read");
+
+            // The heads' rows widened a group at a time (ComputeResources.CpuWidenedBytes: a head, then two of three): the bits
+            // of all heads widened at once.
+            int widened = Math.Min(capacity, before + steps) - Math.Max(0, variant.Start(Math.Min(capacity, before + 1)));
+            var saved = ComputeResources.CpuWidenedBytes;
+            foreach (long bytes in heads > 2 ? new[] { 1L, 2L * 2 * widened * dim * sizeof(float) } : new[] { 1L })
+            {
+                float[] grouped;
+                ComputeResources.CpuWidenedBytes = bytes;
+                try
+                {
+                    grouped = Attend();
+                }
+                finally
+                {
+                    ComputeResources.CpuWidenedBytes = saved;
+                }
+
+                Check(got.AsSpan().SequenceEqual(grouped), $"{what}: the rows widened {(bytes == 1 ? "a head" : "two heads")} at a time give the bits of all at once");
+            }
             double own = RelativeRms(got, Reference(q, Halved(k), Halved(v), heads, rowsPerHead, steps, before, dim, scale, window, cap));
             Check(own <= 1e-6, $"{what}: {own:E2} from the float64 reference over the cache as stored");
             most = Math.Max(most, own);
@@ -218,6 +239,90 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"  {cases} float16 cache cases: at most {most:E2} of the rms from the float64 reference (bound 1e-6)"));
+
+        // A prompt over the CPU's float16 cache through the format's token-major pass (IMergedHeadsLayout: the float32
+        // layout's tiled pass over the rows as stored) against its heads' own output rearranged, plain and with a window and
+        // a soft-cap: the same bits, each query head's step at row s, columns (kv · group + g) · dim.
+        {
+            const int kvHeads = 2, group = 2, dim = 128, steps = 40, capacity = 64;
+            float scale = 1f / MathF.Sqrt(dim);
+            using var noGrad = Autograd.NoGrad();
+            using var context = new DecodingContext(device, 1, capacity, KeyValueLayouts.For(KeyValueFormat.Float16));
+            var cache = context.CacheFor(new object(), kvHeads, dim);
+            Check(cache.Keys.Storage.Typed && cache.MergedHeadsLayout is not null && cache.SlidingWindowLayout is not null,
+                "the CPU's float16 cache: rows of float16 values whose format writes a prompt's heads token-major");
+            using (var kt = Tensor.From(Spread(random, kvHeads * steps * dim, 1f), [kvHeads, steps, dim], device))
+            using (var vt = Tensor.From(Spread(random, kvHeads * steps * dim, 2f), [kvHeads, steps, dim], device))
+            {
+                cache.Layout.Write(kt, vt, cache, context.PositionOf(cache));
+            }
+
+            using var qt = Tensor.From(Spread(random, kvHeads * group * steps * dim, 1f), [kvHeads, group * steps, dim], device);
+            foreach (var variant in new[] { default, new AttentionVariant(16, 5f) })
+            {
+                using var heads = variant.IsPlain ? cache.Layout.Attend(qt, cache, context, steps, scale, decoderKernels: true)
+                    : cache.SlidingWindowLayout!.AttendVariant(qt, cache, context, steps, scale, variant)!;
+                using var merged = cache.MergedHeadsLayout!.AttendMerged(qt, cache, context, steps, scale, kvHeads, variant);
+                string what = $"a prompt of {steps} steps over the float16 cache{(variant.IsPlain ? "" : ", window 16, soft-cap 5")}";
+                Check(merged is not null && merged.Shape.SequenceEqual([1, steps, kvHeads * group * dim]), $"{what}: the heads written token-major");
+                float[] own = heads.ToArray(), rows = merged!.ToArray();
+                int differ = 0;
+                for (int kv = 0; kv < kvHeads; kv++)
+                {
+                    for (int g = 0; g < group; g++)
+                    {
+                        for (int s = 0; s < steps; s++)
+                        {
+                            for (int d = 0; d < dim; d++)
+                            {
+                                float a = own[((kv * group + g) * steps + s) * dim + d], b = rows[((s * kvHeads + kv) * group + g) * dim + d];
+                                differ += BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b) ? 0 : 1;
+                            }
+                        }
+                    }
+                }
+
+                Check(differ == 0, $"{what}: {differ} values written token-major differ from the heads' own output");
+            }
+        }
+
+        // The fused heads' pass into the float16 cache (NormRopeHeads: a row written by HalvesOf, the row type's checks once a
+        // call) with a NaN in a value row (that row through RoundRows, the type's writer): every key and value row the bytes
+        // RoundRows gives the pass's own float32 keys and values.
+        {
+            const int queryHeads = 4, kvHeads = 2, dim = 64, capacity = 8, slot = 3;
+            using var noGrad = Autograd.NoGrad();
+            using var cache = new KeyValueCache(kvHeads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+            float[] vs = Spread(random, kvHeads * dim, 1f);
+            vs[dim + 5] = float.NaN;
+            using var qt = Tensor.From(Spread(random, queryHeads * dim, 1f), [1, 1, queryHeads * dim], device);
+            using var kt = Tensor.From(Spread(random, kvHeads * dim, 3f), [1, 1, kvHeads * dim], device);
+            using var vt = Tensor.From(vs, [1, 1, kvHeads * dim], device);
+            using var gainQ = Tensor.From(Spread(random, dim, 1f), [dim], device);
+            using var gainK = Tensor.From(Spread(random, dim, 1f), [dim], device);
+            using var at = Tensor.From([(float)slot], [1], device);
+            using var yq = Tensor.Empty([1, queryHeads, 1, dim], device);
+            using var eq = Tensor.Empty([1, queryHeads, 1, dim], device);
+            using var ek = Tensor.Empty([1, kvHeads, 1, dim], device);
+            using var ev = Tensor.Empty([1, kvHeads, 1, dim], device);
+            Check(backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, 1, queryHeads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f, null, null,
+                null, 0, false, yq.Storage, cache.Keys.Storage, cache.Values.Storage, at.Storage, capacity, dim), "the heads' pass fused into the CPU's float16 cache");
+            Check(backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, 1, queryHeads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f, null, null,
+                null, 0, false, eq.Storage, ek.Storage, ev.Storage, null, 1, dim), "the heads' pass without a cache");
+            var expected = new byte[2 * dim];
+            foreach (var (name, tensor, given) in new[] { ("keys", cache.Keys, ek.ToArray()), ("values", cache.Values, ev.ToArray()) })
+            {
+                var words = new float[tensor.Storage.Length];
+                tensor.Backend.Download(tensor.Storage, words);
+                var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.AsSpan());
+                for (int h = 0; h < kvHeads; h++)
+                {
+                    KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, given.AsSpan(h * dim, dim), expected);
+                    Check(bytes.Slice((h * capacity + slot) * 2 * dim, 2 * dim).SequenceEqual(expected),
+                        $"the fused pass's float16 {name} row of head {h}{(name == "values" && h == 1 ? " (a NaN in it)" : "")}: the bytes of RoundRows over the pass's own float32 row");
+                }
+            }
+        }
     }
 
     internal const string KeyValuePluginName = "test-kv-scaled";

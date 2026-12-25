@@ -901,6 +901,10 @@ internal sealed unsafe partial class CpuBackend
         }
 
         long rowBytes = cacheType?.ByteCount(cols) ?? 0;
+
+        // A float16 cache's rows (KeyValueLayouts.IsHalvesRow, asked once a call): each written by HalvesOf straight from
+        // the staged row, RoundRows only for a row holding a NaN (RoundRows' own path for such a row: the same bytes).
+        bool halves = cacheType is not null && BitConverter.IsLittleEndian && Generation.KeyValueLayouts.IsHalvesRow(cacheType) && rowBytes == 2L * cols;
         fixed (float* pq = D(q), pk = D(k), pv = D(v), wgq = gainQ is null ? null : D(gainQ), wgk = gainK is null ? null : D(gainK),
             pc = half > 0 ? D(cos!) : null, ps = half > 0 ? D(sin!) : null, ppos = half > 0 ? D(positions!) : null, pyq = V(yq),
             pyk = cacheType is null ? V(yk) : D(yk), pyv = cacheType is null ? V(yv) : D(yv), pat = position is null ? null : D(position))
@@ -915,7 +919,7 @@ internal sealed unsafe partial class CpuBackend
             var reads = new HeadReads(new(q, 0, "NormRopeHeads"), new(k, 1, "NormRopeHeads"), new(v, 2, "NormRopeHeads"),
                 half > 0 ? new(cos!, 3, "NormRopeHeads") : default, half > 0 ? new(sin!, 4, "NormRopeHeads") : default);
             var run = new Heads(pq, pk, pv, epsQ, offsetQ, epsK, offsetK, pc, ps, half > 0 ? IndicesOf(positions!, ppos) : default, half, interleaved,
-                pyq, pyk, pyv, start, batch, steps, heads, kvHeads, cols, capacity, stride, reads, cacheType, rowBytes);
+                pyq, pyk, pyv, start, batch, steps, heads, kvHeads, cols, capacity, stride, reads, cacheType, rowBytes, halves);
 
             // The gains (a vector every head reads) where they lie: float32's own words, or gains kept as their checkpoint
             // stores them made float32 in registers where each norm's step uses them (WithVector), never read into a buffer;
@@ -938,15 +942,15 @@ internal sealed unsafe partial class CpuBackend
     }
 
     // NormRopeHeads' operands but its gains, run over the gains' reads (TGQ, TGK). cacheType: a cache of stored rows' type
-    // (rowBytes a row), or null for float32 words.
+    // (rowBytes a row), or null for float32 words; halves: its rows float16 halves (HalvesOf a row).
     private readonly struct Heads(float* q, float* k, float* v, float epsQ, float offsetQ, float epsK, float offsetK, float* cos, float* sin, Indices positions,
         int half, bool interleaved, float* yq, float* yk, float* yv, long start, int batch, int steps, int heads, int kvHeads, int cols, int capacity, int stride,
-        HeadReads reads, IElementType? cacheType, long rowBytes)
+        HeadReads reads, IElementType? cacheType, long rowBytes, bool halves)
     {
         public void Rows<TGQ, TGK>(TGQ gainQ, TGK gainK, bool norm) where TGQ : struct, IVectorRead where TGK : struct, IVectorRead
         {
             var kernel = new HeadRows<TGQ, TGK>(q, k, v, gainQ, gainK, norm, epsQ, offsetQ, epsK, offsetK, cos, sin, positions, half, interleaved, yq, yk, yv, start,
-                batch, steps, heads, kvHeads, cols, capacity, stride, reads, cacheType, rowBytes);
+                batch, steps, heads, kvHeads, cols, capacity, stride, reads, cacheType, rowBytes, halves);
             CpuBackend.Rows(CpuLaneSites.NormRopeHeads, kernel, batch * steps * (heads + 2 * kvHeads), cols);
         }
     }
@@ -984,7 +988,7 @@ internal sealed unsafe partial class CpuBackend
     // The gains (with `norm`) read through TGQ and TGK: float32's words where they lie, or gains kept as stored in registers.
     private struct HeadRows<TGQ, TGK>(float* q, float* k, float* v, TGQ gainQ, TGK gainK, bool norm, float epsQ, float offsetQ, float epsK, float offsetK, float* cos,
         float* sin, Indices positions, int half, bool interleaved, float* yq, float* yk, float* yv, long start, int batch, int steps, int heads, int kvHeads, int cols,
-        int capacity, int stride, HeadReads reads, IElementType? cacheType, long rowBytes) : IRowKernel where TGQ : struct, IVectorRead where TGK : struct, IVectorRead
+        int capacity, int stride, HeadReads reads, IElementType? cacheType, long rowBytes, bool halves) : IRowKernel where TGQ : struct, IVectorRead where TGK : struct, IVectorRead
     {
         private float* _yq = yq, _yk = yk, _yv = yv;
 
@@ -1009,14 +1013,19 @@ internal sealed unsafe partial class CpuBackend
             Turn<TV, TF>(worker, part, source, target, s);
         }
 
-        // A key or value row of a cache of stored rows: made in a buffer on the stack, then rounded once into its slot.
+        // A key or value row of a cache of stored rows: made in a buffer on the stack, then rounded once into its slot (a
+        // float16 cache's row by HalvesOf, the type's checks made once a call; a row holding a NaN, and any other type,
+        // by RoundRows).
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
         private readonly void RoundedRow<TV, TF>(CpuWorker worker, int part, float* source, long slot, int s) where TV : unmanaged where TF : struct, IFloats<TV>
         {
             float* staged = stackalloc float[cols];
             Turn<TV, TF>(worker, part, source, staged, s);
-            Generation.KeyValueLayouts.RoundRows(cacheType!, new ReadOnlySpan<float>(staged, cols),
-                new Span<byte>((byte*)(part == 1 ? _yk : _yv) + slot * rowBytes, checked((int)rowBytes)));
+            byte* into = (byte*)(part == 1 ? _yk : _yv) + slot * rowBytes;
+            if (!halves || !HalvesOf(new ReadOnlySpan<float>(staged, cols), new Span<ushort>(into, cols)))
+            {
+                Generation.KeyValueLayouts.RoundRows(cacheType!, new ReadOnlySpan<float>(staged, cols), new Span<byte>(into, checked((int)rowBytes)));
+            }
         }
 
         // The row of part `part` (0 a query, 1 a key, 2 a value) of step s from source into target: normalized with its gain
