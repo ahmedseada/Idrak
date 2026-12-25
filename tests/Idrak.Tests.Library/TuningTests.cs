@@ -20,6 +20,7 @@ internal abstract partial class Tests
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
         ("tuning: a decoding step's set whose step time jumps inside it (a device leaving a low clock state after an idle gap) starts its chunks over: StepRetimes.Drift (each chunk its faster half, the most one lane's two chunks lie apart) past ComputeResources.StepDrift restarts the set, at most ComputeResources.StepRestarts times, and the lanes are decided on chunks of one speed (the composition that won on the jump loses to the faster fused pass); with no restarts the jump decides; an even drift and a chunk's slow half restart nothing; the settings refuse values out of range", TuneStepDrift),
         ("tuning: the kernel generators' digest in the CUDA and HIP tuning identities (TuningCache.GeneratorDigest): the same in every call and every run of a build, made from the generators' code (CpuCode: each reached method's IL with its tokens taken as what they name: no token value, address or time stamp), another for another set of generators, and LibraryBuild names it beside the main kernels' hash, so an uncommitted build whose per-type kernels changed reads no choice measured with the others", TuneGeneratorDigest),
+        ("tuning: the Vulkan kernel generators' digest in the kernel choices' prefix (VulkanBackend.GeneratorDigest: 16 hex digits, the same in every call, another set of generators another), and the shared cache file keeps a device's kernel choices for IDRAK_VULKAN_TUNING_KEEP builds (the running build's and the newest others by their latest line; lines from before fingerprints count as one build), other devices' lines and the runtime's choices as they are", TuneVulkanBuilds),
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
@@ -1299,6 +1300,42 @@ internal abstract partial class Tests
     }
 
     // Pure (no device): the kernel generators' digest (TuningCache.GeneratorDigest) the CUDA and HIP tuning identities hold.
+    // Pure (no device): the Vulkan kernel generators' digest (VulkanBackend.GeneratorDigest) in the kernel choices' prefix,
+    // and the shared file's builds of one device pruned to the newest few (VulkanBackend.PruneBuilds) on made-up lines.
+    internal static void TuneVulkanBuilds(Device device)
+    {
+        CpuOnly(device);
+        string digest = Idrak.Gpu.Vulkan.VulkanBackend.GeneratorDigest;
+        string builder = Idrak.Abstraction.Devices.Cpu.CpuCode.Of(typeof(Idrak.Gpu.Vulkan.KernelBuilder));
+        Console.WriteLine($"    Vulkan's generators {digest} (the SPIR-V builder's alone {builder})");
+        Check(digest.Length == 16 && digest.All(char.IsAsciiHexDigit) && Idrak.Gpu.Vulkan.VulkanBackend.GeneratorDigest == digest && builder != digest,
+            $"the generators' digest: 16 hex digits, the same in every call, another set's another ({digest}, {builder})");
+
+        const string Key = "dev1/driver/1/ac", Shape = "/w512/subgroups/v7/MatMul 0 1 2 3 0 0 0\t1\tA";
+        string a = new('a', 16), c = new('c', 16), d = new('d', 16), e = new('e', 16);
+        string[] lines =
+        [
+            Key + "/storage-memory/2\tmapped-cached\tA",                      // the runtime's: never pruned
+            "kernels/" + Key + Shape,                                          // stored before fingerprints were named
+            "kernels/" + Key + "/g" + a + Shape,
+            "kernels/dev2/driver/1/ac/g" + c + Shape,                           // another device's
+            "kernels/" + Key + "/g" + c + Shape,
+            "kernels/" + Key + "/g" + d + Shape,
+            "kernels/" + Key + "/g" + a + "/w512/subgroups/v7/open MatMul 0 1 2 3 0 0 0\t1,2 step - 0 0\tA",
+        ];
+        var builds = Idrak.Gpu.Vulkan.VulkanBackend.StoredBuilds(lines, Key);
+        Check(builds.SequenceEqual([a, d, c, ""]), $"the device's builds newest first by their latest line: {string.Join(" ", builds.Select(x => x.Length == 0 ? "(none)" : x[..1]))}");
+        var three = Idrak.Gpu.Vulkan.VulkanBackend.PruneBuilds(lines, Key, e, 3, out int dropped);
+        Check(dropped == 2 && three.Count == 5 && three[0] == lines[0] && three.Contains(lines[3]) && three.Contains(lines[2]) && three.Contains(lines[5]) && three.Contains(lines[6])
+              && !three.Contains(lines[1]) && !three.Contains(lines[4]),
+            $"three builds kept, the running one's (new, no line yet) and the newest two: {dropped} lines out ({string.Join(" | ", three)})");
+        var two = Idrak.Gpu.Vulkan.VulkanBackend.PruneBuilds(lines, Key, c, 2, out dropped);
+        Check(dropped == 2 && two.Contains(lines[4]) && two.Contains(lines[2]) && two.Contains(lines[6]) && !two.Contains(lines[5]) && !two.Contains(lines[1]),
+            $"two builds kept, the running one's (an older line's) and the newest other: {dropped} lines out");
+        var one = Idrak.Gpu.Vulkan.VulkanBackend.PruneBuilds(lines, Key, d, 0, out dropped);
+        Check(dropped == 4 && one.SequenceEqual([lines[0], lines[3], lines[5]]), $"at least the running build's kept, other devices' and the runtime's lines as they are: {dropped} lines out");
+    }
+
     internal static void TuneGeneratorDigest(Device device)
     {
         CpuOnly(device);

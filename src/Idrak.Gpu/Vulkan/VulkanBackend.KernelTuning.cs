@@ -1333,13 +1333,148 @@ internal sealed unsafe partial class VulkanBackend
     // ------------------------------------------------------------------ the stored choices
 
     // The prefix of this device's kernel choices in the cache file: apart from the runtime's (which start with the
-    // device key), per device and driver, kernel width, reductions, the cooperative-matrix shape where the products use
-    // one (their candidates join the measurement, so choices stored without them are measured again), the features a
-    // lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's) and version of the
-    // kernels' variants.
+    // device key), per device and driver, the kernel generators' fingerprint (GeneratorDigest: a build whose kernels
+    // changed, committed or not, reads no choice measured with others), kernel width, reductions, the cooperative-matrix
+    // shape where the products use one (their candidates join the measurement, so choices stored without them are measured
+    // again), the features a lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's)
+    // and version of the kernels' variants.
     private string KernelTuningPrefix() =>
-        $"kernels/{TuningKey()}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}/" : "")}"
+        $"{KernelTuningBase(TuningKey())}g{GeneratorDigest}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}/" : "")}"
         + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(ulong)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
+
+    // What every kernel choice of the device `tuningKey` starts with, whatever build stored it.
+    private static string KernelTuningBase(string tuningKey) => $"kernels/{tuningKey}/";
+
+    // The kernel generators (the IL of their methods and of every method they reach in this namespace): the kernels'
+    // builders, the SPIR-V they write, the described types' readers and plans.
+    private static readonly Lazy<string> s_generatorDigest = new(() => Idrak.Abstraction.Devices.Cpu.CpuCode.Of(
+        typeof(VulkanKernels), typeof(KernelBuilder), typeof(SpirvModule), typeof(VulkanReader), typeof(VulkanTypePlan)));
+
+    /// <summary>
+    /// The fingerprint of the Vulkan kernel generators (Idrak.Abstraction's CpuCode, 16 hex digits, as CUDA's and HIP's
+    /// tuning identities hold theirs): it changes where the generators' code changes and nowhere else (the same in every run
+    /// of a build and for a rebuild of the same source). Made once a process, kept in the CPU's choices file for the modules'
+    /// builds.
+    /// </summary>
+    internal static string GeneratorDigest => s_generatorDigest.Value;
+
+    /// <summary>
+    /// The generator fingerprints whose kernel choices a device keeps in the shared cache file (IDRAK_VULKAN_TUNING_KEEP, 4
+    /// by default; at least 1, the running build's): the newest, by their latest line.
+    /// </summary>
+    internal static int KeptBuilds => PositiveSetting("IDRAK_VULKAN_TUNING_KEEP") ?? 4;
+
+    // The generator fingerprint a kernel choice's line names after `base` (16 hex digits after a "g"), or "" for a line
+    // written before fingerprints were named.
+    private static string DigestOfLine(string line, int from) =>
+        line.Length > from + 18 && line[from] == 'g' && line[from + 17] == '/' ? line.Substring(from + 1, 16) : "";
+
+    /// <summary>
+    /// The fingerprints the kernel choices of device <paramref name="tuningKey"/> in <paramref name="lines"/> were stored
+    /// under (DigestOfLine; "" for lines from before fingerprints were named), newest first: by each one's latest line.
+    /// </summary>
+    internal static List<string> StoredBuilds(IReadOnlyList<string> lines, string tuningKey)
+    {
+        string prefix = KernelTuningBase(tuningKey);
+        var builds = new List<(string Digest, int Latest)>();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (!lines[i].StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string digest = DigestOfLine(lines[i], prefix.Length);
+            int at = builds.FindIndex(b => b.Digest == digest);
+            if (at >= 0)
+            {
+                builds[at] = (digest, i);
+            }
+            else
+            {
+                builds.Add((digest, i));
+            }
+        }
+
+        builds.Sort((a, b) => b.Latest.CompareTo(a.Latest));
+        return [.. builds.Select(b => b.Digest)];
+    }
+
+    /// <summary>
+    /// <paramref name="lines"/> with the kernel choices of device <paramref name="tuningKey"/> kept for at most
+    /// <paramref name="keep"/> builds: <paramref name="current"/>'s and the newest others (StoredBuilds); every other line
+    /// (other devices', the runtime's choices) as it is, in its order. <paramref name="dropped"/>: the lines left out.
+    /// </summary>
+    internal static List<string> PruneBuilds(IReadOnlyList<string> lines, string tuningKey, string current, int keep, out int dropped)
+    {
+        string prefix = KernelTuningBase(tuningKey);
+        var kept = new List<string> { current };
+        foreach (string digest in StoredBuilds(lines, tuningKey))
+        {
+            if (kept.Count >= Math.Max(keep, 1))
+            {
+                break;
+            }
+
+            if (digest != current)
+            {
+                kept.Add(digest);
+            }
+        }
+
+        var result = new List<string>(lines.Count);
+        dropped = 0;
+        foreach (string line in lines)
+        {
+            if (line.StartsWith(prefix, StringComparison.Ordinal) && !kept.Contains(DigestOfLine(line, prefix.Length)))
+            {
+                dropped++;
+                continue;
+            }
+
+            result.Add(line);
+        }
+
+        return result;
+    }
+
+    // Leaves the kernel choices of this device in the cache file for KeptBuilds builds (this one's and the newest others),
+    // where `builds` (StoredBuilds of the file as read) holds more: the file rewritten under its lock (another process's
+    // merge waits), every other line kept. Best effort: a busy or read-only file is left as it is.
+    private void PruneStoredBuilds(string path, List<string> builds)
+    {
+        int keep = Math.Max(KeptBuilds, 1), stored = builds.Count + (builds.Contains(GeneratorDigest) ? 0 : 1);
+        if (stored <= keep)
+        {
+            return;
+        }
+
+        try
+        {
+            int dropped;
+            using (Idrak.Abstraction.Devices.TuningFiles.Lock(path))
+            {
+                var lines = PruneBuilds(File.ReadAllLines(path), TuningKey(), GeneratorDigest, keep, out dropped);
+                if (dropped == 0)
+                {
+                    return;
+                }
+
+                string temporary = $"{path}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}.tmp";
+                File.WriteAllLines(temporary, lines);
+                File.Move(temporary, path, overwrite: true);
+            }
+
+            if (LogTuning)
+            {
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"idrak tune: {Name}'s kernel choices of {stored - keep} older build(s) left out of {path} ({dropped} lines; the newest {keep} kept, IDRAK_VULKAN_TUNING_KEEP)"));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     // Reads the stored kernel choices ("prefix op variant a b c d e f", tab, value, tab, device name); `keepKnown`: only
     // those not known here (a cluster's rank 0 reading what others stored since). Unreadable files are ignored. Called
@@ -1355,7 +1490,13 @@ internal sealed unsafe partial class VulkanBackend
 
             string prefix = KernelTuningPrefix();
             _openTies = keepKnown ? _openTies : [];
-            foreach (string line in File.ReadLines(path))
+            var read = File.ReadAllLines(path);
+            if (!keepKnown)
+            {
+                PruneStoredBuilds(path, StoredBuilds(read, TuningKey()));    // older builds' choices of this device beyond the newest few
+            }
+
+            foreach (string line in read)
             {
                 string[] fields = line.Split('\t');
                 if (fields.Length < 2 || !fields[0].StartsWith(prefix, StringComparison.Ordinal))

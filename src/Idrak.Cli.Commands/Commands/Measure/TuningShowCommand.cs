@@ -230,7 +230,7 @@ internal sealed class TuningShowCommand : Command
     }
 
     // "key<TAB>value<TAB>device name": runtime choices keyed "device/driver/version/[power/]name", kernel choices
-    // "kernels/device/driver/version/[power/]width/reductions/[matrix shape/]version/op variant a b c d e f".
+    // "kernels/device/driver/version/[power/][g<generators' fingerprint>/]width/reductions/[matrix shape/]version/op variant a b c d e f".
     private static IEnumerable<Entry> ReadVulkan(string path)
     {
         foreach (string line in File.ReadLines(path))
