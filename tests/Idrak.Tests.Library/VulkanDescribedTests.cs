@@ -207,6 +207,7 @@ internal abstract partial class Tests
         ("vulkan described: every built-in type's rows (a table stored as the type, gathered through the described reader: rows of whole words and of any byte) equal the CPU's read of them", VulkanDescribedRows),
         ("vulkan described: every built-in type the device reads gives float64's stored product over the CPU's read of its rows (4 rows of x by 16 rows of the type, 256 values each or a whole pattern: each place of the rows lane and of its factored form (each chunk's factors once) within float32's rounding of the terms' magnitudes, the measured product within the proof's 0.04 of the outputs' rms; integer codes of 8 bits and more over values past ±1, so a 64-bit integer's high word and a code's every field count)", VulkanDescribedProducts),
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
+        ("vulkan described: an experts' lane whose pipeline the driver refuses (cooperative_matrix2's int8 lane over one expert's rows, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the experts' measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each row within the type's gate of the float64 product, nothing thrown, the refusal named", VulkanRefusedExpertLane),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
         ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads) its covering form (coop2cover: W's blocks that are not whole 16-byte words by the 16-byte words that cover them) and its wide form (coop2wide: two tiles of W's rows over two of x's, x in one stage); patterns of one and of several steps, rows and columns past whole tiles (W of 72 rows and of 73, whose rows' bytes may end inside a 16-byte word), an outlier row and a tiny row", VulkanCoop2PipedLanes),
@@ -751,6 +752,141 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"    {device}: the float16 lane ran for {ran.Count} types (ways each): {string.Join(", ", ran)}");
+    }
+
+    // A fresh backend whose experts' cooperative_matrix2 int8 lane is refused (VulkanBackend.RefuseKernels, read as a
+    // backend starts) measures Q4_K experts' products from nothing: nothing thrown, every row within the type's gate of the
+    // float64 product, the refusal among the backend's, the measured choice another lane. Then that lane stored as the
+    // shape's choice (as a process where it built leaves it): the products withdraw it, measure the rest under the same
+    // key and store another lane, again within the gate and nothing thrown.
+    internal static void VulkanRefusedExpertLane(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"Vulkan's own refusals (not on {device})");
+            return;
+        }
+
+        var type = Idrak.Types.Q4_K.Type;
+        const int Experts = 3, Rows = 40, Most = 27, N = 72, K = 512;
+        int[] offsets = [0, 13, 13, 40];
+        var shared = (VulkanBackend)device.Backend;
+        int[] lanes = shared.ExpertLanesForTests(type.Description, K);
+        if (shared.ExpertCoop2NameForTests(type.Description) is not { } refusedName || lanes.Length < 2 || !lanes.Contains(VulkanBackend.Coop2LaneForTests))
+        {
+            Skip($"{device}: no cooperative_matrix2 int8 lane among the experts' lanes at depth {K} ({lanes.Length} lanes)");
+            return;
+        }
+
+        var injected = VulkanBackend.RefuseKernels;
+        VulkanBackend.RefuseKernels = [refusedName];
+        var backend = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: true);
+        var random = new Random(61);
+        var made = new List<Storage>();
+        try
+        {
+            VulkanBackend.TuningCacheFile = null;                              // no choice read or written
+            backend.ForgetTuning();
+            var xs = Enumerable.Range(0, Rows * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            var xV = backend.Allocate(xs.Length, zeroed: false);
+            made.Add(xV);
+            backend.Upload(xs, xV);
+            var offV = backend.Allocate(Idrak.Abstraction.Types.I32.Type, offsets.Length, zeroed: false);
+            made.Add(offV);
+            backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(offsets.AsSpan()), offV);
+            var weightsV = new Storage[Experts];
+            var exact = new double[Rows * N];
+            for (int e = 0; e < Experts; e++)
+            {
+                long bytes = type.ByteCount((long)N * K);
+                var stored = new byte[(bytes + 3) / 4 * 4];
+                type.Write(Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray(), stored.AsSpan(0, (int)bytes));
+                weightsV[e] = backend.Allocate(type, (long)N * K, zeroed: false);
+                made.Add(weightsV[e]);
+                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), weightsV[e]);
+                var w = new double[(long)N * K];
+                type.Read(stored.AsSpan(0, (int)bytes), w);
+                for (int r = offsets[e]; r < offsets[e + 1]; r++)
+                {
+                    for (int c = 0; c < N; c++)
+                    {
+                        double sum = 0;
+                        for (int j = 0; j < K; j++)
+                        {
+                            sum += xs[r * K + j] * w[(long)c * K + j];
+                        }
+
+                        exact[r * N + c] = sum;
+                    }
+                }
+            }
+
+            var yV = backend.Allocate(Rows * N, zeroed: true);
+            made.Add(yV);
+            double gate = ProductPrecision.Gate(type.Description);
+
+            // The experts' products run once (y cleared first): what they threw, if anything, and the worst row's relative
+            // error against the float64 product.
+            (Exception? Thrown, double Worst) Run()
+            {
+                backend.Upload(new float[Rows * N], yV);
+                Exception? thrown = null;
+                try
+                {
+                    backend.ExpertStoredMatMul(xV, offV, weightsV, yV, Rows, Most, K, N);
+                }
+                catch (Exception e)
+                {
+                    thrown = e;
+                }
+
+                var got = new float[Rows * N];
+                backend.Download(yV, got);
+                double worst = 0;
+                for (int r = 0; r < Rows; r++)
+                {
+                    double err2 = 0, exact2 = 0;
+                    for (int c = 0; c < N; c++)
+                    {
+                        double d = got[r * N + c] - exact[r * N + c];
+                        (err2, exact2) = (err2 + d * d, exact2 + exact[r * N + c] * exact[r * N + c]);
+                    }
+
+                    worst = Math.Max(worst, exact2 > 0 ? Math.Sqrt(err2 / exact2) : err2 > 0 ? double.PositiveInfinity : 0);
+                }
+
+                return (thrown, worst);
+            }
+
+            var (thrown, worst) = Run();
+            Check(thrown is null, $"{device}: the experts' products with {refusedName} refused threw {thrown?.GetType().Name}: {thrown?.Message}");
+            Check(worst <= gate, $"{device}: the measured experts' products: a row's relative error {worst:E2} against the float64 product (the gate {gate:E2})");
+            Check(backend.RefusedKernels.Any(refusal => refusal.Kernel == refusedName), $"{device}: {refusedName} among the refused kernels ({string.Join(", ", backend.RefusedKernels.Select(refusal => refusal.Kernel))})");
+            var choice = backend.ExpertsChoiceForTests(type.Description, Most, N, K, Experts);
+            Check(choice is int chosen && (chosen & 0xFF) != VulkanBackend.Coop2LaneForTests, $"{device}: the measured choice ({choice?.ToString() ?? "none"}) a lane other than the refused one");
+
+            // The refused lane as the stored choice: withdrawn at its run, the rest measured under the same key.
+            Check(backend.StoreExpertsChoiceForTests(type.Description, Most, N, K, Experts, VulkanBackend.Coop2LaneForTests), $"{device}: the refused lane stored as the shape's choice");
+            long measured = backend.Measurements;
+            (thrown, worst) = Run();
+            Check(thrown is null, $"{device}: the experts' products with the refused lane as their stored choice threw {thrown?.GetType().Name}: {thrown?.Message}");
+            Check(worst <= gate, $"{device}: the experts' products after the stored lane's withdrawal: a row's relative error {worst:E2} against the float64 product (the gate {gate:E2})");
+            var again = backend.ExpertsChoiceForTests(type.Description, Most, N, K, Experts);
+            Check(again is int rechosen && (rechosen & 0xFF) != VulkanBackend.Coop2LaneForTests && backend.Measurements > measured,
+                $"{device}: the stored choice withdrawn and the shape measured again among the rest (choice {again?.ToString() ?? "none"}, {backend.Measurements - measured} measurements)");
+            Console.WriteLine($"    {device}: {refusedName} refused; the experts measured among the others (choice {choice}), the stored choice withdrawn and measured again (choice {again}); each row within the gate");
+        }
+        finally
+        {
+            foreach (var storage in made)
+            {
+                storage.Release();
+            }
+
+            VulkanBackend.RefuseKernels = injected;
+            VulkanBackend.UseDefaultTuningCacheFile();
+            backend.Dispose();
+        }
     }
 
     internal static void VulkanExpertLanes(Device device)

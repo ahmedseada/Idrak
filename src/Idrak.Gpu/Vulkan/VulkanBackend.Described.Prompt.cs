@@ -594,14 +594,14 @@ internal sealed unsafe partial class VulkanBackend
     // Whether `refused` is this backend's own refusal (the injection's or its driver's), not another backend's.
     private bool OwnRefusal(KernelUnavailableException refused) => refused.Refusal is { } refusal && ReferenceEquals(refusal.Owner, this);
 
-    // The prompt lanes this backend withdrew (a kernel one of them ran was refused here), by the type's prompt kernels (a
-    // device's, which its backends share): bit (lane - PromptTileLane) of each. Guarded by _refusing, looked up only once
-    // any is (_anyWithdrawn).
-    private readonly List<(PromptKernels Kernels, ulong Lanes)> _withdrawnLanes = [];
+    // The prompt lanes this backend withdrew (a kernel one of them ran was refused here), by the kernels they ran from (a
+    // type's prompt kernels, or its experts' kernels: a device's, which its backends share): bit (lane - PromptTileLane) of
+    // each. Guarded by _refusing, looked up only once any is (_anyWithdrawn).
+    private readonly List<(object Kernels, ulong Lanes)> _withdrawnLanes = [];
     private volatile bool _anyWithdrawn;
 
     // The lanes of `kernels` this backend withdrew (bits as AddPrompt's `offered`).
-    private ulong WithdrawnLanes(PromptKernels kernels)
+    private ulong WithdrawnLanes(object kernels)
     {
         if (!_anyWithdrawn)
         {
@@ -623,7 +623,7 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // Withdraws `choice`'s lane of `kernels` on this backend; false where it is withdrawn already (or not a prompt lane).
-    private bool WithdrawPromptLane(PromptKernels kernels, int choice)
+    private bool WithdrawPromptLane(object kernels, int choice)
     {
         int lane = LaneOf(choice);
         if ((uint)(lane - PromptTileLane) >= 64u)
@@ -656,7 +656,7 @@ internal sealed unsafe partial class VulkanBackend
 
     // Leaves this backend's withdrawn lanes of `kernels` out of `candidates` (AddPrompt's, in their order) and `offered`:
     // the count left.
-    private int LeaveWithdrawn(PromptKernels kernels, Span<int> candidates, ref ulong offered)
+    private int LeaveWithdrawn(object kernels, Span<int> candidates, ref ulong offered)
     {
         ulong withdrawn = WithdrawnLanes(kernels);
         if (withdrawn == 0)

@@ -114,7 +114,10 @@ internal sealed unsafe partial class VulkanBackend
         return true;
     }
 
-    // The experts' products by the measured lane; false where they do not run here.
+    // The experts' products by the measured lane; false where they do not run here. A lane whose kernel the driver refuses
+    // here (a choice stored where it built: VulkanBackend.Refusals.cs) is withdrawn on this backend, as the prompt's
+    // (PromptProduct), and the lane chosen again among the rest (measured where it can be), once a lane; the key counts
+    // every lane offered, so the new choice replaces the stored one.
     private bool StoredExperts(Storage x, Storage offsets, Storage[] weights, Storage y, int rows, int most, int k, int n)
     {
         if (!ExpertsTaken(x, offsets, weights, y, rows, most, k, n))
@@ -126,31 +129,83 @@ internal sealed unsafe partial class VulkanBackend
         var prompt = PromptOf(description)!;
         var grouped = Kept(VulkanTypePlan.Of(description)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt));
         Span<int> candidates = stackalloc int[PromptLanesMost];
-        int count = AddPrompt(prompt, k, candidates, out ulong offered, experts: true);
-        if (count == 0)
+        while (true)
+        {
+            int offeredCount = AddPrompt(prompt, k, candidates, out ulong offered, experts: true);
+            int count = LeaveWithdrawn(grouped, candidates[..offeredCount], ref offered);
+            if (count == 0)
+            {
+                return false;
+            }
+
+            int lane = candidates[0];
+            if (count > 1)
+            {
+                var key = ExpertsKey(description, most, n, k, offeredCount, weights.Length);
+                if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
+                {
+                    lane = candidates[0];
+                    if (CanTune)
+                    {
+                        lane = MeasureExperts(key, candidates[..count].ToArray(), prompt, grouped, x, offsets, weights, y, rows, most, k, n);
+                        ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
+                            $"described ({description.Values} values in {description.Bytes} bytes) {most}x{k}->{n}, {weights.Length} experts' products, at most {most} rows an expert"),
+                            $"{PromptName(lane, prompt)} (of {count} lanes)");
+                    }
+                }
+            }
+
+            try
+            {
+                return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n, most);
+            }
+            catch (KernelUnavailableException refused) when (OwnRefusal(refused))
+            {
+                if (!WithdrawPromptLane(grouped, lane))
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    // The experts' measured choice's key: the rows an expert takes at most (by class past a decoding step's), the shape, the
+    // lanes' count, the experts' and the description's number.
+    private static VulkanTuneKey ExpertsKey(TypeDescription description, int most, int n, int k, int count, int experts) =>
+        new(VulkanTuneOp.ProductRoute, 8000, most <= 8 ? most : TuneSizes.Class(most), n, k, count, experts, VulkanTypePlan.Of(description).KeyNumber);
+
+    /// <summary>Tests: the name of the experts' cooperative_matrix2 int8 lane's kernel of a description, or null where it is not made here.</summary>
+    internal string? ExpertCoop2NameForTests(TypeDescription description) =>
+        PromptOf(description) is { Any: true } prompt ? Kept(VulkanTypePlan.Of(description)).Form(VulkanForm.Experts, () => MakeExpertKernels(prompt)).Coop2?.Name : null;
+
+    /// <summary>Tests: the lanes the experts' products of depth <paramref name="k"/> are offered (withdrawn ones among them).</summary>
+    internal int[] ExpertLanesForTests(TypeDescription description, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        return PromptOf(description) is { Any: true } prompt ? candidates[..AddPrompt(prompt, k, candidates, experts: true)].ToArray() : [];
+    }
+
+    /// <summary>Tests: the cooperative_matrix2 int8 lane's number.</summary>
+    internal const int Coop2LaneForTests = Coop2Lane;
+
+    // Tests: the key of the experts' products of the shape (every lane offered counted), or null where fewer than two are.
+    private VulkanTuneKey? ExpertsKeyForTests(TypeDescription description, int most, int n, int k, int experts) =>
+        ExpertLanesForTests(description, k) is { Length: > 1 } lanes ? ExpertsKey(description, most, n, k, lanes.Length, experts) : null;
+
+    /// <summary>Tests: the measured choice of the experts' products of the shape, or null where none is known.</summary>
+    internal int? ExpertsChoiceForTests(TypeDescription description, int most, int n, int k, int experts) =>
+        ExpertsKeyForTests(description, most, n, k, experts) is { } key && TryTuned(key, out int choice) ? choice : null;
+
+    /// <summary>Tests: stores <paramref name="choice"/> as the measured choice of the experts' products of the shape; false where fewer than two lanes are offered.</summary>
+    internal bool StoreExpertsChoiceForTests(TypeDescription description, int most, int n, int k, int experts, int choice)
+    {
+        if (ExpertsKeyForTests(description, most, n, k, experts) is not { } key)
         {
             return false;
         }
 
-        int lane = candidates[0];
-        if (count > 1)
-        {
-            var key = new VulkanTuneKey(VulkanTuneOp.ProductRoute, 8000, most <= 8 ? most : TuneSizes.Class(most), n, k, count, weights.Length,
-                VulkanTypePlan.Of(description).KeyNumber);
-            if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
-            {
-                lane = candidates[0];
-                if (CanTune)
-                {
-                    lane = MeasureExperts(key, candidates[..count].ToArray(), prompt, grouped, x, offsets, weights, y, rows, most, k, n);
-                    ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
-                        $"described ({description.Values} values in {description.Bytes} bytes) {most}x{k}->{n}, {weights.Length} experts' products, at most {most} rows an expert"),
-                        $"{PromptName(lane, prompt)} (of {count} lanes)");
-                }
-            }
-        }
-
-        return RunExperts(lane, prompt, grouped, x, offsets, weights, y, rows, most, k, n, most);
+        SetTunedForTests(key, choice);
+        return true;
     }
 
     // Measures the lanes over the experts, y replaced by scratch. Kept apart so the usual calls make no closure. At most 8
