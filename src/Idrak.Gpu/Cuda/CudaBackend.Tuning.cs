@@ -73,6 +73,13 @@ internal enum TuneOp : byte
     /// type's key number; B the probe's size class in MiB; C the rows' size class).
     /// </summary>
     StoredRead,
+
+    /// <summary>
+    /// A linear attention's prompt chunk length (CudaBackend.LinearAttention.cs; variant: 3 for the delta rule, then the
+    /// gate's kind; A the heads, B the key dim, C the value dim, D the tokens' class, E the sequences' class, F the key heads
+    /// · 1024 + the value heads).
+    /// </summary>
+    LinearAttention,
 }
 
 /// <summary>
