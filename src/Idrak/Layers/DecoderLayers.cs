@@ -208,9 +208,33 @@ internal sealed class DecoderLayers
     /// to <paramref name="context"/>'s counterpart there; a layer not built yet is built where it then belongs. Counted as
     /// bus traffic (<see cref="OffloadTraffic.CountMoved"/>).
     /// </summary>
-    public void MoveTo(int deviceLayers, DecodingContext? context)
+    public void MoveTo(int deviceLayers, DecodingContext? context) => Move(deviceLayers, context);
+
+    /// <summary>
+    /// A run that met a shortage of the device's memory (a prompt's pass): the last <paramref name="layers"/> of the
+    /// device's layers given back to the host with their caches in <paramref name="context"/>, where the layers follow the
+    /// memory (<see cref="Follows"/>); their bytes join the working memory the layers follow it with, so a step boundary
+    /// does not bring them back while the run's need stands. Returns the layers given back and their bytes (none where
+    /// the layers stay, or the device holds none).
+    /// </summary>
+    public (int Layers, long Bytes) GiveBack(int layers, DecodingContext? context)
+    {
+        if (Follows is not { } follows || Device == Host || DeviceLayers == 0 || layers <= 0)
+        {
+            return (0, 0);
+        }
+
+        int target = Math.Max(0, DeviceLayers - layers), given = DeviceLayers - target;
+        long bytes = Move(target, context);
+        Follows = (follows.Placement, follows.Request with { WorkingBytes = follows.Request.WorkingBytes + bytes });
+        return (given, bytes);
+    }
+
+    // MoveTo, returning the bytes moved (weights and caches).
+    private long Move(int deviceLayers, DecodingContext? context)
     {
         deviceLayers = Math.Clamp(deviceLayers, 0, Count);
+        long moved = 0;
         lock (_slots)
         {
             int from = Math.Min(DeviceLayers, deviceLayers), to = Math.Max(DeviceLayers, deviceLayers);
@@ -230,11 +254,14 @@ internal sealed class DecoderLayers
                 }
 
                 OffloadTraffic.CountMoved(bytes);
+                moved += bytes;
             }
 
             DeviceLayers = deviceLayers;
             Relink();
         }
+
+        return moved;
     }
 }
 

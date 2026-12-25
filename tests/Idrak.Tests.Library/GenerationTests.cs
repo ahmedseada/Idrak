@@ -27,9 +27,111 @@ internal abstract partial class Tests
         ("generation: a windowed decoder generating far past its window with sliding windows' caches gives the texts of caches holding the whole reply (one row through recorded steps, a batch of two)", SlidingWindowGeneration),
         ("generation: ReuseDecoding keeps the decoding context, sampler and recorded step between generations (the same objects while the size and sampling match, new ones otherwise, no sampler without a seed) and every text is a fresh generator's; ReleaseCache frees them", DecodingReuse),
         ("generation: the prompt's pass (its rows, pieces and piece size) and each decoding chunk reach telemetry's Stages level from one prompt and from a batch (GenerateBatch), nothing waited for", GenerationStagesReported),
+        ("generation: a prompt's pass that meets a shortage of the device's memory makes room and runs again: layers that follow the memory go back to the host (each give-back said to the telemetry), layers that stay take smaller pieces down to the least, and a pass nothing saves fails saying what was tried; a placement counts a pass at the least piece", PromptPassShortage),
         ("generation: a long prompt's pass in pieces (PrefillChunk) gives one pass's last logits within float rounding, its cache length and its greedy tokens: one row, after a kept cache's prefix, with sliding windows' caches, and rows of different lengths padded on the left (row starts)", PrefillInPieces),
         ("generation: the sampler is as wide as the model's logits: a tokenizer with ids added past the model's vocabulary generates the model's own tokens (one prompt, a batch, a reused decoding), never an added id; a tokenizer with fewer ids than the model's logits is refused naming both sizes", SamplerWidthIsTheModels),
     ];
+
+    // A prompt's pass that meets a shortage of the device's memory (its limit set just above what the model holds, so the
+    // pass's cache and activations do not fit): with layers that follow the memory, layers go back to the host (1, 2, 4,
+    // ... each said to the telemetry) until the pass fits, and the generation ends as it does with no limit; with layers
+    // that stay, pieces half the size, down to the least; and where nothing makes room, the failure says what was tried.
+    // A placement counts a prompt's pass at the least piece beside the weights.
+    internal static void PromptPassShortage(Device device)
+    {
+        var letters = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .,");
+        var spec = new DecoderSpec
+        {
+            Vocabulary = letters.VocabularySize, Dim = 128, Layers = 6, Heads = 4, KvHeads = 2, HeadDim = 32, FfDim = 512, MaxPositions = 1024,
+            Rope = new RopeSettings(10000f),
+        };
+        var request = Idrak.Models.AutoWeights.PlacementRequest(spec, 1024, device, null, null);
+        Check(request.WorkingBytes >= Idrak.Models.AutoWeights.PassBytes(spec, TextGenerator.LeastPiece(null)) && Idrak.Models.AutoWeights.PassBytes(spec, 256)
+              == 256L * (4 * 32 + 2 * 2 * 32 + 2 * 512 + 4 * 128) * sizeof(float),
+            $"a placement's working memory ({request.WorkingBytes:N0} bytes) holds a prompt's pass at the least piece ({Idrak.Models.AutoWeights.PassBytes(spec, 256):N0} bytes for 256 positions)");
+        if (device.Type == DeviceType.Cpu)
+        {
+            Skip("the layers give back to the host from a device with memory of its own (CUDA, Vulkan, HIP); the placement's count was checked");
+            return;
+        }
+
+        string prompt = string.Concat(Enumerable.Repeat("the quick brown fox jumps over the lazy dog. ", 14));
+        var greedy = new GenerationOptions { Seed = 0, NumPredict = 8, Temperature = 1f, TopK = 1, RepeatPenalty = 1f, NumCtx = 1024 };
+        string expected;
+        int expectedTokens;
+        using (var plain = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 5 }))
+        {
+            var unlimited = new TextGenerator(plain, letters, 1024) { KeepCache = false }.Generate(prompt, greedy);
+            (expected, expectedTokens) = (unlimited.Text, unlimited.Stats.GeneratedTokens);
+        }
+
+        long? limit = ComputeResources.GpuMemoryLimit;
+        var seen = new Recoveries();
+        try
+        {
+            using var subscription = Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(seen);
+            using var following = spec.Build(null, new DecoderBuildOptions
+            {
+                Device = device, Seed = 5, HostDevice = Device.Cpu, FollowMemory = (new WeightPlacements.AutoPlacement(), request with { AvailableBytes = null }),
+            });
+            var layers = following.Descendants().OfType<DecoderBlock>().First().Layers ?? throw new InvalidOperationException("layers that follow the memory have their placement");
+            device.Backend.ReleaseCachedMemory();
+            ComputeResources.GpuMemoryLimit = device.Backend.GetMemoryUsage().InUse + (256L << 10);    // a quarter MiB beside the model
+            var reply = new TextGenerator(following, letters, 1024) { KeepCache = false }.Generate(prompt, greedy);
+            var given = seen.Seen.Where(e => e.Where == nameof(TextGenerator) && e.Policy == "give back layers").ToList();
+            Check(given.Count > 0 && layers.DeviceLayers < spec.Layers && given.All(e => e.Action.Contains("given back to the host", StringComparison.Ordinal)),
+                $"the pass met the limit and layers went back to the host until it fit ({string.Join(" | ", given.Select(e => e.Action))}); {layers.DeviceLayers} of {spec.Layers} left on {device}");
+            Check(given.Select(e => e.Attempt).SequenceEqual(Enumerable.Range(1, given.Count)), $"each give-back a further attempt: {string.Join(", ", given.Select(e => e.Attempt))}");
+            Check(reply.Stats.GeneratedTokens == expectedTokens,
+                $"the generation ends as without a limit ({reply.Stats.GeneratedTokens} tokens: '{reply.Text}', with no limit '{expected}')");
+
+            // Bounded: layers that follow the memory give back 1, 2, 4, ... until the device holds none, then (the piece at its
+            // least) nothing is left to make room with, and the failure says what was tried.
+            ComputeResources.GpuMemoryLimit = limit;
+            using var starved = spec.Build(null, new DecoderBuildOptions
+            {
+                Device = device, Seed = 5, HostDevice = Device.Cpu, FollowMemory = (new WeightPlacements.AutoPlacement(), request with { AvailableBytes = null }),
+            });
+            var starvedLayers = starved.Descendants().OfType<DecoderBlock>().First().Layers!;
+            var starving = new TextGenerator(starved, letters, 1024) { KeepCache = false };
+            using var starvedContext = new DecodingContext(device, 1, 700);
+            var fake = new ResourceLimitExceededException("Allocating 1,000 bytes on the device would exceed its memory limit of 10 bytes (0 in use). Raise the limit.");
+            var steps = new List<string>();
+            var left = new List<int>();
+            for (int attempt = 1; attempt <= spec.Layers + 1 && starving.MakeRoom(fake, starvedContext, 630, attempt, 256, true, greedy, steps) is not null; attempt++)
+            {
+                left.Add(starvedLayers.DeviceLayers);
+            }
+
+            string exhausted = starving.Exhausted(fake, 630, steps).Message;
+            Check(left.SequenceEqual([5, 3, 0]) && steps.Count == 3 && exhausted.Contains("still did not fit after", StringComparison.Ordinal)
+                  && exhausted.Contains(steps[^1], StringComparison.Ordinal) && exhausted.StartsWith(fake.Message, StringComparison.Ordinal),
+                $"bounded: the device's layers {string.Join(" -> ", left)} after each give-back, then nothing left to make room with; the failure: {exhausted}");
+
+            // Layers that stay on the device: pieces half the size, down to the least, then none.
+            using var staying = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 5 });
+            var generator = new TextGenerator(staying, letters, 1024) { KeepCache = false };
+            using var decoding = new DecodingContext(device, 1, 700);
+            var shortage = new ResourceLimitExceededException("Allocating 1,000 bytes on the device would exceed its memory limit of 10 bytes (0 in use). Raise the limit.");
+            var tried = new List<string>();
+            var halving = new List<int?>();
+            int piece = 630;
+            for (int attempt = 1; attempt <= 4; attempt++)
+            {
+                int? next = generator.MakeRoom(shortage, decoding, 630, attempt, piece, true, greedy with { PrefillMinChunk = 128 }, tried);
+                halving.Add(next);
+                piece = next ?? piece;
+            }
+
+            Check(halving.SequenceEqual([315, 158, 128, null]) && tried.All(t => t.Contains("in pieces of", StringComparison.Ordinal)) && tried.Count == 3
+                  && generator.MakeRoom(shortage, decoding, 630, 1, 630, false, greedy, []) is null,
+                $"layers that stay: pieces half the size down to the least, then none ({string.Join(", ", halving.Select(h => h?.ToString() ?? "none"))}); a set piece is kept");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+        }
+    }
 
     // A tokenizer with `extra` ids past `inner`'s (tokens added past the model's vocabulary, as Gemma 3's tokenizer has one
     // more than its model's 262,144 logits): encodes as `inner`, decodes an added id as "<added>".

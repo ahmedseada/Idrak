@@ -307,10 +307,63 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         }
 
         long room = (long)((free - CachesToCome(decoding, length)) * ComputeResources.WorkspaceShare);
-        int least = options.PrefillMinChunk > 0 ? options.PrefillMinChunk : PositionsVariable(GenerationOptions.PrefillMinChunkVariable) is int given and > 0 ? given
-            : GenerationOptions.DefaultPrefillMinChunk;
-        return PieceOf(room, decoding.Batch * PositionWidth * sizeof(float), least, length);
+        return PieceOf(room, decoding.Batch * PositionWidth * sizeof(float), LeastPiece(options), length);
     }
+
+    /// <summary>
+    /// The fewest positions a measured piece of a prompt's pass takes: <see cref="GenerationOptions.PrefillMinChunk"/> where
+    /// <paramref name="options"/> set it, else IDRAK_PREFILL_MIN_CHUNK, else <see cref="GenerationOptions.DefaultPrefillMinChunk"/>
+    /// (a placement counts a pass of this many positions beside the weights: AutoWeights.PassBytes).
+    /// </summary>
+    internal static int LeastPiece(GenerationOptions? options) =>
+        options is { PrefillMinChunk: > 0 } ? options.PrefillMinChunk
+        : PositionsVariable(GenerationOptions.PrefillMinChunkVariable) is int given and > 0 ? given
+        : GenerationOptions.DefaultPrefillMinChunk;
+
+    // A prompt's pass of `positions` positions that met a shortage of the device's memory (`error`, its `shortage`-th, from
+    // 1): room made for it to run again. The layers that follow the memory (PretrainedOptions.FollowMemory) give back to
+    // the host twice as many each time (1, 2, 4, ...: DecoderLayers.GiveBack, with their caches in `decoding`, their bytes
+    // kept as the run's working memory);
+    // once the device holds none of them, a pass whose pieces are measured at run time (`shrinks`: no PrefillChunk set,
+    // no images) takes pieces half the size, down to the least (LeastPiece). Each step said to the telemetry
+    // (OutOfMemoryRecovered) and added to `tried`. Bounded: each step gives back layers the device holds or halves a piece
+    // above the least, so a pass fails after at most as many steps as halve the device's layers and its piece. Returns the
+    // piece to run with, or null when no room is left to make (the failure is the caller's to throw).
+    internal int? MakeRoom(ResourceLimitExceededException error, DecodingContext decoding, int positions, int shortage, int piece, bool shrinks, GenerationOptions options, List<string> tried)
+    {
+        string failure = error.Message.Split(" (")[0];
+        void Said(string policy, string action, int pieces)
+        {
+            tried.Add(action);
+            Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new OutOfMemoryRecovered(nameof(TextGenerator), policy, $"{error.GetType().Name}: {failure}",
+                positions, pieces, shortage, Device.ToString(), action));
+        }
+
+        var layers = Model.Descendants().OfType<DecoderBlock>().Select(b => b.Layers).FirstOrDefault(l => l is { Follows: not null });
+        int giving = 1 << Math.Min(shortage - 1, 30);
+        if (layers is not null && layers.GiveBack(giving, decoding) is { Layers: > 0 } given)
+        {
+            Said("give back layers", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{given.Layers} layers given back to the host ({given.Bytes / 1e6:F0} MB, {layers.DeviceLayers} left on {Device}): a prompt's pass of {positions} positions needed more than {failure}"),
+                (positions + piece - 1) / Math.Max(1, piece));
+            return piece;
+        }
+
+        int least = LeastPiece(options), current = Math.Min(piece, positions);
+        if (shrinks && CachedLayers > 0 && current > least)
+        {
+            int half = Math.Max(least, (current + 1) / 2);
+            Said("smaller pieces", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"a prompt's pass of {positions} positions runs again in pieces of {half} (it met {failure})"), (positions + half - 1) / half);
+            return half;
+        }
+
+        return null;
+    }
+
+    // The failure of a prompt's pass that no room made could save: the device's own message, with what was tried.
+    internal ResourceLimitExceededException Exhausted(ResourceLimitExceededException error, int positions, List<string> tried) =>
+        new($"{error.Message} A prompt's pass of {positions} positions on {Device} still did not fit after: {string.Join("; ", tried)}.");
 
     // The positions per piece that `room` bytes hold at `perPosition` bytes a position: never fewer than `least` (each piece
     // is a pass through every layer: a pass per few positions would make a long prompt as many passes as positions), never
@@ -795,14 +848,40 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             backend.PassBegins(rows * promptLength);                         // a device re-timing a prompt's ties times the pass
             try
             {
-                if (prefillPiece < promptLength)
+                // A shortage of the device's memory makes room and runs the pass again (MakeRoom), from an empty cache.
+                var tried = new List<string>();
+                bool shrinks = images.Count == 0 && options.PrefillChunk == 0 && PrefillChunkVariable() == 0;
+                for (int shortage = 1; ; shortage++)
                 {
-                    logits = ForwardPieces(input, rows, promptLength, decoding, prefillPiece);
-                }
-                else
-                {
-                    using var ids = TokenIds.Of(input, [rows, promptLength], Device);
-                    logits = images.Count == 0 ? Model.ForwardCached(ids, decoding) : Model.ForwardCached(ids, images, imageInput!.Value.Attention, decoding);
+                    try
+                    {
+                        if (prefillPiece < promptLength)
+                        {
+                            logits = ForwardPieces(input, rows, promptLength, decoding, prefillPiece);
+                        }
+                        else
+                        {
+                            using var ids = TokenIds.Of(input, [rows, promptLength], Device);
+                            logits = images.Count == 0 ? Model.ForwardCached(ids, decoding) : Model.ForwardCached(ids, images, imageInput!.Value.Attention, decoding);
+                        }
+
+                        break;
+                    }
+                    catch (ResourceLimitExceededException error)
+                    {
+                        if (MakeRoom(error, decoding, promptLength, shortage, prefillPiece, shrinks, options, tried) is not { } next)
+                        {
+                            if (tried.Count == 0)
+                            {
+                                throw;
+                            }
+
+                            throw Exhausted(error, promptLength, tried);
+                        }
+
+                        prefillPiece = next;
+                        decoding.Reset();
+                    }
                 }
             }
             finally
@@ -1292,6 +1371,40 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     backend.PassBegins(reused ? history.Count - shared : history.Count);  // a device re-timing a prompt's ties times it
                     try
                     {
+                        // A shortage of the device's memory makes room and runs the pass again (MakeRoom): Prefill starts
+                        // from an empty cache, the kept prefix's pass from the shared prefix again.
+                        var tried = new List<string>();
+                        bool shrinks = options.UseCache && images.Count == 0 && options.PrefillChunk == 0 && PrefillChunkVariable() == 0;
+                        for (int shortage = 1; ; shortage++)
+                        {
+                            try
+                            {
+                                PromptPass();
+                                break;
+                            }
+                            catch (ResourceLimitExceededException error)
+                            {
+                                if (MakeRoom(error, decoding, history.Count, shortage, prefillPiece, shrinks, options, tried) is not { } next)
+                                {
+                                    if (tried.Count == 0)
+                                    {
+                                        throw;
+                                    }
+
+                                    throw Exhausted(error, history.Count, tried);
+                                }
+
+                                prefillPiece = next;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        backend.PassEnds();
+                    }
+
+                    void PromptPass()
+                    {
                         if (reused)
                         {
                             using var noGrad = Autograd.NoGrad();
@@ -1318,10 +1431,6 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                         {
                             Prefill(history.Count);
                         }
-                    }
-                    finally
-                    {
-                        backend.PassEnds();
                     }
 
                     sampler.Read(0, 1);

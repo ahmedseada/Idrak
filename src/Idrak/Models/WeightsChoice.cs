@@ -28,14 +28,30 @@ public static class AutoWeights
 
     /// <summary>
     /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every layer,
-    /// float32), a step's scores over the vocabulary, and <paramref name="headroom"/> of <paramref name="weightBytes"/>.
+    /// float32), a step's scores over the vocabulary, a prompt's pass at its least piece (<see cref="PassBytes"/>), and
+    /// <paramref name="headroom"/> of <paramref name="weightBytes"/>.
     /// </summary>
     public static long WorkingBytes(DecoderSpec spec, int context, long weightBytes, double headroom)
     {
         ArgumentNullException.ThrowIfNull(spec);
         long caches = 2L * spec.Layers * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
         long scores = 2L * spec.Vocabulary * sizeof(float);
-        return caches + scores + (long)(Math.Max(0, headroom) * weightBytes);
+        return caches + scores + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * weightBytes);
+    }
+
+    /// <summary>
+    /// The activations a prompt's pass of <paramref name="positions"/> positions holds at once in a layer of
+    /// <paramref name="spec"/> (float32): each position's query, keys and values, its attention's output, its feed-forward's
+    /// hidden values (gate and up; a mixture's routed and shared experts) and output, and its input twice (the residual
+    /// and its normalization), as the generator measures a piece's width. A run whose prompt is passed in pieces holds at
+    /// least one piece of the least size (<c>IDRAK_PREFILL_MIN_CHUNK</c>), so a placement leaves it room.
+    /// </summary>
+    public static long PassBytes(DecoderSpec spec, int positions)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        long hidden = spec.Experts > 0 ? (long)spec.ExpertsPerToken * spec.ExpertHidden + spec.SharedExpertFfDim : spec.FfDim;
+        long width = (long)spec.Heads * spec.HeadDim + 2L * spec.KvHeads * spec.HeadDim + 2 * hidden + 4L * spec.Dim;
+        return Math.Max(0, positions) * width * sizeof(float);
     }
 
     /// <summary>
@@ -72,7 +88,7 @@ public static class AutoWeights
             (types, layerBytes, fixedBytes, weights) = counted;
         }
 
-        long working = 2L * spec.Vocabulary * sizeof(float) + (long)(Math.Max(0, headroom) * weights);
+        long working = 2L * spec.Vocabulary * sizeof(float) + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * weights);
         return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null, types);
     }
 
