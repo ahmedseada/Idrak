@@ -629,8 +629,12 @@ public sealed class PretrainedModel : IDisposable
             && placedRequest.DeviceLayers is null && (options.FollowMemory ?? WeightPlacements.DefaultGrow);
         var lazyReader = lazy ? format.Open(folder) : null;
         var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) { Writes = options.Weights } : weights;
+        // A layer the device cannot hold as it is built goes to the host with those after it (DecoderBuilder): the plan then
+        // says the layers the device holds, and why.
+        (int Layers, string Why)? fell = null;
         var buildOptions = new DecoderBuildOptions { Device = buildDevice, DeviceLayers = plan is { Split: true } ? plan.DeviceLayers : null,
-            LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, MaxPositions = maxPositions };
+            LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, MaxPositions = maxPositions,
+            Fell = (layers, why) => fell = (layers, why) };
         long building = Stopwatch.GetTimestamp();
         var fileTime = reader.ReadTime;
         Sequential network;
@@ -723,6 +727,13 @@ public sealed class PretrainedModel : IDisposable
 
         model._loadBytes = reader.BytesRead;
         model._format = format;
+        if (fell is { } fallen)
+        {
+            var planned = plan ?? new WeightPlan(placement?.Name ?? WeightPlacements.Auto, spec.Layers, spec.Layers, false, "");
+            plan = planned with { DeviceLayers = fallen.Layers, Reason = $"{fallen.Layers} of {spec.Layers} layers on {placementTarget}, {spec.Layers - fallen.Layers} computed by the CPU: {fallen.Why}" };
+            notes.Add($"placement {plan}.");
+        }
+
         model.Placement = plan;
         model.ExpertPlacement = expertPlan;
         model._lazyReader = lazyReader;

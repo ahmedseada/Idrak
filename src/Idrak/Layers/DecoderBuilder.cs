@@ -353,6 +353,21 @@ public static class DecoderBuilder
             }
 
             Device Target(int i) => split && i >= deviceLayers ? hostDevice : mainDevice;
+
+            // The build never passes the device: a layer the placement put there whose weights do not fit as the device
+            // takes them (its driver's rounding, what else it holds) is made on the host instead, it and every layer after
+            // it, and the reason said (DecoderBuildOptions.Fell); the room the partial layer took is given back first.
+            bool canFall = hostDevice != mainDevice && !options.LazyLayers;
+            void FallToHost(int at, ResourceLimitExceededException full)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                mainDevice.Backend.ReleaseCachedMemory();                // the partial layer's blocks back to the driver
+                (deviceLayers, split) = (at, true);
+                options.Fell?.Invoke(at, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"layer {at} of {spec.Layers} did not fit {mainDevice} as it was built ({full.Message}); it and the {spec.Layers - at - 1} after it are computed by {hostDevice}"));
+            }
+
             var slots = new Module[spec.Layers];
             for (int i = 0; i < spec.Layers; i++)
             {
@@ -363,6 +378,18 @@ public static class DecoderBuilder
                     norms[i] = Normalization($"layers.{i}.attn_norm", spec.Dim);
                     device = outer;
                     slots[i] = new LazyLayer(i) { Name = $"layers.{i}" };
+                }
+                else if (canFall && Target(i) == mainDevice)
+                {
+                    try
+                    {
+                        slots[i] = MakeBlock(i, mainDevice);
+                    }
+                    catch (ResourceLimitExceededException full)
+                    {
+                        FallToHost(i, full);
+                        slots[i] = MakeBlock(i, hostDevice);
+                    }
                 }
                 else
                 {
@@ -376,10 +403,26 @@ public static class DecoderBuilder
             var norm = Normalization("norm", spec.Dim);
             norm.Name = "norm";
             created.Add(norm);
-            // A tied head reads the embedding table in place.
-            head ??= spec.TieEmbeddings
-                ? Linear.Tied(embedding, spec.HeadBias ? KeptVector("head.bias", spec.Vocabulary, () => new float[spec.Vocabulary]) : null)
-                : Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias);
+            // A tied head reads the embedding table in place. One that does not fit beside the device's layers takes the
+            // last of them to the host, one at a time, until it fits (none left: the device is full).
+            while (head is null)
+            {
+                try
+                {
+                    head = spec.TieEmbeddings
+                        ? Linear.Tied(embedding, spec.HeadBias ? KeptVector("head.bias", spec.Vocabulary, () => new float[spec.Vocabulary]) : null)
+                        : Projection("head", spec.Dim, spec.Vocabulary, spec.HeadBias);
+                }
+                catch (ResourceLimitExceededException full) when (canFall && deviceLayers > 0 && Target(deviceLayers - 1) == mainDevice)
+                {
+                    int last = deviceLayers - 1, at = created.IndexOf(slots[last]);
+                    slots[last].Dispose();                                 // its device memory given back, made again on the host
+                    FallToHost(last, full);
+                    slots[last] = MakeBlock(last, hostDevice);
+                    created[at] = slots[last];
+                }
+            }
+
             head.Name = "head";
             head.OutputSoftcap = spec.LogitSoftcap;
             created.Add(head);

@@ -207,6 +207,10 @@ public sealed record DecoderBuildOptions
     // sets it when the placement may move layers), or null: they stay where they are built.
     internal (IWeightPlacement Placement, WeightPlacementRequest Request)? FollowMemory { get; init; }
 
+    // What the build tells the load (PretrainedModel.Load's notes and placement): the device's layers left after one the
+    // device could not hold as it was built (made on the host with those after it), and why.
+    internal Action<int, string>? Fell { get; init; }
+
     /// <summary>
     /// Standard deviation of a normal initialization of every weight matrix and embedding table (biases zero, norm gains
     /// one), as GPT-2 and nanoGPT use (0.02). Null keeps the default (uniform Xavier weights, ±0.02 embeddings).

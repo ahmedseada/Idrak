@@ -23,8 +23,66 @@ internal abstract partial class Tests
         ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a CUDA or Vulkan device's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
         ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
+        ("weight placement: a build never passes the device: a layer the device cannot hold as it is built (a limit below the placement's count, every layer asked on the device) is made on the host with every layer after it, the reason said (DecoderBuildOptions.Fell), the device's bytes in use never past the limit, the logits the whole build's (bit for bit on the test device, the CPU's activations on CUDA and Vulkan)", PlacementBuildFalls),
         ("moe placement: the expert request counts a checkpoint's weights as held (each expert's matrices at their stored type, or at the type the weights are written as; the rest beside them so too), and a layer's bytes on the device beside the experts kept off it at that size (the float32 count it replaced left a layer nothing); without a checkpoint, float32", MoePlacementStoredBytes),
     ];
+
+    internal static void PlacementBuildFalls(Device device)
+    {
+        var target = PlacementDevice(device);
+        var spec = SmallSpec with { Layers = 6 };
+        var weights = new RandomWeights(91);
+        float[] Logits(Sequential model)
+        {
+            using var input = Tensor.From([2f, 9f, 14f], [1, 3], target);
+            using var scope = new TensorScope();
+            using (Autograd.NoGrad())
+            {
+                return model.Predict(input).ToArray();
+            }
+        }
+
+        long? limit = ComputeResources.GpuMemoryLimit;
+        try
+        {
+            // The whole build on the device, its bytes there measured.
+            ComputeResources.GpuMemoryLimit = null;
+            target.Backend.ReleaseCachedMemory();
+            long before = target.Backend.GetMemoryUsage().InUse;
+            float[] expected;
+            long whole;
+            using (var full = spec.Build(weights, new DecoderBuildOptions { Device = target }))
+            {
+                whole = target.Backend.GetMemoryUsage().InUse - before;
+                expected = Logits(full);
+            }
+
+            // A limit that holds about half of it, every layer asked on the device: the build falls to the host part way.
+            target.Backend.ReleaseCachedMemory();
+            long held = target.Backend.GetMemoryUsage().InUse;
+            ComputeResources.GpuMemoryLimit = held + whole / 2;
+            (int Layers, string Why)? fell = null;
+            using var built = spec.Build(weights, new DecoderBuildOptions { Device = target, DeviceLayers = spec.Layers, HostDevice = Device.Cpu, Fell = (l, w) => fell = (l, w) });
+            long peak = target.Backend.GetMemoryUsage().InUse;
+            var blocks = built.Descendants().OfType<DecoderBlock>().ToList();
+            int onDevice = blocks.Count(b => b.Parameters().All(p => p.Device == target)), onHost = blocks.Count(b => b.Parameters().All(p => p.Device == Device.Cpu));
+            Check(fell is { } f && f.Layers > 0 && f.Layers < spec.Layers && f.Why.Contains("did not fit", StringComparison.Ordinal) && onDevice == f.Layers && onHost == spec.Layers - f.Layers,
+                $"fell to the host: {(fell is { } g ? $"{g.Layers} of {spec.Layers} layers kept on {target} ({g.Why})" : "never")}; {onDevice} on the device, {onHost} on the host");
+            Check(peak <= ComputeResources.GpuMemoryLimit, $"the device's bytes in use within the limit: {peak} of {ComputeResources.GpuMemoryLimit}");
+            if (device.Type == DeviceType.Cpu)
+            {
+                Check(PlacementBits(Logits(built)).SequenceEqual(PlacementBits(expected)), "the fallen build's logits the whole build's bit for bit");
+            }
+            else
+            {
+                AssertClose(expected, Logits(built), 1e-4f, "the fallen build's logits the whole build's (the host's layers computed by the CPU)");
+            }
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+        }
+    }
 
     // A store of names, shapes and types alone: the requests read no value.
     private sealed class ShapesStore((string Name, int[] Shape, IElementType Type)[] tensors) : Idrak.Abstraction.Formats.ITensorStore
