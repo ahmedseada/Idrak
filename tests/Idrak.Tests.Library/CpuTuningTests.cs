@@ -13,6 +13,7 @@ internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CpuTuningGroup =
     [
+        ("cpu tuning: a decoding product's last round of tiles at half their width (CpuBackend.TailCut; IDRAK_CPU_HIDE's tiles.tail keeps them whole) gives the whole tiles' bits: every described lane over one row of x (q4_k, q6_k, q8_0, q4_0, iq2_xxs, bfloat16; widths of a few tiles and of many), a grouped product of three and a gate/up pair", CpuTailTileBits),
         ("cpu tuning: the formulas (the element-wise cut-over, the transpose tile) give the former constants on a 32 KiB L1 / 1 MiB L2 / 8-wide machine and scale with the reported caches", CpuTuningFormulas),
         ("cpu tuning: cut-overs, every vector path setting and one thread give the results of the fallback formulas, bit for bit", CpuTunedChoicesMatch),
         ("cpu tuning: a few rows of x by float32 rows as stored: the float32 product's lanes over [n, k] rows (its tiles, and its few-row kernel where it runs) and MatMul with B transposed give MatMul's bits over the weight transposed, and every other lane offered (the described lane's, and StoredMatMul's measured choice) the float64 sum within float32's rounding, for 1 to 9 rows, k and n off the kernels' steps, under every vector path setting and every width that runs, on one thread and with IDRAK_CPU_HIDE=rows.stream", CpuFloatRowsAsMatMul),
@@ -811,5 +812,93 @@ internal abstract partial class Tests
         var machine = CpuInfo.Current;
         Check(machine.LogicalProcessors == Environment.ProcessorCount && machine.PhysicalCores >= 1 && machine.PhysicalCores <= machine.LogicalProcessors
             && machine.VectorFloats == Vector<float>.Count && machine.L1 > 0 && machine.L2 > 0 && machine.CacheLine > 0, $"the machine's report: {machine}");
+    }
+
+    // The half-width last round against whole tiles to the end (TailTilesHidden), bit for bit: each lane of the described
+    // lane by DescribedRowLane, then the grouped pass (Linear.ForwardMany) and the gate/up pair (FeedForward) on the CPU.
+    internal static void CpuTailTileBits(Device device)
+    {
+        CpuOnly(device);
+        bool hidden = CpuRetimes.TailTilesHidden;
+        var random = new Random(53);
+        int runs = 0;
+        static bool Same(float[] a, float[] b) => System.Runtime.InteropServices.MemoryMarshal.AsBytes(a.AsSpan()).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(b.AsSpan()));
+        float[] Run(Func<float[]> make, bool whole)
+        {
+            CpuRetimes.TailTilesHidden = whole;
+            return make();
+        }
+
+        try
+        {
+            var types = new (string Name, Idrak.Abstraction.IElementType Type, int K)[]
+            {
+                ("q4_k", Idrak.Types.Q4_K.Type, 512), ("q6_k", Idrak.Types.Q6_K.Type, 768), ("q8_0", Idrak.Types.Q8_0.Type, 512), ("q4_0", Idrak.Types.Q4_0.Type, 320),
+                ("iq2_xxs", Idrak.Types.IQ2_XXS.Type, 512), ("bfloat16", Idrak.Abstraction.Types.BF16.Type, 520),
+            };
+            foreach (var (name, type, k) in types)
+            {
+                var d = type.Description!;
+                var lanes = CpuBackend.DescribedLanesOf(d, k);
+                foreach (int n in new[] { 37, 600 })
+                {
+                    var bytes = LaneBitsBytes(d, k, n, random);
+                    var words = new float[(bytes.Length + 3) / 4];
+                    Buffer.BlockCopy(bytes, 0, words, 0, bytes.Length);
+                    var x = LaneBitsValues(random, k);
+                    for (int lane = 0; lane < lanes.Count; lane++)
+                    {
+                        int at = lane;
+                        float[] Product()
+                        {
+                            var y = new float[n];
+                            CpuBackend.DescribedRowLane(at, d, words, words.Length, x, y, 1, n, k);
+                            return y;
+                        }
+
+                        Check(Same(Run(Product, true), Run(Product, false)), $"{name} [{k}, {n}], lane {lanes[lane]}: half-width last tiles change the bits");
+                        runs++;
+                    }
+                }
+            }
+
+            foreach (var type in new Idrak.Abstraction.IElementType[] { Idrak.Types.Q4_K.Type, Idrak.Types.Q8_0.Type })
+            {
+                const int Dim = 256, Hidden = 1040;
+                float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+                using var q = StoredLinear(type, Values(600 * Dim), 600, Dim, device);
+                using var kk = StoredLinear(type, Values(304 * Dim), 304, Dim, device);
+                using var v = StoredLinear(type, Values(304 * Dim), 304, Dim, device);
+                using var block = new FeedForward(StoredLinear(type, Values(Hidden * Dim), Hidden, Dim, device), StoredLinear(type, Values(Hidden * Dim), Hidden, Dim, device),
+                    StoredLinear(type, Values(Dim * Hidden), Dim, Hidden, device), FeedForwardActivation.Silu);
+                var input = Values(Dim);
+                float[] Grouped()
+                {
+                    using var noGrad = Autograd.NoGrad();
+                    using var scope = new TensorScope();
+                    var outputs = Linear.ForwardMany(Tensor.From(input, [1, 1, Dim], device), q, kk, v);
+                    return [.. outputs.SelectMany(o => o.ToArray())];
+                }
+
+                float[] Gated()
+                {
+                    using var noGrad = Autograd.NoGrad();
+                    using var scope = new TensorScope();
+                    return block.Forward(Tensor.From(input, [1, 1, Dim], device)).ToArray();
+                }
+
+                foreach (var (what, make) in new (string, Func<float[]>)[] { ("grouped q, k, v", Grouped), ("gate/up and down", Gated) })
+                {
+                    Check(Same(Run(make, true), Run(make, false)), $"{type.Name}, {what}: half-width last tiles change the bits");
+                    runs++;
+                }
+            }
+        }
+        finally
+        {
+            CpuRetimes.TailTilesHidden = hidden;
+        }
+
+        Console.WriteLine($"    {runs} products, each the whole tiles' bits");
     }
 }

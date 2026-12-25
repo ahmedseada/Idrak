@@ -57,6 +57,13 @@ internal static class CpuRetimes
     internal static bool RowsStreamHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "rows.stream");
 
     /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "tiles.tail" keeps a decoding product's tiles whole to the end of its call (as before), where
+    /// otherwise the last round of them (as many tiles as threads) is cut to half their width, so the call's last tiles end
+    /// closer together (CpuBackend.TailCut: the same bits).
+    /// </summary>
+    internal static bool TailTilesHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "tiles.tail");
+
+    /// <summary>
     /// Whether IDRAK_CPU_HIDE's "decode.runs" takes decoding attention's runs away (CpuBackend.DecodeRuns: each row's
     /// positions in runs, a unit a run, a head's paired rows reading the keys once): a row a unit then, as before.
     /// </summary>
@@ -106,9 +113,10 @@ internal static class CpuRetimes
         {
             if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.cold", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "decode.runs", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "decode.runs", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "tiles.tail", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs, tiles.tail)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

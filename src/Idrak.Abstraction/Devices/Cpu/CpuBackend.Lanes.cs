@@ -2915,10 +2915,12 @@ internal sealed partial class CpuBackend
             int n = gate.N, threads = Math.Max(1, ComputeResources.MaxCpuThreads);
             var (columns, rows) = TileShape<TF, TK>(format, m == 1 ? n : 2 * n, m, threads, Math.Max(1, gate.Lane.RowBytes));
             columns = Math.Clamp(m == 1 ? columns : (columns + 1) / 2, 1, n);
-            int rowBlocks = (m + rows - 1) / rows, tiles = (n + columns - 1) / columns * rowBlocks;
+            int rowBlocks = (m + rows - 1) / rows;
+            var cut = TailCut(n, columns, threads, m);                     // the last round in half-width tiles
+            int tiles = cut.Half > 0 ? TilesOf(n, columns, cut) : (n + columns - 1) / columns * rowBlocks;
             fixed (float* h = hidden)
             {
-                var body = new GatedTileRange<TF, TK>(format, activation, m, k, columns, rows, rowBlocks, gate, xg, up, xu, (nint)h);
+                var body = new GatedTileRange<TF, TK>(format, activation, m, k, columns, rows, rowBlocks, cut, gate, xg, up, xu, (nint)h);
                 CpuRanges.Run(tiles, 1, tiles, threads, ref body);                     // `body` is this frame's, on the stack
             }
         }
@@ -2932,11 +2934,11 @@ internal sealed partial class CpuBackend
         }
     }
 
-    // GatedMany's range: tile t is its column block t / rowBlocks and its block of rows of x t mod rowBlocks; the gate's and
-    // the up's outputs of it into the thread's room for the tile (a row of the tile's columns after another), then
-    // act(gate) · up of each into hidden (n a row) as they are there.
+    // GatedMany's range: tile t is its column block t / rowBlocks and its block of rows of x t mod rowBlocks (after its `cut`,
+    // TailCut, half as wide); the gate's and the up's outputs of it into the thread's room for the tile (a row of the tile's
+    // columns after another), then act(gate) · up of each into hidden (n a row) as they are there.
     private readonly unsafe struct GatedTileRange<TF, TK>(TF format, int activation, int m, int k, int columns, int rows, int rowBlocks,
-        RowPart gate, LaneInput xg, RowPart up, LaneInput xu, nint hidden) : IRangeBody
+        (int Full, int Half) cut, RowPart gate, LaneInput xg, RowPart up, LaneInput xu, nint hidden) : IRangeBody
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
         // (Its items need no worker's buffers.)
@@ -2954,8 +2956,9 @@ internal sealed partial class CpuBackend
                     float* g = both, u = both + room, h = (float*)hidden;
                     for (int t = from; t < to; t++)
                     {
-                        int j0 = t / rowBlocks * columns, i0 = t % rowBlocks * rows;
-                        int j1 = Math.Min(n, j0 + columns), i1 = Math.Min(m, i0 + rows), width = j1 - j0;
+                        var (j0, j1) = cut.Half > 0 ? TileColumns(t, n, columns, cut) : (t / rowBlocks * columns, Math.Min(n, t / rowBlocks * columns + columns));
+                        int i0 = cut.Half > 0 ? 0 : t % rowBlocks * rows;
+                        int i1 = Math.Min(m, i0 + rows), width = j1 - j0;
                         // (Output (i, c) of the tile at room[(i − i0) · width + c − j0].)
                         nint origin = (nint)i0 * width + j0;
                         FormatColumns<TF, TK>(format, gate, xg, k, j0, j1, i0, i1, g - origin, width);
@@ -3081,6 +3084,35 @@ internal sealed partial class CpuBackend
     private static int RowGroup(nint rowBytes, int columns, int groupBytes) =>
         (int)Math.Clamp(groupBytes / Math.Max(1, rowBytes), 1, Math.Clamp(columns, 1, MostGroupRows));
 
+    // The last round of a pass's tiles at half their width (IDRAK_CPU_HIDE's tiles.tail: whole tiles to the end): of a part of
+    // `n` columns in tiles of `columns`, those after the first Full are Half as wide, so the last tiles a call's threads
+    // take, whose run sets when the call ends (each thread done by a tile's time apart), take half as long. Only for one row
+    // of x (a decoding product's, its tiles one block of rows) on more than one thread: there an output's bits do not
+    // depend on its tile's width (each stored row's product made alone, each value's activation its own).
+    private static (int Full, int Half) TailCut(int n, int columns, int threads, int m)
+    {
+        int tiles = (n + columns - 1) / columns;
+        return CpuRetimes.TailTilesHidden || m != 1 || columns < 2 || threads <= 1 || tiles <= 1 ? (tiles, 0) : (Math.Max(0, tiles - threads), columns / 2);
+    }
+
+    // The tiles of a part of `n` columns in tiles of `columns` after its cut (TailCut).
+    private static int TilesOf(int n, int columns, (int Full, int Half) cut) =>
+        cut.Half == 0 ? (n + columns - 1) / columns : cut.Full + (n - cut.Full * columns + cut.Half - 1) / cut.Half;
+
+    // The columns [j0, j1) of tile `local` of a part of `n` columns in tiles of `columns` after its cut (TailCut), one block
+    // of rows.
+    private static (int J0, int J1) TileColumns(int local, int n, int columns, (int Full, int Half) cut)
+    {
+        if (cut.Half == 0 || local < cut.Full)
+        {
+            int j0 = local * columns;
+            return (j0, Math.Min(n, j0 + columns));
+        }
+
+        int h0 = cut.Full * columns + (local - cut.Full) * cut.Half;
+        return (h0, Math.Min(n, h0 + cut.Half));
+    }
+
     // The tiles of `parts` in one range over the threads (CpuRanges, a tile a chunk): columns and rows of x, each part's
     // tiles after the other's; each output its own product's, whichever thread runs it. One row of x: columns in whole cache
     // lines of y (the machine's line's floats), so tiles on other threads do not write into the same lines as each output
@@ -3096,20 +3128,27 @@ internal sealed partial class CpuBackend
 
         int threads = Math.Max(1, ComputeResources.MaxCpuThreads);
         var (columns, rows) = TileShape<TF, TK>(format, total, m, threads, Math.Max(1, parts[0].Lane.RowBytes));
-        int rowBlocks = (m + rows - 1) / rows;
-        int t1 = (parts[0].N + columns - 1) / columns * rowBlocks;
-        int t2 = parts.Length > 1 ? t1 + (parts[1].N + columns - 1) / columns * rowBlocks : t1;
-        int tiles = parts.Length > 2 ? t2 + (parts[2].N + columns - 1) / columns * rowBlocks : t2;
-        var body = new RowTileRange<TF, TK>(format, m, k, columns, rows, rowBlocks, t1, t2,
+        int rowBlocks = (m + rows - 1) / rows, last = parts.Length - 1;
+        var cut = TailCut(parts[last].N, columns, threads, m);           // the last part's last round in half-width tiles
+        Span<int> counts = stackalloc int[3];
+        for (int p = 0; p < parts.Length; p++)
+        {
+            counts[p] = p == last && cut.Half > 0 ? TilesOf(parts[p].N, columns, cut) : (parts[p].N + columns - 1) / columns * rowBlocks;
+        }
+
+        int t1 = counts[0];
+        int t2 = parts.Length > 1 ? t1 + counts[1] : t1;
+        int tiles = parts.Length > 2 ? t2 + counts[2] : t2;
+        var body = new RowTileRange<TF, TK>(format, m, k, columns, rows, rowBlocks, t1, t2, last, cut,
             parts[0], inputs[slots[0]], parts.Length > 1 ? parts[1] : default, parts.Length > 1 ? inputs[slots[1]] : default,
             parts.Length > 2 ? parts[2] : default, parts.Length > 2 ? inputs[slots[2]] : default);
         CpuRanges.Run(tiles, 1, tiles, threads, ref body);                             // `body` is this frame's, on the stack
     }
 
     // RowTiles' range: tile t of part p (its tiles from t_p) is its column block t / rowBlocks and its block of rows of x
-    // t mod rowBlocks, by the part's lane and that lane's x.
-    private readonly unsafe struct RowTileRange<TF, TK>(TF format, int m, int k, int columns, int rows, int rowBlocks, int t1, int t2,
-        RowPart p0, LaneInput x0, RowPart p1, LaneInput x1, RowPart p2, LaneInput x2) : IRangeBody
+    // t mod rowBlocks, by the part's lane and that lane's x; the last part's (`last`) after its `cut` (TailCut) half as wide.
+    private readonly unsafe struct RowTileRange<TF, TK>(TF format, int m, int k, int columns, int rows, int rowBlocks, int t1, int t2, int last,
+        (int Full, int Half) cut, RowPart p0, LaneInput x0, RowPart p1, LaneInput x1, RowPart p2, LaneInput x2) : IRangeBody
         where TF : struct, IRowFormat<TF, TK> where TK : struct, IRowKernels
     {
         // (Its items need no worker's buffers.)
@@ -3120,11 +3159,12 @@ internal sealed partial class CpuBackend
         {
             for (int t = from; t < to; t++)
             {
-                var (part, input, local) = t < t1 ? (p0, x0, t) : t < t2 ? (p1, x1, t - t1) : (p2, x2, t - t2);
-                int j0 = local / rowBlocks * columns, i0 = local % rowBlocks * rows;
+                var (part, input, local, p) = t < t1 ? (p0, x0, t, 0) : t < t2 ? (p1, x1, t - t1, 1) : (p2, x2, t - t2, 2);
+                var (j0, j1) = p == last && cut.Half > 0 ? TileColumns(local, part.N, columns, cut) : (local / rowBlocks * columns, Math.Min(part.N, local / rowBlocks * columns + columns));
+                int i0 = p == last && cut.Half > 0 ? 0 : local % rowBlocks * rows;
                 fixed (float* y = part.Y)
                 {
-                    FormatColumns<TF, TK>(format, part, input, k, j0, Math.Min(part.N, j0 + columns), i0, Math.Min(m, i0 + rows), y, part.N);
+                    FormatColumns<TF, TK>(format, part, input, k, j0, j1, i0, Math.Min(m, i0 + rows), y, part.N);
                 }
             }
         }
