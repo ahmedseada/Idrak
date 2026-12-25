@@ -19,6 +19,7 @@ internal abstract partial class Tests
         ("linear attention: a hybrid decoder (linear-mixer layers between attention layers, an output gate on the attention, the D skip term, a convolution with its carry): its plain pass, its cached prompt and its token-by-token steps give the same logits; its blocks name their mixers (Attention refuses a linear block); its spec round-trips JSON; its memory counts the state apart from the cache; a generator reuses a shared prompt through the state's snapshot and answers as a fresh one does", HybridDecoderPaths),
         ("linear attention: a hybrid decoder through shared pages (TextGenerator.SharePrefix): the state is kept beside the pages at a page's end, a prompt that starts alike opens there with that state and answers as a fresh generator does, pages are shared, and a page with no state kept is not opened at", HybridDecoderPages),
         ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
+        ("linear attention: a hybrid decoder with experts (the key heads tiled, the attention's gate in its query) on a device with memory of its own: a long prompt's logits, its plain pass and its cached prompt, with the experts held on the host (cold ones copied in, or computed by the CPU), with the layers split between the device and the host, with linear layers moved to the host between two steps of the prompt (DecoderLayers.MoveTo, as a placement that follows the memory moves them: the mixer's own tensors and its state with it), and the whole model moved to the host and back, those of every layer on the device", HybridExpertsPlacedApart),
     ];
 
     private static DecoderSpec HybridSpec(int vocabulary) => new()
@@ -36,6 +37,137 @@ internal abstract partial class Tests
         },
         LinearLayers = [true, false, true],
     };
+
+    // A hybrid decoder with experts in the form of a gated delta-rule model: three linear layers then an attention layer,
+    // fewer key heads than state heads shared in turn, the attention's output gate in its query, a shared expert.
+    private static DecoderSpec HybridExpertSpec() => new()
+    {
+        Vocabulary = 40, Dim = 24, Layers = 4, Heads = 4, KvHeads = 2, HeadDim = 6, FfDim = 32, MaxPositions = 256,
+        Rope = new RopeSettings(500f, 4, false), QkNorm = true, NormOffset = 1f, AttentionOutputGate = true, AttentionGateInQuery = true,
+        Experts = 8, ExpertsPerToken = 2, ExpertFfDim = 12, SharedExpertFfDim = 12, NormalizeTopK = true,
+        LinearMixer = new LinearMixerSpec
+        {
+            Shape = new LinearAttentionShape(4, 2, 4, 6, 6, "delta", "per-head", LinearQueryKeyNorm.L2, 1e-6f, 1f / MathF.Sqrt(6f)),
+            ConvWidth = 4,
+            GateSteps = [new("add-bias", "dt_bias"), new("softplus"), new("scale", Constant: -0.5f)],
+            Beta = true,
+            OutputNorm = LinearOutputNorm.GatedRms,
+            KeyHeadSharing = LinearHeadSharing.Tiled,
+        },
+        LinearLayers = [true, true, true, false],
+    };
+
+    internal static void HybridExpertsPlacedApart(Device device)
+    {
+        var target = PlacementDevice(device);
+        var spec = HybridExpertSpec();
+        float[] ids = [.. Enumerable.Range(0, 96).Select(i => (float)((i * 7 + 3) % spec.Vocabulary))];
+        float[] Logits(DecoderBuildOptions options, bool cached)
+        {
+            using var model = spec.Build(null, options with { Device = target, Seed = 11 });
+            model.Eval();
+            using var noGrad = Autograd.NoGrad();
+            using var scope = new TensorScope();
+            using var input = Tensor.From(ids, [1, ids.Length], target);
+            if (!cached)
+            {
+                return model.Forward(input).ToArray();
+            }
+
+            using var context = new DecodingContext(target, 1, spec.MaxPositions);
+            return model.ForwardCached(input, context).ToArray();
+        }
+
+        var expertsApart = new ExpertPlan("offload", true, 2, false, "the test's");
+        foreach (bool cached in new[] { false, true })
+        {
+            var expected = Logits(new DecoderBuildOptions(), cached);
+            foreach (var (what, options) in new (string, DecoderBuildOptions)[]
+                     {
+                         ("the experts held on the host, cold ones copied in", new DecoderBuildOptions { Experts = expertsApart, HostDevice = Device.Cpu }),
+                         ("the experts held on the host, cold ones computed by the CPU", new DecoderBuildOptions { Experts = expertsApart with { ColdOnCpu = true }, HostDevice = Device.Cpu }),
+                         ("the layers split, two on the device", new DecoderBuildOptions { DeviceLayers = 2, HostDevice = Device.Cpu }),
+                         ("the layers split and the experts held on the host", new DecoderBuildOptions { DeviceLayers = 2, Experts = expertsApart, HostDevice = Device.Cpu }),
+                     })
+            {
+                var got = Logits(options, cached);
+                double worst = expected.Zip(got, (a, b) => Math.Abs(a - b) / (1 + Math.Abs(a))).Max();
+                Check(got.Length == expected.Length && worst < 1e-5,
+                    $"{what}, {(cached ? "the cached prompt" : "the plain pass")} of {ids.Length} tokens on {target}: the logits of every layer on the device (largest relative difference {worst:G3})");
+            }
+        }
+
+        void Same(float[] expected, float[] got, string what)
+        {
+            double worst = expected.Zip(got, (a, b) => Math.Abs(a - b) / (1 + Math.Abs(a))).Max();
+            Check(got.Length == expected.Length && worst < 1e-5, $"{what}: the logits of every layer on the device (largest relative difference {worst:G3})");
+        }
+
+        // Linear layers moved to the host between two steps of the prompt, as a placement that follows the memory moves them,
+        // against every layer on the device fed the same two steps.
+        int half = ids.Length / 2;
+        float[] Halves(Sequential model, DecodingContext context, Action? between)
+        {
+            float[] Part(int from, int count)
+            {
+                using var scope = new TensorScope();
+                using var input = Tensor.From(ids[from..(from + count)], [1, count], target);
+                return model.ForwardCached(input, context).ToArray();
+            }
+
+            var first = Part(0, half);
+            between?.Invoke();
+            return [.. first, .. Part(half, ids.Length - half)];
+        }
+
+        float[] steps;
+        using (var resident = spec.Build(null, new DecoderBuildOptions { Device = target, Seed = 11 }))
+        using (Autograd.NoGrad())
+        using (var context = new DecodingContext(target, 1, spec.MaxPositions))
+        {
+            resident.Eval();
+            steps = Halves(resident, context, null);
+        }
+
+        using (var split = spec.Build(null, new DecoderBuildOptions { Device = target, Seed = 11, DeviceLayers = 3, HostDevice = Device.Cpu, Experts = expertsApart }))
+        using (Autograd.NoGrad())
+        using (var context = new DecodingContext(target, 1, spec.MaxPositions))
+        {
+            split.Eval();
+            var layers = split.Descendants().OfType<DecoderBlock>().First().Layers ?? throw new InvalidOperationException("a split build has its layers' placement");
+            var moved = Halves(split, context, () => layers.MoveTo(1, context));
+            Check(split.Descendants().OfType<LinearAttentionMixer>().Skip(1).All(m => m.Conv!.Device == Device.Cpu && m.Norm!.Device == Device.Cpu),
+                "the moved layers' mixers hold their own tensors on the host");
+            Same(steps, moved, $"layers 1 and 2 moved to the host after {half} of the prompt's tokens");
+        }
+
+        // The whole model moved to the host, and back: the host's logits those of the model built there, the device's again
+        // those of the model built on it.
+        float[] Plain(Sequential model, Device on)
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var scope = new TensorScope();
+            using var input = Tensor.From(ids, [1, ids.Length], on);
+            return model.Forward(input).ToArray();
+        }
+
+        var plain = Logits(new DecoderBuildOptions(), cached: false);
+        float[] host;
+        using (var built = spec.Build(null, new DecoderBuildOptions { Device = Device.Cpu, Seed = 11 }))
+        {
+            built.Eval();
+            host = Plain(built, Device.Cpu);
+        }
+
+        using (var moved = spec.Build(null, new DecoderBuildOptions { Device = target, Seed = 11 }))
+        {
+            moved.Eval();
+            moved.To(Device.Cpu);
+            Same(host, Plain(moved, Device.Cpu), "the model moved to the host, against the model built there");
+            moved.To(target);
+            Same(plain, Plain(moved, target), "the model moved back to the device");
+        }
+    }
 
     internal static void HybridDecoderPaths(Device device)
     {

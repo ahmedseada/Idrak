@@ -115,16 +115,16 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
     public Linear? ZProjection { get; }
 
     /// <summary>The convolution's weight, or null.</summary>
-    public Tensor? Conv { get; }
+    public Tensor? Conv { get; private set; }
 
     /// <summary>The convolution's bias, or null.</summary>
-    public Tensor? ConvBias { get; }
+    public Tensor? ConvBias { get; private set; }
 
     /// <summary>The output norm's gain, or null.</summary>
-    public Tensor? Norm { get; }
+    public Tensor? Norm { get; private set; }
 
     /// <summary>The skip term's D, or null.</summary>
-    public Tensor? Skip { get; }
+    public Tensor? Skip { get; private set; }
 
     /// <inheritdoc />
     public IReadOnlyList<SequenceStateSpec> States { get; }
@@ -168,6 +168,25 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
             {
                 yield return t;
             }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The projections move as the children they are, then the mixer's own tensors (the convolution's weight and bias, the
+    /// output norm's gain, D, the gate steps' tensors), so a layer moved to another device (a placement that follows the
+    /// memory, a split) computes there with every operand.
+    /// </remarks>
+    protected override void MoveTo(Device device)
+    {
+        base.MoveTo(device);
+        Conv = Conv is null ? null : MoveTensor(Conv, device);
+        ConvBias = ConvBias is null ? null : MoveTensor(ConvBias, device);
+        Norm = Norm is null ? null : MoveTensor(Norm, device);
+        Skip = Skip is null ? null : MoveTensor(Skip, device);
+        for (int i = 0; i < _gateTensors.Length; i++)
+        {
+            _gateTensors[i] = (_gateTensors[i].Name, MoveTensor(_gateTensors[i].Value, device));
         }
     }
 
