@@ -39,6 +39,9 @@ internal static class TuneTiming
     /// <summary>… and at the most, when its speed has not settled before.</summary>
     internal const float WarmMaxMs = 250f;
 
+    /// <summary>The device time (ms) of each of the windows whose agreement ends a warm-up (<see cref="Warm"/>).</summary>
+    internal const float WarmWindowMs = 5f;
+
     /// <summary>
     /// A device's warm-up before a process's first measurement on it, or the first after it ran nothing for
     /// <see cref="DeviceIdleMs"/> (<see cref="DeviceWarm"/>): a fixed workload timed in windows of about this much device
@@ -403,7 +406,7 @@ internal static class TuneTiming
     /// With <paramref name="quietMs"/> (a host-timed pass: <see cref="HostQuietMs"/>), the passes also run until the
     /// runtime has compiled nothing for that long of them.
     /// </summary>
-    internal static float Warm(Func<float> pass, float minMs = WarmMinMs, float maxMs = WarmMaxMs, float windowMs = 5f, float tolerance = 0.03f,
+    internal static float Warm(Func<float> pass, float minMs = WarmMinMs, float maxMs = WarmMaxMs, float windowMs = WarmWindowMs, float tolerance = 0.03f,
         float quietMs = 0f)
     {
         float total = 0f, window = 0f, previous = float.NaN, quiet = 0f;

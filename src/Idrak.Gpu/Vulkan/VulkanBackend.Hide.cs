@@ -13,8 +13,9 @@ namespace Idrak.Gpu.Vulkan;
 /// listed) and plain (Vulkan 1.1 with no optional feature at all: the floor every type must run on); and the tuner's ways
 /// that have a fallback: retime.alone (<see cref="RetimeTogether"/>), retime.replay (<see cref="ReplayTiesAlone"/>),
 /// retime.passes (<see cref="PassTiesInSegments"/>), tune.parts (<see cref="WholeRunsOnly"/>), tune.screen
-/// (<see cref="ScreenOverBudgetOnly"/>), tune.settle (<see cref="SettleAlways"/>), tune.prebuild
-/// (<see cref="BuildsInFirstRuns"/>) and tile.gated (<see cref="PairTilesHidden"/>); and blocks.grouped
+/// (<see cref="ScreenOverBudgetOnly"/>), tune.settle (<see cref="SettleAlways"/>), settle.each (<see cref="SettleEach"/>),
+/// subgroup.all (<see cref="SubgroupSizesAll"/>), tune.prebuild (<see cref="BuildsInFirstRuns"/>) and tile.gated
+/// (<see cref="PairTilesHidden"/>); and blocks.grouped
 /// (<see cref="GroupedBlocksHidden"/>) and blocks.parts (<see cref="PartsHidden"/>), decoding lanes offered beside the
 /// others. An unknown name throws.
 /// </summary>
@@ -63,6 +64,22 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
     /// device at its clocks, as CUDA's replayed measurements do. No kernel or feature changes.
     /// </summary>
     public bool SettleAlways { get; init; }
+
+    /// <summary>
+    /// "settle.each": a measurement's warm-up as before: one within BusyMs of the last measurement's end settles over
+    /// BusyWarmMs of device time, else TuneTiming.WarmMinMs, its passes one run a submission (each cold run after its read
+    /// of the L2), where otherwise the device's own work says whether it is at its clocks (each candidate then run once)
+    /// and a settling pass runs each candidate's runs back to back in one submission (VulkanBackend.KernelTuning.cs:
+    /// SettleFor). No kernel or feature changes.
+    /// </summary>
+    public bool SettleEach { get; init; }
+
+    /// <summary>
+    /// "subgroup.all": a kernel's subgroup size is measured on a device of one subgroup size too (its default against
+    /// that size required, as before), where otherwise such a device runs the default, the same size by its own facts
+    /// (VulkanBackend.SubgroupSize.cs: Sized). No kernel or feature changes.
+    /// </summary>
+    public bool SubgroupSizesAll { get; init; }
 
     /// <summary>
     /// "tune.prebuild": a measurement's candidates build their pipelines one after another inside their first runs (as
@@ -125,7 +142,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         var hidden = VulkanFeatures.None;
         uint? api = null;
         bool plain = false, retimeTogether = false, replayAlone = false, passSegments = false, wholeRuns = false, screenOverBudget = false,
-            settleAlways = false, inFirstRuns = false, groupedHidden = false, pairsHidden = false, partsHidden = false;
+            settleAlways = false, settleEach = false, sizesAll = false, inFirstRuns = false, groupedHidden = false, pairsHidden = false, partsHidden = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -191,6 +208,20 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "settle.each", StringComparison.OrdinalIgnoreCase))
+            {
+                settleEach = true;
+                said.Add("no settle.each");
+                continue;
+            }
+
+            if (string.Equals(name, "subgroup.all", StringComparison.OrdinalIgnoreCase))
+            {
+                sizesAll = true;
+                said.Add("no subgroup.all");
+                continue;
+            }
+
             if (string.Equals(name, "tune.prebuild", StringComparison.OrdinalIgnoreCase))
             {
                 inFirstRuns = true;
@@ -230,7 +261,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, tune.prebuild, blocks.grouped, blocks.parts, tile.gated)");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, settle.each, subgroup.all, tune.prebuild, blocks.grouped, blocks.parts, tile.gated)");
             }
 
             hidden |= Names[at].Features;
@@ -238,7 +269,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         }
 
         return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments, WholeRunsOnly = wholeRuns, ScreenOverBudgetOnly = screenOverBudget,
-            SettleAlways = settleAlways, BuildsInFirstRuns = inFirstRuns, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden, PartsHidden = partsHidden };
+            SettleAlways = settleAlways, SettleEach = settleEach, SubgroupSizesAll = sizesAll, BuildsInFirstRuns = inFirstRuns, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden, PartsHidden = partsHidden };
     }
 }
 

@@ -465,16 +465,48 @@ internal sealed unsafe partial class VulkanBackend
     private const float ReplayMs = 0.15f;
     private const int ReplayMaxRuns = 512, ReplayMaxCopies = 128;
 
-    // When the last measurement ended (a Stopwatch timestamp): one within BusyMs of it finds the device at its clocks, so its
-    // warm-up needs only BusyWarmMs of device time before the windows' agreement may end it (as CUDA's replayed measurements;
-    // IDRAK_VULKAN_HIDE=tune.settle: TuneTiming.WarmMinMs always). The clocks drop only after a pause.
-    private long _measuredAt;
+    // When the last measurement ended (a Stopwatch timestamp; IDRAK_VULKAN_HIDE's settle.each: one within BusyMs of it
+    // settles over BusyWarmMs of device time, as before), and the device's work as the host saw it end (Retire: WorkDone):
+    // when its last batch was seen done, and since when it has worked with no pause past BusyMs. The clocks drop only
+    // after a pause.
+    private long _measuredAt, _workDoneAt, _busySince;
     private const double BusyMs = 200;
     private const float BusyWarmMs = 5f;
 
-    // The least device time a measurement's warm-up runs (see _measuredAt).
-    private float WarmMinMs => !VulkanHide.Process.SettleAlways && Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt)).TotalMilliseconds < BusyMs
-        ? BusyWarmMs : TuneTiming.WarmMinMs;
+    // A batch seen done (Retire): the device's work, a new stretch of it where the last ended past BusyMs ago.
+    private void WorkDone()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (Stopwatch.GetElapsedTime(Volatile.Read(ref _workDoneAt), now).TotalMilliseconds > BusyMs)
+        {
+            Volatile.Write(ref _busySince, now);
+        }
+
+        Volatile.Write(ref _workDoneAt, now);
+    }
+
+    /// <summary>
+    /// The warm-up a measurement takes before its timings: null where the device is at its clocks (its work ended within
+    /// BusyMs, <paramref name="sinceWorkMs"/> ago, after a stretch of <paramref name="busyForMs"/> with no pause past
+    /// BusyMs of at least TuneTiming.WarmMinMs: a device that only just woke is not), each candidate then run once (its
+    /// first run after a pipeline's build loads it); else the least device time TuneTiming.Warm settles the clocks over
+    /// (WarmMinMs, then until two windows agree). Settled again each time, a measurement right after another waited for
+    /// the windows past the BusyWarmMs it was given, its passes one run a submission. <paramref name="settleAlways"/>
+    /// (IDRAK_VULKAN_HIDE's tune.settle): WarmMinMs always. <paramref name="settleEach"/> (settle.each): as before, one within
+    /// BusyMs of the last measurement's end (<paramref name="sinceMeasuredMs"/>) over BusyWarmMs, else WarmMinMs.
+    /// </summary>
+    internal static float? SettleFor(double sinceWorkMs, double busyForMs, double sinceMeasuredMs, bool settleAlways, bool settleEach) =>
+        settleAlways ? TuneTiming.WarmMinMs
+        : settleEach ? (sinceMeasuredMs < BusyMs ? BusyWarmMs : TuneTiming.WarmMinMs)
+        : sinceWorkMs < BusyMs && busyForMs >= TuneTiming.WarmMinMs ? null : TuneTiming.WarmMinMs;
+
+    // The warm-up this measurement takes (SettleFor, from the device's work so far).
+    private float? MeasurementWarm()
+    {
+        long now = Stopwatch.GetTimestamp(), done = Volatile.Read(ref _workDoneAt);
+        return SettleFor(Stopwatch.GetElapsedTime(done, now).TotalMilliseconds, Stopwatch.GetElapsedTime(Volatile.Read(ref _busySince), done).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(Volatile.Read(ref _measuredAt), now).TotalMilliseconds, VulkanHide.Process.SettleAlways, VulkanHide.Process.SettleEach);
+    }
 
     /// <summary>Print every measurement (candidates, median time ratios to the formula's choice, the choice) to stderr (IDRAK_TUNE_LOG=1).</summary>
     internal static bool LogTuning = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
@@ -904,17 +936,43 @@ internal sealed unsafe partial class VulkanBackend
                 }
             }
 
-            var repeats = list.Select(c => Math.Clamp((int)Math.Ceiling(0.2 / Math.Max(TimeRuns(c, 1, run, flush), 1e-3)), 1, flush is null ? 16 : 4)).ToArray();
-            float warmedMs = TuneTiming.Warm(() =>
+            var once = list.Select(c => TimeRuns(c, 1, run, flush)).ToArray();
+            var repeats = once.Select(ms => Math.Clamp((int)Math.Ceiling(0.2 / Math.Max(ms, 1e-3)), 1, flush is null ? 16 : 4)).ToArray();
+            float warmedMs;
+            if (MeasurementWarm() is not { } warmMs)
             {
-                double pass = 0;
-                foreach (int c in list)
+                warmedMs = (float)list.Sum(c => TimeRuns(c, 1, run, flush));     // at its clocks: each candidate once
+            }
+            else if (VulkanHide.Process.SettleEach)
+            {
+                warmedMs = TuneTiming.Warm(() =>
                 {
-                    pass += TimeRuns(c, 1, run, flush);
-                }
+                    double pass = 0;
+                    foreach (int c in list)
+                    {
+                        pass += TimeRuns(c, 1, run, flush);
+                    }
 
-                return (float)pass;
-            }, minMs: WarmMinMs);
+                    return (float)pass;
+                }, minMs: warmMs);
+            }
+            else
+            {
+                // The clocks settled by each candidate's runs back to back in one submission (no read of the L2 between
+                // them), about one of the warm-up's windows a pass: one run a submission, the device ran a fraction of the
+                // time the host waited on it.
+                var warmRuns = once.Select(ms => Math.Clamp((int)Math.Ceiling(TuneTiming.WarmWindowMs / list.Length / Math.Max(ms, 1e-3)), 1, ReplayMaxRuns)).ToArray();
+                warmedMs = TuneTiming.Warm(() =>
+                {
+                    double pass = 0;
+                    for (int i = 0; i < list.Length; i++)
+                    {
+                        pass += TimeRuns(list[i], warmRuns[i], run);
+                    }
+
+                    return (float)pass;
+                }, minMs: warmMs);
+            }
 
             double settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;
             phase?.Restart();
@@ -997,7 +1055,7 @@ internal sealed unsafe partial class VulkanBackend
                 return (float)(Elapsed(TimerStart, TimerEnd) / recorded[c].Runs);
             }
 
-            float warmedMs = TuneTiming.Warm(() =>
+            float Pass()
             {
                 float pass = 0;
                 for (int c = 0; c < list.Length; c++)
@@ -1006,7 +1064,9 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 return pass;
-            }, minMs: WarmMinMs);
+            }
+
+            float warmedMs = MeasurementWarm() is { } warmMs ? TuneTiming.Warm(Pass, minMs: warmMs) : Pass();   // at its clocks: each graph once
 
             double settledMs = phase?.Elapsed.TotalMilliseconds ?? 0;      // the graphs recorded and the clocks settled
             phase?.Restart();

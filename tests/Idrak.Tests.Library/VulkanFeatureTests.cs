@@ -82,6 +82,26 @@ internal abstract partial class Tests
         var prebuild = VulkanHide.Parse("tune.prebuild");
         Check(prebuild.BuildsInFirstRuns && !VulkanHide.None.BuildsInFirstRuns && !prebuild.SettleAlways && prebuild.Hidden == VulkanFeatures.None
               && prebuild.Said == "no tune.prebuild" && device13.Lower(prebuild).Features == full, "tune.prebuild: the candidates' pipelines built in their first runs, no feature hidden");
+        var each = VulkanHide.Parse("SETTLE.EACH");
+        Check(each.SettleEach && !VulkanHide.None.SettleEach && !each.SettleAlways && each.Hidden == VulkanFeatures.None && each.Said == "no settle.each"
+              && device13.Lower(each).Features == full, "settle.each: the warm-up as before, read in any case, no feature hidden");
+        var sizesAll = VulkanHide.Parse("subgroup.all");
+        Check(sizesAll.SubgroupSizesAll && !VulkanHide.None.SubgroupSizesAll && !sizesAll.SettleEach && sizesAll.Hidden == VulkanFeatures.None
+              && sizesAll.Said == "no subgroup.all" && device13.Lower(sizesAll).Features == full, "subgroup.all: a one-size device measures its kernels' size, no feature hidden");
+
+        // A measurement's warm-up (VulkanBackend.SettleFor): once where the device's work ended within the busy window after
+        // a stretch of at least TuneTiming.WarmMinMs; else settled over WarmMinMs; tune.settle always; settle.each as before.
+        Check(VulkanBackend.SettleFor(10, 500, 5000, settleAlways: false, settleEach: false) is null, "the device at its clocks: no settling");
+        Check(VulkanBackend.SettleFor(10, 5, 50, settleAlways: false, settleEach: false) == Idrak.Gpu.TuneTiming.WarmMinMs, "a device that only just woke settles");
+        Check(VulkanBackend.SettleFor(500, 5000, 50, settleAlways: false, settleEach: false) == Idrak.Gpu.TuneTiming.WarmMinMs, "after a pause: settled");
+        Check(VulkanBackend.SettleFor(10, 500, 50, settleAlways: true, settleEach: false) == Idrak.Gpu.TuneTiming.WarmMinMs, "tune.settle: always the least warm-up");
+        Check(VulkanBackend.SettleFor(10, 500, 50, settleAlways: false, settleEach: true) is { } shortly && shortly < Idrak.Gpu.TuneTiming.WarmMinMs
+              && VulkanBackend.SettleFor(10, 500, 5000, settleAlways: false, settleEach: true) == Idrak.Gpu.TuneTiming.WarmMinMs,
+            "settle.each: right after the last measurement a short warm-up, else the least");
+
+        // A device of one subgroup size (its least and most the same) runs a kernel's default (VulkanBackend.OneSubgroupSize).
+        Check(VulkanBackend.OneSubgroupSize([32], 32, 32) && !VulkanBackend.OneSubgroupSize([32], 32, 64) && !VulkanBackend.OneSubgroupSize([32, 64], 32, 64)
+              && !VulkanBackend.OneSubgroupSize([], 32, 32) && !VulkanBackend.OneSubgroupSize([16], 32, 32), "one subgroup size: the device's least and most the same, the kernel's one candidate it");
         var grouped = VulkanHide.Parse("blocks.grouped");
         Check(grouped.GroupedBlocksHidden && !VulkanHide.None.GroupedBlocksHidden && !grouped.BuildsInFirstRuns && grouped.Hidden == VulkanFeatures.None
               && grouped.Said == "no blocks.grouped" && device13.Lower(grouped).Features == full, "blocks.grouped: decoding attention's grouped block lane not offered, no feature hidden");

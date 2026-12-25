@@ -19,7 +19,7 @@ internal abstract partial class Tests
         ("vulkan limits: the loader's file names per operating system (libvulkan.so on Android; Linux and Windows unchanged)", VulkanLoaderNames),
         ("vulkan limits: windows of a large storage are whole rows within the binding range, starting at aligned offsets", VulkanWindowRows),
         ("vulkan limits: with a 1 MiB binding range, gathers from a large table, uploads and downloads run on the device and match the CPU", VulkanLargeStorages),
-        ("vulkan limits: subgroup size control only where reported; the size measured per kernel and stored; results as without it", VulkanSubgroupSizes),
+        ("vulkan limits: subgroup size control only where reported; the size measured per kernel and stored, a device of one subgroup size running the default unmeasured (IDRAK_VULKAN_HIDE's subgroup.all measures it); results as without it", VulkanSubgroupSizes),
         ("vulkan limits: a kernel the driver refuses (IDRAK_VULKAN_REFUSE_KERNELS) never takes the device down: a kernel without variants runs on the host with the CPU's bits, one without its subgroup-size request where it only refused that; asked once per process; listed in the facts", VulkanRefusedKernels),
         ("vulkan limits: IDRAK_VULKAN_HIDE: each name hides its feature (and what needs it), api=1.1 / 1.2 keep a feature core above it only through its listed extension, plain is Vulkan 1.1 with recorded graphs alone, an unknown name throws", VulkanHideNames),
         ("vulkan limits: the integer operations of the described lanes (bit fields, bit counts, 16-byte loads, float16 pairs, 4x8-bit packed dot products, 64-bit words, subgroup shuffles and sums) give the CPU's numbers where the device has them", VulkanIntegerOperations),
@@ -210,7 +210,15 @@ internal abstract partial class Tests
                     Console.WriteLine($"    vulkan:{ordinal}: subgroup size control {(first.SubgroupSizeControl ? $"on (sizes {facts.MinSubgroupSize}-{facts.MaxSubgroupSize}, candidates {string.Join(", ", first.SubgroupSizeCandidates(first.Width))}{(first.FullSubgroups ? ", full subgroups" : "")})" : "not reported")}");
                     measured = Run(first);
                     chosen = first.ChosenSubgroupSize("sum_partials");                // (a sum of more than a width: its partial sums' kernel)
-                    if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune)
+                    bool oneSize = facts.MinSubgroupSize == facts.MaxSubgroupSize && !VulkanHide.Process.SubgroupSizesAll;
+                    if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune && oneSize)
+                    {
+                        // A device of one subgroup size runs the default: nothing measured, nothing stored (subgroup.all measures).
+                        Check(chosen == 0, $"a device of one subgroup size runs the sum's kernel at its default: {chosen}");
+                        Check(!File.Exists(cache) || !File.ReadLines(cache).Any(l => l.Contains("SubgroupSize", StringComparison.Ordinal)), "no size measured or stored");
+                        Console.WriteLine($"    vulkan:{ordinal}: sum kernel: the default size (the device's one subgroup size, {facts.MinSubgroupSize})");
+                    }
+                    else if (first.SubgroupSizeControl && first.Limits.SubgroupReductions && VulkanBackend.Autotune)
                     {
                         Check(chosen is not null, "a size was chosen for the sum's kernel");
                         Check(File.Exists(cache) && File.ReadLines(cache).Any(l => l.Contains("SubgroupSize", StringComparison.Ordinal)), "the choice is stored");

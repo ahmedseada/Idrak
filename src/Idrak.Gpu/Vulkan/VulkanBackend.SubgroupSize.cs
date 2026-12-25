@@ -187,6 +187,19 @@ internal sealed unsafe partial class VulkanBackend
             return Remember(kernel, 0);
         }
 
+        if (OneSubgroupSize(sizes) && !VulkanHide.Process.SubgroupSizesAll)
+        {
+            // A device of one subgroup size runs the kernel at it whatever it asks: its default (IDRAK_VULKAN_HIDE's
+            // subgroup.all measures the size required, with whole subgroups, against it, as before).
+            if (VulkanBackend.LogTuning)
+            {
+                Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"idrak tune SubgroupSize {kernel.Name} at width {width}: the device's one subgroup size ({sizes[0]}): its default, not measured"));
+            }
+
+            return Remember(kernel, 0);
+        }
+
         var key = new VulkanTuneKey(VulkanTuneOp.SubgroupSize, StableId(kernel.Name), width, (int)Facts.MinSubgroupSize, (int)Facts.MaxSubgroupSize);
         if (TryTuned(key, out int choice) && (choice == 0 || SizeCandidate(width, choice)))
         {
@@ -203,6 +216,17 @@ internal sealed unsafe partial class VulkanBackend
 
         return Remember(kernel, MeasureSized(key, kernel, sizes, groupsX, groupsY, groupsZ, storages, push));
     }
+
+    /// <summary>
+    /// Whether a kernel's subgroup sizes (<paramref name="sizes"/>: those it may require here) are the device's one size
+    /// (its least and most the same): the default runs at it, and where such a device was measured the size required with
+    /// whole subgroups built the same code as the default (its pipelines' statistics: registers, binary and shared memory
+    /// alike, kernel by kernel), so the measurement built one kernel twice and timed it against itself.
+    /// </summary>
+    internal bool OneSubgroupSize(int[] sizes) => OneSubgroupSize(sizes, Facts.MinSubgroupSize, Facts.MaxSubgroupSize);
+
+    /// <summary>OneSubgroupSize at a device's least and most subgroup sizes (tests: any device).</summary>
+    internal static bool OneSubgroupSize(int[] sizes, long least, long most) => sizes.Length == 1 && least == most && sizes[0] == least;
 
     // Measures the candidates: the device's default (0), then each size it may require. Kept apart from Sized so a
     // dispatch that finds its choice makes no closure.

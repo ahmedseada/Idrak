@@ -720,6 +720,7 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
         }
 
         BatchClockRetired(batch);                                              // its device time: its kind's cap follows it
+        WorkDone();                                                            // the device's work, for a measurement's warm-up
 
         Check(vkResetFences(_device, 1, &fence), nameof(vkResetFences));
         foreach (var pool in batch.Pools)
