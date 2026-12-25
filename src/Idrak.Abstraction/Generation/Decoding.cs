@@ -789,6 +789,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         ForMirrors(m => m.ReorderRows(sources));
+        ReorderStates(sources);
         for (int c = 0; c < _caches.Count; c++)
         {
             var cache = _caches.ValueAt(c);
@@ -1468,6 +1469,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         Length = 0;
+        ResetStates();
         ForMirrors(m => m.Reset());
     }
 
@@ -1476,13 +1478,16 @@ public sealed partial class DecodingContext : IDisposable
     /// the next steps): reuses the cached keys and values of a shared prompt prefix.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// A sliding window's cache has moved (its first positions are gone), or <paramref name="length"/> falls inside the
-    /// images of a pass that set <see cref="RotaryOffsets"/> (<see cref="SetRotaryOffsets"/>).
+    /// A sliding window's cache has moved (its first positions are gone), <paramref name="length"/> falls inside the
+    /// images of a pass that set <see cref="RotaryOffsets"/> (<see cref="SetRotaryOffsets"/>), or a layer keeps state
+    /// (<see cref="StateFor"/>) and no snapshot of it was kept at <paramref name="length"/> (<see cref="Snapshot"/>,
+    /// <see cref="CanTruncate"/>).
     /// </exception>
     public void Truncate(int length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(length, Length);
+        ThrowIfStatesCannotRewind(length);
         if (_windows.Any(w => w.Base > 0))
         {
             throw new InvalidOperationException("A sliding window's cache has moved past the first positions (SlidingWindowSteps); Reset and feed the prompt again.");
@@ -1509,6 +1514,7 @@ public sealed partial class DecodingContext : IDisposable
             window.Position.FillInPlace(length);
         }
 
+        RewindStates(length);
         Length = length;
         ForMirrors(m => m.Truncate(length));
     }
@@ -1718,6 +1724,7 @@ public sealed partial class DecodingContext : IDisposable
         }
 
         _caches.Clear();
+        DisposeStates();
         ReleasePagesFrom(0);
         ClearMemory();
         foreach (var window in _windows)

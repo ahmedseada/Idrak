@@ -148,9 +148,11 @@ internal static class OperationIndex
     public const int GatedActivationDigits = 132;
     public const int StoredMatMulOnDigits = 133;
     public const int StoredGradient = 134;
+    public const int LinearAttention = 135;
+    public const int CausalConv = 136;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 135;
+    public const int Count = 137;
 }
 
 /// <summary>
@@ -1220,6 +1222,29 @@ public static class OperationKernels
     /// are float32; each output adds its n terms in W's row order, one fused multiply-add a term.
     /// </summary>
     public delegate void StoredGradient(Backend backend, Storage dy, Storage weight, Storage dx, int m, int n, int k);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.LinearAttention"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The linear attention of <paramref name="shape"/> fused, for the library's form pairs (rule additive or delta, gate
+    /// none, per-head or per-key-channel; <see cref="LinearAttentionRules"/>, <see cref="LinearAttentionGates"/>): q and k
+    /// [<paramref name="sequences"/>, <paramref name="tokens"/>, KeyHeads, KeyDim], v [sequences, tokens, ValueHeads,
+    /// ValueDim], the gate's log-decays [sequences, tokens, Heads(, KeyDim)] (none: null), β [sequences, tokens, Heads] (none:
+    /// 1), the state [sequences, Heads, KeyDim, ValueDim] read and written, y [sequences, tokens, Heads, ValueDim] written;
+    /// sequence s's tokens before <paramref name="starts"/>[s] leave its state as it is and output zeros. Prompts in chunks
+    /// of <paramref name="chunk"/> tokens (0: the device's measured length), a token alone by the recurrence. False where
+    /// the device has no kernel for the pair (the caller composes it).
+    /// </summary>
+    public delegate bool LinearAttention(Backend backend, Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.CausalConv"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// The short causal convolution of every channel alone with its carry: for sequence s, token t and channel c,
+    /// y[s, t, c] = act(bias[c] + Σ_j weight[c, j] · x̃[s, t + j, c]) over j = 0 … <paramref name="width"/> − 1, x̃ the
+    /// sequence's last width − 1 inputs (its carry [sequences, width − 1, channels]) then x [sequences, tokens,
+    /// channels]; the carry then holds the last width − 1 inputs of x̃. Sequence s's tokens before
+    /// <paramref name="starts"/>[s] leave its carry as it is and output zeros. Weight [channels, width]; no bias: null.
+    /// </summary>
+    public delegate void CausalConv(Backend backend, Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts);
 }
 
 /// <summary>
@@ -2155,6 +2180,27 @@ public static partial class Ops
     /// </summary>
     public static readonly Operation<OperationKernels.StoredGradient> StoredGradient = new("StoredGradient", OperationIndex.StoredGradient, KernelSource.Host);
 
+    /// <summary>
+    /// The linear attention of <c>shape</c> fused, for the library's form pairs (rule additive or delta, gate
+    /// none, per-head or per-key-channel; <see cref="LinearAttentionRules"/>, <see cref="LinearAttentionGates"/>): q and k
+    /// [<c>sequences</c>, <c>tokens</c>, KeyHeads, KeyDim], v [sequences, tokens, ValueHeads,
+    /// ValueDim], the gate's log-decays [sequences, tokens, Heads(, KeyDim)] (none: null), β [sequences, tokens, Heads] (none:
+    /// 1), the state [sequences, Heads, KeyDim, ValueDim] read and written, y [sequences, tokens, Heads, ValueDim] written;
+    /// sequence s's tokens before <c>starts</c>[s] leave its state as it is and output zeros. Prompts in chunks
+    /// of <c>chunk</c> tokens (0: the device's measured length), a token alone by the recurrence. False where
+    /// the device has no kernel for the pair (the caller composes it).
+    /// </summary>
+    public static readonly Operation<OperationKernels.LinearAttention> LinearAttention = new("LinearAttention", OperationIndex.LinearAttention, KernelSource.Host);
+
+    /// <summary>
+    /// The short causal convolution of every channel alone with its carry: for sequence s, token t and channel c,
+    /// y[s, t, c] = act(bias[c] + Σ_j weight[c, j] · x̃[s, t + j, c]) over j = 0 … <c>width</c> − 1, x̃ the
+    /// sequence's last width − 1 inputs (its carry [sequences, width − 1, channels]) then x [sequences, tokens,
+    /// channels]; the carry then holds the last width − 1 inputs of x̃. Sequence s's tokens before
+    /// <c>starts</c>[s] leave its carry as it is and output zeros. Weight [channels, width]; no bias: null.
+    /// </summary>
+    public static readonly Operation<OperationKernels.CausalConv> CausalConv = new("CausalConv", OperationIndex.CausalConv, KernelSource.Host);
+
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =
     [
@@ -2293,5 +2339,7 @@ public static partial class Ops
         GatedActivationDigits,
         StoredMatMulOnDigits,
         StoredGradient,
+        LinearAttention,
+        CausalConv,
     ];
 }

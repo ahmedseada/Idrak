@@ -34,7 +34,8 @@ SOURCES = [BACKEND, ROOT / "src/Idrak.Abstraction/Devices/Backend.Routing.cs", R
            ROOT / "src/Idrak.Abstraction/Devices/Backend.Elements.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Stored.cs",
            ROOT / "src/Idrak.Abstraction/Devices/Backend.Views.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Routes.cs",
            ROOT / "src/Idrak.Abstraction/Devices/Backend.Experts.cs",
-           ROOT / "src/Idrak.Abstraction/Devices/Backend.Digits.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Gradients.cs"]
+           ROOT / "src/Idrak.Abstraction/Devices/Backend.Digits.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Gradients.cs",
+           ROOT / "src/Idrak.Abstraction/Devices/Backend.LinearAttention.cs"]
 OPERATIONS = ROOT / "src/Idrak.Abstraction/Operations/Operations.g.cs"
 DISPATCH = ROOT / "src/Idrak.Abstraction/Devices/Backend.Operations.g.cs"
 

@@ -66,6 +66,40 @@ public static class ComputeResources
 {
     private static ParallelOptions s_parallelOptions = new() { MaxDegreeOfParallelism = Math.Clamp(EnvironmentInt("IDRAK_CPU_THREADS") ?? Environment.ProcessorCount, 1, Environment.ProcessorCount) };
 
+    private static int s_stateSnapshots = Math.Max(0, EnvironmentInt("IDRAK_STATE_SNAPSHOTS") ?? 0);
+    private static int s_linearAttentionChunk = Math.Max(0, EnvironmentInt("IDRAK_LINEAR_ATTENTION_CHUNK") ?? 0);
+
+    /// <summary>
+    /// The tokens a linear attention's prompt is run in at a time (its chunked form; 1: token by token), 0 for automatic:
+    /// each device's measured length for the shape and the prompt's length (the CPU measures and keeps it per machine).
+    /// The environment variable IDRAK_LINEAR_ATTENTION_CHUNK sets it at start.
+    /// </summary>
+    public static int LinearAttentionChunk
+    {
+        get => s_linearAttentionChunk;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_linearAttentionChunk = value;
+        }
+    }
+
+    /// <summary>
+    /// How many snapshots of the recurrent layers' state a decoding context keeps for each run of sequences
+    /// (<c>DecodingContext.Snapshot</c>: the lengths it can rewind to), 0 for automatic: a snapshot is kept while the
+    /// device's measured room holds it twice over, the oldest giving way. The environment variable IDRAK_STATE_SNAPSHOTS
+    /// sets it at start.
+    /// </summary>
+    public static int StateSnapshots
+    {
+        get => s_stateSnapshots;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            s_stateSnapshots = value;
+        }
+    }
+
     /// <summary>
     /// The maximum number of CPU threads used by CPU kernels, data loading and parsing.
     /// Defaults to <see cref="Environment.ProcessorCount"/> (every core); 1 makes all CPU work single-threaded. The

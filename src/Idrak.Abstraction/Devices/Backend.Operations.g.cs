@@ -10173,6 +10173,158 @@ public abstract partial class Backend
         Cpu.CpuBackend.Instance.StoredGradient(h[dy], h[weight], h[dx], m, n, k);
     }
 
+    /// <summary>
+    /// The linear attention of <paramref name="shape"/> fused, for the library's form pairs (rule additive or delta, gate
+    /// none, per-head or per-key-channel; <see cref="LinearAttentionRules"/>, <see cref="LinearAttentionGates"/>): q and k
+    /// [<paramref name="sequences"/>, <paramref name="tokens"/>, KeyHeads, KeyDim], v [sequences, tokens, ValueHeads,
+    /// ValueDim], the gate's log-decays [sequences, tokens, Heads(, KeyDim)] (none: null), β [sequences, tokens, Heads] (none:
+    /// 1), the state [sequences, Heads, KeyDim, ValueDim] read and written, y [sequences, tokens, Heads, ValueDim] written;
+    /// sequence s's tokens before <paramref name="starts"/>[s] leave its state as it is and output zeros. Prompts in chunks
+    /// of <paramref name="chunk"/> tokens (0: the device's measured length), a token alone by the recurrence. False where
+    /// the device has no kernel for the pair (the caller composes it).
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.LinearAttention"/>: <c>LinearAttentionKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool LinearAttention(Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts)
+    {
+        if (_storedReads is { } storedReads && (((q.OtherWords ? 1UL : 0UL) | (k.OtherWords ? 2UL : 0UL) | (v.OtherWords ? 4UL : 0UL) | (gate is { OtherWords: true } ? 8UL : 0UL) | (beta is { OtherWords: true } ? 16UL : 0UL) | (state.OtherWords ? 32UL : 0UL) | (y.OtherWords ? 64UL : 0UL)) & ~storedReads[OperationIndex.LinearAttention]) != 0)
+        {
+            return LinearAttentionStored(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+        }
+
+        return _kernels is null && _moves is null ? LinearAttentionKernel(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts) : ReferenceEquals(_kernels, s_guardedKernels) ? LinearAttentionGuarded(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts) : LinearAttentionScoped(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool LinearAttentionScoped(Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LinearAttention);
+        if (Refused(OperationIndex.LinearAttention))
+        {
+            return LinearAttentionOnHost(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+        }
+
+        return RefusedKernelsFallBack ? LinearAttentionGuarded(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts) : LinearAttentionKernel(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+    }
+
+    // LinearAttention with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool LinearAttentionStored(Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.LinearAttention);
+        StoredRouted(OperationIndex.LinearAttention);
+        return LinearAttentionOnHost(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+    }
+
+    // LinearAttention on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool LinearAttentionGuarded(Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts)
+    {
+        try
+        {
+            return LinearAttentionKernel(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.LinearAttention))
+        {
+            FellBack(Ops.LinearAttention, refused, "the host");
+            return LinearAttentionOnHost(q, k, v, gate, beta, state, y, in shape, sequences, tokens, chunk, starts);
+        }
+    }
+
+    // The host fallback of LinearAttention (the default body of LinearAttentionKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private bool LinearAttentionOnHost(Storage q, Storage k, Storage v, Storage? gate, Storage? beta, Storage state, Storage y, in LinearAttentionShape shape, int sequences, int tokens, int chunk, int[]? starts)
+    {
+        using var h = new HostCall(this, Ops.LinearAttention);
+        return Cpu.CpuBackend.Instance.LinearAttention(h[q], h[k], h[v], gate is null ? null : h[gate], beta is null ? null : h[beta], h[state], h[y], shape, sequences, tokens,
+            chunk, starts);
+    }
+
+    /// <summary>
+    /// The short causal convolution of every channel alone with its carry: for sequence s, token t and channel c,
+    /// y[s, t, c] = act(bias[c] + Σ_j weight[c, j] · x̃[s, t + j, c]) over j = 0 … <paramref name="width"/> − 1, x̃ the
+    /// sequence's last width − 1 inputs (its carry [sequences, width − 1, channels]) then x [sequences, tokens,
+    /// channels]; the carry then holds the last width − 1 inputs of x̃. Sequence s's tokens before
+    /// <paramref name="starts"/>[s] leave its carry as it is and output zeros. Weight [channels, width]; no bias: null.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.CausalConv"/>: <c>CausalConvKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void CausalConv(Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts)
+    {
+        if (_storedReads is { } storedReads && (((x.OtherWords ? 1UL : 0UL) | (weight.OtherWords ? 2UL : 0UL) | (bias is { OtherWords: true } ? 4UL : 0UL) | (carry.OtherWords ? 8UL : 0UL) | (y.OtherWords ? 16UL : 0UL)) & ~storedReads[OperationIndex.CausalConv]) != 0)
+        {
+            CausalConvStored(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            CausalConvKernel(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            CausalConvGuarded(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+        else
+        {
+            CausalConvScoped(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CausalConvScoped(Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.CausalConv);
+        if (Refused(OperationIndex.CausalConv))
+        {
+            CausalConvOnHost(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+            return;
+        }
+
+        if (RefusedKernelsFallBack)
+        {
+            CausalConvGuarded(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+        else
+        {
+            CausalConvKernel(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+    }
+
+    // CausalConv with an operand of other words than float32's its kernel does not declare (ReadsStoredAttribute): the host, never the kernel.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CausalConvStored(Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts)
+    {
+        using var operation = EnterOperation();
+        Traced(OperationIndex.CausalConv);
+        StoredRouted(OperationIndex.CausalConv);
+        CausalConvOnHost(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+    }
+
+    // CausalConv on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CausalConvGuarded(Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts)
+    {
+        try
+        {
+            CausalConvKernel(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.CausalConv))
+        {
+            FellBack(Ops.CausalConv, refused, "the host");
+            CausalConvOnHost(x, weight, bias, carry, y, sequences, tokens, channels, width, activation, starts);
+        }
+    }
+
+    // The host fallback of CausalConv (the default body of CausalConvKernel), for a refused kernel (BuildsKernelsWhenUsed).
+    private void CausalConvOnHost(Storage x, Storage weight, Storage? bias, Storage carry, Storage y, int sequences, int tokens, int channels, int width, ConvActivation activation, int[]? starts)
+    {
+        using var h = new HostCall(this, Ops.CausalConv);
+        Cpu.CpuBackend.Instance.CausalConv(h[x], h[weight], bias is null ? null : h[bias], h[carry], h[y], sequences, tokens, channels, width, activation, starts);
+    }
+
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
@@ -10316,6 +10468,8 @@ public abstract partial class Backend
         own[OperationIndex.GatedActivationDigits] = Overrides(b.GatedActivationDigitsKernel);
         own[OperationIndex.StoredMatMulOnDigits] = Overrides(b.StoredMatMulOnDigitsKernel);
         own[OperationIndex.StoredGradient] = Overrides(b.StoredGradientKernel);
+        own[OperationIndex.LinearAttention] = Overrides(b.LinearAttentionKernel);
+        own[OperationIndex.CausalConv] = Overrides(b.CausalConvKernel);
         return own;
     }
 
@@ -10460,6 +10614,8 @@ public abstract partial class Backend
         reads[OperationIndex.GatedActivationDigits] = StoredMask(b.GatedActivationDigitsKernel, "gate", "up", "y");
         reads[OperationIndex.StoredMatMulOnDigits] = StoredMask(b.StoredMatMulOnDigitsKernel, "x");
         reads[OperationIndex.StoredGradient] = StoredMask(b.StoredGradientKernel, "dy", "weight", "dx");
+        reads[OperationIndex.LinearAttention] = StoredMask(b.LinearAttentionKernel, "q", "k", "v", "gate", "beta", "state", "y");
+        reads[OperationIndex.CausalConv] = StoredMask(b.CausalConvKernel, "x", "weight", "bias", "carry", "y");
         return reads;
     }
 }
