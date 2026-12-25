@@ -197,6 +197,7 @@ internal abstract partial class Tests
 
     internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
     [
+        ("vulkan described: a prompt lane whose pipeline the driver refuses (the wide int8 lane, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the prompt measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each product within float32's rounding of float64's, nothing thrown, the refusal named", VulkanRefusedWideLane),
         ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
         ("vulkan described: a prompt measurement leaves out the splits of k whose partial sums pass the room the device has (VulkanBackend.KeepWithinRoom: a split's partial sums with what the measurement holds, against the memory budget less the reserve): those that fit kept in order, the first (the whole of k) always", d => { CpuOnly(d); PromptSplitsWithinRoom(); }),
         ("vulkan described: on a device whose storages are mapped into the process, a prompt measurement bounds its room by the host's too (CpuBackend.HostAvailable less the reserve): with the host short its splits of k are left out (fewer candidates timed), with the host's own reading they are timed; the results agree with the CPU either way", PromptSplitsWithinHostRoom),
@@ -377,6 +378,121 @@ internal abstract partial class Tests
     // of a kernel its runs dispatched (no other built), the product within float32's rounding of float64's over the CPU's
     // read of the weight; with IDRAK_VULKAN_HIDE=tune.prebuild (BuildsInFirstRuns) another type's measurement builds none
     // side by side, its pipelines again only its runs' kernels.
+    // A fresh backend whose wide int8 prompt lane's pipeline is refused (VulkanBackend.RefuseKernels, read as a backend
+    // starts) measures a Q4_K prompt shape from nothing: no error out of the product, which is float64's within float32's
+    // rounding of the terms' magnitudes, the refusal among the backend's, the measured choice another lane. Then the wide
+    // lane stored as the shape's choice (as a process where it built leaves it): the product withdraws it, measures the
+    // rest under the same key and stores another lane, again float64's within float32's rounding and nothing thrown.
+    internal static void VulkanRefusedWideLane(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"Vulkan's own refusals (not on {device})");
+            return;
+        }
+
+        var type = Idrak.Types.Q4_K.Type;
+        const int M = 128, N = 256, K = 512;
+        var shared = (VulkanBackend)device.Backend;
+        if (shared.Coop2WideNameForTests(type.Description) is not { } wide || !shared.PromptLanesForTests(type.Description, K).Contains(VulkanBackend.Coop2WideLaneForTests))
+        {
+            Skip($"{device}: no wide int8 prompt lane at {M}x{K}->{N} (no cooperative_matrix2 int8 lane here, or its workgroup memory with the device's reserve passes the device's)");
+            return;
+        }
+
+        var injected = VulkanBackend.RefuseKernels;
+        VulkanBackend.RefuseKernels = [wide];
+        var backend = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: true);
+        var random = new Random(59);
+        var made = new List<Storage>();
+        try
+        {
+            VulkanBackend.TuningCacheFile = null;                              // no choice read or written
+            backend.ForgetTuning();
+            var values = Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            long bytes = type.ByteCount((long)N * K);
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            type.Write(values, stored.AsSpan(0, (int)bytes));
+            var x = Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            var w = new double[(long)N * K];
+            type.Read(stored.AsSpan(0, (int)bytes), w);
+            var weight = backend.Allocate(type, (long)N * K, zeroed: false);
+            var xs = backend.Allocate(M * K, zeroed: false);
+            var y = backend.Allocate(M * N, zeroed: true);
+            made.AddRange([weight, xs, y]);
+            backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), weight);
+            backend.Upload(x, xs);
+            var want = new double[M * N];
+            var magnitude = new double[M * N];
+            for (int r = 0; r < M; r++)
+            {
+                for (int c = 0; c < N; c++)
+                {
+                    for (int j = 0; j < K; j++)
+                    {
+                        double term = (double)x[r * K + j] * w[(long)c * K + j];
+                        want[r * N + c] += term;
+                        magnitude[r * N + c] += Math.Abs(term);
+                    }
+                }
+            }
+
+            // The product run once (y cleared first): what it threw, if anything, and its worst error against float64's.
+            (Exception? Thrown, double Worst) Run()
+            {
+                backend.Upload(new float[M * N], y);
+                Exception? thrown = null;
+                try
+                {
+                    backend.StoredMatMul(xs, weight, y, M, N, K);
+                }
+                catch (Exception e)
+                {
+                    thrown = e;
+                }
+
+                var got = new float[M * N];
+                backend.Download(y, got);
+                double worst = 0;
+                for (int i = 0; i < got.Length; i++)
+                {
+                    worst = Math.Max(worst, Math.Abs(got[i] - want[i]) / (magnitude[i] + 1e-30));
+                }
+
+                return (thrown, worst);
+            }
+
+            var (thrown, worst) = Run();
+            Check(thrown is null, $"{device}: the product with the wide lane refused threw {thrown?.GetType().Name}: {thrown?.Message}");
+            Check(worst <= 1e-3, $"{device}: the measured product within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+            Check(backend.RefusedKernels.Any(refusal => refusal.Kernel == wide), $"{device}: {wide} among the refused kernels ({string.Join(", ", backend.RefusedKernels.Select(refusal => refusal.Kernel))})");
+            var choice = backend.PromptChoiceForTests(type.Description, M, N, K);
+            Check(choice is int chosen && (chosen & 0xFF) != VulkanBackend.Coop2WideLaneForTests, $"{device}: the measured choice ({choice?.ToString() ?? "none"}) a lane other than the refused wide one");
+
+            // The wide lane as the stored choice: withdrawn at its run, the rest measured under the same key.
+            Check(backend.StorePromptChoiceForTests(type.Description, M, N, K, VulkanBackend.Coop2WideLaneForTests), $"{device}: the wide lane stored as the shape's choice");
+            long measured = backend.Measurements;
+            (thrown, worst) = Run();
+            Check(thrown is null, $"{device}: the product with the refused wide lane as its stored choice threw {thrown?.GetType().Name}: {thrown?.Message}");
+            Check(worst <= 1e-3, $"{device}: the product after the stored lane's withdrawal within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+            var again = backend.PromptChoiceForTests(type.Description, M, N, K);
+            Check(again is int rechosen && (rechosen & 0xFF) != VulkanBackend.Coop2WideLaneForTests && backend.Measurements > measured,
+                $"{device}: the stored wide choice withdrawn and the shape measured again among the rest (choice {again?.ToString() ?? "none"}, {backend.Measurements - measured} measurements)");
+            Console.WriteLine($"    {device}: {wide} refused; the prompt measured among the others (choice {choice}), the stored wide choice withdrawn and measured again (choice {again}); each product as float64's");
+        }
+        finally
+        {
+            foreach (var storage in made)
+            {
+                storage.Release();
+            }
+
+            VulkanBackend.RefuseKernels = injected;
+            VulkanBackend.UseDefaultTuningCacheFile();
+            backend.Dispose();
+        }
+    }
+
     internal static void VulkanPrebuiltCandidates(Device device)
     {
         if (device.Type != DeviceType.Vulkan)

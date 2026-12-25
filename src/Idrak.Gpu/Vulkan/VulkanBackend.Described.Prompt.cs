@@ -565,13 +565,122 @@ internal sealed unsafe partial class VulkanBackend
         return (uint)(lane - PromptTileLane) < 64u && ((offered >> (lane - PromptTileLane)) & 1) != 0 && (log == 0 || log <= MostSplitLog && SplitLane(lane));
     }
 
-    // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then).
-    private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k) =>
-        PromptLane(x, weight, y, m, n, k, out var kernels, out int lane) && (lane < 0 || RunPrompt(lane, kernels, x, weight, y, m, n, k));
+    // The stored product by the measured prompt lane; false where no lane reads the weight here (the host's then). A lane
+    // whose kernel the driver refuses here (a choice stored where it built: VulkanBackend.Refusals.cs) is withdrawn on this
+    // backend and the product's lane chosen again among the rest (measured where it can be), once a lane.
+    private bool PromptProduct(Storage x, Storage weight, Storage y, int m, int n, int k)
+    {
+        while (true)
+        {
+            if (!PromptLane(x, weight, y, m, n, k, out var kernels, out int lane))
+            {
+                return false;
+            }
+
+            try
+            {
+                return lane < 0 || RunPrompt(lane, kernels, x, weight, y, m, n, k);
+            }
+            catch (KernelUnavailableException refused) when (OwnRefusal(refused))
+            {
+                if (!WithdrawPromptLane(kernels, lane))
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    // Whether `refused` is this backend's own refusal (the injection's or its driver's), not another backend's.
+    private bool OwnRefusal(KernelUnavailableException refused) => refused.Refusal is { } refusal && ReferenceEquals(refusal.Owner, this);
+
+    // The prompt lanes this backend withdrew (a kernel one of them ran was refused here), by the type's prompt kernels (a
+    // device's, which its backends share): bit (lane - PromptTileLane) of each. Guarded by _refusing, looked up only once
+    // any is (_anyWithdrawn).
+    private readonly List<(PromptKernels Kernels, ulong Lanes)> _withdrawnLanes = [];
+    private volatile bool _anyWithdrawn;
+
+    // The lanes of `kernels` this backend withdrew (bits as AddPrompt's `offered`).
+    private ulong WithdrawnLanes(PromptKernels kernels)
+    {
+        if (!_anyWithdrawn)
+        {
+            return 0;
+        }
+
+        lock (_refusing)
+        {
+            foreach (var (made, lanes) in _withdrawnLanes)
+            {
+                if (ReferenceEquals(made, kernels))
+                {
+                    return lanes;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    // Withdraws `choice`'s lane of `kernels` on this backend; false where it is withdrawn already (or not a prompt lane).
+    private bool WithdrawPromptLane(PromptKernels kernels, int choice)
+    {
+        int lane = LaneOf(choice);
+        if ((uint)(lane - PromptTileLane) >= 64u)
+        {
+            return false;
+        }
+
+        ulong bit = 1UL << (lane - PromptTileLane);
+        lock (_refusing)
+        {
+            _anyWithdrawn = true;
+            for (int i = 0; i < _withdrawnLanes.Count; i++)
+            {
+                if (ReferenceEquals(_withdrawnLanes[i].Kernels, kernels))
+                {
+                    if ((_withdrawnLanes[i].Lanes & bit) != 0)
+                    {
+                        return false;
+                    }
+
+                    _withdrawnLanes[i] = (kernels, _withdrawnLanes[i].Lanes | bit);
+                    return true;
+                }
+            }
+
+            _withdrawnLanes.Add((kernels, bit));
+            return true;
+        }
+    }
+
+    // Leaves this backend's withdrawn lanes of `kernels` out of `candidates` (AddPrompt's, in their order) and `offered`:
+    // the count left.
+    private int LeaveWithdrawn(PromptKernels kernels, Span<int> candidates, ref ulong offered)
+    {
+        ulong withdrawn = WithdrawnLanes(kernels);
+        if (withdrawn == 0)
+        {
+            return candidates.Length;
+        }
+
+        offered &= ~withdrawn;
+        int kept = 0;
+        foreach (int lane in candidates)
+        {
+            if (((withdrawn >> (lane - PromptTileLane)) & 1) == 0)
+            {
+                candidates[kept++] = lane;
+            }
+        }
+
+        return kept;
+    }
 
     // A product's prompt lane: its measured choice at the shape (measured here the first time, on the real operands, y
     // replaced by scratch), -1 where the product is empty, and the type's prompt kernels; false where no lane reads the
-    // weight here.
+    // weight here. A lane withdrawn on this backend is no candidate, and a stored choice of it is chosen again; the key
+    // counts the lanes offered, so the choice stays one key wherever the lane builds and wherever it is refused.
     private bool PromptLane(Storage x, Storage weight, Storage y, int m, int n, int k, out PromptKernels kernels, out int lane)
     {
         (kernels, lane) = (null!, -1);
@@ -587,7 +696,8 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         Span<int> candidates = stackalloc int[PromptLanesMost];
-        int count = AddPrompt(kernels, k, candidates, out ulong offered);
+        int offeredCount = AddPrompt(kernels, k, candidates, out ulong offered);
+        int count = LeaveWithdrawn(kernels, candidates[..offeredCount], ref offered);
         if (count == 0)
         {
             return false;
@@ -600,7 +710,7 @@ internal sealed unsafe partial class VulkanBackend
         }
         else if (count > 1)
         {
-            var key = PromptKey(description, m, n, k, count);
+            var key = PromptKey(description, m, n, k, offeredCount);
             if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
             {
                 lane = candidates[0];
@@ -621,7 +731,8 @@ internal sealed unsafe partial class VulkanBackend
     // x's terms made once where a lane is the staged term lane and x's digits once where a lane takes x as int8 digits
     // (every such lane of the reader takes them in one format), each product run by its lane over them, both released
     // after the last. False before anything runs where a weight is not one the prompt lanes read here (the caller runs each
-    // product on its own). Every output is what its own product gives.
+    // product on its own). Every output is what its own product gives. A lane whose kernel the driver refuses here is
+    // withdrawn on this backend (PromptProduct) and every product's lane asked again.
     private bool PromptMany(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products)
     {
         if (products.Length is < 2 or > 3 || products[0].Values.Description is not { } description)
@@ -630,35 +741,58 @@ internal sealed unsafe partial class VulkanBackend
         }
 
         Span<int> lanes = stackalloc int[3];
-        PromptKernels? kernels = null;
-        for (int p = 0; p < products.Length; p++)
+        while (true)
         {
-            var (values, output, columns) = products[p];
-            if (!Equals(values.Description, description) || !PromptLane(x, values, output, m, columns, k, out kernels, out lanes[p]))
+            PromptKernels? kernels = null;
+            for (int p = 0; p < products.Length; p++)
             {
-                return false;
+                var (values, output, columns) = products[p];
+                if (!Equals(values.Description, description) || !PromptLane(x, values, output, m, columns, k, out kernels, out lanes[p]))
+                {
+                    return false;
+                }
+            }
+
+            int running = -1;                                                  // the lane whose terms, digits or product are being made
+            try
+            {
+                return PromptManyRun(x, m, k, products, kernels!, lanes, ref running);
+            }
+            catch (KernelUnavailableException refused) when (OwnRefusal(refused))
+            {
+                if (!WithdrawPromptLane(kernels!, running))
+                {
+                    throw;
+                }
             }
         }
+    }
 
+    // PromptMany's run of each product by its lane (`lanes`, asked already), x's terms and digits made once over them;
+    // `running`: the lane at work, for a refusal.
+    private bool PromptManyRun(Storage x, int m, int k, ReadOnlySpan<(Storage Values, Storage Output, int Columns)> products, PromptKernels kernels,
+        ReadOnlySpan<int> lanes, ref int running)
+    {
         MadeTerms? terms = null;
         MadeDigits? digits = null;
         try
         {
             for (int p = 0; p < products.Length; p++)
             {
-                if (terms is null && StagedTileOf(LaneOf(lanes[p])) is >= 0 and var tile && TermsStagedTakes(kernels!, tile, k) && kernels!.TermForm is { } form)
+                running = lanes[p];
+                if (terms is null && StagedTileOf(LaneOf(lanes[p])) is >= 0 and var tile && TermsStagedTakes(kernels, tile, k) && kernels.TermForm is { } form)
                 {
                     terms = MakeTerms(kernels, form, x, m, k);
                 }
 
                 int lane = LaneOf(lanes[p]);
-                if (terms is null && (lane == Coop2HalfLane ? Coop2HalfTakes(kernels!, k) : lane == Coop2HalfPipedLane && Coop2PipedTakes(kernels!, lane, k))
-                    && kernels!.HalfForm is { } halfForm)
+                if (terms is null && (lane == Coop2HalfLane ? Coop2HalfTakes(kernels, k) : lane == Coop2HalfPipedLane && Coop2PipedTakes(kernels, lane, k))
+                    && kernels.HalfForm is { } halfForm)
                 {
                     terms = MakeTerms(kernels, halfForm, x, m, k);
                 }
 
-                if (digits is null && DigitLaneTakes(kernels!, LaneOf(lanes[p]), k) && PromptDigitFormat(kernels!.Reader!) is var format
+                if (digits is null && DigitLaneTakes(kernels, LaneOf(lanes[p]), k) && PromptDigitFormat(kernels.Reader!) is var format
                     && format.DigitWords(m, k) <= int.MaxValue && x.Length >= (long)m * k)
                 {
                     digits = MakeDigits(x, m, k, format);
@@ -668,7 +802,8 @@ internal sealed unsafe partial class VulkanBackend
             for (int p = 0; p < products.Length; p++)
             {
                 var (values, output, columns) = products[p];
-                if (lanes[p] >= 0 && !RunPrompt(lanes[p], kernels!, x, values, output, m, columns, k, terms, digits))
+                running = lanes[p];
+                if (lanes[p] >= 0 && !RunPrompt(lanes[p], kernels, x, values, output, m, columns, k, terms, digits))
                 {
                     base.StoredMatMulKernel(x, values, output, m, columns, k);    // as a product alone whose lane did not run
                 }
@@ -1183,6 +1318,42 @@ internal sealed unsafe partial class VulkanBackend
     /// over two, 3: the float16 lane), whether it is staged ahead, whether by 16-byte loads, and its splits of k; none
     /// where not offered.
     /// </summary>
+    internal string? Coop2WideNameForTests(TypeDescription description) => PromptOf(description)?.Coop2Wide?.Name;
+
+    /// <summary>Tests: the lanes a prompt product of depth <paramref name="k"/> is offered (AddPrompt's, withdrawn ones among them).</summary>
+    internal int[] PromptLanesForTests(TypeDescription description, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        return PromptOf(description) is { Any: true } kernels ? candidates[..AddPrompt(kernels, k, candidates)].ToArray() : [];
+    }
+
+    // Tests: the key of a prompt product of the shape (every lane offered counted), or null where fewer than two are.
+    private VulkanTuneKey? PromptKeyForTests(TypeDescription description, int m, int n, int k)
+    {
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        int count = PromptOf(description) is { Any: true } kernels ? AddPrompt(kernels, k, candidates) : 0;
+        return count > 1 ? PromptKey(description, m, n, k, count) : null;
+    }
+
+    /// <summary>Tests: the measured choice of a prompt product of the shape (its lane and splits), or null where none is known.</summary>
+    internal int? PromptChoiceForTests(TypeDescription description, int m, int n, int k) =>
+        PromptKeyForTests(description, m, n, k) is { } key && TryTuned(key, out int choice) ? choice : null;
+
+    /// <summary>Tests: stores <paramref name="choice"/> as the measured choice of a prompt product of the shape; false where fewer than two lanes are offered.</summary>
+    internal bool StorePromptChoiceForTests(TypeDescription description, int m, int n, int k, int choice)
+    {
+        if (PromptKeyForTests(description, m, n, k) is not { } key)
+        {
+            return false;
+        }
+
+        SetTunedForTests(key, choice);
+        return true;
+    }
+
+    /// <summary>Tests: the wide lane's number (its choices' low byte), <see cref="Coop2WideLane"/>.</summary>
+    internal const int Coop2WideLaneForTests = Coop2WideLane;
+
     internal (int Way, int Form, bool Piped, bool Quads, bool Cover, bool Wide, int Splits)[] Coop2LanesForTests(TypeDescription description, int k)
     {
         ArgumentNullException.ThrowIfNull(description);
@@ -1438,7 +1609,8 @@ internal sealed unsafe partial class VulkanBackend
             return null;
         }
 
-        int count = AddPrompt(kernels, k, candidates, out ulong offered);
+        int offeredCount = AddPrompt(kernels, k, candidates, out ulong offered);
+        int count = LeaveWithdrawn(kernels, candidates[..offeredCount], ref offered);
         if (count == 0)
         {
             return null;
@@ -1449,7 +1621,7 @@ internal sealed unsafe partial class VulkanBackend
             return way < count ? PromptRounding(candidates[way], kernels) : null;
         }
 
-        int lane = count > 1 && TryTuned(PromptKey(description, m, n, k, count), out int tuned) && PromptOffered(offered, tuned) ? tuned : candidates[0];
+        int lane = count > 1 && TryTuned(PromptKey(description, m, n, k, offeredCount), out int tuned) && PromptOffered(offered, tuned) ? tuned : candidates[0];
         return PromptRounding(lane, kernels);
     }
 
