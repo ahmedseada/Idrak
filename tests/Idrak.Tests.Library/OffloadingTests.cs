@@ -218,7 +218,7 @@ internal abstract partial class Tests
         ("offloading: a decoder whose base weights (float32 and int8) live in system memory gives the same outputs and LoRA gradients through its fused products (q/k/v, gate/up, down), staged as groups", OffloadDecoder),
         ("offloading: training with a full GPU moves optimizer state out first (then frozen weights), gives the weights of an ordinary run, and brings tensors back when memory frees up", OffloadColdFirst),
         ("offloading: before inference, a model that did not fit has its frozen weights marked cold before any pass and moved out, largest first, until the headroom is free; its outputs are unchanged", OffloadBeforeInference),
-        ("memory chunks: long-lived blocks (Backend.LongLivedAllocations) the driver would round to its page share chunks: the driver takes about their bytes instead of a page more each; values and kernels unchanged; a freed block's room is reused; outside the scope a block takes the chunks' free room and makes none; with GpuChunkBytes 0 each block is its own; empty chunks go back to the driver", ChunkedBlocks),
+        ("memory chunks: long-lived blocks (Backend.LongLivedAllocations) the driver would round to its page or to its own size classes below it share chunks: the driver takes about their bytes instead of a page more each, blocks of a third of a page and a little more too; values and kernels unchanged; a freed block's room is reused; outside the scope a block takes the chunks' free room and makes none; with GpuChunkBytes 0 each block is its own; empty chunks go back to the driver", ChunkedBlocks),
         ("memory tuning: measurements on a device run one at a time (four threads measuring the same choice measure it once, with no event read across threads), and the attention path's scratch goes back to the driver, not to the pool", MeasuringAlone),
         ("memory stress: four threads take, check and free blocks of every kind the pool hands out (small, best-fit, chunk-sized in and out of the long-lived scope, a page and a little, whole pages) while others release the cache, record and replay graphs and measure the attention path; then again with the device at its limit and offloading on; then while another thread moves tensors they read and write between the device and system memory: no block handed out twice, every value and write kept, every graph recorded, no address read outside an operation or a move, no thread failing, and the pool's figures back where they started", MemoryStress),
         ("move gate: a move waits for other threads' operations and holds new ones back until it ends; one that may not wait, or is asked from inside an operation, runs only while no other thread is inside one; the mover's own operations and nested moves go through; a placement of lookup tables from inside an operation waits for the others, another inside one steps aside for it (counted again before it ends), and a general move still waiting gives way to it", MoveGateOrder),
@@ -744,7 +744,25 @@ internal abstract partial class Tests
             long taken = free - cuda.FreeMemory()!.Value, asked = 4L * floats * count;
             Check(cuda.ChunkedBlocks - blocksBefore == count, $"{cuda.ChunkedBlocks - blocksBefore} of {count} blocks in chunks");
             Check(taken <= asked + chunk, $"the driver took {taken:N0} bytes for {asked:N0} (alone each would take {count * (chunk / 16):N0})");
-            using (var doubled = blocks[^1] * 2f)
+
+            // Blocks below half a page (a third of a page and a little more: a mixture's expert's size), which the driver
+            // rounds to size classes of its own alone, share the chunks too: about their bytes taken.
+            int small = (int)((chunk / 96 + 4096) / 4);
+            var smallValues = values.AsSpan(0, small).ToArray();
+            long smallBefore = cuda.ChunkedBlocks, smallFree = cuda.FreeMemory()!.Value;
+            using (device.Backend.LongLivedAllocations())
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    blocks.Add(Tensor.From(smallValues, [small], device));
+                }
+            }
+
+            long smallTaken = smallFree - cuda.FreeMemory()!.Value, smallAsked = 4L * small * count;
+            Check(cuda.ChunkedBlocks - smallBefore == count && smallTaken <= smallAsked + chunk,
+                $"below half a page: {cuda.ChunkedBlocks - smallBefore} of {count} blocks in chunks, the driver took {smallTaken:N0} bytes for {smallAsked:N0}");
+            AssertClose(smallValues, blocks[^1].ToArray(), 0f, "a small block in a chunk keeps its values");
+            using (var doubled = blocks[count - 1] * 2f)
             {
                 AssertClose([.. values.Select(v => v * 2f)], doubled.ToArray(), 0f, "a chunk's block read by a kernel");
             }

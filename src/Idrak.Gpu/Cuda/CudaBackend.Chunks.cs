@@ -8,8 +8,11 @@ namespace Idrak.Gpu.Cuda;
 
 // Long-lived blocks in shared chunks (Backend.LongLivedAllocations, ComputeResources.GpuChunkBytes). The driver rounds
 // every allocation above half a page up to whole pages (measured: a block a little past a page takes the next page),
-// and a model's weights and its attention caches are hundreds of such blocks. Inside the scope, a block the driver would
-// round (at least half a page, not a whole number of pages, at most a quarter of a chunk) is taken first-fit from a
+// and those below it up to size classes of its own (measured: a block of 720,896 bytes, Q3_K's down projection of a
+// mixture's expert with its rows on 32 bytes, took 1 MiB, 884,736 bytes 1 MiB, 450,560 bytes 512 KiB): a model's
+// weights and its attention caches are hundreds of such blocks, and a mixture's experts thousands (a 30B model's took
+// 2.2 GB past their bytes on an 8 GB card, which the library's count of its bytes in use never saw). Inside the scope, a
+// block the driver would round (not a whole number of pages, at most a quarter of a chunk) is taken first-fit from a
 // chunk's free ranges, else from a new chunk; the rounding is then paid once a chunk. Any other block of that kind takes
 // a chunk's free room before new memory (the chunks are held by what lives in them; their room would otherwise idle).
 //
@@ -116,8 +119,8 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     // Whether a new long-lived block of `bytes` goes into a chunk (a new one when none has room).
     private bool Chunked(long bytes) => t_longLived > 0 && Chunkable(bytes);
 
-    // Whether a block of `bytes` may sit in a chunk: one the driver would round (half a page or more, not whole pages), at
-    // most a quarter of a chunk, never while a graph is recorded.
+    // Whether a block of `bytes` may sit in a chunk: one the driver would round (not whole pages: above half a page to the
+    // next page, below it to its own size classes), at most a quarter of a chunk, never while a graph is recorded.
     private bool Chunkable(long bytes)
     {
         if (_captureFree is not null)
@@ -126,7 +129,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         }
 
         long page = Page, chunk = ChunkSize;
-        return page > 0 && chunk > 0 && bytes >= page / 2 && bytes % page != 0 && bytes <= chunk / 4;
+        return page > 0 && chunk > 0 && bytes > 0 && bytes % page != 0 && bytes <= chunk / 4;
     }
 
     // A block of `bytes` from a chunk (a new one when none has room); null when no chunk can be made (the caller then
