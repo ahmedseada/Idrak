@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("hip limits: the block size and the limits' plausibility come from what the device reports", HipBlockSize),
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
         ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
+        ("hip kernel cache: the kernels a load writes (HipBackend.LoadGcn of a source: a stored type's described lanes, gains, fused tiles and operands) are kept one code object a kernel keyed by its GCN text (HipKernelCache.ForWritten: the folder's written/): q4_k's and q8_0's kernels of a load for gfx90c and gfx1100 come back byte for byte as assembled, their metadata read back as assembled (HipBackend.KeptLayout), far faster than assembling them; the interpreter gives the same bits from the kept object; a changed file is refused and deleted, an object of another kernel or of two gives no layout; past its limit the least recently written files go", HipWrittenKernelCache),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
         ("hip kernels: every kernel an operation launches is a reference resolved once to its index in GcnKernels.All (the set's slot an operation reads), each naming its kernel there, the computed ones (the gate/up pairs, the samplers, the tiled attention) too; a name GcnKernels.All does not hold fails as not registered", HipKernelRefs),
         ("hip kernel layouts: the load's check (HipBackend.Layouts) passes every kernel of GcnKernels.All for gfx906, gfx90c, gfx1010, gfx1030, gfx1100, ISA 11.5's gfx1150 to gfx1153 and ISA 12's gfx1200 and gfx1201 (formats 5 and 4) within IDRAK_HIP_ARGUMENT_BYTES's default and a block of 1,024; a lower bound, a smaller block or a kernel missing from the metadata leaves out only those kernels, each named with its reason; a kernel the set does not hold refuses the object; IDRAK_HIP_ARGUMENT_BYTES reads a whole number of bytes", HipKernelLayouts),
@@ -256,6 +257,177 @@ internal abstract partial class Tests
         Check(HipKernelCache.DefaultFolder(v => v == "IDRAK_HIP_KERNEL_CACHE" ? "0" : null) is null, "IDRAK_HIP_KERNEL_CACHE=0 keeps nothing");
         Check(HipKernelCache.DefaultFolder(v => v == "IDRAK_HIP_KERNEL_CACHE" ? "/tmp/k" : null) == "/tmp/k", "IDRAK_HIP_KERNEL_CACHE=folder moves it");
         Check(HipKernelCache.DefaultFolder(v => v == "IDRAK_CACHE" ? "/c" : null) == Path.Combine("/c", "hip", "kernels"), "under IDRAK_CACHE");
+    }
+
+    // The kernels a load writes, kept one code object a kernel (HipKernelCache.ForWritten, HipBackend.LoadGcn of a source):
+    // what the backend keeps and reads back, without a device (the runtime's load is the backend's alone).
+    internal static void HipWrittenKernelCache(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(HipWrittenKernelCache)))
+        {
+            return;
+        }
+
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-hip-written-{Environment.ProcessId}");
+        try
+        {
+            Check(HipKernelCache.ForWritten(null).Folder is null && HipKernelCache.ForWritten(folder).Folder == Path.Combine(folder, "written"),
+                "the kernels a load writes: the kernel cache's written/, none where nothing is kept");
+            var cache = HipKernelCache.ForWritten(folder);
+            var (slots, gatedFirst, gatedEnd) = HipBackend.DescribedSlotsForTests;
+            int[] picks = [16, 17, 18, 34, 50, 114, 0, 5, 10, 15, gatedFirst - 1, gatedFirst - 2, gatedFirst - 3, gatedFirst - 4, gatedFirst - 5, gatedFirst - 6,
+                gatedEnd, gatedEnd + 40, gatedEnd + 80, gatedEnd + 130, slots - 1, slots - 2, slots - 40, slots - 90];
+            foreach (string name in (string[])["q4_k", "q8_0"])
+            {
+                var plan = HipTypePlan.Of(BuiltInTypes.All.Types.First(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)).Description);
+                var sources = new List<GcnKernelSource>();
+                foreach (int lane in picks)
+                {
+                    try
+                    {
+                        sources.Add(HipBackend.DescribedSource(plan, lane));
+                    }
+                    catch (Exception e) when (e is ArgumentException or NotSupportedException or FormatException or InvalidOperationException)
+                    {
+                    }
+                }
+
+                sources.Add(GcnKernels.DescribedTileGatedKernel(plan, 0));
+                foreach (string processor in (string[])["gfx90c", "gfx1100"])
+                {
+                    var isa = GcnIsaVersion.Parse(processor);
+                    var target = GcnTargets.For(isa);
+                    long assembling = 0, reading = 0;
+                    int kept = 0;
+                    var keys = new List<(string Key, string Name)>();
+                    foreach (var source in sources)
+                    {
+                        string key = HipKernelCache.KeyOf([source], ["format=5"], isa.ToString(), "device", "runtime 1, driver 1");
+                        Check(cache.Load(key, processor) is null, $"{name}, {processor}, {source.Name}: nothing kept before it is assembled");
+                        long at = System.Diagnostics.Stopwatch.GetTimestamp();
+                        GcnKernelCode code;
+                        try
+                        {
+                            using var asm = new GcnAssembler(target, isa);
+                            code = asm.AssembleKernel(source.Text);
+                        }
+                        catch (Exception e) when (e is GcnSyntaxException or GcnAllocationException or ArgumentException)
+                        {
+                            continue;                                                // (a lane the target does not take: refused at a load too)
+                        }
+
+                        byte[] image = GcnCodeObject.Write(target, isa, 5, [code]);
+                        assembling += System.Diagnostics.Stopwatch.GetTimestamp() - at;
+                        cache.Store(key, processor, image);
+                        at = System.Diagnostics.Stopwatch.GetTimestamp();
+                        byte[]? back = cache.Load(key, processor);
+                        var layout = back is null ? null : HipBackend.KeptLayout(back, source.Name);
+                        reading += System.Diagnostics.Stopwatch.GetTimestamp() - at;
+                        Check(back is not null && back.AsSpan().SequenceEqual(image), $"{name}, {processor}, {source.Name}: the kept code object is the assembled one, byte for byte");
+                        Check(layout is not null && layout.Name == code.Name && layout.Arguments.SequenceEqual(code.Arguments) && layout.ArgumentBytes == GcnCodeObject.KernargBytes(code)
+                              && layout.Block == (code.RequiredWorkgroupSize?.X ?? code.MaxFlatWorkgroupSize),
+                            $"{name}, {processor}, {source.Name}: its metadata read back as assembled (arguments, their bytes, the block)");
+                        keys.Add((key, source.Name));
+                        kept++;
+                    }
+
+                    // A later load's: every kept object read again (files written before it), its file and its metadata timed apart.
+                    long files = 0, metadata = 0;
+                    foreach (var (key, kernel) in keys)
+                    {
+                        long at = System.Diagnostics.Stopwatch.GetTimestamp();
+                        byte[]? back = cache.Load(key, processor);
+                        long read = System.Diagnostics.Stopwatch.GetTimestamp();
+                        Check(back is not null && HipBackend.KeptLayout(back, kernel) is not null, $"{name}, {processor}, {kernel}: read again");
+                        (files, metadata) = (files + read - at, metadata + System.Diagnostics.Stopwatch.GetTimestamp() - read);
+                    }
+
+                    double cold = System.Diagnostics.Stopwatch.GetElapsedTime(0, assembling).TotalMilliseconds, first = System.Diagnostics.Stopwatch.GetElapsedTime(0, reading).TotalMilliseconds,
+                        warm = System.Diagnostics.Stopwatch.GetElapsedTime(0, files + metadata).TotalMilliseconds;
+                    Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"  {name}, {processor}: {kept} kernels of a load assembled in {cold:F1} ms; read back right after writing in {first:F1} ms, again in {warm:F1} ms (files {System.Diagnostics.Stopwatch.GetElapsedTime(0, files).TotalMilliseconds:F1}, metadata {System.Diagnostics.Stopwatch.GetElapsedTime(0, metadata).TotalMilliseconds:F1})"));
+                    Check(kept >= 10 && warm < cold, $"{name}, {processor}: {kept} kernels kept, read back ({warm:F1} ms) faster than assembled ({cold:F1} ms)");
+                }
+            }
+
+            // The interpreter runs the kept code object as the assembled one: q4_k's gather of 9 rows, the same bits.
+            {
+                var type = BuiltInTypes.All.Types.First(t => string.Equals(t.Name, "q4_k", StringComparison.OrdinalIgnoreCase));
+                var plan = HipTypePlan.Of(type.Description);
+                var isa = GcnIsaVersion.Parse("gfx90c");
+                var target = GcnTargets.For(isa);
+                var source = GcnKernels.DescribedGatherKernel(plan);
+                GcnKernelCode code;
+                using (var asm = new GcnAssembler(target, isa))
+                {
+                    code = asm.AssembleKernel(source.Text);
+                }
+
+                byte[] image = GcnCodeObject.Write(target, isa, 5, [code]);
+                string key = HipKernelCache.KeyOf([source], ["format=5"], isa.ToString(), "device", "runtime 1, driver 1");
+                cache.Store(key, "gfx90c", image);
+                byte[] kept = cache.Load(key, "gfx90c")!;
+                const int Rows = 12, Dim = 512;
+                var random = new Random(23);
+                var stored = new byte[type.ByteCount((long)Rows * Dim)];
+                type.Write([.. Enumerable.Range(0, Rows * Dim).Select(_ => random.NextSingle() * 2 - 1)], stored);
+                int[] ids = [3, 0, 11, 7, 7, 1, 9, Rows + 2, -1];
+                int patterns = Dim / plan.PatternValues, items = ids.Length * patterns;
+                float[] Run(byte[] codeObject)
+                {
+                    var memory = new Idrak.Tests.Gcn.GcnMemory();
+                    float[] idWords = System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(ids.AsSpan()).ToArray();
+                    ulong table = memory.Map<byte>("table", stored), indices = memory.Map<float>("indices", idWords), y = memory.Map<float>("y", new float[ids.Length * Dim]);
+                    ulong tables = memory.Map<float>("tables", plan.Tables.Length == 0 ? [0f] : plan.Tables);
+                    var arguments = new byte[GcnCodeObject.KernargBytes(code)];
+                    GcnKernels.PackArguments(code.Arguments, arguments, table, indices, y, tables, (uint)ids.Length, (uint)patterns, (uint)plan.RowBytes(Dim), (uint)(Rows - 1),
+                        (uint)items);
+                    Idrak.Tests.Gcn.GcnInterpreter.Run(Idrak.Tests.Gcn.GcnCodeObjectReader.Read(codeObject, source.Name), memory, new Idrak.Tests.Gcn.GcnDispatch
+                    {
+                        Workgroups = ((items + GcnKernels.DescribedThreads - 1) / GcnKernels.DescribedThreads, 1, 1), WorkgroupSize = (GcnKernels.DescribedThreads, 1, 1),
+                        Arguments = arguments, Seed = 1,
+                    });
+                    return memory.Read<float>(y, ids.Length * Dim);
+                }
+
+                float[] fromAssembly = Run(image), fromCache = Run(kept);
+                Check(System.Runtime.InteropServices.MemoryMarshal.AsBytes(fromAssembly.AsSpan()).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(fromCache.AsSpan()))
+                      && fromAssembly.Any(v => v != 0), "q4_k's gather from the kept code object: the assembled one's bits");
+
+                // A changed file is refused and deleted; an object of another kernel's name, or of two kernels, gives no layout.
+                string path = cache.PathOf(key, "gfx90c")!;
+                byte[] onDisk = File.ReadAllBytes(path);
+                onDisk[^1] ^= 1;
+                File.WriteAllBytes(path, onDisk);
+                Check(cache.Load(key, "gfx90c") is null && cache.LastRefusal is not null && !File.Exists(path), $"a changed file is refused and deleted ({cache.LastRefusal})");
+                Check(HipBackend.KeptLayout(image, "another") is null, "a kept object of another kernel: no layout (assembled again)");
+                var codes = GcnKernels.AssembleAll(target, isa);
+                Check(HipBackend.KeptLayout(GcnCodeObject.Write(target, isa, 5, codes[..2]), codes[0].Name) is null, "a kept object of two kernels: no layout");
+                Check(HipBackend.KeptLayout([1, 2, 3], source.Name) is null, "bytes that are no code object: no layout");
+            }
+
+            // Past its limit the least recently written files go.
+            {
+                var small = new HipKernelCache(Path.Combine(folder, "small"), 3000);
+                for (int i = 0; i < 6; i++)
+                {
+                    small.Store($"k{i}", "gfx90c", new byte[1000]);
+                    File.SetLastWriteTimeUtc(small.PathOf($"k{i}", "gfx90c")!, new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc));
+                }
+
+                long left = small.Trim(3000);
+                Check(left <= 3000 && small.Load("k0", "gfx90c") is null && small.Load("k5", "gfx90c") is not null,
+                    $"trimmed to its limit, the least recently written gone first ({left} bytes left)");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
     }
 
     internal static void HipKernelSet(Device device)

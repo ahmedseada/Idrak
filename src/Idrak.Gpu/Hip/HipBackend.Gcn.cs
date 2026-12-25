@@ -17,7 +17,7 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// A GCN kernel loaded on this device: its module and function, the target and the code object format the runtime
     /// took, and its arguments as the code object's metadata declares them (each at its offset, of its size, and the
-    /// bytes a launch passes). <see cref="Dispose"/> unloads the module when the function owns it (<see cref="LoadGcn"/>);
+    /// bytes a launch passes). <see cref="Dispose"/> unloads the module when the function owns it (<see cref="LoadGcn(Func{IGcnTarget, GcnKernelCode})"/>);
     /// a function of the kernel set (<see cref="GcnKernelSet"/>) shares the set's module, which the set unloads.
     /// </summary>
     internal sealed class GcnFunction : IDisposable
@@ -114,73 +114,180 @@ internal sealed unsafe partial class HipBackend
     internal GcnFunction LoadGcn(Func<IGcnTarget, GcnKernelCode> kernel)
     {
         ArgumentNullException.ThrowIfNull(kernel);
+        var (isa, target) = GcnTarget();
+        var code = kernel(target);
+        int[] formats = GcnCodeObject.FormatsFromEnvironment();
+        var refused = new StringBuilder();
+        MakeCurrent();
+        foreach (int format in formats)
+        {
+            if (TryLoadKernel(GcnCodeObject.Write(target, isa, format, [code]), code.Name, isa, format, GcnCodeObject.KernargBytes(code), code.Arguments,
+                code.RequiredWorkgroupSize?.X ?? code.MaxFlatWorkgroupSize, refused, out var loaded, out string error))
+            {
+                return loaded;
+            }
+
+            refused.Append(refused.Length > 0 ? "; " : "").Append($"format {format}: {error}");
+        }
+
+        throw Unloaded(isa, code.Name, refused);
+    }
+
+    /// <summary>
+    /// <see cref="LoadGcn(Func{IGcnTarget, GcnKernelCode})"/> of a kernel written at a load (a stored type's: its described
+    /// lanes, its gains' passes, its fused tiles, its operands' kernels), its code object kept in the kernel cache (<see
+    /// cref="HipKernelCache.ForWritten"/>): keyed by its GCN text, the format, the target the device reports, the device,
+    /// the runtime and driver versions and the library's version, so a kernel is assembled once and read back at every
+    /// later load. A kept object whose metadata does not declare the kernel alone (<see cref="KeptLayout"/>), or that the
+    /// runtime refuses, is deleted and the kernel assembled again; one assembled here is kept once the runtime loads it.
+    /// </summary>
+    internal GcnFunction LoadGcn(GcnKernelSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var (isa, target) = GcnTarget();
+        string reported = DeviceLimits.Architecture, device = $"{DeviceLimits.Name} {DeviceLimits.Uuid}", versions = $"runtime {RuntimeVersion}, driver {DriverVersion}";
+        int[] formats = GcnCodeObject.FormatsFromEnvironment();
+        GcnKernelCode? code = null;
+        var refused = new StringBuilder();
+        MakeCurrent();
+        foreach (int format in formats)
+        {
+            string key = HipKernelCache.KeyOf([source], [$"format={format}"], isa.ToString(), device, versions);
+            if (_writtenCache.Load(key, reported) is { } kept)
+            {
+                if (KeptLayout(kept, source.Name) is { } layout
+                    && TryLoadKernel(kept, layout.Name, isa, format, layout.ArgumentBytes, layout.Arguments, layout.Block, refused, out var read, out _))
+                {
+                    ReportWrittenLoaded(read, fromCache: true, System.Diagnostics.Stopwatch.GetElapsedTime(start), kept.Length);
+                    return read;
+                }
+
+                _writtenCache.Delete(key, reported);                           // a kept object that does not read or load: made again
+            }
+
+            if (_writtenCache.LastRefusal is { } stale)
+            {
+                refused.Append(refused.Length > 0 ? "; " : "").Append("the kept code object: ").Append(stale);
+            }
+
+            long assembling = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (code is null)
+            {
+                using var asm = new GcnAssembler(target, isa);
+                code = asm.AssembleKernel(source.Text);
+            }
+
+            byte[] image = GcnCodeObject.Write(target, isa, format, [code]);
+            Interlocked.Add(ref _writtenAssemblyTicks, System.Diagnostics.Stopwatch.GetTimestamp() - assembling);
+            if (TryLoadKernel(image, code.Name, isa, format, GcnCodeObject.KernargBytes(code), code.Arguments, code.RequiredWorkgroupSize?.X ?? code.MaxFlatWorkgroupSize,
+                refused, out var loaded, out string error))
+            {
+                _writtenCache.Store(key, reported, image);
+                ReportWrittenLoaded(loaded, fromCache: false, System.Diagnostics.Stopwatch.GetElapsedTime(start), image.Length);
+                return loaded;
+            }
+
+            refused.Append(refused.Length > 0 ? "; " : "").Append($"format {format}: {error}");
+        }
+
+        throw Unloaded(isa, source.Name, refused);
+    }
+
+    // The kernels a load writes, kept one code object a kernel (HipKernelCache.ForWritten).
+    private readonly HipKernelCache _writtenCache = HipKernelCache.ForWritten(HipKernelCache.DefaultFolder());
+
+    // The time this backend spent assembling the kernels a load writes (LoadGcn of a source; none where all were kept).
+    private long _writtenAssemblyTicks;
+
+    /// <summary>The time this backend has spent assembling the kernels a load writes (none where every one was read back from the kernel cache).</summary>
+    internal TimeSpan WrittenAssembly => System.Diagnostics.Stopwatch.GetElapsedTime(0, Volatile.Read(ref _writtenAssemblyTicks));
+
+    /// <summary>
+    /// The layout of a kept code object's one kernel, where its metadata reads and declares <paramref name="name"/> alone,
+    /// else null (the object is then assembled again).
+    /// </summary>
+    internal static GcnKernelLayout? KeptLayout(byte[] image, string name)
+    {
+        try
+        {
+            return GcnCodeObject.ReadKernels(image) is [var layout] && string.Equals(layout.Name, name, StringComparison.Ordinal) ? layout : null;
+        }
+        catch (Exception e) when (e is InvalidDataException or OverflowException)
+        {
+            return null;
+        }
+    }
+
+    // The target this device reports, and the family that writes for it.
+    private (GcnIsaVersion Isa, IGcnTarget Target) GcnTarget()
+    {
         string reported = DeviceLimits.Architecture;
         if (!GcnIsaVersion.TryParse(reported, out var isa))
         {
             throw new HipException($"{Name} reports the GCN target '{reported}' (gcnArchName), which is not a target string Idrak reads: no GCN code can be written for it.");
         }
 
-        IGcnTarget target;
         try
         {
-            target = GcnTargets.For(reported);
+            return (isa, GcnTargets.For(reported));
         }
         catch (NotSupportedException e)
         {
             throw new HipException($"No GCN code can be written for {Name}: {e.Message}");
         }
+    }
 
-        var code = kernel(target);
-        int[] formats = GcnCodeObject.FormatsFromEnvironment();
-        byte[] name = Encoding.UTF8.GetBytes(code.Name + "\0");
-        var refused = new StringBuilder();
-        MakeCurrent();
-        foreach (int format in formats)
+    // One code object's load and its kernel's lookup: the function (owning its module and its pinned image), or false with
+    // the runtime's error (the module unloaded, the image freed).
+    private bool TryLoadKernel(byte[] code, string kernel, GcnIsaVersion isa, int format, int argumentBytes, IReadOnlyList<GcnArgument> arguments, int block, StringBuilder refused,
+        out GcnFunction loaded, out string error)
+    {
+        byte[] name = Encoding.UTF8.GetBytes(kernel + "\0");
+        var image = GCHandle.Alloc(code, GCHandleType.Pinned);
+        IntPtr module = IntPtr.Zero, function = IntPtr.Zero;
+        long freeBefore = DriverFree();                                   // the code object's load, toward the reserve's floor
+        int result = hipModuleLoadData(&module, (void*)image.AddrOfPinnedObject());
+        string call = nameof(hipModuleLoadData);
+        if (result == Success)
         {
-            var image = GCHandle.Alloc(GcnCodeObject.Write(target, isa, format, [code]), GCHandleType.Pinned);
-            IntPtr module = IntPtr.Zero, function = IntPtr.Zero;
-            long freeBefore = DriverFree();                               // the code object's load, toward the reserve's floor
-            int result = hipModuleLoadData(&module, (void*)image.AddrOfPinnedObject());
-            string call = nameof(hipModuleLoadData);
-            if (result == Success)
+            DriverTook(freeBefore, 0);
+            fixed (byte* p = name)
             {
-                DriverTook(freeBefore, 0);
-            }
-            if (result == Success)
-            {
-                fixed (byte* p = name)
-                {
-                    result = hipModuleGetFunction(&function, module, p);
-                }
-
-                call = nameof(hipModuleGetFunction);
+                result = hipModuleGetFunction(&function, module, p);
             }
 
-            if (result == Success)
-            {
-                var loaded = new GcnFunction(this, module, function, image, code.Name, isa, format, GcnCodeObject.KernargBytes(code), refused.ToString(), code.Arguments,
-                    code.RequiredWorkgroupSize?.X ?? code.MaxFlatWorkgroupSize);
-                lock (_ownedFunctions)
-                {
-                    _ownedFunctions.Add(loaded);                                 // unloaded by the dispose if its owner has not
-                }
-
-                return loaded;
-            }
-
-            if (module != IntPtr.Zero && hipModuleUnload != null)
-            {
-                hipModuleUnload(module);
-            }
-
-            image.Free();
-            refused.Append(refused.Length > 0 ? "; " : "").Append($"format {format}: {call} failed with {Describe(result)}");
+            call = nameof(hipModuleGetFunction);
         }
 
-        throw new HipException($"The HIP runtime refused Idrak's GCN code object for {isa} ({code.Name}) in every format tried: {refused}. "
-                               + $"HIP runtime {FormatVersion(RuntimeVersion)} (driver {DriverVersion}) from {(LoadedFrom.Length > 0 ? LoadedFrom : "the system's search")}; "
-                               + "IDRAK_HIP_CODE_OBJECT chooses the formats tried (5, 4 or auto).");
+        if (result == Success)
+        {
+            loaded = new GcnFunction(this, module, function, image, kernel, isa, format, argumentBytes, refused.ToString(), arguments, block);
+            lock (_ownedFunctions)
+            {
+                _ownedFunctions.Add(loaded);                                     // unloaded by the dispose if its owner has not
+            }
+
+            error = "";
+            return true;
+        }
+
+        if (module != IntPtr.Zero && hipModuleUnload != null)
+        {
+            hipModuleUnload(module);
+        }
+
+        image.Free();
+        loaded = null!;
+        error = $"{call} failed with {Describe(result)}";
+        return false;
     }
+
+    // The error of a kernel no format loaded.
+    private HipException Unloaded(GcnIsaVersion isa, string kernel, StringBuilder refused) =>
+        new($"The HIP runtime refused Idrak's GCN code object for {isa} ({kernel}) in every format tried: {refused}. "
+            + $"HIP runtime {FormatVersion(RuntimeVersion)} (driver {DriverVersion}) from {(LoadedFrom.Length > 0 ? LoadedFrom : "the system's search")}; "
+            + "IDRAK_HIP_CODE_OBJECT chooses the formats tried (5, 4 or auto).");
 
     /// <summary>
     /// Queues <paramref name="function"/> on this device's stream in <paramref name="blocks"/> blocks of
@@ -241,7 +348,7 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    /// <summary>Fills the first <paramref name="n"/> floats of <paramref name="y"/> with <paramref name="value"/> through GCN's <c>fill_f32</c> (loaded by <see cref="LoadGcn"/> from <see cref="GcnKernels.Fill"/>).</summary>
+    /// <summary>Fills the first <paramref name="n"/> floats of <paramref name="y"/> with <paramref name="value"/> through GCN's <c>fill_f32</c> (loaded by <see cref="LoadGcn(Func{IGcnTarget, GcnKernelCode})"/> from <see cref="GcnKernels.Fill"/>).</summary>
     internal void FillGcn(GcnFunction fill, Storage y, int n, float value)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(n);

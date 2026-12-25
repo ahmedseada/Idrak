@@ -42,6 +42,17 @@ internal sealed partial class HipBackend
         }
     }
 
+    // Reports a kernel a load wrote (LoadGcn of a source: a stored type's), while someone listens: read back from the kernel
+    // cache (warm) or assembled (cold), its time (writing its text not counted) and its code object's size (rule 76).
+    private void ReportWrittenLoaded(GcnFunction function, bool fromCache, TimeSpan duration, long bytes)
+    {
+        if (Telemetry.IsEnabled(TelemetryLevel.Devices))
+        {
+            Telemetry.KernelsLoaded(new KernelsLoaded($"hip:{Ordinal}", Kind, 1, fromCache, duration, bytes,
+                string.Create(CultureInfo.InvariantCulture, $"{function.Name}, {function.Target}, code object format {function.Format}")));
+        }
+    }
+
     // Reports kernels that could not be made for this device (they do not assemble, or their code object does not
     // declare them as written: a fault of the library, never of the device), while someone listens.
     private void ReportKernelsFailed(string why)

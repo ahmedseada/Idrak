@@ -45,6 +45,9 @@ internal sealed unsafe partial class HipBackend
         DescribedQuadStagedFirst = DescribedQuadFirst + 16 * SplitForms, DescribedTileWideLateLane = DescribedQuadStagedFirst + 2 * SplitForms * 16,
         DescribedTileWide4LateLane = DescribedTileWideLateLane + 1, DescribedKernelSlots = DescribedTileWide4LateLane + 1;
 
+    /// <summary>The described lanes' slots (tests: every lane DescribedSource writes), and the fused gate/up tiles' (HipBackend.TileGated.cs: not DescribedSource's).</summary>
+    internal static (int Slots, int TileGatedFirst, int TileGatedEnd) DescribedSlotsForTests => (DescribedKernelSlots, DescribedTileGatedFirst, DescribedStagedFirst);
+
     // A few-row form's ways with its loads issued ahead: 64 · (1 the round's loads at once, 2 a block ahead) + 16 · (0 a lane
     // a pattern, else 1 + the split's index in GcnKernels.DescribedSplits) + the place; StagedWays slots a form and kind.
     private const int StagedWays = 64, StagedRound = 1, StagedBlock = 2;
@@ -774,6 +777,40 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
+    /// <summary>The GCN text of lane <paramref name="lane"/>'s kernel of a type (DescribedKernel's: written, not assembled).</summary>
+    internal static GcnKernelSource DescribedSource(HipTypePlan plan, int lane)
+    {
+        int place = lane is DescribedXDigitsKernel or DescribedTilePipedLane or DescribedTilePiped2Lane or DescribedTileWideLane or DescribedTileWide4Lane
+            or DescribedTileWideLateLane or DescribedTileWide4LateLane ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
+            : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
+            : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
+        int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
+        return lane switch
+        {
+            DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
+            DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
+            DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
+            DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
+            DescribedTilePiped2Lane => GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads),
+            DescribedTileWideLane => GcnKernels.DescribedTileWideKernel(plan),
+            DescribedTileWide4Lane => GcnKernels.DescribedTileWideKernel(plan, narrow: true),
+            DescribedTileWideLateLane => GcnKernels.DescribedTileWideKernel(plan, late: true),
+            DescribedTileWide4LateLane => GcnKernels.DescribedTileWideKernel(plan, narrow: true, late: true),
+            >= DescribedQuadStagedFirst => QuadStagedSource(plan, lane, rows, lanes),
+            >= DescribedQuadFirst => QuadSource(plan, lane, rows, lanes),
+            >= DescribedStagedFirst => StagedSource(plan, lane, rows, lanes),
+            >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
+            >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
+            >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
+            >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
+            >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),
+            >= DescribedAddNormFirst => GcnKernels.DescribedAddNormKernel(plan, rows, lanes),
+            >= DescribedGatedFirst => GcnKernels.DescribedGatedKernel(plan, rows, lanes, (lane - DescribedGatedFirst) / 16),
+            >= DescribedManyFirst => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + (lane - DescribedManyFirst) / 16),
+            _ => GcnKernels.DescribedRowsKernel(plan, rows, lanes),
+        };
+    }
+
     // Lane `lane`'s kernel of the type, written, assembled and loaded the first time; null where it is not (why kept).
     private GcnFunction? DescribedKernel(DescribedState state, HipTypePlan plan, int lane)
     {
@@ -791,41 +828,8 @@ internal sealed unsafe partial class HipBackend
 
             try
             {
-                int place = lane is DescribedXDigitsKernel or DescribedTilePipedLane or DescribedTilePiped2Lane or DescribedTileWideLane or DescribedTileWide4Lane
-                    or DescribedTileWideLateLane or DescribedTileWide4LateLane ? 0 : lane >= DescribedSplitFirst ? RowsPlace(lane) : lane >= DescribedGradientFirst ? 4 * (lane - DescribedGradientFirst) : lane >= DescribedExpertsGatedFirst ? (lane - DescribedExpertsGatedFirst) % 16 : lane >= DescribedExpertsFirst ? lane - DescribedExpertsFirst
-                    : lane >= DescribedAddNormFirst ? lane - DescribedAddNormFirst : lane >= DescribedGatedFirst ? (lane - DescribedGatedFirst) % 16
-                    : lane >= DescribedManyFirst ? (lane - DescribedManyFirst) % 16 : lane;
-                int rows = GcnKernels.DescribedRows[place / 4 % 4], lanes = GcnKernels.DescribedLanes[place % 4];
-                var source = lane switch
-                {
-                    DescribedTileLane => GcnKernels.DescribedTileKernel(plan),
-                    DescribedGatherKernel => GcnKernels.DescribedGatherKernel(plan),
-                    DescribedXDigitsKernel => GcnKernels.XDigitsKernel(plan.XDigits, plan.Mins.Length > 0 ? plan.DigitsChunk : 0),
-                    DescribedTilePipedLane => GcnKernels.DescribedTilePipedKernel(plan),
-                    DescribedTilePiped2Lane => GcnKernels.DescribedTilePipedKernel(plan, GcnKernels.TilePiped2Reads),
-                    DescribedTileWideLane => GcnKernels.DescribedTileWideKernel(plan),
-                    DescribedTileWide4Lane => GcnKernels.DescribedTileWideKernel(plan, narrow: true),
-                    DescribedTileWideLateLane => GcnKernels.DescribedTileWideKernel(plan, late: true),
-                    DescribedTileWide4LateLane => GcnKernels.DescribedTileWideKernel(plan, narrow: true, late: true),
-                    >= DescribedQuadStagedFirst => QuadStagedSource(plan, lane, rows, lanes),
-                    >= DescribedQuadFirst => QuadSource(plan, lane, rows, lanes),
-                    >= DescribedStagedFirst => StagedSource(plan, lane, rows, lanes),
-                    >= DescribedDigitsFirst => GcnKernels.DescribedDigitsKernel(plan, rows, lanes),
-                    >= DescribedSplitFirst => SplitSource(plan, lane, rows, lanes),
-                    >= DescribedGradientFirst => GcnKernels.DescribedGradientKernel(plan, rows),
-                    >= DescribedExpertsGatedFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, (lane - DescribedExpertsGatedFirst) / 16),
-                    >= DescribedExpertsFirst => GcnKernels.DescribedExpertsKernel(plan, rows, lanes, -1),
-                    >= DescribedAddNormFirst => GcnKernels.DescribedAddNormKernel(plan, rows, lanes),
-                    >= DescribedGatedFirst => GcnKernels.DescribedGatedKernel(plan, rows, lanes, (lane - DescribedGatedFirst) / 16),
-                    >= DescribedManyFirst => GcnKernels.DescribedManyKernel(plan, rows, lanes, 2 + (lane - DescribedManyFirst) / 16),
-                    _ => GcnKernels.DescribedRowsKernel(plan, rows, lanes),
-                };
-                var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
-                var loaded = LoadGcn(target =>
-                {
-                    using var asm = new GcnAssembler(target, isa);
-                    return asm.AssembleKernel(source.Text);
-                });
+                var source = DescribedSource(plan, lane);
+                var loaded = LoadGcn(source);
                 Volatile.Write(ref state.Kernels[lane], loaded);           // published whole for the read above, outside the lock
                 return loaded;
             }
@@ -1282,12 +1286,7 @@ internal sealed unsafe partial class HipBackend
                 int place = way % 16, split = way < 16 || quads ? 1 : GcnKernels.DescribedSplits[way / 16 - 1];
                 var source = GcnKernels.DescribedAddNormKernel(plan, GcnKernels.DescribedRows[place / 4], GcnKernels.DescribedLanes[place % 4], gainRead, gainPlan.KeyNumber, split,
                     quads);
-                var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
-                made = LoadGcn(target =>
-                {
-                    using var asm = new GcnAssembler(target, isa);
-                    return asm.AssembleKernel(source.Text);
-                });
+                made = LoadGcn(source);
             }
             catch (Exception e) when (e is HipException or GcnSyntaxException or GcnAllocationException or ArgumentException or NotSupportedException or FormatException)
             {

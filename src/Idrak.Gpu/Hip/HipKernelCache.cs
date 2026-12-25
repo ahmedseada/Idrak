@@ -15,10 +15,13 @@ namespace Idrak.Gpu.Hip;
 /// version. No compiler version: Idrak is the compiler, so the library's version stands for it. A file of another key is
 /// never read, and a file the runtime refuses (or whose metadata does not read) is deleted and assembled again. Each file
 /// holds the SHA-256 of its code object before it (<see cref="Store"/>): one whose contents no longer match (changed on
-/// disk, cut short, or written by an older format) is deleted and assembled again, never loaded. IDRAK_HIP_KERNEL_CACHE=0
-/// keeps nothing, IDRAK_HIP_KERNEL_CACHE=folder moves it.
+/// disk, cut short, or written by an older format) is deleted and assembled again, never loaded. The kernels a load writes
+/// (a stored type's: its described lanes, its gains' passes, its fused tiles, its operands' kernels) are kept the same way,
+/// one code object a kernel keyed by its GCN text (<see cref="ForWritten"/>: the folder's written/, past
+/// <paramref name="limit"/> bytes the least recently written files going). IDRAK_HIP_KERNEL_CACHE=0 keeps nothing,
+/// IDRAK_HIP_KERNEL_CACHE=folder moves it.
 /// </summary>
-internal sealed class HipKernelCache(string? folder)
+internal sealed class HipKernelCache(string? folder, long limit = 0)
 {
     /// <summary>Bumped when the way a key is formed, or a file is laid out, changes (2: the content hash before the code).</summary>
     private const int FormatVersion = 2;
@@ -38,6 +41,16 @@ internal sealed class HipKernelCache(string? folder)
 
     /// <summary>The cache the environment asks for.</summary>
     public static HipKernelCache FromEnvironment() => new(DefaultFolder());
+
+    /// <summary>
+    /// The cache of the kernels a load writes, one code object a kernel (<see cref="KeyOf"/> over the kernel alone), in
+    /// <paramref name="folder"/>'s written/ (the environment's folder by default), trimmed to
+    /// ComputeResources.HipKernelCacheBytes; none where <paramref name="folder"/> is null.
+    /// </summary>
+    public static HipKernelCache ForWritten(string? folder) => new(folder is null ? null : Path.Combine(folder, "written"), ComputeResources.HipKernelCacheBytes);
+
+    // Files trimmed at most once a store this many bytes apart (the folder listed only then).
+    private long _sinceTrim = long.MaxValue;
 
     // Tests pass the environment read (then its IDRAK_CACHE, when given, stands for the cache folder).
     internal static string? DefaultFolder(Func<string, string?>? environment = null)
@@ -209,7 +222,7 @@ internal sealed class HipKernelCache(string? folder)
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temporary = $"{path}.{Environment.ProcessId}.tmp";
+            string temporary = $"{path}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}.tmp";
             Span<byte> header = stackalloc byte[Magic.Length + HashBytes];
             Magic.CopyTo(header);
             SHA256.HashData(code, header[Magic.Length..]);
@@ -223,6 +236,55 @@ internal sealed class HipKernelCache(string? folder)
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            return;
+        }
+
+        long since = Interlocked.Add(ref _sinceTrim, code.Length + HeaderBytes);
+        if (limit > 0 && (since >= limit / 16 || since < 0))
+        {
+            Interlocked.Exchange(ref _sinceTrim, 0);
+            Trim(limit);
+        }
+    }
+
+    /// <summary>
+    /// Deletes the least recently written code objects until the folder holds at most <paramref name="most"/> bytes of
+    /// them (other files left as they are); errors are ignored. The bytes it holds after.
+    /// </summary>
+    internal long Trim(long most)
+    {
+        if (Folder is null || !Directory.Exists(Folder))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var files = new DirectoryInfo(Folder).GetFiles("*.co").OrderBy(f => f.LastWriteTimeUtc).ToList();
+            long total = files.Sum(f => f.Length);
+            foreach (var file in files)
+            {
+                if (total <= most)
+                {
+                    break;
+                }
+
+                try
+                {
+                    long length = file.Length;
+                    file.Delete();
+                    total -= length;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            return total;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return 0;
         }
     }
 

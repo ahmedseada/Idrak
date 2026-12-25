@@ -265,12 +265,7 @@ internal sealed unsafe partial class HipBackend
             try
             {
                 var source = GcnKernels.DescribedTileGatedKernel(plan, activation, narrow);
-                var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
-                var loaded = LoadGcn(target =>
-                {
-                    using var asm = new GcnAssembler(target, isa);
-                    return asm.AssembleKernel(source.Text);
-                });
+                var loaded = LoadGcn(source);
                 Volatile.Write(ref state.Kernels[slot], loaded);            // published whole for the read above, outside the lock
                 return loaded;
             }

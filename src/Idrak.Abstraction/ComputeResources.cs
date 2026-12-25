@@ -135,6 +135,13 @@ public static class ComputeResources
     public static long CudaKernelCacheBytes { get; set; } = (EnvironmentInt("IDRAK_CUDA_KERNEL_CACHE_MB") is { } mib and > 0 ? mib : 1024) * 1048576L;
 
     /// <summary>
+    /// The most MiB HIP's kernel cache keeps of the kernels written at a load (a stored type's: each one's code object,
+    /// keyed by its GCN text): past it, the least recently written files go (HIP's kernel set, one file a build, is not
+    /// counted). 1024 by default; IDRAK_HIP_KERNEL_CACHE_MB sets it.
+    /// </summary>
+    public static long HipKernelCacheBytes { get; set; } = (EnvironmentInt("IDRAK_HIP_KERNEL_CACHE_MB") is { } hipMib and > 0 ? hipMib : 1024) * 1048576L;
+
+    /// <summary>
     /// How long a size of a CUDA, Vulkan or HIP device's pool (its cached device blocks, and the pinned system blocks it keeps
     /// for reuse) stays cached with none of its blocks taken or given back before they go back to the driver: a running
     /// model takes and gives back its sizes every step, so they stay; a released model's, and sizes never taken again, go

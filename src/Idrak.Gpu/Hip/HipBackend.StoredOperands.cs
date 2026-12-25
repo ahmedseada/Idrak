@@ -87,12 +87,7 @@ internal sealed unsafe partial class HipBackend
             try
             {
                 var source = GcnKernels.StoredOperandKernel(read, which);
-                var isa = GcnIsaVersion.Parse(DeviceLimits.Architecture);
-                return state.Kernels[which] = LoadGcn(target =>
-                {
-                    using var asm = new GcnAssembler(target, isa);
-                    return asm.AssembleKernel(source.Text);
-                });
+                return state.Kernels[which] = LoadGcn(source);
             }
             catch (Exception e) when (e is HipException or GcnSyntaxException or GcnAllocationException or ArgumentException or NotSupportedException or FormatException)
             {
