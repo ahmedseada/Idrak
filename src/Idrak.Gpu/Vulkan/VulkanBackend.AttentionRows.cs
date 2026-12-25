@@ -101,7 +101,8 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     // Measures the tiled kernel at each candidate width and the decoding kernel over a nearly full cache (the position
     // read from a scratch storage holding capacity - steps, so the last step sees every position, where attention costs
     // most; the rows' own starts as given), the outputs written to a scratch storage. The decoding kernel's own choice
-    // (its splits) is settled first, outside the timing. Kept apart from AttendRows so its usual calls make no closure.
+    // (its splits) is settled first, outside the timing, unless at its formula's choice it is past the margin of the
+    // quickest other candidate (FamilyOutpaced). Kept apart from AttendRows so its usual calls make no closure.
     private int TuneRowsAttention(VulkanTuneKey key, Storage[] storages, int fallback, int heads, int headsPerRow, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant)
     {
@@ -121,8 +122,17 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            RunRowsAttention(WithWidth(Width, TiledDecode), bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, WidthOf(fallback) == Width && (fallback & Rest) == TiledDecode ? candidates.Length - 1 : CandidateWidths[0] == Width ? 0 : -1, c => RunRowsAttention(c, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant));
+            void Run(int c) => RunRowsAttention(c, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
+            int decode = WithWidth(Width, TiledDecode);
+            bool outpaced = FamilyOutpaced(key, candidates, decode, Run);
+            if (!outpaced)
+            {
+                Run(decode);                                               // its own choice settled first, outside the timing
+            }
+
+            int[] list = outpaced ? candidates[..^1] : candidates;          // route first: past the margin, its own choice unmeasured
+            bool formulaDecodes = WidthOf(fallback) == Width && (fallback & Rest) == TiledDecode;
+            chosen = Tune(key, list, formulaDecodes ? (outpaced ? -1 : list.Length - 1) : CandidateWidths[0] == Width ? 0 : -1, Run);
         });
         return chosen;
     }

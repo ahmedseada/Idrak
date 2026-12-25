@@ -14,7 +14,7 @@ namespace Idrak.Gpu.Vulkan;
 /// that have a fallback: retime.alone (<see cref="RetimeTogether"/>), retime.replay (<see cref="ReplayTiesAlone"/>),
 /// retime.passes (<see cref="PassTiesInSegments"/>), tune.parts (<see cref="WholeRunsOnly"/>), tune.screen
 /// (<see cref="ScreenOverBudgetOnly"/>), tune.settle (<see cref="SettleAlways"/>), settle.each (<see cref="SettleEach"/>),
-/// subgroup.all (<see cref="SubgroupSizesAll"/>), tune.prebuild (<see cref="BuildsInFirstRuns"/>), prebuild.load
+/// subgroup.all (<see cref="SubgroupSizesAll"/>), route.first (<see cref="FamilyFirst"/>), tune.prebuild (<see cref="BuildsInFirstRuns"/>), prebuild.load
 /// (<see cref="LoadBuildsHidden"/>) and tile.gated
 /// (<see cref="PairTilesHidden"/>); and blocks.grouped
 /// (<see cref="GroupedBlocksHidden"/>) and blocks.parts (<see cref="PartsHidden"/>), decoding lanes offered beside the
@@ -90,6 +90,14 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
     public bool BuildsInFirstRuns { get; init; }
 
     /// <summary>
+    /// "route.first": a route's decoding kernel has its own choice (every width and split) settled first, then the route
+    /// is timed with it (as before), where otherwise it first runs at its formula's choice against the route's other
+    /// candidates and, past the budget's margin of the quickest, is left out with its own choice unmeasured
+    /// (VulkanBackend.RouteFirst.cs: FamilyOutpaced). No kernel or feature changes.
+    /// </summary>
+    public bool FamilyFirst { get; init; }
+
+    /// <summary>
     /// "prebuild.load": a model's stored types' prompt kernels are built only inside their prompt's measurement (as
     /// before), where otherwise a stored weight placed on the device builds its type's prompt candidates' kernels ahead,
     /// on the thread pool (VulkanBackend.PromptAhead.cs). The same pipelines either way; no kernel or feature changes.
@@ -150,7 +158,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         var hidden = VulkanFeatures.None;
         uint? api = null;
         bool plain = false, retimeTogether = false, replayAlone = false, passSegments = false, wholeRuns = false, screenOverBudget = false,
-            settleAlways = false, settleEach = false, sizesAll = false, inFirstRuns = false, loadHidden = false, groupedHidden = false, pairsHidden = false, partsHidden = false;
+            settleAlways = false, settleEach = false, sizesAll = false, inFirstRuns = false, loadHidden = false, familyFirst = false, groupedHidden = false, pairsHidden = false, partsHidden = false;
         var said = new List<string>();
         foreach (var name in text.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -237,6 +245,13 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
                 continue;
             }
 
+            if (string.Equals(name, "route.first", StringComparison.OrdinalIgnoreCase))
+            {
+                familyFirst = true;
+                said.Add("no route.first");
+                continue;
+            }
+
             if (string.Equals(name, "prebuild.load", StringComparison.OrdinalIgnoreCase))
             {
                 loadHidden = true;
@@ -276,7 +291,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
 
             if (at < 0)
             {
-                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, settle.each, subgroup.all, tune.prebuild, prebuild.load, blocks.grouped, blocks.parts, tile.gated)");
+                throw new VulkanException($"{Variable}: unknown '{name}' (known: api=1.1, api=1.2, plain, {string.Join(", ", Names.Select(n => n.Name))}, retime.alone, retime.replay, retime.passes, tune.parts, tune.screen, tune.settle, settle.each, subgroup.all, route.first, tune.prebuild, prebuild.load, blocks.grouped, blocks.parts, tile.gated)");
             }
 
             hidden |= Names[at].Features;
@@ -284,7 +299,7 @@ internal sealed record VulkanHide(VulkanFeatures Hidden, uint? Api, bool Plain, 
         }
 
         return said.Count == 0 ? None : new VulkanHide(hidden, api, plain, string.Join(", ", said)) { RetimeTogether = retimeTogether, ReplayTiesAlone = replayAlone, PassTiesInSegments = passSegments, WholeRunsOnly = wholeRuns, ScreenOverBudgetOnly = screenOverBudget,
-            SettleAlways = settleAlways, SettleEach = settleEach, SubgroupSizesAll = sizesAll, BuildsInFirstRuns = inFirstRuns, LoadBuildsHidden = loadHidden, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden, PartsHidden = partsHidden };
+            SettleAlways = settleAlways, SettleEach = settleEach, SubgroupSizesAll = sizesAll, BuildsInFirstRuns = inFirstRuns, LoadBuildsHidden = loadHidden, FamilyFirst = familyFirst, GroupedBlocksHidden = groupedHidden, PairTilesHidden = pairsHidden, PartsHidden = partsHidden };
     }
 }
 

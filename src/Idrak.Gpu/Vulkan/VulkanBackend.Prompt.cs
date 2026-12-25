@@ -130,7 +130,8 @@ internal sealed partial class VulkanBackend
     // Measures the tiled kernel at each candidate width (and the decoding kernel without a log-sum-exp) over a nearly
     // full cache: the position read from a scratch storage holding capacity - steps, so the last row sees every position
     // (where attention costs most), the outputs written to scratch storages. The decoding kernel's own choice (its
-    // splits) is settled first, outside the timing.
+    // splits) is settled first, outside the timing, unless at its formula's choice it is past the margin of the quickest
+    // other candidate (FamilyOutpaced): the route is then measured without it.
     private int TuneTiledAttention(VulkanTuneKey key, bool half, Storage[] storages, int fallback, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
         AttentionVariant variant)
     {
@@ -162,12 +163,18 @@ internal sealed partial class VulkanBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            if (!lse)
+            void Run(int c) => RunTiledAttention(half, c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            int decode = WithWidth(Width, TiledDecode);
+            if (!lse && FamilyOutpaced(key, [.. candidates], decode, Run))
             {
-                RunTiledAttention(half, WithWidth(Width, TiledDecode), bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                candidates.Remove(decode);                                 // route first: past the margin, its own choice unmeasured
+            }
+            else if (!lse)
+            {
+                Run(decode);                                               // its own choice settled first, outside the timing
             }
 
-            chosen = Tune(key, [.. candidates], CandidateWidths[0] == Width ? 0 : -1, c => RunTiledAttention(half, c, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            chosen = Tune(key, [.. candidates], CandidateWidths[0] == Width ? 0 : -1, Run);
         });
         return chosen;
     }

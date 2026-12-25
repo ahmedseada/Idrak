@@ -490,7 +490,8 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         RunHalfDecodeLane(choice, coop, coop2, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
-    // Measures the SIMT kernel (its own choice settled first, untimed) against the cooperative lane's splits over a full
+    // Measures the SIMT kernel (its own choice settled first, untimed, unless at its formula's it is past the margin of the
+    // quickest other lane: FamilyOutpaced) against the cooperative lane's splits over a full
     // cache (the position read from a scratch storage holding capacity - 1), the outputs written to a scratch storage.
     private int MeasureHalfDecodeLanes(VulkanTuneKey key, int[] candidates, VulkanKernel? coop, VulkanKernel? coop2, Storage[] storages, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
@@ -500,8 +501,14 @@ internal sealed partial class VulkanBackend : IHalfKeyValueBackend
         {
             Fill(scratch[3], 1, capacity - 1);
             Storage[] bound = [storages[0], storages[1], storages[2], scratch[3], scratch[4]];
-            RunHalfDecodeLane(0, coop, coop2, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, 0, c => RunHalfDecodeLane(c, coop, coop2, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant));
+            void Run(int c) => RunHalfDecodeLane(c, coop, coop2, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            bool outpaced = FamilyOutpaced(key, candidates, 0, Run);
+            if (!outpaced)
+            {
+                Run(0);                                                    // its own choice settled first, untimed
+            }
+
+            chosen = Tune(key, outpaced ? candidates[1..] : candidates, outpaced ? -1 : 0, Run);   // route first: past the margin, unmeasured
         });
         return chosen;
     }

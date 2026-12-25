@@ -85,6 +85,9 @@ internal abstract partial class Tests
         var each = VulkanHide.Parse("SETTLE.EACH");
         Check(each.SettleEach && !VulkanHide.None.SettleEach && !each.SettleAlways && each.Hidden == VulkanFeatures.None && each.Said == "no settle.each"
               && device13.Lower(each).Features == full, "settle.each: the warm-up as before, read in any case, no feature hidden");
+        var familyFirst = VulkanHide.Parse("ROUTE.FIRST");
+        Check(familyFirst.FamilyFirst && !VulkanHide.None.FamilyFirst && !familyFirst.LoadBuildsHidden && familyFirst.Hidden == VulkanFeatures.None
+              && familyFirst.Said == "no route.first" && device13.Lower(familyFirst).Features == full, "route.first: a route's decoding kernel's own choice settled first, read in any case, no feature hidden");
         var load = VulkanHide.Parse("prebuild.load");
         Check(load.LoadBuildsHidden && !VulkanHide.None.LoadBuildsHidden && !load.BuildsInFirstRuns && load.Hidden == VulkanFeatures.None
               && load.Said == "no prebuild.load" && device13.Lower(load).Features == full, "prebuild.load: the stored types' prompt kernels built only inside their measurement, no feature hidden");
