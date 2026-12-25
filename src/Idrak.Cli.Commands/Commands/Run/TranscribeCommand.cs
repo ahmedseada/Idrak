@@ -387,7 +387,7 @@ internal sealed partial class TranscribeCommand : Command
         ["segments"] = new JsonArray([.. t.Segments.Select(s => (JsonNode)new JsonObject
         {
             ["start"] = Math.Round(s.Start, 3), ["end"] = Math.Round(s.End, 3), ["text"] = s.Text.Trim(), ["avg_logprob"] = s.AverageLogProb,
-            ["tokens"] = new JsonArray([.. s.Tokens.Select(id => (JsonNode)id)]),
+            ["window_avg_logprob"] = s.WindowLogProb, ["tokens"] = new JsonArray([.. s.Tokens.Select(id => (JsonNode)id)]),
         })]),
         ["stats"] = new JsonObject
         {

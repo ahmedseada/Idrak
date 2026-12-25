@@ -500,44 +500,50 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
 
     // The segments of a hypothesis: with timestamps asked for, timestamp tokens open and close phrases (times from the
     // segment's offset); without them, or without any timestamp token, one segment over the whole chunk (a timestamp token
-    // the model gives anyway is not a time then). Special tokens are not part of the text.
-    private List<TranscriptSegment> Segments(BeamHypothesis best, double offset, double seconds, bool timestamps)
+    // the model gives anyway is not a time then). Special tokens are not part of the text. Each segment's score the mean
+    // log-probability of its own tokens (its piece: the timestamps that open it, its text and specials, as decoded:
+    // BeamHypothesis.TokenLogProbs), the window's mean kept beside it (WindowLogProb; also each segment's score where the
+    // hypothesis holds no tokens' log-probabilities).
+    internal List<TranscriptSegment> Segments(BeamHypothesis best, double offset, double seconds, bool timestamps)
     {
         var tokens = best.Tokens;
-        float average = tokens.Count == 0 ? 0f : best.LogProb / tokens.Count;
+        float window = tokens.Count == 0 ? 0f : best.LogProb / tokens.Count;
+        var logProbs = best.TokenLogProbs is { } given && given.Count == tokens.Count ? given : null;
         var result = new List<TranscriptSegment>();
         var text = new List<int>();
         var piece = new List<int>();
+        double pieceSum = 0;
         double? start = null;
         int begin = Config.TimestampBegin;
-        foreach (int token in tokens)
+        float Own() => logProbs is null || piece.Count == 0 ? window : (float)(pieceSum / piece.Count);
+        for (int i = 0; i < tokens.Count; i++)
         {
+            int token = tokens[i];
             if (timestamps && token >= begin)
             {
                 double time = offset + (token - begin) * Config.TimePrecision;
                 if (start is { } s && text.Count > 0)
                 {
-                    result.Add(new TranscriptSegment(s, time, Decode(text), average, [.. piece]));
+                    result.Add(new TranscriptSegment(s, time, Decode(text), Own(), [.. piece]) { WindowLogProb = window });
                     text.Clear();
                     piece.Clear();
+                    pieceSum = 0;
                 }
 
                 start = time;
-                piece.Add(token);
             }
-            else
+            else if (!Tokenizer.IsSpecial(token) && token < Config.EndToken)
             {
-                piece.Add(token);
-                if (!Tokenizer.IsSpecial(token) && token < Config.EndToken)
-                {
-                    text.Add(token);
-                }
+                text.Add(token);
             }
+
+            piece.Add(token);
+            pieceSum += logProbs is null ? 0 : logProbs[i];
         }
 
         if (text.Count > 0)
         {
-            result.Add(new TranscriptSegment(start ?? offset, offset + seconds, Decode(text), average, [.. piece]));
+            result.Add(new TranscriptSegment(start ?? offset, offset + seconds, Decode(text), Own(), [.. piece]) { WindowLogProb = window });
         }
 
         return result;

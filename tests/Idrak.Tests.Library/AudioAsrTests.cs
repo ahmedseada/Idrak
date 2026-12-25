@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("audio asr: three segments through the encoder at once give each segment's output alone within 1e-5 on the CPU (one order whatever the batch), within the encoder's float32 bound of 1e-4 on a device (its kernels chosen by shape)", AudioAsrBatch),
         ("audio asr: CrossAttention equals a loop over the heads (softmax over every memory position), the cached path (SetMemory, ForwardCached) equals Forward, one memory serves several rows, a padded batch of memories (per-sequence lengths) equals each sequence alone and its padding gets no gradient; gradients to the input, the memory and every projection by finite differences on the CPU", AudioAsrCrossAttention),
         ("audio asr: BeamSearch on the tiny Llama gives a reference beam search's hypotheses and scores (the whole sequences re-run, no cache): greedy, an end token, length penalties 0, 1 and 2, the least length, no repeated bigrams, without early stopping; the kit's speech recognizer suite passes on the Whisper plug-in", AudioAsrBeamSearch),
+        ("audio asr: each Whisper segment's score is its own tokens' mean log-probability (two sentences of a window, one sure and one not, scored apart), the window's mean kept beside it; a hypothesis's tokens' log-probabilities are the model's own at each step (greedy, beams, sampled rows)", AudioAsrSegmentScores),
     ];
 
     internal static WhisperRecognizer TinyWhisper(Device device, KeyValueFormat cache = KeyValueFormat.Float32)
@@ -450,6 +451,88 @@ internal abstract partial class Tests
             return new RecognizedSpeech(t.Text, [.. t.Segments.Select(s => new RecognizedSegment(s.Start, s.End, s.Text))]);
         }));
         Check(report.Passed, $"the speech recognizer suite on {device}: {report}");
+    }
+
+    // Each Whisper segment's score its own tokens' mean log-probability: a window of two sentences, one sure and one not,
+    // scored apart, each its piece's mean, the window's mean beside both (and each one's score where the hypothesis has no
+    // tokens' log-probabilities). A hypothesis's tokens' log-probabilities are the model's own at each step: greedy, beams
+    // and sampled rows on the tiny Llama against its log-softmax at each token over the whole sequence run again.
+    internal static void AudioAsrSegmentScores(Device device)
+    {
+        using (var recognizer = TinyWhisper(device))
+        {
+            // Text tokens of the model's own vocabulary (ordinary, below the end token and the timestamps): two of one sentence,
+            // three of the other.
+            int ts = recognizer.Config.TimestampBegin;
+            int[] words = [.. recognizer.Tokenizer.Encode(" the quick brown fox jumps").Where(t => !recognizer.Tokenizer.IsSpecial(t) && t < recognizer.Config.EndToken).Take(5)];
+            Check(words.Length == 5, $"five text tokens of the vocabulary: {string.Join(" ", words)}");
+            int[] tokens = [ts, words[0], words[1], ts + 50, ts + 50, words[2], words[3], words[4], ts + 100];
+            float[] logProbs = [-0.1f, -0.2f, -0.1f, -0.1f, -1.5f, -2f, -2.5f, -1f, -2f];
+            float window = logProbs.Sum() / tokens.Length;
+            var segments = recognizer.Segments(new BeamHypothesis(tokens, 0f, logProbs.Sum()) { TokenLogProbs = logProbs }, 0, 30, timestamps: true);
+            float sure = (logProbs[0] + logProbs[1] + logProbs[2]) / 3, unsure = (logProbs[3] + logProbs[4] + logProbs[5] + logProbs[6] + logProbs[7]) / 5;
+            Check(segments.Count == 2, $"two sentences of the window, {segments.Count} segments");
+            Check(Math.Abs(segments[0].AverageLogProb - sure) <= 1e-6f && Math.Abs(segments[1].AverageLogProb - unsure) <= 1e-6f
+                  && segments[0].AverageLogProb > segments[1].AverageLogProb,
+                $"each sentence scored by its own tokens: {segments[0].AverageLogProb} (expected {sure}) and {segments[1].AverageLogProb} (expected {unsure})");
+            Check(segments.All(s => s.WindowLogProb is { } w && Math.Abs(w - window) <= 1e-6f), $"the window's mean {window} kept beside each: {string.Join(", ", segments.Select(s => s.WindowLogProb))}");
+            var plain = recognizer.Segments(new BeamHypothesis(tokens, 0f, logProbs.Sum()), 0, 30, timestamps: true);
+            Check(plain.Count == 2 && plain.All(s => Math.Abs(s.AverageLogProb - window) <= 1e-6f), "without the tokens' log-probabilities each segment takes the window's mean");
+        }
+
+        using var model = PretrainedModel.Load(PretrainData("tiny-llama"), new PretrainedOptions { Device = device, Families = Idrak.Text.Plugins.BuiltInFamilies.All });
+        var network = model.Network;
+        network.Eval();
+        int[] prompt = [.. model.Tokenizer!.Encode("the quick brown")];
+        float[] Own(IReadOnlyList<int> generated)
+        {
+            int[] sequence = [.. prompt, .. generated];
+            float[] all;
+            using (Autograd.NoGrad())
+            using (var scope = new TensorScope())
+            {
+                all = network.Predict(Tensor.From([.. sequence.Select(i => (float)i)], [1, sequence.Length], device)).ToArray();
+            }
+
+            int vocabulary = all.Length / sequence.Length;
+            var own = new float[generated.Count];
+            for (int i = 0; i < generated.Count; i++)
+            {
+                var row = all.AsSpan((prompt.Length - 1 + i) * vocabulary, vocabulary);
+                double max = double.NegativeInfinity, sum = 0;
+                foreach (float x in row)
+                {
+                    max = Math.Max(max, x);
+                }
+
+                foreach (float x in row)
+                {
+                    sum += Math.Exp(x - max);
+                }
+
+                own[i] = (float)(row[generated[i]] - max - Math.Log(sum));
+            }
+
+            return own;
+        }
+
+        void Agree(string what, IReadOnlyList<BeamHypothesis> hypotheses)
+        {
+            foreach (var h in hypotheses)
+            {
+                var own = Own(h.Tokens);
+                Check(h.TokenLogProbs is { } lp && lp.Count == h.Tokens.Count && lp.Zip(own).All(p => Math.Abs(p.First - p.Second) <= 1e-4f * Math.Max(1f, Math.Abs(p.Second))),
+                    $"{what}: the tokens' log-probabilities [{string.Join(" ", h.TokenLogProbs?.Select(x => x.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)) ?? [])}] against the model's [{string.Join(" ", own.Select(x => x.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)))}]");
+                Check(h.TokenLogProbs!.Sum() >= h.LogProb - 1e-3f * Math.Max(1f, Math.Abs(h.LogProb)), $"{what}: the tokens' log-probabilities add up to the sum at most (the end token's the rest)");
+            }
+        }
+
+        Agree("greedy", SearchBeams(network, device, prompt, new BeamOptions { Beams = 1, MaxTokens = 6 }));
+        Agree("3 beams", SearchBeams(network, device, prompt, new BeamOptions { Beams = 3, MaxTokens = 6 }));
+        using (var rows = new DecodingContext(device, 3, prompt.Length + 8) { LastPositionOnly = true })
+        {
+            Agree("3 sampled rows", BeamSearch.Sample((ids, ctx) => network.ForwardCached(ids, ctx), rows, prompt, new BeamOptions { Beams = 3, MaxTokens = 6 }, 1f, new Random(9)));
+        }
     }
 
     internal static List<BeamHypothesis> SearchBeams(Sequential network, Device device, int[] prompt, BeamOptions options)

@@ -90,9 +90,17 @@ public sealed record TranscriptionOptions
 /// <param name="Start">Where it starts in the sound, seconds.</param>
 /// <param name="End">Where it ends, seconds.</param>
 /// <param name="Text">What was said.</param>
-/// <param name="AverageLogProb">The mean log-probability of its tokens (how sure the model was).</param>
+/// <param name="AverageLogProb">The mean log-probability of its own tokens (<paramref name="Tokens"/>: how sure the model was of this stretch).</param>
 /// <param name="Tokens">Its tokens as the model gave them (timestamp and special tokens included).</param>
-public sealed record TranscriptSegment(double Start, double End, string Text, float AverageLogProb, IReadOnlyList<int> Tokens);
+public sealed record TranscriptSegment(double Start, double End, string Text, float AverageLogProb, IReadOnlyList<int> Tokens)
+{
+    /// <summary>
+    /// The mean log-probability of every token of the window it was decoded in (a Whisper window's 30 seconds, what OpenAI
+    /// Whisper gives each of the window's segments as its avg_logprob), or null where the recognizer decodes no windows of
+    /// several segments.
+    /// </summary>
+    public float? WindowLogProb { get; init; }
+}
 
 /// <summary>What <see cref="ISpeechRecognizer.Transcribe"/> gives.</summary>
 /// <param name="Text">The whole text, the segments' joined.</param>

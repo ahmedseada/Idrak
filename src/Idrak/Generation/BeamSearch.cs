@@ -65,7 +65,15 @@ public delegate void LogitsFilter(int step, ReadOnlySpan<int> generated, Span<fl
 /// <param name="Tokens">The generated tokens (the end token, when reached, not among them).</param>
 /// <param name="Score">The log-probability sum divided by the length to the power of <see cref="BeamOptions.LengthPenalty"/> (the hypotheses are ranked by it).</param>
 /// <param name="LogProb">The log-probability sum of the tokens (the end token's included when reached).</param>
-public sealed record BeamHypothesis(IReadOnlyList<int> Tokens, float Score, float LogProb);
+public sealed record BeamHypothesis(IReadOnlyList<int> Tokens, float Score, float LogProb)
+{
+    /// <summary>
+    /// Each of <see cref="Tokens"/>' log-probability as it was chosen (its row's log-softmax at that token, before the
+    /// rules forbade others), one a token in order; the end token's, part of <see cref="LogProb"/> when reached, not among
+    /// them. Null where the hypothesis was made without them.
+    /// </summary>
+    public IReadOnlyList<float>? TokenLogProbs { get; init; }
+}
 
 /// <summary>
 /// Beam search over any decoder that runs step by step on a <see cref="DecodingContext"/> (a text decoder, an
@@ -124,14 +132,16 @@ public static class BeamSearch
 
         var device = context.Device;
         var sequences = new List<int>[beams];
+        var tokenLogProbs = new List<float>[beams];                            // each beam's tokens' log-probabilities, as chosen
         var scores = new double[beams];
         for (int b = 0; b < beams; b++)
         {
             sequences[b] = new List<int>(options.MaxTokens);
+            tokenLogProbs[b] = new List<float>(options.MaxTokens);
             scores[b] = b == 0 ? 0 : double.NegativeInfinity;                  // one live beam at the start (transformers' -1e9)
         }
 
-        var finished = new List<(List<int> Tokens, double Score, double LogProb)>();
+        var finished = new List<(List<int> Tokens, List<float> LogProbs, double Score, double LogProb)>();
         var next = new (int Beam, int Token, double Score)[beams];
         var nextRank = new int[beams];
         var sources = new int[beams];
@@ -200,7 +210,7 @@ public static class BeamSearch
                     {
                         if (rank < beams)                                      // a hypothesis ends only from the first beams
                         {
-                            AddFinished(finished, [.. sequences[beam]], score, s + 1, options.LengthPenalty, beams);
+                            AddFinished(finished, [.. sequences[beam]], [.. tokenLogProbs[beam]], score, s + 1, options.LengthPenalty, beams);
                         }
 
                         continue;
@@ -227,20 +237,25 @@ public static class BeamSearch
                         for (int k = 0; k < kept && nextRank[k] < beams; k++)
                         {
                             var (beam, token, score) = next[k];
-                            AddFinished(finished, new List<int>(sequences[beam]) { token }, score, s + 1, options.LengthPenalty, beams);
+                            AddFinished(finished, new List<int>(sequences[beam]) { token }, new List<float>(tokenLogProbs[beam]) { (float)(score - scores[beam]) }, score, s + 1,
+                                options.LengthPenalty, beams);
                         }
                     }
 
                     break;
                 }
 
-                // The beams kept: their sequences, scores and cache rows (a source row may be taken by several).
+                // The beams kept: their sequences, their tokens' log-probabilities (the candidate's score less its beam's),
+                // scores and cache rows (a source row may be taken by several).
                 var previous = (List<int>[])sequences.Clone();
+                var previousLogProbs = (List<float>[])tokenLogProbs.Clone();
+                var previousScores = (double[])scores.Clone();
                 for (int k = 0; k < beams; k++)
                 {
                     var (beam, token, score) = k < kept ? next[k] : (next[0].Beam, next[0].Token, double.NegativeInfinity);
                     sources[k] = beam;
                     sequences[k] = new List<int>(previous[beam]) { token };
+                    tokenLogProbs[k] = new List<float>(previousLogProbs[beam]) { (float)(score - previousScores[beam]) };
                     scores[k] = score;
                     ids[k] = token;
                 }
@@ -276,13 +291,13 @@ public static class BeamSearch
             {
                 if (!double.IsNegativeInfinity(scores[b]) && sequences[b].Count > 0)
                 {
-                    AddFinished(finished, sequences[b], scores[b], sequences[b].Count, options.LengthPenalty, beams);
+                    AddFinished(finished, sequences[b], tokenLogProbs[b], scores[b], sequences[b].Count, options.LengthPenalty, beams);
                 }
             }
         }
 
         finished.Sort((x, y) => y.Score.CompareTo(x.Score));
-        return [.. finished.Select(f => new BeamHypothesis(f.Tokens, (float)f.Score, (float)f.LogProb))];
+        return [.. finished.Select(f => new BeamHypothesis(f.Tokens, (float)f.Score, (float)f.LogProb) { TokenLogProbs = f.LogProbs })];
     }
 
     /// <summary>
@@ -328,15 +343,17 @@ public static class BeamSearch
         }
 
         var sequences = new List<int>[rows];
+        var tokenLogProbs = new List<float>[rows];                             // each row's tokens' log-probabilities, as drawn
         var logProbs = new double[rows];
         var live = new bool[rows];
         for (int r = 0; r < rows; r++)
         {
             sequences[r] = new List<int>(Math.Max(0, options.MaxTokens));
+            tokenLogProbs[r] = new List<float>(Math.Max(0, options.MaxTokens));
             live[r] = true;
         }
 
-        var results = new List<(List<int> Tokens, double LogProb, int Length)>(rows);
+        var results = new List<(List<int> Tokens, List<float> LogProbs, double LogProb, int Length)>(rows);
         if (options.MaxTokens <= 0)
         {
             return [];
@@ -375,7 +392,7 @@ public static class BeamSearch
                     if (token < 0)
                     {
                         live[r] = false;                                           // every token forbidden: the row ends here
-                        results.Add((sequences[r], logProbs[r], Math.Max(1, sequences[r].Count)));
+                        results.Add((sequences[r], tokenLogProbs[r], logProbs[r], Math.Max(1, sequences[r].Count)));
                         continue;
                     }
 
@@ -383,11 +400,12 @@ public static class BeamSearch
                     if (token == options.EndToken)
                     {
                         live[r] = false;
-                        results.Add((sequences[r], logProbs[r], s + 1));
+                        results.Add((sequences[r], tokenLogProbs[r], logProbs[r], s + 1));
                         continue;
                     }
 
                     sequences[r].Add(token);
+                    tokenLogProbs[r].Add(row[token]);
                     ids[r] = token;
                     alive++;
                 }
@@ -419,11 +437,11 @@ public static class BeamSearch
         {
             if (live[r] && sequences[r].Count > 0)
             {
-                results.Add((sequences[r], logProbs[r], sequences[r].Count));        // ran out of length or was cancelled
+                results.Add((sequences[r], tokenLogProbs[r], logProbs[r], sequences[r].Count)); // ran out of length or was cancelled
             }
         }
 
-        return [.. results.Select(x => new BeamHypothesis(x.Tokens, (float)(x.LogProb / PortableMath.Pow(x.Length, options.LengthPenalty)), (float)x.LogProb))
+        return [.. results.Select(x => new BeamHypothesis(x.Tokens, (float)(x.LogProb / PortableMath.Pow(x.Length, options.LengthPenalty)), (float)x.LogProb) { TokenLogProbs = x.LogProbs })
             .OrderByDescending(h => h.Score)];
     }
 
@@ -825,7 +843,8 @@ public static class BeamSearch
     }
 
     // A finished hypothesis, ranked by its length-normalized score; at most `beams` are kept (the worst dropped).
-    private static void AddFinished(List<(List<int> Tokens, double Score, double LogProb)> finished, List<int> tokens, double logProb, int length, float penalty, int beams)
+    private static void AddFinished(List<(List<int> Tokens, List<float> LogProbs, double Score, double LogProb)> finished, List<int> tokens, List<float> logProbs,
+        double logProb, int length, float penalty, int beams)
     {
         double score = logProb / PortableMath.Pow(Math.Max(length, 1), penalty);
         if (finished.Count >= beams)
@@ -847,12 +866,12 @@ public static class BeamSearch
             finished.RemoveAt(worst);
         }
 
-        finished.Add((tokens, score, logProb));
+        finished.Add((tokens, logProbs, score, logProb));
     }
 
     // Without early stopping: done when no live beam (the best candidate's score, at the length it would have) can beat
     // the worst finished hypothesis (transformers' BeamHypotheses.is_done).
-    private static bool Finished(List<(List<int> Tokens, double Score, double LogProb)> finished, double bestLogProb, int length, float penalty)
+    private static bool Finished(List<(List<int> Tokens, List<float> LogProbs, double Score, double LogProb)> finished, double bestLogProb, int length, float penalty)
     {
         double highest = penalty > 0 ? bestLogProb / PortableMath.Pow(length, penalty) : bestLogProb;
         double worst = double.PositiveInfinity;
