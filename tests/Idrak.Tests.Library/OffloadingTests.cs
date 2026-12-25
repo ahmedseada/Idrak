@@ -116,6 +116,52 @@ internal abstract partial class Tests
         }
     }
 
+    // A window toward CUDA's reserve floor (as a module's load opens one) while another thread takes device blocks from the
+    // driver (each a size of its own, the cache given back first, so each is a new block): the floor grows by none of them
+    // (what the driver took for itself alone, within a part of what they took), and is never above what the device holds
+    // outside the library (its total less its free memory less what the process's backends hold from its driver).
+    internal static void DriverWindowOwnAllocations(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            Skip($"{device}: the window's own allocations are CUDA's (Vulkan reads its own from the heap's budget)");
+            return;
+        }
+
+        var tensors = new List<Tensor>();
+        try
+        {
+            cuda.ReleaseCachedMemory();
+            long floor = cuda.MeasuredFloors.Reserve, held = cuda.DriverHeld;
+            cuda.MeasureDriverWindow(() =>
+            {
+                var other = new Thread(() =>
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        tensors.Add(Tensor.Zeros([(12 + i) << 20], device));    // 48 to 60 MiB a block
+                    }
+                });
+                other.Start();
+                other.Join();
+            });
+
+            long taken = cuda.DriverHeld - held, grown = cuda.MeasuredFloors.Reserve - floor;
+            Check(taken >= 4L * (12 << 20) * sizeof(float) && grown < taken / 8,
+                $"another thread's {taken >> 20} MiB taken in the window: the floor grew {grown >> 20} MiB (none of them is the driver's)");
+            long outside = cuda.HeldOutside;
+            Check(cuda.MeasuredFloors.Reserve <= outside + (4L << 20),
+                $"the floor ({cuda.MeasuredFloors.Reserve >> 20} MiB) is at most what the device holds outside the library ({outside >> 20} MiB)");
+        }
+        finally
+        {
+            foreach (var tensor in tensors)
+            {
+                tensor.Dispose();
+            }
+        }
+    }
+
     // HIP's offloaded blocks' kind without a HIP device (HipBackend.HostMemory.cs): the setting's text, the flags of each
     // kind, the tuning record's op, and the host access attributes as `idrak devices -v` lists them.
     private static void HipHostBlockKinds()
@@ -211,6 +257,7 @@ internal abstract partial class Tests
         ("offloading: HIP's offloaded blocks are coherent or non-coherent as measured (IDRAK_HIP_HOST_MEMORY: auto, coherent, noncoherent; anything else fails naming it; the choice a tuning record of its own), and the attributes a HIP device reports about host memory are listed as yes, no or not reported", d => { CpuOnly(d); HipHostBlockKinds(); }),
         ("offloading: the memory a device keeps free and keeps free when tensors come back: the setting where given, else the larger of the device's share (a sixteenth, an eighth) and the floor (its own setting, else measured); the driver's growth beyond Idrak's own allocations; a step's transient taken at its boundary (MemoryAccountant.TakeTransient), apart from the profile's peak", d => { CpuOnly(d); DeviceMemoryFloorFormulas(); }),
         ("offloading: on CUDA, Vulkan and HIP the reserve's floor is measured as the backend starts and loads its kernels (what its driver took beyond Idrak's own allocations) and, on CUDA and HIP, the return headroom's at each step's boundary (a step's transient); unset, each is the larger of the share and the measured floor, its floor's setting or its own setting taking over", DeviceMemoryFloorsMeasured),
+        ("offloading: on CUDA the reserve's floor counts none of what another thread of the process takes from the driver while a module loads (weights read in as kernels compile), and is never above what the device holds outside the library", DriverWindowOwnAllocations),
         ("offloading: HostOptimizer (AdamW, Adam, SGD with momentum, run on the CPU) gives the weights of the same optimizer on the device, with and without clipping", HostOptimizerMatches),
         ("offloading: Tensor.To moves a typed tensor in its own type with its words (int32, float64, block types; through a device beside the CPU and back), never widened; float32 values as before", TypedMovesKeepWords),
         ("offloading: a tensor moved to system memory and back keeps its values, a typed one its words, type and bytes (and through To the CPU and back); nothing moves while a recorded graph exists", OffloadMoves),

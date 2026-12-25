@@ -864,7 +864,7 @@ internal sealed unsafe partial class CudaBackend : IOffloadingBackend, IMemoryOf
             return null;
         }
 
-        if (cuMemAlloc(out ulong pointer, (nuint)bytes) != 0)
+        if (TakeFromDriver(out ulong pointer, bytes) != 0)
         {
             return null;
         }

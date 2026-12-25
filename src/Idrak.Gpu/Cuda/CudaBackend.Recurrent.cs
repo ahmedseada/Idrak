@@ -242,7 +242,7 @@ internal sealed unsafe partial class CudaBackend : IRecurrentKernels
     // Allocates the grid barrier once, when the device launches cooperatively (called once the kernels are loaded).
     private void SequenceBarrier()
     {
-        if (_limits.CooperativeLaunch && cuMemAlloc(out ulong barrier, 8) == 0)
+        if (_limits.CooperativeLaunch && TakeFromDriver(out ulong barrier, 8) == 0)
         {
             Check(cuMemsetD32(barrier, 0, 2), nameof(cuMemsetD32));
             _gridBarrier = barrier;

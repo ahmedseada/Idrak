@@ -60,12 +60,12 @@ internal sealed unsafe partial class CudaBackend
             {
                 foreach (var block in _deviceBlocks.All)
                 {
-                    Note(cuMemFree(block.Pointer), nameof(cuMemFree));
+                    Note(GiveToDriver(block.Pointer, BlockBytes(block.Capacity)), nameof(cuMemFree));
                 }
 
                 foreach (var chunk in _chunks)
                 {
-                    Note(cuMemFree(chunk.Address), nameof(cuMemFree));
+                    Note(GiveToDriver(chunk.Address, chunk.Bytes), nameof(cuMemFree));
                 }
 
                 foreach (var block in _hostBlocks.All)
@@ -140,7 +140,7 @@ internal sealed unsafe partial class CudaBackend
 
             if (_gridBarrier != 0)
             {
-                Note(cuMemFree(_gridBarrier), nameof(cuMemFree));
+                Note(GiveToDriver(_gridBarrier, 8), nameof(cuMemFree));
                 _gridBarrier = 0;
             }
 

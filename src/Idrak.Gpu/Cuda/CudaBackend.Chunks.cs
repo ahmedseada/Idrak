@@ -149,7 +149,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         }
 
         long chunkBytes = Math.Max(ChunkSize, (size + Page - 1) / Page * Page);
-        if (cuMemGetInfo(out nuint free, out _) != 0 || (long)free - chunkBytes < MemoryReserve || cuMemAlloc(out ulong address, (nuint)chunkBytes) != 0)
+        if (cuMemGetInfo(out nuint free, out _) != 0 || (long)free - chunkBytes < MemoryReserve || TakeFromDriver(out ulong address, chunkBytes) != 0)
         {
             return null;
         }
@@ -262,7 +262,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         _chunkBlocks--;
         if (chunk.FreeBytes == chunk.Bytes)
         {
-            Check(cuMemFree(chunk.Address), nameof(cuMemFree));
+            Check(GiveToDriver(chunk.Address, chunk.Bytes), nameof(cuMemFree));
             _chunks.RemoveAt(chunk.Place);                                 // the later chunks keep their order
             for (int i = chunk.Place; i < _chunks.Count; i++)
             {
