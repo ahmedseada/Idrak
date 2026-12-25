@@ -2254,7 +2254,8 @@ internal sealed unsafe partial class CudaBackend
             if (!TryTuned(key, candidates[..count], candidates[0], out lane, widen))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
-                lane = MeasureRouted(key, candidates[..count].ToArray(), x, weight, y, m, n, k);
+                var routed = candidates[..count].ToArray();
+                lane = MeasuredOrFormula(key, routed[0], () => MeasureRouted(key, routed, x, weight, y, m, n, k));
             }
         }
 
@@ -2268,7 +2269,8 @@ internal sealed unsafe partial class CudaBackend
             if (!TryTuned(independent, ways, lane, out int way, widen))
             {
                 using var from = MeasuredFrom();
-                way = MeasureRouted(independent, ways.ToArray(), x, weight, y, m, n, k);
+                var both = ways.ToArray();
+                way = MeasuredOrFormula(independent, both[0], () => MeasureRouted(independent, both, x, weight, y, m, n, k));
             }
 
             lane = way;

@@ -185,7 +185,7 @@ public interface ITelemetryHook
     {
     }
 
-    /// <summary>A training step ran out of memory and runs again another way (<see cref="TelemetryLevel.Devices"/>).</summary>
+    /// <summary>A training step or a device's measurement ran out of memory and runs again another way (<see cref="TelemetryLevel.Devices"/>).</summary>
     void OnOutOfMemoryRecovered(in OutOfMemoryRecovered e)
     {
     }
@@ -589,7 +589,7 @@ public static class Telemetry
         }
     }
 
-    /// <summary>Reports a training step that ran out of memory and runs again another way, to the hooks listening at <see cref="TelemetryLevel.Devices"/>.</summary>
+    /// <summary>Reports a training step or a device's measurement that ran out of memory and runs again another way, to the hooks listening at <see cref="TelemetryLevel.Devices"/>.</summary>
     public static void OutOfMemoryRecovered(in OutOfMemoryRecovered e)
     {
         foreach (var h in s_hooks)

@@ -360,13 +360,13 @@ public readonly record struct SettingSuggestion(string Setting, string Value, st
 /// <summary>
 /// Published at <c>TelemetryLevel.Devices</c> (always shown by the built-in loggers): a training step ran out of memory and
 /// runs again another way (<c>Training.OutOfMemoryPolicies</c>): cut into parts, an activation rung lighter, smaller
-/// micro-batches.
+/// micro-batches; or a device's measurement could not have a candidate's memory, and measures the others without it.
 /// </summary>
-/// <param name="Where">The trainer ("Trainer", "fine-tuning", "speech").</param>
-/// <param name="Policy">The policy or way it recovers by ("split", the trainer's own).</param>
+/// <param name="Where">The trainer ("Trainer", "fine-tuning", "speech"), or "tuning".</param>
+/// <param name="Policy">The policy or way it recovers by ("split", the trainer's own; "skip candidate", "formula's choice").</param>
 /// <param name="Error">The allocation failure's type and the first part of its message.</param>
-/// <param name="Samples">The step's samples (0 when the trainer does not count them).</param>
-/// <param name="Parts">The parts the step runs in now (0 when the trainer cuts it otherwise).</param>
+/// <param name="Samples">The step's samples (0 when the trainer does not count them, and for a measurement).</param>
+/// <param name="Parts">The parts the step runs in now (0 when the trainer cuts it otherwise, and for a measurement).</param>
 /// <param name="Attempt">How many times the step has failed.</param>
 /// <param name="Device">The device it runs on.</param>
 /// <param name="Action">What changes, in words.</param>

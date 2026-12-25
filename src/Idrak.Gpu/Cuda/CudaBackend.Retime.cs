@@ -184,6 +184,18 @@ internal sealed unsafe partial class CudaBackend
     /// </summary>
     internal int AskForTests(TuneKey key, int[] candidates) => TryTuned(key, candidates, -1, out int choice) && choice >= 0 ? choice : -1;
 
+    /// <summary>Measures <paramref name="key"/> over <paramref name="candidates"/> as a product's choice is measured (tests).</summary>
+    internal int TuneForTests(TuneKey key, int[] candidates, int formula, Action<int> run) => Tune(key, candidates, formula, run);
+
+    /// <summary>Whether <paramref name="key"/>'s choice is lent: used in this process, never saved (tests).</summary>
+    internal bool LentForTests(TuneKey key)
+    {
+        lock (_tuned)
+        {
+            return _tuned.TryGetValue(key, out int value) && IsLent(value);
+        }
+    }
+
     // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
     // was measured.
     private int RecordValue(int value) =>

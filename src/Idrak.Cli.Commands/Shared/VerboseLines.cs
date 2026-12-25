@@ -101,6 +101,14 @@ internal sealed class VerboseLines : ITelemetryHook, IDisposable
         }
     }
 
+    public void OnOutOfMemoryRecovered(in OutOfMemoryRecovered e)
+    {
+        lock (_lock)
+        {
+            Line($"out of memory on {e.Device} in {e.Where}, recovered ({e.Policy}): {e.Action}");
+        }
+    }
+
     public void OnTuning(in TuningCompleted e)
     {
         lock (_lock)

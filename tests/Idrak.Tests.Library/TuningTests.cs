@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("tuning: the Vulkan kernel generators' digest in the kernel choices' prefix (VulkanBackend.GeneratorDigest: 16 hex digits, the same in every call, another set of generators another), and the shared cache file keeps a device's kernel choices for IDRAK_VULKAN_TUNING_KEEP builds (the running build's and the newest others by their latest line; lines from before fingerprints count as one build), other devices' lines and the runtime's choices as they are", TuneVulkanBuilds),
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
+        ("tuning: on CUDA a candidate whose memory does not fit the device is skipped (said to the telemetry), the others measured and their choice kept in this process only; none fitting, the formula's choice unmeasured, never an error for the caller", TuneCandidatesThatFit),
         ("tuning: a few rows' stored product takes a measured neighbour's choice (CudaBackend.FewRowsWithin: the counts of 2 to 8 rows within ComputeResources.TuningNeighbourOctaves, the nearest first, one row neither lending nor borrowing, none at a reach of 0); IDRAK_CUDA_HIDE's rows.lend read by its name alone", TuneFewRowsLend),
         ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
         ("tuning: a tie the pass or step cannot tell apart or cannot time ends in bounded time: lanes equal by construction decided over their samples; a set whose samples are all taken but never timed decided with what it has (TieRetime.Exhausted), not held for good; one no pass can time (the CPU's, used only on threads whose pass is not timed) closed on its measurement's winner at the pass's end, its choice kept and no fill held open; a pass's or a decoding step's tie undecided past ComputeResources.RetimeLimit (IDRAK_RETIME_LIMIT_S) closed on its first lane", TuneTiesBounded),
@@ -1511,6 +1512,67 @@ internal abstract partial class Tests
     }
 
     // Pure (no device): the counts of rows a few rows' stored product may take a measured choice from (CudaBackend.FewRowsWithin).
+    // The telemetry's out-of-memory recoveries, kept as they come (a measurement's skipped candidate, a generator's prompt pass, a trainer's step).
+    private sealed class Recoveries : Idrak.Abstraction.Diagnostics.ITelemetryHook
+    {
+        public List<Idrak.Abstraction.Diagnostics.OutOfMemoryRecovered> Seen { get; } = [];
+
+        public Idrak.Abstraction.Diagnostics.TelemetryLevel Levels => Idrak.Abstraction.Diagnostics.TelemetryLevel.Devices;
+
+        public void OnOutOfMemoryRecovered(in Idrak.Abstraction.Diagnostics.OutOfMemoryRecovered e)
+        {
+            lock (Seen)
+            {
+                Seen.Add(e);
+            }
+        }
+    }
+
+    // A measurement on a device whose memory limit leaves no room for one candidate's scratch (a block far past the room):
+    // that candidate skipped and named, the others measured, their choice lent (this process only); with no candidate
+    // fitting, the formula's choice, unmeasured and lent; neither an error for the caller.
+    internal static void TuneCandidatesThatFit(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            Skip($"{device}: CUDA's measurements (the candidates' first runs)");
+            return;
+        }
+
+        bool autotune = CudaBackend.Autotune;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        var seen = new Recoveries();
+        try
+        {
+            using var subscription = Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(seen);
+            CudaBackend.Autotune = true;
+            cuda.ReleaseCachedMemory();
+            ComputeResources.GpuMemoryLimit = cuda.GetMemoryUsage().InUse + (64L << 20);
+            int far = 128 << 20;                                           // 512 MiB of floats: past the 64 MiB of room
+            void Run(int candidate)
+            {
+                using var scratch = Tensor.Zeros([candidate == 3 || candidate >= 40 ? far : 1 << 10], device);
+            }
+
+            var key = new TuneKey(TuneOp.ProductRoute, 99993, 7, 11, 13);
+            int lane = cuda.TuneForTests(key, [1, 2, 3], 0, Run);
+            var skipped = seen.Seen.Where(e => e.Where == "tuning" && e.Policy == "skip candidate").ToList();
+            Check(lane is 1 or 2 && skipped.Count == 1 && skipped[0].Action.Contains("candidate 3 skipped", StringComparison.Ordinal) && cuda.LentForTests(key),
+                $"the candidate past the room skipped ({string.Join(" | ", skipped.Select(e => e.Action))}), {lane} chosen of the others, kept in this process only ({cuda.LentForTests(key)})");
+
+            seen.Seen.Clear();
+            var none = key with { A = 8 };
+            int fallback = cuda.TuneForTests(none, [40, 50], 1, Run);
+            Check(fallback == 50 && seen.Seen.Count(e => e.Policy == "skip candidate") == 2 && cuda.LentForTests(none),
+                $"no candidate fitting: the formula's choice ({fallback}), unmeasured, kept in this process only");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            CudaBackend.Autotune = autotune;
+        }
+    }
+
     internal static void TuneFewRowsLend(Device device)
     {
         CpuOnly(device);

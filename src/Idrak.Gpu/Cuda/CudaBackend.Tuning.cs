@@ -839,21 +839,113 @@ internal sealed unsafe partial class CudaBackend
         // head in that replay). Held for reading here, the gate kept such a measurement from recording its graphs (a
         // reader cannot become the writer a recording needs), and it timed cold what the step runs replayed (a prompt's
         // experts apart: each expert's rows a product of a few rows).
+        // A candidate whose first run cannot have its memory (its scratch past the device's room: an allocation failure) is
+        // dropped from this measurement, said to the telemetry; the others are measured, their choice kept in this process
+        // only (a device with more room measures them all again). None left: the formula's choice, unmeasured, lent.
         var counts = new int[candidates.Length];
+        List<int>? fits = null;
+        List<string>? dropped = null;
         for (int i = 0; i < candidates.Length; i++)
         {
             int measured = MeasuredCount;
             long launched = Volatile.Read(ref _launches);
-            run(candidates[i]);
-            if (MeasuredCount != measured)
+            try
             {
-                launched = Volatile.Read(ref _launches);
                 run(candidates[i]);
+                if (MeasuredCount != measured)
+                {
+                    launched = Volatile.Read(ref _launches);
+                    run(candidates[i]);
+                }
+            }
+            catch (Exception error) when (Idrak.Abstraction.Training.OutOfMemoryPolicies.IsAllocationFailure(error))
+            {
+                fits ??= [.. Enumerable.Range(0, i)];
+                (dropped ??= []).Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{candidates[i]} ({error.Message.Split(" (")[0]})"));
+                Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new Idrak.Abstraction.Diagnostics.OutOfMemoryRecovered("tuning", "skip candidate",
+                    $"{error.GetType().Name}: {error.Message.Split(" (")[0]}", 0, 0, dropped.Count, Name, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{key.Op} {key.A}x{key.B}x{key.C}: candidate {candidates[i]} skipped, its memory does not fit; the others measured")));
+                continue;
             }
 
             counts[i] = (int)(Volatile.Read(ref _launches) - launched);
+            fits?.Add(i);
         }
 
+        if (fits is not null)
+        {
+            int formulaCandidate = FallbackOf(candidates, formula);
+            if (fits.Count == 0)
+            {
+                lock (_tuned)
+                {
+                    LendLocked(key, formulaCandidate);                     // used in this process, never saved
+                }
+
+                if (LogTuning)
+                {
+                    Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}: no candidate's memory fits ({string.Join(", ", dropped!)}) -> {formulaCandidate}, unmeasured");
+                }
+
+                return formulaCandidate;
+            }
+
+            var kept = new int[fits.Count];
+            var keptCounts = new int[fits.Count];
+            for (int j = 0; j < fits.Count; j++)
+            {
+                (kept[j], keptCounts[j]) = (candidates[fits[j]], counts[fits[j]]);
+            }
+
+            counts = keptCounts;
+            formula = Array.IndexOf(kept, formulaCandidate);
+            candidates = kept;
+        }
+
+        var (shortBefore, droppedBefore) = (_shortNow, _droppedNow);
+        (_shortNow, _droppedNow) = (fits is not null, dropped);
+        try
+        {
+            return TuneMeasuredFitting(key, candidates, formula, run, cold, part, parts, replay, before, inPass, tied, counts);
+        }
+        finally
+        {
+            (_shortNow, _droppedNow) = (shortBefore, droppedBefore);
+        }
+    }
+
+    // A measurement whose own work cannot have its memory (a weight's slice or a spacer it makes, a candidate's run once
+    // timing began): the formula's choice `formulaCandidate`, unmeasured, lent (this process only), said to the
+    // telemetry; never an error for the product that asked.
+    private int MeasuredOrFormula(TuneKey key, int formulaCandidate, Func<int> measure)
+    {
+        try
+        {
+            return measure();
+        }
+        catch (Exception error) when (Idrak.Abstraction.Training.OutOfMemoryPolicies.IsAllocationFailure(error))
+        {
+            lock (_tuned)
+            {
+                LendLocked(key, formulaCandidate);
+            }
+
+            Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new Idrak.Abstraction.Diagnostics.OutOfMemoryRecovered("tuning", "formula's choice",
+                $"{error.GetType().Name}: {error.Message.Split(" (")[0]}", 0, 0, 1, Name, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{key.Op} {key.A}x{key.B}x{key.C}: its measurement's memory does not fit; candidate {formulaCandidate}, the formula's, used unmeasured")));
+            return formulaCandidate;
+        }
+    }
+
+    // Whether the measurement being kept dropped candidates whose memory did not fit (TuneMeasuredTimed), and which: its
+    // choice is then kept in this process only, never saved.
+    private bool _shortNow;
+    private List<string>? _droppedNow;
+
+    // TuneMeasuredTimed after the candidates' first runs: `candidates` those whose memory fits, `counts` their launches.
+    private int TuneMeasuredFitting(TuneKey key, ReadOnlySpan<int> candidates, int formula, Action<int> run, bool cold, Action<int, int>? part, int parts,
+        Replayed? replay, Action? before, bool inPass, List<int>? tied, int[] counts)
+    {
         // A replayed measurement records its graphs on the stream: the gate held for writing (as BeginCapture holds it), so
         // no other thread's work lands in them or meets a synchronization the recording refuses. Else for reading, as every
         // operation; a thread already reading it (no write may follow a read) times the candidates as they are launched.
@@ -1595,7 +1687,7 @@ internal sealed unsafe partial class CudaBackend
         bool retimed = false, wholePasses = false;
         lock (_tuned)
         {
-            if (busy is null)
+            if (busy is null && !_shortNow)
             {
                 int value = chosen;
                 if (step && tied is { Count: > 1 } && !_limits.ReplayTiesAlone)
@@ -1648,6 +1740,16 @@ internal sealed unsafe partial class CudaBackend
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"idrak tune busy {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}: {busy}; attempt {_busyAttempt + 1} of {_busyAttempts}, ") +
                 (_busyAttempt + 1 < _busyAttempts ? "measured again" : "kept in this process only, not saved"));
+            return;
+        }
+
+        if (_shortNow)
+        {
+            if (LogTuning)
+            {
+                Console.Error.WriteLine($"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}: measured without {string.Join(", ", _droppedNow ?? [])} (their memory did not fit) -> {chosen}, kept in this process only, not saved");
+            }
+
             return;
         }
 
