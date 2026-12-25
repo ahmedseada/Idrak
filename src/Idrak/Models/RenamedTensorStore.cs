@@ -105,6 +105,9 @@ public sealed class RenamedTensorStore : ITensorStore
     public FileMapping? MapStored(string name) => Resolve(name) is (var stored, null) ? _inner.MapStored(stored) : null;   // a folded weight is computed
 
     /// <inheritdoc />
+    public bool CanMapStored(string name) => Resolve(name) is (var stored, null) && _inner.CanMapStored(stored);
+
+    /// <inheritdoc />
     public float AddedOffset(string name) => Resolve(name) is (var stored, null) ? _inner.AddedOffset(stored) : 0f;
 
     // A weight norm folded (StoredWeights.FoldWeightNorm): from float32 gains and directions as read, else from their stored

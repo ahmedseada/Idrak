@@ -2631,6 +2631,78 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public long? FreeMemory() => _memoryReport?.ReportFreeMemory();
 
     /// <summary>
+    /// The share of each byte of this device's memory the host's commit is charged with (<see cref="ComputeResources.DeviceCommitShare"/>
+    /// where set): measured once a process at its first ask (<see cref="MeasureCommitShare"/>) and kept. 0 for a device whose
+    /// memory is the host's own (the CPU's tensors are counted as the host's) or that measures none.
+    /// </summary>
+    public double DeviceCommitShare
+    {
+        get
+        {
+            if (ComputeResources.DeviceCommitShare is { } set)
+            {
+                return set;
+            }
+
+            double share = Volatile.Read(ref _commitShare);
+            if (double.IsNaN(share))
+            {
+                share = Math.Clamp(MeasureCommitShare(), 0, 4);
+                Volatile.Write(ref _commitShare, share);
+            }
+
+            return share;
+        }
+    }
+
+    // The measured share (NaN: not measured yet).
+    private double _commitShare = double.NaN;
+
+    /// <summary>
+    /// Measures <see cref="DeviceCommitShare"/>: a device allocates a small block of its own memory outside its pool and
+    /// reads the process's commit before and after (<see cref="ProcessCommitBytes"/>), the lesser of two such probes over
+    /// the block's bytes. 0 by default (a device that measures none).
+    /// </summary>
+    protected virtual double MeasureCommitShare() => 0;
+
+    /// <summary>
+    /// The bytes the system charges this process's commit now (its private bytes), read fresh: what a device's commit probe
+    /// reads before and after its block (<see cref="MeasureCommitShare"/>).
+    /// </summary>
+    protected static long ProcessCommitBytes()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.PrivateMemorySize64;
+    }
+
+    /// <summary>
+    /// The share a probe of <paramref name="bytes"/> measured (MeasureCommitShare): <paramref name="allocate"/> takes a block
+    /// of the device's memory outside its pool (false: none could be taken), <paramref name="free"/> gives it back; twice,
+    /// the lesser commit delta over the bytes (another thread's allocation during one probe counts in it alone).
+    /// </summary>
+    protected static double CommitShareOf(long bytes, Func<bool> allocate, Action free)
+    {
+        double least = double.PositiveInfinity;
+        for (int probe = 0; probe < 2; probe++)
+        {
+            long before = ProcessCommitBytes();
+            if (!allocate())
+            {
+                return 0;
+            }
+
+            long after = ProcessCommitBytes();
+            free();
+            least = Math.Min(least, Math.Max(0, after - before) / (double)bytes);
+        }
+
+        return double.IsFinite(least) ? least : 0;
+    }
+
+    /// <summary>The bytes of a device's commit probe (<see cref="MeasureCommitShare"/>): 64 MiB.</summary>
+    protected const long CommitProbeBytes = 64L << 20;
+
+    /// <summary>
     /// Whether the system memory this device pins (its offloaded tensors' blocks, the blocks it keeps for reuse, its host
     /// staging) lowers the free memory its driver reports, as measured once on this device (<see cref="IMemoryReport.ReportPinnedMemoryInFree"/>);
     /// null while it has not measured it or it reports no memory.

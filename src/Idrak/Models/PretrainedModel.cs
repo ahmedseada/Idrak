@@ -544,6 +544,7 @@ public sealed class PretrainedModel : IDisposable
         ExpertPlan? expertPlan = null;
         int loadContext = Math.Min(options.AutoWeightsContext ?? options.MaxPositions ?? AutoWeights.DefaultContext, spec.MaxPositions);
         ExpertPlacementRequest? expertRequest = null;
+        bool expertsMayMove = false;                                       // the experts' placement automatic: the host's room may trade them
         if (spec.Experts > 0 && !options.Deferred && architecture is not INetworkBuildingArchitecture)
         {
             // The experts and the rest counted as the checkpoint holds them (each matrix at its stored type, or the type the
@@ -561,6 +562,7 @@ public sealed class PretrainedModel : IDisposable
             }
 
             expertPlan = (expertPlacement ?? new ExpertPlacements.AutoPlacement()).Place(expertRequest);
+            expertsMayMove = expertPlacement is null or ExpertPlacements.AutoPlacement or ExpertPlacements.OffloadPlacement && expertRequest.CacheBytes is null;
             if (expertPlan.Offload && placementTarget.Type == DeviceType.Cpu)
             {
                 expertPlan = expertPlan with { Offload = false, DeviceExperts = spec.Experts, Reason = $"every expert on {placementTarget} (the CPU's memory is the system's)" };
@@ -584,6 +586,7 @@ public sealed class PretrainedModel : IDisposable
                 Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging,
                 PromptRows = options.PlacementPromptRows ?? WeightPlacements.DefaultPromptRows,
             };
+            long wholeLayerBytes = request.LayerBytes;                     // every expert's, as held
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
                 // A layer holds only the experts kept on the device: the others live in system memory (their bytes as the
@@ -598,7 +601,54 @@ public sealed class PretrainedModel : IDisposable
                 notes.Add($"placement {plan.Placement}: {name} builds its own network, which is not split; every layer stays on {placementTarget}.");
                 plan = plan with { DeviceLayers = plan.Layers, Reason = $"every layer on {placementTarget} ({name} builds its own network)" };
             }
-            else if (plan.Split || plan.Stream)
+            else if (!plan.Stream)
+            {
+                // The host's room holds what it is charged with: the device's planned bytes times the share of them the
+                // platform charges the host's commit (Backend.DeviceCommitShare, measured), and the host's own copies of the
+                // weights it keeps; else the device keeps fewer experts, then fewer layers (a weight read in place on the host
+                // copies nothing), and where nothing fits both the load refuses before any weight is read.
+                bool layersMayMove = mayLeaveDevice && request.DeviceLayers is null;
+                int experts0 = expertPlan is { Offload: true } ? expertPlan.DeviceExperts : spec.Experts;
+                var (layerCopy, expertCopy) = AutoWeights.HostCopies(spec, reader, options.Weights, expertRequest?.ExpertLayers ?? 0);
+                long LayerAt(int deviceExperts) => expertRequest is not null && deviceExperts < spec.Experts
+                    ? AutoWeights.LayerBytesBeside(wholeLayerBytes, expertRequest, deviceExperts, spec.Layers) : wholeLayerBytes;
+                long DeviceBytes(int layers, int deviceExperts) => request.FixedBytes + request.WorkingBytes + layers * (LayerAt(deviceExperts) + request.LayerCacheBytes);
+                long HostExperts(int layers, int deviceExperts) => expertRequest is null ? 0
+                    : ((long)(spec.Layers - layers) * spec.Experts + (long)layers * (spec.Experts - deviceExperts)) * expertRequest.ExpertLayers / Math.Max(1, spec.Layers);
+                long HostCopies(int layers, int deviceExperts) => (spec.Layers - layers) * layerCopy + HostExperts(layers, deviceExperts) * expertCopy;
+                double share = placementTarget.Backend.DeviceCommitShare;
+                long room = Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - Idrak.Abstraction.Devices.Cpu.CpuBackend.HostReserve(0));
+                var fit = AutoWeights.FitHost(room, share, DeviceBytes, HostCopies, plan.DeviceLayers, experts0, layersMayMove, expertsMayMove && expertRequest is not null);
+                if (fit is not { } kept)
+                {
+                    throw new ResourceLimitExceededException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{placementTarget} and the host cannot hold {name} together: the host has {AutoWeights.Gigabytes(room)} left for what it is charged with, and the weights it would keep as copies of its own take {AutoWeights.Gigabytes(HostCopies(plan.DeviceLayers, experts0))} beside {share:0.##} of the device's {AutoWeights.Gigabytes(DeviceBytes(plan.DeviceLayers, experts0))}, the share of its memory charged to the host (ComputeResources.DeviceCommitShare, IDRAK_DEVICE_COMMIT_SHARE; the host's reserve: ComputeResources.HostMemoryReserve, IDRAK_HOST_MEMORY_RESERVE_MB)."));
+                }
+
+                if (kept.DeviceExperts != experts0 && expertPlan is not null && expertRequest is not null)
+                {
+                    expertPlan = expertPlan with
+                    {
+                        Offload = true,
+                        DeviceExperts = kept.DeviceExperts,
+                        Reason = $"{kept.DeviceExperts} of {spec.Experts} experts a layer on {placementTarget}, the rest on the host so the device's memory charged to the host fits ({share:0.##} of its bytes; the host's room {AutoWeights.Gigabytes(room)})",
+                    };
+                    notes.Add($"experts {expertPlan}.");
+                    request = request with { LayerBytes = LayerAt(kept.DeviceExperts) };
+                    placedRequest = request;
+                }
+
+                if (kept.DeviceLayers != plan.DeviceLayers)
+                {
+                    plan = plan with
+                    {
+                        DeviceLayers = kept.DeviceLayers,
+                        Reason = $"{kept.DeviceLayers} of {spec.Layers} layers on {placementTarget}, {spec.Layers - kept.DeviceLayers} kept on the host so the device's memory charged to the host fits ({share:0.##} of its bytes; the host's room {AutoWeights.Gigabytes(room)})",
+                    };
+                }
+            }
+
+            if (plan.Split || plan.Stream)
             {
                 notes.Add($"placement {plan}.");
             }

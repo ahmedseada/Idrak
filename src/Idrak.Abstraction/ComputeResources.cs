@@ -537,6 +537,30 @@ public static class ComputeResources
     public static long? HostMemoryReserve { get; set; } = EnvironmentMebibytes("IDRAK_HOST_MEMORY_RESERVE_MB");
 
     /// <summary>
+    /// The share of each byte of a CUDA, Vulkan or HIP device's memory the platform charges to the host's commit (a
+    /// platform whose display driver backs device memory with the host's commit charges it one for one): a load's
+    /// placement counts that share of the device's planned bytes against the host's room, beside the host's own copies of
+    /// weights. Null (the default): each device's own, measured once a process (Backend.DeviceCommitShare: a small block
+    /// of the device's memory allocated, the process's commit read before and after). IDRAK_DEVICE_COMMIT_SHARE sets it
+    /// (0: device memory charges none).
+    /// </summary>
+    public static double? DeviceCommitShare
+    {
+        get => s_deviceCommitShare;
+        set
+        {
+            if (value is { } share && !(share >= 0 && share <= 4))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The device's commit share is from 0 to 4 (or null: measured).");
+            }
+
+            s_deviceCommitShare = value;
+        }
+    }
+
+    private static double? s_deviceCommitShare = EnvironmentDouble("IDRAK_DEVICE_COMMIT_SHARE") is { } commitShare && commitShare >= 0 && commitShare <= 4 ? commitShare : null;
+
+    /// <summary>
     /// The least <see cref="GpuMemoryReserve"/> keeps free on a CUDA, Vulkan or HIP device (its share, a sixteenth, where that is
     /// more). Null (the default): measured on the device, what its driver took for the backend beyond Idrak's own allocations
     /// while it opened the device and loaded or ran its first kernels (Vulkan's where the driver reports its memory budget;

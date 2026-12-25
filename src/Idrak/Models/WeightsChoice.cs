@@ -216,6 +216,84 @@ public static class AutoWeights
         return (expertBytes, weights);
     }
 
+    // The bytes of one layer's weights (an expert's apart) and of one expert's that a load keeps on the host as copies of its
+    // own: each matrix the host cannot read where the file holds it (held as another type than stored, a type the CPU's
+    // products do not read in place, a store that does not map it, ComputeResources.MapWeights off), and the vectors
+    // (float32 values); the vocabulary's tensors stay with the device. An expert's matrices are those of its shapes, as
+    // StoredExperts counts them.
+    internal static (long Layer, long Expert) HostCopies(DecoderSpec spec, ITensorStore stored, IElementType? writes, int expertLayers)
+    {
+        long layerBytes = 0, expertBytes = 0;
+        int dim = spec.Dim, hidden = spec.ExpertHidden;
+        foreach (string name in stored.Names)
+        {
+            int[] shape = stored.ShapeOf(name);
+            long values = shape.Aggregate(1L, (a, d) => a * d);
+            if (shape.Contains(spec.Vocabulary))
+            {
+                continue;                                                  // the token table and the head: the device's
+            }
+
+            if (shape.Length < 2)
+            {
+                layerBytes += values * sizeof(float);
+                continue;
+            }
+
+            var type = stored.TypeOf(name);
+            var held = writes?.ForRow(shape[^1]) is { } asked && asked.ByteCount(2L * shape[^1]) == 2 * asked.ByteCount(shape[^1]) ? asked : type;
+            bool inPlace = ComputeResources.MapWeights && held.Description == type.Description && Idrak.Abstraction.Devices.Cpu.CpuBackend.ReadsInPlace(held, shape[^1])
+                && stored.CanMapStored(name);
+            if (inPlace)
+            {
+                continue;
+            }
+
+            long bytes = held.ByteCount(values);
+            bool expert = spec.Experts > 0 && shape.Length == 2 && (shape[0] == hidden && shape[1] == dim || shape[0] == dim && shape[1] == hidden);
+            (layerBytes, expertBytes) = expert ? (layerBytes, expertBytes + bytes) : (layerBytes + bytes, expertBytes);
+        }
+
+        long experts = Math.Max(1L, (long)expertLayers * spec.Experts);
+        return (layerBytes / Math.Max(1, spec.Layers), spec.Experts > 0 ? expertBytes / experts : 0);
+    }
+
+    /// <summary>
+    /// The device's layers and experts a load keeps so the host's <paramref name="room"/> holds what it is charged with (the
+    /// planned device bytes times <paramref name="share"/>, a platform's charge of device memory to the host's commit, and
+    /// the host's own copies of the weights it keeps), from the plan's <paramref name="deviceLayers"/> and
+    /// <paramref name="deviceExperts"/> (a layer's experts kept on the device): while the need is past the room, an expert of
+    /// each layer goes to the host first (where <paramref name="expertsMove"/>: the least speed a step loses), then a whole
+    /// layer (where <paramref name="layersMove"/>), each only where it lowers the need (a weight read in place on the host
+    /// adds no copy, so the device's charge it frees is the host's). Null where nothing that moves lowers the need past the
+    /// room: no placement fits both. <paramref name="deviceBytes"/> and <paramref name="hostCopies"/> count a placement of
+    /// (device layers, device experts).
+    /// </summary>
+    internal static (int DeviceLayers, int DeviceExperts)? FitHost(long room, double share, Func<int, int, long> deviceBytes, Func<int, int, long> hostCopies,
+        int deviceLayers, int deviceExperts, bool layersMove, bool expertsMove)
+    {
+        long Need(int layers, int experts) => (long)(share * deviceBytes(layers, experts)) + hostCopies(layers, experts);
+        var (d, e) = (deviceLayers, deviceExperts);
+        while (Need(d, e) > room)
+        {
+            long now = Need(d, e);
+            if (expertsMove && e > 1 && Need(d, e - 1) < now)
+            {
+                e--;
+            }
+            else if (layersMove && d > 0 && Need(d - 1, e) < now)
+            {
+                d--;
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return (d, e);
+    }
+
     /// <summary>Bytes as gigabytes with one decimal ("8.1 GB", invariant culture).</summary>
     public static string Gigabytes(long bytes) => (bytes / 1e9).ToString("F1", CultureInfo.InvariantCulture) + " GB";
 }

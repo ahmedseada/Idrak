@@ -450,6 +450,15 @@ internal sealed unsafe partial class CudaBackend
         return null;
     }
 
+    // The commit share of this CUDA device's memory (Backend.DeviceCommitShare): a block of the probe's bytes taken from the
+    // driver alone (cuMemAlloc, outside the pool), the process's commit read around it.
+    protected override double MeasureCommitShare()
+    {
+        MakeCurrent();
+        ulong pointer = 0;
+        return CommitShareOf(CommitProbeBytes, () => cuMemAlloc(out pointer, (nuint)CommitProbeBytes) == 0, () => cuMemFree(pointer));
+    }
+
     long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();

@@ -749,6 +749,21 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         Check(hipStreamSynchronize(_stream), nameof(hipStreamSynchronize));
     }
 
+    // The commit share of this HIP device's memory (Backend.DeviceCommitShare): a block of the probe's bytes taken from the
+    // runtime alone (hipMalloc, outside the pool), the process's commit read around it.
+    protected override double MeasureCommitShare()
+    {
+        MakeCurrent();
+        ulong pointer = 0;
+        return CommitShareOf(CommitProbeBytes, () =>
+        {
+            ulong taken;
+            bool ok = hipMalloc(&taken, (nuint)CommitProbeBytes) == Success;
+            pointer = taken;
+            return ok;
+        }, () => hipFree(pointer));
+    }
+
     long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();

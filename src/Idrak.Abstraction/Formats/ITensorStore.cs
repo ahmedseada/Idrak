@@ -62,6 +62,13 @@ public interface ITensorStore : IDisposable
     FileMapping? MapStored(string name) => null;
 
     /// <summary>
+    /// Whether <see cref="MapStored"/> would map the tensor <paramref name="name"/>, asked without mapping it: a load's
+    /// placement counts what the host keeps as copies of its own apart from what it reads in place. False by default.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    bool CanMapStored(string name) => false;
+
+    /// <summary>
     /// What the store's format added to every value of the tensor <paramref name="name"/> as it stores it (a converter that
     /// writes a norm's gain as 1 + gain): <see cref="ReadStored"/>'s and <see cref="ReadStoredRows"/>' bytes hold the values
     /// with it added, never changed on reading, so the layer applies it where it reads them; <see cref="Read"/> gives the

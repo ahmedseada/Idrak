@@ -23,9 +23,91 @@ internal abstract partial class Tests
         ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a CUDA or Vulkan device's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
         ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
+        ("weight placement: the host's room holds what it is charged with (the device's planned bytes times Backend.DeviceCommitShare, the host's own copies of the weights it keeps): AutoWeights.FitHost takes experts off the device first, then layers, each only where it lowers the need, and gives none where nothing that moves does; a load with a forced share and a small host room trades experts and layers and says so, and one whose host copies alone pass the room refuses before reading a weight, with the numbers", PlacementHostRoom),
         ("weight placement: a build never passes the device: a layer the device cannot hold as it is built (a limit below the placement's count, every layer asked on the device) is made on the host with every layer after it, the reason said (DecoderBuildOptions.Fell), the device's bytes in use never past the limit, the logits the whole build's (bit for bit on the test device, the CPU's activations on CUDA and Vulkan)", PlacementBuildFalls),
         ("moe placement: the expert request counts a checkpoint's weights as held (each expert's matrices at their stored type, or at the type the weights are written as; the rest beside them so too), and a layer's bytes on the device beside the experts kept off it at that size (the float32 count it replaced left a layer nothing); without a checkpoint, float32", MoePlacementStoredBytes),
     ];
+
+    internal static void PlacementHostRoom(Device device)
+    {
+        // The solver alone, in gigabytes: a layer's device bytes 1, every expert of a layer 1/4 of it.
+        Check(AutoWeights.FitHost(10, 1, (d, _) => d, (_, _) => 0, 8, 0, layersMove: true, expertsMove: false) == (8, 0), "within the room: the plan as it is");
+        Check(AutoWeights.FitHost(5, 1, (d, _) => d, (_, _) => 0, 8, 0, layersMove: true, expertsMove: false) == (5, 0), "past it: three layers kept on the host (read in place: no copy)");
+        Check(AutoWeights.FitHost(8, 1, (d, e) => d * e, (_, _) => 0, 4, 4, layersMove: true, expertsMove: true) == (4, 2), "experts off the device first, then layers");
+        Check(AutoWeights.FitHost(5, 1, (d, _) => d, (d, _) => 8 - d, 8, 0, layersMove: true, expertsMove: false) is null,
+            "a layer that copies as much to the host as it frees there lowers nothing: no placement fits both");
+        Check(AutoWeights.FitHost(5, 0, (d, _) => 100 * d, (_, _) => 0, 8, 0, layersMove: false, expertsMove: false) == (8, 0), "a share of 0: the device's bytes charge the host none");
+
+        // A load: the mixture of experts file (q8_0, read in place on the host) on a device that reads it where it lives
+        // (CUDA, Vulkan: the test device reads no q8_0, and its layers would all be the CPU's), every byte of the device's
+        // memory charged to the host (a forced share), the host's room between the whole plan's charge and the least.
+        if (device.Type == DeviceType.Cpu)
+        {
+            return;
+        }
+
+        var target = device;
+        string cache = TempFolder();
+        var (share, reserve, available, limit) = (ComputeResources.DeviceCommitShare, ComputeResources.HostMemoryReserve, CpuBackend.HostAvailableForTests, ComputeResources.GpuMemoryLimit);
+        try
+        {
+            var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+            string floats = Path.Combine(cache, "tiny-moe.gguf"), typed = Path.Combine(cache, "tiny-moe-q8.gguf");
+            WriteTinyMoe(floats, typed);
+            string folder = GgufModel.Prepare(typed, cache, families);
+            // The share measured (once a process: a small block of the device's memory, the process's commit around it).
+            ComputeResources.DeviceCommitShare = null;
+            double measured = target.Backend.DeviceCommitShare;
+            Check(measured is >= 0 and <= 4 && target.Backend.DeviceCommitShare == measured, $"{target}'s commit share measured, kept: {measured:0.###}");
+            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"    {target}: {measured:0.###} of each byte of its memory charged to the host's commit"));
+            ComputeResources.HostMemoryReserve = 0;
+            ComputeResources.DeviceCommitShare = 1;
+            ComputeResources.GpuMemoryLimit = null;
+            long room;
+            using (var all = PretrainedModel.Load(folder, new PretrainedOptions { Device = target, Families = families }))
+            using (var store = GgufModel.OpenTensors(folder, families))
+            {
+                Check(all.Placement is { Split: false } && all.ExpertPlacement is { Offload: false }, $"with room: every layer and expert on the device ({all.Placement}; {all.ExpertPlacement})");
+
+                // A room between what the whole plan charges the host (every layer and expert on the device) and the least any
+                // placement does (the fixed weights and the working memory alone there): a trade fits, the whole plan does not.
+                var spec = all.Spec;
+                var request = AutoWeights.PlacementRequest(spec, Math.Min(AutoWeights.DefaultContext, spec.MaxPositions), target, null, null, AutoWeights.DefaultHeadroom, store);
+                long full = request.FixedBytes + request.WorkingBytes + spec.Layers * (request.LayerBytes + request.LayerCacheBytes);
+                room = request.FixedBytes + request.WorkingBytes + spec.Layers * (request.LayerBytes + request.LayerCacheBytes) / 2;
+                Check(room < full, $"the test's room {room} below the whole plan's {full}");
+            }
+
+            target.Backend.ReleaseCachedMemory();
+            CpuBackend.HostAvailableForTests = () => room;
+            using (var traded = PretrainedModel.Load(folder, new PretrainedOptions { Device = target, Families = families }))
+            {
+                string said = $"{traded.Placement}; {traded.ExpertPlacement}";
+                Check(traded.ExpertPlacement is { Offload: true } && said.Contains("so the device's memory charged to the host fits", StringComparison.Ordinal),
+                    $"half the room: experts (then layers) kept on the host, said ({said})");
+            }
+
+            // The host's own copies alone past the room (a room of a few bytes): refused before any weight is read.
+            CpuBackend.HostAvailableForTests = () => 16;
+            string? refused = null;
+            try
+            {
+                using var none = PretrainedModel.Load(folder, new PretrainedOptions { Device = target, Families = families });
+            }
+            catch (ResourceLimitExceededException e)
+            {
+                refused = e.Message;
+            }
+
+            Check(refused is not null && refused.Contains("cannot hold", StringComparison.Ordinal) && refused.Contains("IDRAK_DEVICE_COMMIT_SHARE", StringComparison.Ordinal),
+                $"the host's copies past its room: refused ({refused ?? "loaded"})");
+        }
+        finally
+        {
+            (ComputeResources.DeviceCommitShare, ComputeResources.HostMemoryReserve, CpuBackend.HostAvailableForTests, ComputeResources.GpuMemoryLimit) = (share, reserve, available, limit);
+            Directory.Delete(cache, recursive: true);
+        }
+    }
 
     internal static void PlacementBuildFalls(Device device)
     {
@@ -64,11 +146,13 @@ internal abstract partial class Tests
             (int Layers, string Why)? fell = null;
             using var built = spec.Build(weights, new DecoderBuildOptions { Device = target, DeviceLayers = spec.Layers, HostDevice = Device.Cpu, Fell = (l, w) => fell = (l, w) });
             long peak = target.Backend.GetMemoryUsage().InUse;
+            long? builtLimit = ComputeResources.GpuMemoryLimit;
+            ComputeResources.GpuMemoryLimit = null;                          // the run's activations need room the build's limit left none of
             var blocks = built.Descendants().OfType<DecoderBlock>().ToList();
             int onDevice = blocks.Count(b => b.Parameters().All(p => p.Device == target)), onHost = blocks.Count(b => b.Parameters().All(p => p.Device == Device.Cpu));
             Check(fell is { } f && f.Layers > 0 && f.Layers < spec.Layers && f.Why.Contains("did not fit", StringComparison.Ordinal) && onDevice == f.Layers && onHost == spec.Layers - f.Layers,
                 $"fell to the host: {(fell is { } g ? $"{g.Layers} of {spec.Layers} layers kept on {target} ({g.Why})" : "never")}; {onDevice} on the device, {onHost} on the host");
-            Check(peak <= ComputeResources.GpuMemoryLimit, $"the device's bytes in use within the limit: {peak} of {ComputeResources.GpuMemoryLimit}");
+            Check(peak <= builtLimit, $"the device's bytes in use within the limit: {peak} of {builtLimit}");
             if (device.Type == DeviceType.Cpu)
             {
                 Check(PlacementBits(Logits(built)).SequenceEqual(PlacementBits(expected)), "the fallen build's logits the whole build's bit for bit");

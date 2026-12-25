@@ -331,6 +331,14 @@ public sealed class GgufFile : IDisposable
     // The file mapped for its tensors' ranges (MapStoredInnerRows), made the first time one is asked.
     private Idrak.Abstraction.Devices.MappedFileReader? _mapping;
 
+    // Whether MapStoredInnerRows maps rows of the tensor `name`: its rows whole groups of its type's blocks.
+    internal bool MapsInnerRows(string name)
+    {
+        var (info, type) = Typed(name);
+        long columns = info.Dimensions.Length > 0 ? info.Dimensions[0] : 1;
+        return columns > 0 && type.ByteCount(2 * columns) == 2 * type.ByteCount(columns);
+    }
+
     /// <summary>
     /// Rows [<paramref name="first"/>, + <paramref name="count"/>) of the tensor <paramref name="name"/> counted as
     /// <see cref="ReadStoredInnerRows"/> counts them, as its type stores them, mapped from the file where they lie

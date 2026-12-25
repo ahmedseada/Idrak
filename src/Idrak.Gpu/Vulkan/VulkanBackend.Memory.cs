@@ -290,6 +290,19 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
+    // The commit share of this Vulkan device's memory (Backend.DeviceCommitShare): a block of the probe's bytes of the
+    // storages' memory type taken from the driver alone (vkAllocateMemory, outside the pages), the process's commit read
+    // around it.
+    protected override unsafe double MeasureCommitShare()
+    {
+        ulong memory = 0;
+        return CommitShareOf(CommitProbeBytes, () =>
+        {
+            var info = new VkMemoryAllocateInfo { SType = StructureMemoryAllocateInfo, AllocationSize = (ulong)CommitProbeBytes, MemoryTypeIndex = _storageType };
+            return vkAllocateMemory(_device, &info, null, out memory) == Success;
+        }, () => vkFreeMemory(_device, memory, null));
+    }
+
     // A memory allocation, or 0 when the device is out of memory or the allocation cap is reached (`capped` set).
     private ulong AllocateMemory(long size, uint memoryType, ref bool capped)
     {
