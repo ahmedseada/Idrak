@@ -1396,11 +1396,13 @@ internal sealed unsafe partial class VulkanBackend
     // device key), per device and driver, the kernel generators' fingerprint (GeneratorDigest: a build whose kernels
     // changed, committed or not, reads no choice measured with others), kernel width, reductions, the cooperative-matrix
     // shape where the products use one (their candidates join the measurement, so choices stored without them are measured
-    // again), the features a lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's)
-    // and version of the kernels' variants.
+    // again), the features a lowered backend runs with (IDRAK_VULKAN_HIDE: its choices are its own, never a full device's),
+    // the precision gate's shares where they are not an eighth for every form (ProductPrecision.ShareNote: x's digits and
+    // the lanes offered, as CUDA's and HIP's identities hold them) and version of the kernels' variants.
     private string KernelTuningPrefix() =>
         $"{KernelTuningBase(TuningKey())}g{GeneratorDigest}/w{Width}/{(Limits.SubgroupReductions ? "subgroups" : "plain")}/{(MatrixShape is { } shape ? $"coop-bf16x3-{shape}/" : "")}"
-        + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(ulong)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}v{TuningVersion}/";
+        + $"{(_features.Lowered is null ? "" : string.Create(CultureInfo.InvariantCulture, $"f{(ulong)_features.Features:x}a{_features.ApiVersion >> 12:x}/"))}"
+        + $"{(Idrak.Abstraction.Devices.ProductPrecision.ShareNote is { Length: > 0 } note ? $"{note.TrimStart(';', ' ').Replace(' ', '-').Replace(",", "")}/" : "")}v{TuningVersion}/";
 
     // What every kernel choice of the device `tuningKey` starts with, whatever build stored it.
     private static string KernelTuningBase(string tuningKey) => $"kernels/{tuningKey}/";

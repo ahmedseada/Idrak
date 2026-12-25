@@ -59,7 +59,9 @@ public readonly record struct XRounding(XForm Form, int Terms)
 
 /// <summary>
 /// The precision gate of a product that rounds x: the error a route adds stays at most a share of the error the type's
-/// own weights carry (an eighth by default; <see cref="ComputeResources.PrecisionShare"/> sets it), and never needs to be
+/// own weights carry (an eighth by default, and <see cref="Int8Share"/> for x's int8 digits over a scaled integer block
+/// type of codes up to 8 bits: one digit, as the CPU's integer lanes round x; <see cref="ComputeResources.PrecisionShare"/>
+/// and <see cref="ComputeResources.Int8PrecisionShare"/> set them: <see cref="ShareOf"/>), and never needs to be
 /// below float32 arithmetic (<see cref="Floor"/>, the gate of a type whose values
 /// are stored as themselves). Everything here follows from the type's description and the rounding's own arithmetic,
 /// never from a type's name: the type's error scale from its codes' step against the block scale that puts a block's
@@ -76,6 +78,14 @@ public static class ProductPrecision
     /// share unless <see cref="ComputeResources.PrecisionShare"/> sets another.
     /// </summary>
     public const double Share = 1.0 / 8;
+
+    /// <summary>
+    /// The default share of x's int8 digits over a scaled integer block type of codes up to 8 bits (<see cref="IntegerBlocks"/>):
+    /// one int8 digit a block of 32 passes every such type at it (an 8-bit code's error, 1/255, times 4 is above one
+    /// digit's √32 / (√12 · 127) = 1.29e-2), as the CPU's integer lanes round x; unless
+    /// <see cref="ComputeResources.Int8PrecisionShare"/> or <see cref="ComputeResources.PrecisionShare"/> is set.
+    /// </summary>
+    public const double Int8Share = 4;
 
     /// <summary>The most digits or terms <see cref="Terms"/> tries.</summary>
     public const int MostTerms = 4;
@@ -155,18 +165,58 @@ public static class ProductPrecision
     }
 
     /// <summary>
-    /// The gate of <paramref name="description"/>: the most relative error a route may add, the share in use
-    /// (<see cref="ComputeResources.PrecisionShare"/>, <see cref="Share"/> by default) of <see cref="WeightError"/>, at
-    /// least <see cref="Floor"/>.
+    /// The gate of <paramref name="description"/> for every form of x but the int8 digits of a scaled integer block type
+    /// (<see cref="Gate(TypeDescription, XForm)"/> gives each form's): the most relative error a route may add, the share
+    /// in use (<see cref="ComputeResources.PrecisionShare"/>, <see cref="Share"/> by default) of <see cref="WeightError"/>,
+    /// at least <see cref="Floor"/>.
     /// </summary>
     public static double Gate(TypeDescription description) => Math.Max(ComputeResources.PrecisionShare * WeightError(description), Floor);
 
     /// <summary>
-    /// What a record made under the share in use names it by (a device proof's, a CUDA or HIP device's measured choices):
-    /// empty at the default share, else "; precision share S", so a record made under another share is not read.
+    /// The gate of <paramref name="description"/> for x taken as <paramref name="form"/>: that form's share (<see cref="ShareOf"/>)
+    /// of <see cref="WeightError"/>, at least <see cref="Floor"/>.
     /// </summary>
-    internal static string ShareNote => ComputeResources.PrecisionShare is var share && share == Share ? ""
-        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; precision share {share:R}");
+    public static double Gate(TypeDescription description, XForm form) => Math.Max(ShareOf(description, form) * WeightError(description), Floor);
+
+    /// <summary>
+    /// The share of the type's own error x taken as <paramref name="form"/> may add: for int8 digits over a scaled integer
+    /// block type (<see cref="IntegerBlocks"/>), <see cref="ComputeResources.Int8PrecisionShare"/> where it is set, else
+    /// <see cref="ComputeResources.PrecisionShare"/> where that is set, else <see cref="Int8Share"/>; for every other form
+    /// and type, <see cref="ComputeResources.PrecisionShare"/> (<see cref="Share"/> by default).
+    /// </summary>
+    public static double ShareOf(TypeDescription description, XForm form)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return form == XForm.Int8Blocks && IntegerBlocks(description)
+            ? ComputeResources.Int8PrecisionShare ?? ComputeResources.PrecisionShareSetting ?? Int8Share : ComputeResources.PrecisionShare;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="description"/> is a scaled integer block type of codes up to 8 bits: a type with scales
+    /// that the CPU's integer lanes take a byte a code (its codes' numbers whole multiples of a unit within a byte's span:
+    /// Q4_K, Q8_0, the 2- to 6-bit K types, the IQ and TQ types), where the CPU rounds x to one int8 digit a block.
+    /// </summary>
+    public static bool IntegerBlocks(TypeDescription description)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        return description.Scales is { Count: > 0 } && description.CpuPlan is { Mode: Cpu.CpuBackend.DescribedMode.Integer, P: 1 };
+    }
+
+    /// <summary>
+    /// What a record made under the shares in effect names them by (a device proof's, a CUDA, Vulkan or HIP device's
+    /// measured choices): empty where every form takes <see cref="Share"/> (an eighth set, the shares before the int8
+    /// default), else "; precision share S" and, where the int8 digits of integer block types take another share, ", int8 I",
+    /// so a record made under other shares is not read.
+    /// </summary>
+    internal static string ShareNote
+    {
+        get
+        {
+            double share = ComputeResources.PrecisionShare, int8 = ComputeResources.Int8PrecisionShare ?? ComputeResources.PrecisionShareSetting ?? Int8Share;
+            return share == Share && int8 == Share ? ""
+                : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; precision share {share:R}{(int8 == share ? "" : $", int8 {int8:R}")}");
+        }
+    }
 
     /// <summary>
     /// The most relative error (of the RMS) <paramref name="rounding"/> puts in x: int8 digits a block of 32, √32 / (√12 ·
@@ -193,10 +243,10 @@ public static class ProductPrecision
         _ => double.PositiveInfinity,
     };
 
-    /// <summary>Whether <paramref name="rounding"/> passes the gate of <paramref name="description"/>.</summary>
-    public static bool Passes(TypeDescription description, XRounding rounding) => XError(rounding) <= Gate(description);
+    /// <summary>Whether <paramref name="rounding"/> passes the gate of <paramref name="description"/> for its form (<see cref="Gate(TypeDescription, XForm)"/>).</summary>
+    public static bool Passes(TypeDescription description, XRounding rounding) => XError(rounding) <= Gate(description, rounding.Form);
 
-    /// <summary>The fewest digits or terms of <paramref name="form"/> that pass the gate of <paramref name="description"/> (1 to <see cref="MostTerms"/>), or 0 where none does.</summary>
+    /// <summary>The fewest digits or terms of <paramref name="form"/> that pass the gate of <paramref name="description"/> for that form (1 to <see cref="MostTerms"/>), or 0 where none does.</summary>
     public static int Terms(TypeDescription description, XForm form)
     {
         if (form == XForm.Exact)
@@ -204,7 +254,7 @@ public static class ProductPrecision
             return 0;
         }
 
-        double gate = Gate(description);
+        double gate = Gate(description, form);
         for (int terms = 1; terms <= MostTerms; terms++)
         {
             if (XError(new XRounding(form, terms)) <= gate)

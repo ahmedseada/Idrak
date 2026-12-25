@@ -38,8 +38,8 @@ internal abstract partial class Tests
         ("types: a checkpoint loaded onto a device whose memory is not the host's makes its weights there a bounded piece at a time: float32 values (a weight as float32 where the device's products read no float32 rows) and a type's encoder's bytes, each bit for bit the reference's; a transposed weight laid out on the device through a scratch where it reports room, else on the host; the host makes under a quarter of the weights' bytes", TypesDeviceLoadPieces),
         ("types: norm gains and biases load as their checkpoint stores them (bfloat16 kept, never written as the weights' type), the logits and greedy text a float32 twin's", TypesStoredVectors),
         ("types: a bfloat16 Qwen3 checkpoint saved keeps every tensor's type and bytes, kept as stored or as float32 masters rounded back (SavedTypes.AsStored, the default), and loads back to the same logits bit for bit; AsHeld writes the masters whole as float32 and Float32 every tensor; weights written as q8_0 at load are refused naming q8_0 and SavedTypes.Float32 (no file left), and written as float32 values with it", TypesSaveKeepsTypes),
-        ("types: the precision gate follows from each description: the weights' error from the codes' step at their extremes, x's digits and terms from it", TypesPrecisionGate),
-        ("types: the precision gate's share is a setting (ComputeResources.PrecisionShare, IDRAK_PRECISION_SHARE): read from a number or a fraction, default an eighth, a share that is not a positive number refused; the gate and x's digits follow it (one int8 digit from a quarter for Q4_K, from 4 for Q8_0), a type with no scale keeping float32's floor, records naming a share that is not the default", TypesPrecisionShare),
+        ("types: the precision gate follows from each description: the weights' error from the codes' step at their extremes, x's digits and terms from it (an eighth set: two int8 digits for Q8_0, Q4_K, Q4_1, Q5_0 and IQ4_NL); at the default every scaled integer block type of codes up to 8 bits (ProductPrecision.IntegerBlocks: the CPU's integer lanes' types) takes x as one int8 digit, every other form and type as under an eighth", TypesPrecisionGate),
+        ("types: the precision gate's shares are settings (ComputeResources.PrecisionShare, IDRAK_PRECISION_SHARE; ComputeResources.Int8PrecisionShare, IDRAK_INT8_PRECISION_SHARE): read from a number or a fraction, not set by default, a share that is not a positive number refused; at the default one int8 digit for Q4_K and Q8_0 and an eighth for every other form; a share set applies to every form (1/8: two digits), the int8 share set to the int8 digits alone; a type with no scale keeping float32's floor; records naming the shares where they are not an eighth for every form", TypesPrecisionShare),
     ];
 
     // The gate of the built-in types, from their descriptions alone (ProductPrecision): each type's own error the step at the
@@ -50,6 +50,52 @@ internal abstract partial class Tests
     private static void TypesPrecisionGate(Device device)
     {
         _ = device;
+        double? saved = ComputeResources.PrecisionShareSetting, savedInt8 = ComputeResources.Int8PrecisionShare;
+        try
+        {
+            (ComputeResources.PrecisionShareSetting, ComputeResources.Int8PrecisionShare) = (ProductPrecision.Share, null);
+            PrecisionGateAtAnEighth();
+
+            // The default: one int8 digit for every scaled integer block type of codes up to 8 bits, every other form and type
+            // as under an eighth (each type's digits listed, an eighth's and the default's).
+            ComputeResources.PrecisionShareSetting = null;
+            XForm[] others = [XForm.Float16, XForm.BFloat16, XForm.E4M3Blocks, XForm.E2M1Blocks, XForm.E2M1Blocks16];
+            var eighth = new Dictionary<string, (int Int8, int[] Others)>();
+            foreach (var type in BuiltInTypes.All.Types)
+            {
+                ComputeResources.PrecisionShareSetting = ProductPrecision.Share;
+                eighth[type.Name] = (ProductPrecision.Terms(type.Description, XForm.Int8Blocks), [.. others.Select(f => ProductPrecision.Terms(type.Description, f))]);
+                ComputeResources.PrecisionShareSetting = null;
+            }
+
+            foreach (var type in BuiltInTypes.All.Types)
+            {
+                var d = type.Description;
+                bool blocks = ProductPrecision.IntegerBlocks(d);
+                int int8 = ProductPrecision.Terms(d, XForm.Int8Blocks);
+                Console.WriteLine($"  {type.Name}: {(blocks ? "an integer block type" : "not an integer block type")}; int8 digits of x {eighth[type.Name].Int8} at an eighth, {int8} at the default");
+                Check(!blocks || int8 == 1, $"{type.Name}: an integer block type takes x as one int8 digit at the default ({int8})");
+                Check(blocks || int8 == eighth[type.Name].Int8, $"{type.Name}: not an integer block type, its int8 digits as at an eighth ({int8}, {eighth[type.Name].Int8})");
+                Check(others.Select(f => ProductPrecision.Terms(d, f)).SequenceEqual(eighth[type.Name].Others), $"{type.Name}: every other form as at an eighth");
+            }
+
+            foreach (var type in new IElementType[] { Idrak.Types.Q8_0.Type, Idrak.Types.Q4_K.Type, Idrak.Types.Q4_1.Type, Idrak.Types.Q5_0.Type, Idrak.Types.IQ4_NL.Type, Idrak.Types.TQ1_0.Type })
+            {
+                Check(ProductPrecision.IntegerBlocks(type.Description) && ProductPrecision.Terms(type.Description, XForm.Int8Blocks) == 1, $"{type}: one int8 digit of x at the default");
+            }
+
+            Check(!ProductPrecision.IntegerBlocks(F32.Type.Description) && !ProductPrecision.IntegerBlocks(F16.Type.Description) && !ProductPrecision.IntegerBlocks(BF16.Type.Description),
+                "float32, float16 and bfloat16: no integer block types");
+        }
+        finally
+        {
+            (ComputeResources.PrecisionShareSetting, ComputeResources.Int8PrecisionShare) = (saved, savedInt8);
+        }
+    }
+
+    // TypesPrecisionGate's checks under a share of an eighth set (the shares before the int8 default).
+    private static void PrecisionGateAtAnEighth()
+    {
         static bool Close(double a, double b) => Math.Abs(a - b) <= 1e-12 * Math.Max(1, Math.Abs(b));
         var errors = new (IElementType Type, double Error)[]
         {
@@ -101,19 +147,34 @@ internal abstract partial class Tests
             Check(Throws<ArgumentException>(() => ComputeResources.ParsePrecisionShare(wrong)), $"'{wrong}' refused");
         }
 
-        double saved = ComputeResources.PrecisionShare;
+        double? saved = ComputeResources.PrecisionShareSetting, savedInt8 = ComputeResources.Int8PrecisionShare;
         try
         {
             foreach (double wrong in (double[])[0, -0.5, double.NaN, double.PositiveInfinity])
             {
-                Check(Throws<ArgumentOutOfRangeException>(() => ComputeResources.PrecisionShare = wrong) && ComputeResources.PrecisionShare == saved, $"a share of {wrong} refused");
+                Check(Throws<ArgumentOutOfRangeException>(() => ComputeResources.PrecisionShare = wrong) && ComputeResources.PrecisionShareSetting == saved, $"a share of {wrong} refused");
+                Check(Throws<ArgumentOutOfRangeException>(() => ComputeResources.Int8PrecisionShare = wrong) && ComputeResources.Int8PrecisionShare == savedInt8, $"an int8 share of {wrong} refused");
             }
 
-            ComputeResources.PrecisionShare = ProductPrecision.Share;
-            Check(ProductPrecision.ShareNote.Length == 0, "the default share: no note");
             var q4 = Idrak.Types.Q4_K.Type.Description;
             var q8 = Idrak.Types.Q8_0.Type.Description;
-            Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == 2 && ProductPrecision.Terms(q8, XForm.Int8Blocks) == 2, "the default: two int8 digits of x for Q4_K and Q8_0");
+            (ComputeResources.PrecisionShareSetting, ComputeResources.Int8PrecisionShare) = (null, null);
+            Check(ComputeResources.PrecisionShare == ProductPrecision.Share && ProductPrecision.Int8Share == 4, "nothing set: an eighth, and 4 for the int8 digits of integer block types");
+            Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == 1 && ProductPrecision.Terms(q8, XForm.Int8Blocks) == 1, "the default: one int8 digit of x for Q4_K and Q8_0");
+            Check(ProductPrecision.ShareOf(q8, XForm.Int8Blocks) == 4 && ProductPrecision.ShareOf(q8, XForm.Float16) == ProductPrecision.Share
+                  && ProductPrecision.ShareOf(F32.Type.Description, XForm.Int8Blocks) == ProductPrecision.Share, "the default: 4 for an integer block type's int8 digits, an eighth for its other forms and for other types");
+            Check(ProductPrecision.ShareNote == "; precision share 0.125, int8 4", $"the default: its note '{ProductPrecision.ShareNote}'");
+            ComputeResources.Int8PrecisionShare = ProductPrecision.Share;
+            Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == 2 && ProductPrecision.Terms(q8, XForm.Int8Blocks) == 2 && ProductPrecision.ShareNote.Length == 0,
+                "the int8 share set to an eighth: two digits, no note");
+            ComputeResources.Int8PrecisionShare = null;
+            ComputeResources.PrecisionShare = ProductPrecision.Share;
+            Check(ComputeResources.PrecisionShareSetting == ProductPrecision.Share && ProductPrecision.ShareNote.Length == 0, "an eighth set: no note");
+            Check(ProductPrecision.Terms(q4, XForm.Int8Blocks) == 2 && ProductPrecision.Terms(q8, XForm.Int8Blocks) == 2, "an eighth set: two int8 digits of x for Q4_K and Q8_0");
+            ComputeResources.Int8PrecisionShare = 4;
+            Check(ProductPrecision.Terms(q8, XForm.Int8Blocks) == 1 && ProductPrecision.ShareOf(q8, XForm.Float16) == ProductPrecision.Share && ProductPrecision.ShareNote == "; precision share 0.125, int8 4",
+                "an eighth set and the int8 share 4: one int8 digit, the int8 share its own");
+            ComputeResources.Int8PrecisionShare = null;
             foreach (var (share, q4Digits, q8Digits) in new (double, int, int)[] { (0.19, 2, 2), (0.25, 1, 2), (3.2, 1, 2), (4, 1, 1), (0.01, 2, 3) })
             {
                 ComputeResources.PrecisionShare = share;
@@ -127,7 +188,7 @@ internal abstract partial class Tests
         }
         finally
         {
-            ComputeResources.PrecisionShare = saved;
+            (ComputeResources.PrecisionShareSetting, ComputeResources.Int8PrecisionShare) = (saved, savedInt8);
         }
     }
 

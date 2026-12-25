@@ -1530,7 +1530,6 @@ internal static class ProofCases
         }
 
         var got = new float[m * n];
-        double gate = ProductPrecision.Gate(type.Description);
         string? Judge(string what, XRounding? declared)
         {
             y.Device.Backend.Download(y.Device, got);
@@ -1561,15 +1560,16 @@ internal static class ProofCases
         }
 
         // A way that says how it takes x (Backend.StoredProductRounding): within float32 arithmetic of the float64 product of
-        // x as it says (each output within 1e-5 of its terms' magnitude), its rounding within the type's gate as derived
-        // (ProductPrecision.XError) and as measured: each row's relative RMS error against the float64 product of x as it
-        // is at most the gate (its share the one in use: ComputeResources.PrecisionShare).
+        // x as it says (each output within 1e-5 of its terms' magnitude), its rounding within the type's gate for its form as
+        // derived (ProductPrecision.XError) and as measured: each row's relative RMS error against the float64 product of x
+        // as it is at most the gate (its share the form's in use: ProductPrecision.ShareOf).
         string? JudgeDeclared(string what, XRounding rounding)
         {
+            double gate = ProductPrecision.Gate(type.Description, rounding.Form);
             if (!ProductPrecision.Passes(type.Description, rounding))
             {
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"{what} takes {rounding}, whose error {ProductPrecision.XError(rounding):E2} exceeds the type's gate {gate:E2} (precision share {ComputeResources.PrecisionShare:G4})");
+                    $"{what} takes {rounding}, whose error {ProductPrecision.XError(rounding):E2} exceeds the type's gate {gate:E2} (precision share {ProductPrecision.ShareOf(type.Description, rounding.Form):G4})");
             }
 
             var taken = Rounded(xs, m, k, rounding);

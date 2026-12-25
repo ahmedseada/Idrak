@@ -426,34 +426,67 @@ public static class ComputeResources
 
     private static double s_workspaceShare = EnvironmentDouble("IDRAK_WORKSPACE_SHARE") is { } share && share > 0 && share <= 1 ? share : 0.5;
 
-    private static double s_precisionShare = ParsePrecisionShare(Environment.GetEnvironmentVariable("IDRAK_PRECISION_SHARE"));
+    // The shares as set (NaN: not set, the defaults apply).
+    private static double s_precisionShare = ShareSetting(Environment.GetEnvironmentVariable("IDRAK_PRECISION_SHARE"));
+
+    private static double s_int8PrecisionShare = ShareSetting(Environment.GetEnvironmentVariable("IDRAK_INT8_PRECISION_SHARE"));
+
+    // A share's text as a setting: NaN for none (empty or "default"), else the share it reads (ParsePrecisionShare).
+    private static double ShareSetting(string? text) =>
+        text.AsSpan().Trim() is var s && (s.IsEmpty || s.Equals("default", StringComparison.OrdinalIgnoreCase)) ? double.NaN : ParsePrecisionShare(text);
 
     /// <summary>
     /// The share of a stored type's own weight error that a product's rounding of x may add: the precision gate
-    /// (<see cref="ProductPrecision.Gate"/>) by which the CUDA, Vulkan and HIP devices offer their lanes that round x (the
+    /// (<see cref="ProductPrecision.Gate(TypeDescription, XForm)"/>) by which the CUDA, Vulkan and HIP devices offer their lanes that round x (the
     /// fewest int8 digits, float terms or E2M1 digits of x that pass it) and to which the device proof holds every such
-    /// lane. <see cref="ProductPrecision.Share"/>, an eighth, by default: the total error then grows by under 1 %. A
-    /// share above the default lets the lanes round x more coarsely, in fewer digits or terms: faster, as their products
-    /// do less work, with more of x's rounding in the products (a model's perplexity then moves by about 0.1 to 0.7 % on
-    /// 4- and 8-bit types). From a quarter, one int8 digit a block of 32 passes a 4-bit type with block minimums such as
-    /// Q4_K; from 4, an 8-bit type such as Q8_0. A type with no scale keeps float32's floor (<see cref="ProductPrecision.Floor"/>)
-    /// whatever the share, and the CPU's integer lanes round x to one digit whatever it is. A device reads it when it
-    /// first makes a type's plan, so set it before a type's first product. Device proofs and the CUDA and HIP tuning files
-    /// are keyed by the share: one made under another share is not read. IDRAK_PRECISION_SHARE sets it (<see cref="ParsePrecisionShare"/>).
+    /// lane. <see cref="ProductPrecision.Share"/>, an eighth, by default: the total error then grows by under 1 %. The
+    /// default holds for every form of x but one: x's int8 digits over a scaled integer block type of codes up to 8 bits
+    /// (every type the CPU's integer lanes take: Q4_K, Q8_0, the 2- to 6-bit K types, the IQ and TQ types;
+    /// <see cref="ProductPrecision.IntegerBlocks"/>) take <see cref="Int8PrecisionShare"/>'s default,
+    /// <see cref="ProductPrecision.Int8Share"/>: one int8 digit a block, as the CPU's integer lanes round x. A share set
+    /// here (or by IDRAK_PRECISION_SHARE) applies to every form, those int8 digits included (an eighth: two digits for
+    /// Q4_K and Q8_0, as before the int8 default), unless <see cref="Int8PrecisionShare"/> is set too. A share above the
+    /// default lets the lanes round x more coarsely, in fewer digits or terms: faster, as their products do less work,
+    /// with more of x's rounding in the products. A type with no scale keeps float32's floor (<see cref="ProductPrecision.Floor"/>)
+    /// whatever the share. A device reads it when it first makes a type's plan, so set it before a type's first product.
+    /// Device proofs and the CUDA, Vulkan and HIP tuning records are keyed by the shares in effect: one made under others
+    /// is not read. IDRAK_PRECISION_SHARE sets it (<see cref="ParsePrecisionShare"/>; empty or "default": not set).
+    /// Reading gives the share in effect for every form but those int8 digits; <see cref="PrecisionShareSetting"/> says
+    /// whether it is set.
     /// </summary>
     public static double PrecisionShare
     {
-        get => Volatile.Read(ref s_precisionShare);
-        set
-        {
-            if (!(value > 0) || !double.IsFinite(value))
-            {
-                throw new ArgumentOutOfRangeException(nameof(value), value, "The precision share is a positive number.");
-            }
-
-            Volatile.Write(ref s_precisionShare, value);
-        }
+        get => PrecisionShareSetting ?? ProductPrecision.Share;
+        set => PrecisionShareSetting = value;
     }
+
+    /// <summary>
+    /// The share <see cref="PrecisionShare"/> is set to, or null where it is not set (the defaults: <see cref="ProductPrecision.Share"/>
+    /// for every form, <see cref="ProductPrecision.Int8Share"/> for the int8 digits of a scaled integer block type); setting
+    /// null restores them.
+    /// </summary>
+    public static double? PrecisionShareSetting
+    {
+        get => Volatile.Read(ref s_precisionShare) is var share && double.IsNaN(share) ? null : share;
+        set => Volatile.Write(ref s_precisionShare, value is { } share ? Positive(share, nameof(value)) : double.NaN);
+    }
+
+    /// <summary>
+    /// The share of x's int8 digits over a scaled integer block type of codes up to 8 bits (every type the CPU's integer
+    /// lanes take: <see cref="ProductPrecision.IntegerBlocks"/>), or null where it is not set: then <see cref="PrecisionShare"/>'s
+    /// where that is set, else <see cref="ProductPrecision.Int8Share"/> (one int8 digit a block for every such type, as the
+    /// CPU's integer lanes round x). Other types' int8 digits, and every other form of x, take <see cref="PrecisionShare"/>.
+    /// IDRAK_INT8_PRECISION_SHARE sets it (<see cref="ParsePrecisionShare"/>; empty or "default": not set).
+    /// </summary>
+    public static double? Int8PrecisionShare
+    {
+        get => Volatile.Read(ref s_int8PrecisionShare) is var share && double.IsNaN(share) ? null : share;
+        set => Volatile.Write(ref s_int8PrecisionShare, value is { } share ? Positive(share, nameof(value)) : double.NaN);
+    }
+
+    // A share as set: a positive finite number.
+    private static double Positive(double share, string name) =>
+        share > 0 && double.IsFinite(share) ? share : throw new ArgumentOutOfRangeException(name, share, "The precision share is a positive number.");
 
     /// <summary>
     /// A precision share (<see cref="PrecisionShare"/>) by its text: empty or "default" for <see cref="ProductPrecision.Share"/>,
