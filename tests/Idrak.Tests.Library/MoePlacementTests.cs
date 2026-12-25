@@ -23,7 +23,66 @@ internal abstract partial class Tests
         ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a CUDA or Vulkan device's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
         ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
+        ("moe placement: the expert request counts a checkpoint's weights as held (each expert's matrices at their stored type, or at the type the weights are written as; the rest beside them so too), and a layer's bytes on the device beside the experts kept off it at that size (the float32 count it replaced left a layer nothing); without a checkpoint, float32", MoePlacementStoredBytes),
     ];
+
+    // A store of names, shapes and types alone: the requests read no value.
+    private sealed class ShapesStore((string Name, int[] Shape, IElementType Type)[] tensors) : Idrak.Abstraction.Formats.ITensorStore
+    {
+        public IEnumerable<string> Names => tensors.Select(t => t.Name);
+
+        public bool Contains(string name) => tensors.Any(t => t.Name == name);
+
+        public int[] ShapeOf(string name) => tensors.First(t => t.Name == name).Shape;
+
+        public IElementType TypeOf(string name) => tensors.First(t => t.Name == name).Type;
+
+        public float[] Read(string name) => throw new NotSupportedException("a store of shapes holds no values");
+
+        public void Dispose()
+        {
+        }
+    }
+
+    internal static void MoePlacementStoredBytes(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                          // counted from the spec and the store: once is enough
+        }
+
+        // Two layers of four experts of [512, 256] gated projections, q4_k as a Q4_K_M file keeps them; the attention and
+        // the tables q6_k; the norms and the router float32.
+        var spec = SmallSpec with { Dim = 256, Heads = 4, HeadDim = 64, KvHeads = 2, Experts = 4, ExpertsPerToken = 2, ExpertFfDim = 512 };
+        IElementType q4 = Idrak.Types.Q4_K.Type, q6 = Idrak.Types.Q6_K.Type, f32 = Idrak.Abstraction.Types.F32.Type, q2 = Idrak.Types.Q2_K.Type;
+        var tensors = new List<(string, int[], IElementType)> { ("embed", [spec.Vocabulary, 256], q6), ("head", [spec.Vocabulary, 256], q6), ("norm", [256], f32) };
+        for (int l = 0; l < spec.Layers; l++)
+        {
+            tensors.AddRange([($"{l}.q", [256, 256], q6), ($"{l}.k", [128, 256], q6), ($"{l}.v", [128, 256], q6), ($"{l}.o", [256, 256], q6),
+                ($"{l}.router", [4, 256], f32), ($"{l}.attention_norm", [256], f32), ($"{l}.ffn_norm", [256], f32)]);
+            for (int e = 0; e < spec.Experts; e++)
+            {
+                tensors.AddRange([($"{l}.{e}.gate", [512, 256], q4), ($"{l}.{e}.up", [512, 256], q4), ($"{l}.{e}.down", [256, 512], q4)]);
+            }
+        }
+
+        var store = new ShapesStore([.. tensors]);
+        long Bytes((string Name, int[] Shape, IElementType Type) t) => t.Shape.Length < 2 ? t.Shape.Aggregate(1L, (a, d) => a * d) * sizeof(float) : t.Type.ByteCount(t.Shape.Aggregate(1L, (a, d) => a * d));
+        long expert = 3 * q4.ByteCount(512L * 256), total = tensors.Sum(Bytes);
+        var held = AutoWeights.ExpertRequest(spec, 64, Device.Cpu, null, null, false, stored: store);
+        var floats = AutoWeights.ExpertRequest(spec, 64, Device.Cpu, null, null, false);
+        var written = AutoWeights.ExpertRequest(spec, 64, Device.Cpu, null, null, false, stored: store, writes: q2);
+        Check(held.ExpertBytes == expert && written.ExpertBytes == 3 * q2.ByteCount(512L * 256) && floats.ExpertBytes == 3L * 512 * 256 * sizeof(float),
+            $"an expert's bytes as held: {held.ExpertBytes} (q4_k {expert}), written as q2_k {written.ExpertBytes}, without a checkpoint float32 {floats.ExpertBytes}");
+        long other = total - 2L * spec.Experts * expert + AutoWeights.WorkingBytes(spec, 64, total, AutoWeights.DefaultHeadroom);
+        Check(held.OtherBytes == other, $"the rest beside the experts as held: {held.OtherBytes} (expected {other})");
+
+        // One expert of each layer's four on the device: a layer's bytes there are its own less the three kept off it, as held.
+        var layers = AutoWeights.PlacementRequest(spec, 64, Device.Cpu, null, null, stored: store);
+        long beside = AutoWeights.LayerBytesBeside(layers.LayerBytes, held, 1, spec.Layers);
+        Check(beside == layers.LayerBytes - 3 * expert && beside > 0 && AutoWeights.LayerBytesBeside(layers.LayerBytes, floats, 1, spec.Layers) == 0,
+            $"a layer beside its experts kept off: {beside} of {layers.LayerBytes} (the float32 count left {AutoWeights.LayerBytesBeside(layers.LayerBytes, floats, 1, spec.Layers)})");
+    }
 
     // A device with a memory limit (ComputeResources.GpuMemoryLimit), every operation through the host fallback and the
     // routing operations as kernels of its own (so a mixture's experts go through ExpertGatedPair and ExpertMatMul).

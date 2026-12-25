@@ -134,22 +134,86 @@ public static class AutoWeights
     /// <summary>
     /// What an expert placement is asked for <paramref name="spec"/>'s experts on <paramref name="device"/>
     /// (<see cref="ExpertPlacementRequest"/>, plan 37 R1), counted from the spec before any weight is read:
-    /// - one expert's float projections;
+    /// - one expert's projections;
     /// - everything else the run holds on the device: the other weights, every layer's float32 key/value cache for
     ///   <paramref name="context"/> tokens, a step's scores and <paramref name="headroom"/> of the weights.
     /// <paramref name="available"/> is the device's free memory (or a budget), <paramref name="cacheBytes"/> the user's
     /// limit on the experts kept there, if any.
     /// </summary>
+    /// <remarks>
+    /// With the checkpoint (<paramref name="stored"/>) the weights are counted as they are held, as
+    /// <see cref="PlacementRequest"/> counts them: each matrix at its stored type, or at <paramref name="writes"/>
+    /// (<see cref="PretrainedOptions.Weights"/>) where its rows are whole groups of that type's blocks; the vectors as float32
+    /// values. An expert's bytes are then the mean of the experts' own matrices (the store's matrices of an expert's shapes,
+    /// [hidden, dim] and [dim, hidden], where it holds one for every projection of every expert), else the float32 bytes
+    /// scaled by what the layers' matrices take against their float32 values. Without it: float32 values.
+    /// </remarks>
     public static ExpertPlacementRequest ExpertRequest(DecoderSpec spec, int context, Device device, long? available, long? cacheBytes, bool coldOnCpu,
-        double headroom = DefaultHeadroom)
+        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(device);
         int expertLayers = Enumerable.Range(0, spec.Layers).Count(spec.IsExpertLayer);
         long expertBytes = (long)spec.Dim * spec.ExpertHidden * (spec.Gated ? 3 : 2) * sizeof(float);
         long weights = WeightBytes(spec);
+        if (stored is not null && StoredExperts(spec, stored, writes, expertLayers) is { } counted)
+        {
+            (expertBytes, weights) = counted;
+        }
+
         long other = Math.Max(0, weights - (long)expertLayers * spec.Experts * expertBytes) + WorkingBytes(spec, context, weights, headroom);
         return new ExpertPlacementRequest(device, expertLayers, spec.Experts, spec.ExpertsPerToken, expertBytes, other, available, cacheBytes, coldOnCpu);
+    }
+
+    // A layer's bytes on the device beside its experts' placement (PretrainedModel's layers' request): `layerBytes` (every
+    // expert's, as the layers' request counts them) less those of the experts kept off the device, each at the size the
+    // expert request counts it (as held, the same count).
+    internal static long LayerBytesBeside(long layerBytes, ExpertPlacementRequest experts, int deviceExperts, int layers) =>
+        Math.Max(0, layerBytes - (long)experts.ExpertLayers * (experts.Experts - deviceExperts) * experts.ExpertBytes / Math.Max(1, layers));
+
+    // The checkpoint's weights as held (ExpertRequest's remarks): one expert's bytes and the weights' bytes in all; null when
+    // the checkpoint names no matrix.
+    private static (long ExpertBytes, long Weights)? StoredExperts(DecoderSpec spec, ITensorStore stored, IElementType? writes, int expertLayers)
+    {
+        long weights = 0, matrixBytes = 0, matrixValues = 0, expertMatrixBytes = 0, expertMatrices = 0;
+        int dim = spec.Dim, hidden = spec.ExpertHidden;
+        foreach (string name in stored.Names)
+        {
+            int[] shape = stored.ShapeOf(name);
+            long values = shape.Aggregate(1L, (a, d) => a * d);
+            if (shape.Length < 2)
+            {
+                weights += values * sizeof(float);                         // norms and biases: float32 values
+                continue;
+            }
+
+            var type = stored.TypeOf(name);
+            if (writes?.ForRow(shape[^1]) is { } asked && asked.ByteCount(2L * shape[^1]) == 2 * asked.ByteCount(shape[^1]))
+            {
+                type = asked;                                              // held as the type the weights are written as
+            }
+
+            long bytes = type.ByteCount(values);
+            weights += bytes;
+            matrixBytes += bytes;
+            matrixValues += values;
+            if (shape.Length == 2 && (shape[0] == hidden && shape[1] == dim || shape[0] == dim && shape[1] == hidden))
+            {
+                expertMatrixBytes += bytes;
+                expertMatrices++;
+            }
+        }
+
+        if (matrixValues == 0)
+        {
+            return null;
+        }
+
+        long experts = (long)expertLayers * spec.Experts, projections = spec.Gated ? 3 : 2;
+        long expertBytes = experts > 0 && expertMatrices == experts * projections
+            ? expertMatrixBytes / experts                                   // the experts' own matrices, every one
+            : (long)((double)dim * hidden * projections * matrixBytes / matrixValues);   // the layers' matrices' bytes a value
+        return (expertBytes, weights);
     }
 
     /// <summary>Bytes as gigabytes with one decimal ("8.1 GB", invariant culture).</summary>

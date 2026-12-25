@@ -546,8 +546,11 @@ public sealed class PretrainedModel : IDisposable
         ExpertPlacementRequest? expertRequest = null;
         if (spec.Experts > 0 && !options.Deferred && architecture is not INetworkBuildingArchitecture)
         {
+            // The experts and the rest counted as the checkpoint holds them (each matrix at its stored type, or the type the
+            // weights are written as), so the device keeps as many experts as its room holds at their real size.
             expertRequest = AutoWeights.ExpertRequest(spec, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom);
+                options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom,
+                reader, options.Weights);
             // The one handed over, else the one IDRAK_MOE_EXPERTS names (the library's placements walked here, where the
             // variable's text comes in, each placement's own name compared), else auto.
             var expertPlacement = options.ExpertPlacement;
@@ -583,9 +586,9 @@ public sealed class PretrainedModel : IDisposable
             };
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
-                // A layer holds only the experts kept on the device: the others live in system memory.
-                long apart = (long)expertRequest.ExpertLayers * (spec.Experts - expertPlan.DeviceExperts) * expertRequest.ExpertBytes / Math.Max(1, spec.Layers);
-                request = request with { LayerBytes = Math.Max(0, request.LayerBytes - apart) };
+                // A layer holds only the experts kept on the device: the others live in system memory (their bytes as the
+                // layer's are counted, as held: ExpertRequest's stored count).
+                request = request with { LayerBytes = AutoWeights.LayerBytesBeside(request.LayerBytes, expertRequest, expertPlan.DeviceExperts, spec.Layers) };
             }
 
             plan = placement.Place(request);
