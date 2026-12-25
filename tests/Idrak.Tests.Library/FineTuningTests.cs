@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("fine-tuning: the activation estimate per rung grows with rows × positions and falls down the ladder (held, recomputed feed-forward, checkpointing); a rung round-trips through the stop state", ActivationEstimatePerRung),
         ("fine-tuning options: DPO, conservative DPO, ORPO and SimPO match their formulas for fixed log-probabilities (and DPO its gradient)", PreferenceFormulas),
         ("fine-tuning options: a DoRA layer gives the reference output and magnitude gradient; merging keeps the output", DoraLayer),
+        ("fine-tuning: tool calls over a GGUF Q4_K_M base (a Qwen3 0.6B or 1.7B from Idrak's cache): rows in the OpenAI / Hugging Face chat format (tools, the assistant's tool_calls, the tool's replies) train LoRA through the frozen Q4_K and Q6_K weights, the loss falls, the stored weights' bytes stay, and a held-out request of the same shape gets the trained call through the library's chat path and its tool-call parser", ToolCallFineTuning),
     ];
 
     internal static void HostOffload(Device device)
