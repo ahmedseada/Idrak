@@ -33,7 +33,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         "gru_step_f32" => (110 + 6.0 * hidden, 40 + 12.0 * hidden),
         "gru_step_bwd_f32" => (20 + 6.0 * hidden, 52 + 12.0 * hidden),
         "lstm_seq_f32" or "lstm_seq_bwd_f32" or "gru_seq_f32" or "gru_seq_bwd_f32" => RecurrentCost(kernel.Replace("_seq", "_step", StringComparison.Ordinal), hidden),
-        _ => (0, 0),
+        _ => LinearCost(kernel),
     };
 
     // A cell kernel for `batch` rows of H units of a sequence of `steps` steps and rows `gates` · H wide, or null: the

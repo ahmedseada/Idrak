@@ -91,15 +91,16 @@ internal abstract partial class Tests
     private sealed record LinearCase(LinearAttentionShape Shape, int Sequences, int Tokens, float[] Q, float[] K, float[] V, float[]? Gate, float[]? Beta, float[] State,
         int[]? Starts, int Chunk);
 
-    private static LinearCase RandomLinearCase(Random random, string rule, string gate)
+    // A random configuration: head dims within [dimsFrom, dimsTo], up to `tokensTo` tokens a sequence.
+    private static LinearCase RandomLinearCase(Random random, string rule, string gate, int dimsFrom = 1, int dimsTo = 36, int tokensTo = 40)
     {
         int keyHeads = random.Next(1, 4), valueHeads = random.Next(1, 4);
         int heads = keyHeads * valueHeads / Gcd(keyHeads, valueHeads) * random.Next(1, 3);
-        int dk = random.Next(1, 37), dv = random.Next(1, 37);
+        int dk = random.Next(dimsFrom, dimsTo + 1), dv = random.Next(dimsFrom, dimsTo + 1);
         bool norm = random.Next(4) != 0 || rule == "delta";
         float scale = norm ? 1f / MathF.Sqrt(dk) : random.Next(2) == 0 ? 1f : 0.5f;
         var shape = new LinearAttentionShape(heads, keyHeads, valueHeads, dk, dv, rule, gate, norm ? LinearQueryKeyNorm.L2 : LinearQueryKeyNorm.None, 1e-6f, scale);
-        int sequences = random.Next(1, 4), tokens = random.Next(1, 41);
+        int sequences = random.Next(1, 4), tokens = random.Next(1, tokensTo + 1);
         float keyRange = norm ? 1f : 1f / MathF.Sqrt(dk);
         float[] Values(int count, float lo, float hi) => [.. Enumerable.Range(0, count).Select(_ => lo + (hi - lo) * random.NextSingle())];
         var q = Values(sequences * tokens * keyHeads * dk, -1, 1);

@@ -69,6 +69,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef AxpyF32 = new("axpy_f32");
         internal static readonly GcnKernelRef BiasGeluF32 = new("bias_gelu_f32");
         internal static readonly GcnKernelRef BroadcastAxisF32 = new("broadcast_axis_f32");
+        internal static readonly GcnKernelRef CausalConvF32 = new("causal_conv_f32");
         internal static readonly GcnKernelRef ClampBwdF32 = new("clamp_bwd_f32");
         internal static readonly GcnKernelRef ClampF32 = new("clamp_f32");
         internal static readonly GcnKernelRef ClassMatchF32 = new("class_match_f32");
@@ -139,6 +140,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef LayernormTrainF32 = new("layernorm_train_f32");
         internal static readonly GcnKernelRef LeakyReluBwdF32 = new("leaky_relu_bwd_f32");
         internal static readonly GcnKernelRef LeakyReluF32 = new("leaky_relu_f32");
+        internal static readonly GcnKernelRef LinearAttentionF32 = new("linear_attention_f32");
         internal static readonly GcnKernelRef LogBwdF32 = new("log_bwd_f32");
         internal static readonly GcnKernelRef LogF32 = new("log_f32");
         internal static readonly GcnKernelRef LogSoftmaxTopkF32 = new("log_softmax_topk_f32");
