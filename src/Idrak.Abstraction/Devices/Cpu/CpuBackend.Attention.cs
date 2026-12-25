@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -99,35 +100,51 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         int c = first;
         if ((TF.Count == 8 || TF.Count == 16) && (dim & 15) == 0)
         {
+            // The four scores of a round made in its register (each dot times the scale, capped: the same operations a lane as
+            // a score alone) and the largest kept a lane at a time, folded into each row's at the end: the max of the same
+            // numbers, whatever their order.
+            var largest = Vector128.Create(float.NegativeInfinity);
             for (; c + 4 <= last && !two; c += 4)
             {
-                DotsAtOnce<TV, TF>(q0, q0, k + c * keyStep, k + (c + 1) * keyStep, k + (c + 2) * keyStep, k + (c + 3) * keyStep, dim).Store(s0 + c);
+                var d = Scored(DotsAtOnce<TV, TF>(q0, q0, k + c * keyStep, k + (c + 1) * keyStep, k + (c + 2) * keyStep, k + (c + 3) * keyStep, dim), scale, cap);
+                d.Store(s0 + c);
+                largest = Fn<Vector128<float>, F128>.Max(largest, d);
             }
 
             for (; c + 2 <= last && two; c += 2)
             {
                 float* ka = k + c * keyStep, kb = ka + keyStep;
-                var d = DotsAtOnce<TV, TF>(q0, q1, ka, kb, ka, kb, dim);
+                var d = Scored(DotsAtOnce<TV, TF>(q0, q1, ka, kb, ka, kb, dim), scale, cap);
                 s0[c] = d.GetElement(0);
                 s0[c + 1] = d.GetElement(1);
                 s1[c] = d.GetElement(2);
                 s1[c + 1] = d.GetElement(3);
+                largest = Fn<Vector128<float>, F128>.Max(largest, d);
+            }
+
+            if (two)
+            {
+                max0 = Fn<float, F1>.Max(max0, Fn<float, F1>.Max(largest.GetElement(0), largest.GetElement(1)));
+                max1 = Fn<float, F1>.Max(max1, Fn<float, F1>.Max(largest.GetElement(2), largest.GetElement(3)));
+            }
+            else
+            {
+                max0 = Fn<float, F1>.Max(max0, Fn<float, F1>.Max(Fn<float, F1>.Max(largest.GetElement(0), largest.GetElement(1)),
+                    Fn<float, F1>.Max(largest.GetElement(2), largest.GetElement(3))));
             }
         }
 
         for (; c < last; c++)
         {
-            s0[c] = DotOf<TV, TF>(q0, k + c * keyStep, dim);
+            float v = Scored(DotOf<TV, TF>(q0, k + c * keyStep, dim), scale, cap);
+            s0[c] = v;
+            max0 = Fn<float, F1>.Max(max0, v);
             if (two)
             {
-                s1[c] = DotOf<TV, TF>(q1, k + c * keyStep, dim);
+                float u = Scored(DotOf<TV, TF>(q1, k + c * keyStep, dim), scale, cap);
+                s1[c] = u;
+                max1 = Fn<float, F1>.Max(max1, u);
             }
-        }
-
-        ScaleKeys(s0, first, last, scale, cap, ref max0);
-        if (two)
-        {
-            ScaleKeys(s1, first, last, scale, cap, ref max1);
         }
     }
 
@@ -139,25 +156,20 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         return Reduce16<TV, TF, DotTerms>(ref terms, dim);
     }
 
-    // Each key's dot product in s [first, last) made its score: times the scale, soft-capped where the variant caps (the
-    // CPU's own tanh), in key order, the row's largest kept.
-    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-    private static void ScaleKeys(float* s, int first, int last, float scale, float cap, ref float max)
+    // A key's dot product made its score: times the scale, soft-capped where the variant caps (the CPU's own tanh, the same
+    // operations in every width).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float Scored(float dot, float scale, float cap)
     {
-        float m = max;
-        for (int c = first; c < last; c++)
-        {
-            float v = s[c] * scale;
-            if (cap > 0f)
-            {
-                v = Fn<float, F1>.Tanh(v / cap) * cap;
-            }
+        float v = dot * scale;
+        return cap > 0f ? Fn<float, F1>.Tanh(v / cap) * cap : v;
+    }
 
-            s[c] = v;
-            m = Fn<float, F1>.Max(m, v);
-        }
-
-        max = m;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> Scored(Vector128<float> dots, float scale, float cap)
+    {
+        var v = dots * Vector128.Create(scale);
+        return cap > 0f ? Fn<Vector128<float>, F128>.Tanh(v / Vector128.Create(cap)) * Vector128.Create(cap) : v;
     }
 
     // A row's scores made e^(s - max) in place, and their sum (Reduce16's).
@@ -404,7 +416,7 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
                             var wideValues = wv is null ? valueRows : new RowsIn(default, wv, shift);
                             var wideKernel = new CausalRows(rowsOfQ, wideKeys, wideValues, py, pl, (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows,
                                 default, false, 1, steps2, paired);
-                            Rows(operation, wideKernel, h1 * unitsOfHead, cols, work, h0 * unitsOfHead);
+                            RunCausal(operation, wideKernel, h0, h1, heads, unitsOfHead, cols, work, span, dim, pairs, paired > 0, rowsOfQ.Typed);
                         }
                     }
                 }
@@ -418,7 +430,9 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
 
             var kernel = new CausalRows(rowsOfQ, keyRows, valueRows, py, pl, (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default, false, 1, layout,
                 paired);
-            Rows(operation, kernel, paired > 0 ? heads * paired : rows, dim * Math.Min(capacity, (int)start + steps), paired > 0 ? 4 : 2);
+            int last = Math.Min(capacity, (int)start + steps);
+            RunCausal(operation, kernel, 0, heads, heads, unitsOfHead, dim * last, paired > 0 ? 4 : 2, last - Math.Max(0, variant.Start(Math.Min(capacity, (int)start + 1))),
+                dim, pairs, paired > 0, rowsOfQ.Typed);
         }
     }
 
@@ -683,6 +697,312 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         {
             _y = scratch.Take((long)rows * dim);
             _lse = _lse == null ? null : scratch.Take(rows);
+        }
+
+        /// <summary>
+        /// Units [<paramref name="u0"/>, <paramref name="u1"/>) of one head (rows, or pairs where paired; at most
+        /// <see cref="TileMost"/>) as one tile: its keys read a block of <paramref name="block"/> positions at a time for
+        /// every unit's scores, then each unit's exp-sum, then its values a block at a time for every unit's weighted sum,
+        /// then each unit's divide and log-sum-exp. Each row's operations are Row's (AttendRows': ScoreKeys, ExpSum,
+        /// WeightedRuns and the divide, each block-invariant, its sums in key order) in the same order: the same bits; a
+        /// block of the head's keys and values is read once for the tile, not once for each unit. q's rows where they lie.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Tile<TV, TF>(int u0, int u1, int block, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            int count = u1 - u0, h = -1;
+            Span<TileEntry> entries = stackalloc TileEntry[count];
+            var at = layout.QRow == 0 && layout.KRow == 0 && layout.VRow == 0
+                ? new HeadSteps((long)rowsPerHead * dim, dim, (long)capacity * dim, dim, (long)capacity * dim, dim)
+                : layout;
+            int lo = int.MaxValue, hi = int.MinValue;
+            long total = 0;
+            for (int e = 0; e < count; e++)
+            {
+                int unit = u0 + e, row = unit, other = -1;
+                if (paired > 0)
+                {
+                    int w = unit % paired, j = 2 * (w / steps);
+                    row = unit / paired * rowsPerHead + j * steps + w % steps;
+                    other = j + 1 < rowsPerHead / steps ? row + steps : -1;
+                }
+
+                h = row / rowsPerHead;
+                int i = row % rowsPerHead;
+                int end = Math.Min(capacity, position + i % steps + 1), start = variant.Start(end);
+                if (started)
+                {
+                    start = (int)Math.Clamp(Math.Max(start, starts[(long)(h / headsPerRow) * steps + i % steps]), 0, Math.Max(0, end));
+                }
+
+                ref var entry = ref entries[e];
+                entry.Row = row;
+                entry.Other = other;
+                entry.Start = start;
+                entry.End = Math.Max(start, end);
+                entry.Scores = total;
+                entry.Max0 = entry.Max1 = float.NegativeInfinity;
+                entry.Q0 = q.Row(worker, h * at.QHead + i * at.QRow, dim);
+                entry.Q1 = other >= 0 ? q.Row(worker, h * at.QHead + (i + steps) * at.QRow, dim) : null;
+                entry.Y0 = _y + variant.OutputRow(row, rowsPerHead, steps) * dim;
+                entry.Y1 = other >= 0 ? _y + variant.OutputRow(other, rowsPerHead, steps) * dim : null;
+                total += (long)(entry.End - start) * (other >= 0 ? 2 : 1);
+                if (entry.End > start)
+                {
+                    lo = Math.Min(lo, start);
+                    hi = Math.Max(hi, entry.End);
+                }
+            }
+
+            var scores = worker.Scores(checked((int)Math.Max(1, total)));
+            fixed (float* ps = scores)
+            {
+                var headKeys = keys.Plus(h * at.KHead);
+                var headValues = values.Plus(h * at.VHead);
+                for (int b0 = lo; b0 < hi; b0 += block)
+                {
+                    int b1 = Math.Min(hi, b0 + block);
+                    float* kb = headKeys.Row(worker, b0 * at.KRow, (b1 - b0 - 1) * at.KRow + dim) - b0 * at.KRow;
+                    for (int e = 0; e < count; e++)
+                    {
+                        ref var entry = ref entries[e];
+                        int c0 = Math.Max(b0, entry.Start), c1 = Math.Min(b1, entry.End);
+                        if (c0 >= c1)
+                        {
+                            continue;
+                        }
+
+                        int n = entry.End - entry.Start;
+                        float* k0 = kb + entry.Start * at.KRow, s0 = ps + entry.Scores;
+                        if (entry.Q1 != null)
+                        {
+                            ScoreKeys<TV, TF, Yes>(entry.Q0, entry.Q1, k0, at.KRow, c0 - entry.Start, c1 - entry.Start, dim, scale, variant.Softcap, s0, s0 + n,
+                                ref entry.Max0, ref entry.Max1);
+                        }
+                        else
+                        {
+                            float unused = float.NegativeInfinity;
+                            ScoreKeys<TV, TF, No>(entry.Q0, null, k0, at.KRow, c0 - entry.Start, c1 - entry.Start, dim, scale, variant.Softcap, s0, null,
+                                ref entry.Max0, ref unused);
+                        }
+                    }
+                }
+
+                for (int e = 0; e < count; e++)
+                {
+                    ref var entry = ref entries[e];
+                    new Span<float>(entry.Y0, dim).Clear();
+                    if (entry.Y1 != null)
+                    {
+                        new Span<float>(entry.Y1, dim).Clear();
+                    }
+
+                    int n = entry.End - entry.Start;
+                    if (n > 0)
+                    {
+                        entry.Sum0 = ExpSum<TV, TF>(ps + entry.Scores, n, entry.Max0);
+                        entry.Sum1 = entry.Q1 != null ? ExpSum<TV, TF>(ps + entry.Scores + n, n, entry.Max1) : 0f;
+                    }
+                }
+
+                for (int b0 = lo; b0 < hi; b0 += block)
+                {
+                    int b1 = Math.Min(hi, b0 + block);
+                    float* vb = headValues.Row(worker, b0 * at.VRow, (b1 - b0 - 1) * at.VRow + dim) - b0 * at.VRow;
+                    for (int e = 0; e < count; e++)
+                    {
+                        ref var entry = ref entries[e];
+                        int c0 = Math.Max(b0, entry.Start), c1 = Math.Min(b1, entry.End);
+                        if (c0 >= c1)
+                        {
+                            continue;
+                        }
+
+                        int n = entry.End - entry.Start;
+                        float* v0 = vb + entry.Start * at.VRow, s0 = ps + entry.Scores;
+                        if (entry.Y1 != null)
+                        {
+                            WeightedRuns<TV, TF, Yes>(v0, at.VRow, s0, s0 + n, c0 - entry.Start, c1 - entry.Start, entry.Y0, entry.Y1, dim);
+                        }
+                        else
+                        {
+                            WeightedRuns<TV, TF, No>(v0, at.VRow, s0, null, c0 - entry.Start, c1 - entry.Start, entry.Y0, null, dim);
+                        }
+                    }
+                }
+
+                for (int e = 0; e < count; e++)
+                {
+                    ref var entry = ref entries[e];
+                    float l0 = float.NegativeInfinity, l1 = float.NegativeInfinity;
+                    if (entry.End > entry.Start)
+                    {
+                        var divide = new DivideMap(entry.Y0, entry.Y0, entry.Sum0);
+                        RowMap<TV, TF, DivideMap>(ref divide, dim);
+                        l0 = entry.Max0 + LogOf(entry.Sum0);
+                        if (entry.Y1 != null)
+                        {
+                            var divide1 = new DivideMap(entry.Y1, entry.Y1, entry.Sum1);
+                            RowMap<TV, TF, DivideMap>(ref divide1, dim);
+                            l1 = entry.Max1 + LogOf(entry.Sum1);
+                        }
+                    }
+
+                    if (_lse != null)
+                    {
+                        _lse[entry.Row] = l0;
+                        if (entry.Other >= 0)
+                        {
+                            _lse[entry.Other] = l1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The most units a tile of CausalRows takes (its entries on the stack).
+    private const int TileMost = 64;
+
+    // A unit of a tile (CausalRows.Tile): its row and pair, its positions [Start, End), its scores' place in the tile's,
+    // its query rows and output rows, and its running max and sum of each row.
+    private struct TileEntry
+    {
+        public int Row, Other, Start, End;
+        public long Scores;
+        public float* Q0, Q1, Y0, Y1;
+        public float Max0, Max1, Sum0, Sum1;
+    }
+
+    // A prompt's attention as tiles of CausalRows' units: unit t a tile (head t / tiles, its tile's units in descending
+    // positions first, so the costliest go out first and the triangle's cheap tail last), `units` a head, `tile` a tile.
+    private struct CausalTiles(CausalRows rows, int units, int tile, int block) : IRowKernel
+    {
+        private CausalRows _rows = rows;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int unit, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            int tiles = (units + tile - 1) / tile, head = unit / tiles, t = tiles - 1 - unit % tiles;
+            int u0 = head * units + t * tile, u1 = head * units + Math.Min(units, (t + 1) * tile);
+            _rows.Tile<TV, TF>(u0, u1, block, worker);
+        }
+
+        public void Redirect(ref Scratch scratch) => _rows.Redirect(ref scratch);
+    }
+
+    // Runs `kernel` over heads [h0, h1)'s units (CausalRows' units, `units` a head; `two`: pairs of rows): as tiles of a
+    // head's units (CausalTiles) where a prompt's measured form takes them (TilesChosen), else a unit at a time at
+    // `operation`. `positions`: the keys the call's last row sees. A typed q (its row a thread's buffer, where a tile reads
+    // every unit's at once), a decoding step's few rows and IDRAK_CPU_HIDE=attn.tiles: a unit at a time.
+    private static void RunCausal(CpuLaneSite operation, CausalRows kernel, int h0, int h1, int heads, int units, int cols, int work, int positions, int dim,
+        bool prompt, bool two, bool typedQ)
+    {
+        if (prompt && !typedQ && units > 1 && !CpuRetimes.AttentionTilesHidden)
+        {
+            var forced = ForcedAttentionTiles;
+            var (tile, block) = forced ?? TileShape(positions, units, heads, dim, two);
+            tile = Math.Clamp(tile, 1, Math.Min(TileMost, units));
+            block = Math.Max(1, block);
+            if (tile > 1 && (forced is not null || TilesChosen(operation, kernel, h0, units, cols, work, positions, tile, block)))
+            {
+                int tiles = (units + tile - 1) / tile;
+                Rows(CpuLaneSites.AttentionTiles, new CausalTiles(kernel, units, tile, block), h1 * tiles, cols * tile, work, h0 * tiles);
+                return;
+            }
+        }
+
+        Rows(operation, kernel, h1 * units, cols, work, h0 * units);
+    }
+
+    /// <summary>A prompt's attention as tiles of these units and blocks of these positions (a tile of 1: a unit at a time), not the measured form (tests); null: measured.</summary>
+    internal static (int Tile, int Block)? ForcedAttentionTiles;
+
+    // The units a tile of a prompt's attention takes and the positions a block of its keys and values: as many units as keep
+    // the tile's scores within half a core's L2 and leave the call four tiles a thread, a block's keys within half the L1d,
+    // as CpuTuning reads the machine's caches (at most TileMost units; 1: no tiles).
+    private static (int Tile, int Block) TileShape(int positions, int units, int heads, int dim, bool two)
+    {
+        var machine = CpuTuning.Machine;
+        long l2 = Math.Max(256L << 10, machine.L2), l1 = Math.Max(16L << 10, machine.L1);
+        long ofUnit = Math.Max(1L, (long)positions * (two ? 2 : 1) * sizeof(float));
+        long byCache = l2 / 2 / ofUnit, byThreads = (long)heads * units / (4L * Math.Max(1, ComputeResources.MaxCpuThreads));
+        int tile = (int)Math.Clamp(Math.Min(byCache, byThreads), 1, Math.Min(TileMost, units));
+        int block = (int)Math.Clamp(l1 / 2 / ((long)dim * sizeof(float)), 4, 256) & ~3;
+        return (tile, block);
+    }
+
+    // Whether tiles of `tile` units (keys and values a block of `block` positions) run a prompt's attention at this shape
+    // here: kept in this process (AttentionForm, by the classes of its positions and units) or the machine's file, else
+    // measured now on the call's first head's units, a unit at a time against the tiles (CpuChoices.RoundTimes and Pick:
+    // each candidate's outputs are that head's, written again by the call's own run after); without measuring
+    // (IDRAK_AUTOTUNE=0, or held for a device's proof) the tiles.
+    private static bool TilesChosen(CpuLaneSite operation, CausalRows kernel, int h0, int units, int cols, int work, int positions, int tile, int block)
+    {
+        int a = SizeClass(positions), b = SizeClass(units);
+        return CpuLaneSites.AttentionForm.TryGet(a, b, ComputeResources.CpuVectors, ComputeResources.MaxCpuThreads, Volatile.Read(ref s_lanesForgotten), out int kept)
+            ? kept == 1
+            : MeasureTiles(operation, kernel, h0, units, cols, work, a, b, tile, block);
+    }
+
+    // Whether a measurement of the forms settled with the runtime quiet in this process (CpuChoices.RoundTimes).
+    private static bool s_formsSettledQuiet;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool MeasureTiles(CpuLaneSite operation, CausalRows kernel, int h0, int units, int cols, int work, int a, int b, int tile, int block)
+    {
+        var vectors = ComputeResources.CpuVectors;
+        int threads = ComputeResources.MaxCpuThreads, generation = Volatile.Read(ref s_lanesForgotten);
+        string shape = string.Create(CultureInfo.InvariantCulture, $"AttentionTiled form 2^{a}x2^{b}");
+        string fileKey = string.Create(CultureInfo.InvariantCulture, $"form {shape} {vectors} t{threads}");
+        // What the candidates are: the code of both forms (CpuCode) and the tile's shape.
+        string variant = string.Create(CultureInfo.InvariantCulture, $"c{CpuCode.Of(typeof(CausalTiles), typeof(CausalRows))}/rows.tiles{tile}x{block}");
+        bool tiles = true;
+        if (CpuChoices.TryGet(fileKey, variant, out var kept) && kept is "rows" or "tiles")
+        {
+            tiles = kept == "tiles";
+        }
+        else if (CpuTuning.Held && CpuTuning.Autotune)
+        {
+            return tiles;                                                   // held (a device's proof): unmeasured, nothing kept
+        }
+        else if (CpuTuning.Autotune)
+        {
+            var each = new FormCandidates(operation, kernel, h0, units, cols, work, tile, block);
+            double[] times;
+            long began = TuningBegan();                                     // the library's tuning events, as CUDA's and Vulkan's
+            try
+            {
+                times = CpuChoices.RoundTimes(ref each, 2, ref s_formsSettledQuiet);
+                tiles = CpuChoices.Pick(ref each, times) == 1;
+            }
+            finally
+            {
+                TuningMeasured("cpu", shape, 2, began);
+            }
+
+            ProductRoutes.Chose("cpu", shape, string.Create(CultureInfo.InvariantCulture,
+                $"{(tiles ? $"tiles of {tile} units" : "a unit at a time")} (a unit at a time {times[0]:0.####} ms, tiles of {tile} units {times[1]:0.####} ms)"));
+            CpuChoices.Keep(fileKey, variant, tiles ? "tiles" : "rows");
+        }
+
+        CpuLaneSites.AttentionForm.Keep(a, b, vectors, threads, generation, tiles ? 1 : 0);
+        return tiles;
+    }
+
+    // The forms of a prompt's attention over one head's units: 0 a unit at a time, 1 tiles.
+    private readonly struct FormCandidates(CpuLaneSite operation, CausalRows kernel, int h0, int units, int cols, int work, int tile, int block) : CpuChoices.ICandidates
+    {
+        public void Run(int index)
+        {
+            if (index == 0)
+            {
+                Rows(operation, kernel, (h0 + 1) * units, cols, work, h0 * units);
+                return;
+            }
+
+            int tiles = (units + tile - 1) / tile;
+            Rows(CpuLaneSites.AttentionTiles, new CausalTiles(kernel, units, tile, block), (h0 + 1) * tiles, cols * tile, work, h0 * tiles);
         }
     }
 

@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("kv float16: the CPU's auto cache, the precision gate's choice over a decoder: float16 (the CPU's float16 rows) where the key and value weights' types admit one float16 rounding (q8_0, q4_k), float32 for float16 and float32 weights; float32 asked for (the format, IDRAK_KV_CACHE_TYPE) cached float32; the float16 cache auto chose decodes", CpuAutoHalf),
         ("kv cache: the CPU's decoding over runs of 64 positions (a key/value head's paired rows reading the keys once, the runs merged in order by their log-sum-exps) against the float64 reference within float32 arithmetic (1e-6 of the rms): positions on and around the runs' edges, one row a head and paired rows, two steps, a window with a soft-cap; the same bits run again and on one thread", CpuDecodeRuns),
         ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs; rows of every length to 40, a NaN in each vector round and the tail); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read, widened a group of heads at a time (a head, two of three) the bits of all at once; a prompt's heads written token-major by the format (plain, and a window with a soft-cap) with the bits of its heads' own output; the fused heads' pass's rows (a NaN in one) the bytes of RoundRows", CpuHalfCache),
+        ("kv cache: the CPU's prompt attention as tiles of a head's rows (its keys and values read a block at a time once for the tile) bit for bit as a unit at a time, outputs and log-sum-exps: pairs of query heads, two pairs a step written token-major, a pair and a lone row, rows alone, a window with a soft-cap; tiles that do not divide a head's units, blocks the rows cross; over float32 keys and values and the float16 cache", CpuAttentionTiles),
     ];
 
     // The CPU's decoding attention over runs of positions (CpuBackend.DecodeRuns) against the float64 reference
@@ -324,6 +325,85 @@ internal abstract partial class Tests
                 }
             }
         }
+    }
+
+    // A prompt's attention as tiles (CpuBackend.CausalTiles: a tile of a head's units, its keys and values read a block at
+    // a time once for the tile) against a unit at a time, bit for bit (outputs and log-sum-exps): pairs of query heads, two
+    // pairs a step (written token-major), a pair and a lone row, rows alone, a window with a soft-cap; tiles that do not
+    // divide a head's units, blocks the rows cross; over float32 keys and values and the CPU's float16 cache.
+    internal static void CpuAttentionTiles(Device device)
+    {
+        if (device.Backend is not CpuBackend backend)
+        {
+            Skip($"the CPU's own attention (not on {device})");
+            return;
+        }
+
+        var random = new Random(211);
+        int cases = 0;
+        foreach (var (dim, kvHeads, group, steps, before, capacity, window, cap, tile, block, merged) in new[]
+        {
+            (128, 2, 2, 40, 0, 64, 0, 0f, 4, 16, false),
+            (128, 2, 4, 37, 17, 64, 0, 0f, 5, 8, true),
+            (64, 3, 3, 20, 9, 40, 0, 0f, 3, 4, false),
+            (128, 2, 2, 50, 100, 160, 32, 5f, 8, 16, false),
+            (64, 1, 1, 30, 5, 40, 0, 0f, 4, 8, false),
+        })
+        {
+            int rowsPerHead = group * steps, rows = kvHeads * rowsPerHead;
+            float scale = 1f / MathF.Sqrt(dim);
+            var variant = new AttentionVariant(window, cap) { Merged = merged ? kvHeads : 0 };
+            float[] q = Spread(random, rows * dim, 1f), k = Spread(random, kvHeads * capacity * dim, 1f), v = Spread(random, kvHeads * capacity * dim, 2f);
+            using var noGrad = Autograd.NoGrad();
+            using var tq = Tensor.From(q, [rows * dim], device);
+            using var at = Tensor.From([(float)before], [1], device);
+            using var kt = Tensor.From(k, [kvHeads, capacity, dim], device);
+            using var vt = Tensor.From(v, [kvHeads, capacity, dim], device);
+            using var cache = new KeyValueCache(kvHeads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+            using (var zero = Tensor.From([0f], [1], device))
+            {
+                cache.Layout.Write(kt, vt, cache, zero);
+            }
+
+            foreach (bool half in new[] { false, true })
+            {
+                (float[] Y, float[] L) Attend((int, int) form)
+                {
+                    using var y = Tensor.Zeros([rows * dim], device);
+                    using var lse = Tensor.Zeros([rows], device);
+                    CpuBackend.ForcedAttentionTiles = form;
+                    try
+                    {
+                        backend.AttentionTiled(tq.Storage, half ? cache.Keys.Storage : kt.Storage, half ? cache.Values.Storage : vt.Storage, at.Storage, y.Storage,
+                            half ? null : lse.Storage, kvHeads, rowsPerHead, steps, capacity, dim, scale, variant);
+                    }
+                    finally
+                    {
+                        CpuBackend.ForcedAttentionTiles = null;
+                    }
+
+                    return (y.ToArray(), lse.ToArray());
+                }
+
+                string what = $"head size {dim}, {kvHeads} key/value heads × {group} query heads, {steps} steps from {before}, capacity {capacity}"
+                              + (window > 0 ? $", window {window}, soft-cap {cap}" : "") + (merged ? ", token-major" : "") + $", tiles of {tile}, blocks of {block}"
+                              + (half ? ", the float16 cache" : ", float32");
+                var (rowsY, rowsL) = Attend((1, block));
+                var (tilesY, tilesL) = Attend((tile, block));
+                int differ = 0;
+                for (int i = 0; i < rowsY.Length; i++)
+                {
+                    differ += BitConverter.SingleToInt32Bits(rowsY[i]) == BitConverter.SingleToInt32Bits(tilesY[i]) ? 0 : 1;
+                }
+
+                Check(differ == 0, $"{what}: {differ} of {rowsY.Length} outputs of the tiles differ from a unit at a time");
+                Check(rowsL.Select(BitConverter.SingleToInt32Bits).SequenceEqual(tilesL.Select(BitConverter.SingleToInt32Bits)),
+                    $"{what}: the tiles' log-sum-exps differ from a unit at a time");
+                cases++;
+            }
+        }
+
+        Console.WriteLine($"  {cases} prompt attention cases: tiles bit for bit as a unit at a time");
     }
 
     internal const string KeyValuePluginName = "test-kv-scaled";

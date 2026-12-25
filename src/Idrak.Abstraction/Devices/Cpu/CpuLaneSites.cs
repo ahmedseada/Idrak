@@ -131,6 +131,10 @@ internal static class CpuLaneSites
     public static readonly CpuLaneSite AttentionDecode = new("AttentionDecode");
     public static readonly CpuLaneSite AttentionDecodeMerge = new("AttentionDecodeMerge");
     public static readonly CpuLaneSite AttentionTiled = new("AttentionTiled");
+    public static readonly CpuLaneSite AttentionTiles = new("AttentionTiled tiles");
+
+    /// <summary>A prompt's attention form (rows or tiles: CpuBackend.CausalTiles), measured as a site's width is and kept here by its shape's classes.</summary>
+    public static readonly CpuLaneSite AttentionForm = new("AttentionTiled form");
     public static readonly CpuLaneSite NormRopeHeads = new("NormRopeHeads");
     public static readonly CpuLaneSite BiasGelu = new("BiasGelu");
     public static readonly CpuLaneSite SumRows = new("SumRows");

@@ -76,6 +76,13 @@ internal static class CpuRetimes
     /// </summary>
     internal static bool WidenHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "kv.widen");
 
+    /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "attn.tiles" takes a prompt's attention tiles away (CpuBackend.CausalTiles: a tile of a
+    /// head's query rows a unit, its keys and values read a block at a time once for the tile, where measured faster): a
+    /// unit a row or a pair of rows then, as before; the same bits.
+    /// </summary>
+    internal static bool AttentionTilesHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "attn.tiles");
+
     private static readonly Lock s_gate = new();
     private static readonly PassRetimes s_sets = new();
     private static readonly Action<int, string>?[] s_keep = new Action<int, string>?[PassRetimes.Capacity];
@@ -121,9 +128,10 @@ internal static class CpuRetimes
             if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.cold", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "decode.runs", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "tiles.tail", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "kv.widen", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "tiles.tail", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "kv.widen", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "attn.tiles", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs, tiles.tail, kv.widen)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs, tiles.tail, kv.widen, attn.tiles)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);
