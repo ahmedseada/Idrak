@@ -77,6 +77,15 @@ internal static partial class VulkanKernels
         const int StepQuads = BlockWords / 4;                                  // a row's 16-byte words of a step
         int xQuadTotal = digits * rows * StepQuads, blockQuads = patternBytes / 16, wQuadTotal = cols * blockQuads;
         int coverQuads = (blockWords + 3) / 4, coverTotal = cols * coverQuads;    // the covering form's 16-byte words of a block's staged words
+
+        // W's factors staged a pattern block at a time where it is several steps (one stage of W, the lanes by 16-byte
+        // loads) and reading them is work (a scale product of several factors, as a block's scale times a sub-block's, or a
+        // minimum): each column's scale product and minimum product of every chunk decoded once a block, from W's stage into
+        // the words after it ([scales: column][chunk], then [minimums: column][chunk]), each output reading its two there
+        // in place of decoding them a step. A scale of one factor a block is read in place as before.
+        bool hasScales = reader.ScaleStep > 0, stagedFactors = quads && wStages == 1 && (hasScales && reader.ScaleCount > 1 || mins);
+        int factorAt = wAt + wStages * wWords, minAt = factorAt + (hasScales ? cols * chunks : 0);
+        int factorWords = stagedFactors ? cols * chunks * ((hasScales ? 1 : 0) + (mins ? 1 : 0)) : 0;
         var scope = MatrixScope.Workgroup;
         var k = new KernelBuilder(Coop2PipedTileName(reader, spec), threads);
         var (xDigits, xScales) = (k.Buffer("digits"), k.Buffer("scales"));
@@ -86,7 +95,7 @@ internal static partial class VulkanKernels
         var rowBytes = k.PushUInt("row_bytes");
         var rowsOf = ProductRows.Of(k, m, false);
         var split = KSplit.Of(k, depth / pattern, false);
-        var stages = k.SharedWords("stages", Math.Max(wAt + wStages * wWords, Edge * Edge));
+        var stages = k.SharedWords("stages", Math.Max(wAt + wStages * wWords + factorWords, Edge * Edge));
         var tables = reader.Tables(k, k.LocalX, threads);
         var places = reader.PlaceTables(k, k.LocalX, threads);
         uint aType = k.MatrixType(Edge, Depth, MatrixUse.A, MatrixComponent.SByte, scope), bType = k.MatrixType(Depth, Edge, MatrixUse.B, MatrixComponent.SByte, scope);
@@ -126,14 +135,19 @@ internal static partial class VulkanKernels
                     var (row, column) = ((first == 0 ? p[0] : p[0] + first).AsInt(), p[1]);
                     var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], (column * wStride).AsInt() + p[3]), tables);
                     var term = k.MulRounded(p[2], stages[p[4] + scaleAt + row].AsFloat());
-                    if (block.ScaleProduct(at * chunk) is { } scale)
+                    // A staged factor's column across the W tiles: the tile from its first word's place in the one W stage.
+                    var tile = wTiles == 1 ? k.Int(0) : (p[3] - wAt) / (Edge * wStride);
+                    var columnAt = (column.AsInt() + tile * Edge) * chunks;
+                    Val? scaled = stagedFactors ? hasScales ? stages[columnAt + (factorAt + at)].AsFloat() : null : block.ScaleProduct(at * chunk);
+                    if (scaled is { } scale)
                     {
                         term = k.MulRounded(term, scale);
                     }
 
                     if (mins)
                     {
-                        var shifted = k.MulRounded(block.MinProduct(at * chunk)!.Value, stages[p[4] + sumAt + row * parts + part].AsFloat());
+                        var minimum = stagedFactors ? stages[columnAt + (minAt + at)].AsFloat() : block.MinProduct(at * chunk)!.Value;
+                        var shifted = k.MulRounded(minimum, stages[p[4] + sumAt + row * parts + part].AsFloat());
                         term = reader.Description.MinsAdded ? k.AddRounded(term, shifted) : k.AddRounded(term, -shifted);
                     }
 
@@ -311,6 +325,31 @@ internal static partial class VulkanKernels
             }
         }
 
+        // W's factors of the block in W's stage into their words (stagedFactors): each column's scale and minimum products of
+        // every chunk, by the reader's reads at a run-time position (the same numbers as at each compile-time one).
+        void StoreFactors()
+        {
+            int total = cols * chunks;
+            for (int p = 0; p < (total + threads - 1) / threads; p++)
+            {
+                var l = tid + p * threads;
+                k.If(Inside(k, tid, p, threads, total), () =>
+                {
+                    var (column, c) = (l / chunks, l % chunks);
+                    var block = new DescribedBlock(reader, new DescribedWords(k, i => stages[i], column * wStride + wAt), tables);
+                    if (block.ScaleProductAt(c * chunk) is { } scale)
+                    {
+                        stages[column * chunks + c + factorAt] = scale;
+                    }
+
+                    if (mins)
+                    {
+                        stages[column * chunks + c + minAt] = block.MinProductAt(c * chunk)!.Value;
+                    }
+                });
+            }
+        }
+
         void StoreW(Val stage)
         {
             if (wQuads)
@@ -376,6 +415,11 @@ internal static partial class VulkanKernels
                 StoreX(k.Int(0), 0);
                 StoreW(k.Int(wAt));
                 k.Barrier();
+                if (stagedFactors)
+                {
+                    StoreFactors();
+                    k.Barrier();
+                }
             });
 
             k.For(split.First, split.Last, 1, block =>
@@ -418,6 +462,14 @@ internal static partial class VulkanKernels
                     }
 
                     k.Barrier();
+                    if (last && stagedFactors)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreFactors();                                // the next block's, after the products' last reads of these
+                            k.Barrier();
+                        });
+                    }
                 }
 
                 for (int s = 0; !wide && s < runs; s++)
@@ -461,6 +513,11 @@ internal static partial class VulkanKernels
                         {
                             StoreW(k.Int(wAt));                            // after the block's last reads of W
                             k.Barrier();
+                            if (stagedFactors)
+                            {
+                                StoreFactors();                            // after the block's last reads of its factors
+                                k.Barrier();
+                            }
                         });
                     }
                 }
