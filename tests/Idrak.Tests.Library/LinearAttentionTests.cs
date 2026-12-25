@@ -289,7 +289,10 @@ internal abstract partial class Tests
                         for (int i = 0; i < y.Length; i++)
                         {
                             double error = Math.Abs(y[i] - yRef[i]);
-                            worst = Math.Max(worst, error / bound[i]);
+                            if (bound[i] > 0)
+                            {
+                                worst = Math.Max(worst, error / bound[i]);          // a token before its start: exactly 0, no ratio
+                            }
                             if (!(error <= bound[i]))
                             {
                                 Check(false, $"{rule}/{gate}, {way}: {Describe(c)}: output {i} is {y[i]}, the reference {yRef[i]:R} (error {error:G3}, bound {bound[i]:G3})");

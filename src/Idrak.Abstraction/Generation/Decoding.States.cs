@@ -261,8 +261,10 @@ public sealed partial class DecodingContext
         using (to.Device.Backend.LongLivedAllocations())
         {
             to._states.Set(owner, state.CopyTo(to.Device));
-            foreach (var snapshot in holder._snapshots)
+            // An index loop: each snapshot is replaced in its place as the owner's state leaves it.
+            for (int s = 0; s < holder._snapshots.Count; s++)
             {
+                var snapshot = holder._snapshots[s];
                 int at = Array.IndexOf(snapshot.Owners, owner);
                 if (at < 0)
                 {
@@ -275,7 +277,7 @@ public sealed partial class DecodingContext
                 snapshot.States[at].Dispose();
                 var owners = snapshot.Owners.Where((_, i) => i != at).ToArray();
                 var states = snapshot.States.Where((_, i) => i != at).ToArray();
-                holder._snapshots[holder._snapshots.IndexOf(snapshot)] = snapshot with { Owners = owners, States = states };
+                holder._snapshots[s] = snapshot with { Owners = owners, States = states };
                 if (mine is null)
                 {
                     to._snapshots.Add(new StateSnapshot(snapshot.Length, [owner], [copy]));
