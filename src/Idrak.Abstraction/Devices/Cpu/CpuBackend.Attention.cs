@@ -362,11 +362,156 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
             // A prompt's query heads that share a key/value head (rowsPerHead a multiple of steps) see the same keys at each
             // position: two of them a unit, the keys read once for both (q's rows where they lie: a typed or gathered q's
             // row is the thread's buffer).
-            int paired = pairs && !rowsOfQ.Typed && rowsPerHead % steps == 0 && rowsPerHead / steps >= 2 ? steps * ((rowsPerHead / steps + 1) / 2) : 0;
-            var kernel = new CausalRows(rowsOfQ, Read(keys, pk, ok, 1, operation.Name, vk), Read(values, pv, ov, 2, operation.Name, vv), py, pl,
-                (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default, false, 1, layout, paired);
+            int pairable = !rowsOfQ.Typed && rowsPerHead % steps == 0 && rowsPerHead / steps >= 2 ? steps * ((rowsPerHead / steps + 1) / 2) : 0;
+            int paired = pairs ? pairable : 0;
+            var (keyRows, valueRows) = (Read(keys, pk, ok, 1, operation.Name, vk), Read(values, pv, ov, 2, operation.Name, vv));
+
+            // Decoding (a step's few rows, each over many positions): each row's positions in runs, a run a unit (DecodeRuns).
+            if (!pairs && at is null && views is null && pl == null && steps <= RunSteps && Math.Min(capacity, (int)start + steps) > RunPositions && !CpuRetimes.DecodeRunsHidden)
+            {
+                DecodeRuns(rowsOfQ, keyRows, valueRows, py, (int)start, heads, rowsPerHead, steps, capacity, dim, scale, variant, pairable);
+                return;
+            }
+
+            var kernel = new CausalRows(rowsOfQ, keyRows, valueRows, py, pl, (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default, false, 1, layout,
+                paired);
             Rows(operation, kernel, paired > 0 ? heads * paired : rows, dim * Math.Min(capacity, (int)start + steps), paired > 0 ? 4 : 2);
         }
+    }
+
+    // ------------------------------------------------------------------ decoding over runs of positions
+
+    // The positions a run of decoding's (DecodeRuns): fixed, so the runs, and the results, do not depend on the threads;
+    // and the most steps a call takes through runs (a decoding step's few rows: more rows give every thread rows of its own).
+    private const int RunPositions = 64, RunSteps = 8;
+
+    // Decoding attention with each row's positions [start, end) cut into runs of RunPositions from its start, a unit a
+    // (row, run), or a (pair of rows, run) where a head's rows come in pairs that see the same keys (`paired`: CausalRows'
+    // pairing, the keys and values read once for both): every thread reading a run of the cache in order, where a row a
+    // unit left most threads idle over a step's few rows. Each run's output is attention over its own positions (its
+    // scores, max, weights and weighted values as AttendRows makes them) with its log-sum-exp l_r; a row's runs are then
+    // merged in run order: L the largest l_r, w_r = exp(l_r - L), y = Σ w_r · y_r / Σ w_r (each sum from +0 in run order,
+    // the outputs by fused multiply-adds), a row's single run its own output exactly. IDRAK_CPU_HIDE=decode.runs takes it away.
+    private static void DecodeRuns(RowsIn q, RowsIn keys, RowsIn values, float* y, int position, int heads, int rowsPerHead, int steps, int capacity, int dim,
+        float scale, AttentionVariant variant, int paired)
+    {
+        int rows = heads * rowsPerHead, widest = 1;
+        for (int t = 0; t < Math.Min(steps, rowsPerHead); t++)
+        {
+            int end = Math.Min(capacity, position + t + 1);
+            widest = Math.Max(widest, end - variant.Start(end));
+        }
+
+        int runs = (widest + RunPositions - 1) / RunPositions, units = heads * (paired > 0 ? paired : rowsPerHead) * runs;
+        long parts = (long)rows * runs;
+        var buffer = ArrayPool<float>.Shared.Rent((int)(parts * dim + parts));
+        try
+        {
+            fixed (float* part = buffer)
+            {
+                // A run a chunk (its cost past half the parallel cut-over: Rows then hands the threads one run at a time), so a
+                // slower thread holds one run at the end, not a chunk of several; its lanes measured by a run's own size.
+                var kernel = new CausalRuns(q, keys, values, part, part + parts * dim, position, rowsPerHead, steps, capacity, dim, scale, variant, rows, runs, paired);
+                int cols = dim * RunPositions, work = Math.Max(2, ParallelThreshold / (2 * cols) + 1);
+                Rows(CpuLaneSites.AttentionDecode, kernel, units, cols, work);
+                var merge = new RunMerge(part, part + parts * dim, y, rowsPerHead, steps, dim, variant, rows, runs);
+                Rows(CpuLaneSites.AttentionDecodeMerge, merge, rows, dim * runs, 2);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buffer);
+        }
+    }
+
+    // DecodeRuns' units: unit u of (row or pair) p = u / runs takes run u mod runs of its row's positions into part (row ·
+    // runs + run) and its log-sum-exp (-∞ for a run past the row's positions).
+    private struct CausalRuns(RowsIn q, RowsIn keys, RowsIn values, float* part, float* lse, int position, int rowsPerHead, int steps, int capacity, int dim,
+        float scale, AttentionVariant variant, int rows, int runs, int paired) : IRowKernel
+    {
+        private float* _part = part, _lse = lse;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int unit, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            int run = unit % runs, row = unit / runs, other = -1;
+            if (paired > 0)
+            {
+                int w = row % paired, j = 2 * (w / steps);
+                row = row / paired * rowsPerHead + j * steps + w % steps;
+                other = j + 1 < rowsPerHead / steps ? row + steps : -1;
+            }
+
+            int h = row / rowsPerHead, i = row % rowsPerHead;
+            int end = Math.Min(capacity, position + i % steps + 1), from = variant.Start(end) + run * RunPositions;
+            int last = Math.Min(end, from + RunPositions);
+            var scores = worker.Scores(RunPositions * (other >= 0 ? 2 : 1));
+            fixed (float* ps = scores)
+            {
+                long head = (long)h * capacity * dim;
+                float* q0 = q.Row(worker, (long)row * dim, dim);
+                long at = (long)row * runs + run;
+                if (other >= 0)
+                {
+                    float* q1 = q.Row(worker, (long)other * dim, dim);
+                    long at1 = (long)other * runs + run;
+                    _lse[at] = AttendRows<TV, TF, Yes>(worker, q0, q1, keys.Plus(head), values.Plus(head), from, last, dim, scale, variant.Softcap, _part + at * dim,
+                        _part + at1 * dim, ps, dim, dim, out _lse[at1]);
+                }
+                else
+                {
+                    _lse[at] = AttendRow<TV, TF>(worker, q0, keys.Plus(head), values.Plus(head), from, last, dim, scale, variant.Softcap, _part + at * dim, ps, dim, dim);
+                }
+            }
+        }
+
+        public void Redirect(ref Scratch scratch)
+        {
+            _part = scratch.Take((long)rows * runs * dim);
+            _lse = scratch.Take((long)rows * runs);
+        }
+    }
+
+    // DecodeRuns' merge, a row a unit: its runs' outputs weighted by exp(l_r - L) in run order, over their weights' total.
+    private struct RunMerge(float* part, float* lse, float* y, int rowsPerHead, int steps, int dim, AttentionVariant variant, int rows, int runs) : IRowKernel
+    {
+        private float* _y = y;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int row, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            float* output = _y + variant.OutputRow(row, rowsPerHead, steps) * dim, l = lse + (long)row * runs;
+            new Span<float>(output, dim).Clear();
+            float largest = float.NegativeInfinity;
+            for (int r = 0; r < runs; r++)
+            {
+                largest = Math.Max(largest, l[r]);
+            }
+
+            if (float.IsNegativeInfinity(largest))
+            {
+                return;                                                        // no positions: zeros, as AttendRows gives
+            }
+
+            float total = 0f;
+            for (int r = 0; r < runs; r++)
+            {
+                if (float.IsNegativeInfinity(l[r]))
+                {
+                    continue;
+                }
+
+                float w = Fn<float, F1>.Exp(l[r] - largest);
+                total += w;
+                var weighted = new WeightedMap(part + ((long)row * runs + r) * dim, output, w);
+                RowMap<TV, TF, WeightedMap>(ref weighted, dim);
+            }
+
+            var divide = new DivideMap(output, output, total);
+            RowMap<TV, TF, DivideMap>(ref divide, dim);
+        }
+
+        public void Redirect(ref Scratch scratch) => _y = scratch.Take((long)rows * dim);
     }
 
     // An attention input's rows from element `offset` (a view's plane), read where they lie or through the input's type

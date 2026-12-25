@@ -129,6 +129,7 @@ internal static class CpuLaneSites
     public static readonly CpuLaneSite WhereFloat64 = new("Where float64");
     public static readonly CpuLaneSite WhereBackward = new("WhereBackward");
     public static readonly CpuLaneSite AttentionDecode = new("AttentionDecode");
+    public static readonly CpuLaneSite AttentionDecodeMerge = new("AttentionDecodeMerge");
     public static readonly CpuLaneSite AttentionTiled = new("AttentionTiled");
     public static readonly CpuLaneSite NormRopeHeads = new("NormRopeHeads");
     public static readonly CpuLaneSite BiasGelu = new("BiasGelu");
