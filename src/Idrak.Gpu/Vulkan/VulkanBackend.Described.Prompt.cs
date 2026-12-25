@@ -711,15 +711,22 @@ internal sealed unsafe partial class VulkanBackend
         else if (count > 1)
         {
             var key = PromptKey(description, m, n, k, offeredCount);
+            bool measured = false;
             if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
             {
                 lane = candidates[0];
                 if (CanTune)
                 {
                     lane = MeasurePrompt(key, candidates[..count].ToArray(), kernels, x, weight, y, m, n, k);
-                    ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
-                        $"described ({description.Values} values in {description.Bytes} bytes) {m}x{k}->{n}"), $"{PromptName(lane, kernels)} (of {count} lanes)");
+                    measured = true;
                 }
+            }
+
+            if (Reported(weight, 0, m, key, measured, out int[]? open))
+            {
+                string name = $"{PromptName(lane, kernels)} (of {count} lanes)";
+                ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
+                    $"described ({description.Values} values in {description.Bytes} bytes) {m}x{k}->{n}"), open is null ? name : OpenSaid(name, open));
             }
         }
 

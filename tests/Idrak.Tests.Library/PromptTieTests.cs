@@ -49,6 +49,92 @@ internal abstract partial class Tests
             "the first pass after a pass of another count: no sample, the next one clean");
     }
 
+    // On CUDA: the line a bench prints for a stored product's shape (ProductRoutes.Choices) names its decided lane, never a
+    // tie's turn: a prompt product measured outside a pass is said with its lane; its choice then left open in the cache
+    // file as a tie of that lane and another of its candidates (re-opened at the first use of a new weight, inside a prompt
+    // pass) is said open, naming the tie's lanes; settled after a whole pass no use asks it (on its standing winner, the
+    // measured lane), the next use says the decided lane, the measured line again.
+    internal static void CudaSaidDecided(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            Console.WriteLine($"  {device.Backend.Name}: CUDA's stored products' lines");
+            return;
+        }
+
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, inline = CudaBackend.SaveInlineForTests;
+        string? setting = Environment.GetEnvironmentVariable("IDRAK_TUNING_CACHE");
+        string folder = Path.Combine(Path.GetTempPath(), $"idrak-said-cuda-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        try
+        {
+            (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.SaveInlineForTests) = (true, true, true);
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", folder);
+            cuda.ForgetTuning();
+            string path = cuda.TuningFile!;
+            var type = Idrak.Types.Q4_K.Type;
+            const int M = 64, N = 256, K = 1024;
+            var random = new Random(0x5a1d);
+            float[] values = [.. Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+            float[] xs = [.. Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+            string product = $"cuda: described ({type.Description.Values} values in {type.Description.Bytes} bytes) {M}x{K}->{N}";
+            string? Line() => ProductRoutes.Choices.TryGetValue(product, out var line) ? line : null;
+            void Run(Tensor weight)
+            {
+                using var x = Tensor.From(xs, [M, K], device);
+                using var y = Tensor.Empty([M, N], device);
+                device.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, M, N, K);
+                _ = y.ToArray();
+            }
+
+            ProductRoutes.ForgetChoices();
+            using (var first = Tensor.Stored(type, values, [N, K], device))
+            {
+                Run(first);                                                     // measured, outside a pass
+            }
+
+            string? measured = Line();
+            var saved = TuningCache.Load(path, cuda.TuningIdentity);
+            var routes = saved.Where(p => p.Key.Op == TuneOp.ProductRoute && p.Key.Variant == 6000 && p.Key.B == N && p.Key.C == K).ToList();
+            Check(measured is not null && !measured.Contains("still re-timed", StringComparison.Ordinal) && routes.Count == 1,
+                $"measured: said with its lane ({measured ?? "nothing said"}), its choice kept ({routes.Count} keys)");
+            var (key, lane) = (routes[0].Key, routes[0].Value);
+            using var weight = Tensor.Stored(type, values, [N, K], device);   // (a new weight: its shapes not said yet)
+            int other = cuda.RouteCandidatesForTests(weight.Storage, M, K).First(c => c != lane);
+            int[] lanes = [lane, other];
+            TuningCache.Save(path, cuda.TuningIdentity, saved, [(key, new OpenTie(lanes, OpenTieKind.Segments, float.NaN, 0))]);
+            cuda.ForgetTuning();
+            ProductRoutes.ForgetChoices();
+            cuda.PassBegins(M);
+            Run(weight);                                                        // re-opened at its first use, in the pass
+            cuda.PassEnds();
+            string? open = Line();
+            Console.WriteLine($"  measured: {measured}{Environment.NewLine}  open: {open}");
+            Check(open is not null && open.Contains($"a tie still re-timed among lanes {lane}, {other}", StringComparison.Ordinal),
+                $"re-opened: said open with the tie's lanes {lane} and {other} ({open ?? "nothing said"})");
+
+            cuda.PassBegins(M);                                                 // a whole pass no use asks: settled
+            cuda.PassEnds();
+            Run(weight);
+            string? decided = Line();
+            Console.WriteLine($"  decided: {decided}");
+            Check(decided == measured, $"settled on its standing winner {lane}: said with the decided lane, as measured ({decided ?? "nothing said"})");
+        }
+        finally
+        {
+            (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.SaveInlineForTests) = (autotune, persist, inline);
+            Environment.SetEnvironmentVariable("IDRAK_TUNING_CACHE", setting);
+            cuda.ForgetTuning();
+            ProductRoutes.ForgetChoices();
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     // On CUDA: a tie re-timed by its uses' segments (re-opened from the cache file at its first use, inside a prompt pass)
     // that no use asks through the next whole pass is settled on its standing winner there (its record that lane, saved,
     // no open line left for a later process); one asked outside a prompt pass is not; and PassSpread.FirstAt: a pass is

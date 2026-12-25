@@ -148,11 +148,11 @@ internal sealed unsafe partial class CudaBackend
             lane = MeasurePromptPair(key, offer, activation, x, m, k, products.ToArray(), hidden);
         }
 
-        if (FirstSaid(products[0].Values, 2, m))
+        if (FirstSaid(products[0].Values, 2, m, key, out int[]? open))
         {
-            SayStored(description, m, n, k, string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{(lane == PairFused ? $"the fused tile of the products' lane ({NarrowName(offer.Lane)})" : "the products, then the pass of its own")} (of 2 lanes)"),
-                "gate/up pair, act(gate) · up");
+            string name = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{(lane == PairFused ? $"the fused tile of the products' lane ({NarrowName(offer.Lane)})" : "the products, then the pass of its own")} (of 2 lanes)");
+            SayStored(description, m, n, k, open is null ? name : OpenSaid(name, open), "gate/up pair, act(gate) · up");
         }
 
         return RunPromptPair(lane, offer, activation, x, m, k, products, hidden)

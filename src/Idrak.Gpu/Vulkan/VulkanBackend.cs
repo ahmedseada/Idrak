@@ -650,6 +650,10 @@ internal sealed unsafe partial class VulkanBackend : Backend
     private sealed class VulkanStorage(VulkanBackend backend, VulkanBlock block, int length) : Storage(backend, length)
     {
         public VulkanBlock? Block = block;
+
+        // The shapes of the products over it already reported, decided and while a tie (VulkanBackend.Reported: a bit each),
+        // made the first time.
+        public ulong[]? Said;
     }
 
     // The block of a storage of this device, or an error naming what is wrong.

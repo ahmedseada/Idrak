@@ -151,14 +151,15 @@ internal sealed unsafe partial class CudaBackend
                 replay: ProductReplay(Weights(array), (c, w) => GroupLane(c, x, m, k, WithWeights(array, w), sized: true, pre), spacer));
         }
 
-        if (FirstSaid(products[0].Values, 1, m))
+        if (FirstSaid(products[0].Values, 1, m, key, out int[]? open))
         {
-            SayStored(description, m, products[0].Columns, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane switch
+            string name = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{lane switch
             {
                 0 => "each product by its own lane",
                 >= DescribedFusedDirectLane => $"described lane's one launch reading the weights where they lie ({1 << (lane - DescribedFusedDirectLane)} warps a group of 8 rows)",
                 _ => $"described lane's one launch ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)",
-            }} (of {count} lanes)"), string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            }} (of {count} lanes)");
+            SayStored(description, m, products[0].Columns, k, open is null ? name : OpenSaid(name, open), string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"a group of {products.Length} sharing x ({string.Join(", ", products.ToArray().Select(p => p.Columns))} outputs)"));
         }
 
@@ -548,7 +549,7 @@ internal sealed unsafe partial class CudaBackend
                 replay: ProductReplay(Weights(array), (c, w) => GatedLane(c, activation, x, m, k, WithWeights(array, w), hidden, sized: true, pre), spacer));
         }
 
-        SayEpilogue(products[0].Values, 0, description, m, n, k, lane, count);
+        SayEpilogue(products[0].Values, 0, description, m, n, k, lane, count, key);
         int carveout = NoCarveout;
         if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
         {
@@ -563,13 +564,15 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // Each epilogue shape is recorded once a weight (ProductRoutes.Chose), measured here or read from the tuning cache
-    // (FirstSaid: the weight's own bits), as the products' and the groups' shapes.
-    private void SayEpilogue(Storage weight, int kind, TypeDescription description, int m, int n, int k, int lane, int count)
+    // (FirstSaid: the weight's own bits; `key` its choice, said again once a tie it is decides), as the products' and the
+    // groups' shapes.
+    private void SayEpilogue(Storage weight, int kind, TypeDescription description, int m, int n, int k, int lane, int count, TuneKey key)
     {
-        if (FirstSaid(weight, 2 + kind, m))
+        if (FirstSaid(weight, 2 + kind, m, key, out int[]? open))
         {
             string what = lane == 0 ? "the products, then the pass of its own" : $"described lane's fused pass ({1 << (lane - DescribedFusedLane)} warps a group of 8 rows)";
-            SayStored(description, m, n, k, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} (of {count} lanes)"),
+            string name = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{what} (of {count} lanes)");
+            SayStored(description, m, n, k, open is null ? name : OpenSaid(name, open),
                 kind == 0 ? "gate/up pair, act(gate) · up" : "residual + y and its RMS norm");
         }
     }
@@ -682,7 +685,7 @@ internal sealed unsafe partial class CudaBackend
                 before: spacer, replay: ProductReplay([weight], (c, w) => AddNormLane(c, x, w[0], y, m, n, k, residual, sum, gain, normalized, eps, offset, sized: true), spacer));
         }
 
-        SayEpilogue(weight, 1, description, m, n, k, lane, count);
+        SayEpilogue(weight, 1, description, m, n, k, lane, count, key);
         int carveout = NoCarveout;
         if (DescribedOf(description) is { } carvePlan && !LaneCarveoutKnown(key, carvePlan, lane, out carveout))
         {

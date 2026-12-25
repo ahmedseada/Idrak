@@ -256,9 +256,11 @@ internal sealed unsafe partial class CudaBackend
 
         bool few = most <= PtxKernels.TypedGemvRows[^1];
         int lane = candidates[0];
+        TuneKey? wayKey = null;
         if (count > 1)
         {
             var key = new TuneKey(TuneOp.ProductRoute, ups is null ? 8000 : 8001, few ? most : TuneSizes.Class(most), n, k, count, experts, plan.Owner!.KeyNumber);
+            wayKey = key;
             if (!TryTuned(key, candidates[..count], candidates[0], out lane))
             {
                 using var from = MeasuredFrom();                           // the operation's neighbour, before anything is measured
@@ -271,9 +273,10 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (FirstSaid(weights[0], 4 + (ups is null ? 0 : 1), most))
+        if (FirstSaid(weights[0], 4 + (ups is null ? 0 : 1), most, wayKey, out int[]? open))
         {
-            SayStored(description, most, n, k, $"{ExpertWayName(lane)}{(count > 1 ? $" (of {count} ways)" : " (the only way)")}",
+            string name = $"{ExpertWayName(lane)}{(count > 1 ? $" (of {count} ways)" : " (the only way)")}";
+            SayStored(description, most, n, k, open is null ? name : OpenSaid(name, open),
                 string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{experts} experts' {(ups is null ? "products" : "gate/up pairs, act(gate) · up")}, at most {most} rows an expert"));
         }
 

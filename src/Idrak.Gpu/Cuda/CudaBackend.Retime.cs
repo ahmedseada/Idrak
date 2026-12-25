@@ -787,6 +787,39 @@ internal sealed unsafe partial class CudaBackend
         return kept;
     }
 
+    // The lanes of `key`'s choice where it is a tie still re-timed (in the pass by its uses' segments, in decoding steps, or
+    // over whole prompt passes: a use's lane meanwhile is that turn's), or null where it is decided (FirstSaid).
+    private int[]? TieLanesOpen(TuneKey key)
+    {
+        lock (_tuned)
+        {
+            if (!KnownLocked(key, out int known))
+            {
+                return null;
+            }
+
+            return PassRetimes.IsCode(known, out int index) ? _retimes.At(index) is { Decided: < 0 } set ? set.Lanes : null
+                : StepRetimes.IsCode(known, out int step) && _steps.Holds(step) ? _steps.Lanes(step)
+                : StepRetimes.IsPassCode(known, out int pass) && _passSets.Holds(pass) ? _passSets.Lanes(pass) : null;
+        }
+    }
+
+    /// <summary>
+    /// Tests: the candidates of a stored weight's product at <paramref name="m"/> rows of <paramref name="k"/> (the lanes its
+    /// measured choice is among: RoutedLane's), none where no lane reads it.
+    /// </summary>
+    internal int[] RouteCandidatesForTests(Storage weight, int m, int k)
+    {
+        if (weight.Description is not { } description || DescribedOf(description) is not { } plan)
+        {
+            return [];
+        }
+
+        Span<int> candidates = stackalloc int[RoutedLanes];
+        int count = AddDescribed(plan, description, m, k, candidates);
+        return [.. candidates[..(Float4Reads(weight) ? count : WithoutFloat4(candidates, count))]];
+    }
+
     /// <summary>Tests and diagnostics: the tie sets being re-timed in the pass now.</summary>
     internal int RetimesOpen
     {

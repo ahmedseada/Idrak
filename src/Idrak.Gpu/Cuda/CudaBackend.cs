@@ -31,7 +31,7 @@ internal sealed class CudaStorage(CudaBackend backend, ulong pointer, int length
     /// <summary>Its words now live in <paramref name="block"/> (null: nowhere, evicted).</summary>
     public void Put(CudaBlock? block) => (Block, Pointer, Capacity) = (block, block?.Pointer ?? 0, block?.Capacity ?? Capacity);
 
-    /// <summary>The shapes of the products over it already reported (CudaBackend.FirstSaid: a bit each), made the first time.</summary>
+    /// <summary>The shapes of the products over it already reported, decided and while a tie (CudaBackend.FirstSaid: a bit each), made the first time.</summary>
     public ulong[]? Said;
 
     /// <summary>Its place in each of its backend's storage sets (CudaStorageSet: cold, away, tables, prefetched), −1 where none.</summary>

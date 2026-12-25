@@ -2240,6 +2240,7 @@ internal sealed unsafe partial class CudaBackend
 
         int lane = candidates[0];
         double widen = RowsLending(plan, description, m, n, k);
+        TuneKey? routeKey = null, independentKey = null;                  // (the choices the lane comes from: FirstSaid)
         if (PinnedRouteForTests is int pinned && pinned < count)
         {
             lane = candidates[pinned];                                     // (tests: a lane pinned, nothing measured)
@@ -2249,6 +2250,7 @@ internal sealed unsafe partial class CudaBackend
             // The description's number (its fields' fingerprint, the same in every run) in F: a key saved to disk names the
             // same type in the next run.
             var key = new TuneKey(TuneOp.ProductRoute, 6000, few ? m : TuneSizes.Class(m), n, k, count, 0, plan.Owner!.KeyNumber);
+            routeKey = key;
             if (!TryTuned(key, candidates[..count], candidates[0], out lane, widen))
             {
                 using var from = MeasuredFrom();                           // the product's neighbour, before anything is measured
@@ -2261,6 +2263,7 @@ internal sealed unsafe partial class CudaBackend
             // A prompt's narrow lane launched as the programmatic dependent of the kernel before it or after it has ended:
             // measured (cold, after its neighbour); without PDL K2 measured Q4_K's whole prompt faster.
             var independent = new TuneKey(TuneOp.ProductRoute, 6001, TuneSizes.Class(m), n, k, lane, 0, plan.Owner!.KeyNumber);
+            independentKey = independent;
             Span<int> ways = [lane, lane | IndependentLane];
             if (!TryTuned(independent, ways, lane, out int way, widen))
             {
@@ -2291,29 +2294,56 @@ internal sealed unsafe partial class CudaBackend
             }
         }
 
-        if (FirstSaid(weight, 0, m))
+        if (FirstSaid(weight, 0, m, routeKey, out int[]? open, independentKey))
         {
-            SayStored(description, m, n, k, $"{RoutedName(lane)}{(count > 1 ? $" (of {count} lanes)" : " (the only lane)")}");
+            string name = $"{RoutedName(lane)}{(count > 1 ? $" (of {count} lanes)" : " (the only lane)")}";
+            SayStored(description, m, n, k, open is null ? name : OpenSaid(name, open));
         }
 
         return lane;
     }
 
+    // The kinds of shapes FirstSaid reports, each its bits twice: decided, and while its choice is a tie still re-timed.
+    private const int SaidKinds = 6;
+
     // Whether the shape of `what` over `weight` (0 a product, 1 a group sharing x, 2 and 3 a fused pass, 4 and 5 the
-    // experts'; the rows by their size class, TuneSizes.ClassIndex) is reported for the first time: a bit each on the weight
-    // itself (made the first time), so each weight reports its shapes once (ProductRoutes keeps the last of equal ones).
-    private static bool FirstSaid(Storage weight, int what, int m)
+    // experts'; the rows by their size class, TuneSizes.ClassIndex) is reported now, its choice that of `key` (and `also`,
+    // a choice inside it; null where nothing is tuned): the first use once the choice is decided, and the first use while it
+    // is a tie still re-timed (TieLanesOpen: `open` the tie's lanes, the use's lane only its turn's; reported as such, OpenSaid).
+    // So the line a bench prints names the decided lane, never a turn's: ProductRoutes keeps a product's last report. A
+    // bit each on the weight itself (made the first time); once the decided one is said, nothing is looked up.
+    private bool FirstSaid(Storage weight, int what, int m, TuneKey? key, out int[]? open, TuneKey? also = null)
     {
-        if (weight is not CudaStorage storage)
+        open = null;
+        if (weight is not CudaStorage storage || Said(storage, what, m))
         {
             return false;
         }
 
+        open = (key is { } tuned ? TieLanesOpen(tuned) : null) ?? (also is { } inner ? TieLanesOpen(inner) : null);
+        return FirstSaid(storage, open is null ? what : SaidKinds + what, m);
+    }
+
+    // Whether bit `what` of the shape's rows class is set on `storage` (without setting it).
+    private static bool Said(CudaStorage storage, int what, int m)
+    {
         int bit = what * TuneSizes.ClassPlaces + TuneSizes.ClassIndex(m);
-        var said = Volatile.Read(ref storage.Said) ?? Interlocked.CompareExchange(ref storage.Said, new ulong[(6 * TuneSizes.ClassPlaces + 63) / 64], null) ?? storage.Said!;
+        return Volatile.Read(ref storage.Said) is { } said && (Volatile.Read(ref said[bit >> 6]) & (1UL << (bit & 63))) != 0;
+    }
+
+    // Sets bit `what` of the shape's rows class on `storage`; whether it was clear.
+    private static bool FirstSaid(CudaStorage storage, int what, int m)
+    {
+        int bit = what * TuneSizes.ClassPlaces + TuneSizes.ClassIndex(m);
+        var said = Volatile.Read(ref storage.Said) ?? Interlocked.CompareExchange(ref storage.Said, new ulong[(2 * SaidKinds * TuneSizes.ClassPlaces + 63) / 64], null)
+            ?? storage.Said!;
         ulong mask = 1UL << (bit & 63);
         return (Interlocked.Or(ref said[bit >> 6], mask) & mask) == 0;
     }
+
+    // A choice reported while it is a tie still re-timed (FirstSaid's `open`): the tie's lanes, and this use's turn.
+    private static string OpenSaid(string lane, int[] open) =>
+        $"a tie still re-timed among lanes {string.Join(", ", open.Select(l => l.ToString(System.Globalization.CultureInfo.InvariantCulture)))}, decided by their uses (this use's turn: {lane})";
 
     // The most candidates AddDescribed gives a shape (a prompt's float tile's 48 and term lanes' 20 among them).
     private const int RoutedLanes = 128;

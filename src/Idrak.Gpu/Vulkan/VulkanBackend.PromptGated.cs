@@ -221,16 +221,22 @@ internal sealed partial class VulkanBackend
         }
 
         var key = PairKey(description, activation, m, n, k, lane);
+        bool measured = false;
         if (!TryTuned(key, out int chosen) || chosen is not (PairComposed or PairFused))
         {
             chosen = PairComposed;
             if (CanTune && TunesOp(VulkanTuneOp.ProductRoute))
             {
                 chosen = MeasurePromptPair(key, lane, kernels!, activation, x, m, k, products.ToArray(), hidden);
-                ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
-                    $"described ({description.Values} values in {description.Bytes} bytes) gate/up pair, act(gate) · up, {m}x{k}->{n}"),
-                    $"{(chosen == PairFused ? $"the fused tile of the products' lane ({PromptName(lane, kernels!)})" : "the products, then the pass of its own")} (of 2 lanes)");
+                measured = true;
             }
+        }
+
+        if (Reported(products[0].Values, 2, m, key, measured, out int[]? open))
+        {
+            string name = $"{(chosen == PairFused ? $"the fused tile of the products' lane ({PromptName(lane, kernels!)})" : "the products, then the pass of its own")} (of 2 lanes)";
+            ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
+                $"described ({description.Values} values in {description.Bytes} bytes) gate/up pair, act(gate) · up, {m}x{k}->{n}"), open is null ? name : OpenSaid(name, open));
         }
 
         return RunPromptPair(chosen, lane, kernels!, activation, x, m, k, products, hidden)

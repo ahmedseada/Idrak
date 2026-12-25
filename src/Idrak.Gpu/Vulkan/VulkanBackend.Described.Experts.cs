@@ -142,16 +142,23 @@ internal sealed unsafe partial class VulkanBackend
             if (count > 1)
             {
                 var key = ExpertsKey(description, most, n, k, offeredCount, weights.Length);
+                bool measured = false;
                 if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
                 {
                     lane = candidates[0];
                     if (CanTune)
                     {
                         lane = MeasureExperts(key, candidates[..count].ToArray(), prompt, grouped, x, offsets, weights, y, rows, most, k, n);
-                        ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
-                            $"described ({description.Values} values in {description.Bytes} bytes) {most}x{k}->{n}, {weights.Length} experts' products, at most {most} rows an expert"),
-                            $"{PromptName(lane, prompt)} (of {count} lanes)");
+                        measured = true;
                     }
+                }
+
+                if (Reported(weights[0], 1, most, key, measured, out int[]? open))
+                {
+                    string name = $"{PromptName(lane, prompt)} (of {count} lanes)";
+                    ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
+                        $"described ({description.Values} values in {description.Bytes} bytes) {most}x{k}->{n}, {weights.Length} experts' products, at most {most} rows an expert"),
+                        open is null ? name : OpenSaid(name, open));
                 }
             }
 

@@ -42,6 +42,66 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    // The lanes of `key`'s choice where it is a tie still re-timed (in the pass by its uses' segments, in decoding steps, or
+    // over whole prompt passes: a use's lane meanwhile is that turn's), or null where it is decided (Reported).
+    private int[]? TieLanesOpen(VulkanTuneKey key)
+    {
+        lock (_tuned)
+        {
+            if (!OwnLocked(key, out int value))
+            {
+                return null;
+            }
+
+            return PassRetimes.IsCode(value, out int index) ? _retimes.At(index) is { Decided: < 0 } set ? set.Lanes : null
+                : StepRetimes.IsCode(value, out int step) && _steps.Holds(step) ? _steps.Lanes(step)
+                : StepRetimes.IsPassCode(value, out int pass) && _passSets.Holds(pass) ? _passSets.Lanes(pass) : null;
+        }
+    }
+
+    // The kinds of shapes Reported reports (0 a prompt product, 1 the experts' products, 2 a gate/up pair), each its bits
+    // twice: decided, and while its choice is a tie still re-timed.
+    private const int SaidKinds = 3;
+
+    // Whether this use reports its shape's choice (ProductRoutes.Chose), as the weight's own bits say (VulkanStorage.Said, by
+    // `what` and the rows' size class): a choice measured here, at once (`open` its tie's lanes where it is a tie still
+    // re-timed, the measured lane then only a turn's, reported as such: OpenSaid), and a choice reported open, again at its
+    // first use once decided; so the line a bench prints names the decided lane, never a turn's (ProductRoutes keeps a
+    // product's last report). A choice read from the cache is not reported, as before; once a shape's decided choice is
+    // said, nothing is looked up.
+    private bool Reported(Storage weight, int what, int m, VulkanTuneKey key, bool measured, out int[]? open)
+    {
+        open = null;
+        if (weight is not VulkanStorage storage || Said(storage, what, m) || (!measured && !Said(storage, SaidKinds + what, m)))
+        {
+            return false;
+        }
+
+        open = TieLanesOpen(key);
+        return open is null ? FirstSaid(storage, what, m) : measured && FirstSaid(storage, SaidKinds + what, m);
+    }
+
+    // Whether bit `what` of the shape's rows class is set on `storage` (without setting it).
+    private static bool Said(VulkanStorage storage, int what, int m)
+    {
+        int bit = what * TuneSizes.ClassPlaces + TuneSizes.ClassIndex(m);
+        return Volatile.Read(ref storage.Said) is { } said && (Volatile.Read(ref said[bit >> 6]) & (1UL << (bit & 63))) != 0;
+    }
+
+    // Sets bit `what` of the shape's rows class on `storage`; whether it was clear.
+    private static bool FirstSaid(VulkanStorage storage, int what, int m)
+    {
+        int bit = what * TuneSizes.ClassPlaces + TuneSizes.ClassIndex(m);
+        var said = Volatile.Read(ref storage.Said) ?? Interlocked.CompareExchange(ref storage.Said, new ulong[(2 * SaidKinds * TuneSizes.ClassPlaces + 63) / 64], null)
+            ?? storage.Said!;
+        ulong mask = 1UL << (bit & 63);
+        return (Interlocked.Or(ref said[bit >> 6], mask) & mask) == 0;
+    }
+
+    // A choice reported while it is a tie still re-timed (Reported's `open`): the tie's lanes, and this use's turn.
+    private static string OpenSaid(string lane, int[] open) =>
+        $"a tie still re-timed among lanes {string.Join(", ", open.Select(l => l.ToString(System.Globalization.CultureInfo.InvariantCulture)))}, decided by their uses (this use's turn: {lane})";
+
     // The value a record entry stands for: a tie set's code is its decided lane, else the winner of its head to head where it
     // was measured.
     private int RecordValue(int value) =>
