@@ -69,6 +69,13 @@ internal static class CpuRetimes
     /// </summary>
     internal static bool DecodeRunsHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "decode.runs");
 
+    /// <summary>
+    /// Whether IDRAK_CPU_HIDE's "kv.widen" has every unit of a call read a typed cache's rows through its type (as before),
+    /// where otherwise a call whose units share a head's rows (a prompt's) widens the rows it reads once (CpuBackend.Widened):
+    /// the same bits.
+    /// </summary>
+    internal static bool WidenHidden = Names(Environment.GetEnvironmentVariable(HideVariable), "kv.widen");
+
     private static readonly Lock s_gate = new();
     private static readonly PassRetimes s_sets = new();
     private static readonly Action<int, string>?[] s_keep = new Action<int, string>?[PassRetimes.Capacity];
@@ -114,9 +121,9 @@ internal static class CpuRetimes
             if (!string.Equals(name, "retime.pass", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.quiet", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "rows.stream", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "tune.cold", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "retime.group", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "decode.runs", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "tiles.tail", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "tiles.tail", StringComparison.OrdinalIgnoreCase) && !string.Equals(name, "kv.widen", StringComparison.OrdinalIgnoreCase))
             {
-                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs, tiles.tail)");
+                throw new ArgumentException($"{HideVariable}: unknown '{name}' (known: retime.pass, tune.quiet, rows.stream, tune.cold, retime.group, decode.runs, tiles.tail, kv.widen)");
             }
 
             found |= string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase);

@@ -335,6 +335,42 @@ public static class KeyValueLayouts
         return new StoredLayout(element);
     }
 
+    // A float16 row (a value to two bytes) written by the runtime's conversion, the nearest float16 with a tie to the even
+    // one, as the type's own writer gives (the same bytes, a value at a time where the writer walks its description); false
+    // for any other type, and for values holding a NaN (whose payload the type's writer gives).
+    private static bool HalvesWritten(IElementType row, ReadOnlySpan<float> values, Span<byte> stored)
+    {
+        var d = row.Description;
+        if (row.Native != NativeKind.Float16 || d.Values != 1 || d.Bytes != 2 || stored.Length < 2 * values.Length)
+        {
+            return false;
+        }
+
+        foreach (float v in values)
+        {
+            if (float.IsNaN(v))
+            {
+                return false;
+            }
+        }
+
+        var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(stored[..(2 * values.Length)]);
+        for (int i = 0; i < values.Length; i++)
+        {
+            halves[i] = BitConverter.HalfToUInt16Bits((Half)values[i]);
+        }
+
+        if (!BitConverter.IsLittleEndian)
+        {
+            for (int i = 0; i < halves.Length; i++)
+            {
+                halves[i] = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(halves[i]);
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// Rounds float32 keys or values into <paramref name="row"/>'s stored rows, whole units of it, as every device's cache
     /// write does (each row once, the same bytes on every device): a row of integer codes with one float32 scale over the
@@ -351,7 +387,11 @@ public static class KeyValueLayouts
         var d = row.Description;
         if (ScaledRow(d) is not var (scaleOffset, codeOffset, codeBytes))
         {
-            row.Write(values, stored);
+            if (!HalvesWritten(row, values, stored))
+            {
+                row.Write(values, stored);
+            }
+
             return;
         }
 

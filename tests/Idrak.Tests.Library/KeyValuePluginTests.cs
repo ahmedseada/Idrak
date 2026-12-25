@@ -19,6 +19,7 @@ internal abstract partial class Tests
         ("kv float16: every path besides the lanes reads the cache as stored (the span kernels, tiled and generic): causal ranges with a window, a cap and a position bias, image spans (two tables, grouped heads, a cap, an empty range), decoding at head sizes the lanes do not take (80 to 600), against the float64 reference", KeyValueHalfSpans),
         ("kv float16: the layers attend over a float16 cache as stored, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and, with them off, the composed path; an image block in the prompt), and a position bias in both", KeyValueHalfLayers),
         ("kv cache: the CPU's decoding over runs of 64 positions (a key/value head's paired rows reading the keys once, the runs merged in order by their log-sum-exps) against the float64 reference within float32 arithmetic (1e-6 of the rms): positions on and around the runs' edges, one row a head and paired rows, two steps, a window with a soft-cap; the same bits run again and on one thread", CpuDecodeRuns),
+        ("kv cache: the CPU's float16 cache: its rows written by the runtime's conversion with the bytes of the type's own writer (ties to even, subnormals, past the largest, infinities, NaNs); its attention within float32 arithmetic of the cache as stored (1e-6 of the rms from the float64 reference): decoding over runs and a row at a time, one row a head and paired rows, two steps, a window with a soft-cap, and a prompt's paired rows; the same bits run again, and with the rows a call reads widened once (a prompt's) the bits of every unit's own read", CpuHalfCache),
     ];
 
     // The CPU's decoding attention over runs of positions (CpuBackend.DecodeRuns) against the float64 reference
@@ -92,6 +93,111 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"  {cases} decoding cases over runs: at most {most:E2} of the rms from the float64 reference (bound 1e-6)"));
+    }
+
+    // The CPU's float16 cache: its rows as written (KeyValueLayouts.RoundRows, the runtime's conversion) against the type's
+    // own writer, byte for byte; its attention against the float64 reference (KeyValueHalfTests' Reference) over the cache
+    // as stored within float32 arithmetic: decoding over runs (past a run's 64 positions) and a row at a time (within
+    // one), heads of one row and of two (a pair), two steps, a window with a soft-cap; and a prompt (the tiled entry, its
+    // paired rows); the same bits run again.
+    internal static void CpuHalfCache(Device device)
+    {
+        if (device.Backend is not CpuBackend backend)
+        {
+            Skip($"the CPU's own attention (not on {device})");
+            return;
+        }
+
+        var random = new Random(101);
+
+        // The cache's float16 rows as written (KeyValueLayouts.RoundRows: the runtime's conversion) the bytes of the type's
+        // own writer: ties to even, subnormals, the largest and past it, infinities, signed zeros, and numbers spread over
+        // every binade (a row holding a NaN goes to the type's writer itself).
+        float[] edges =
+        [
+            0f, -0f, 1f, -1f, 65504f, 65519.99f, 65520f, -65520f, 1e10f, float.PositiveInfinity, float.NegativeInfinity, float.Epsilon,
+            MathF.Pow(2, -14), MathF.Pow(2, -24), MathF.Pow(2, -25), -MathF.Pow(2, -25), MathF.Pow(2, -25) * 1.0001f, 3 * MathF.Pow(2, -25),
+            5 * MathF.Pow(2, -25), 1 + MathF.Pow(2, -11), 1 + 3 * MathF.Pow(2, -11), -(1 + 3 * MathF.Pow(2, -11)), 1023.5f, 1024.5f, 2049f, 2051f,
+            BitConverter.UInt32BitsToSingle(0x477FEFFF), BitConverter.UInt32BitsToSingle(0x387FC000), BitConverter.UInt32BitsToSingle(0x387FE000),
+        ];
+        float[] row = [.. edges, .. Enumerable.Range(0, 4096).Select(_ => (float)((random.NextDouble() * 2 - 1) * Math.Pow(2, random.Next(-28, 18))))];
+        var written = new byte[2 * row.Length];
+        var writer = new byte[2 * row.Length];
+        KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, row, written);
+        Idrak.Abstraction.Types.F16.Type.Write(row, writer);
+        Check(written.AsSpan().SequenceEqual(writer), "the cache's float16 rows as written: the bytes of the type's own writer");
+        float[] withNaN = [1f, float.NaN, BitConverter.UInt32BitsToSingle(0x7FC12345), -2f];
+        var (nanWritten, nanOwn) = (new byte[8], new byte[8]);
+        KeyValueLayouts.RoundRows(Idrak.Abstraction.Types.F16.Type, withNaN, nanWritten);
+        Idrak.Abstraction.Types.F16.Type.Write(withNaN, nanOwn);
+        Check(nanWritten.AsSpan().SequenceEqual(nanOwn), "a float16 row holding NaNs as written: the bytes of the type's own writer");
+
+        int cases = 0;
+        double most = 0;
+        foreach (var (dim, heads, rowsPerHead, steps, before, capacity, window, cap, prompt) in new[]
+        {
+            (64, 4, 1, 1, 300, 320, 0, 0f, false),
+            (128, 2, 2, 1, 40, 64, 0, 0f, false),
+            (128, 8, 2, 1, 520, 640, 0, 0f, false),
+            (128, 2, 4, 2, 200, 256, 0, 0f, false),
+            (128, 3, 2, 1, 500, 512, 192, 5f, false),
+            (128, 2, 80, 40, 17, 64, 0, 0f, true),
+        })
+        {
+            int rows = heads * rowsPerHead;
+            float scale = 1f / MathF.Sqrt(dim);
+            var variant = new AttentionVariant(window, cap);
+            float[] q = Spread(random, rows * dim, 1f), k = Spread(random, heads * capacity * dim, 1f), v = Spread(random, heads * capacity * dim, 2f);
+            using var noGrad = Autograd.NoGrad();
+            using var cache = new KeyValueCache(heads, capacity, dim, device, KeyValueLayouts.For(KeyValueFormat.Float16));
+            using (var kt = Tensor.From(k, [heads, capacity, dim], device))
+            using (var vt = Tensor.From(v, [heads, capacity, dim], device))
+            using (var zero = Tensor.From([0f], [1], device))
+            {
+                cache.Layout.Write(kt, vt, cache, zero);
+            }
+
+            using var tq = Tensor.From(q, [rows * dim], device);
+            using var at = Tensor.From([(float)before], [1], device);
+            float[] Attend()
+            {
+                using var y = Tensor.Zeros([rows * dim], device);
+                if (prompt)
+                {
+                    backend.AttentionTiled(tq.Storage, cache.Keys.Storage, cache.Values.Storage, at.Storage, y.Storage, null, heads, rowsPerHead, steps, capacity, dim, scale,
+                        variant);
+                }
+                else
+                {
+                    backend.AttentionDecode(tq.Storage, cache.Keys.Storage, cache.Values.Storage, at.Storage, y.Storage, heads, rowsPerHead, steps, capacity, dim, scale,
+                        variant);
+                }
+
+                return y.ToArray();
+            }
+
+            string what = $"{(prompt ? "prompt" : "decoding")}, head size {dim}, {heads} heads × {rowsPerHead} rows, {steps} step(s), position {before}, capacity {capacity}"
+                          + (window > 0 ? $", window {window}, soft-cap {cap}" : "");
+            float[] got = Attend(), again = Attend(), unwidened;
+            CpuRetimes.WidenHidden = true;
+            try
+            {
+                unwidened = Attend();
+            }
+            finally
+            {
+                CpuRetimes.WidenHidden = false;
+            }
+
+            Check(got.AsSpan().SequenceEqual(again), $"{what}: the same bits run again");
+            Check(got.AsSpan().SequenceEqual(unwidened), $"{what}: the rows widened once a call give the bits of every unit's own read");
+            double own = RelativeRms(got, Reference(q, Halved(k), Halved(v), heads, rowsPerHead, steps, before, dim, scale, window, cap));
+            Check(own <= 1e-6, $"{what}: {own:E2} from the float64 reference over the cache as stored");
+            most = Math.Max(most, own);
+            cases++;
+        }
+
+        Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"  {cases} float16 cache cases: at most {most:E2} of the rms from the float64 reference (bound 1e-6)"));
     }
 
     internal const string KeyValuePluginName = "test-kv-scaled";

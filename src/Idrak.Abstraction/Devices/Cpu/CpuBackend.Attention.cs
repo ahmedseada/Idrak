@@ -373,9 +373,97 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
                 return;
             }
 
+            // A typed cache many units of a head read (a prompt's rows, or their pairs): the rows the call reads widened once into
+            // floats (WidenedRows), not again by every unit; the same floats, the same bits. IDRAK_CPU_HIDE=kv.widen: every
+            // unit's own read, as before.
+            int unitsOfHead = paired > 0 ? paired : rowsPerHead;
+            if (at is null && views is null && (keyRows.Typed || valueRows.Typed) && unitsOfHead > 1 && !CpuRetimes.WidenHidden
+                && Widened(keys, values, pk, pv, (int)start, heads, steps, capacity, dim, variant) is var (wide, lo, span) && wide is not null)
+            {
+                try
+                {
+                    fixed (float* pw = wide)
+                    {
+                        long half = (long)heads * span * dim;
+                        float* wk = keyRows.Typed ? pw : null, wv = valueRows.Typed ? pw + half : null;
+                        long shift = -(long)lo * dim;
+                        var wideKeys = wk is null ? keyRows : new RowsIn(default, wk, shift);
+                        var wideValues = wv is null ? valueRows : new RowsIn(default, wv, shift);
+                        long keyHead = wk is null ? (long)capacity * dim : (long)span * dim, valueHead = wv is null ? (long)capacity * dim : (long)span * dim;
+                        var steps2 = new HeadSteps((long)rowsPerHead * dim, dim, keyHead, dim, valueHead, dim);
+                        var wideKernel = new CausalRows(rowsOfQ, wideKeys, wideValues, py, pl, (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default,
+                            false, 1, steps2, paired);
+                        Rows(operation, wideKernel, paired > 0 ? heads * paired : rows, dim * Math.Min(capacity, (int)start + steps), paired > 0 ? 4 : 2);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(wide);
+                }
+
+                return;
+            }
+
             var kernel = new CausalRows(rowsOfQ, keyRows, valueRows, py, pl, (int)start, rowsPerHead, steps, capacity, dim, scale, variant, rows, default, false, 1, layout,
                 paired);
             Rows(operation, kernel, paired > 0 ? heads * paired : rows, dim * Math.Min(capacity, (int)start + steps), paired > 0 ? 4 : 2);
+        }
+    }
+
+    // The most floats WidenedRows holds (keys and values): past it a call reads the typed cache through its type as before.
+    private const long WidenedMost = 1L << 24;
+
+    // The typed keys' and values' rows a call reads, [lo, end) of every head (lo its rows' earliest window start, end its
+    // last step's), widened into pooled floats once: heads · span · dim keys (where typed), then as many values, each read
+    // through its type (ReadRange, the same floats every unit's own read gives) in parallel blocks of WidenBlock rows. Null
+    // where they would pass WidenedMost or a typed row is not whole units of the type.
+    private static (float[]? Wide, int Lo, int Span) Widened(Storage keys, Storage values, float* pk, float* pv, int position, int heads, int steps, int capacity,
+        int dim, AttentionVariant variant)
+    {
+        int end = Math.Min(capacity, position + steps), lo = Math.Max(0, variant.Start(Math.Min(capacity, position + 1))), span = end - lo;
+        long half = (long)heads * span * dim;
+        bool typedKeys = keys.Typed, typedValues = values.Typed;
+        if (span <= 0 || 2 * half > WidenedMost || typedKeys && dim % Math.Max(1, keys.Type.Description.UnitValues) != 0
+            || typedValues && dim % Math.Max(1, values.Type.Description.UnitValues) != 0)
+        {
+            return (null, 0, 0);
+        }
+
+        var wide = ArrayPool<float>.Shared.Rent((int)(2 * half));
+        fixed (float* pw = wide)
+        {
+            // Its blocks over the threads by the parallel loop itself: a type's read has no vector width for a lane site to measure.
+            int blocks = (span + WidenBlock - 1) / WidenBlock, units = heads * blocks * 2;
+            var body = new WidenedRows(typedKeys ? keys.Type : null, typedValues ? values.Type : null, pk, pv, pw, pw + half, capacity, lo, span, dim, blocks);
+            CpuRanges.Run(units, 1, units, ComputeResources.MaxCpuThreads, ref body);
+        }
+
+        return (wide, lo, span);
+    }
+
+    // The rows a block of Widened's.
+    private const int WidenBlock = 64;
+
+    // Widened's units: unit u a (part: keys, then values; head; block of WidenBlock rows) read through its type into the
+    // floats, head h's row c at (h · span + c - lo) · dim (a part not typed: nothing).
+    private readonly struct WidenedRows(IElementType? keyType, IElementType? valueType, float* keys, float* values, float* wideKeys, float* wideValues, int capacity,
+        int lo, int span, int dim, int blocks) : IRangeBody
+    {
+        public void Run(int first, int last, CpuWorker worker)
+        {
+            for (int unit = first; unit < last; unit++)
+            {
+                int b = unit % blocks, part = unit / blocks % 2, h = unit / blocks / 2;
+                var type = part == 0 ? keyType : valueType;
+                if (type is null)
+                {
+                    continue;
+                }
+
+                int row = b * WidenBlock, count = Math.Min(WidenBlock, span - row);
+                float* into = (part == 0 ? wideKeys : wideValues) + ((long)h * span + row) * dim;
+                ReadRange(type, part == 0 ? keys : values, ((long)h * capacity + lo + row) * dim, count * dim, into, null);
+            }
         }
     }
 
