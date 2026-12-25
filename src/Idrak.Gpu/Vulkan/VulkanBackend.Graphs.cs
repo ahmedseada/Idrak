@@ -197,10 +197,13 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
             }
 
             var commands = Record([], 0);                                  // begins the batch when needed
+            int timed = ProfileReplayBegins(commands);                         // IDRAK_VULKAN_PROFILE_REPLAYS
             fixed (IntPtr* recorded = graph.Commands)
             {
                 vkCmdExecuteCommands(commands, (uint)graph.Commands.Length, recorded);
             }
+
+            ProfileReplayEnds(commands, timed, graph.Count);
 
             graph.LastReplay = _recording;
 
