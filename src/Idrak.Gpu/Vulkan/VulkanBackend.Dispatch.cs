@@ -838,12 +838,18 @@ internal sealed unsafe partial class VulkanBackend : IVulkanKernelDispatcher
     // and the pipeline published under _gate again: where two threads raced to build it, the first published is kept and
     // the other's destroyed (it was never recorded). A caller holding _gate (a probe, or a dispatch whose pipeline was
     // destroyed since it asked) builds it under the gate, as before. `asked`: who asked for it, for the queue's trace (null:
-    // the caller's frames).
-    private Pipeline PipelineOf(VulkanKernel kernel, string? asked = null)
+    // the caller's frames). A kernel being built ahead of its prompt's measurement (VulkanBackend.PromptAhead.cs) is waited
+    // for, not built again, outside the gate; `ahead`: the build ahead itself.
+    private Pipeline PipelineOf(VulkanKernel kernel, string? asked = null, bool ahead = false)
     {
         if (Built(kernel) is { } known)
         {
             return known;
+        }
+
+        if (!ahead && WaitBuildAhead(kernel) && Built(kernel) is { } builtAhead)
+        {
+            return builtAhead;
         }
 
         ThrowIfRefused(kernel);                                                // asked once per process (VulkanBackend.Refusals.cs)

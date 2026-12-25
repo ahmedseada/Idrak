@@ -85,6 +85,9 @@ internal abstract partial class Tests
         var each = VulkanHide.Parse("SETTLE.EACH");
         Check(each.SettleEach && !VulkanHide.None.SettleEach && !each.SettleAlways && each.Hidden == VulkanFeatures.None && each.Said == "no settle.each"
               && device13.Lower(each).Features == full, "settle.each: the warm-up as before, read in any case, no feature hidden");
+        var load = VulkanHide.Parse("prebuild.load");
+        Check(load.LoadBuildsHidden && !VulkanHide.None.LoadBuildsHidden && !load.BuildsInFirstRuns && load.Hidden == VulkanFeatures.None
+              && load.Said == "no prebuild.load" && device13.Lower(load).Features == full, "prebuild.load: the stored types' prompt kernels built only inside their measurement, no feature hidden");
         var sizesAll = VulkanHide.Parse("subgroup.all");
         Check(sizesAll.SubgroupSizesAll && !VulkanHide.None.SubgroupSizesAll && !sizesAll.SettleEach && sizesAll.Hidden == VulkanFeatures.None
               && sizesAll.Said == "no subgroup.all" && device13.Lower(sizesAll).Features == full, "subgroup.all: a one-size device measures its kernels' size, no feature hidden");

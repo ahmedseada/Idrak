@@ -199,6 +199,7 @@ internal abstract partial class Tests
     [
         ("vulkan described: a prompt lane whose pipeline the driver refuses (the wide int8 lane, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the prompt measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each product within float32's rounding of float64's, nothing thrown, the refusal named", VulkanRefusedWideLane),
         ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
+        ("vulkan described: a stored weight placed on the device (Backend.StoredPlaced) builds its type's prompt candidates' kernels ahead, only kernels its prompt measurement's runs then dispatch, none built again by the measurement; nothing ahead inside a span that holds the measurements or with IDRAK_VULKAN_HIDE=prebuild.load; the product within float32's rounding of float64's", VulkanPromptAhead),
         ("vulkan described: a prompt measurement leaves out the splits of k whose partial sums pass the room the device has (VulkanBackend.KeepWithinRoom: a split's partial sums with what the measurement holds, against the memory budget less the reserve): those that fit kept in order, the first (the whole of k) always", d => { CpuOnly(d); PromptSplitsWithinRoom(); }),
         ("vulkan described: on a device whose storages are mapped into the process, a prompt measurement bounds its room by the host's too (CpuBackend.HostAvailable less the reserve): with the host short its splits of k are left out (fewer candidates timed), with the host's own reading they are timed; the results agree with the CPU either way", PromptSplitsWithinHostRoom),
         ("vulkan described: on a host of little room (a small machine's, CpuBackend.HostAvailableForTests), a large prompt product's measurement leaves out the splits whose partial sums with the measurement's own holdings pass the room, and the device memory it takes stays within it", PromptMeasurementWithinHostRoom),
@@ -595,6 +596,121 @@ internal abstract partial class Tests
         finally
         {
             VulkanBackend.BuildsInFirstRuns = inRuns;
+            VulkanBackend.UseDefaultTuningCacheFile();
+            backend.Dispose();
+        }
+    }
+
+    // A fresh backend of the device: a stored Q4_K weight placed (StoredPlaced, as Tensor.Stored calls it) builds nothing
+    // ahead with prebuild.load hidden or inside a span holding the measurements, then, placed again, its type's prompt
+    // candidates' kernels ahead (counted); the prompt measurement that follows dispatches every kernel built ahead and builds
+    // none of them again, the product within float32's rounding of float64's over the CPU's read of the weight.
+    internal static void VulkanPromptAhead(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"Vulkan's own builds (not on {device})");
+            return;
+        }
+
+        bool ahead = VulkanBackend.BuildsAhead;
+        var backend = VulkanBackend.CreateSeparate(device.Ordinal, preferMapped: true);
+        var random = new Random(59);
+        try
+        {
+            VulkanBackend.TuningCacheFile = null;                              // no choice read or written
+            var type = Idrak.Types.Q4_K.Type;
+            if (backend.ReaderOf(type.Description) is null)
+            {
+                Skip($"{device}: no Q4_K reader here");
+                return;
+            }
+
+            const int M = 16, N = 64, K = 512;
+            var values = Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            long bytes = type.ByteCount((long)N * K);
+            var stored = new byte[(bytes + 3) / 4 * 4];
+            type.Write(values, stored.AsSpan(0, (int)bytes));
+            var x = Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1)).ToArray();
+            var w = new double[(long)N * K];
+            type.Read(stored.AsSpan(0, (int)bytes), w);
+            var (want, magnitude) = (new double[M * N], new double[M * N]);
+            for (int r = 0; r < M; r++)
+            {
+                for (int c = 0; c < N; c++)
+                {
+                    for (int j = 0; j < K; j++)
+                    {
+                        double term = (double)x[r * K + j] * w[(long)c * K + j];
+                        want[r * N + c] += term;
+                        magnitude[r * N + c] += Math.Abs(term);
+                    }
+                }
+            }
+
+            backend.ForgetTuning();
+            var weight = backend.Allocate(type, (long)N * K, zeroed: false);
+            var xs = backend.Allocate(M * K, zeroed: false);
+            var y = backend.Allocate(M * N, zeroed: true);
+            try
+            {
+                backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), weight);
+                backend.Upload(x, xs);
+                VulkanBackend.BuildsAhead = false;
+                backend.StoredPlaced(weight, [N, K]);
+                using (backend.HoldMeasurements())
+                {
+                    VulkanBackend.BuildsAhead = true;
+                    backend.StoredPlaced(weight, [N, K]);
+                }
+
+                backend.WaitBuildsAheadForTests();
+                Check(backend.PipelinesBuiltAhead == 0, $"{device}: nothing built ahead with prebuild.load hidden or inside a hold ({backend.PipelinesBuiltAhead})");
+
+                int before = backend.BuiltKernelsForTests.Count;
+                backend.StoredPlaced(weight, [N, K]);
+                backend.WaitBuildsAheadForTests();
+                string[] builtAhead = [.. backend.BuiltKernelsForTests.Skip(before)];
+                Check(backend.PipelinesBuiltAhead >= 2 && builtAhead.Length == backend.PipelinesBuiltAhead,
+                    $"{device}: the prompt candidates' kernels built ahead ({backend.PipelinesBuiltAhead}: {string.Join(", ", builtAhead)})");
+
+                int afterAhead = backend.BuiltKernelsForTests.Count;
+                long measured = backend.Measurements;
+                var dispatched = new List<string>();
+                backend.DispatchedKernel = name =>
+                {
+                    lock (dispatched)
+                    {
+                        dispatched.Add(name);
+                    }
+                };
+                backend.StoredMatMul(xs, weight, y, M, N, K);
+                backend.DispatchedKernel = null;
+                var got = new float[M * N];
+                backend.Download(y, got);
+                string[] builtAfter = [.. backend.BuiltKernelsForTests.Skip(afterAhead)];
+                Check(backend.Measurements > measured, $"{device}: the prompt shape was measured");
+                Check(builtAhead.All(dispatched.Contains), $"{device}: every kernel built ahead dispatched by the measurement's runs ({string.Join(", ", builtAhead.Where(n => !dispatched.Contains(n)))} not)");
+                Check(!builtAfter.Any(builtAhead.Contains), $"{device}: none built again by the measurement ({string.Join(", ", builtAfter.Where(builtAhead.Contains))})");
+                double worst = 0;
+                for (int i = 0; i < got.Length; i++)
+                {
+                    worst = Math.Max(worst, Math.Abs(got[i] - want[i]) / (magnitude[i] + 1e-30));
+                }
+
+                Check(worst <= 1e-3, $"{device}: the product within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+                Console.WriteLine($"    {device} {type.Name}: {builtAhead.Length} pipelines built ahead, {builtAfter.Length} by the measurement");
+            }
+            finally
+            {
+                weight.Release();
+                xs.Release();
+                y.Release();
+            }
+        }
+        finally
+        {
+            VulkanBackend.BuildsAhead = ahead;
             VulkanBackend.UseDefaultTuningCacheFile();
             backend.Dispose();
         }

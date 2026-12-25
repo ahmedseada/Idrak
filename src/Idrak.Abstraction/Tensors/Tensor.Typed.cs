@@ -231,6 +231,7 @@ public sealed partial class Tensor
                 }
             }
 
+            device.Backend.StoredPlaced(storage, shape);                     // a backend may build the type's kernels ahead
             return new Tensor(shape.ToArray(), storage, device, track: false);
         }
         catch

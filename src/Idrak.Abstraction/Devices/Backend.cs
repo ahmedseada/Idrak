@@ -1269,6 +1269,16 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     internal virtual long ReleaseUnheld() => 0;
 
     /// <summary>
+    /// A stored tensor of <paramref name="shape"/> was placed on this device (Tensor.Stored: a weight as its checkpoint
+    /// stores it, <paramref name="stored"/> its storage): a backend whose products of stored weights build kernels per type
+    /// may start building those a prompt's measurement will ask for ahead of it (VulkanBackend.PromptAhead.cs). Called for
+    /// every stored tensor; nothing by default.
+    /// </summary>
+    internal virtual void StoredPlaced(Storage stored, ReadOnlySpan<int> shape)
+    {
+    }
+
+    /// <summary>
     /// Writes what the device keeps for later processes and has not written yet (Vulkan's pipeline cache), reporting it as it
     /// does when it writes on its own (<see cref="ComputeResources.FlushCaches"/>); nothing on a device that keeps nothing so.
     /// Never throws: what it cannot write stays in memory.
