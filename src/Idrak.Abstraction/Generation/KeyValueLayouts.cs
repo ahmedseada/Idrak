@@ -386,21 +386,24 @@ public static class KeyValueLayouts
 
     /// <summary>
     /// Rounds float32 keys or values into <paramref name="row"/>'s stored rows, whole units of it, as every device's cache
-    /// write does (each row once, the same bytes on every device): a row of integer codes with a scale (float32 or float16)
-    /// over each group of the row's values (a group the row: int8's row, <see cref="IElementType.ForRow"/>; a group of
-    /// <see cref="Int8Group"/>: the int8 layout's, <see cref="Types.GroupScale"/>) by the group's largest magnitude, its scale
-    /// that over the largest code (127 for int8) rounded to the scale's type, the nearest with a tie to the even one, and
-    /// each code the nearest to the value over the scale as stored, a tie to the even code, within the largest (a group of
-    /// zeros: scale and codes 0); a per-element type to its nearest number, a tie to the even code (its own writer, as
-    /// <see cref="IElementType.Write(ReadOnlySpan{float}, Span{byte})"/>). The type's own writer of a scaled block searches
-    /// its scale by squared error, which a cache written every step does not pay for.
+    /// write does (each row once, the same bytes on every device): an int8 layout's row, int8 codes with a scale over each
+    /// group of the row's values (a group the row, a float32 scale: int8row's, I8's <see cref="IElementType.ForRow"/>; a
+    /// group of <see cref="Int8Group"/>: the int8 layout's, <see cref="Types.GroupScale"/> of I8, float32 scales or a
+    /// layout's float16 ones), by the group's largest magnitude, its scale that over the largest code (127) rounded to the
+    /// scale's type, the nearest with a tie to the even one, and each code the nearest to the value over the scale as
+    /// stored, a tie to the even code, within the largest (a group of zeros: scale and codes 0); any other type by its own
+    /// writer (as
+    /// <see cref="IElementType.Write(ReadOnlySpan{float}, Span{byte})"/>: a per-element type to its nearest number, a tie to
+    /// the even code; a stored block type such as q8_0 as its type writes it, even where its description reads as an int8
+    /// row with a scale). The type's own writer of a scaled block searches its scale by squared error, which a cache written
+    /// every step does not pay for.
     /// </summary>
     /// <exception cref="ArgumentException">The values are not whole units, or the bytes too few.</exception>
     public static void RoundRows(IElementType row, ReadOnlySpan<float> values, Span<byte> stored)
     {
         ArgumentNullException.ThrowIfNull(row);
         var d = row.Description;
-        if (ScaledRow(d) is not var (scaleOffset, codeOffset, codeBytes, group, half))
+        if (ScaledRow(row) is not var (scaleOffset, codeOffset, codeBytes, group, half))
         {
             if (!HalvesWritten(row, values, stored))
             {
@@ -455,10 +458,19 @@ public static class KeyValueLayouts
         }
     }
 
+    // The int8 layouts' own rows, as ScaledRow reads their descriptions: int8 codes after a scale per group of the row's
+    // values (Types.GroupScale of I8: the int8 layout's, its float32 scales, or a layout of its float16 ones) or one float32
+    // scale over the row (Types.RowScale of I8, I8's ForRow: int8row's); null for any other type, whose rows its own writer
+    // writes (a stored type such as q8_0 keeps its type's bytes even where its description reads as such a row).
+    internal static (int Scale, int Codes, int CodeBytes, int Group, bool Half)? ScaledRow(IElementType row) =>
+        row is Types.GroupScale { Element: var grouped } && grouped.Description == Types.I8.Type.Description
+            || row is Types.RowScale { Element: var whole } && whole.Description == Types.I8.Type.Description
+            ? ScaledRow(row.Description) : null;
+
     // A row of signed integer codes of whole bytes in one plane after its scales, one float32 or float16 scale over each
     // group of the row's values (no minimum, sum, offset or code group): the first scale's byte, the first code's byte, a
     // code's bytes, the values a scale covers and whether the scales are float16; null for another description.
-    internal static (int Scale, int Codes, int CodeBytes, int Group, bool Half)? ScaledRow(TypeDescription d) =>
+    private static (int Scale, int Codes, int CodeBytes, int Group, bool Half)? ScaledRow(TypeDescription d) =>
         d is { Scales: [{ Type: { Kind: NumberKind.Float, Signed: true, Subnormals: true, Specials: FloatSpecials.Ieee } scaleType, Pieces: null, Bias: 0 } scale],
                 Mins: null or [], Sums: null or [], Code: { Kind: NumberKind.Integer, Signed: true, Bits: var bits }, CodeOffset: 0, Group: 1,
                 Planes: [{ Group: 1, Stride: 0, Stream: false, Places: null, Radix: 0 } plane] }

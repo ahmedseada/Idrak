@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("kv stored: the layers attend over a stored cache, token by token and a prompt at once, as over a float32 cache within its rounding: the multi-head attention layer, a decoder (windows and caps through the kernels and the composed path, an image block), a position bias", KeyValueStoredLayers),
         ("kv stored: the built-in names (float32, float16, int8, bfloat16, int8row, auto) and IDRAK_KV_CACHE_TYPE's default layout; the cache's rounding of a row and of a row of groups; a cache's rows are whole words; a device that holds no such cache refuses it when its format is chosen and when a cache is made, naming why", KeyValueStoredNames),
         ("kv stored: the fused heads' pass (Backend.NormRopeHeads: norms, rotation, the heads' layout) writes the keys and values into a cache of stored rows, each row bit for bit as KeyValueLayouts.RoundRows rounds the same pass's float32 keys and values, its queries the same bits, the slots it does not write left zero; the CPU, CUDA, Vulkan and HIP fuse it", KeyValueStoredFused),
+        ("kv stored: RoundRows rounds only the built-in int8 layouts' rows by their scales (int8's a float32 scale per 32 values, int8row's one a row), bit for bit by the rule; every built-in type (q8_0, q8_1, q8_k among them), int16's rows written by their own writers, their types' bytes", KeyValueRoundRowsTypes),
     ];
 
     // The small decoder with a head size of 8: an int8 row (its scale and 8 codes) and a bfloat16 row are whole words.
@@ -155,6 +156,93 @@ internal abstract partial class Tests
         }
 
         lines.Add($"{layout.Name} dim {dim}: the write's rows bit for bit");
+    }
+
+    // KeyValueLayouts.RoundRows' own rounding takes only the int8 layouts' rows (int8: a float32 scale per 32 values,
+    // GroupScale of I8; int8row: one a row, I8's ForRow), bit for bit by the rule written again here (float16 group
+    // scales: KeyValueStoredNames); every built-in type (q8_0, q8_1 and q8_k among them) and int16's rows are written by
+    // their own writers, the bytes their types' (a stored type's shape that reads as an int8 row with scales does not make it one).
+    internal static void KeyValueRoundRowsTypes(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            Skip($"the host's rounding of a cache's rows (not on {device})");
+            return;
+        }
+
+        var random = new Random(41);
+        int checkedTypes = 0;
+        var names = BuiltInTypes.All.Types.Select(t => t.Name).ToHashSet();
+        Check(names.Contains("q8_0") && names.Contains("q8_1") && names.Contains("q8_k"), $"the built-in types include q8_0, q8_1 and q8_k: {string.Join(", ", names)}");
+        IElementType[] others = [Idrak.Abstraction.Types.I16.Type.ForRow(128)];
+        foreach (var type in BuiltInTypes.All.Types.Concat(others))
+        {
+            int unit = Math.Max(1, type.Description.UnitValues), n = unit * Math.Max(1, 256 / unit);
+            float[] values = Spread(random, n, 3f);
+            byte[]? own = null, rounded = null;
+            string? ownFailure = null, roundedFailure = null;
+            try
+            {
+                own = new byte[type.ByteCount(n)];
+                type.Write(values, own);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException or OverflowException)
+            {
+                ownFailure = e.GetType().Name;
+            }
+
+            try
+            {
+                rounded = new byte[type.ByteCount(n)];
+                KeyValueLayouts.RoundRows(type, values, rounded);
+            }
+            catch (Exception e) when (e is NotSupportedException or ArgumentException or OverflowException)
+            {
+                roundedFailure = e.GetType().Name;
+            }
+
+            Check(ownFailure == roundedFailure && (ownFailure is not null || own.AsSpan().SequenceEqual(rounded)),
+                $"{type.Name}: RoundRows writes its rows as its own writer does ({ownFailure ?? "written"}; {roundedFailure ?? "rounded"})");
+            checkedTypes++;
+        }
+
+        // The int8 layouts' own rows: each group's largest magnitude over 127 its float32 scale (the scales first), each code
+        // the nearest to the value over the scale, a tie to even, within ±127 (the codes from the first word after them).
+        foreach (var (name, group) in new[] { ("int8", KeyValueLayouts.Int8Group), ("int8row", 128) })
+        {
+            var row = ((IStoredKeyValueLayout)KeyValueLayouts.Of(name)).StoredRow(128, device)!;
+            int scales = 128 / group, codesAt = 4 * scales, rowBytes = codesAt + 128;
+            Check(row.ByteCount(128) == rowBytes, $"{name}: a row of 128 values takes {row.ByteCount(128)} bytes, expected {rowBytes}");
+            float[] values = Spread(random, 3 * 128, 3f);
+            values[5] = 0f;
+            Array.Clear(values, 128, group);                                   // a group of zeros: scale and codes 0
+            var expected = new byte[3 * rowBytes];
+            for (int r = 0; r < 3; r++)
+            {
+                for (int g = 0; g < scales; g++)
+                {
+                    float extreme = 0f;
+                    for (int i = 0; i < group; i++)
+                    {
+                        extreme = MathF.Max(extreme, MathF.Abs(values[r * 128 + g * group + i]));
+                    }
+
+                    float scale = extreme / 127;
+                    System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(expected.AsSpan(r * rowBytes + 4 * g), scale);
+                    for (int i = 0; i < group; i++)
+                    {
+                        int code = scale == 0f ? 0 : (int)Math.Clamp(MathF.Round(values[r * 128 + g * group + i] / scale, MidpointRounding.ToEven), -127, 127);
+                        expected[r * rowBytes + codesAt + g * group + i] = (byte)(sbyte)code;
+                    }
+                }
+            }
+
+            var stored = new byte[3 * rowBytes];
+            KeyValueLayouts.RoundRows(row, values, stored);
+            Check(stored.AsSpan().SequenceEqual(expected), $"{name}: RoundRows rounds the layout's rows by their scales (a float32 scale per {group} values), bit for bit");
+        }
+
+        Console.WriteLine($"  {checkedTypes} types written as their own writers write them; the int8 and int8row layouts' rows by their scales");
     }
 
     // The fused heads' pass into each stored cache the device holds: 3 steps at slot 4 of 9, four query heads over two
