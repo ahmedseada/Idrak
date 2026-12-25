@@ -23,6 +23,7 @@ internal abstract partial class Tests
         ("tuning: the Vulkan kernel generators' digest in the kernel choices' prefix (VulkanBackend.GeneratorDigest: 16 hex digits, the same in every call, another set of generators another), and the shared cache file keeps a device's kernel choices for IDRAK_VULKAN_TUNING_KEEP builds (the running build's and the newest others by their latest line; lines from before fingerprints count as one build), other devices' lines and the runtime's choices as they are", TuneVulkanBuilds),
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
+        ("tuning: a few rows' stored product takes a measured neighbour's choice (CudaBackend.FewRowsWithin: the counts of 2 to 8 rows within ComputeResources.TuningNeighbourOctaves, the nearest first, one row neither lending nor borrowing, none at a reach of 0); IDRAK_CUDA_HIDE's rows.lend read by its name alone", TuneFewRowsLend),
         ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
         ("tuning: a tie the pass or step cannot tell apart or cannot time ends in bounded time: lanes equal by construction decided over their samples; a set whose samples are all taken but never timed decided with what it has (TieRetime.Exhausted), not held for good; one no pass can time (the CPU's, used only on threads whose pass is not timed) closed on its measurement's winner at the pass's end, its choice kept and no fill held open; a pass's or a decoding step's tie undecided past ComputeResources.RetimeLimit (IDRAK_RETIME_LIMIT_S) closed on its first lane", TuneTiesBounded),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
@@ -1419,6 +1420,26 @@ internal abstract partial class Tests
         var own = limits.Lower("sizes.wide");
         Check(own.WideOwnSizes && !own.SizesJoint && !own.SizesEachRows && own.Lowered == "no sizes.wide", $"sizes.wide read by its name alone: {own.Lowered}");
         Check(!limits.WideOwnSizes && !limits.Lower("sizes.joint").WideOwnSizes, "no sizes.wide: the wide form measured once at the winner's split");
+    }
+
+    // Pure (no device): the counts of rows a few rows' stored product may take a measured choice from (CudaBackend.FewRowsWithin).
+    internal static void TuneFewRowsLend(Device device)
+    {
+        CpuOnly(device);
+        static int[] Within(int rows, double reach)
+        {
+            var into = new int[8];
+            return into[..CudaBackend.FewRowsWithin(rows, reach, into)];
+        }
+
+        Check(Within(3, 1).SequenceEqual([4, 2, 5, 6]), $"3 rows within an octave, the nearest first: {string.Join(" ", Within(3, 1))}");
+        Check(Within(8, 1).SequenceEqual([7, 6, 5, 4]) && Within(2, 1).SequenceEqual([3, 4]), $"8 rows: {string.Join(" ", Within(8, 1))}; 2 rows: {string.Join(" ", Within(2, 1))}");
+        Check(Within(1, 1).Length == 0 && Within(4, 0).Length == 0 && !Within(2, 1).Contains(1), "one row neither lends nor borrows; a reach of 0 lends none");
+
+        var limits = CudaLimitFixtures.Documented(8, 6, 30);
+        var own = limits.Lower("rows.lend");
+        Check(own.FewRowsOwn && !own.SizesEachRows && !own.WideOwnSizes && own.Lowered == "no rows.lend", $"rows.lend read by its name alone: {own.Lowered}");
+        Check(!limits.FewRowsOwn && limits.Lower("ROWS.LEND").FewRowsOwn, "no rows.lend: a count no measurement reached takes its neighbour's; the name in any case");
     }
 
     // Pure (no device): the warm-up a CUDA replayed measurement takes before its timings (CudaBackend.ReplayWarm).

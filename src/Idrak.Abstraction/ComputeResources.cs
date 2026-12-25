@@ -241,7 +241,8 @@ public static class ComputeResources
     /// of the nearest measured class of the same shape within this distance instead of measuring its own. Training on
     /// utterances or images of varied lengths lands in a new class with nearly every batch, and each class measured costs
     /// every such shape of the model once (seconds a class on a large batch), while within an octave the fastest choice is
-    /// nearly always the same. 1 by default; 0 measures every class. IDRAK_TUNE_NEIGHBOUR_OCTAVES sets it.
+    /// nearly always the same. CUDA's stored products of a few rows (2 to 8) take a measured neighbouring count's choice so
+    /// too: a mixture's experts are routed every count of rows. 1 by default; 0 measures every class. IDRAK_TUNE_NEIGHBOUR_OCTAVES sets it.
     /// </summary>
     public static double TuningNeighbourOctaves
     {

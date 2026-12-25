@@ -455,6 +455,11 @@ internal sealed unsafe partial class CudaBackend
             return NearestRowsLocked(key, candidates, reach * widen, out value);
         }
 
+        if (key.Op == TuneOp.ProductRoute && key.A > 1 && key.A <= PtxKernels.TypedGemvRows[^1] && !_limits.FewRowsOwn)
+        {
+            return NearestFewRowsLocked(key, candidates, reach, out value);
+        }
+
         if (reach <= 0 || key.Op is not (TuneOp.Convolution or TuneOp.FloatTile or TuneOp.AttentionPath))
         {
             return false;
@@ -549,6 +554,68 @@ internal sealed unsafe partial class CudaBackend
         }
 
         return best <= reach;
+    }
+
+    /// <summary>
+    /// A few rows' stored product's choice (its route, a lane's sizes, its split: every ProductRoute key whose rows, A, are
+    /// 2 to TypedGemvRows' last) from the nearest count of rows of the same key measured (or stored) within
+    /// <paramref name="reach"/> octaves (ComputeResources.TuningNeighbourOctaves), among counts of 2 and more: a mixture's
+    /// experts are routed every count of rows from 1 up, and each count's route measured its lanes' sizes for itself, a
+    /// hundred measurements a count. One row (a decoding step's) is always measured for itself and lends to none. False
+    /// where no such count is measured, the reach is 0, or its choice is not a candidate here. IDRAK_CUDA_HIDE's rows.lend
+    /// measures every count (as before).
+    /// </summary>
+    private bool NearestFewRowsLocked(TuneKey key, ReadOnlySpan<int> candidates, double reach, out int value)
+    {
+        value = 0;
+        Span<int> near = stackalloc int[PtxKernels.TypedGemvRows[^1]];
+        foreach (int rows in near[..FewRowsWithin(key.A, reach, near)])
+        {
+            var neighbour = key with { A = rows };
+            if ((OwnLocked(neighbour, out int stored) || (_persisted?.TryGetValue(neighbour, out stored) ?? false))
+                && RecordValue(stored) is int choice && candidates.Contains(choice))   // a tie the pass re-times: its value now
+            {
+                value = choice;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The counts of rows a few rows' key of <paramref name="rows"/> may take a measured choice from (NearestFewRowsLocked):
+    /// 2 to TypedGemvRows' last, not <paramref name="rows"/> itself, within <paramref name="reach"/> octaves of it, the
+    /// nearest first (the fewer rows first among equals), into <paramref name="into"/>; their count. None for one row or a
+    /// reach of 0.
+    /// </summary>
+    internal static int FewRowsWithin(int rows, double reach, Span<int> into)
+    {
+        int count = 0;
+        if (rows < 2 || !(reach > 0))
+        {
+            return 0;
+        }
+
+        for (int r = 2; r <= PtxKernels.TypedGemvRows[^1]; r++)
+        {
+            double distance = Math.Abs(Math.Log2(r / (double)rows));
+            if (r == rows || distance > reach)
+            {
+                continue;
+            }
+
+            int at = count++;
+            while (at > 0 && Math.Abs(Math.Log2(into[at - 1] / (double)rows)) > distance)
+            {
+                into[at] = into[at - 1];
+                at--;
+            }
+
+            into[at] = r;
+        }
+
+        return count;
     }
 
     // Keeps `chosen` for `key` as this backend's own choice without a measurement of its key (another measurement made it: a

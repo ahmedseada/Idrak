@@ -123,6 +123,13 @@ internal sealed record CudaDeviceLimits
     public bool SizesEachRows { get; init; }
 
     /// <summary>
+    /// IDRAK_CUDA_HIDE's "rows.lend": every few row count of a stored product (2 to TypedGemvRows' last) measures its own
+    /// route and sizes (as before), where otherwise a count no measurement has reached takes the nearest measured count's
+    /// within ComputeResources.TuningNeighbourOctaves (CudaBackend.Tuning.cs: NearestFewRowsLocked).
+    /// </summary>
+    public bool FewRowsOwn { get; init; }
+
+    /// <summary>
     /// IDRAK_CUDA_HIDE's "sizes.joint": a rows product's lanes and warps are measured together, every pair (as before),
     /// where otherwise in two steps (CudaBackend.Typed.cs: TwoSteps).
     /// </summary>
@@ -317,7 +324,7 @@ internal sealed record CudaDeviceLimits
         }
 
         int capability = ComputeCapability, ptx = PtxVersion;
-        bool plainOnly = false, loopFirst = false, retimeTogether = false, groupRefuses = false, sizesAlone = false, sizesEach = false, sizesJoint = false, wideOwn = false, replayAlone = false, passSegments = false, settleEach = false;
+        bool plainOnly = false, loopFirst = false, retimeTogether = false, groupRefuses = false, sizesAlone = false, sizesEach = false, sizesJoint = false, wideOwn = false, replayAlone = false, passSegments = false, settleEach = false, fewOwn = false;
         var features = Features;
         var said = new List<string>();
         foreach (var name in hide.Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries))
@@ -360,7 +367,7 @@ internal sealed record CudaDeviceLimits
             // measures by the count itself, as they were keyed before).
             bool Is(string way) => string.Equals(name, way, StringComparison.OrdinalIgnoreCase);
             if (Is("loop.first") || Is("retime.alone") || Is("group.each") || Is("sizes.whole") || Is("sizes.each") || Is("sizes.joint") || Is("retime.replay")
-                || Is("retime.passes") || Is("sizes.wide") || Is("settle.each"))
+                || Is("retime.passes") || Is("sizes.wide") || Is("settle.each") || Is("rows.lend"))
             {
                 loopFirst |= Is("loop.first");
                 retimeTogether |= Is("retime.alone");
@@ -372,6 +379,7 @@ internal sealed record CudaDeviceLimits
                 sizesJoint |= Is("sizes.joint");
                 wideOwn |= Is("sizes.wide");
                 settleEach |= Is("settle.each");
+                fewOwn |= Is("rows.lend");
                 said.Add("no " + name.ToLowerInvariant());
                 continue;
             }
@@ -387,7 +395,7 @@ internal sealed record CudaDeviceLimits
 
             if (at < 0)
             {
-                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))}, loop.first, retime.alone, group.each, sizes.whole, sizes.each, sizes.joint, sizes.wide, retime.replay, retime.passes, settle.each)");
+                throw new CudaException($"{HideVariable}: unknown '{name}' (known: compute=X.Y, ptx=X.Y, plain, {string.Join(", ", FeatureNames.Select(f => f.Name))}, loop.first, retime.alone, group.each, sizes.whole, sizes.each, sizes.joint, sizes.wide, retime.replay, retime.passes, settle.each, rows.lend)");
             }
 
             features &= ~FeatureNames[at].Feature;
@@ -404,7 +412,7 @@ internal sealed record CudaDeviceLimits
             // Only the tuner's ways: the device as it is.
             return this with { Lowered = string.Join(", ", said), LoopFromFirst = loopFirst, RetimeTogether = retimeTogether, GroupRefusesMixed = groupRefuses,
                 SizeTiesAlone = sizesAlone, SizesEachRows = sizesEach, SizesJoint = sizesJoint, WideOwnSizes = wideOwn, ReplayTiesAlone = replayAlone,
-                PassTiesInSegments = passSegments, SettleEach = settleEach };
+                PassTiesInSegments = passSegments, SettleEach = settleEach, FewRowsOwn = fewOwn };
         }
 
         features &= FeaturesOf(capability, ptx, true);
@@ -434,6 +442,7 @@ internal sealed record CudaDeviceLimits
             ReplayTiesAlone = replayAlone,
             PassTiesInSegments = passSegments,
             SettleEach = settleEach,
+            FewRowsOwn = fewOwn,
         };
     }
 }
