@@ -581,6 +581,9 @@ internal sealed class StepRetimes
 
         public void End(string ending) => (Ended, Ending) = (Stopwatch.GetTimestamp(), ending);
 
+        // The choice's site, for the log (Open's `site`).
+        public string Site = "";
+
         public int OrderOf(int turn)
         {
             int n = Lanes.Length;
@@ -638,14 +641,14 @@ internal sealed class StepRetimes
     /// winner) is kept where its median step time is within the 3 % a tie may differ by (<see cref="TuneTiming.Margin"/>)
     /// of the fastest's (Vulkan's graph form: replayed unless a form is clearly faster); else the fastest by any amount.
     /// </summary>
-    internal int Open(int[] lanes, bool inner = true, bool keepFirst = false)
+    internal int Open(int[] lanes, bool inner = true, bool keepFirst = false, string site = "")
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lanes.Length, 2);
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane, inner, keepFirst);
+                _sets[i] = new StepSet(lanes, ++_opened, _chunksPerLane, inner, keepFirst) { Site = site };
                 return i;
             }
         }
@@ -858,12 +861,29 @@ internal sealed class StepRetimes
         set.Asked = capture;
     }
 
+    /// <summary>
+    /// For the log: each undecided set the recording <paramref name="capture"/> asked (<see cref="Pending"/>'s), by its site,
+    /// with where its chunks stand, added to <paramref name="into"/>; <paramref name="kind"/> names the sets ("a decoding
+    /// step's tie", "a prompt's tie over whole passes").
+    /// </summary>
+    internal void DescribeOpen(List<string> into, long capture, string kind)
+    {
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is { Decided: < 0 } set && set.Asked == capture && !Overdue(set))
+            {
+                into.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{(set.Site.Length > 0 ? set.Site : "a tie")} ({kind}: lanes {string.Join(" ", set.Lanes)}, {set.Turn} of {set.Chunks * set.Lanes.Length} chunks taken, {set.Timed} timed, started over {set.Restarts} time{(set.Restarts == 1 ? "" : "s")}{(i == _active ? ", taking the chunks now" : set.HeldAt >= 0 ? ", held for a choice inside its lane" : ", waiting its turn")})"));
+            }
+        }
+    }
+
     /// <summary>Whether a set the recording <paramref name="capture"/> asked is undecided (a fill decodes on while one is).</summary>
     internal bool Pending(long capture)
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0 } set && set.Asked == capture)
+            if (_sets[i] is { Decided: < 0 } set && set.Asked == capture && !Overdue(set))
             {
                 return true;
             }
@@ -871,6 +891,11 @@ internal sealed class StepRetimes
 
         return false;
     }
+
+    // Whether `set` has stayed undecided past the re-time's limit since its first chunk (ComputeResources.RetimeLimit; zero:
+    // no limit): Next closes it on its first lane, and no fill decodes on for it.
+    private static bool Overdue(StepSet set) =>
+        ComputeResources.RetimeLimit > TimeSpan.Zero && set.Decided < 0 && set.Began != 0 && Stopwatch.GetElapsedTime(set.Began) > ComputeResources.RetimeLimit;
 
     /// <summary>
     /// The set to time the chunks of recording <paramref name="capture"/> (−1: none): the active one where that recording
@@ -883,7 +908,22 @@ internal sealed class StepRetimes
     {
         settled = -1;
         _held.RemoveAll(h => _sets[h] is not { Decided: < 0 });              // released or decided meanwhile
-        if (_active >= 0 && _sets[_active] is { } current && current.Asked != capture)
+        if (_active >= 0 && _sets[_active] is { } late && Overdue(late))
+        {
+            // Undecided past the re-time's limit since its first chunk (lanes the step cannot tell apart, chunks started
+            // over and over): closed on its first lane, the replay's winner.
+            int was = Value(_active);
+            late.Decided = 0;
+            late.End(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"closed on its first lane: undecided past the re-time's limit of {ComputeResources.RetimeLimit.TotalSeconds:0.#} s (IDRAK_RETIME_LIMIT_S)"));
+            settled = _active;
+            _active = -1;
+            if (Value(settled) != was)
+            {
+                Epoch++;
+            }
+        }
+        else if (_active >= 0 && _sets[_active] is { } current && current.Asked != capture)
         {
             int was = Value(_active);
             Decide(current);

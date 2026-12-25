@@ -106,6 +106,9 @@ internal sealed partial class CpuBackend : Backend, IMemoryReport
     /// <summary>Whether a measured choice's tie is still re-timed in the real pass (CpuRetimes).</summary>
     public override bool ChoicesOpen => CpuRetimes.Pending;
 
+    /// <summary>For the log: each tie still re-timed in the real pass, by its site, and where it stands (CpuRetimes.OpenSites).</summary>
+    public override IReadOnlyList<string> OpenChoices => CpuRetimes.OpenSites;
+
     /// <summary>A prompt's pass ended: the tie re-timed in it has its latest segment closed here (CpuRetimes.PassEnds).</summary>
     public override void PassEnds() => CpuRetimes.PassEnds();
 

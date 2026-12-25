@@ -273,6 +273,9 @@ internal sealed unsafe partial class HipBackend
     /// <summary>Whether a tie is still re-timed in the real pass or over prompt passes (a bench's fill runs on while one is).</summary>
     public override bool ChoicesOpen => Autotune && Tuning.Retimes.PendingAt(StepLaunches, steps: false);
 
+    /// <summary>For the log: each tie still re-timed, by its key, and where it stands (HipRetimes.OpenSites).</summary>
+    public override IReadOnlyList<string> OpenChoices => Tuning.Retimes.OpenSites;
+
     /// <summary>
     /// Whether a decoding step's tie (a step-sized product's segment set, timed in the decoding steps) is still undecided:
     /// a fill decodes for it (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.

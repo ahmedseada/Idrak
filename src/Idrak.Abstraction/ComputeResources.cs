@@ -304,6 +304,16 @@ public static class ComputeResources
     }
 
     /// <summary>
+    /// The longest a measured choice's tie may be re-timed in the real pass or step before it is closed on its first lane
+    /// (the head to head's winner where it was measured): a tie whose lanes the pass cannot tell apart, or cannot time,
+    /// then ends in bounded time on every device instead of keeping a fill's runs going. A pass's tie counts from its
+    /// opening, a decoding step's from its first chunk. Two minutes by default; IDRAK_RETIME_LIMIT_S sets it (seconds),
+    /// 0 for no limit.
+    /// </summary>
+    public static TimeSpan RetimeLimit { get; set; } =
+        TimeSpan.FromSeconds(EnvironmentInt("IDRAK_RETIME_LIMIT_S") is { } seconds and >= 0 ? seconds : 120);
+
+    /// <summary>
     /// The folder the library keeps what it downloads, prepares and measures in: downloads (<c>downloads/</c>), prepared
     /// <c>.gguf</c> models (<c>gguf/</c>), the CPU's, Vulkan's, CUDA's, HIP's and the cluster's measured choices and
     /// compiled kernels, the feature cache and the noise model. Set it at start-up, before the first device or download

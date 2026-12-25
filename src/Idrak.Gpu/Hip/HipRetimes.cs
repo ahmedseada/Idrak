@@ -124,11 +124,11 @@ internal sealed class HipRetimes
         {
             if (wholePasses && _passesMarked && _passOpen)
             {
-                int place = _passSets.Open(lanes);
+                int place = _passSets.Open(lanes, site: SiteOf(key));
                 if (place < 0 && _passSets.Unasked() is int unasked and >= 0)
                 {
                     _passSets.Settle(unasked);                                  // a set no pass asked keeps its winner
-                    place = _passSets.Open(lanes);
+                    place = _passSets.Open(lanes, site: SiteOf(key));
                 }
 
                 if (place >= 0)
@@ -139,7 +139,7 @@ internal sealed class HipRetimes
                 }
             }
 
-            int index = _sets.Open(lanes, step: stepSized, askedAt: stepSized ? launches : -1);
+            int index = _sets.Open(lanes, step: stepSized, askedAt: stepSized ? launches : -1, site: SiteOf(key));
             if (index < 0)
             {
                 return lanes[0];
@@ -375,6 +375,26 @@ internal sealed class HipRetimes
             }
         }
     }
+
+    /// <summary>For the log: each tie still re-timed in its segments or over whole passes, by its key, and where it stands.</summary>
+    internal IReadOnlyList<string> OpenSites
+    {
+        get
+        {
+            var sites = new List<string>();
+            lock (_gate)
+            {
+                _sets.DescribeOpen(sites);
+                _passSets.DescribeOpen(sites, _passes, "a prompt's tie over whole passes");
+            }
+
+            return sites;
+        }
+    }
+
+    // A tie's site for the log: its key as the tuning log writes it.
+    private static string SiteOf(TuneKey key) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}");
 
     /// <summary>
     /// <see cref="Pending"/> and <see cref="StepPending"/> where the device has had <paramref name="launches"/> launches (a

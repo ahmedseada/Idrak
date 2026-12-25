@@ -30,6 +30,12 @@ public abstract partial class Backend
     public virtual bool ChoicesOpen => false;
 
     /// <summary>
+    /// For the log: each choice whose tie this device still re-times in the real step or pass (<see cref="ChoicesOpen"/>),
+    /// named by its site, with where its re-time stands. Default: none.
+    /// </summary>
+    public virtual IReadOnlyList<string> OpenChoices => [];
+
+    /// <summary>
     /// Whether an open choice (<see cref="ChoicesOpen"/>) takes its samples in decoding steps, so a fill must decode for it:
     /// a decoding step's tie re-timed in the step's chunks, or a decoding step's own choice unsettled. Where only a prompt's
     /// ties are open (re-timed over whole prompt passes, or by their uses' segments in the pass), the prompt's passes alone

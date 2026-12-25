@@ -27,8 +27,11 @@ internal sealed unsafe partial class CpuBackend
     // chosen yet), at the key's place (ReadSlot): one slot for every kind, size class and vector paths setting, made up front.
     private static readonly int[] s_readChosen = NewReadChoices();
 
-    // A slot no choice was made for.
-    private const int Unchosen = int.MinValue;
+    // A slot no choice was made for, and one whose choice a thread is measuring now (the others read through the type
+    // meanwhile). Neither is a lane (0, 1) nor an open tie's code (PassRetimes.Code: int.MinValue and the places above it):
+    // as int.MinValue, "unchosen" was the code of a tie opened at the re-time's first place, so that tie was lost and the
+    // read measured again at every call.
+    private const int Unchosen = -1, Measuring = -2;
 
     private static int[] NewReadChoices()
     {
@@ -52,10 +55,37 @@ internal sealed unsafe partial class CpuBackend
         }
 
         var key = new ReadKey(kind, SizeClass(count), ComputeResources.CpuVectors);
-        int native = Volatile.Read(ref s_readChosen[ReadSlot(key)]);
-        return native != Unchosen && (native >= 0 || (native = CpuRetimes.Use(native)) >= 0)
-            ? native == 1                                                  // a tie re-timed in the pass: its turn's
-            : MeasureRead(key, type, stored, count);
+        int slot = ReadSlot(key), seen = Volatile.Read(ref s_readChosen[slot]);
+        if (seen >= 0)
+        {
+            return seen == 1;
+        }
+
+        if (seen == Measuring)
+        {
+            return false;                                                  // another thread measures it: the type's read meanwhile
+        }
+
+        if (seen != Unchosen && CpuRetimes.Use(seen) is var lane and >= 0)
+        {
+            return lane == 1;                                              // a tie re-timed in the pass: its turn's
+        }
+
+        // Unchosen, or its tie's set gone: one thread measures it (a parallel call's units ask at once), the others read
+        // through the type meanwhile; where the measurement keeps nothing (held: a device's proof), the slot is unchosen again.
+        if (Interlocked.CompareExchange(ref s_readChosen[slot], Measuring, seen) != seen)
+        {
+            return false;
+        }
+
+        try
+        {
+            return MeasureRead(key, type, stored, count);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref s_readChosen[slot], Unchosen, Measuring);
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -110,7 +140,7 @@ internal sealed unsafe partial class CpuBackend
                     Volatile.Write(ref s_readChosen[ReadSlot(key)], lane);
                     CpuChoices.Keep(fileKey, variant, lane == 1 ? "kind" : "type");
                     ProductRoutes.Chose("cpu", shape, $"{(lane == 1 ? "the kind's lane" : "the type's read")} (a tie re-timed in the pass: {how})");
-                }));
+                }, shape));
                 return native;
             }
         }

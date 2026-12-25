@@ -138,9 +138,10 @@ internal static class CpuRetimes
     /// <summary>
     /// Opens the re-time of <paramref name="lanes"/> (the tie's candidates, the head to head's winner first): the code its
     /// choice is kept as until decided, then <paramref name="keep"/>(the decided lane, how it was decided) stores it; the
-    /// winner itself where the re-time is hidden or every place is taken.
+    /// winner itself where the re-time is hidden or every place is taken. <paramref name="site"/>: the choice's site, for the
+    /// log (OpenSites).
     /// </summary>
-    internal static int Open(int[] lanes, Action<int, string> keep)
+    internal static int Open(int[] lanes, Action<int, string> keep, string site = "")
     {
         if (Hidden || lanes.Length < 2)
         {
@@ -157,7 +158,7 @@ internal static class CpuRetimes
             }
 
             s_sets.Alone = true;                                            // a sample alone at its point, over its places
-            int index = s_sets.Open(lanes);
+            int index = s_sets.Open(lanes, site: site);
             if (index < 0)
             {
                 return lanes[0];
@@ -182,7 +183,18 @@ internal static class CpuRetimes
         {
             // Another thread's use (a parallel loop's worker, another pass): the standing lane, not timed (the host's
             // clock times one thread's pass).
-            return s_sets.At(index)?.Value ?? -1;
+            if (s_sets.At(index) is { } foreign)
+            {
+                if (owner != 0 && owner != thread)
+                {
+                    foreign.ForeignUses++;                                  // a count for the log and PassEnds (racy, never wrong by more than a use)
+                    foreign.ForeignInPass++;
+                }
+
+                return foreign.Value;
+            }
+
+            return -1;
         }
 
         try
@@ -193,48 +205,11 @@ internal static class CpuRetimes
             }
 
             s_thread = thread;
+            s_sets[index].UsesInPass++;
             // A group's uses share its launch (one point of the pass); any other use is a launch of its own.
             int lane = s_sets.Use(index, point != 0 ? point : Interlocked.Increment(ref s_uses), s_clock);
             s_sets.Drain(s_clock);
-            for (int ready; (ready = s_sets.Ready()) >= 0;)
-            {
-                var decided = s_sets[ready];
-                var means = new float[decided.Lanes.Length];
-                var scores = new float[decided.Lanes.Length];
-                int groups = decided.Decide(means, scores);
-                var detail = new System.Text.StringBuilder(groups == 0
-                    ? s_sets.NoGroupText(decided)
-                    : $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's time");
-                for (int i = 0; groups > 0 && i < means.Length; i++)
-                {
-                    detail.Append(i == 0 ? " " : ", ").Append(decided.Lanes[i]).Append('=')
-                        .Append((1000f * means[i]).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)).Append(" us");
-                }
-
-                if (groups > 0)
-                {
-                    detail.Append(", ").Append(decided.RelativeText(scores));
-                }
-
-                s_how[ready] = detail.ToString();
-            }
-
-            // Every set decided: each decision kept at once (its code then leaves the record, so its uses stop marking).
-            if (s_sets.AllDecided)
-            {
-                for (int i = 0; i < PassRetimes.Capacity; i++)
-                {
-                    if (s_sets.At(i) is { } done)
-                    {
-                        s_keep[i]?.Invoke(done.Value, s_how[i] ?? "");
-                        s_sets.Release(i);
-                        (s_keep[i], s_how[i]) = (null, null);
-                    }
-                }
-
-                s_thread = 0;
-            }
-
+            DecideReadyLocked();
             return lane;
         }
         finally
@@ -243,21 +218,81 @@ internal static class CpuRetimes
         }
     }
 
+    // Decides the sets ready (complete, spent, unused, past the limit or never timed), their ways kept for the log, and
+    // once every set is decided keeps each decision (its code then leaves the record, so its uses stop marking). Under s_gate.
+    private static void DecideReadyLocked()
+    {
+        for (int ready; (ready = s_sets.Ready()) >= 0;)
+        {
+            var decided = s_sets[ready];
+            var means = new float[decided.Lanes.Length];
+            var scores = new float[decided.Lanes.Length];
+            int groups = decided.Decide(means, scores);
+            var detail = new System.Text.StringBuilder(groups == 0
+                ? s_sets.NoGroupText(decided)
+                : $"{groups} group{(groups == 1 ? "" : "s")} of its uses A B B A, a sample over its {Math.Max(decided.Period, 1)} place{(decided.Period > 1 ? "s" : "")} in the pass, a sample's time");
+            for (int i = 0; groups > 0 && i < means.Length; i++)
+            {
+                detail.Append(i == 0 ? " " : ", ").Append(decided.Lanes[i]).Append('=')
+                    .Append((1000f * means[i]).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)).Append(" us");
+            }
+
+            if (groups > 0)
+            {
+                detail.Append(", ").Append(decided.RelativeText(scores));
+            }
+
+            s_how[ready] = detail.ToString();
+        }
+
+        if (s_sets.AllDecided)
+        {
+            for (int i = 0; i < PassRetimes.Capacity; i++)
+            {
+                if (s_sets.At(i) is { } done)
+                {
+                    s_keep[i]?.Invoke(done.Value, s_how[i] ?? "");
+                    s_sets.Release(i);
+                    (s_keep[i], s_how[i]) = (null, null);
+                }
+            }
+
+            s_thread = 0;
+        }
+    }
+
     /// <summary>
-    /// A prompt's pass ended on this thread (Backend.PassEnds): the latest use's segment is closed here, a point that carries
-    /// no sample, so it holds the pass's work after that use and none of what follows the pass.
+    /// A prompt's pass ended on this thread (Backend.PassEnds): on the thread whose pass is timed, the latest use's segment
+    /// is closed here, a point that carries no sample, so it holds the pass's work after that use and none of what follows
+    /// the pass. On any thread, a set the pass used only on threads whose pass is not timed (a parallel loop's workers: no
+    /// segment of the timed pass holds its uses) can never be timed, and is decided on its measurement's winner; the sets
+    /// ready then (that one, or one past the re-time's limit) are decided and kept.
     /// </summary>
     internal static void PassEnds()
     {
-        if (Hidden || Volatile.Read(ref s_thread) != Environment.CurrentManagedThreadId || !s_gate.TryEnter())
+        if (Hidden || !s_gate.TryEnter())
         {
             return;
         }
 
         try
         {
-            s_sets.End(Interlocked.Increment(ref s_uses), s_clock);
-            s_sets.Drain(s_clock);
+            if (Volatile.Read(ref s_thread) == Environment.CurrentManagedThreadId)
+            {
+                s_sets.End(Interlocked.Increment(ref s_uses), s_clock);
+                s_sets.Drain(s_clock);
+            }
+
+            for (int i = 0; i < PassRetimes.Capacity; i++)
+            {
+                if (s_sets.At(i) is { Decided: < 0 } set)
+                {
+                    set.Untimeable |= set.ForeignInPass > 0 && set.UsesInPass == 0;
+                    (set.ForeignInPass, set.UsesInPass) = (0, 0);
+                }
+            }
+
+            DecideReadyLocked();
         }
         finally
         {
@@ -280,6 +315,21 @@ internal static class CpuRetimes
         lock (s_gate)
         {
             s_clock.Upset();
+        }
+    }
+
+    /// <summary>For the log: each open tie's site and where it stands, and the thread whose pass is timed.</summary>
+    internal static IReadOnlyList<string> OpenSites
+    {
+        get
+        {
+            var sites = new List<string>();
+            lock (s_gate)
+            {
+                s_sets.DescribeOpen(sites);
+            }
+
+            return sites;
         }
     }
 

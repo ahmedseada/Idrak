@@ -189,7 +189,7 @@ internal sealed partial class CpuBackend
                     KeepLanes(tieKey, lane);
                     CpuChoices.Keep(fileKey, listedVariant, ((Lanes)lane).ToString());
                     ProductRoutes.Chose("cpu", shape, $"{LanesName((Lanes)lane)} (a tie re-timed in the pass: {how})");
-                }));
+                }, shape));
                 return best;
             }
         }

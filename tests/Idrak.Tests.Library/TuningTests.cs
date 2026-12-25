@@ -24,6 +24,7 @@ internal abstract partial class Tests
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
         ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
+        ("tuning: a tie the pass or step cannot tell apart or cannot time ends in bounded time: lanes equal by construction decided over their samples; a set whose samples are all taken but never timed decided with what it has (TieRetime.Exhausted), not held for good; one no pass can time (the CPU's, used only on threads whose pass is not timed) closed on its measurement's winner at the pass's end, its choice kept and no fill held open; a pass's or a decoding step's tie undecided past ComputeResources.RetimeLimit (IDRAK_RETIME_LIMIT_S) closed on its first lane", TuneTiesBounded),
         ("tuning: inner choices first in the decoding step (StepRetimes): a choice the step asks only on one lane of the active set (a composition's group and products' route, opened before the fused pass's tie) takes the chunks first, the active set held on that lane; then the held set's chunks start over: a composition that loses to the fused pass with the replay's misranked inner winners wins once they are decided in the step; a set opened as no inner choice (a lane's own setting, CUDA's IsLaneKey) waits its turn; and a decoding step's tie widened by ComputeResources.StepTieBand (every lane within it of the replay's winner)", TuneInnerFirst),
         ("tuning: whole prompt passes re-time a tie only where they can tell its lanes apart (paired rounds: each round's lanes over its mean, so a drift of the passes cancels; a lane 10 % faster in every round under a ±20 % drift wins, rounds that straddle within the 3 % give up): a set whose share of a pass (its use's time from the measurement, its uses in the pass it opened in) puts the 3 % a tie may differ by below the clean passes' spread goes to its uses' segments at that pass's end, and one whose first round's lanes are closer than each lane's own passes gives up for segments; one the passes can tell apart goes on", WholePassesTellApart),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
@@ -816,6 +817,142 @@ internal abstract partial class Tests
         Check(measured.Within(CudaBackend.NoCarveout) is { Given: true, Carveout: 100 } kept && kept.Functions == list, "its own split unknown: the enclosing one's");
         Check(measured.Within(-1) is { Carveout: -1 } own && own.Functions == list, "its own split known: it, the list kept");
         Check(none.Within(CudaBackend.NoCarveout) is { Given: false }, "no enclosing split, none of its own: none");
+    }
+
+    // A device whose points are never passed (the host always ahead): every segment counts, none is ever timed.
+    private sealed class NeverPassedClock : IPassClock
+    {
+        public void Mark(int slot)
+        {
+        }
+
+        public bool Reached(int slot) => false;
+
+        public float Between(int from, int to) => 0f;
+
+        public void Await(int slot)
+        {
+        }
+    }
+
+    // Pure (no device): every way a tie's re-time could stay open ends in bounded time (PassRetimes, CpuRetimes, StepRetimes).
+    internal static void TuneTiesBounded(Device device)
+    {
+        CpuOnly(device);
+
+        // Lanes equal by construction, every segment timed: decided over its samples, within its samples' uses and the
+        // uses that learn its places.
+        var equal = new PassRetimes();
+        var clock = new FakePassClock();
+        int e = equal.Open([3, 7]);
+        int uses = 0;
+        long launches = 0;
+        while (uses < 1000 && equal.Ready() < 0)
+        {
+            equal.Use(e, ++launches, clock);
+            clock.Now += 1.0;
+            equal.Drain(clock);
+            uses++;
+        }
+
+        int bound = equal[e].Samples + 16 + PassRetimes.InFlight;
+        Check(equal.Ready() == e && equal[e].Complete && uses <= bound, $"equal lanes: decided over every sample in {uses} uses (at most {bound})");
+        equal[e].Decide(new float[2]);
+        Check(equal[e].Decided >= 0 && !equal.Pending, "decided, nothing pending");
+
+        // Every sample taken, none ever timed: the set's further uses count (TieRetime.Exhausted), then it is decided with
+        // what it has: no group, its first lane.
+        var untimed = new PassRetimes();
+        var never = new NeverPassedClock();
+        int u = untimed.Open([4, 9]);
+        uses = 0;
+        launches = 0;
+        while (uses < 5000 && untimed.Ready() < 0)
+        {
+            untimed.Use(u, ++launches, never);
+            untimed.Drain(never);
+            uses++;
+        }
+
+        int heldBound = untimed[u].Samples + 16 + PassRetimes.InFlight + PassRetimes.Stale + 2;
+        Check(untimed.Ready() == u && untimed[u].Exhausted && !untimed[u].Complete && uses <= heldBound,
+            $"samples taken and never timed: spent after {uses} uses (at most {heldBound}), not held for good");
+        Check(untimed[u].Decide(new float[2]) == 0 && untimed[u].Value == 4, "decided with what it had: no group, the head to head's winner");
+
+        // A set no pass can time (CpuRetimes.PassEnds marks it): not pending, ready, closed on its first lane.
+        var orphan = new PassRetimes();
+        int o = orphan.Open([2, 5]);
+        orphan.Use(o, 1, clock);
+        Check(orphan.Pending, "reached: pending");
+        orphan[o].Untimeable = true;
+        Check(!orphan.Pending && orphan.Ready() == o, "one no pass can time: not pending, ready");
+        Check(orphan[o].Decide(new float[2]) == 0 && orphan[o].Value == 2 && orphan[o].ClosedText.Contains("threads whose pass is not timed", StringComparison.Ordinal),
+            $"closed on its measurement's winner, saying why ({orphan[o].ClosedText})");
+
+        var limit = ComputeResources.RetimeLimit;
+        var hidden = CpuRetimes.Hidden;
+        try
+        {
+            // Past the re-time's limit: a pass's set from its opening, a decoding step's from its first chunk.
+            ComputeResources.RetimeLimit = TimeSpan.FromMilliseconds(200);
+            var late = new PassRetimes();
+            int l = late.Open([6, 8]);
+            late.Use(l, 1, clock);
+            Check(!late[l].Overdue && late.Pending, "within the limit: pending");
+            Thread.Sleep(300);
+            Check(late[l].Overdue && !late.Pending && late.Ready() == l, "past the limit: not pending, ready");
+            Check(late[l].Decide(new float[2]) == 0 && late[l].Value == 6 && late[l].ClosedText.Contains("IDRAK_RETIME_LIMIT_S", StringComparison.Ordinal),
+                $"closed on its first lane, naming the limit ({late[l].ClosedText})");
+
+            var steps = new StepRetimes();
+            int s1 = steps.Open([3, 4]);
+            steps.Asked(s1, 1);
+            Check(steps.Next(1, out int none) == s1 && none < 0 && steps.Pending(1), "a step's set takes the chunks: pending");
+            Thread.Sleep(300);
+            Check(!steps.Pending(1), "past the limit since its first chunk: not pending");
+            int again = steps.Next(1, out int settled);
+            Check(settled == s1 && steps.Decided(s1) && steps.Value(s1) == 3 && again < 0 && steps.CostText(s1).Contains("IDRAK_RETIME_LIMIT_S", StringComparison.Ordinal),
+                $"closed on its first lane at the next recording ({steps.CostText(s1)})");
+            ComputeResources.RetimeLimit = TimeSpan.Zero;
+            var unbounded = new PassRetimes();
+            int z = unbounded.Open([1, 2]);
+            unbounded.Use(z, 1, clock);
+            Thread.Sleep(5);
+            Check(!unbounded[z].Overdue && unbounded.Pending, "a limit of 0: none");
+            ComputeResources.RetimeLimit = limit;
+
+            // The CPU's tie used only on a thread whose pass is not timed: closed on its measurement's winner at the pass's
+            // end, its choice kept, nothing left pending.
+            CpuRetimes.Hidden = false;
+            CpuRetimes.Forget();
+            int kept = -1;
+            string how = "";
+            int code = CpuRetimes.Open([5, 6], (lane, way) => (kept, how) = (lane, way), "a test's read");
+            Check(CpuRetimes.IsCode(code), "the tie opened: its code");
+            var owner = new Thread(() =>
+            {
+                CpuRetimes.Use(code);                                        // the thread whose pass is timed
+                CpuRetimes.PassEnds();
+            });
+            owner.Start();
+            owner.Join();
+            for (int i = 0; i < 10; i++)
+            {
+                CpuRetimes.Use(code);                                        // this thread's: not the timed pass's
+            }
+
+            Check(CpuRetimes.OpenSites.Count == 1 && CpuRetimes.OpenSites[0].Contains("a test's read", StringComparison.Ordinal)
+                  && CpuRetimes.OpenSites[0].Contains("uses on other threads", StringComparison.Ordinal), $"the open tie named, its other threads' uses counted ({string.Join("; ", CpuRetimes.OpenSites)})");
+            CpuRetimes.PassEnds();
+            Check(kept == 5 && how.Contains("threads whose pass is not timed", StringComparison.Ordinal) && !CpuRetimes.Pending && CpuRetimes.OpenSites.Count == 0,
+                $"closed on its measurement's winner at the pass's end and kept ({kept}: {how})");
+        }
+        finally
+        {
+            ComputeResources.RetimeLimit = limit;
+            CpuRetimes.Hidden = hidden;
+            CpuRetimes.Forget();
+        }
     }
 
     // A device's points as a test plays them: each mark takes the device time the test has reached, and a point counts as

@@ -30,7 +30,7 @@ internal sealed partial class VulkanBackend
         lock (_tuned)
         {
             _retimes.Alone = !VulkanHide.Process.RetimeTogether;           // IDRAK_VULKAN_HIDE's retime.alone: every set at a point samples
-            int index = _retimes.Open(lanes);
+            int index = _retimes.Open(lanes, site: SiteOf(key));
             if (index < 0)
             {
                 return null;
@@ -82,6 +82,27 @@ internal sealed partial class VulkanBackend
         }
     }
 
+    /// <summary>For the log: each tie still re-timed in the real step or pass, by its key, and where it stands.</summary>
+    public override IReadOnlyList<string> OpenChoices
+    {
+        get
+        {
+            var sites = new List<string>();
+            lock (_tuned)
+            {
+                _retimes.DescribeOpen(sites);
+                _steps.DescribeOpen(sites, _stepCapture, "a decoding step's tie");
+                _passSets.DescribeOpen(sites, _passes, "a prompt's tie over whole passes");
+            }
+
+            return sites;
+        }
+    }
+
+    // A tie's site for the log: its key as the tuning log writes it.
+    private static string SiteOf(VulkanTuneKey key) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}");
+
     /// <summary>
     /// Whether a decoding step's tie (StepRetimes) is still re-timed in its chunks: a fill decodes for it
     /// (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
@@ -109,12 +130,12 @@ internal sealed partial class VulkanBackend
         // The graph form (VulkanBackend.GraphForm.cs) is no choice inside another set's lane, and a tie holding its
         // formula's replayed keeps it.
         bool form = key.Op == VulkanTuneOp.GraphForm;
-        int index = _steps.Open(lanes, inner: !form, keepFirst: form);
+        int index = _steps.Open(lanes, inner: !form, keepFirst: form, site: SiteOf(key));
         if (index < 0 && _steps.Unasked() is int unasked and >= 0)
         {
             _steps.Settle(unasked);                                         // a set the step never asked keeps its winner
             KeepStepLocked(unasked);
-            index = _steps.Open(lanes, inner: !form, keepFirst: form);
+            index = _steps.Open(lanes, inner: !form, keepFirst: form, site: SiteOf(key));
         }
 
         if (index < 0)
@@ -321,12 +342,12 @@ internal sealed partial class VulkanBackend
 
         lock (_tuned)
         {
-            int index = _passSets.Open(lanes);
+            int index = _passSets.Open(lanes, site: SiteOf(key));
             if (index < 0 && _passSets.Unasked() is int unasked and >= 0)
             {
                 _passSets.Settle(unasked);                                  // a set no pass asked keeps its winner
                 KeepPassLocked(unasked);
-                index = _passSets.Open(lanes);
+                index = _passSets.Open(lanes, site: SiteOf(key));
             }
 
             if (index < 0)

@@ -56,7 +56,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         _retimes.Alone = !_limits.RetimeTogether;                         // IDRAK_CUDA_HIDE's retime.alone: every set at a point samples
-        int index = _retimes.Open(lanes);
+        int index = _retimes.Open(lanes, site: SiteOf(key));
         if (index < 0)
         {
             return lanes[0];
@@ -330,6 +330,31 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
+    /// <summary>For the log: each tie still re-timed in the real step or pass, by its key, and where it stands.</summary>
+    public override IReadOnlyList<string> OpenChoices
+    {
+        get
+        {
+            var sites = new List<string>();
+            lock (_tuned)
+            {
+                _retimes.DescribeOpen(sites);
+                _steps.DescribeOpen(sites, _stepCapture, "a decoding step's tie");
+                _passSets.DescribeOpen(sites, _passes, "a prompt's tie over whole passes");
+                if (_loopUnsettled)
+                {
+                    sites.Add("the token loop's choice for the latest recording (unsettled)");
+                }
+            }
+
+            return sites;
+        }
+    }
+
+    // A tie's site for the log: its key as the tuning log writes it.
+    private static string SiteOf(TuneKey key) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}");
+
     /// <summary>
     /// Whether a decoding step's tie (StepRetimes) is still re-timed in its chunks, or the token loop's choice is unsettled:
     /// a fill decodes for those (Backend.StepChoicesOpen); a prompt's ties take their samples in its passes.
@@ -355,12 +380,12 @@ internal sealed unsafe partial class CudaBackend
         }
 
         bool inner = ComputeResources.StepInnerLanes || !IsLaneKey(key);   // a lane's own settings: inner first only where set
-        int index = _steps.Open(lanes, inner);
+        int index = _steps.Open(lanes, inner, site: SiteOf(key));
         if (index < 0 && _steps.Unasked() is int unasked and >= 0)
         {
             _steps.Settle(unasked);                                         // a set the step never asked keeps its winner
             KeepStepLocked(unasked);
-            index = _steps.Open(lanes, inner);
+            index = _steps.Open(lanes, inner, site: SiteOf(key));
         }
 
         if (index < 0)
@@ -550,12 +575,12 @@ internal sealed unsafe partial class CudaBackend
             return null;
         }
 
-        int index = _passSets.Open(lanes);
+        int index = _passSets.Open(lanes, site: SiteOf(key));
         if (index < 0 && _passSets.Unasked() is int unasked and >= 0)
         {
             _passSets.Settle(unasked);                                      // a set no pass asked keeps its winner
             KeepPassLocked(unasked);
-            index = _passSets.Open(lanes);
+            index = _passSets.Open(lanes, site: SiteOf(key));
         }
 
         if (index < 0)

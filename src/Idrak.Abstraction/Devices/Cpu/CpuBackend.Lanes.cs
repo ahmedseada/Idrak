@@ -2237,7 +2237,7 @@ internal sealed partial class CpuBackend
                     lanes[i] = product.Candidate(tie[i]);
                 }
 
-                int code = CpuRetimes.Open(lanes, TieKeep(file, variant, settled, rows, generation, ShapeName(product.Description, m, n, k)));
+                int code = CpuRetimes.Open(lanes, TieKeep(file, variant, settled, rows, generation, ShapeName(product.Description, m, n, k)), ShapeName(product.Description, m, n, k));
                 if (CpuRetimes.IsCode(code))
                 {
                     CpuChoices.KeepHere(file, variant, TieEntry(code));         // this process's record alone, never the file

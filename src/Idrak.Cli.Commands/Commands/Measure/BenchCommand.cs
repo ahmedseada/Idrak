@@ -337,6 +337,14 @@ internal sealed class BenchCommand : Command
             generator.Generate(prompt, promptAlone ? options with { NumPredict = 1 } : options);
             alone += promptAlone ? 1 : 0;
             filled++;
+            if (device.Backend.ChoicesOpen)
+            {
+                // Every choice still open after the round, by its site (the device's words): what the next round re-times.
+                foreach (string site in device.Backend.OpenChoices)
+                {
+                    context.Detail(string.Create(CultureInfo.InvariantCulture, $"  fill round {filled}: still open on {device}: {site}"));
+                }
+            }
         }
 
         if (filled > 0)

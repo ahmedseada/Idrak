@@ -195,7 +195,10 @@ internal sealed class TieRetime
 
     /// <summary>For IDRAK_TUNE_LOG, once decided: "N uses in S s, how it ended".</summary>
     internal string CostText() => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{Attempts} uses in {Seconds:F1} s, ")
-        + (Complete ? "decided over every group" : Exhausted ? "decided with what its uses gave" : "decided when the pass stopped using it");
+        + (_closed.Length > 0 ? _closed : Complete ? "decided over every group" : Exhausted ? "decided with what its uses gave" : "decided when the pass stopped using it");
+
+    /// <summary>For the log: why the set closed on its first lane (its limit passed, or it can never be timed); empty where it was decided over its samples.</summary>
+    internal string ClosedText => _closed;
 
     /// <summary>The number of the pass's point of the latest use, or of the last point before the set opened (<see cref="PassRetimes"/>).</summary>
     internal long LastPoint { get; set; } = -1;
@@ -209,11 +212,56 @@ internal sealed class TieRetime
     /// <summary>Every sample is timed.</summary>
     internal bool Complete => _timed >= _times.Length;
 
-    /// <summary>The uses allowed are spent without completing (a pass that does not run on the device as it is launched).</summary>
-    internal bool Exhausted => Attempts >= AttemptsPerSample * _times.Length;
+    /// <summary>
+    /// The uses allowed are spent without completing (a pass that does not run on the device as it is launched): its
+    /// samples' takes (refusals included), or its uses past every sample taken (<see cref="WaitedFull"/>) once they pass
+    /// what the segments' reading lags behind them (<see cref="PassRetimes.InFlight"/>) and a set unused may wait
+    /// (<see cref="PassRetimes.Stale"/>): a sample whose segments are never all timed held the set's uses for good.
+    /// </summary>
+    internal bool Exhausted => Attempts >= AttemptsPerSample * _times.Length || _fullWaits > PassRetimes.InFlight + PassRetimes.Stale;
+
+    private int _fullWaits;
+
+    /// <summary>A use while every sample is taken and some is not timed yet (<see cref="Exhausted"/> counts them).</summary>
+    internal void WaitedFull() => _fullWaits++;
+
+    private readonly long _opened = Stopwatch.GetTimestamp();
+
+    /// <summary>
+    /// Whether the set has stayed undecided past the re-time's limit since it opened (ComputeResources.RetimeLimit; zero:
+    /// no limit): it is then decided on its first lane, whatever its samples (<see cref="Decide"/>).
+    /// </summary>
+    internal bool Overdue => ComputeResources.RetimeLimit > TimeSpan.Zero && Decided < 0 && Stopwatch.GetElapsedTime(_opened) > ComputeResources.RetimeLimit;
+
+    /// <summary>
+    /// Whether the set can never be timed (CpuRetimes.PassEnds: a pass used it only on threads whose pass is not the one
+    /// timed, a parallel loop's workers): it is then decided on its first lane, its measurement's (<see cref="Decide"/>).
+    /// </summary>
+    internal bool Untimeable { get; set; }
+
+    // Why the set closed on its first lane (empty: decided over its samples), for the log.
+    private string _closed = "";
 
     /// <summary>The samples a decision waits for.</summary>
     internal int Samples => _times.Length;
+
+    /// <summary>The choice's site, for the log (its operation and shape; empty where its backend names none).</summary>
+    internal string Site { get; init; } = "";
+
+    /// <summary>
+    /// Uses of the set from a thread whose pass is not the one being timed (the CPU's: a parallel loop's worker), which run
+    /// its standing lane and take no sample (CpuRetimes.Use); since the last pass ended, and in all.
+    /// </summary>
+    internal int ForeignUses { get; set; }
+
+    internal int ForeignInPass { get; set; }
+
+    /// <summary>The set's own uses since the last pass ended (CpuRetimes.PassEnds).</summary>
+    internal int UsesInPass { get; set; }
+
+    /// <summary>For the log: where the set stands (its site, lanes, uses, samples taken and timed, places learnt).</summary>
+    internal string StatusText(long unusedFor) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{(Site.Length > 0 ? Site : "a tie")} (lanes {string.Join(" ", Lanes)}: {Uses} uses at points of its own, {Attempts} samples taken of {Samples} (taken now {_taken}, timed {_timed}), places {(Period == 0 ? "being learnt" : Period.ToString(System.Globalization.CultureInfo.InvariantCulture))}, unused for {unusedFor} points{(ForeignUses > 0 ? $", {ForeignUses} uses on other threads" : "")}{(Reached ? "" : ", not reached")})");
 
     /// <summary>The position in <see cref="Lanes"/> turn <paramref name="turn"/> runs (forwards, then backwards).</summary>
     internal int OrderOf(int turn)
@@ -303,6 +351,19 @@ internal sealed class TieRetime
     internal int Decide(float[] means, float[]? scores = null)
     {
         _ended = Stopwatch.GetTimestamp();
+        if (!Complete && (Untimeable || Overdue))
+        {
+            // Closed on its first lane: a set no pass can time (its uses all on threads whose pass is not timed), or one
+            // undecided past the re-time's limit (lanes the pass cannot tell apart, segments never all timed).
+            _closed = Untimeable
+                ? "closed on its measurement's winner: the pass used it only on threads whose pass is not timed (a parallel loop's workers)"
+                : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"closed on its first lane: undecided past the re-time's limit of {ComputeResources.RetimeLimit.TotalSeconds:0.#} s (IDRAK_RETIME_LIMIT_S)");
+            means.AsSpan().Fill(float.NaN);
+            scores?.AsSpan().Fill(float.NaN);
+            Decided = 0;
+            return 0;
+        }
         int n = Lanes.Length, per = 2 * n, groups = 0;
         while ((groups + 1) * per <= _times.Length && (groups + 1) * per <= _taken)
         {
@@ -512,13 +573,13 @@ internal sealed class PassRetimes
     /// tie re-timed, in <see cref="TieRetime.Groups"/> groups whatever its lanes): its place, or −1 where every place is
     /// taken (the winner of the head to head where it was measured then stands).
     /// </summary>
-    internal int Open(int[] lanes, bool step = false, long askedAt = -1)
+    internal int Open(int[] lanes, bool step = false, long askedAt = -1, string site = "")
     {
         for (int i = 0; i < Capacity; i++)
         {
             if (_sets[i] is null)
             {
-                _sets[i] = new TieRetime(lanes) { LastPoint = _recorded - 1, Step = step };
+                _sets[i] = new TieRetime(lanes) { LastPoint = _recorded - 1, Step = step, Site = site };
                 if (step && askedAt >= 0)
                 {
                     _sets[i]!.AskedAtOpen(askedAt);                        // measured at a use of the step: the step reaches it
@@ -575,6 +636,11 @@ internal sealed class PassRetimes
 
             if (set.Period == 0 || set.Full || another)
             {
+                if (set.Full)
+                {
+                    set.WaitedFull();                                      // all taken, some not timed: bounded (TieRetime.Exhausted)
+                }
+
                 return set.Hold();                                         // learning its places, all taken, or another set's sample here
             }
 
@@ -739,7 +805,7 @@ internal sealed class PassRetimes
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || Unused(set, launches)))
+            if (_sets[i] is { Decided: < 0 } set && (set.Complete || set.Exhausted || set.Untimeable || set.Overdue || Unused(set, launches)))
             {
                 return i;
             }
@@ -793,7 +859,8 @@ internal sealed class PassRetimes
     /// <summary>
     /// Whether a set the pass still uses is undecided (used, within the last <see cref="Stale"/> points; one not used yet
     /// is not): a fill runs passes on while one is (a set the pass no longer uses is decided at its next look, Ready, with
-    /// what it has).
+    /// what it has). One no pass can time (<see cref="TieRetime.Untimeable"/>) or past the re-time's limit
+    /// (<see cref="TieRetime.Overdue"/>) is not: no pass would decide it.
     /// </summary>
     internal bool Pending => PendingOf(steps: false);
 
@@ -828,6 +895,18 @@ internal sealed class PassRetimes
                || launches >= 0 && set.LastLaunches >= 0 && launches - set.LastLaunches > (set.LaunchGap > 0 ? 4 * set.LaunchGap : StepStaleLaunches);
     }
 
+    /// <summary>For the log: each undecided set's status (<see cref="TieRetime.StatusText"/>) added to <paramref name="into"/>.</summary>
+    internal void DescribeOpen(List<string> into)
+    {
+        for (int i = 0; i < Capacity; i++)
+        {
+            if (_sets[i] is { Decided: < 0 } set)
+            {
+                into.Add(set.StatusText(UnusedFor(set)));
+            }
+        }
+    }
+
     /// <summary>For IDRAK_TUNE_LOG: the points <paramref name="set"/> has gone unused for.</summary>
     internal long UnusedFor(TieRetime set) => Math.Max(0, _recorded - 1 - set.LastPoint);
 
@@ -840,6 +919,11 @@ internal sealed class PassRetimes
     internal string NoGroupText(TieRetime set)
     {
         var c = System.Globalization.CultureInfo.InvariantCulture;
+        if (set.ClosedText.Length > 0)
+        {
+            return set.ClosedText;
+        }
+
         string where = set.Step ? "steps" : "pass";
         string unused = string.Create(c, $"then not for {UnusedFor(set)} points while other ties were (the {where} no longer reaching it)");
         return (set.UsedAt < 0
@@ -857,7 +941,7 @@ internal sealed class PassRetimes
     {
         for (int i = 0; i < Capacity; i++)
         {
-            if (_sets[i] is { Decided: < 0, Reached: true } set && !Unused(set, launches) && (!steps || set.Step))
+            if (_sets[i] is { Decided: < 0, Reached: true, Untimeable: false } set && !set.Overdue && !Unused(set, launches) && (!steps || set.Step))
             {
                 return true;
             }
