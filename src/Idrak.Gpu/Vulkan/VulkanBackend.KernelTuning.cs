@@ -89,6 +89,13 @@ internal enum VulkanTuneOp : byte
     /// re-timed in the decoding step's chunks; A the step's layers' caches (its shape), the other fields 0.
     /// </summary>
     GraphForm,
+
+    /// <summary>
+    /// A prompt's linear attention (VulkanBackend.LinearAttention.cs): its chunk length (1: the recurrence); the variant the
+    /// rule and gate (3 · delta + the gate's kind), A the heads, B the key dim, C the value dim, D the tokens' class, E the
+    /// sequences' class, F 1024 · key heads + value heads.
+    /// </summary>
+    LinearAttention,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>
