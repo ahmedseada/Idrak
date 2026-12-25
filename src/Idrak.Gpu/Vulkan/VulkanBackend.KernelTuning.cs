@@ -987,10 +987,11 @@ internal sealed unsafe partial class VulkanBackend
             var tied = new List<int>();
             var medians = LogTuning ? new float[list.Length] : null;
             var runMs = new float[list.Length];                            // each candidate's latest run time: the share test's
+            var rounds = TuneRounds.Settings();
             int chosen = list[TuneTiming.Choose(list, formula, i => runMs[i] = (float)(TimeRuns(list[i], repeats[i], run, flush) / repeats[i]), medians: medians,
-                tied: tied)];
+                tied: tied, stop: rounds)];
             return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, inPass, (flush is not null ? "cold L2" : "warm")
-                + Phases(phases, settledMs, warmedMs, phase), runMs: runMs[Array.IndexOf(list, chosen)], stepSized: stepSized);
+                + Phases(phases, settledMs, warmedMs, phase, rounds), runMs: runMs[Array.IndexOf(list, chosen)], stepSized: stepSized);
         }
         finally
         {
@@ -1080,7 +1081,8 @@ internal sealed unsafe partial class VulkanBackend
             var tied = new List<int>();
             bool widens = !VulkanHide.Process.ReplayTiesAlone && ComputeResources.StepTieBand > 0;
             var medians = LogTuning || widens ? new float[list.Length] : null;
-            int chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, tied: tied)];
+            var rounds = TuneRounds.Settings();
+            int chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, tied: tied, stop: rounds)];
             if (widens)
             {
                 // The decoding step decides among every lane within the step's band of the replay's winner, not the head
@@ -1097,7 +1099,7 @@ internal sealed unsafe partial class VulkanBackend
 
             return KeepMeasured(key, list, launches, formula, fallback, chosen, medians, tied, false,
                 $"replayed: {recorded[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}"
-                + Phases(phases, settledMs, warmedMs, phase), step: true);
+                + Phases(phases, settledMs, warmedMs, phase, rounds), step: true);
         }
         finally
         {
@@ -1176,9 +1178,11 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // A measurement's phases for its log line (IDRAK_TUNE_LOG): those before (`before`: its first runs and warm runs), the
-    // settling (and a replay's recording) and the timed rounds with their ties re-timed head to head; empty without the log.
-    private static string Phases(string before, double settledMs, float warmedMs, Stopwatch? timed) => timed is null ? ""
-        : before + string.Create(System.Globalization.CultureInfo.InvariantCulture, $", settled {settledMs:F0} ms ({warmedMs:F0} ms of device time), timed {timed.Elapsed.TotalMilliseconds:F0} ms");
+    // settling (and a replay's recording) and the timed rounds with their ties re-timed head to head, with each phase's
+    // rounds (`rounds`: TuneRounds.Said); empty without the log.
+    private static string Phases(string before, double settledMs, float warmedMs, Stopwatch? timed, TuneRounds? rounds = null) => timed is null ? ""
+        : before + string.Create(System.Globalization.CultureInfo.InvariantCulture, $", settled {settledMs:F0} ms ({warmedMs:F0} ms of device time), timed {timed.Elapsed.TotalMilliseconds:F0} ms")
+          + (rounds is { Said.Length: > 0 } ? " (" + rounds.Said + ")" : "");
 
     // Logs (IDRAK_TUNE_LOG) the one run each candidate took before its measurement, as a share of the quickest's, and those
     // the budget left out of the full rounds (TuneTiming.Survivors: past PruneMargin of the quickest); `always`: before a

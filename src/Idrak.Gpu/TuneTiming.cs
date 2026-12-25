@@ -13,9 +13,11 @@ namespace Idrak.Gpu;
 internal static class TuneTiming
 {
     /// <summary>
-    /// Rounds of paired timings per candidate; the median of the pair ratios is kept, so up to eleven outliers (either
-    /// way) cannot move the choice. Even, so each candidate runs as often before its reference as after it. 24 (cold;
-    /// a replayed measurement half of it): the tuner's measured rule, K12's stage 2 (8 rounds before).
+    /// The most rounds of paired timings per candidate; the median of the pair ratios is kept, so up to eleven outliers
+    /// (either way) cannot move the choice. Even, so each candidate runs as often before its reference as after it. 24
+    /// (cold; a replayed measurement half of it): the tuner's measured rule, K12's stage 2 (8 rounds before). Fewer where
+    /// the ranking settles within its measured spread first, or the rounds reach their share of the budget
+    /// (<see cref="TuneRounds"/>).
     /// </summary>
     internal const int Rounds = 24;
 
@@ -103,14 +105,24 @@ internal static class TuneTiming
     /// set that leaves the formula's choice out, where the formula's median is within <paramref name="band"/> of the set's
     /// head to head winner's (<see cref="FormulaBand"/>), is confirmed against it the same way: the two re-timed head to
     /// head, the faster kept, and the formula's choice joins <paramref name="tied"/> (after the winner) so the pass
-    /// re-times it with the set.
+    /// re-times it with the set. <paramref name="rounds"/> is each phase's most: <paramref name="stop"/> (the library's
+    /// settings where null: <see cref="TuneRounds.Settings"/>) ends the pairs once every candidate's median ratio is
+    /// settled inside or outside the tie set within its measured spread (<see cref="PairsSettled"/>), the confirmation
+    /// once its median is clear of the margin either way or within it both ways, and a head to head once its leader is
+    /// (<see cref="HeadToHead"/>); and it ends each of them at its next even round once the whole measurement has run its
+    /// share of the budget. It keeps each phase's rounds for the log.
     /// </summary>
     internal static int Choose(ReadOnlySpan<int> candidates, int formula, Func<int, float> time, int rounds = Rounds, float margin = Margin,
-        float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null, float band = FormulaBand)
+        float[]? medians = null, bool confirm = true, float[]? confirmation = null, List<int>? tied = null, float band = FormulaBand, TuneRounds? stop = null)
     {
+        stop ??= TuneRounds.Settings();
         int count = candidates.Length;
         int reference = Math.Max(formula, 0);
         var ratios = new float[count * rounds];
+        var scratch = new double[rounds];
+        var (low, high) = (new double[count], new double[count]);
+        int taken = 0;
+        string why = "";
         for (int round = 0; round < rounds; round++)
         {
             for (int i = 0; i < count; i++)
@@ -135,12 +147,24 @@ internal static class TuneTiming
 
                 ratios[c * rounds + round] = t / Math.Max(r, 1e-9f);
             }
+
+            taken = round + 1;
+            if (TuneRounds.MayStop(taken, rounds))
+            {
+                bool capped = stop.Capped;
+                if (capped || PairsSettled(ratios, count, rounds, taken, reference, margin, stop, scratch, low, high))
+                {
+                    why = stop.Why(capped);
+                    break;
+                }
+            }
         }
 
+        stop.Ended("pairs", taken, rounds, why);
         medians ??= new float[count];
         for (int c = 0; c < count; c++)
         {
-            medians[c] = c == reference ? 1f : Median(ratios.AsSpan(c * rounds, rounds));
+            medians[c] = c == reference ? 1f : Median(ratios.AsSpan(c * rounds, taken));
         }
 
         if (confirmation is { Length: > 0 })
@@ -153,7 +177,7 @@ internal static class TuneTiming
         int members = TieSet(medians, margin, set);
         if (members > 1)
         {
-            int won = Retimed(set[..members], time, rounds, tied);
+            int won = Retimed(set[..members], time, rounds, tied, stop);
             if (formula < 0 || !confirm || set[..members].Contains(formula) || medians[formula] * band > medians[won])
             {
                 return won;
@@ -162,7 +186,7 @@ internal static class TuneTiming
             // The formula's choice near the set's winner but outside the set (its median past the margin, within the band):
             // the two re-timed head to head, the faster kept; the formula's choice joins the set the pass re-times.
             Span<int> near = [won, formula];
-            int kept = near[HeadToHead(near, time, rounds)];
+            int kept = near[HeadToHead(near, time, rounds, stop)];
             if (tied is not null)
             {
                 if (kept == formula)
@@ -185,6 +209,8 @@ internal static class TuneTiming
         }
 
         var again = new float[rounds];
+        taken = 0;
+        why = "";
         for (int round = 0; round < rounds; round++)
         {
             float t, r;
@@ -200,9 +226,20 @@ internal static class TuneTiming
             }
 
             again[round] = t / Math.Max(r, 1e-9f);
+            taken = round + 1;
+            if (TuneRounds.MayStop(taken, rounds))
+            {
+                bool capped = stop.Capped;
+                if (capped || ConfirmationSettled(again.AsSpan(0, taken), margin, stop, scratch))
+                {
+                    why = stop.Why(capped);
+                    break;
+                }
+            }
         }
 
-        float second = Median(again);
+        stop.Ended("confirmation", taken, rounds, why);
+        float second = Median(again.AsSpan(0, taken));
         if (confirmation is { Length: > 0 })
         {
             confirmation[0] = second;
@@ -214,14 +251,64 @@ internal static class TuneTiming
         }
 
         Span<int> pair = [pick, formula];                                  // within the margin of each other: a tie
-        return Retimed(pair, time, rounds, tied);
+        return Retimed(pair, time, rounds, tied, stop);
+    }
+
+    /// <summary>
+    /// Whether the pairs' ranking is settled within their spread after <paramref name="taken"/> rounds: every candidate's
+    /// median ratio's interval (<see cref="TuneRounds.Interval"/>, the reference's 1 exactly) puts it inside the tie set
+    /// whatever the others' medians within theirs, or outside it whatever they are (<see cref="TuneRounds.Settled"/>).
+    /// <paramref name="ratios"/> holds each candidate's ratios at its place times <paramref name="rounds"/>;
+    /// <paramref name="scratch"/>, <paramref name="low"/> and <paramref name="high"/> are the caller's.
+    /// </summary>
+    internal static bool PairsSettled(float[] ratios, int count, int rounds, int taken, int reference, float margin, TuneRounds stop, double[] scratch,
+        double[] low, double[] high)
+    {
+        for (int c = 0; c < count; c++)
+        {
+            if (c == reference)
+            {
+                (low[c], high[c]) = (1, 1);
+                continue;
+            }
+
+            for (int r = 0; r < taken; r++)
+            {
+                scratch[r] = ratios[c * rounds + r];
+            }
+
+            if (!stop.Interval(scratch.AsSpan(0, taken), out low[c], out high[c]))
+            {
+                return false;
+            }
+        }
+
+        return TuneRounds.Settled(low.AsSpan(0, count), high.AsSpan(0, count), margin);
+    }
+
+    // Whether a confirmation's ratios (the pick's time over the formula's choice's) are settled: their median's interval
+    // wholly below the margin (the pick clearly faster), wholly past its inverse (the formula's choice clearly faster), or
+    // wholly between the two (a tie).
+    private static bool ConfirmationSettled(ReadOnlySpan<float> again, float margin, TuneRounds stop, double[] scratch)
+    {
+        for (int r = 0; r < again.Length; r++)
+        {
+            scratch[r] = again[r];
+        }
+
+        if (!stop.Interval(scratch.AsSpan(0, again.Length), out double low, out double high))
+        {
+            return false;
+        }
+
+        return high < margin || low * margin > 1 || (low >= margin && high * margin <= 1);
     }
 
     // The tie `set` (indices, the fastest median first) re-timed head to head: its winner's index; `tied`, where given, the
     // set with the winner first.
-    private static int Retimed(Span<int> set, Func<int, float> time, int rounds, List<int>? tied)
+    private static int Retimed(Span<int> set, Func<int, float> time, int rounds, List<int>? tied, TuneRounds stop)
     {
-        int won = HeadToHead(set, time, rounds);
+        int won = HeadToHead(set, time, rounds, stop);
         if (tied is not null)
         {
             tied.Clear();
@@ -339,24 +426,52 @@ internal static class TuneTiming
     /// The tied lanes <paramref name="tied"/> (indices) re-timed head to head: each round times every one of them once,
     /// forwards in even rounds and backwards in odd ones (A B B A: a clock drifting through the rounds slows each alike),
     /// and the one whose times add up to the least wins (no margin: they tied). Returns its position in
-    /// <paramref name="tied"/>.
+    /// <paramref name="tied"/>. <paramref name="rounds"/> is the most: <paramref name="stop"/> (the library's settings
+    /// where null) ends them once every other lane is slower than the leader within the measured spread (each pair of
+    /// rounds' excess over the leader's, its interval wholly above zero: <see cref="TuneRounds.LeaderSettled"/>), or at
+    /// the next even round once the measurement has run its share of the budget.
     /// </summary>
-    internal static int HeadToHead(ReadOnlySpan<int> tied, Func<int, float> time, int rounds = Rounds)
+    internal static int HeadToHead(ReadOnlySpan<int> tied, Func<int, float> time, int rounds = Rounds, TuneRounds? stop = null)
     {
+        stop ??= TuneRounds.Settings();
         int n = tied.Length;
         Span<double> sums = n <= 64 ? stackalloc double[n] : new double[n];
         sums.Clear();
+        var each = new double[n * rounds];
+        var scratch = new double[rounds / 2 + 1];
+        int taken = 0;
+        string why = "";
         for (int round = 0; round < rounds; round++)
         {
             for (int i = 0; i < n; i++)
             {
                 int at = round % 2 == 0 ? i : n - 1 - i;
-                sums[at] += time(tied[at]);
+                float t = time(tied[at]);
+                sums[at] += t;
+                each[at * rounds + round] = t;
+            }
+
+            taken = round + 1;
+            if (TuneRounds.MayStop(taken, rounds))
+            {
+                bool capped = stop.Capped;
+                if (capped || stop.LeaderSettled(each, n, rounds, taken, Least(sums), scratch))
+                {
+                    why = stop.Why(capped);
+                    break;
+                }
             }
         }
 
+        stop.Ended("head to head", taken, rounds, why);
+        return Least(sums);
+    }
+
+    // The place of the least of `sums` (the first among equals).
+    private static int Least(ReadOnlySpan<double> sums)
+    {
         int best = 0;
-        for (int i = 1; i < n; i++)
+        for (int i = 1; i < sums.Length; i++)
         {
             if (sums[i] < sums[best])
             {

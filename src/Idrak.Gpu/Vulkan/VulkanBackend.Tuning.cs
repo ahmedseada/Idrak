@@ -291,6 +291,7 @@ internal sealed unsafe partial class VulkanBackend
         float warmedMs = 0;
         bool push = false;
         double[]? retimed = null;
+        TuneRounds? rounds = null;                                         // a tie's head to head rounds, for the log
         var record = new[] { new List<double>(), new List<double>() };
         var submit = new[] { new List<double>(), new List<double>() };
         var roundTrip = new[] { new List<double>(), new List<double>() };
@@ -374,7 +375,8 @@ internal sealed unsafe partial class VulkanBackend
                         return us;
                     }
 
-                    push = tie[TuneTiming.HeadToHead(tie[..members], Time, TuneTiming.Rounds)] == 0;
+                    rounds = TuneRounds.Settings();
+                    push = tie[TuneTiming.HeadToHead(tie[..members], Time, TuneTiming.Rounds, rounds)] == 0;
                     retimed = totals;
                 }
             }
@@ -422,7 +424,7 @@ internal sealed unsafe partial class VulkanBackend
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"idrak tune descriptors (a dispatch's host and device time, µs, medians of {Rounds} rounds of {Count} after {warmedMs:F0} ms of turns until settled): pushed {(canPush ? pushed.ToString("F3", CultureInfo.InvariantCulture) : "-")}, sets {sets:F3}")
                 + (retimed is null ? "" : string.Create(CultureInfo.InvariantCulture,
-                    $", tie re-timed head to head ({TuneTiming.Rounds} rounds of {Count} dispatches, totals µs a dispatch: pushed {retimed[0]:F2}, sets {retimed[1]:F2})"))
+                    $", tie re-timed head to head ({rounds?.Said}, each round {Count} dispatches, totals µs a dispatch: pushed {retimed[0]:F2}, sets {retimed[1]:F2})"))
                 + $" -> {(push ? "pushed" : "sets")}");
         }
 

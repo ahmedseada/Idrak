@@ -366,6 +366,7 @@ internal sealed unsafe partial class VulkanBackend
         int members = StorageTies(timings, spread, tie);                   // the measurement's spread its band (VulkanBackend.StorageTies)
         int chosen = members > 0 ? tie[0] : -1;
         double[]? retimed = null;
+        TuneRounds? rounds = null;                                         // the head to head's rounds, for the log
         if (members > 1)
         {
             var totals = new double[timings.Count];
@@ -377,7 +378,8 @@ internal sealed unsafe partial class VulkanBackend
                 return us;
             }
 
-            chosen = tie[TuneTiming.HeadToHead(tie[..members], Time, StorageHeadToHeadRounds)];
+            rounds = TuneRounds.Settings();
+            chosen = tie[TuneTiming.HeadToHead(tie[..members], Time, StorageHeadToHeadRounds, rounds)];
             retimed = totals;
         }
 
@@ -391,7 +393,7 @@ internal sealed unsafe partial class VulkanBackend
             Console.Error.WriteLine("idrak tune storage memory (a step: its inputs' upload, the device's reads, its output's download, µs; GB/s device/upload/download): "
                 + string.Join(", ", timings.Select(t => string.Create(CultureInfo.InvariantCulture, $"{StorageName(t.Kind)} {t.Step:F1} ({t.Device:0.#}/{t.Upload:0.#}/{t.Download:0.#})")))
                 + (retimed is null ? "" : ", tie " + string.Join(" ", tie[..members].ToArray().Select(i => StorageName(timings[i].Kind)))
-                    + string.Create(CultureInfo.InvariantCulture, $" re-timed head to head ({StorageHeadToHeadRounds} rounds, totals µs: ")
+                    + string.Create(CultureInfo.InvariantCulture, $" re-timed head to head ({rounds?.Said}, totals µs: ")
                     + string.Join(", ", tie[..members].ToArray().Select(i => string.Create(CultureInfo.InvariantCulture, $"{StorageName(timings[i].Kind)} {retimed[i]:F1}"))) + ")")
                 + $" -> {StorageName(pick)}");
         }

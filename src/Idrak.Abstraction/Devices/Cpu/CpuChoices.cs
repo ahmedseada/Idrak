@@ -31,7 +31,7 @@ internal static class CpuChoices
     // theirs): where a choice's seconds go.
     private static readonly bool s_log = Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true";
 
-    // Rounds RoundTimes takes: each candidate's median over them.
+    // The most rounds RoundTimes takes (fewer where settled first: TuneRounds): each candidate's median over them.
     private const int Rounds = 9;
 
     // RoundTimes' settling: every candidate in turns, at least SettleMs, then until two windows of about WindowMs take
@@ -271,9 +271,11 @@ internal static class CpuChoices
     /// settle (at least <see cref="SettleMs"/>, then until two windows agree and the runtime has compiled nothing for
     /// <see cref="QuietMs"/>: a choice is measured at its first use, early in a process, and timed sooner its candidates
     /// run as first compiled; so timed, warmed once, a product's lane came out differently from process to process), then
-    /// <see cref="Rounds"/> rounds, the candidates forwards in even rounds and backwards in odd ones, each one's run after an
+    /// at most <see cref="Rounds"/> rounds, the candidates forwards in even rounds and backwards in odd ones, each one's run after an
     /// untimed one and repeated as often as the others' (enough that the fastest settled run fills
-    /// <see cref="SampleMs"/>), each candidate's median over the rounds in ms a call. <see cref="Pick{TC}"/> chooses from them.
+    /// <see cref="SampleMs"/>), each candidate's median over the rounds in ms a call. The rounds stop at an even count once
+    /// every candidate's median is settled inside or outside Pick's tie within its measured spread, or once they have run
+    /// their share of the tuning budget (<see cref="TuneRounds"/>). <see cref="Pick{TC}"/> chooses from them.
     /// <paramref name="settledQuiet"/>: a field of the candidates' owner (the width tuner's, the product tuner's), true once
     /// a measurement of its candidates settled with the runtime quiet in this process: their code is compiled as it runs
     /// (tiered up while it settled), so the owner's next measurement, at another shape, skips the wait for the runtime's quiet
@@ -333,8 +335,13 @@ internal static class CpuChoices
         settledQuiet |= quietEnded;
         double settledMs = System.Diagnostics.Stopwatch.GetElapsedTime(begun).TotalMilliseconds, quietMs = System.Diagnostics.Stopwatch.GetElapsedTime(quietFrom).TotalMilliseconds;
         long timedFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+        var stop = TuneRounds.Settings();                                  // the timed rounds, from their start
         int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(fastest, 1e-5)), 1, 64);
         var rounds = new double[count * Rounds];
+        var scratch = new double[Rounds];
+        var (low, high) = (new double[count], new double[count]);
+        int taken = 0;
+        string why = "";
         for (int r = 0; r < Rounds; r++)
         {
             for (int k = 0; k < count; k++)
@@ -349,31 +356,60 @@ internal static class CpuChoices
 
                 rounds[c * Rounds + r] = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds / calls;
             }
+
+            taken = r + 1;
+            if (TuneRounds.MayStop(taken, Rounds))
+            {
+                bool capped = stop.Capped;
+                if (capped || TimesSettled(rounds, count, taken, stop, scratch, low, high))
+                {
+                    why = " " + stop.Why(capped);
+                    break;
+                }
+            }
         }
 
         var times = new double[count];
         for (int c = 0; c < count; c++)
         {
-            var own = rounds.AsSpan(c * Rounds, Rounds);
+            var own = rounds.AsSpan(c * Rounds, taken);
             own.Sort();
-            times[c] = own[Rounds / 2];
+            times[c] = taken % 2 == 1 ? own[taken / 2] : (own[taken / 2 - 1] + own[taken / 2]) / 2;
         }
 
         if (s_log)
         {
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"idrak tune cpu ({count} candidates, {calls} calls a timing): settled {settledMs:F0} ms ({(settledMs >= MaxSettleMs ? "at its most" : $"quiet {quietMs:F0} ms")}{(known ? ", its code settled before" : "")}), {Rounds} rounds {System.Diagnostics.Stopwatch.GetElapsedTime(timedFrom).TotalMilliseconds:F0} ms"));
+                $"idrak tune cpu ({count} candidates, {calls} calls a timing): settled {settledMs:F0} ms ({(settledMs >= MaxSettleMs ? "at its most" : $"quiet {quietMs:F0} ms")}{(known ? ", its code settled before" : "")}), {taken} of {Rounds} rounds{why} {System.Diagnostics.Stopwatch.GetElapsedTime(timedFrom).TotalMilliseconds:F0} ms"));
         }
 
         return times;
     }
 
+    // Whether RoundTimes' ranking is settled after `taken` rounds: every candidate's median time's interval (TuneRounds.Interval)
+    // puts it inside Pick's tie (within TieMargin of the fastest) whatever the others' medians within theirs, or outside it
+    // whatever they are (TuneRounds.Settled). `rounds` holds each candidate's times at its place times Rounds.
+    private static bool TimesSettled(double[] rounds, int count, int taken, TuneRounds stop, double[] scratch, double[] low, double[] high)
+    {
+        for (int c = 0; c < count; c++)
+        {
+            rounds.AsSpan(c * Rounds, taken).CopyTo(scratch);
+            if (!stop.Interval(scratch.AsSpan(0, taken), out low[c], out high[c]))
+            {
+                return false;
+            }
+        }
+
+        return TuneRounds.Settled(low, high, TieMargin);
+    }
+
     /// <summary>
     /// The candidate to keep from <paramref name="times"/> (<see cref="RoundTimes{TC}"/>): the fastest median, and where
     /// others come within 3 % of it (<see cref="TieMargin"/>) they tie, whatever their order, and are re-timed head to head
-    /// (<see cref="HeadToHeadRounds"/> rounds, the tied forwards in even rounds and backwards in odd ones, each one's run
-    /// after an untimed one and repeated as in the rounds); the least total wins by any amount (the owner's tie rule:
-    /// neither the earlier candidate nor a lucky median settles a tie).
+    /// (at most <see cref="HeadToHeadRounds"/> rounds, the tied forwards in even rounds and backwards in odd ones, each one's run
+    /// after an untimed one and repeated as in the rounds; fewer where its leader settles within the measured spread or the
+    /// rounds run their share of the tuning budget: <see cref="TuneRounds"/>); the least total wins by any amount (the
+    /// owner's tie rule: neither the earlier candidate nor a lucky median settles a tie).
     /// </summary>
     public static int Pick<TC>(ref TC candidates, ReadOnlySpan<double> times, List<int>? tie = null) where TC : struct, ICandidates
     {
@@ -403,7 +439,12 @@ internal static class CpuChoices
 
         int calls = (int)Math.Clamp(Math.Ceiling(SampleMs / Math.Max(times[best], 1e-5)), 1, 64);
         long retimedFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+        var stop = TuneRounds.Settings();                                  // the head to head's rounds, from their start
         var totals = new double[tied.Count];
+        var each = new double[tied.Count * HeadToHeadRounds];
+        var scratch = new double[HeadToHeadRounds / 2 + 1];
+        int taken = 0;
+        string why = "";
         for (int r = 0; r < HeadToHeadRounds; r++)
         {
             for (int k = 0; k < tied.Count; k++)
@@ -416,23 +457,28 @@ internal static class CpuChoices
                     candidates.Run(tied[t]);
                 }
 
-                totals[t] += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                totals[t] += ms;
+                each[t * HeadToHeadRounds + r] = ms;
             }
-        }
 
-        int won = 0;
-        for (int t = 1; t < totals.Length; t++)
-        {
-            if (totals[t] < totals[won])
+            taken = r + 1;
+            if (TuneRounds.MayStop(taken, HeadToHeadRounds))
             {
-                won = t;
+                bool capped = stop.Capped;
+                if (capped || stop.LeaderSettled(each, tied.Count, HeadToHeadRounds, taken, Least(totals), scratch))
+                {
+                    why = " " + stop.Why(capped);
+                    break;
+                }
             }
         }
 
+        int won = Least(totals);
         if (s_log)
         {
             Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"idrak tune cpu ({tied.Count} tied): re-timed head to head, {HeadToHeadRounds} rounds {System.Diagnostics.Stopwatch.GetElapsedTime(retimedFrom).TotalMilliseconds:F0} ms"));
+                $"idrak tune cpu ({tied.Count} tied): re-timed head to head, {taken} of {HeadToHeadRounds} rounds{why} {System.Diagnostics.Stopwatch.GetElapsedTime(retimedFrom).TotalMilliseconds:F0} ms"));
         }
 
         if (tie is not null)
@@ -449,5 +495,20 @@ internal static class CpuChoices
         }
 
         return tied[won];
+    }
+
+    // The place of the least of `totals` (the first among equals).
+    private static int Least(double[] totals)
+    {
+        int won = 0;
+        for (int t = 1; t < totals.Length; t++)
+        {
+            if (totals[t] < totals[won])
+            {
+                won = t;
+            }
+        }
+
+        return won;
     }
 }

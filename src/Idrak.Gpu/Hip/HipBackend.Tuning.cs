@@ -268,7 +268,7 @@ internal sealed unsafe partial class HipBackend
         bool retimed = HipRetimes.IsCode(value), wholePasses = StepRetimes.IsPassCode(value, out _);
         string where = !retimed ? inPass ? " (no place to re-time it in the pass or step)" : "" : wholePasses ? ", then over whole prompt passes" : ", then in the pass";
         string spent = phases is null ? "" : string.Create(CultureInfo.InvariantCulture,
-            $"; first runs {phases.FirstMs:F0} ms, warm runs {phases.ScreenMs:F0} ms, settled {phases.SettleMs:F0} ms{(float.IsNaN(phases.SettledDeviceMs) ? "" : $" ({phases.SettledDeviceMs:F0} ms of device time)")}, timed {phases.TimedMs:F0} ms; {phases.Kept.Length} of {candidates.Length} timed in full");
+            $"; first runs {phases.FirstMs:F0} ms, warm runs {phases.ScreenMs:F0} ms, settled {phases.SettleMs:F0} ms{(float.IsNaN(phases.SettledDeviceMs) ? "" : $" ({phases.SettledDeviceMs:F0} ms of device time)")}, timed {phases.TimedMs:F0} ms{(phases.Rounds.Length > 0 ? " (" + phases.Rounds + ")" : "")}; {phases.Kept.Length} of {candidates.Length} timed in full");
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"idrak tune {key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F} ({how}{spent}): ")
             + string.Join(", ", candidates.Select((c, i) => (c, i)).Where(p => !float.IsNaN(medians[p.i])).Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.c}={medians[p.i]:F3}")))
             + string.Create(CultureInfo.InvariantCulture, $" (time / formula {candidates[Math.Max(formula, 0)]}'s)")
@@ -406,6 +406,9 @@ internal sealed unsafe partial class HipBackend
 
         public float SettledDeviceMs = float.NaN;
 
+        // Each timed phase's rounds (TuneRounds.Said): empty where none was timed.
+        public string Rounds = "";
+
         public double[] Once = [];
 
         public int[] Kept = [];
@@ -512,8 +515,10 @@ internal sealed unsafe partial class HipBackend
 
         var timedMedians = medians is null ? null : new float[timed.Length];
         var timedTied = tied is null ? null : new List<int>();
+        var rounds = TuneRounds.Settings();
         int pick = timed.Length == 1 ? 0
-            : TuneTiming.Choose(timed, timedFormula, i => time(timed[i], repeats[i]) / repeats[i], medians: timedMedians, confirmation: confirmation, tied: timedTied);
+            : TuneTiming.Choose(timed, timedFormula, i => time(timed[i], repeats[i]) / repeats[i], medians: timedMedians, confirmation: confirmation, tied: timedTied,
+                stop: rounds);
         if (timed.Length == 1 && confirmation is { Length: > 0 })
         {
             confirmation[0] = float.NaN;
@@ -540,6 +545,7 @@ internal sealed unsafe partial class HipBackend
         if (phases is not null)
         {
             (phases.ScreenMs, phases.SettleMs, phases.TimedMs, phases.SettledDeviceMs) = (screened, settled, clock.Elapsed.TotalMilliseconds, spent);
+            phases.Rounds = rounds.Said;
             (phases.Once, phases.Kept, phases.OverBudget) = (once, keptAt, over);
         }
 

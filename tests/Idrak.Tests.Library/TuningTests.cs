@@ -15,6 +15,7 @@ internal abstract partial class Tests
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one ties (re-timed head to head); a single winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: every candidate within 3% of the fastest is a tie, whatever its launches, re-timed head to head (A B B A) and the faster wins, neither the formula's choice, the earliest nor the fewest launches; a single pick that comes within 3% of the formula's choice when timed again ties with it, re-timed so too; a choice refused as made on a busy device is measured again (IDRAK_TUNE_BUSY), at most three attempts; a lane's own L1/shared split is given to its launches and restored after", TuneTies),
         ("tuning: a tie set that leaves out the formula's choice is confirmed head to head against it where the formula's median comes within TuneTiming.FormulaBand (10%) of the set's winner: the faster kept, the formula's choice joining the set handed back for the real pass; past the band, without confirmation or without a formula's choice, the set alone as before", TuneFormulaBand),
+        ("tuning: a measurement's rounds stop once settled within their own spread (TuneRounds: each median's interval from its samples' order statistics at ComputeResources.TuningConfidence, every candidate inside or outside the 3 % tie band whatever the others' within theirs; a head to head once every other lane is slower than its leader so) or once the timed rounds pass ComputeResources.TuningRoundsShare of the budget, at an even round, never a fixed count: quiet candidates apart settle at the fewest rounds the confidence allows, ones within the noise of the band take every round, a confidence of 1 takes every round, the settings checked", TuneRoundsSettle),
         ("tuning: a prompt's tie is re-timed inside the real pass: its lanes take the uses in turns A B B A, each use timed as the pass's segment it starts, segments the device did not run queued taken again, and the faster wins; a set the pass does not repeat, or whose segments never count, keeps the winner of the head to head where it was measured", TuneTiesInPass),
         ("tuning: the CPU's tie (CpuChoices.Pick: within 3 %, re-timed head to head over the candidates' own runs) is re-timed again inside the real pass on the host's clock (CpuRetimes): its lanes take the uses in turns, each use timed as the pass's segment it starts, a measurement inside a segment takes it again, and the lane faster in the pass wins by any amount; IDRAK_CPU_HIDE=retime.pass keeps the head to head's winner; a product's tie, its code in the record, is taken in turns by every weight of its shape and each reads the decision; the thread of a pass whose ties were forgotten undecided holds nothing after; a decided tie keeps marking the pass until every tie is decided, so a tie used at one place a pass goes unused while the others are used and takes the head to head's winner in the first pass (not a sample a pass over every run), and a prompt pass's end closes the latest segment (a sample holds none of the work after the pass); two ties asked at one point (CpuRetimes.GroupPoint: a grouped pass's choices) each take samples that hold the group's whole work, one set sampling while the other runs its standing lane, and each decides by its own lane's cost", CpuTiesInPass),
         ("tuning: a decoding step's tie is re-timed inside the real decoding step: one set at a time, its lanes take whole chunks in turns A B B A, each chunk a recording made with that lane (the epoch moving where the lane changes), two halves a chunk, and the lane of the least median step time wins by any amount, after every lane's chunks (no look before the chunks backwards); each set's chunks, time and ending kept for the log; a set the latest recording did not ask keeps what it has; a prompt's tie is re-timed so over whole prompt passes (a pass a sample, each lane's passes forwards then backwards, twice)", TuneTiesInStep),
@@ -582,7 +583,7 @@ internal abstract partial class Tests
             return outliers.TryGetValue((c, timed[c]++), out float t) ? t : steady[c];
         }
 
-        int chosen = TuneTiming.Choose(candidates, 3, Time);
+        int chosen = TuneTiming.Choose(candidates, 3, Time, stop: TuneRounds.Every());
         Check(candidates[chosen] == 16, $"the median picks 16 splits (picked {candidates[chosen]})");
         Check(timed.Select((n, c) => c switch { 3 => n == TuneTiming.Rounds * 5, 4 => n == TuneTiming.Rounds * 2, _ => n == TuneTiming.Rounds }).All(x => x),
             $"every candidate timed once per round, the formula's choice once with each, the winner again in as many new pairs ({string.Join(",", timed)})");
@@ -699,31 +700,118 @@ internal abstract partial class Tests
         float[] near = [1f, 0.95f, 0.96f];
         var tied = new List<int>();
         int calls = 0;
-        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, tied: tied) == 1 && tied.SequenceEqual([1, 2, 0]) && calls == Pairs + SetRounds + Confirm,
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, tied: tied, stop: TuneRounds.Every()) == 1 && tied.SequenceEqual([1, 2, 0]) && calls == Pairs + SetRounds + Confirm,
             $"within the band: confirmed against the formula's choice, the set's winner kept, the formula's choice joining the set ({string.Join(" ", tied)}; {calls} timings)");
 
         // The same medians, but the formula's choice runs faster from the set's head to head on (a state the pairs did not see):
         // the confirmation keeps it, first in the set handed back.
         int timings = 0;
         float Turned(int c) => timings++ < Pairs + SetRounds ? near[c] : c == 0 ? 0.90f : near[c];
-        Check(TuneTiming.Choose([1, 2, 3], 0, Turned, tied: tied) == 0 && tied.SequenceEqual([0, 1, 2]),
+        Check(TuneTiming.Choose([1, 2, 3], 0, Turned, tied: tied, stop: TuneRounds.Every()) == 0 && tied.SequenceEqual([0, 1, 2]),
             $"the formula's choice faster when confirmed: kept, first in the set ({string.Join(" ", tied)})");
 
         // Past the band (the set at 0.85 and 0.86): no confirmation, the set alone; without confirmation or a formula's choice: the set alone.
         float[] far = [1f, 0.85f, 0.86f];
         calls = 0;
-        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return far[c]; }, tied: tied) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return far[c]; }, tied: tied, stop: TuneRounds.Every()) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
             $"past the band: the set alone, nothing confirmed ({string.Join(" ", tied)}; {calls} timings)");
         calls = 0;
-        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, confirm: false, tied: tied) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return near[c]; }, confirm: false, tied: tied, stop: TuneRounds.Every()) == 1 && tied.SequenceEqual([1, 2]) && calls == Pairs + SetRounds,
             "without confirmation: the set alone");
         Check(TuneTiming.Choose([1, 2, 3], -1, c => near[c], tied: tied) == 1 && tied.SequenceEqual([1, 2]), "no formula's choice: the set alone");
 
         // The formula's choice inside the set: re-timed with it as before (no second head to head).
         float[] inside = [1f, 0.98f, 0.975f];
         calls = 0;
-        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return inside[c]; }, tied: tied) == 2 && tied.Count == 3 && calls == Pairs + 3 * TuneTiming.Rounds,
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return inside[c]; }, tied: tied, stop: TuneRounds.Every()) == 2 && tied.Count == 3 && calls == Pairs + 3 * TuneTiming.Rounds,
             $"the formula's choice in the set: one head to head of all three ({calls} timings)");
+    }
+
+    internal static void TuneRoundsSettle(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;                                                              // device-independent: once is enough
+        }
+
+        // The median's interval: the j-th smallest to the j-th largest of n samples, j the largest that holds the median
+        // at the confidence (1 - 2 P(Binomial(n, 1/2) <= j - 1)); none with too few samples or a confidence of 1.
+        Check(TuneRounds.Rank(4, 0.9) == 0 && TuneRounds.Rank(5, 0.9) == 1 && TuneRounds.Rank(6, 0.9) == 1 && TuneRounds.Rank(8, 0.9) == 2
+              && TuneRounds.Rank(12, 0.9) == 3 && TuneRounds.Rank(24, 0.9) == 8 && TuneRounds.Rank(24, 1) == 0 && TuneRounds.Rank(6, 0.99) == 0,
+            $"the order statistics of a median's interval ({TuneRounds.Rank(24, 0.9)} of 24 at 0.9)");
+        Check(TuneRounds.Settled([1, 0.8], [1, 0.82], 0.97) && !TuneRounds.Settled([1, 0.95], [1, 1.0], 0.97) && TuneRounds.Settled([1, 0.985], [1, 0.99], 0.97),
+            "settled: clearly out of the tie, or clearly in it; an interval across the band is not");
+
+        // Quiet candidates clearly apart: the pairs stop at the fewest rounds the confidence allows (six at 0.9: two
+        // candidates' pairs, four timings a round), then the single pick's confirmation the same (two timings a round).
+        int calls = 0;
+        var quiet = new TuneRounds(0.9, 0);
+        float[] apart = [1f, 0.8f, 0.6f];
+        Check(TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return apart[c]; }, stop: quiet) == 2 && calls == 6 * 4 + 6 * 2,
+            $"quiet and apart: 6 rounds of pairs, 6 of confirmation ({calls} timings; {quiet.Said})");
+
+        // A candidate within the noise of the band (ratio 0.97, off by up to 2 % either way) never settles: every round.
+        var noise = new Random(5);
+        var noisy = new TuneRounds(0.9, 0);
+        TuneTiming.Choose([1, 2], 0, c => c == 0 ? 1f : 0.97f * (0.98f + 0.04f * noise.NextSingle()), stop: noisy);
+        Check(noisy.Said.StartsWith("rounds: pairs 24 of 24", StringComparison.Ordinal), $"within the noise of the band: every round ({noisy.Said})");
+
+        // A confidence of 1: every round, quiet or not.
+        calls = 0;
+        TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return apart[c]; }, stop: new TuneRounds(1, 0));
+        Check(calls == 2 * 2 * TuneTiming.Rounds + 2 * TuneTiming.Rounds, $"confidence 1: every round of pairs and of confirmation ({calls} timings)");
+
+        // The cap: a clock a millisecond a timing, 10 ms of rounds; the noisy pairs stop at the first even round past it
+        // (two timings a round: 12 ms after six), and each later phase at its first even round.
+        double elapsed = 0;
+        noise = new Random(5);
+        var capped = new TuneRounds(0.9, 10, () => elapsed);
+        TuneTiming.Choose([1, 2], 0, c => { elapsed++; return c == 0 ? 1f : 0.97f * (0.98f + 0.04f * noise.NextSingle()); }, stop: capped);
+        Check(capped.Said.StartsWith("rounds: pairs 6 of 24 (the rounds' share of the budget", StringComparison.Ordinal) && !capped.Said.Contains(" 4 of ", StringComparison.Ordinal),
+            $"capped: the pairs at the first even round past the cap, the next phase at two rounds ({capped.Said})");
+
+        // A head to head: a lane 10 % faster in every round settles after five pairs of rounds (ten rounds); equal lanes
+        // take every round.
+        calls = 0;
+        var lead = new TuneRounds(0.9, 0);
+        Check(TuneTiming.HeadToHead([0, 1], c => { calls++; return c == 0 ? 1f : 0.9f; }, stop: lead) == 1 && calls == 2 * 10,
+            $"a clear leader: ten rounds ({calls} timings; {lead.Said})");
+        calls = 0;
+        TuneTiming.HeadToHead([0, 1], _ => { calls++; return 1f; }, stop: new TuneRounds(0.9, 0));
+        Check(calls == 2 * TuneTiming.Rounds, $"equal lanes: every round ({calls} timings)");
+
+        // The settings: 0.9 and four budgets by default; out of range refused.
+        Check(ComputeResources.TuningConfidence is > 0 and <= 1 && ComputeResources.TuningRoundsShare >= 0, "the settings in range");
+        var (confidence, share) = (ComputeResources.TuningConfidence, ComputeResources.TuningRoundsShare);
+        try
+        {
+            ComputeResources.TuningConfidence = 0.95;
+            ComputeResources.TuningRoundsShare = 2;
+            var set = TuneRounds.Settings();
+            calls = 0;
+            TuneTiming.Choose([1, 2, 3], 0, c => { calls++; return apart[c]; }, stop: set);
+            Check(calls == 6 * 4 + 6 * 2 && set.Said.Contains("settled at 0.95", StringComparison.Ordinal), $"the library's settings taken ({set.Said})");
+            Check(Throws(() => ComputeResources.TuningConfidence = 0) && Throws(() => ComputeResources.TuningConfidence = 1.5)
+                  && Throws(() => ComputeResources.TuningRoundsShare = -1) && Throws(() => ComputeResources.TuningRoundsShare = double.NaN),
+                "a confidence outside (0, 1] or a negative share refused");
+        }
+        finally
+        {
+            (ComputeResources.TuningConfidence, ComputeResources.TuningRoundsShare) = (confidence, share);
+        }
+
+        static bool Throws(Action set)
+        {
+            try
+            {
+                set();
+                return false;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return true;
+            }
+        }
     }
 
     internal static void TuneTies(Device device)
@@ -750,7 +838,7 @@ internal abstract partial class Tests
         int timings = 0;
         float Turned(int c) => timings++ < 2 * 3 * TuneTiming.Rounds ? set[c] : c == 2 ? 0.87f : set[c];
         var tiedOut = new List<int>();
-        Check(TuneTiming.Choose([1, 2, 3, 4], 0, Turned, confirm: false, tied: tiedOut) == 2 && tiedOut.SequenceEqual([2, 3, 1]),
+        Check(TuneTiming.Choose([1, 2, 3, 4], 0, Turned, confirm: false, tied: tiedOut, stop: TuneRounds.Every()) == 2 && tiedOut.SequenceEqual([2, 3, 1]),
             $"the head to head decides, not the median: its winner first in the set handed back for the real pass ({string.Join(" ", tiedOut)})");
         Check(TuneTiming.Choose([1, 2, 3, 4], 0, c => set[c], confirm: false, tied: tiedOut) == 3 && tiedOut.SequenceEqual([3, 2, 1]),
             "a tie a step re-times again in the real pass: the head to head's winner until it decides, the set handed back winner first");
@@ -763,7 +851,7 @@ internal abstract partial class Tests
         int Pick(float again, float formulaRuns)
         {
             int n = 0;
-            return TuneTiming.Choose([1, 2], 0, c => n++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? again : formulaRuns);
+            return TuneTiming.Choose([1, 2], 0, c => n++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? again : formulaRuns, stop: TuneRounds.Every());
         }
 
         Check(Pick(0.90f, 1f) == 1 && Pick(1.10f, 1f) == 0, "confirmed 3% faster: the pick; 3% slower: the formula's choice");
@@ -771,13 +859,13 @@ internal abstract partial class Tests
         var pair = new List<int>();
         var timedAgain = new float[1];
         int m = 0;
-        Check(TuneTiming.Choose([1, 2], 0, c => m++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? 1.005f : 1f, confirmation: timedAgain, tied: pair) == 0
+        Check(TuneTiming.Choose([1, 2], 0, c => m++ < 2 * TuneTiming.Rounds ? lead2[c] : c == 1 ? 1.005f : 1f, confirmation: timedAgain, tied: pair, stop: TuneRounds.Every()) == 0
               && pair.SequenceEqual([0, 1]) && MathF.Abs(timedAgain[0] - 1.005f) < 1e-5f,
             $"the pick and the formula's choice handed back as a tie, its winner first ({string.Join(" ", pair)}; timed again {timedAgain[0]:F3})");
         float[] lead = [1f, 0.85f, 0.70f];
         Check(TuneTiming.Choose([10, 20, 30], 0, c => lead[c], tied: tiedOut) == 2 && tiedOut.Count == 0, "a clear lead keeps the fastest; no tie set");
         int calls = 0;
-        TuneTiming.Choose([1, 2, 3], 0, _ => { calls++; return 1f; });
+        TuneTiming.Choose([1, 2, 3], 0, _ => { calls++; return 1f; }, stop: TuneRounds.Every());
         Check(calls == 2 * 2 * TuneTiming.Rounds + 3 * TuneTiming.Rounds && TuneTiming.Rounds == 24, $"24 rounds of pairs, then the three-way tie 24 rounds head to head ({calls} timings)");
 
         // Head to head: every tied lane once a round, forwards then backwards (A B B A), the least total wins by any amount,
@@ -2035,8 +2123,11 @@ internal abstract partial class Tests
                 return t;
             }
 
-            int pick = list[TuneTiming.Choose(list, Array.IndexOf(list, 8), Timer)];
+            int pick = list[TuneTiming.Choose(list, Array.IndexOf(list, 8), Timer, stop: TuneRounds.Every())];
             Check(pick == 6, $"clock step after {step} of {total} timings: 6 chosen (chose {pick})");
+            int stepped = 0;
+            int settled = list[TuneTiming.Choose(list, Array.IndexOf(list, 8), c => addNorm30[list[c]] * (stepped++ < step ? 3f : 1f))];
+            Check(settled == 6, $"clock step after {step} timings, the rounds settled within their spread: 6 chosen (chose {settled})");
             var raw = Enumerable.Range(0, list.Length).Select(c => TuneTiming.Median([.. times.Where(x => x.C == c).Select(x => x.T)])).ToArray();
             int fastest = Array.IndexOf(raw, raw.Min()), formula = Array.IndexOf(list, 8);
             rawWrong += list[raw[fastest] >= raw[formula] * TuneTiming.Margin ? formula : fastest] != 6 ? 1 : 0;

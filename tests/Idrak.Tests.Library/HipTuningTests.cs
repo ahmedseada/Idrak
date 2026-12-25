@@ -662,34 +662,49 @@ internal abstract partial class Tests
             return n * Ms(c);
         }
 
-        var phases = new HipBackend.MeasurePhases();
-        var medians = new float[4];
-        int chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, medians: medians, budgetMs: 100, phases: phases);
-        Check(chosen == 11 && phases.OverBudget && phases.Kept.SequenceEqual([0, 1, 2]),
-            $"past the budget: the quickest kept and chosen, the one within 2.5 times it and the formula's choice timed in full, the one 5 times it left out ({chosen}; kept {string.Join(" ", phases.Kept)})");
-        Check(runs[3] == 2 && runs[1] > TuneTiming.Rounds && runs[2] > TuneTiming.Rounds,
-            $"the clearly slower candidate ran its two screening runs alone, the others their full rounds ({string.Join(" ", runs.Take(4))})");
-        Check(float.IsNaN(medians[3]) && medians[0] == 1f && Math.Abs(medians[1] - 0.5f) < 1e-3f && Math.Abs(medians[2] - 1.2f) < 1e-3f,
-            $"the medians of those timed in full, against the formula's; none for the one left out ({string.Join(" ", medians)})");
-
-        // The formula's choice itself clearly slower (13 at 5 ms, the reference): timed in full all the same, 14 at 6 ms left out.
-        Array.Clear(runs);
-        static float Slow(int c) => c switch { 10 => 2f, 11 => 1f, 12 => 2.4f, 13 => 5f, _ => 6f };
-        float TimeSlow(int c, int n)
+        // Every round taken (a confidence of 1: TuneRounds), so the screening's runs are counted against the full rounds.
+        double confidence = ComputeResources.TuningConfidence;
+        ComputeResources.TuningConfidence = 1;
+        try
         {
-            runs[c - 10] += n;
-            return n * Slow(c);
+            Screened();
+        }
+        finally
+        {
+            ComputeResources.TuningConfidence = confidence;
         }
 
-        chosen = HipBackend.MeasureChoice([10, 11, 12, 13, 14], 3, TimeSlow, budgetMs: 100, phases: phases);
-        Check(chosen == 11 && phases.Kept.SequenceEqual([0, 1, 2, 3]) && runs[3] > TuneTiming.Rounds && runs[4] == 2,
-            $"the formula's choice always timed in full, the clearly slower other left out (kept {string.Join(" ", phases.Kept)}; runs {string.Join(" ", runs)})");
+        void Screened()
+        {
+            var phases = new HipBackend.MeasurePhases();
+            var medians = new float[4];
+            int chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, medians: medians, budgetMs: 100, phases: phases);
+            Check(chosen == 11 && phases.OverBudget && phases.Kept.SequenceEqual([0, 1, 2]),
+                $"past the budget: the quickest kept and chosen, the one within 2.5 times it and the formula's choice timed in full, the one 5 times it left out ({chosen}; kept {string.Join(" ", phases.Kept)})");
+            Check(runs[3] == 2 && runs[1] > TuneTiming.Rounds && runs[2] > TuneTiming.Rounds,
+                $"the clearly slower candidate ran its two screening runs alone, the others their full rounds ({string.Join(" ", runs.Take(4))})");
+            Check(float.IsNaN(medians[3]) && medians[0] == 1f && Math.Abs(medians[1] - 0.5f) < 1e-3f && Math.Abs(medians[2] - 1.2f) < 1e-3f,
+                $"the medians of those timed in full, against the formula's; none for the one left out ({string.Join(" ", medians)})");
 
-        // Within the budget (the same candidates, 1,000 ms): every one timed in full, nothing screened.
-        Array.Clear(runs);
-        chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, budgetMs: 1000, phases: phases);
-        Check(chosen == 11 && !phases.OverBudget && phases.Kept.Length == 4 && runs[3] > TuneTiming.Rounds,
-            $"within the budget every candidate in full ({string.Join(" ", runs.Take(4))})");
+            // The formula's choice itself clearly slower (13 at 5 ms, the reference): timed in full all the same, 14 at 6 ms left out.
+            Array.Clear(runs);
+            static float Slow(int c) => c switch { 10 => 2f, 11 => 1f, 12 => 2.4f, 13 => 5f, _ => 6f };
+            float TimeSlow(int c, int n)
+            {
+                runs[c - 10] += n;
+                return n * Slow(c);
+            }
+
+            chosen = HipBackend.MeasureChoice([10, 11, 12, 13, 14], 3, TimeSlow, budgetMs: 100, phases: phases);
+            Check(chosen == 11 && phases.Kept.SequenceEqual([0, 1, 2, 3]) && runs[3] > TuneTiming.Rounds && runs[4] == 2,
+                $"the formula's choice always timed in full, the clearly slower other left out (kept {string.Join(" ", phases.Kept)}; runs {string.Join(" ", runs)})");
+
+            // Within the budget (the same candidates, 1,000 ms): every one timed in full, nothing screened.
+            Array.Clear(runs);
+            chosen = HipBackend.MeasureChoice([10, 11, 12, 13], 0, Time, budgetMs: 1000, phases: phases);
+            Check(chosen == 11 && !phases.OverBudget && phases.Kept.Length == 4 && runs[3] > TuneTiming.Rounds,
+                $"within the budget every candidate in full ({string.Join(" ", runs.Take(4))})");
+        }
     }
 
     internal static void HipPassShareRetest(Device device)

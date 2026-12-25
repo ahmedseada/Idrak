@@ -280,6 +280,49 @@ public static class ComputeResources
     }
 
     /// <summary>
+    /// When a measurement's rounds count as settled (every device's: the CPU's, CUDA's, Vulkan's, HIP's): each candidate's
+    /// median has an interval from its own samples that holds the median at this confidence (the samples' order statistics,
+    /// whatever their distribution), and once every candidate's interval puts it inside the 3 % tie band of the fastest
+    /// or outside it, whatever the others' medians within theirs, its rounds stop. A head to head stops once every other
+    /// lane is slower than the leader at this confidence. A quiet measurement settles in a few rounds and a noisy one
+    /// takes more. The fewest rounds that can settle follow from the confidence. 0.9 by default; IDRAK_TUNE_CONFIDENCE
+    /// sets it; 1 takes every round.
+    /// </summary>
+    public static double TuningConfidence
+    {
+        get => s_tuningConfidence;
+        set
+        {
+            if (!(value > 0 && value <= 1))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The tuning confidence is a share above 0, up to 1.");
+            }
+
+            s_tuningConfidence = value;
+        }
+    }
+
+    /// <summary>
+    /// How long a measurement's timed rounds may run, as a multiple of <see cref="TuningBudget"/>, on every device: once
+    /// its pairs, confirmation and head to head have run this long, each phase stops at its next even round, settled or
+    /// not. This bounds a measurement whose candidates stay within the noise of the tie band. 4 by default (four
+    /// budgets); IDRAK_TUNE_ROUNDS_SHARE sets it; 0 sets no limit.
+    /// </summary>
+    public static double TuningRoundsShare
+    {
+        get => s_tuningRoundsShare;
+        set
+        {
+            if (!(value >= 0) || double.IsPositiveInfinity(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The tuning rounds' share is 0 or a finite positive multiple of the budget.");
+            }
+
+            s_tuningRoundsShare = value;
+        }
+    }
+
+    /// <summary>
     /// How far behind the measurement's winner a decoding step's candidate may be and still be re-timed in the real step
     /// (CUDA's and Vulkan's decoding-step ties, HIP's step-sized ones): a product measured on its own ranks its lanes
     /// other than the step runs them (a lane of two launches can measure a few percent behind and run faster in the step),
@@ -418,6 +461,10 @@ public static class ComputeResources
     private static double s_tuningNeighbourOctaves = EnvironmentDouble("IDRAK_TUNE_NEIGHBOUR_OCTAVES") is { } octaves && octaves >= 0 ? octaves : 1;
 
     private static TimeSpan s_tuningBudget = TimeSpan.FromMilliseconds(EnvironmentDouble("IDRAK_TUNE_BUDGET_MS") is { } budget && budget > 0 ? budget : 500);
+
+    private static double s_tuningConfidence = EnvironmentDouble("IDRAK_TUNE_CONFIDENCE") is { } confidence && confidence > 0 && confidence <= 1 ? confidence : 0.9;
+
+    private static double s_tuningRoundsShare = EnvironmentDouble("IDRAK_TUNE_ROUNDS_SHARE") is { } roundsShare && roundsShare >= 0 && !double.IsPositiveInfinity(roundsShare) ? roundsShare : 4;
 
     private static double s_stepTieBand = EnvironmentDouble("IDRAK_TUNE_STEP_BAND") is { } band && band >= 0 && band < 1 ? band : 0.10;
 

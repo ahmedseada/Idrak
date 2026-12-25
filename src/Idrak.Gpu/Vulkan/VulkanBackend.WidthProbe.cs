@@ -272,6 +272,7 @@ internal sealed partial class VulkanBackend
             int members = TuneTiming.TieSet(ratios, TuneTiming.Margin, tie);
             int chosen = tie[0];
             float[]? retimed = null;
+            TuneRounds? rounds = null;                                     // a tie's head to head rounds, for the log
             if (members > 1)
             {
                 var totals = new float[n];
@@ -291,7 +292,8 @@ internal sealed partial class VulkanBackend
                     return time;
                 }
 
-                chosen = tie[TuneTiming.HeadToHead(tie[..members], Geometric, WidthHeadToHeadRounds)];
+                rounds = TuneRounds.Settings();
+                chosen = tie[TuneTiming.HeadToHead(tie[..members], Geometric, WidthHeadToHeadRounds, rounds)];
             }
 
             if (LogTuning)
@@ -325,7 +327,7 @@ internal sealed partial class VulkanBackend
                         line.Append(CultureInfo.InvariantCulture, $" {candidates[tie[t]]}");
                     }
 
-                    line.Append(CultureInfo.InvariantCulture, $" re-timed head to head ({WidthHeadToHeadRounds} rounds, totals ms:");
+                    line.Append(CultureInfo.InvariantCulture, $" re-timed head to head ({rounds?.Said}, totals ms:");
                     for (int t = 0; t < members; t++)
                     {
                         line.Append(CultureInfo.InvariantCulture, $" {candidates[tie[t]]}={retimed[tie[t]]:F3}");

@@ -1009,6 +1009,7 @@ internal sealed unsafe partial class CudaBackend
         var medians = LogTuning || widens ? new float[list.Length] : null;
         var confirmation = LogTuning ? new float[1] : null;
         var tied = new List<int>();
+        TuneRounds? rounds = null;                                         // the timed rounds, from their start
         try
         {
             for (int c = 0; c < list.Length; c++)
@@ -1100,7 +1101,8 @@ internal sealed unsafe partial class CudaBackend
 
             // A tie (whatever its lanes' launches) re-timed head to head here, in the step's replay (the decoding step's own
             // structure).
-            chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied)];
+            rounds = TuneRounds.Settings();
+            chosen = list[TuneTiming.Choose(list, formula, Time, rounds: ReplayRounds, medians: medians, confirmation: confirmation, tied: tied, stop: rounds)];
             timedMs = phase?.Elapsed.TotalMilliseconds ?? 0;
             if (widens)
             {
@@ -1146,7 +1148,8 @@ internal sealed unsafe partial class CudaBackend
 
         KeepMeasured(key, list, formula, chosen, medians, confirmation, string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"replayed: {graphs[0].Runs} runs a graph, {copies.Length} cop{(copies.Length == 1 ? "y" : "ies")} of {replay.Rotated.Length} operand{(replay.Rotated.Length == 1 ? "" : "s")}{(parts > 1 ? $", geometric mean of {parts} parts" : "")}")
-            + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; recorded {recordedMs:F0} ms, settled {settledMs:F0} ms, timed {timedMs:F0} ms")),
+            + (phase is null ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; recorded {recordedMs:F0} ms, settled {settledMs:F0} ms, timed {timedMs:F0} ms")
+                + (rounds is { Said.Length: > 0 } ? " (" + rounds.Said + ")" : "")),
             tied, inPass: !replay.Step && !replay.HandsBack && !_limits.ReplayTiesAlone, step: replay.Step && !replay.HandsBack, tiedOut: tiedOut);
         return chosen;
     }
@@ -1501,6 +1504,7 @@ internal sealed unsafe partial class CudaBackend
         var tied = new List<int>();
         bool inPass = pass && flush != 0 && (part is null || parts <= 0);
         int chosen;
+        TuneRounds? rounds = null;                                         // the timed rounds, from their start
         BeginTiming();
         try
         {
@@ -1541,7 +1545,8 @@ internal sealed unsafe partial class CudaBackend
                     return (float)Math.Exp(logs / parts);
                 }
 
-                chosen = list[TuneTiming.Choose(list, formula, Geometric, medians: medians, confirmation: confirmation, tied: tied)];
+                rounds = TuneRounds.Settings();
+                chosen = list[TuneTiming.Choose(list, formula, Geometric, medians: medians, confirmation: confirmation, tied: tied, stop: rounds)];
             }
             else
             {
@@ -1551,8 +1556,9 @@ internal sealed unsafe partial class CudaBackend
                 }
 
                 runMs = new float[list.Length];
+                rounds = TuneRounds.Settings();
                 chosen = list[TuneTiming.Choose(list, formula, c => runMs[c] = TimeRuns(list[c], repeats[c], run, flush, flushFloats, before) / repeats[c], medians: medians,
-                    confirmation: confirmation, tied: tied)];
+                    confirmation: confirmation, tied: tied, stop: rounds)];
             }
         }
         finally
@@ -1563,7 +1569,7 @@ internal sealed unsafe partial class CudaBackend
         // The winner's latest run time (a whole run, not a part's): a whole-pass set's share test reads it (PassSpread).
         float chosenMs = runMs is null ? float.NaN : runMs[Array.IndexOf(list, chosen)];
         KeepMeasured(key, list, formula, chosen, medians, confirmation,
-            $"{(flush != 0 ? "cold L2" : "warm")}{(flush != 0 && before is not null ? ", each run after a norm" : "")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}",
+            $"{(flush != 0 ? "cold L2" : "warm")}{(flush != 0 && before is not null ? ", each run after a norm" : "")}{(parts > 0 ? $", geometric mean of {parts} parts" : "")}{(rounds is { Said.Length: > 0 } ? "; " + rounds.Said : "")}",
             tied, inPass, tiedOut: tiedOut, runMs: chosenMs);
         return chosen;
     }
