@@ -270,9 +270,15 @@ internal static class TuningCache
 
     /// <summary>
     /// The driver's own release where the system shows it (Linux: /proc/driver/nvidia/version; Windows: the version of
-    /// nvcuda.dll), else empty. The CUDA version from cuDriverGetVersion is part of the identity as well.
+    /// nvcuda.dll), else empty. The CUDA version from cuDriverGetVersion is part of the identity as well. Read once a process:
+    /// every module a device loads keys its kept code by it (CudaKernelCache), and Windows reads a file's version one
+    /// caller at a time.
     /// </summary>
-    internal static string DriverRelease()
+    internal static string DriverRelease() => s_driverRelease.Value;
+
+    private static readonly Lazy<string> s_driverRelease = new(ReadDriverRelease);
+
+    private static string ReadDriverRelease()
     {
         try
         {

@@ -288,7 +288,7 @@ internal sealed unsafe partial class CudaBackend
         using var quiet = DeviceException.Handled();
         try
         {
-            IntPtr module = LoadLibraryModule(source, moduleName, out bool dependent);
+            var module = LoadLibraryModule(source, moduleName, out bool dependent);
             return new LoadedModule(this, module, dependent);
         }
         catch (CudaException e)
@@ -302,14 +302,14 @@ internal sealed unsafe partial class CudaBackend
     // what its maker knows of it: its parameters (−1: the driver's; the launch's check) and the dynamic shared memory it
     // takes at most (given as its limit, and with its static shared memory held to the device's reported limits); the
     // carveout given. Each is launched as a programmatic dependent where the module was loaded as one.
-    private sealed class LoadedModule(CudaBackend backend, IntPtr module, bool dependent)
+    private sealed class LoadedModule(CudaBackend backend, KernelModule module, bool dependent)
     {
         // Kernel `name` of the module, its `parameters`, its dynamic shared memory `dynamicBytes` and the carveout
         // (OneCarveout; −1: the driver's) given; a CudaException where the module does not declare it or the device's
         // limits do not hold its shared memory.
         public CudaFunction Function(string name, int parameters, int dynamicBytes, int carveout)
         {
-            var function = CudaFunction.Of(module, name, parameters, dependent);
+            var function = CudaFunction.Of(module.Of(name), name, parameters, dependent);
             Check(cuFuncGetAttribute(out int staticBytes, FunctionAttributeSharedSizeBytes, function), $"cuFuncGetAttribute({name})");
             if (staticBytes > backend._limits.SharedPerBlock || staticBytes + dynamicBytes > backend._limits.SharedPerBlockOptin)
             {

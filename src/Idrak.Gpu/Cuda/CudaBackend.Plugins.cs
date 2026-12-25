@@ -96,8 +96,8 @@ internal sealed unsafe partial class CudaBackend : IKernelLauncher<CudaKernel>
             }
 
             MakeCurrent();
-            IntPtr module = LoadModule(kernel.Ptx, $"the PTX of kernel '{kernel.Name}'");
-            var function = CudaFunction.Of(module, kernel.Entry, -1, dependent: false);
+            var module = LoadModule(kernel.Ptx, $"the PTX of kernel '{kernel.Name}'");
+            var function = CudaFunction.Of(module.Of(kernel.Entry), kernel.Entry, -1, dependent: false);
             Volatile.Write(ref slots[_ordinal], new CudaKernel.LoadedFunction(this, function));
             return function;
         }

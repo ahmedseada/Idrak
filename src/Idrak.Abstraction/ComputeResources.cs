@@ -108,6 +108,27 @@ public static class ComputeResources
     public static int? CudaCompileThreads { get; set; } = EnvironmentInt("IDRAK_CUDA_COMPILE_THREADS");
 
     /// <summary>
+    /// The least PTX, in bytes, a piece of a CUDA kernel module holds where the module is cut by kernel into pieces that
+    /// compile side by side, each a module of its own (<see cref="CudaParallelCompile"/>: at most
+    /// <see cref="CudaCompileThreads"/> pieces): the driver's linker compiles one text on one thread, so a module of many
+    /// kernels, compiled whole, held its load for seconds on one thread. 64 KiB by default; IDRAK_CUDA_MODULE_PIECE_KB sets
+    /// it, 0 compiling every module whole.
+    /// </summary>
+    public static long CudaModulePieceBytes { get; set; } = (EnvironmentInt("IDRAK_CUDA_MODULE_PIECE_KB") is { } kib and >= 0 ? kib : 64) * 1024L;
+
+    /// <summary>
+    /// Whether a CUDA device keeps the driver's own JIT cache on where the library's kernel cache holds the code its kernels
+    /// compile to (<see cref="CudaParallelCompile"/>). The driver writes each module its linker compiles into its own cache
+    /// one at a time, so modules compiled side by side wait on each other's writes on a first run; the library's cache keeps
+    /// them already. True (the default) leaves the driver's cache as the process has it. False (IDRAK_CUDA_DRIVER_CACHE=off)
+    /// sets CUDA_CACHE_DISABLE=1 for the whole process before the driver starts, where the library's kernel cache is on and
+    /// CUDA_CACHE_DISABLE is not set already: faster first-run compiles, at the cost of the driver's cache for any other CUDA
+    /// code in the process and for the modules the driver compiles itself (where its linker refuses a text). Read when the
+    /// driver first starts.
+    /// </summary>
+    public static bool CudaDriverCache { get; set; } = Environment.GetEnvironmentVariable("IDRAK_CUDA_DRIVER_CACHE") is not ("0" or "off" or "false");
+
+    /// <summary>
     /// The most MiB the CUDA kernel cache keeps (the compiled code of <see cref="CudaParallelCompile"/>): past it, the least
     /// recently written files go. 1024 by default (a model's kernels take tens of MiB); IDRAK_CUDA_KERNEL_CACHE_MB sets it.
     /// </summary>

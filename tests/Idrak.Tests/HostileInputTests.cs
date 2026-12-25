@@ -29,6 +29,7 @@ internal abstract partial class DesktopTests : Tests
         ("gguf: a hostile header fails naming the cause before anything is sized by it: too many dimensions, a duplicate tensor name, a tensor count or a string longer than the file", d => { CpuOnly(d); GgufHostileHeaders(); }),
         ("hip cache: a kept code object carries its hash; one changed on disk, cut short or without a hash is refused, deleted and named, never loaded", d => { CpuOnly(d); HipCacheTampered(); }),
         ("cuda cache: a kept cubin carries its hash; one changed on disk, cut short or without a hash is refused, deleted and named, never loaded; its key changes with the PTX, the device and the driver; IDRAK_CUDA_KERNEL_CACHE=0 keeps none; past its size the least recently written go (CudaKernelCache)", d => { CpuOnly(d); CudaCacheKept(); }),
+        ("cuda pieces: a module's PTX is cut by kernel into at most the threads' pieces, each at least the setting's size, as even as they can be: every piece the text before the first kernel, the dynamic shared memory arrays declared between kernels, then whole kernels in the module's order, every kernel in one piece and named with it; one kernel, one thread, a size of 0 or past half the text, a function or a global variable, or anything else declared between kernels leaves it whole (PtxPieces)", d => { CpuOnly(d); CudaModulePieces(); }),
         ("matmul bias: a weight that is not a matrix (rank 1) takes MatMul's path and its shape message, not an index error; a matrix weight gives x·w + bias", MatMulBiasShapes),
     ];
 
@@ -285,6 +286,58 @@ internal abstract partial class DesktopTests : Tests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    private static void CudaModulePieces()
+    {
+        const string Head = ".version 8.0\n.target sm_80\n.address_size 64\n\n.extern .shared .align 16 .b8 smem[];\n\n";
+        static string Kernel(string name, int body) =>
+            $".visible .entry {name}(\n    .param .u64 p\n)\n.maxntid 256, 1, 1\n{{\n{string.Concat(Enumerable.Repeat("    add.f32 %f1, %f1, %f2;\n", body))}    ret;\n}}\n\n";
+        string[] names = ["k0", "k1", "k2", "k3", "k4", "k5"];
+        int[] bodies = [40, 10, 30, 20, 10, 50];
+        string Module(string head, Func<int, string>? between = null) =>
+            head + string.Concat(names.Select((name, i) => (i > 0 && between is not null ? between(i) : "") + Kernel(name, bodies[i])));
+
+        string ptx = Module(Head);
+        var pieces = Idrak.Gpu.Cuda.PtxPieces.Of(ptx, 3, 100, out var kernels);
+        Check(pieces.Length == 3 && kernels is { Length: 3 }, $"three threads cut six kernels in three pieces: {pieces.Length}");
+        // The largest first, each to the piece holding the least: k5, k0, k2, then k3 to k2's, k1 to k0's, k4 to k5's.
+        string[][] expected = [["k4", "k5"], ["k0", "k1"], ["k2", "k3"]];
+        for (int p = 0; p < 3; p++)
+        {
+            Check(kernels![p].SequenceEqual(expected[p]), $"piece {p} holds {string.Join(" ", expected[p])}, in the module's order: {string.Join(" ", kernels[p])}");
+            string whole = Head + string.Concat(expected[p].Select(name => Kernel(name, bodies[Array.IndexOf(names, name)])));
+            Check(pieces[p] == whole, $"piece {p} is the head and its kernels whole");
+        }
+
+        Check(Idrak.Gpu.Cuda.PtxPieces.Of(ptx, 16, ptx.Length / 2, out _).Length == 2, "the least size bounds the pieces: half the text, two");
+
+        // A dynamic shared memory array declared between kernels goes to every piece's head, out of its kernel's text.
+        const string Rows = ".extern .shared .align 4 .f32 rows[];\n";
+        var hoisted = Idrak.Gpu.Cuda.PtxPieces.Of(Module(Head, i => i == 3 ? Rows : ""), 3, 100, out var hoistedKernels);
+        Check(hoisted.Length == 3 && hoisted.All(piece => piece.StartsWith(Head + Rows, StringComparison.Ordinal) && piece.Split(Rows).Length == 2)
+              && hoistedKernels![2].SequenceEqual(["k2", "k3"])
+              && hoisted[2] == Head + Rows + Kernel("k2", bodies[2]) + Kernel("k3", bodies[3]),
+            "a .extern .shared between kernels heads every piece, once, and leaves its kernel's text");
+
+        foreach (var (what, text, most, least) in new (string, string, int, long)[]
+        {
+            ("one thread", ptx, 1, 100),
+            ("a size of 0", ptx, 3, 0),
+            ("a size past half the text", ptx, 3, ptx.Length / 2 + 1),
+            ("one kernel", Head + Kernel("only", 400), 3, 100),
+            ("a global variable before the kernels", Module(Head + ".global .align 4 .u32 counter;\n"), 3, 100),
+            ("a function before the kernels", Module(Head + ".visible .func helper()\n{\n    ret;\n}\n"), 3, 100),
+            ("a function declared before the kernels", Module(Head + ".extern .func helper();\n"), 3, 100),
+            ("a function between kernels", Module(Head, i => i == 2 ? ".func helper()\n{\n    ret;\n}\n" : ""), 3, 100),
+            ("a constant between kernels", Module(Head, i => i == 4 ? ".const .align 4 .u32 table[2] = {1, 2};\n" : ""), 3, 100),
+        })
+        {
+            Check(Idrak.Gpu.Cuda.PtxPieces.Of(text, most, least, out var none) is [var alone] && ReferenceEquals(alone, text) && none is null, $"{what} leaves the module whole");
+        }
+
+        var constant = Idrak.Gpu.Cuda.PtxPieces.Of(Module(Head + ".const .align 4 .u32 table[2] = {1, 2};\n"), 3, 100, out _);
+        Check(constant.Length == 3, "a constant before the kernels (read-only) is in every piece's head");
     }
 
     private static void HipCacheTampered()

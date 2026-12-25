@@ -263,7 +263,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     // compile so falls back, never fails there: the same without the dependent launch, then the text as it is written
     // (its own declared ISA and target, the least it needs); each fallback is kept in KernelPaths. Each form's text is
     // generated as it is (PtxText), never changed after.
-    private IntPtr LoadLibraryModule(PtxText ptx, string what, out bool dependent)
+    private KernelModule LoadLibraryModule(PtxText ptx, string what, out bool dependent)
     {
         dependent = false;
         string? failed = null;
@@ -344,7 +344,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         {
             string header = $"PTX {CudaDeviceLimits.Dotted(_limits.PtxVersion)} (the driver's {CudaDeviceLimits.Dotted(_limits.DriverPtxVersion)}), target sm_{_limits.Target}{(_limits.SpecificTarget is { } specific ? $" ({specific} for the architecture's own instructions)" : "")}, "
                             + $"compute {CudaDeviceLimits.Dotted(_limits.ComputeCapability)}; features: {CudaDeviceLimits.NamesOf(_limits.Features)}"
-                            + (_limits.Lowered is { } lowered ? $" ({CudaDeviceLimits.HideVariable}: {lowered})" : "");
+                            + (_limits.Lowered is { } lowered ? $" ({CudaDeviceLimits.HideVariable}: {lowered})" : "")
+                            + (DriverCacheTurnedOff ? "; the driver's own JIT cache off for this process (IDRAK_CUDA_DRIVER_CACHE=off)" : "");
             lock (_paths)
             {
                 return [header, .. _paths];
@@ -503,8 +504,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         _kernelsBuild = TuningCache.LibraryBuild(main.Text, typeof(PtxKernels), typeof(DescribedPlan));   // (the per-type kernels' generators too)
-        IntPtr module = LoadLibraryModule(main, "the Idrak kernels", out bool dependentModule);
-        CudaFunction Fn(string kernel) => CudaFunction.Of(module, kernel, -1, dependentModule);
+        var module = LoadLibraryModule(main, "the Idrak kernels", out bool dependentModule);
+        CudaFunction Fn(string kernel) => CudaFunction.Of(module.Of(kernel), kernel, -1, dependentModule);
 
         _fill = Fn("fill_f32");
         _affine = Fn("affine_f32");
@@ -618,6 +619,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return (0, "disabled by the IDRAK_DISABLE_CUDA environment variable");
         }
 
+        TurnDriverCacheOff();                                             // before the driver loads: it reads its cache's setting at its start
         if (!TryLoad(out string reason))
         {
             return (0, reason);
@@ -638,6 +640,34 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or CudaException)
         {
             return (0, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Whether this process turned the driver's own JIT cache off (ComputeResources.CudaDriverCache false: the library's
+    /// kernel cache keeps the code the driver's linker compiles), so KernelPaths says so.
+    /// </summary>
+    internal static bool DriverCacheTurnedOff { get; private set; }
+
+    // ComputeResources.CudaDriverCache (IDRAK_CUDA_DRIVER_CACHE=off): CUDA_CACHE_DISABLE=1 for the process, before the
+    // driver starts, where the library's kernel cache is on (CudaParallelCompile, a folder) and the user did not set
+    // CUDA_CACHE_DISABLE. The driver writes each module its linker compiles into its own cache one at a time, so modules
+    // compiled side by side waited on each other's writes; the library's cache keeps them already. The cache's folder as
+    // the environment sets it: the probe runs as the type starts, before s_kernelCache is made.
+    private static void TurnDriverCacheOff()
+    {
+        if (ComputeResources.CudaDriverCache || !ComputeResources.CudaParallelCompile || CudaKernelCache.DefaultFolder() is null
+            || Environment.GetEnvironmentVariable("CUDA_CACHE_DISABLE") is not null)
+        {
+            return;
+        }
+
+        Environment.SetEnvironmentVariable("CUDA_CACHE_DISABLE", "1");
+        DriverCacheTurnedOff = true;
+        if (Environment.GetEnvironmentVariable("IDRAK_TUNE_LOG") is "1" or "true")             // (LogTuning may not be read yet: the type is starting)
+        {
+            Console.Error.WriteLine("idrak cuda: the driver's own JIT cache is off for this process (IDRAK_CUDA_DRIVER_CACHE=off: CUDA_CACHE_DISABLE=1); "
+                                    + "the library's kernel cache keeps the modules its linker compiles");
         }
     }
 
@@ -667,11 +697,11 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
 
     // Loads a module and keeps it for the dispose: through the CUDA kernel cache where it is on (LoadThroughCache), else the
     // driver's own compile (LoadImage). With IDRAK_TUNE_LOG, each load's size, way and time.
-    private IntPtr LoadModule(string ptx, string what = "the Idrak kernels")
+    private KernelModule LoadModule(string ptx, string what = "the Idrak kernels")
     {
         long before = DriverFree();                                       // the module's load, toward the reserve's floor
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        IntPtr module = LoadThroughCache(ptx, out string how) is { } kept ? kept : LoadImage(ptx, what);
+        var module = LoadThroughCache(ptx, out string how) ?? new KernelModule([LoadImage(ptx, what)], null);
         if (LogTuning)
         {
             Console.Error.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -681,21 +711,47 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         DriverTook(before);
         lock (_modules)
         {
-            _modules.Add(module);
+            _modules.AddRange(module.Handles);
         }
 
         return module;
     }
 
+    /// <summary>
+    /// A module as loaded: one module of the driver's, or one for each piece of its text (PtxPieces) with the kernels each
+    /// holds.
+    /// </summary>
+    private sealed class KernelModule(IntPtr[] handles, string[][]? kernels)
+    {
+        /// <summary>The driver's modules, one a piece.</summary>
+        public IntPtr[] Handles => handles;
+
+        /// <summary>The module holding <paramref name="kernel"/>: the first where no piece holds it (the driver then says it is not declared).</summary>
+        public IntPtr Of(string kernel)
+        {
+            for (int i = 0; kernels is not null && i < kernels.Length; i++)
+            {
+                if (Array.IndexOf(kernels[i], kernel) >= 0)
+                {
+                    return handles[i];
+                }
+            }
+
+            return handles[0];
+        }
+    }
+
     // The cubins this process keeps (ComputeResources.CudaParallelCompile: IDRAK_CUDA_KERNEL_CACHE's folder, or none).
     private static readonly CudaKernelCache s_kernelCache = CudaKernelCache.FromEnvironment();
 
-    // A module through the CUDA kernel cache (ComputeResources.CudaParallelCompile): the cubin kept for its PTX, this device
-    // and driver where one is (one the driver refuses deleted and compiled again), else the PTX compiled by the driver's
-    // linker on this thread (others' at once on theirs: one context compiles one module at a time through the driver's own
-    // compile, its linker on every thread that calls it) and kept. Null where the cache is off or the linker refuses the
-    // text: the driver's own compile then loads it, or says why it cannot. `how`: which way, for the log.
-    private IntPtr? LoadThroughCache(string ptx, out string how)
+    // A module through the CUDA kernel cache (ComputeResources.CudaParallelCompile), its text cut by kernel into pieces
+    // (PtxPieces: at most ComputeResources.CudaCompileThreads, each at least ComputeResources.CudaModulePieceBytes), each
+    // piece a module of its own: the cubin kept for its PTX, this device and driver where one is (one the driver refuses
+    // deleted and compiled again), else the PTX compiled by the driver's linker, the pieces side by side on threads of
+    // their own (one context compiles one module at a time through the driver's own compile, its linker on every thread
+    // that calls it), and kept. Null where the cache is off or the linker refuses a piece: the driver's own compile then
+    // loads the whole text, or says why it cannot. `how`: which way, for the log.
+    private KernelModule? LoadThroughCache(string ptx, out string how)
     {
         how = "compiled by the driver";
         if (!ComputeResources.CudaParallelCompile || s_kernelCache.Folder is null)
@@ -704,26 +760,74 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         }
 
         string target = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"sm_{_computeMajor}{_computeMinor}");
-        string key = CudaKernelCache.Key(ptx, $"{_deviceName}; {target}", $"CUDA {_driverVersion}; {TuningCache.DriverRelease()}");
-        if (s_kernelCache.Load(key, target) is { } kept)
+        string device = $"{_deviceName}; {target}", driver = $"CUDA {_driverVersion}; {TuningCache.DriverRelease()}";
+        int threads = Math.Max(1, ComputeResources.CudaCompileThreads ?? ComputeResources.MaxCpuThreads);
+        string[] pieces = PtxPieces.Of(ptx, threads, ComputeResources.CudaModulePieceBytes, out string[][]? kernels);
+        var keys = new string[pieces.Length];
+        var handles = new IntPtr[pieces.Length];
+        var missing = new List<int>();
+        for (int i = 0; i < pieces.Length; i++)
         {
-            if (LoadCubin(kept) is { } cached)
+            keys[i] = CudaKernelCache.Key(pieces[i], device, driver);
+            if (s_kernelCache.Load(keys[i], target) is { } kept)
             {
-                how = "loaded from the kernel cache";
-                return cached;
+                if (LoadCubin(kept) is { } cached)
+                {
+                    handles[i] = cached;
+                    continue;
+                }
+
+                s_kernelCache.Delete(keys[i], target);                    // the driver refused it: compiled again
             }
 
-            s_kernelCache.Delete(key, target);                            // the driver refused it: compiled again
+            missing.Add(i);
         }
 
-        if (Link(ptx) is not { } cubin || LoadCubin(cubin) is not { } module)
+        var compiled = new byte[]?[pieces.Length];
+        if (missing.Count == 1)
         {
-            return null;
+            compiled[missing[0]] = Link(pieces[missing[0]]);
+        }
+        else if (missing.Count > 1)
+        {
+            Parallel.ForEach(missing, new ParallelOptions { MaxDegreeOfParallelism = threads }, i =>
+            {
+                Bind();                                                   // the linker compiles for the current context's device
+                compiled[i] = Link(pieces[i]);
+            });
         }
 
-        s_kernelCache.Store(key, target, cubin);
-        how = "compiled by the driver's linker";
-        return module;
+        foreach (int i in missing)
+        {
+            if (compiled[i] is not { } cubin || LoadCubin(cubin) is not { } module)
+            {
+                foreach (IntPtr loaded in handles)
+                {
+                    if (loaded != IntPtr.Zero)
+                    {
+                        _ = cuModuleUnload(loaded);
+                    }
+                }
+
+                return null;
+            }
+
+            handles[i] = module;
+            s_kernelCache.Store(keys[i], target, cubin);
+        }
+
+        how = (pieces.Length, missing.Count) switch
+        {
+            (1, 0) => "loaded from the kernel cache",
+            (1, _) => "compiled by the driver's linker",
+            (_, 0) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"loaded from the kernel cache in {pieces.Length} pieces"),
+            var (all, linked) when linked == all => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"compiled by the driver's linker in {all} pieces side by side"),
+            var (all, linked) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"in {all} pieces, {all - linked} loaded from the kernel cache and {linked} compiled by the driver's linker side by side"),
+        };
+
+        return new KernelModule(handles, kernels);
     }
 
     // A cubin loaded on the current context, or null where the driver refuses it.
