@@ -208,7 +208,7 @@ internal abstract partial class Tests
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
-        ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads) and its covering form (coop2cover: W's blocks that are not whole 16-byte words by the 16-byte words that cover them); patterns of one and of several steps, rows and columns past whole tiles (W of 72 rows and of 73, whose rows' bytes may end inside a 16-byte word), an outlier row and a tiny row", VulkanCoop2PipedLanes),
+        ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads) its covering form (coop2cover: W's blocks that are not whole 16-byte words by the 16-byte words that cover them) and its wide form (coop2wide: two tiles of W's rows over two of x's, x in one stage); patterns of one and of several steps, rows and columns past whole tiles (W of 72 rows and of 73, whose rows' bytes may end inside a 16-byte word), an outlier row and a tiny row", VulkanCoop2PipedLanes),
     ];
 
     // The cooperative_matrix2 lanes staged ahead (VulkanKernels.Coop2Piped.cs) against the lanes they stage: each staged way
@@ -310,14 +310,14 @@ internal abstract partial class Tests
                     }
 
                     int pairs = 0;
-                    foreach (var (way, form, piped, quads, cover, splits) in lanes)
+                    foreach (var (way, form, piped, quads, cover, wide, splits) in lanes)
                     {
                         if (!piped)
                         {
                             continue;
                         }
 
-                        string what = $"the {(form == 3 ? "float16 lane" : $"int8 lane over {form} tile{(form == 1 ? "" : "s")} of x's rows")} staged ahead{(quads ? " by 16-byte loads" : "")}{(cover ? ", W's blocks by the 16-byte words that cover them" : "")}, k in {splits}";
+                        string what = $"the {(form == 3 ? "float16 lane" : $"int8 lane over {form} tile{(form == 1 ? "" : "s")} of x's rows")} staged ahead{(quads ? " by 16-byte loads" : "")}{(cover ? ", W's blocks by the 16-byte words that cover them" : "")}{(wide ? ", two tiles of W's rows, x in one stage" : "")}, k in {splits}";
                         var unstaged = lanes.Where(l => !l.Piped && l.Splits == splits && (l.Form == form || form < 3 && l.Form < 3)).OrderBy(l => l.Form == form ? 0 : 1).ToArray();
                         Check(unstaged.Length > 0, $"{type.Name}: {what}: no unstaged lane of its form and splits offered");
                         if (unstaged.Length == 0)

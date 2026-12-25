@@ -37,7 +37,7 @@ internal static partial class VulkanKernels
 {
     /// <summary>The cooperative_matrix2 int8 lane staged ahead's kernel name.</summary>
     internal static string Coop2PipedTileName(VulkanReader reader, Coop2Spec spec) => string.Create(CultureInfo.InvariantCulture,
-        $"prompt_coop2p_s8_{reader.Description.KeyNumber:x8}_{Coop2Edge * spec.RowTiles}x{Coop2Edge}_t{spec.Threads}_d{reader.Narrow?.Digits ?? 0}{(spec.Quads ? spec.Covering ? "_qc" : "_q" : "")}");
+        $"prompt_coop2p_s8_{reader.Description.KeyNumber:x8}_{Coop2Edge * spec.RowTiles}x{Coop2Edge * spec.ColumnTiles}_t{spec.Threads}_d{reader.Narrow?.Digits ?? 0}{(spec.Quads ? spec.Covering ? "_qc" : "_q" : "")}");
 
     /// <summary>The cooperative_matrix2 float16 lane staged ahead's kernel name.</summary>
     internal static string Coop2HalfPipedTileName(VulkanReader reader, Coop2HalfSpec spec) => string.Create(CultureInfo.InvariantCulture,
@@ -51,15 +51,19 @@ internal static partial class VulkanKernels
     internal static SpirvKernel Coop2PipedTile(VulkanReader reader, Coop2Spec spec)
     {
         var narrow = reader.Narrow is { Lanes: true } lanes ? lanes : throw new ArgumentException("No integer lane: " + (reader.NarrowReason ?? "its chunks, vectors or digits"), nameof(reader));
-        if (spec.RowTiles is < 1 or > 2 || spec.Grouped)
+        if (spec.RowTiles is < 1 or > 2 || spec.Grouped || spec.ColumnTiles is < 1 or > 2 || spec.ColumnTiles == 2 && (!spec.Quads || spec.Covering || spec.RowTiles != 2))
         {
-            throw new ArgumentOutOfRangeException(nameof(spec), spec, "One or two tiles of 64 rows of x, of one product's rows.");
+            throw new ArgumentOutOfRangeException(nameof(spec), spec, "One or two tiles of 64 rows of x, of one product's rows; two tiles of W's rows only over two of x's, by 16-byte loads.");
         }
 
         bool mins = reader.MinStep > 0;
         int digits = narrow.Digits, chunk = narrow.Chunk, parts = XDigitFormat.Block / chunk, runs = reader.PatternValues / XDigitFormat.Block;
         int chunks = runs * parts, threads = spec.Threads, pattern = reader.PatternValues, patternBytes = reader.PatternBytes;
         int blockWords = (patternBytes + 3) / 4, wStride = blockWords + 1, tiles = spec.RowTiles, rows = Coop2Edge * tiles;
+        // The wide form (two tiles of W's rows over the two of x's): x in one stage, two barriers a step (its stores between them);
+        // W in one stage, stored with x's under the same barriers.
+        int wTiles = spec.ColumnTiles, cols = Coop2Edge * wTiles;
+        bool wide = wTiles == 2;
         const int Edge = Coop2Edge, BlockWords = XDigitFormat.Block / 4, Stride = BlockWords + CoopPadWords, Depth = XDigitFormat.Block;
         int scaleAt = digits * rows * Stride, sumAt = scaleAt + rows, xStage = sumAt + (mins ? rows * parts : 0);
         bool quads = spec.Quads, wQuads = quads && patternBytes % 16 == 0, cover = spec.Covering;
@@ -68,11 +72,11 @@ internal static partial class VulkanKernels
             throw new ArgumentOutOfRangeException(nameof(spec), spec, "The covering form reads by 16-byte loads a pattern block that is not whole 16-byte words.");
         }
 
-        int wStages = runs == 1 ? 2 : 1, wAt = 2 * xStage, wWords = Edge * wStride;
-        int xTotal = digits * rows * BlockWords, wTotal = Edge * blockWords;
+        int wStages = runs == 1 && !wide ? 2 : 1, wAt = (wide ? 1 : 2) * xStage, wWords = cols * wStride;
+        int xTotal = digits * rows * BlockWords, wTotal = cols * blockWords;
         const int StepQuads = BlockWords / 4;                                  // a row's 16-byte words of a step
-        int xQuadTotal = digits * rows * StepQuads, blockQuads = patternBytes / 16, wQuadTotal = Edge * blockQuads;
-        int coverQuads = (blockWords + 3) / 4, coverTotal = Edge * coverQuads;    // the covering form's 16-byte words of a block's staged words
+        int xQuadTotal = digits * rows * StepQuads, blockQuads = patternBytes / 16, wQuadTotal = cols * blockQuads;
+        int coverQuads = (blockWords + 3) / 4, coverTotal = cols * coverQuads;    // the covering form's 16-byte words of a block's staged words
         var scope = MatrixScope.Workgroup;
         var k = new KernelBuilder(Coop2PipedTileName(reader, spec), threads);
         var (xDigits, xScales) = (k.Buffer("digits"), k.Buffer("scales"));
@@ -140,15 +144,18 @@ internal static partial class VulkanKernels
 
         uint zero = k.MatrixFilled(intType, k.Int(0)), zeroB = k.MatrixFilled(bType, k.Constant(ScalarKind.SByte, 0L));
         uint radix = digits > 1 ? k.MatrixFilled(intType, k.Int(254)) : 0;
-        var sums = new uint[tiles];
+        var sums = new uint[tiles, wTiles];
         for (int t = 0; t < tiles; t++)
         {
-            sums[t] = k.MatrixLocal(floatType);
-            k.MatrixSet(sums[t], k.MatrixFilled(floatType, k.Float(0f)));
+            for (int wt = 0; wt < wTiles; wt++)
+            {
+                sums[t, wt] = k.MatrixLocal(floatType);
+                k.MatrixSet(sums[t, wt], k.MatrixFilled(floatType, k.Float(0f)));
+            }
         }
 
         var tid = k.LocalX;
-        var (m0, n0) = (k.GroupY * rows, k.GroupX * Edge);
+        var (m0, n0) = (k.GroupY * rows, k.GroupX * cols);
         var xRegs = Registers(k, quads ? 4 * ((xQuadTotal + threads - 1) / threads) : (xTotal + threads - 1) / threads, k.UInt(0));
         // x's factors a pattern block at a time (by 16-byte loads) where it is several steps: each row's scales of the block's
         // steps are consecutive words (and its chunk sums), from a whole multiple of the steps, since k is whole blocks.
@@ -292,15 +299,15 @@ internal static partial class VulkanKernels
         {
             if (wQuads)
             {
-                LoadBlockQuads(k, wRegs, tid, threads, blockQuads, n0, n, rowBytes, block, patternBytes, w);
+                LoadBlockQuads(k, wRegs, tid, threads, blockQuads, n0, n, rowBytes, block, patternBytes, w, cols);
             }
             else if (cover)
             {
-                LoadBlockCovering(k, wRegs, tid, threads, coverQuads, n0, n, rowBytes, block, patternBytes, w);
+                LoadBlockCovering(k, wRegs, tid, threads, coverQuads, n0, n, rowBytes, block, patternBytes, w, cols);
             }
             else
             {
-                LoadBlocks(k, wRegs, tid, threads, blockWords, n0, n, rowBytes, block, patternBytes, w);
+                LoadBlocks(k, wRegs, tid, threads, blockWords, n0, n, rowBytes, block, patternBytes, w, cols);
             }
         }
 
@@ -308,22 +315,30 @@ internal static partial class VulkanKernels
         {
             if (wQuads)
             {
-                StoreBlockQuads(k, wRegs, tid, threads, blockQuads, wStride, stage, stages);
+                StoreBlockQuads(k, wRegs, tid, threads, blockQuads, wStride, stage, stages, cols);
             }
             else if (cover)
             {
-                StoreBlockCovering(k, wRegs, tid, threads, coverQuads, blockWords, wStride, stage, stages);
+                StoreBlockCovering(k, wRegs, tid, threads, coverQuads, blockWords, wStride, stage, stages, cols);
             }
             else
             {
-                StoreBlocks(k, wRegs, tid, threads, blockWords, wStride, stage, stages);
+                StoreBlocks(k, wRegs, tid, threads, blockWords, wStride, stage, stages, cols);
             }
         }
 
-        // The matrices over the step of run `s` of a pattern block: x's stage at word `xStage0`, W's at `wStage0`.
+        // The matrices over the step of run `s` of a pattern block: x's stage at word `xStage0`, W's at `wStage0` (each tile
+        // of W's rows its B, made once for every tile of x's, at its first row's words).
         void Products(Val xStage0, Val wStage0, int s)
         {
-            uint b = k.MatrixPerElement(bType, zeroB, decode[s], wStage0.Id);
+            var wBase = new Val[wTiles];
+            var b = new uint[wTiles];
+            for (int wt = 0; wt < wTiles; wt++)
+            {
+                wBase[wt] = wt == 0 ? wStage0 : wStage0 + wt * Edge * wStride;
+                b[wt] = k.MatrixPerElement(bType, zeroB, decode[s], wBase[wt].Id);
+            }
+
             for (int t = 0; t < tiles; t++)
             {
                 var a = new uint[digits];
@@ -332,19 +347,22 @@ internal static partial class VulkanKernels
                     a[d] = k.MatrixLoad(aType, stages, xStage0 + (d * rows + t * Edge) * Stride, Stride);
                 }
 
-                for (int part = 0; part < parts; part++)
+                for (int wt = 0; wt < wTiles; wt++)
                 {
-                    uint bPart = parts > 1 ? k.MatrixPerElement(bType, b, halves[part]) : b;
-                    uint? joined = null;
-                    for (int d = 0; d < digits; d++)
+                    for (int part = 0; part < parts; part++)
                     {
-                        uint product = k.MatrixProduct(intType, a[d], bPart, zero, signedComponents: true);
-                        joined = joined is { } high ? k.MatrixSum(intType, k.MatrixTimes(intType, high, radix, integer: true), product, integer: true) : product;
-                    }
+                        uint bPart = parts > 1 ? k.MatrixPerElement(bType, b[wt], halves[part]) : b[wt];
+                        uint? joined = null;
+                        for (int d = 0; d < digits; d++)
+                        {
+                            uint product = k.MatrixProduct(intType, a[d], bPart, zero, signedComponents: true);
+                            joined = joined is { } high ? k.MatrixSum(intType, k.MatrixTimes(intType, high, radix, integer: true), product, integer: true) : product;
+                        }
 
-                    uint floats = k.MatrixConvert(floatType, joined!.Value, ScalarKind.Int, ScalarKind.Float);
-                    uint scaled = k.MatrixPerElement(floatType, floats, apply[t, s * parts + part], wStage0.Id, xStage0.Id);
-                    k.MatrixSet(sums[t], k.MatrixSum(floatType, k.MatrixValue(sums[t], floatType), scaled));
+                        uint floats = k.MatrixConvert(floatType, joined!.Value, ScalarKind.Int, ScalarKind.Float);
+                        uint scaled = k.MatrixPerElement(floatType, floats, apply[t, s * parts + part], wBase[wt].Id, xStage0.Id);
+                        k.MatrixSet(sums[t, wt], k.MatrixSum(floatType, k.MatrixValue(sums[t, wt], floatType), scaled));
+                    }
                 }
             }
         }
@@ -365,7 +383,44 @@ internal static partial class VulkanKernels
                 var index = block - split.First;
                 var wStage0 = wStages == 2 ? (index & 1) * wWords + wAt : k.Int(wAt);
                 var more = block + 1 < split.Last;
-                for (int s = 0; s < runs; s++)
+                for (int s = 0; wide && s < runs; s++)
+                {
+                    // The wide form's step: the next step's (or block's) loads in flight, the products over the stages, a barrier
+                    // that ends their reads, the stages stored, a barrier that shows them.
+                    int step = s;
+                    bool last = s == runs - 1;
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            LoadX((block + 1) * pattern, 0);
+                            LoadW(block + 1);
+                        });
+                    }
+                    else
+                    {
+                        LoadX(block * pattern + Depth * (s + 1), s + 1);
+                    }
+
+                    Products(k.Int(0), wStage0, s);
+                    k.Barrier();
+                    if (last)
+                    {
+                        k.If(more, () =>
+                        {
+                            StoreX(k.Int(0), 0);
+                            StoreW(k.Int(wAt));
+                        });
+                    }
+                    else
+                    {
+                        StoreX(k.Int(0), step + 1);
+                    }
+
+                    k.Barrier();
+                }
+
+                for (int s = 0; !wide && s < runs; s++)
                 {
                     var half = (index * runs + s) & 1;
                     bool last = s == runs - 1;
@@ -414,24 +469,32 @@ internal static partial class VulkanKernels
             // Each tile's sums through the same workgroup words, consecutive invocations along a row.
             for (int t = 0; t < tiles; t++)
             {
-                if (t > 0)
+                for (int wt = 0; wt < wTiles; wt++)
                 {
-                    k.Barrier();                                              // the tile before is written out first
-                }
-
-                int first = t * Edge;
-                k.MatrixStore(sums[t], floatType, stages, k.Int(0), Edge);
-                k.Barrier();
-                k.For(tid, k.Int(Edge * Edge), threads, l =>
-                {
-                    var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
-                    if (first > 0)
+                    if (t > 0 || wt > 0)
                     {
-                        r = r + first;
+                        k.Barrier();                                          // the tile before is written out first
                     }
 
-                    k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = stages[l].AsFloat());
-                });
+                    int first = t * Edge, firstColumn = wt * Edge;
+                    k.MatrixStore(sums[t, wt], floatType, stages, k.Int(0), Edge);
+                    k.Barrier();
+                    k.For(tid, k.Int(Edge * Edge), threads, l =>
+                    {
+                        var (r, c) = (m0 + (l >> 6), n0 + (l & (Edge - 1)));
+                        if (first > 0)
+                        {
+                            r = r + first;
+                        }
+
+                        if (firstColumn > 0)
+                        {
+                            c = c + firstColumn;
+                        }
+
+                        k.If((r < rowsOf.Count) & (c < n), () => y[split.Row(rowsOf.Row(r), m) * n + c] = stages[l].AsFloat());
+                    });
+                }
             }
         });
 
@@ -643,9 +706,9 @@ internal static partial class VulkanKernels
     // W's pattern block `block` of the workgroup's 64 rows (from row n0) into the registers, a word a slot ([row][word]): each
     // word joined from the storage's two where the block does not start on one (as the lanes stage it), zeros past n.
     private static void LoadBlocks(KernelBuilder k, Var[] registers, Val tid, int threads, int blockWords, Val n0, Val n, Val rowBytes, Val block,
-        int patternBytes, Buf w)
+        int patternBytes, Buf w, int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * blockWords;
+        int total = wRows * blockWords;
         for (int p = 0; p < registers.Length; p++)
         {
             int pp = p;
@@ -669,9 +732,9 @@ internal static partial class VulkanKernels
     // registers, [row][16-byte word]): the block whole 16-byte words from a 16-byte boundary (its pattern's bytes a multiple
     // of 16, so every row's blocks too), zeros past n.
     private static void LoadBlockQuads(KernelBuilder k, Var[] registers, Val tid, int threads, int blockQuads, Val n0, Val n, Val rowBytes, Val block,
-        int patternBytes, Buf w)
+        int patternBytes, Buf w, int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * blockQuads;
+        int total = wRows * blockQuads;
         for (int p = 0; p < registers.Length / 4; p++)
         {
             int pp = p;
@@ -698,9 +761,9 @@ internal static partial class VulkanKernels
     // last words; the five words a slot joins from (first + 4q on, each clamped to last) lie in the two 16-byte words from
     // (first + 4q) / 4 (the second no further than last's), each picked from the eight by its place. Zeros past n.
     private static void LoadBlockCovering(KernelBuilder k, Var[] registers, Val tid, int threads, int coverQuads, Val n0, Val n, Val rowBytes, Val block,
-        int patternBytes, Buf w)
+        int patternBytes, Buf w, int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * coverQuads;
+        int total = wRows * coverQuads;
         for (int p = 0; p < registers.Length / 4; p++)
         {
             int pp = p;
@@ -751,9 +814,9 @@ internal static partial class VulkanKernels
     // The registers LoadBlockCovering filled into W's stage at word `stage` ([row][the block's words + 1]): the block's words
     // alone (a slot's words past them are not stored).
     private static void StoreBlockCovering(KernelBuilder k, Var[] registers, Val tid, int threads, int coverQuads, int blockWords, int wStride, Val stage,
-        SharedWords stages)
+        SharedWords stages, int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * coverQuads;
+        int total = wRows * coverQuads;
         for (int p = 0; p < registers.Length / 4; p++)
         {
             int pp = p;
@@ -772,9 +835,10 @@ internal static partial class VulkanKernels
     }
 
     // The registers LoadBlockQuads filled into W's stage at word `stage` ([row][the block's words + 1]).
-    private static void StoreBlockQuads(KernelBuilder k, Var[] registers, Val tid, int threads, int blockQuads, int wStride, Val stage, SharedWords stages)
+    private static void StoreBlockQuads(KernelBuilder k, Var[] registers, Val tid, int threads, int blockQuads, int wStride, Val stage, SharedWords stages,
+        int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * blockQuads;
+        int total = wRows * blockQuads;
         for (int p = 0; p < registers.Length / 4; p++)
         {
             int pp = p;
@@ -791,9 +855,10 @@ internal static partial class VulkanKernels
     }
 
     // The registers LoadBlocks filled into W's stage at word `stage` ([row][the block's words + 1]).
-    private static void StoreBlocks(KernelBuilder k, Var[] registers, Val tid, int threads, int blockWords, int wStride, Val stage, SharedWords stages)
+    private static void StoreBlocks(KernelBuilder k, Var[] registers, Val tid, int threads, int blockWords, int wStride, Val stage, SharedWords stages,
+        int wRows = Coop2Edge)
     {
-        int total = Coop2Edge * blockWords;
+        int total = wRows * blockWords;
         for (int p = 0; p < registers.Length; p++)
         {
             int pp = p;
