@@ -711,18 +711,16 @@ internal sealed unsafe partial class VulkanBackend
         else if (count > 1)
         {
             var key = PromptKey(description, m, n, k, offeredCount);
-            bool measured = false;
             if (!TryTuned(key, out lane) || !PromptOffered(offered, lane))
             {
                 lane = candidates[0];
                 if (CanTune)
                 {
                     lane = MeasurePrompt(key, candidates[..count].ToArray(), kernels, x, weight, y, m, n, k);
-                    measured = true;
                 }
             }
 
-            if (Reported(weight, 0, m, key, measured, out int[]? open))
+            if (Reported(weight, 0, m, key, out int[]? open))
             {
                 string name = $"{PromptName(lane, kernels)} (of {count} lanes)";
                 ProductRoutes.Chose(Kind, string.Create(CultureInfo.InvariantCulture,
@@ -826,6 +824,24 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // The measured choice's key: the shape (a prompt's rows by class), the lanes' count, the description's number.
+    /// <summary>
+    /// Tests: a stored weight's prompt product at the shape (PromptLane's): its choice's key, its candidates and each one's
+    /// line as the product's report names it decided; null where no prompt lane reads the weight here.
+    /// </summary>
+    internal (VulkanTuneKey Key, int[] Lanes, string[] Lines)? PromptChoiceForTests(Storage weight, int m, int n, int k)
+    {
+        if (weight.Description is not { } description || PromptOf(description) is not { Any: true } kernels)
+        {
+            return null;
+        }
+
+        Span<int> candidates = stackalloc int[PromptLanesMost];
+        int offeredCount = AddPrompt(kernels, k, candidates, out ulong offered);
+        int count = LeaveWithdrawn(kernels, candidates[..offeredCount], ref offered);
+        int[] lanes = [.. candidates[..count]];
+        return (PromptKey(description, m, n, k, offeredCount), lanes, [.. lanes.Select(lane => $"{PromptName(lane, kernels)} (of {count} lanes)")]);
+    }
+
     private static VulkanTuneKey PromptKey(TypeDescription description, int m, int n, int k, int count) =>
         new(VulkanTuneOp.ProductRoute, 6000, m <= 8 ? m : TuneSizes.Class(m), n, k, count, 0, VulkanTypePlan.Of(description).KeyNumber);
 

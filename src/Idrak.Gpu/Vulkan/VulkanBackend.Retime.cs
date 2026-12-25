@@ -64,21 +64,20 @@ internal sealed partial class VulkanBackend
     private const int SaidKinds = 3;
 
     // Whether this use reports its shape's choice (ProductRoutes.Chose), as the weight's own bits say (VulkanStorage.Said, by
-    // `what` and the rows' size class): a choice measured here, at once (`open` its tie's lanes where it is a tie still
-    // re-timed, the measured lane then only a turn's, reported as such: OpenSaid), and a choice reported open, again at its
-    // first use once decided; so the line a bench prints names the decided lane, never a turn's (ProductRoutes keeps a
-    // product's last report). A choice read from the cache is not reported, as before; once a shape's decided choice is
-    // said, nothing is looked up.
-    private bool Reported(Storage weight, int what, int m, VulkanTuneKey key, bool measured, out int[]? open)
+    // `what` and the rows' size class), measured here or read from the cache, as CUDA's (CudaBackend.FirstSaid): the first
+    // use once the choice is decided, and the first use while it is a tie still re-timed (`open` its tie's lanes, the use's
+    // lane only its turn's, reported as such: OpenSaid); so the line a bench prints names the decided lane, never a turn's
+    // (ProductRoutes keeps a product's last report). Once a shape's decided choice is said, nothing is looked up.
+    private bool Reported(Storage weight, int what, int m, VulkanTuneKey key, out int[]? open)
     {
         open = null;
-        if (weight is not VulkanStorage storage || Said(storage, what, m) || (!measured && !Said(storage, SaidKinds + what, m)))
+        if (weight is not VulkanStorage storage || Said(storage, what, m))
         {
             return false;
         }
 
         open = TieLanesOpen(key);
-        return open is null ? FirstSaid(storage, what, m) : measured && FirstSaid(storage, SaidKinds + what, m);
+        return FirstSaid(storage, open is null ? what : SaidKinds + what, m);
     }
 
     // Whether bit `what` of the shape's rows class is set on `storage` (without setting it).

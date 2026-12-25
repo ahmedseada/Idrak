@@ -135,6 +135,111 @@ internal abstract partial class Tests
         }
     }
 
+    // On Vulkan, as CudaSaidDecided on CUDA, by a real re-time: a prompt product measured outside a pass is said with its
+    // lane, or, where the measurement left a tie, said open with the tie's lanes; a choice it decided is then left open in
+    // the cache file as a tie of that lane and another of its candidates (re-opened at the first use of a new weight, inside
+    // a prompt pass) and said open, naming the tie's lanes; re-timed by its uses through prompt passes until it is decided,
+    // the next use says the decided lane's line.
+    internal static void VulkanSaidDecided(Device device)
+    {
+        if (device.Backend is not Idrak.Gpu.Vulkan.VulkanBackend vulkan)
+        {
+            Console.WriteLine($"  {device.Backend.Name}: Vulkan's stored products' lines");
+            return;
+        }
+
+        bool autotune = Idrak.Gpu.Vulkan.VulkanBackend.Autotune;
+        string? file = Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile;
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-said-vulkan-{Environment.ProcessId}-{Guid.NewGuid():N}.tsv");
+        try
+        {
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = true;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = cache;
+            vulkan.ForgetTuning(readAgain: true);
+            var type = Idrak.Types.Q4_K.Type;
+            const int M = 64, N = 256, K = 1024;
+            var random = new Random(0x5a1e);
+            float[] values = [.. Enumerable.Range(0, N * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+            float[] xs = [.. Enumerable.Range(0, M * K).Select(_ => (float)(random.NextDouble() * 2 - 1))];
+            string product = $"vulkan: described ({type.Description.Values} values in {type.Description.Bytes} bytes) {M}x{K}->{N}";
+            string? Line() => ProductRoutes.Choices.TryGetValue(product, out var line) ? line : null;
+            void Run(Tensor weight)
+            {
+                using var x = Tensor.From(xs, [M, K], device);
+                using var y = Tensor.Empty([M, N], device);
+                device.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, M, N, K);
+                _ = y.ToArray();
+            }
+
+            ProductRoutes.ForgetChoices();
+            using var first = Tensor.Stored(type, values, [N, K], device);
+            if (vulkan.PromptChoiceForTests(first.Storage, M, N, K) is not { Lanes.Length: > 1 } choice)
+            {
+                Skip($"{device} has no choice of prompt lanes for {type.Name} at {M}x{K}->{N}");
+                return;
+            }
+
+            Run(first);                                                         // measured, outside a pass
+            string? measured = Line();
+            int lane = vulkan.AskForTests(choice.Key);
+            var weight = first;
+            using var later = Tensor.Stored(type, values, [N, K], device);    // (a new weight: its shapes not said yet)
+            if (measured is not null && measured.StartsWith("a tie still re-timed among lanes ", StringComparison.Ordinal))
+            {
+                // The measurement's own tie, re-timed in this process: said open, its lanes the shape's candidates.
+                Console.WriteLine($"  measured, a tie: {measured}");
+                string listed = measured["a tie still re-timed among lanes ".Length..measured.IndexOf(", decided", StringComparison.Ordinal)];
+                Check(listed.Split(", ").All(l => int.TryParse(l, out int at) && choice.Lanes.Contains(at)) && listed.Contains(", ", StringComparison.Ordinal),
+                    $"measured as a tie: said open with its lanes, the shape's candidates ({measured})");
+            }
+            else
+            {
+                int at = Array.IndexOf(choice.Lanes, lane);
+                Check(at >= 0 && measured == choice.Lines[at], $"measured: said with its lane {lane} ({measured ?? "nothing said"})");
+                int other = choice.Lanes.First(c => c != lane);
+                vulkan.StoreOpenTieForTests(choice.Key, new OpenTie([lane, other], OpenTieKind.Segments, float.NaN, 0));
+                vulkan.ForgetTuning(readAgain: true);
+                ProductRoutes.ForgetChoices();
+                weight = later;
+                vulkan.PassBegins(M);
+                Run(weight);                                                    // re-opened at its first use, in the pass
+                vulkan.PassEnds();
+                if (!vulkan.ChoicesOpen)
+                {
+                    Skip($"no timestamps on {device}: a tie is not re-timed in the pass, the winner stands");
+                }
+
+                string? open = Line();
+                Console.WriteLine($"  measured: {measured}{Environment.NewLine}  open: {open}");
+                Check(open is not null && open.Contains($"a tie still re-timed among lanes {lane}, {other}", StringComparison.Ordinal),
+                    $"re-opened: said open with the tie's lanes {lane} and {other} ({open ?? "nothing said"})");
+            }
+
+            int passes = 0;
+            for (; passes < 256 && vulkan.ChoicesOpen; passes++)
+            {
+                vulkan.PassBegins(M);                                           // re-timed by its uses, a pass each
+                Run(weight);
+                vulkan.PassEnds();
+            }
+
+            Run(weight);
+            int decided = vulkan.AskForTests(choice.Key);
+            string? said = Line();
+            Console.WriteLine($"  decided after {passes} passes: {decided}: {said}");
+            Check(!vulkan.ChoicesOpen && choice.Lanes.Contains(decided) && said == choice.Lines[Array.IndexOf(choice.Lanes, decided)],
+                $"decided on {decided} after {passes} passes: said with the decided lane ({said ?? "nothing said"})");
+        }
+        finally
+        {
+            Idrak.Gpu.Vulkan.VulkanBackend.Autotune = autotune;
+            Idrak.Gpu.Vulkan.VulkanBackend.TuningCacheFile = file;
+            vulkan.ForgetTuning();
+            ProductRoutes.ForgetChoices();
+            File.Delete(cache);
+        }
+    }
+
     // On CUDA: a tie re-timed by its uses' segments (re-opened from the cache file at its first use, inside a prompt pass)
     // that no use asks through the next whole pass is settled on its standing winner there (its record that lane, saved,
     // no open line left for a later process); one asked outside a prompt pass is not; and PassSpread.FirstAt: a pass is
