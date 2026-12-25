@@ -77,7 +77,7 @@ internal sealed unsafe partial class HipBackend
         {
             foreach (var block in _deviceBlocks.All)
             {
-                Note(hipFree(block.Pointer), nameof(hipFree));
+                Note(GiveToDriver(block.Pointer, BlockBytes(block.Capacity)), nameof(hipFree));
             }
 
             _deviceBlocks.Clear();

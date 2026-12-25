@@ -188,15 +188,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
             return;
         }
 
-        Interlocked.Add(ref _reserveFloor, DeviceMemoryFloors.DriverGrowth(window.Free, after, held - window.Held));
-        long outside = Math.Max(0, _totalMemory - after - held);
-        for (long floor = Interlocked.Read(ref _reserveFloor); floor > outside; floor = Interlocked.Read(ref _reserveFloor))
-        {
-            if (Interlocked.CompareExchange(ref _reserveFloor, outside, floor) == floor)
-            {
-                break;
-            }
-        }
+        DeviceMemoryFloors.AddDriverGrowth(ref _reserveFloor, window.Free, after, window.Held, held, _totalMemory);
     }
 
     /// <summary>Runs <paramref name="inside"/> in a window toward the reserve's floor, as a module's load is (tests: what another thread takes in it is not the driver's).</summary>

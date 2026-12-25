@@ -36,4 +36,29 @@ internal static class DeviceMemoryFloors
 
     /// <summary>What the driver took between two readings of its free memory beyond <paramref name="allocated"/> bytes Idrak allocated between them (never below 0).</summary>
     internal static long DriverGrowth(long freeBefore, long freeAfter, long allocated) => Math.Max(0, freeBefore - freeAfter - Math.Max(0, allocated));
+
+    /// <summary>
+    /// A window toward a device's reserve floor closed (CUDA's and HIP's DriverTook): <paramref name="floor"/> raised by what
+    /// the driver took in it (its free memory <paramref name="freeBefore"/> then <paramref name="freeAfter"/>) less what the
+    /// process's backends took from it meanwhile (the bytes they held, <paramref name="heldBefore"/> then
+    /// <paramref name="heldAfter"/>: another thread's allocations are Idrak's, not the driver's), then kept at most what the
+    /// device of <paramref name="total"/> bytes holds outside the library now (its total less its free memory less what they
+    /// hold). Atomic against other windows closing at once.
+    /// </summary>
+    internal static void AddDriverGrowth(ref long floor, long freeBefore, long freeAfter, long heldBefore, long heldAfter, long total)
+    {
+        long growth = DriverGrowth(freeBefore, freeAfter, heldAfter - heldBefore);
+        long outside = Math.Max(0, total - freeAfter - heldAfter);
+        for (long seen = Interlocked.Read(ref floor); ;)
+        {
+            long next = Math.Min(seen + growth, outside);
+            long found = Interlocked.CompareExchange(ref floor, next, seen);
+            if (found == seen)
+            {
+                return;
+            }
+
+            seen = found;
+        }
+    }
 }

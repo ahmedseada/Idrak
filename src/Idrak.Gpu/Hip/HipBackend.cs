@@ -92,7 +92,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         _offload = separate?.Offload;
         _device = device;
         MakeCurrent();
-        long freeAtStart = DriverFree();                                  // the reserve's floor: what the start takes beyond Idrak's own
+        var atStart = DriverWindow();                                     // the reserve's floor: what the start takes beyond Idrak's own
         IntPtr stream;
         Check(hipStreamCreate(&stream), nameof(hipStreamCreate));
         _stream = stream;
@@ -108,7 +108,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }
 
         _memory = new MemoryAccountant(() => cap ?? ComputeResources.GpuMemoryLimit, separate?.Name ?? $"hip:{Ordinal}");
-        DriverTook(freeAtStart, 0);
+        DriverTook(atStart);
     }
 
     /// <summary>The number of HIP devices found (0 when there is no runtime or no device).</summary>
@@ -276,10 +276,49 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     internal long MemoryReserve => DeviceMemoryFloors.Reserve(ComputeResources.GpuMemoryReserve, ComputeResources.GpuMemoryReserveFloor, Interlocked.Read(ref _reserveFloor),
         _device.Limits.TotalMemory);
 
-    // The reserve's measured floor: what the driver took for this backend beyond Idrak's own allocations as it started and
-    // as each code object loaded (the GCN kernel set, a plug-in's kernel), added up; the return headroom's: the most a step
-    // has needed above what was in use when it began (HipBackend.Moves.cs).
+    // The reserve's measured floor: what the driver took for this backend as it started and as each code object loaded (the
+    // GCN kernel set, a plug-in's kernel), added up, each over a window less what every backend of the process took from
+    // the device's driver in it (DriverHeld: another thread's weights read in while a code object loads are Idrak's, not
+    // the driver's), and never above what the device holds outside the library when it is measured (its total less its
+    // free memory less DriverHeld), as CUDA's is; the return headroom's: the most a step has needed above what was in use
+    // when it began (HipBackend.Moves.cs).
     private long _reserveFloor, _largestTransient;
+
+    // The bytes every HIP backend of the process holds from each device's runtime (hipMalloc less hipFree: TakeFromDriver,
+    // GiveToDriver), raised before a take and lowered after a give-back, so no window around a code object's load counts one
+    // of Idrak's own allocations as the driver's. Made at the first take (as many as the runtime's devices).
+    private static long[]? s_driverHeld;
+
+    private static long[] DriverHeldCounts => LazyInitializer.EnsureInitialized(ref s_driverHeld, () => new long[Math.Max(1, Probe.Value.Devices.Length)]);
+
+    /// <summary>The bytes every HIP backend of the process holds from this device's runtime (DriverTook; tests).</summary>
+    internal long DriverHeld => Interlocked.Read(ref DriverHeldCounts[Math.Max(0, Ordinal)]);
+
+    // Device memory from the runtime, counted in DriverHeld before it is asked for (taken back where the runtime refuses).
+    private int TakeFromDriver(ulong* pointer, long bytes)
+    {
+        ref long held = ref DriverHeldCounts[Math.Max(0, Ordinal)];
+        Interlocked.Add(ref held, bytes);
+        int result = hipMalloc(pointer, (nuint)bytes);
+        if (result != Success)
+        {
+            Interlocked.Add(ref held, -bytes);
+        }
+
+        return result;
+    }
+
+    // Device memory back to the runtime, taken out of DriverHeld once the runtime has it.
+    private int GiveToDriver(ulong pointer, long bytes)
+    {
+        int result = hipFree(pointer);
+        if (result == Success)
+        {
+            Interlocked.Add(ref DriverHeldCounts[Math.Max(0, Ordinal)], -bytes);
+        }
+
+        return result;
+    }
 
     /// <summary>The reserve's and the return headroom's measured floors (DeviceMemoryFloors; tests and diagnostics).</summary>
     internal (long Reserve, long Headroom) MeasuredFloors => (Interlocked.Read(ref _reserveFloor), Interlocked.Read(ref _largestTransient));
@@ -291,14 +330,29 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         return hipMemGetInfo(&free, &total) == Success ? (long)free : -1;
     }
 
-    // Adds what the driver took since `before` (DriverFree) beyond `allocated` bytes of Idrak's own to the reserve's floor.
-    private void DriverTook(long before, long allocated)
+    // A window toward the reserve's floor (DriverTook): the driver's free memory and DriverHeld when it opens.
+    private (long Free, long Held) DriverWindow() => (DriverFree(), DriverHeld);
+
+    // Adds what the driver took since `window` opened to the reserve's floor, less what the process's backends took from it
+    // meanwhile, the floor kept at most what the device holds outside the library now (nothing where a reading failed).
+    private void DriverTook((long Free, long Held) window)
     {
         long after = DriverFree();
-        if (before >= 0 && after >= 0)
+        long held = DriverHeld;                                           // after the free reading: a take in flight lowers the growth, never raises it
+        if (window.Free < 0 || after < 0)
         {
-            Interlocked.Add(ref _reserveFloor, DeviceMemoryFloors.DriverGrowth(before, after, allocated));
+            return;
         }
+
+        DeviceMemoryFloors.AddDriverGrowth(ref _reserveFloor, window.Free, after, window.Held, held, _device.Limits.TotalMemory);
+    }
+
+    /// <summary>Runs <paramref name="inside"/> in a window toward the reserve's floor, as a code object's load is (tests: what another thread takes in it is not the driver's).</summary>
+    internal void MeasureDriverWindow(Action inside)
+    {
+        var window = DriverWindow();
+        inside();
+        DriverTook(window);
     }
 
     public override Storage Allocate(int length, bool zeroed) => AllocatePlacing(length, zeroed, deviceOnly: false);
@@ -467,7 +521,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 ReleaseCachedMemory();
             }
 
-            result = Fits() ? hipMalloc(&pointer, (nuint)bytes) : ErrorOutOfMemory;
+            result = Fits() ? TakeFromDriver(&pointer, bytes) : ErrorOutOfMemory;
         }
 
         if (result == ErrorOutOfMemory)
@@ -602,7 +656,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
                 while (bucket is { Count: > 0 })
                 {
                     var block = bucket.Pop();
-                    Check(hipFree(block.Pointer), nameof(hipFree));
+                    Check(GiveToDriver(block.Pointer, BlockBytes(block.Capacity)), nameof(hipFree));
                     _deviceBlocks.Remove(block);
                     _memory.Freed(BlockBytes(block.Capacity));
                 }
@@ -758,10 +812,10 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         return CommitShareOf(CommitProbeBytes, () =>
         {
             ulong taken;
-            bool ok = hipMalloc(&taken, (nuint)CommitProbeBytes) == Success;
+            bool ok = TakeFromDriver(&taken, CommitProbeBytes) == Success;
             pointer = taken;
             return ok;
-        }, () => hipFree(pointer));
+        }, () => GiveToDriver(pointer, CommitProbeBytes));
     }
 
     long? IMemoryReport.ReportFreeMemory()

@@ -29,6 +29,19 @@ internal abstract partial class Tests
         Check(DeviceMemoryFloors.DriverGrowth(1000, 400, 100) == 500 && DeviceMemoryFloors.DriverGrowth(1000, 400, 700) == 0 && DeviceMemoryFloors.DriverGrowth(400, 1000, 0) == 0,
             "the driver's growth: the free memory it took beyond Idrak's own allocations, never below 0");
 
+        // A window closed (CUDA's and HIP's DriverTook): the drop less what the process's backends took in it, at most what the
+        // device holds outside the library (its total less its free memory less what they hold).
+        long floor = 100;
+        DeviceMemoryFloors.AddDriverGrowth(ref floor, 5000, 4000, 2000, 2700, 10_000);   // 1000 fell, 700 of it Idrak's
+        long grown = floor;
+        DeviceMemoryFloors.AddDriverGrowth(ref floor, 4000, 3000, 2700, 3700, 10_000);   // all of it Idrak's
+        long ownOnly = floor;
+        DeviceMemoryFloors.AddDriverGrowth(ref floor, 3000, 2000, 3700, 3700, 4_000);    // 1000 the driver's, past what is outside
+        long capped = floor;
+        DeviceMemoryFloors.AddDriverGrowth(ref floor, 2000, 2500, 3700, 3200, 10_000);   // a free in the window: nothing taken off twice
+        Check(grown == 400 && ownOnly == 400 && capped == 0 && floor == 0,
+            $"a window: the driver's growth less Idrak's own allocations in it ({grown}), none when all of it is Idrak's ({ownOnly}), at most what is held outside the library ({capped}), a free in it no growth ({floor})");
+
         var memory = new MemoryAccountant(() => null, "floors test");
         memory.Allocated(100);
         memory.Allocated(300);

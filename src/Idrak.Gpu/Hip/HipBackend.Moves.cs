@@ -477,7 +477,7 @@ internal sealed unsafe partial class HipBackend : IOffloadingBackend, IMemoryOff
         }
 
         ulong pointer = 0;
-        if (hipMalloc(&pointer, (nuint)bytes) != Success || pointer == 0)
+        if (TakeFromDriver(&pointer, bytes) != Success || pointer == 0)
         {
             return null;
         }

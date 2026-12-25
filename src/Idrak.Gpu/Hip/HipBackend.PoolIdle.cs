@@ -56,7 +56,7 @@ internal sealed unsafe partial class HipBackend
                 while (_pool[cls] is { } bucket && bucket.Count > before[cls])
                 {
                     var block = bucket.Pop();
-                    Check(hipFree(block.Pointer), nameof(hipFree));
+                    Check(GiveToDriver(block.Pointer, BlockBytes(block.Capacity)), nameof(hipFree));
                     _deviceBlocks.Remove(block);
                     long bytes = BlockBytes(block.Capacity);
                     _memory.Freed(bytes);
@@ -198,7 +198,7 @@ internal sealed unsafe partial class HipBackend
         {
             var block = bucket.Pop();
             long size = BlockBytes(block.Capacity);
-            Check(hipFree(block.Pointer), nameof(hipFree));
+            Check(GiveToDriver(block.Pointer, size), nameof(hipFree));
             _deviceBlocks.Remove(block);
             _memory.Freed(size);
             bytes += size;
