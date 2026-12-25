@@ -2395,6 +2395,14 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public bool SupportsHalfKeyValues(int dim) => _half is { } own && own.HoldsHalfKeyValues(dim);
 
     /// <summary>
+    /// Whether the precision gate's choice (<see cref="Generation.KeyValueFormat.Auto"/>) takes a float16 cache this device
+    /// holds as stored rows of float16 values (<see cref="StoredKeyValueRefusal"/>), where it has no float16 kernels of its
+    /// own for the head size: the CPU's (as fast as float32 or faster, half its memory). False by default: elsewhere the
+    /// gate takes float16 only where the device's own float16 kernels hold it.
+    /// </summary>
+    internal virtual bool ChoosesStoredHalfKeyValues => false;
+
+    /// <summary>
     /// Why this device would not hold one float16 key/value cache tensor of <paramref name="words"/> four-byte elements for
     /// head size <paramref name="dim"/> (<see cref="IHalfKeyValueBackend.WhyNoHalfKeyValues"/>), or null where it would.
     /// </summary>

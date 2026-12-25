@@ -956,6 +956,10 @@ internal sealed unsafe partial class CpuBackend : ISegmentedAttentionBackend, IR
         return WideValues(row) ? $"{row.Name}'s values need float64, which the CPU's attention never narrows to float32" : null;
     }
 
+    // The precision gate's choice takes the CPU's float16 rows (measured as fast as float32 or faster at every depth and
+    // thread count tried, half the memory): float16 where the key and value weights' types admit one float16 rounding.
+    internal override bool ChoosesStoredHalfKeyValues => true;
+
     public override void KeyValueWriteKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim)
     {
         long start;

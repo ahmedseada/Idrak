@@ -335,9 +335,17 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
     /// <remarks>
     /// The key and value projections both over weights as stored (<see cref="Linear.Stored"/>) whose types' gate admits one
     /// float16 rounding of what they make (a float32 weight's gate is the floor: no), and the key projection's device
-    /// holding a float16 cache of this head size (which it attends over as stored on every path, a position bias's too).
+    /// holding a float16 cache of this head size (which it attends over as stored on every path, a position bias's too):
+    /// with its own float16 kernels, or as stored rows of float16 values where the device says the gate takes those
+    /// (<see cref="Backend.ChoosesStoredHalfKeyValues"/>: the CPU's).
     /// </remarks>
-    bool IAttentionCacheInfo.CachesHalf => HalfGate(Key) && HalfGate(Value) && Key.Device.Backend.SupportsHalfKeyValues(HeadDim);
+    bool IAttentionCacheInfo.CachesHalf => HalfGate(Key) && HalfGate(Value) && HalfHeld(Key.Device.Backend);
+
+    // Whether `backend` holds this layer's float16 cache for the gate: its own float16 kernels for the head size, or stored
+    // rows of float16 values where it takes them for the gate (an even head size: two values a word).
+    private bool HalfHeld(Backend backend) =>
+        backend.SupportsHalfKeyValues(HeadDim)
+        || backend.ChoosesStoredHalfKeyValues && HeadDim % 2 == 0 && backend.StoredKeyValueRefusal(Idrak.Abstraction.Types.F16.Type.ForRow(HeadDim), HeadDim, 0) is null;
 
     /// <inheritdoc />
     /// <remarks>The key projection's device asked for one cache tensor of its key/value heads (keys and values alike) at two values a word.</remarks>

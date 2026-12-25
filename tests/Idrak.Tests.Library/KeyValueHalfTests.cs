@@ -85,6 +85,88 @@ internal abstract partial class Tests
         }
     }
 
+    // The CPU's auto cache, the precision gate's choice over a decoder's layers: float16 (the CPU's float16 rows) where the
+    // key and value weights' types admit one float16 rounding (q8_0, q4_k), float32 for float16 and float32 weights;
+    // float32 asked for (the format, IDRAK_KV_CACHE_TYPE through the default layout) cached float32 whatever the weights;
+    // the float16 cache auto chose decodes.
+    internal static void CpuAutoHalf(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            Skip($"the CPU's auto cache (not on {device})");
+            return;
+        }
+
+        var letters = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .");
+        var spec = new DecoderSpec
+        {
+            Vocabulary = letters.VocabularySize, Dim = 256, Layers = 2, Heads = 4, KvHeads = 2, HeadDim = 64, FfDim = 256, MaxPositions = 64,
+            Rope = new RopeSettings(10000f), NormEpsilon = 1e-5f,
+        };
+        var float16 = KeyValueLayouts.For(KeyValueFormat.Float16);
+        var float32 = KeyValueLayouts.For(KeyValueFormat.Float32);
+        foreach (var (type, expected) in new (IElementType?, IKeyValueLayout)[]
+        {
+            (Idrak.Types.Q8_0.Type, float16), (Idrak.Types.Q4_K.Type, float16), (Idrak.Abstraction.Types.F16.Type, float32), (null, float32),
+        })
+        {
+            using var model = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 1 });
+            int stored = 0;
+            if (type is not null)
+            {
+                foreach (var attention in model.Descendants().OfType<CausalSelfAttention>())
+                {
+                    foreach (var linear in new[] { attention.Key, attention.Value })
+                    {
+                        // W [out, in] from the layer's [in, out] values, written as the type stores it.
+                        var values = ((Idrak.Abstraction.Modules.ILinearLayer)linear).WeightValues();
+                        var rowsFirst = new float[values.Length];
+                        for (int c = 0; c < linear.InFeatures; c++)
+                        {
+                            for (int o = 0; o < linear.OutFeatures; o++)
+                            {
+                                rowsFirst[o * linear.InFeatures + c] = values[c * linear.OutFeatures + o];
+                            }
+                        }
+
+                        var bytes = new byte[type.ByteCount(rowsFirst.Length)];
+                        type.Write(rowsFirst, bytes);
+                        linear.HoldStored(Tensor.Stored(type, bytes, [linear.OutFeatures, linear.InFeatures], device));
+                        stored++;
+                    }
+                }
+
+                Check(stored == 2 * spec.Layers, $"{type.Name}: every layer's key and value weights held as stored ({stored})");
+            }
+
+            string what = type is null ? "float32 weights" : $"{type.Name} key and value weights";
+            var auto = new TextGenerator(model, letters, 64) { CacheFormat = KeyValueFormat.Auto, KeepCache = false };
+            Check(ReferenceEquals(auto.ChosenCacheLayout, expected),
+                $"{what}: auto on the CPU caches {KeyValueLayouts.NameOf(auto.ChosenCacheLayout)}, expected {KeyValueLayouts.NameOf(expected)}");
+            var forced = new TextGenerator(model, letters, 64) { CacheFormat = KeyValueFormat.Float32, KeepCache = false };
+            Check(ReferenceEquals(forced.ChosenCacheLayout, float32), $"{what}: float32 asked for caches {KeyValueLayouts.NameOf(forced.ChosenCacheLayout)}");
+            if (ReferenceEquals(expected, float16))
+            {
+                var result = auto.Generate("abc", new GenerationOptions { NumPredict = 4, Temperature = 0f, Seed = 1 });
+                Check(result.Stats.GeneratedTokens > 0, $"{what}: the float16 cache auto chose decodes ({result.Stats.GeneratedTokens} tokens, {result.DoneReason})");
+            }
+        }
+
+        // IDRAK_KV_CACHE_TYPE=float32 (as --kv float32 names the format): the default layout float32, which no gate changes.
+        string? saved = Environment.GetEnvironmentVariable(KeyValueLayouts.FormatVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, "float32");
+            Check(ReferenceEquals(KeyValueLayouts.DefaultLayout, float32), $"IDRAK_KV_CACHE_TYPE=float32: the default layout {KeyValueLayouts.NameOf(KeyValueLayouts.DefaultLayout)}");
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, null);
+            Check(KeyValueLayouts.FormatOf(KeyValueLayouts.DefaultLayout) == KeyValueFormat.Auto, "IDRAK_KV_CACHE_TYPE not set: the default layout auto");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(KeyValueLayouts.FormatVariable, saved);
+        }
+    }
+
     internal static void KeyValueHalfLanes(Device device)
     {
         Check(KeyValueLayouts.Chosen(KeyValueLayouts.For(KeyValueFormat.Auto), []) == KeyValueLayouts.For(KeyValueFormat.Float32),
