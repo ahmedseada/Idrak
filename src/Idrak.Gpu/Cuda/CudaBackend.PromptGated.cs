@@ -327,6 +327,28 @@ internal sealed unsafe partial class CudaBackend
         return [.. lanes];
     }
 
+    /// <summary>Tests: the stream-k narrow lanes among a prompt's product's candidates at the shape (StoredRouted's), each with its k-split sibling's lane (way 0).</summary>
+    internal (int Streamed, int Unsplit)[] StreamLanesForTests(TypeDescription description, int m, int k)
+    {
+        if (DescribedOf(description) is not { } plan)
+        {
+            return [];
+        }
+
+        Span<int> candidates = stackalloc int[RoutedLanes];
+        int count = AddDescribed(plan, description, m, k, candidates);
+        var lanes = new List<(int, int)>();
+        foreach (int lane in candidates[..count])
+        {
+            if (IsNarrowLane(lane) && (lane & IndependentLane) == 0 && (NarrowOf(lane).Variant & PtxKernels.NarrowStreamed) != 0)
+            {
+                lanes.Add((lane, lane - NarrowStreamWay));
+            }
+        }
+
+        return [.. lanes];
+    }
+
     /// <summary>Tests: the position of <paramref name="lane"/> among a prompt's product's candidates at the shape (for <see cref="PinnedRouteForTests"/>), or −1.</summary>
     internal int RoutePositionForTests(TypeDescription description, int m, int k, int lane)
     {

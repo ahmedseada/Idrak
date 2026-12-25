@@ -2009,9 +2009,21 @@ internal sealed unsafe partial class CudaBackend
 
             int grid = (int)Math.Min(total, functions.NarrowResident[index]);
             int planes = (int)Math.Min(grid, spans / Math.Max(1, total / grid) + 2);    // a block takes at least total / grid steps
-            var parts = Partials(planes * m * n, m);
+            // The cut tiles' partials alone, a slot of `planes` tile-sized planes for each tile cut between blocks (at a block's
+            // place, or a tile's where the grid has more blocks than tiles), where they take less than planes of the whole
+            // output (a tile past the output's rows or columns pads its planes); the layout is the kernel's p_per top bit.
+            long slots = Math.Min(grid, tiles) * planes * tile.RowsW * tile.RowsX, whole = (long)planes * m * n;
+            bool compact = slots < whole;
+            long floats = compact ? slots : whole;
+            if (floats > int.MaxValue)
+            {
+                return false;
+            }
+
+            LastStreamPartials = (grid, planes, tiles, floats);
+            var parts = Partials((int)floats, m);
             Launch(new LaunchSettings(Shared: shared, Independent: independent, Carve: carve), functions.Narrow[index], (uint)grid, 1, 1, (uint)tile.Threads, 1,
-                q, s, P(w), P(y), sums, P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), U(kp), U(rowBytes), 0UL);
+                q, s, P(w), P(y), sums, P(parts), P(StreamCounters((int)tiles)), U(m), U(n), U(k), U(kp), U(rowBytes), (ulong)(uint)planes | (compact ? 0x80000000UL : 0));
             return true;
         }
 
@@ -2030,6 +2042,9 @@ internal sealed unsafe partial class CudaBackend
     }
 
     private Storage? _streamCounters;
+
+    /// <summary>The last stream-k narrow product's grid, planes a cut tile, product tiles and partial floats (tests and diagnostics).</summary>
+    internal (int Grid, int Planes, long Tiles, long Floats) LastStreamPartials { get; private set; }
 
     // Zeroed arrival counts of the stream-k products' split tiles, one a tile (the last block of a tile sets its count
     // to zero again). A larger buffer replaces a smaller one without freeing it: recorded graphs may still use the old one.

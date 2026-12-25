@@ -5603,9 +5603,11 @@ internal static partial class PtxKernels
     // `variant` (NarrowVariants): NarrowThroughput, the pragma "mma_throughput" at the kernel's head; NarrowStreamed, stream-k:
     // the grid's blocks (as many as are resident) take the (tile, span) steps, tiles in order and each tile's spans in
     // order, block b the steps [total · b / G, total · (b + 1) / G); a tile one block takes whole is stored into y, a tile
-    // split between blocks has each block's sums stored into plane j of p_parts (j its place among the tile's blocks), and
-    // the block that ends last (the tile's count in p_counts, zero before and after) adds the planes in their order into
-    // y: each output the same sums in the same order whichever block ends last.
+    // split between blocks has each block's sums stored into plane j of p_parts (j its place among the tile's blocks: the
+    // cut tiles' planes alone where p_per's top bit is set, a slot of its other bits' planes of the tile's RowsW · RowsX
+    // floats each, the slot its first block's, or its own where the grid has more blocks than tiles; else the whole
+    // output's planes), and the block that ends last (the tile's count in p_counts, zero before and after) adds the planes
+    // in their order into y: each output the same sums in the same order whichever block ends last.
     // `gated` (an activation of GatedActivation's, or -1): the fused gate/up tile (NarrowPairs' shapes, unsplit, no
     // stream-k): y [m, n] = act(x · Gᵀ) · (x · Uᵀ) for G at p_w and U at p_u (n rows each, one type), a block RowsW / 2
     // outputs by RowsX rows of x, x staged once for both. Each warp's first TilesW / 2 tiles of 16 weight rows are the gate's
@@ -6551,6 +6553,38 @@ internal static partial class PtxKernels
             }
         }
 
+        // As Outputs, `at` the output's byte offset from its tile's first, its rows `stride` floats apart (row rowX - m0,
+        // column colW - n0): a split tile's plane of partials, the tile alone (stride RowsW) or in the whole output's (n).
+        void TileOutputs(string rowFloats, Action<int, string, string> each)
+        {
+            for (int ia = 0; ia < tile.TilesW; ia++)
+            {
+                for (int h = 0; h < 2; h++)
+                {
+                    string colW = e.B(), inW = e.P(), colIn = e.B();
+                    e.L($"add.u32 {colIn}, {wRow0}, {g};");
+                    e.L($"add.u32 {colIn}, {colIn}, {16 * ia + 8 * h};");
+                    e.L($"add.u32 {colW}, {n0}, {colIn};");
+                    e.L($"setp.lt.u32 {inW}, {colW}, {n};");
+                    for (int jx = 0; jx < tile.TilesX; jx++)
+                    {
+                        for (int cx = 0; cx < 2; cx++)
+                        {
+                            string rowIn = e.B(), rowX = e.B(), inX = e.P(), local = e.B(), at = e.W();
+                            e.L($"mad.lo.u32 {rowIn}, {t}, 2, {xRow0};");
+                            e.L($"add.u32 {rowIn}, {rowIn}, {8 * jx + cx};");
+                            e.L($"add.u32 {rowX}, {m0}, {rowIn};");
+                            e.L($"setp.lt.u32 {inX}, {rowX}, {m};");
+                            e.L($"and.pred {inX}, {inX}, {inW};");
+                            e.L($"mad.lo.u32 {local}, {rowIn}, {rowFloats}, {colIn};");
+                            e.L($"mul.wide.u32 {at}, {local}, 4;");
+                            each((ia * tile.TilesX + jx) * 4 + 2 * h + cx, inX, at);
+                        }
+                    }
+                }
+            }
+        }
+
         string? afterStores = null;
         if (splitK)
         {
@@ -6673,13 +6707,39 @@ internal static partial class PtxKernels
             });
             e.L($"bra {unitDone};");
 
-            // A split tile: this block's sums into plane `place`; seen before its count; the last block adds plane 0, 1, ...
+            // A split tile: this block's sums into plane `place` of the tile's partials; seen before its count; the last block
+            // adds plane 0, 1, ... The layout is p_per's top bit: set, the cut tiles' alone, a slot of p_per's planes (its
+            // other bits) a tile, each plane the tile's RowsW x RowsX floats, the slot its first block's where the grid has
+            // no more blocks than the product tiles (no two split tiles share a first block, since a tile cut at that
+            // block's end leaves the next to begin past it), else its own; clear, the whole output's planes (the tile at its
+            // place in each), where those take less.
             e.Mark(split);
-            string placeWide = e.W();
+            string placeWide = e.W(), slotBase = e.W(), slotPlanes = e.W(), tilePlane = e.W(), tilesCount = e.W(), byBlock = e.P();
+            string bit = e.B(), compact = e.P(), rowStride = e.B(), cornerColumn = e.W(), corner = e.W();
+            e.L($"and.b32 {bit}, {per}, 0x80000000;");
+            e.L($"setp.ne.u32 {compact}, {bit}, 0;");
+            e.L($"and.b32 {bit}, {per}, 0x7FFFFFFF;");
+            e.L($"div.u64 {tilesCount}, {total}, {wideAll};");
+            e.L($"setp.le.u64 {byBlock}, {wideG}, {tilesCount};");
+            e.L($"selp.b64 {slotBase}, {firstBlock}, {tileWide}, {byBlock};");
+            e.L($"mov.u64 {tilePlane}, {4L * rowsW * rowsX};");
+            e.L($"cvt.u64.u32 {slotPlanes}, {bit};");
+            e.L($"mul.lo.u64 {slotBase}, {slotBase}, {slotPlanes};");
+            e.L($"mul.lo.u64 {slotBase}, {slotBase}, {tilePlane};");
+            // The whole output's planes: the tile's corner (row m0, column n0) of plane 0, planes yPlane bytes apart.
+            e.L($"mul.wide.u32 {corner}, {m0}, {n};");
+            e.L($"cvt.u64.u32 {cornerColumn}, {n0};");
+            e.L($"add.u64 {corner}, {corner}, {cornerColumn};");
+            e.L($"shl.b64 {corner}, {corner}, 2;");
+            e.L($"selp.b64 {slotBase}, {slotBase}, {corner}, {compact};");
+            e.L($"add.u64 {slotBase}, {slotBase}, {parts0};");
+            e.L($"selp.b64 {tilePlane}, {tilePlane}, {yPlane}, {compact};");
+            e.L($"mov.u32 {rowStride}, {rowsW};");
+            e.L($"selp.b32 {rowStride}, {rowStride}, {n}, {compact};");
             e.L($"cvt.u64.u32 {placeWide}, {place};");
-            e.L($"mul.lo.u64 {target}, {yPlane}, {placeWide};");
-            e.L($"add.u64 {target}, {target}, {parts0};");
-            Outputs((index, inside, at) =>
+            e.L($"mul.lo.u64 {target}, {tilePlane}, {placeWide};");
+            e.L($"add.u64 {target}, {target}, {slotBase};");
+            TileOutputs(rowStride, (index, inside, at) =>
             {
                 string to = e.W();
                 e.L($"add.u64 {to}, {at}, {target};");
@@ -6700,19 +6760,19 @@ internal static partial class PtxKernels
             e.L($"@!{lastAll} bra {unitDone};");
             e.L($"membar.gl;");
             string j = e.B(), planeLoop = e.Label("PLANE"), planesDone = e.Label("PLANES_DONE"), more = e.P(), from = e.W();
-            Outputs((index, inside, at) =>
+            TileOutputs(rowStride, (index, inside, at) =>
             {
                 string to = e.W();
-                e.L($"add.u64 {to}, {at}, {parts0};");
+                e.L($"add.u64 {to}, {at}, {slotBase};");
                 e.L($"@{inside} ld.global.cg.f32 {acc[index]}, [{to}];");
             });
             e.L($"mov.u32 {j}, 1;");
-            e.L($"mov.u64 {from}, {parts0};");
+            e.L($"mov.u64 {from}, {slotBase};");
             e.Mark(planeLoop);
             e.L($"setp.gt.u32 {more}, {j}, {blocks};");
             e.L($"@{more} bra {planesDone};");
-            e.L($"add.u64 {from}, {from}, {yPlane};");
-            Outputs((index, inside, at) =>
+            e.L($"add.u64 {from}, {from}, {tilePlane};");
+            TileOutputs(rowStride, (index, inside, at) =>
             {
                 string to = e.W(), value = e.F();
                 e.L($"add.u64 {to}, {at}, {from};");
