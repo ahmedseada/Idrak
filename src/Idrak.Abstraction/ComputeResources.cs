@@ -52,6 +52,22 @@ public readonly record struct MemoryUsage(long InUse, long Cached, long? Limit, 
 /// <summary>Thrown when an allocation would exceed a limit set on <see cref="ComputeResources"/>.</summary>
 public sealed class ResourceLimitExceededException(string message) : Exception(message);
 
+/// <summary>When a weight read in place from a file's mapping that moves to another device is read from its file (<see cref="ComputeResources.MappedUploadReads"/>).</summary>
+public enum MappedUploadReading
+{
+    /// <summary>Never: copied out of the mapping (its page faults).</summary>
+    Mapping,
+
+    /// <summary>
+    /// For a pass over several positions (a prompt's, whose waves copy many experts in at once): read ahead, the next
+    /// wave's while one computes; a decoding step's few copies in out of the mapping.
+    /// </summary>
+    PromptPasses,
+
+    /// <summary>Always: read ahead where the copies in are known before (a wave's), else read on the move itself.</summary>
+    Always,
+}
+
 /// <summary>
 /// Controls how much of the machine Idrak may use, and where it keeps its caches (<see cref="CacheFolder"/>). By default
 /// there are no limits: every CPU core is available and memory is allocated as the network needs it.
@@ -153,6 +169,71 @@ public static class ComputeResources
     }
 
     private static long s_uploadCopyStretch = EnvironmentInt("IDRAK_UPLOAD_COPY_STRETCH_KB") is { } stretch and >= 1 ? (long)stretch << 10 : 128L << 10;
+
+    /// <summary>
+    /// When a weight read in place from a file's mapping that moves to another device (an expert copied in) is read from
+    /// the file with explicit reads, <see cref="FileReadsInFlight"/> at once (the disk's speed where the system's cache does
+    /// not hold the file), instead of copied out of the mapping (its page faults, a page or a few at a time): see
+    /// <see cref="MappedUploadReading"/>. The mapping by default: where the file is in the system's cache its pages are the
+    /// process's already and a decoding step's copies take no fault; where it is not, a prompt's pass read past the cache
+    /// (<see cref="MappedUploadReading.PromptPasses"/> with <see cref="FileReadsUnbuffered"/>) takes about half the time
+    /// and keeps the host's memory free, but the steps after it find nothing cached and decode slower. IDRAK_MAPPED_UPLOADS
+    /// sets it: map, prompt or read.
+    /// </summary>
+    public static MappedUploadReading MappedUploadReads { get; set; } = Environment.GetEnvironmentVariable("IDRAK_MAPPED_UPLOADS")?.Trim().ToLowerInvariant() switch
+    {
+        "map" or "mapped" or "mapping" => MappedUploadReading.Mapping,
+        "prompt" or "passes" => MappedUploadReading.PromptPasses,
+        "read" or "always" => MappedUploadReading.Always,
+        _ => MappedUploadReading.Mapping,
+    };
+
+    /// <summary>
+    /// The reads of a file the library keeps under way at once (<see cref="MappedUploadReads"/>: a wave's experts, each a
+    /// piece of <see cref="FileReadPieceBytes"/> at a time): 4 by default, past which a solid-state disk read no faster.
+    /// IDRAK_FILE_READS_IN_FLIGHT sets it (1: one read at a time).
+    /// </summary>
+    public static int FileReadsInFlight
+    {
+        get => s_fileReadsInFlight;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            s_fileReadsInFlight = value;
+        }
+    }
+
+    private static int s_fileReadsInFlight = EnvironmentInt("IDRAK_FILE_READS_IN_FLIGHT") is { } inFlight and >= 1 ? inFlight : 4;
+
+    /// <summary>
+    /// The most bytes one read of a file takes (<see cref="MappedUploadReads"/>: a weight's range read as pieces of this,
+    /// several at once): 1 MiB by default, a multiple of 4 KiB. IDRAK_FILE_READ_PIECE_KB sets it in KiB.
+    /// </summary>
+    public static long FileReadPieceBytes
+    {
+        get => s_fileReadPiece;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 4096L);
+            s_fileReadPiece = value;
+        }
+    }
+
+    private static long s_fileReadPiece = EnvironmentInt("IDRAK_FILE_READ_PIECE_KB") is { } piece and >= 4 ? (long)piece << 10 : 1L << 20;
+
+    /// <summary>
+    /// Whether the library's reads of a file (<see cref="MappedUploadReads"/>) go past the system's cache, so its pages do
+    /// not fill the host's memory: null (the default) for a file larger than the host's available memory (its cache could
+    /// not hold it: read through it, its pages would only push the rest out), and through the cache for one it can hold
+    /// (a handle past the cache drops the file's cached pages, every other reader's too); true or false for every file.
+    /// IDRAK_FILE_READS_UNBUFFERED=1 or 0 sets it (auto: the default).
+    /// </summary>
+    public static bool? FileReadsUnbuffered { get; set; } = Environment.GetEnvironmentVariable("IDRAK_FILE_READS_UNBUFFERED")?.Trim().ToLowerInvariant() switch
+    {
+        "1" or "true" or "on" or "yes" => true,
+        "0" or "false" or "off" or "no" => false,
+        _ => null,
+    };
 
     /// <summary>Maximum bytes of tensor memory on the CPU (null = unlimited). IDRAK_CPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? CpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_CPU_MEMORY_LIMIT_MB");

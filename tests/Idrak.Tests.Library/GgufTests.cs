@@ -498,25 +498,70 @@ internal abstract partial class Tests
                 $"copied: the CPU's memory holds them ({copiedHeld} bytes in use, mapped {mappedHeld}; the projections read in place {bytes})");
             Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "mapped and copied, the logits bit for bit");
 
-            // An expert moved to another device copies its bytes there once, uploaded from its mapping (Tensor.StoredOnto: the
-            // same bytes); moved back it takes its mapping again, no copy.
+            // An expert moved to another device copies its bytes there once, read from its file (MappedReads) or uploaded from
+            // its mapping (Tensor.StoredOnto: the same bytes either way); moved back it takes its mapping again, no copy.
             var expert = mapped.Network.Descendants().OfType<MixtureOfExperts>().First().Experts[0];
             var weight = Linears(expert).First(l => l.Stored is not null);
             var storage = weight.Stored!.Storage;
             var expertWeights = Linears(expert).Where(l => l.Stored is not null).ToList();
             var mappedBytes = expertWeights.Select(l => l.Stored!.ToBytes()).ToList();
             long expertBytes = expertWeights.Sum(l => l.Stored!.Type.ByteCount(l.Stored.Size));
-            var moving = MappedWeights.Read();
-            var other = PlacementDevice(device);
-            expert.To(other);
-            var there = MappedWeights.Read().Since(moving);
-            Check(expertWeights.All(l => l.Stored!.Device == other && l.Stored.Storage is not Idrak.Abstraction.Devices.Cpu.MappedStorage)
-                  && expertWeights.Select(l => l.Stored!.ToBytes()).Zip(mappedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second)) && there.CopiedBytes == expertBytes,
-                $"an expert moved to {other}: its bytes there are its mapping's ({there.CopiedBytes} of {expertBytes} bytes counted as copied out of the mapping)");
-            expert.To(Device.Cpu);
-            var back = MappedWeights.Read().Since(moving);
-            Check(ReferenceEquals(weight.Stored!.Storage, storage) && there.CopiedBytes > 0 && back.CopiedBytes == there.CopiedBytes && back.ReleasedBytes == 0,
-                $"an expert's round trip: {there.CopiedBytes} bytes copied there, {back.CopiedBytes - there.CopiedBytes} back, its mapping {(ReferenceEquals(weight.Stored.Storage, storage) ? "taken again" : "lost")}");
+            var reads = ComputeResources.MappedUploadReads;
+            bool? pastCache = ComputeResources.FileReadsUnbuffered;
+            try
+            {
+                foreach (var (read, past) in new (MappedUploadReading, bool?)[] { (MappedUploadReading.Always, false), (MappedUploadReading.Always, true), (MappedUploadReading.Mapping, null) })
+                {
+                    (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (read, past);
+                    string how = read == MappedUploadReading.Always ? $"read from its file{(past == true ? " past the system's cache" : "")}" : "copied out of its mapping";
+                    var moving = MappedWeights.Read();
+                    var other = PlacementDevice(device);
+                    expert.To(other);
+                    var there = MappedWeights.Read().Since(moving);
+                    Check(expertWeights.All(l => l.Stored!.Device == other && l.Stored.Storage is not Idrak.Abstraction.Devices.Cpu.MappedStorage)
+                          && expertWeights.Select(l => l.Stored!.ToBytes()).Zip(mappedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second)) && there.CopiedBytes == expertBytes,
+                        $"an expert moved to {other}, {how}: its bytes there are its mapping's ({there.CopiedBytes} of {expertBytes} bytes counted as copied out of the mapping)");
+                    expert.To(Device.Cpu);
+                    var back = MappedWeights.Read().Since(moving);
+                    Check(ReferenceEquals(weight.Stored!.Storage, storage) && there.CopiedBytes > 0 && back.CopiedBytes == there.CopiedBytes && back.ReleasedBytes == 0,
+                        $"an expert's round trip, {how}: {there.CopiedBytes} bytes copied there, {back.CopiedBytes - there.CopiedBytes} back, its mapping {(ReferenceEquals(weight.Stored.Storage, storage) ? "taken again" : "lost")}");
+                }
+
+                // The experts' weights read from the file as a move reads them (MappedReads): half read ahead, half on their
+                // take, in pieces of a page three at once, through the system's cache and past it: the mapping's bytes.
+                var stores = expertProjections.Select(l => l.Stored!.Storage).OfType<Idrak.Abstraction.Devices.Cpu.MappedStorage>().ToList();
+                long piece = ComputeResources.FileReadPieceBytes;
+                int inFlight = ComputeResources.FileReadsInFlight;
+                try
+                {
+                    (ComputeResources.FileReadPieceBytes, ComputeResources.FileReadsInFlight) = (4096, 3);
+                    foreach (bool past in new[] { false, true })
+                    {
+                        ComputeResources.FileReadsUnbuffered = past;
+                        Idrak.Abstraction.Devices.MappedReads.ReadAhead(stores.Take(stores.Count / 2), wait: false);
+                        int differing = 0;
+                        foreach (var s in stores)
+                        {
+                            using var staged = Idrak.Abstraction.Devices.MappedReads.Take(s);
+                            if (staged is null || !staged.Bytes.SequenceEqual(s.Mapping.Bytes(0, (int)s.Mapping.Length)))
+                            {
+                                differing++;
+                            }
+                        }
+
+                        Check(stores.Count > 1 && differing == 0, $"{stores.Count} experts' weights read from the file{(past ? " past the system's cache" : "")}: {differing} differ from their mapping");
+                    }
+                }
+                finally
+                {
+                    (ComputeResources.FileReadPieceBytes, ComputeResources.FileReadsInFlight) = (piece, inFlight);
+                }
+            }
+            finally
+            {
+                (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (reads, pastCache);
+            }
+
             Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "after the round trip, the logits bit for bit");
         }
         finally

@@ -158,7 +158,7 @@ public sealed class ExpertCache
     /// copied in (read the first time), after the least used resident expert outside the wave goes back to the host when
     /// the cache is full.
     /// </summary>
-    internal void Ensure(IReadOnlyList<int> wave)
+    internal void Ensure(IReadOnlyList<int> wave, bool pass = false)
     {
         if (wave.Count > Capacity)
         {
@@ -174,6 +174,7 @@ public sealed class ExpertCache
             }
         }
 
+        ReadAhead(wave, wait: true, pass);
         foreach (int e in wave)
         {
             if (!_resident[e])
@@ -185,6 +186,42 @@ public sealed class ExpertCache
 
                 Load(e);
             }
+        }
+    }
+
+    /// <summary>
+    /// With <see cref="ComputeResources.MappedUploadReads"/> (for a pass over several positions, <paramref name="pass"/>,
+    /// or always): the weights of the experts of <paramref name="experts"/> not
+    /// resident, read in place from their file on the host, read from it now, several at once (MappedReads), so their
+    /// copies in (<see cref="Ensure"/>) take the bytes read instead of faulting the mapping a page at a time: a wave's
+    /// misses together (<paramref name="wait"/>: read on the calling thread among the readers), and the next wave's while
+    /// this one computes (returns at once; a copy in waits for its reads).
+    /// </summary>
+    internal void ReadAhead(IEnumerable<int> experts, bool wait = false, bool pass = false)
+    {
+        if (ComputeResources.MappedUploadReads is MappedUploadReading.Mapping || ComputeResources.MappedUploadReads is MappedUploadReading.PromptPasses && !pass
+            || Device == Host)
+        {
+            return;
+        }
+
+        List<Storage>? storages = null;
+        foreach (int e in experts)
+        {
+            if (_resident[e] || !_built[e])
+            {
+                continue;
+            }
+
+            foreach (var tensor in _experts[e].Parameters().Concat(_experts[e].Buffers()))
+            {
+                (storages ??= []).Add(tensor.Storage);
+            }
+        }
+
+        if (storages is not null)
+        {
+            Idrak.Abstraction.Devices.MappedReads.ReadAhead(storages, wait);
         }
     }
 

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
+using Microsoft.Win32.SafeHandles;
 
 namespace Idrak.Abstraction.Devices;
 
@@ -153,6 +154,14 @@ public sealed unsafe class FileMapping : IDisposable
         _file.Release();
     }
 
+    // The file opened for explicit reads of its ranges (MappedReads), through the system's cache or past it (null where
+    // the system refuses that), while the mapping lives: opened once a file at its first read, closed with the file.
+    internal SafeFileHandle? ReadHandle(bool unbuffered)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return _file.ReadHandle(Path, unbuffered);
+    }
+
     /// <inheritdoc />
     public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{Path} [{Offset}, +{Length})");
 
@@ -163,6 +172,41 @@ public sealed unsafe class FileMapping : IDisposable
         public MemoryMappedFile Map => map;
 
         private int _references = 1;                                       // its reader's
+        private SafeFileHandle? _reads, _unbuffered;                       // explicit reads' handles (opened at their first read)
+        private readonly Lock _handles = new();
+
+        // A handle for explicit reads of the file: through the system's cache, or past it (the no-buffering flag .NET opens
+        // a file with: reads of whole sectors into memory aligned to them). Null for one past the cache that the system
+        // refuses to open (the reads then go through the cache).
+        public SafeFileHandle? ReadHandle(string path, bool unbuffered)
+        {
+            lock (_handles)
+            {
+                if (!unbuffered)
+                {
+                    return _reads ??= File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
+                }
+
+                if (_unbuffered is null && !_noUnbuffered)
+                {
+                    try
+                    {
+                        _unbuffered = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, NoBuffering);
+                    }
+                    catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+                    {
+                        _noUnbuffered = true;
+                    }
+                }
+
+                return _unbuffered;
+            }
+        }
+
+        private bool _noUnbuffered;
+
+        // The flag that opens a file for reads past the system's cache (Windows' FILE_FLAG_NO_BUFFERING's value).
+        internal const FileOptions NoBuffering = (FileOptions)0x20000000;
 
         public void Take() => Interlocked.Increment(ref _references);
 
@@ -193,6 +237,12 @@ public sealed unsafe class FileMapping : IDisposable
 
             Interlocked.Decrement(ref s_files);
             map.Dispose();
+            lock (_handles)
+            {
+                _reads?.Dispose();
+                _unbuffered?.Dispose();
+                (_reads, _unbuffered) = (null, null);
+            }
         }
     }
 }

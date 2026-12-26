@@ -15,6 +15,9 @@ internal sealed class MappedStorage(CpuBackend backend, FileMapping mapping, int
 
     // Its product's lane choices (CpuBackend.LanesOf), held by the weight as a CPU storage holds its own.
     public ProductLanes? Lanes;
+
+    // Its bytes read from the file ahead of a move to another device (MappedReads), until that move takes them.
+    public MappedReads.Staged? Staged;
 }
 
 internal sealed partial class CpuBackend : IMappedStorageBackend
@@ -86,6 +89,7 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
     // Closes a mapped storage's mapping when it is released for good (it holds none of the CPU's memory).
     private static void ReleaseMapping(MappedStorage storage)
     {
+        MappedReads.Release(storage);
         long bytes = storage.Mapping.Length;
         storage.Mapping.Dispose();
         MappedWeights.CountReleased(bytes);

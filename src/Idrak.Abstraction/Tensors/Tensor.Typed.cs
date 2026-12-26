@@ -68,9 +68,11 @@ public sealed partial class Tensor
     /// <summary>
     /// This stored tensor on <paramref name="device"/> uploaded from where its words lie, a file's mapping (the CPU's
     /// <see cref="Devices.Cpu.MappedStorage"/>), a piece at a time: one host copy (into the device's staging) where reading
-    /// its rows first copies them out of the mapping and again into a buffer of the pieces. The same words, so the same
-    /// tensor. Null for a tensor not read in place, a move to the CPU, or words the mapping does not hold whole (the caller
-    /// moves it as any).
+    /// its rows first copies them out of the mapping and again into a buffer of the pieces. With
+    /// <see cref="ComputeResources.MappedUploadReads"/>, its bytes are read from the file (read ahead, or now where every
+    /// move reads: several reads at once, <see cref="Devices.MappedReads"/>) instead of faulted in from the mapping a page at
+    /// a time; the mapping serves where they are not read. The same words, so the same tensor. Null for a tensor not read in place, a move to
+    /// the CPU, or words the mapping does not hold whole (the caller moves it as any).
     /// </summary>
     internal Tensor? StoredOnto(Device device)
     {
@@ -93,6 +95,23 @@ public sealed partial class Tensor
             }
 
             int piece = (int)(PieceBytes / sizeof(float));
+            if (ComputeResources.MappedUploadReads != MappedUploadReading.Mapping
+                && Devices.MappedReads.Take(mapped, now: ComputeResources.MappedUploadReads == MappedUploadReading.Always) is { } staged)
+            {
+                using (staged)
+                {
+                    var read = MemoryMarshal.Cast<byte, float>(staged.Bytes);
+                    for (int at = 0; at < storage.Length; at += piece)
+                    {
+                        int count = Math.Min(piece, storage.Length - at);
+                        device.Backend.UploadRange(read.Slice(at, count), storage, at);
+                    }
+                }
+
+                device.Backend.StoredPlaced(storage, _shape);
+                return new Tensor([.. _shape], storage, device, track: false);
+            }
+
             for (int at = 0; at < storage.Length; at += piece)
             {
                 int count = Math.Min(piece, storage.Length - at);

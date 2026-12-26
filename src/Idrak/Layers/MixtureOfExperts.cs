@@ -615,9 +615,16 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             waves.Add(wave);
         }
 
-        foreach (var w in waves)
+        bool pass = rows.Shape[0] > ExpertsPerToken;                            // a pass over several positions, not a decoding step
+        for (int i = 0; i < waves.Count; i++)
         {
-            cache.Ensure(w);
+            var w = waves[i];
+            cache.Ensure(w, pass);
+            if (i + 1 < waves.Count)
+            {
+                cache.ReadAhead(waves[i + 1], wait: false, pass);             // the next wave's misses read while this one computes
+            }
+
             int first = offsetValues[w[0]], end = offsetValues[w[^1] + 1];
             bool whole = waves.Count == 1 && cold.Count == 0;
             var waveOffsets = whole ? offsets : Tensor.Indices(offsetValues.Select(o => Math.Clamp(o, first, end)).ToArray(), rows.Device);
