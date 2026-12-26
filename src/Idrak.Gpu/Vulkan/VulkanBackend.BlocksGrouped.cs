@@ -30,8 +30,15 @@ internal sealed partial class VulkanBackend
     /// <summary>Tests: false adds the scores' partial dot products in workgroup memory where the device would add them in subgroups (the same bits); null as the device has it.</summary>
     internal static bool? GroupedSubgroups { get; set; }
 
-    // The grouped lane's kernels: a slot per cache (float32, float16), width, reduction and rows together (1, 2, 4).
-    private readonly VulkanKernel?[] _groupedKernels = new VulkanKernel?[2 * WidthClasses * 2 * 3];
+    // The grouped lane's kernels: a slot per cache (float32, float16, int8 rows by their scales' CodeScales.Place), width,
+    // reduction and rows together (1, 2, 4).
+    private readonly VulkanKernel?[] _groupedKernels = new VulkanKernel?[GroupedCaches * WidthClasses * 2 * 3];
+
+    // The caches the grouped lane's kernels are kept for: float32, float16, then int8 rows of each form of scales.
+    private const int GroupedCaches = 2 + Idrak.Gpu.Cuda.PtxKernels.CodeScales.Places;
+
+    // A cache's place among GroupedCaches.
+    private static int GroupedCache(bool half, Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes) => codes is { } c ? 2 + c.Place : half ? 1 : 0;
 
     // The rows a pass of the grouped lane scores together for a head of `rowsPerHead` query rows: 1, 2, or 4 (more rows
     // in passes of 4).
@@ -43,13 +50,13 @@ internal sealed partial class VulkanBackend
         GroupedLane != false && !VulkanHide.Process.GroupedBlocksHidden && (!windowed || steps == 1) && heads is > 0 and <= BlockCountRows
         && BlocksOffered(storages, heads * rowsPerHead, span, dim);
 
-    // The grouped lane's kernel over a cache (`half`: float16) at `width` for `together` rows, its partials added in
-    // subgroups where the device has them: built into its slot the first time.
-    private VulkanKernel GroupedKernel(bool half, int width, int together)
+    // The grouped lane's kernel over a cache (`half`: float16; `codes`: int8 rows of those scales) at `width` for `together`
+    // rows, its partials added in subgroups where the device has them: built into its slot the first time.
+    private VulkanKernel GroupedKernel(bool half, int width, int together, Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes = null)
     {
         bool sub = Limits.SubgroupReductions && GroupedSubgroups != false;
         int rowsSlot = together == 1 ? 0 : together == 2 ? 1 : 2;
-        int slot = (((half ? 1 : 0) * WidthClasses + BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth)) * 2 + (sub ? 1 : 0)) * 3 + rowsSlot;
+        int slot = ((GroupedCache(half, codes) * WidthClasses + BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth)) * 2 + (sub ? 1 : 0)) * 3 + rowsSlot;
         if (Volatile.Read(ref _groupedKernels[slot]) is { } built)
         {
             return built;
@@ -59,7 +66,7 @@ internal sealed partial class VulkanBackend
         {
             if (_groupedKernels[slot] is not { } kept)
             {
-                var k = VulkanKernels.BlocksGrouped(half, width, together, sub ? Math.Min(width, Limits.Butterfly) : 0);
+                var k = VulkanKernels.BlocksGrouped(half, width, together, sub ? Math.Min(width, Limits.Butterfly) : 0, handOff: true, codes);
                 kept = new VulkanKernel(k);
                 Volatile.Write(ref _groupedKernels[slot], kept);
             }
@@ -68,9 +75,10 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // Runs the grouped lane over the decoding storages [q, keys, values, position, y]; false where it does not run here
-    // (not offered at the shape, or its counts not made while a graph records).
-    private bool RunGrouped(bool half, ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    // Runs the grouped lane over the decoding storages [q, keys, values, position, y] (`codes`: int8 rows of those scales);
+    // false where it does not run here (not offered at the shape, or its counts not made while a graph records).
+    private bool RunGrouped(bool half, ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant,
+        Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes = null)
     {
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
@@ -87,7 +95,7 @@ internal sealed partial class VulkanBackend
         var part = Allocate(rows * blocks * (dim + 2), zeroed: false);
         try
         {
-            DispatchKernel(GroupedKernel(half, BlocksWidth(dim), GroupedTogether(rowsPerHead)), RowGroups(heads), (uint)blocks, 1,
+            DispatchKernel(GroupedKernel(half, BlocksWidth(dim), GroupedTogether(rowsPerHead), codes), RowGroups(heads), (uint)blocks, 1,
                 [storages[0], storages[1], storages[2], storages[3], storages[4], part, counts], push);
             Interlocked.Increment(ref GroupedLaneRuns);
         }
@@ -118,7 +126,7 @@ internal sealed partial class VulkanBackend
     internal long PartsLaneRuns;
 
     // The parts passes' kernels (a slot per cache, width, reduction and rows together) and the merges' (width, reduction).
-    private readonly VulkanKernel?[] _partsKernels = new VulkanKernel?[2 * WidthClasses * 2 * 3];
+    private readonly VulkanKernel?[] _partsKernels = new VulkanKernel?[GroupedCaches * WidthClasses * 2 * 3];
     private readonly VulkanKernel?[] _mergeKernels = new VulkanKernel?[WidthClasses * 2];
 
     // Whether the two-dispatch form runs at the shape: the block lanes' feature (no memory model), every row of a head
@@ -134,15 +142,15 @@ internal sealed partial class VulkanBackend
                && Fit(storages) && parts <= int.MaxValue && BlockBytes((int)parts) <= MaxStorageBytes;
     }
 
-    // The parts pass's kernel over a cache (`half`: float16) at `width` for `together` rows, or the merge's at `width`:
-    // built into its slot the first time.
-    private VulkanKernel PartsKernel(bool half, int width, int together, bool merge)
+    // The parts pass's kernel over a cache (`half`: float16; `codes`: int8 rows of those scales) at `width` for `together`
+    // rows, or the merge's at `width`: built into its slot the first time.
+    private VulkanKernel PartsKernel(bool half, int width, int together, bool merge, Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes = null)
     {
         bool sub = Limits.SubgroupReductions && GroupedSubgroups != false;
         int widthClass = BitOperations.Log2((uint)width) - BitOperations.Log2(VulkanKernels.MinWidth);
         int rowsSlot = together == 1 ? 0 : together == 2 ? 1 : 2;
         var slots = merge ? _mergeKernels : _partsKernels;
-        int slot = merge ? widthClass * 2 + (sub ? 1 : 0) : (((half ? 1 : 0) * WidthClasses + widthClass) * 2 + (sub ? 1 : 0)) * 3 + rowsSlot;
+        int slot = merge ? widthClass * 2 + (sub ? 1 : 0) : ((GroupedCache(half, codes) * WidthClasses + widthClass) * 2 + (sub ? 1 : 0)) * 3 + rowsSlot;
         if (Volatile.Read(ref slots[slot]) is { } built)
         {
             return built;
@@ -153,7 +161,7 @@ internal sealed partial class VulkanBackend
             if (slots[slot] is not { } kept)
             {
                 int butterfly = sub ? Math.Min(width, Limits.Butterfly) : 0;
-                kept = new VulkanKernel(merge ? VulkanKernels.BlocksGroupedMerge(width, butterfly) : VulkanKernels.BlocksGrouped(half, width, together, butterfly, handOff: false));
+                kept = new VulkanKernel(merge ? VulkanKernels.BlocksGroupedMerge(width, butterfly) : VulkanKernels.BlocksGrouped(half, width, together, butterfly, handOff: false, codes));
                 Volatile.Write(ref slots[slot], kept);
             }
 
@@ -161,8 +169,10 @@ internal sealed partial class VulkanBackend
         }
     }
 
-    // Runs the two-dispatch form over the decoding storages [q, keys, values, position, y]; false where it is not offered.
-    private bool RunParts(bool half, ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    // Runs the two-dispatch form over the decoding storages [q, keys, values, position, y] (`codes`: int8 rows of those
+    // scales); false where it is not offered.
+    private bool RunParts(bool half, ReadOnlySpan<Storage> storages, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant,
+        Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes = null)
     {
         bool windowed = variant.Window > 0 && variant.Window < capacity;
         int span = windowed ? variant.Window : capacity;
@@ -180,7 +190,7 @@ internal sealed partial class VulkanBackend
         var part = Allocate(rows * blocks * (dim + 2), zeroed: false);
         try
         {
-            DispatchKernel(PartsKernel(half, width, GroupedTogether(rowsPerHead), merge: false), RowGroups(heads), (uint)blocks, 1,
+            DispatchKernel(PartsKernel(half, width, GroupedTogether(rowsPerHead), merge: false, codes), RowGroups(heads), (uint)blocks, 1,
                 [storages[0], storages[1], storages[2], storages[3], part], push);
             DispatchKernel(PartsKernel(half, width, 1, merge: true), RowGroups(rows), 1, 1, [storages[3], part, storages[4]], mergePush);
             Interlocked.Increment(ref PartsLaneRuns);

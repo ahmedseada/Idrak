@@ -22,7 +22,14 @@ internal static partial class VulkanKernels
     /// a float16 cache): its blocks' states written to the part with plain stores, no count and no merge, for
     /// <see cref="BlocksGroupedMerge"/> in a dispatch after it (no Vulkan memory model needed); true: the lane itself.
     /// </summary>
-    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly, bool handOff)
+    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly, bool handOff) => BlocksGrouped(half, width, together, butterfly, handOff, null);
+
+    /// <summary>
+    /// The grouped block lane (or its parts pass) over a cache of <paramref name="half"/> float16 values, or with
+    /// <paramref name="codes"/> over int8 rows of those scales (float32 ones, one a row or one a group: attention_blocks_gq,
+    /// attention_blocks_gpq and the scales' tag).
+    /// </summary>
+    public static SpirvKernel BlocksGrouped(bool half, int width, int together, int butterfly, bool handOff, Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes)
     {
         CheckWidth(width, butterfly);
         if (together is not (1 or 2 or 4))
@@ -30,8 +37,13 @@ internal static partial class VulkanKernels
             throw new ArgumentOutOfRangeException(nameof(together), together, "1, 2 or 4 rows scored together.");
         }
 
-        string name = (handOff ? "attention_blocks_g" : "attention_blocks_gp") + (half ? "h" : "");
-        return Building(width, butterfly, () => AttentionBlocksGrouped(name, half, together, handOff));
+        if (codes is { } c && (half || !CodesTake(c)))
+        {
+            throw new ArgumentException("The grouped lane reads int8 rows of float32 scales, not as a float16 cache.", nameof(codes));
+        }
+
+        string name = (handOff ? "attention_blocks_g" : "attention_blocks_gp") + (half ? "h" : "") + (codes is { } form ? "q" + form.Tag : "");
+        return Building(width, butterfly, () => AttentionBlocksGrouped(name, half, together, handOff, codes));
     }
 
     /// <summary>
@@ -45,7 +57,8 @@ internal static partial class VulkanKernels
         return Building(width, butterfly, AttentionBlocksMerge);
     }
 
-    // Decoding attention's grouped block lane (attention_blocks_g, attention_blocks_gh over a float16 cache): one workgroup
+    // Decoding attention's grouped block lane (attention_blocks_g, attention_blocks_gh over a float16 cache, attention_blocks_gq
+    // over int8 rows: `codes`, their scales): one workgroup
     // a (key/value head, block of AttentionBlockPositions positions), for every query row of the head (x: heads, a group
     // taking heads x, x + groups, …; y: the blocks, as many as the capacity or the window holds). The head's rows are
     // taken `together` at a time over one load of the block's keys and values, so a grouped-query head's rows read its
@@ -65,7 +78,10 @@ internal static partial class VulkanKernels
     // sets it back to 0 and merges every row of the head over non-private loads, 16 blocks' states a row in flight at
     // once. A block past every row's positions does nothing at all (the grid spans the capacity, which a recorded graph
     // fixes; the positions are read on the device): it neither publishes nor counts, and the merge walks the filled blocks
-    // alone. Needs the Vulkan memory model. Its parts pass (attention_blocks_gp, attention_blocks_gph: `handOff` false)
+    // alone. Over int8 rows (rows of the scales' words, then dim / 4 words of codes) a partial takes the key's code words
+    // in turn, each word's four products from +0 then times its group's scale fused into the partial; each value is its
+    // code times its group's scale, an invocation a word of codes (its four dimensions).
+    // Needs the Vulkan memory model. Its parts pass (attention_blocks_gp, attention_blocks_gph: `handOff` false)
     // writes the same states with plain stores and stops there, neither counting nor merging: attention_blocks_gm merges
     // them in a dispatch after it, in the same order (the same bits), with no memory model.
     //
@@ -73,8 +89,10 @@ internal static partial class VulkanKernels
     // blocks' factors), spread[together · W] (the scores' partial dot products where no butterfly adds them; in the
     // merge, the maxima, then the blocks' totals), scores[together · B] (scores, then weights), maxes[together],
     // totals[together] (the block's, then the merge's), counted (one word).
-    private static SpirvKernel AttentionBlocksGrouped(string name, bool half, int together, bool handOff)
+    private static SpirvKernel AttentionBlocksGrouped(string name, bool half, int together, bool handOff, Idrak.Gpu.Cuda.PtxKernels.CodeScales? codes = null)
     {
+        bool coded = codes is not null;
+        int g = codes.GetValueOrDefault().Group;                               // values a scale (0: the row)
         int lanes = Block, positions = AttentionBlockPositions, group = Math.Max(1, lanes / positions);
         var k = new KernelBuilder(name, lanes);
         if (handOff)
@@ -100,8 +118,13 @@ internal static partial class VulkanKernels
         var lane = k.LocalX;
         var start = position[k.Int(0)].ToInt();
         var blocks = k.GroupsY;
-        var words = half ? dim / 2 : dim;
+        var words = half ? dim / 2 : coded ? dim / 4 : dim;                   // a row's words of values (int8 rows: of codes)
+        var groups = coded ? g == 0 ? k.Int(1) : dim / g : default;            // int8 rows: their scales' words, first
+        var rowWords = coded ? groups + words : words;
         var stride = dim + 2;
+
+        // An int8 row's scale of the group holding code word w, from the row's first word `row`.
+        Val ScaleOf(Buf cache, Val row, Val w) => g == 0 ? cache[row] : cache[row + w * 4 / g];
 
         // The positions a row of step t sees end at count(t) (exclusive), from lo: the last step's count is the head's
         // widest; every row of the head shares lo (no window, or one step).
@@ -184,11 +207,27 @@ internal static partial class VulkanKernels
                     k.If(c < reach, () =>
                     {
                         var mine = (words - j + (group - 1)) / group;
-                        var rowStart = (first + begin + c) * words;
+                        var rowFirst = (first + begin + c) * rowWords;
+                        var rowStart = coded ? rowFirst + groups : rowFirst;
                         Unrolled(k, mine, 16, u => keys.Int(rowStart + j + u * group), (u, bits) =>
                         {
                             var w = j + u * group;
-                            if (half)
+                            if (coded)
+                            {
+                                var keyScale = ScaleOf(keys, rowFirst, w);
+                                for (int r = 0; r < together; r++)
+                                {
+                                    var at = r * AttentionMaxDim + w * 4;
+                                    Val wordDot = k.Float(0f);
+                                    for (int b = 0; b < 4; b++)
+                                    {
+                                        wordDot = k.Fma(query[at + b], k.BitFieldSExtract(bits, 8 * b, 8).ToFloat(), wordDot);
+                                    }
+
+                                    dots[r].V = k.Fma(wordDot, keyScale, dots[r].V);
+                                }
+                            }
+                            else if (half)
                             {
                                 var (low, high) = k.UnpackHalf2x16(bits);
                                 for (int r = 0; r < together; r++)
@@ -295,14 +334,32 @@ internal static partial class VulkanKernels
                     {
                         var sumLow = new Var[together];
                         var sumHigh = new Var[together];
+                        var sumCodes = new Var[coded ? together * 4 : 0];
                         for (int r = 0; r < together; r++)
                         {
                             (sumLow[r], sumHigh[r]) = (k.Local(0f), k.Local(0f));
                         }
 
-                        Unrolled(k, reach, 16, cc => values.Int((first + begin + cc) * words + w), (cc, bits) =>
+                        for (int i = 0; i < sumCodes.Length; i++)
                         {
-                            if (half)
+                            sumCodes[i] = k.Local(0f);
+                        }
+
+                        Unrolled(k, reach, 16, cc => values.Int(coded ? (first + begin + cc) * rowWords + groups + w : (first + begin + cc) * words + w), (cc, bits) =>
+                        {
+                            if (coded)
+                            {
+                                var valueScale = ScaleOf(values, (first + begin + cc) * rowWords, w);
+                                for (int b = 0; b < 4; b++)
+                                {
+                                    var value = k.BitFieldSExtract(bits, 8 * b, 8).ToFloat() * valueScale;
+                                    for (int r = 0; r < together; r++)
+                                    {
+                                        sumCodes[4 * r + b].V = k.Fma(scores[r * positions + cc], value, sumCodes[4 * r + b].V);
+                                    }
+                                }
+                            }
+                            else if (half)
                             {
                                 var (low, high) = k.UnpackHalf2x16(bits);
                                 for (int r = 0; r < together; r++)
@@ -327,7 +384,14 @@ internal static partial class VulkanKernels
                             var o = (rowOf[row] * blocks + k.GroupY) * stride;
                             k.If(rg + row < rowsPerHead, () =>
                             {
-                                if (half)
+                                if (coded)
+                                {
+                                    for (int b = 0; b < 4; b++)
+                                    {
+                                        Store(o + w * 4 + b, sumCodes[4 * row + b].V);
+                                    }
+                                }
+                                else if (half)
                                 {
                                     Store(o + w * 2, sumLow[row].V);
                                     Store(o + w * 2 + 1, sumHigh[row].V);

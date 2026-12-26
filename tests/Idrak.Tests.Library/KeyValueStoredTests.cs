@@ -400,13 +400,24 @@ internal abstract partial class Tests
                 bool cuda = device.Backend is CudaBackend && dim % 32 == 0, vulkan = device.Backend is Idrak.Gpu.Vulkan.VulkanBackend;
                 bool tensor = cuda && steps == 1 && !biased && variant.IsPlain && layout.Name is "int8" or "int8row" && dim <= PtxKernels.AttentionMmaMaxDim;
                 bool tensorOffered = tensor && ((CudaBackend)device.Backend).TensorDecodesForTests(dim);
+                // (Vulkan over int8 rows: also the grouped block lane, -1, and its two-dispatch form, -2, forced where the device
+                // offers them, each checked to have run.)
+                var vulkanBackend = device.Backend as Idrak.Gpu.Vulkan.VulkanBackend;
+                bool codes = vulkan && steps == 1 && !biased && layout.Name is "int8" or "int8row";
+                bool grouped = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.MemoryModel | Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks)
+                    && !Idrak.Gpu.Vulkan.VulkanHide.Process.GroupedBlocksHidden;
+                bool parted = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks) && !Idrak.Gpu.Vulkan.VulkanHide.Process.PartsHidden;
                 int?[] lanes = steps == 1 && !biased && (cuda || vulkan)
-                    ? cuda ? tensor ? [null, 384 + 1, 384 + 4, 384 + 16, 128 + 1, 256 + 2, 256 + 4] : [null, 384 + 1, 384 + 4, 384 + 16] : [null, 1, 4, 16]
+                    ? cuda ? tensor ? [null, 384 + 1, 384 + 4, 384 + 16, 128 + 1, 256 + 2, 256 + 4] : [null, 384 + 1, 384 + 4, 384 + 16]
+                    : [null, 1, 4, 16, .. grouped ? new int?[] { -1 } : [], .. parted ? new int?[] { -2 } : []]
                     : [null];
                 foreach (int? lane in lanes)
                 {
                     CudaBackend.ForcedDecodeLane = cuda ? lane : null;
-                    Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan ? lane : null;
+                    Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan && lane > 0 ? lane : null;
+                    Idrak.Gpu.Vulkan.VulkanBackend.GroupedLane = vulkan && lane == -1 ? true : null;
+                    Idrak.Gpu.Vulkan.VulkanBackend.PartsLane = vulkan && lane == -2 ? true : null;
+                    long groupedRuns = vulkanBackend?.GroupedLaneRuns ?? 0, partsRuns = vulkanBackend?.PartsLaneRuns ?? 0;
                     float[] got;
                     int tiled = CudaBackend.TiledStoredRunsForTests;
                     try
@@ -425,6 +436,8 @@ internal abstract partial class Tests
                     {
                         CudaBackend.ForcedDecodeLane = null;
                         Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = null;
+                        Idrak.Gpu.Vulkan.VulkanBackend.GroupedLane = null;
+                        Idrak.Gpu.Vulkan.VulkanBackend.PartsLane = null;
                     }
 
                     if (device.Backend is CudaBackend && layout.Name is "int8" or "int8row" && steps >= 8 && !biased && dim % 4 == 0 && dim <= PtxKernels.FlashMaxDim)
@@ -434,7 +447,15 @@ internal abstract partial class Tests
 
                     double own = RelativeRms(got, stored);
                     double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
-                    string what = steps == 1 ? lane is int forced ? cuda ? $"decoding (lane {forced})" : $"decoding ({forced} splits)" : "decoding" : "a prompt";
+                    string what = steps == 1
+                        ? lane is int forced ? cuda ? $"decoding (lane {forced})" : forced == -1 ? "decoding (the grouped lane)" : forced == -2 ? "decoding (the grouped lane's two dispatches)" : $"decoding ({forced} splits)"
+                        : "decoding"
+                        : "a prompt";
+                    if (vulkan && lane is -1 or -2)
+                    {
+                        long ran = lane == -1 ? vulkanBackend!.GroupedLaneRuns - groupedRuns : vulkanBackend!.PartsLaneRuns - partsRuns;
+                        Check(ran == 1, $"{what} over a {layout.Name} cache ({name}, dim {dim}): the forced lane ran ({ran} runs)");
+                    }
                     lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
                     Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
                     Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");

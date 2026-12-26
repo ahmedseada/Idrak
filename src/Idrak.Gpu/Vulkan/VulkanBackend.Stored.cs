@@ -121,6 +121,8 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
     }
 
     // Decoding through the stored rows' decoding kernel (attention_decode_sb, attention_decode_s8: the float16 cache's
+    // decoding kernel with the rows read as stored; over int8 rows also the grouped block lane and its parts form, measured
+    // against it, below).
     // decoding kernel with the rows read as stored), its width and splits measured per shape as every decoding kernel's
     // (Attend: format 140 bfloat16 rows, 150 int8 rows of a scale a row, 200 + 4 · CodeScales.Place int8 rows of a scale a
     // group; 3 more windowed: apart from the float16 lanes' 24 + 8 · offered and the block lane's 90), the splits merged by
@@ -137,8 +139,86 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
         StoredFits(row, dim, q, keys, values, position, y);
         Span<Storage> storages = [q, keys, values, position, y];
         int format = read != PtxKernels.StoredRead.Codes8 ? 140 : scales == PtxKernels.CodeScales.Row ? 150 : 200 + 4 * scales.Place;
-        Attend(AttentionKernel.OfStored(form, scales), format, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        var kernel = AttentionKernel.OfStored(form, scales);
+        if (read != PtxKernels.StoredRead.Codes8)
+        {
+            Attend(kernel, format, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            return true;
+        }
+
+        // Over int8 rows the grouped block lane and its two-dispatch form (VulkanBackend.BlocksGrouped.cs: a cache head's
+        // keys and values read once a block for all its query rows), where offered, measured against the SIMT kernel under
+        // a key of their own (1000 + 8 · the scales' place, + 1 windowed, + 2 the grouped lane offered, + 4 its parts form):
+        // a choice measured without a lane is not kept. A forced split count (AttentionSplits) takes the SIMT kernel.
+        int rows = heads * rowsPerHead;
+        bool windowed = variant.Window > 0 && variant.Window < capacity;
+        int span = windowed ? variant.Window : capacity;
+        bool grouped = AttentionSplits is null && rows > 0 && GroupedOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);
+        bool parted = AttentionSplits is null && rows > 0 && PartsOffered(storages, heads, rowsPerHead, steps, span, windowed, dim);
+        int choice = 0;
+        if (GroupedLane == true && grouped)
+        {
+            choice = GroupedChoice;
+        }
+        else if (PartsLane == true && parted)
+        {
+            choice = PartsChoice;
+        }
+        else if (grouped || parted)
+        {
+            var key = new VulkanTuneKey(VulkanTuneOp.Attention, 1000 + 8 * (scales == PtxKernels.CodeScales.Row ? 0 : 1 + scales.Place) + (windowed ? 1 : 0)
+                + (grouped ? 2 : 0) + (parted ? 4 : 0), TuneSizes.Class(rows), TuneSizes.Class(rowsPerHead), TuneSizes.Class(steps), TuneSizes.Class(capacity), dim,
+                windowed ? span : 0);
+            int[] candidates = [0, .. grouped ? new[] { GroupedChoice } : [], .. parted ? new[] { PartsChoice } : []];
+            if (!TryTuned(key, out choice) || Array.IndexOf(candidates, choice) < 0)
+            {
+                choice = 0;
+                if (CanTune)
+                {
+                    choice = MeasureStoredDecodeLanes(key, candidates, kernel, format, scales, storages.ToArray(), heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                }
+            }
+        }
+
+        RunStoredDecodeLane(choice, kernel, format, scales, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         return true;
+    }
+
+    // Measures the SIMT kernel over int8 rows (its own split settled first, untimed, unless at its formula's it is past the
+    // margin of the quickest other lane: FamilyOutpaced) against the grouped lanes over a full cache (the position read from
+    // a scratch storage holding capacity - 1), the outputs written to a scratch storage.
+    private int MeasureStoredDecodeLanes(VulkanTuneKey key, int[] candidates, AttentionKernel kernel, int format, PtxKernels.CodeScales scales, Storage[] storages,
+        int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        int chosen = 0;
+        WithScratch([0, 0, 0, 1, storages[4].Length], scratch =>
+        {
+            Fill(scratch[3], 1, capacity - 1);
+            Storage[] bound = [storages[0], storages[1], storages[2], scratch[3], scratch[4]];
+            void Run(int c) => RunStoredDecodeLane(c, kernel, format, scales, bound, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            bool outpaced = FamilyOutpaced(key, candidates, 0, Run);
+            if (!outpaced)
+            {
+                Run(0);                                                    // its own choice settled first, untimed
+            }
+
+            chosen = Tune(key, outpaced ? candidates[1..] : candidates, outpaced ? -1 : 0, Run);
+        });
+        return chosen;
+    }
+
+    // Runs decoding lane `choice` over int8 rows: GroupedChoice the grouped block lane, PartsChoice its two-dispatch form,
+    // else (or where one of them does not run here) the SIMT kernel.
+    private void RunStoredDecodeLane(int choice, AttentionKernel kernel, int format, PtxKernels.CodeScales scales, Span<Storage> storages, int heads, int rowsPerHead,
+        int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        if (choice == GroupedChoice && RunGrouped(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant, scales)
+            || choice == PartsChoice && RunParts(false, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant, scales))
+        {
+            return;
+        }
+
+        Attend(kernel, format, storages, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
     // The head sizes the kernels of `read` take, or null where they take `dim`: even (bfloat16, two values a word) or a
