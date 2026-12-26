@@ -677,6 +677,10 @@ public static class ComputeResources
     // CacheFolder as set (null: from IDRAK_CACHE or the default, read each time it is asked).
     private static string? s_cacheFolder;
 
+    // Whether a switch variable's value turns its setting on: 1, on, true or yes (any case, spaces around).
+    internal static bool SwitchedOn(string? value) => value.AsSpan().Trim() is var v
+        && (v is "1" || v.Equals("on", StringComparison.OrdinalIgnoreCase) || v.Equals("true", StringComparison.OrdinalIgnoreCase) || v.Equals("yes", StringComparison.OrdinalIgnoreCase));
+
     // Whether a switch variable's value turns its setting off: 0, off, false or no (any case, spaces around).
     internal static bool SwitchedOff(string? value) => value.AsSpan().Trim() is var v
         && (v is "0" || v.Equals("off", StringComparison.OrdinalIgnoreCase) || v.Equals("false", StringComparison.OrdinalIgnoreCase) || v.Equals("no", StringComparison.OrdinalIgnoreCase));
@@ -913,6 +917,15 @@ public static class ComputeResources
     /// its placed size.
     /// </summary>
     public static bool ElasticExpertCaches { get; set; } = !SwitchedOff(Environment.GetEnvironmentVariable("IDRAK_MOE_CACHE_ELASTIC"));
+
+    /// <summary>
+    /// Whether a load that does not fit a device asks the models already loaded on it to give back device memory
+    /// (<see cref="Devices.DeviceMemoryLenders"/>: their layers to the host, cheapest first, each loan said to the telemetry)
+    /// before it places itself on the host. A loan slows the lender's run (its layers given back are computed by the CPU or
+    /// read across the bus), so off by default: a new model that does not fit goes to the host and the loaded ones keep
+    /// their speed. IDRAK_LEND_DEVICE_MEMORY=1 (or on, true, yes) turns it on.
+    /// </summary>
+    public static bool LendDeviceMemory { get; set; } = SwitchedOn(Environment.GetEnvironmentVariable("IDRAK_LEND_DEVICE_MEMORY"));
 
     /// <summary>
     /// The size of the chunks a device places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and

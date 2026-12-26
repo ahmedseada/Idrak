@@ -22,6 +22,9 @@ internal sealed class DecoderLayers
     private readonly Func<int, Device, DecoderBlock>? _build;
     private DecodingContext? _lastWatched;
 
+    /// <summary>The decoding context whose step boundaries the layers follow now (the last run's), or null before any.</summary>
+    internal DecodingContext? Watched => _lastWatched;
+
     /// <summary>The layers' manager over <paramref name="slots"/> (a block, or a lazy layer standing for one, per layer).</summary>
     /// <param name="slots">The layers in order: <see cref="DecoderBlock"/>s, or <see cref="LazyLayer"/>s when <paramref name="build"/> is given.</param>
     /// <param name="norms">Each layer's attention norm when the blocks are built lazily (made at load: the block before reads it), else null.</param>

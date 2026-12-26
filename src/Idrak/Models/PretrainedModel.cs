@@ -431,6 +431,9 @@ public sealed class PretrainedModel : IDisposable
     /// <summary>The folder the model was read from.</summary>
     public string Folder { get; }
 
+    // The registration of this model's layers as a lender of the device's memory (DeviceMemoryLenders), while it lives.
+    private IDisposable? _lender;
+
     /// <summary>The model's config.json.</summary>
     public JsonObject Config { get; }
 
@@ -676,6 +679,17 @@ public sealed class PretrainedModel : IDisposable
                 PromptRows = options.PlacementPromptRows ?? WeightPlacements.DefaultPromptRows,
                 LayerCacheBytes = layerCache,
             };
+            // Short of room for every layer: the models already on the device may lend it (ComputeResources.LendDeviceMemory,
+            // off by default; a budget given is not the device's free memory, and experts placed apart size themselves).
+            if (!request.Fits && options.AutoWeightsBudget is null && expertPlan is not { Offload: true } && request.AvailableBytes is { } free
+                && DeviceMemoryLenders.MakeRoom(placementTarget, request.FixedBytes + request.WorkingBytes + (long)request.Layers * (request.LayerBytes + request.LayerCacheBytes) - free,
+                    name) is > 0 and var lent)
+            {
+                request = request with { AvailableBytes = placementTarget.Backend.AvailableMemory() };
+                notes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"placement: the models on {placementTarget} lent {lent / 1e6:F0} MB for {name} ({free / 1e6:F0} MB were free; ComputeResources.LendDeviceMemory)."));
+            }
+
             long wholeLayerBytes = request.LayerBytes;                     // every expert's, as held
             if (expertPlan is { Offload: true } && expertRequest is not null)
             {
@@ -923,6 +937,13 @@ public sealed class PretrainedModel : IDisposable
 
         model.Placement = plan;
         model.ExpertPlacement = expertPlan;
+        if (ComputeResources.LendDeviceMemory && placedRequest is not null && placementTarget.Type != DeviceType.Cpu
+            && model.Network.Children().Select(m => m switch { DecoderBlock b => b.Layers, LazyLayer l => l.Layers, _ => null }).FirstOrDefault(l => l is { Follows: not null }) is { } lending)
+        {
+            // With lending on at load, layers that follow the memory can lend the device's memory to a later load
+            // (DeviceMemoryLenders, which holds them weakly), at the cost the readings measured where they did.
+            model._lender = DeviceMemoryLenders.Register(new LayersLender(lending, name, placedRequest.LayerBytes + placedRequest.LayerCacheBytes, LayersLender.CostOf(placedRequest)));
+        }
         model._lazyReader = lazyReader;
         try
         {
@@ -1882,6 +1903,8 @@ public sealed class PretrainedModel : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        _lender?.Dispose();
+        _lender = null;
         Network.Dispose();
         _source?.Dispose();
         _source = null;

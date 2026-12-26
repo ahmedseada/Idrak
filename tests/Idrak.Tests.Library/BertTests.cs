@@ -32,6 +32,7 @@ internal abstract partial class Tests
 
     internal static readonly (string Name, Action<Device> Run)[] BertGroup =
     [
+        ("placement: an encoder short of the device's room borrows it from the models there with ComputeResources.LendDeviceMemory on (the lenders asked cheapest first, only until the room is met, each loan said to the telemetry, the encoder on the device and the loan in its notes); off (the default), it goes to the CPU and nobody is asked", EncoderBorrowsRoom),
         ("placement: an encoder whose weights do not fit the device's room is built on the CPU, said in its notes, its hidden states the CPU's (HostWhenShort false: built on the device and failing as before); one on the device under a limit its whole batch does not fit encodes in halves, the vectors the unlimited encoding's within float rounding", EncoderPlacedWhereItFits),
         ("engine: post-norm block: TransformerEncoderLayer with NormPlacement.After equals its own sublayers composed as LayerNorm(x + Attention(x)), then LayerNorm(x + FeedForward(x)) (tanh GELU fused, and an exact GELU), in inference and with the gradient recorded (every parameter gets a gradient); cached steps equal the whole causal sequence; Before stays the default and the earlier overloads' bits; the layer description and the network builder carry \"norms\": \"after\" both ways; an undefined placement and unknown norms are refused naming the setting", PostNormBlock),
         ("plugins: bert: the tiny checkpoint read as BertForMaskedLM, BertModel and BertForSequenceClassification (each by its own name, through the families handed over) gives transformers' hidden states, pooled output, masked-LM logits and classification logits within 1e-4 for three single texts and a padded batch of pairs with token types, in inference and with the gradient recorded; the folder's WordPiece tokenizer gives transformers' ids and type ids", BertMatchesTransformers),
@@ -39,6 +40,98 @@ internal abstract partial class Tests
     ];
 
     internal static readonly string[] BertCases = ["single0", "single1", "single2", "batch"];
+
+    // A lender of a test's: holds `bytes` of the device in a tensor (or nothing), gives it back when asked.
+    private sealed class HeldLender(Device device, string name, long bytes, double cost, bool holds) : Idrak.Abstraction.Devices.IDeviceMemoryLender
+    {
+        private Tensor? _held = holds ? Tensor.Zeros([(int)(bytes / sizeof(float))], device) : null;
+        private bool _lent;
+
+        public int Asked { get; private set; }
+
+        public Device Device => device;
+
+        public string Name => name;
+
+        public long Lendable => _lent ? 0 : bytes;
+
+        public double CostPerByte => cost;
+
+        public (long Bytes, string Done) Lend(long asked, string forWhom)
+        {
+            Asked++;
+            _lent = true;
+            _held?.Dispose();
+            _held = null;
+            device.Backend.ReleaseCachedMemory();
+            return (bytes, $"{name} gave back {bytes} bytes for {forWhom}");
+        }
+
+        public void Free()
+        {
+            _held?.Dispose();
+            _held = null;
+        }
+    }
+
+    internal static void EncoderBorrowsRoom(Device device)
+    {
+        var target = PlacementDevice(device);
+        string folder = BertFolder();
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool lending = ComputeResources.LendDeviceMemory;
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        var cheap = new HeldLender(target, "the cheap lender", 1000, 1e-9, holds: false);
+        var dear = new HeldLender(target, "the dear lender", 1000, 1e-3, holds: false);
+        HeldLender? holder = null;
+        try
+        {
+            // The lenders asked cheapest first, and only until the room asked is met; nothing asked with lending off.
+            ComputeResources.LendDeviceMemory = false;
+            using (Idrak.Abstraction.Devices.DeviceMemoryLenders.Register(dear))
+            using (Idrak.Abstraction.Devices.DeviceMemoryLenders.Register(cheap))
+            {
+                long none = Idrak.Abstraction.Devices.DeviceMemoryLenders.MakeRoom(target, 500, "a test");
+                ComputeResources.LendDeviceMemory = true;
+                var seen = new Recoveries();
+                long given;
+                using (Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(seen))
+                {
+                    given = Idrak.Abstraction.Devices.DeviceMemoryLenders.MakeRoom(target, 500, "a test");
+                }
+
+                Check(none == 0 && given == 1000 && cheap.Asked == 1 && dear.Asked == 0
+                      && seen.Seen.Any(e => e.Policy == "lend" && e.Action.Contains("the cheap lender", StringComparison.Ordinal)),
+                    $"off: nothing asked ({none}); on: the cheap lender alone ({given} bytes; asked {cheap.Asked}, {dear.Asked})");
+            }
+
+            // An encoder short of room: off, the CPU and nobody asked; on, a lender holding the room gives it back and the
+            // encoder is built on the device.
+            holder = new HeldLender(target, "the model on the device", 16L << 20, double.NaN, holds: true);
+            using var registration = Idrak.Abstraction.Devices.DeviceMemoryLenders.Register(holder);
+            target.Backend.ReleaseCachedMemory();
+            ComputeResources.GpuMemoryLimit = target.Backend.GetMemoryUsage().InUse + 1024;
+            ComputeResources.LendDeviceMemory = false;
+            using (var off = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = target, Families = families }))
+            {
+                Check(off.Device == Device.Cpu && holder.Asked == 0, $"lending off: on {off.Device}, the lender asked {holder.Asked} times");
+            }
+
+            ComputeResources.LendDeviceMemory = true;
+            using (var on = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = target, Families = families }))
+            {
+                Check(on.Device == target && holder.Asked == 1 && on.Notes.Any(n => n.Contains("the models on it lent", StringComparison.Ordinal)),
+                    $"lending on: on {on.Device}, the lender asked {holder.Asked} times; {string.Join(" | ", on.Notes)}");
+            }
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.LendDeviceMemory = lending;
+            holder?.Free();
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     internal static void EncoderPlacedWhereItFits(Device device)
     {

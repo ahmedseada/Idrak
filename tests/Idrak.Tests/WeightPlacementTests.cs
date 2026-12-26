@@ -23,6 +23,7 @@ internal abstract partial class DesktopTests : Tests
 
     private static readonly (string Name, Action<Device> Run)[] WeightPlacementGroup =
     [
+        ("weight placement: a decoder load short of the device's room asks the models there to lend it with ComputeResources.LendDeviceMemory on (every layer on the device, the loan in its notes); off (the default), fewer layers and nobody asked; a model loaded with lending on registers as a lender while it lives (with it off, not at all), held weakly so one dropped without Dispose is collected and skipped", DecoderBorrowsRoom),
         ("weight placement: a device layer's key/value cache is counted as the run is to hold it (a layout asked: its own bytes; auto: float16 where the layers' stored types pass the gate and the device holds float16 caches, float32 for float32 matrices), and said", CacheCountedAsHeld),
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); device layers parse", PlacementPlans),
         ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them", LayersFollowMemory),
@@ -48,6 +49,130 @@ internal abstract partial class DesktopTests : Tests
             _ = model.Network.ForwardCached(input, context).ToArray();
         }
     }
+
+    // A lender of a test's: holds `bytes` of the device in a tensor, gives them back when asked.
+    private sealed class TensorLender(Device device, long bytes) : IDeviceMemoryLender
+    {
+        private Tensor? _held = Tensor.Zeros([(int)(bytes / sizeof(float))], device);
+
+        public int Asked { get; private set; }
+
+        public Device Device => device;
+
+        public string Name => "a test's lender";
+
+        public long Lendable => _held is null ? 0 : bytes;
+
+        public double CostPerByte => double.NaN;
+
+        public (long Bytes, string Done) Lend(long asked, string forWhom)
+        {
+            Asked++;
+            Free();
+            device.Backend.ReleaseCachedMemory();
+            return (bytes, $"{Name} gave back {bytes} bytes for {forWhom}");
+        }
+
+        public void Free()
+        {
+            _held?.Dispose();
+            _held = null;
+        }
+    }
+
+    private static void DecoderBorrowsRoom(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(DecoderBorrowsRoom)))
+        {
+            return;
+        }
+
+        var split = MinimalKind.Devices[0];
+        long? limit = ComputeResources.GpuMemoryLimit;
+        bool lending = ComputeResources.LendDeviceMemory;
+        PretrainedModel Load() => PretrainedModel.Load(PlacementModel, new PretrainedOptions { Device = split, Families = PlacementFamilies });
+        TensorLender? lender = null;
+        try
+        {
+            // Lending off at load: nothing registered. On: the model lends while it lives, and no more once disposed.
+            int all;
+            ComputeResources.LendDeviceMemory = false;
+            using (var whole = Load())
+            {
+                all = whole.DeviceLayersNow ?? 0;
+                Check(DeviceMemoryLenders.On(split).Count == 0, $"lending off at load: {DeviceMemoryLenders.On(split).Count} lenders on {split}");
+            }
+
+            ComputeResources.LendDeviceMemory = true;
+            using (var lends = Load())
+            {
+                Check(DeviceMemoryLenders.On(split).Count == 1, $"lending on: a loaded model whose layers follow the memory lends ({DeviceMemoryLenders.On(split).Count} lenders)");
+            }
+
+            Check(DeviceMemoryLenders.On(split).Count == 0, "a disposed model lends no more");
+
+            // A model dropped without Dispose: held weakly, it is collected, and the next request for room skips its entry.
+            var dropped = LoadAndDrop(Load);
+            CollectAll();                                                  // nothing of this frame's holds a lender meanwhile
+            int left = LendersOn(split);
+            Check(left == 0 && DeviceMemoryLenders.MakeRoom(split, 1L << 20, "a test") == 0,
+                $"a model dropped without Dispose collected: {left} lenders left (the model itself {(dropped.TryGetTarget(out _) ? "still alive" : "collected")})");
+            split.Backend.ReleaseCachedMemory();
+
+            // Short of room: off, fewer layers and nobody asked; on, the lender gives back and every layer is on the device.
+            lender = new TensorLender(split, 64L << 20);
+            using var registration = DeviceMemoryLenders.Register(lender);
+            split.Backend.ReleaseCachedMemory();
+            ComputeResources.GpuMemoryLimit = split.Backend.GetMemoryUsage().InUse + (64L << 10);   // a little beside the lender's
+            ComputeResources.LendDeviceMemory = false;
+            int off;
+            try
+            {
+                using var model = Load();
+                off = model.DeviceLayersNow ?? 0;
+            }
+            catch (ResourceLimitExceededException)
+            {
+                off = -1;                                                  // nothing of it on the device
+            }
+
+            Check(off < all && lender.Asked == 0, $"lending off: {off} of {all} layers on {split}, the lender asked {lender.Asked} times");
+            ComputeResources.LendDeviceMemory = true;
+            using (var model = Load())
+            {
+                Check(model.DeviceLayersNow == all && lender.Asked == 1 && model.Notes.Any(n => n.Contains("lent", StringComparison.Ordinal)),
+                    $"lending on: {model.DeviceLayersNow} of {all} layers, the lender asked {lender.Asked} times; {string.Join(" | ", model.Notes)}");
+            }
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            ComputeResources.LendDeviceMemory = lending;
+            lender?.Free();
+        }
+    }
+
+    // A model loaded and dropped without Dispose (its frame gone, so nothing of this method's keeps it).
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference<PretrainedModel> LoadAndDrop(Func<PretrainedModel> load) => new(load());
+
+    // Collections until finalizers have run and what they freed is collected too.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void CollectAll()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        GC.Collect();
+    }
+
+    // The living lenders on `device`, counted in a frame of its own (the list it reads is gone when it returns).
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static int LendersOn(Device device) => DeviceMemoryLenders.On(device).Count;
 
     private static void CacheCountedAsHeld(Device device)
     {

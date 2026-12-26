@@ -393,7 +393,15 @@ internal static class EncoderCheckpoints
         }
 
         long need = bytes + (long)(bytes * AutoWeights.DefaultHeadroom);
-        if (asked.Backend.AvailableMemory() is { } room && need > room)
+        // Short of room: the models already on the device may lend it (ComputeResources.LendDeviceMemory, off by default).
+        if (asked.Backend.AvailableMemory() is { } free && need > free
+            && Idrak.Abstraction.Devices.DeviceMemoryLenders.MakeRoom(asked, need - free, $"the {what}") is > 0 and var lent
+            && asked.Backend.AvailableMemory() is { } after && need <= after)
+        {
+            notes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"placement: the {what} on {asked}: the models on it lent {lent / 1e6:F0} MB (its {need / 1e6:F0} MB with their headroom, {free / 1e6:F0} MB were free; ComputeResources.LendDeviceMemory)"));
+        }
+        else if (asked.Backend.AvailableMemory() is { } room && need > room)
         {
             notes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"placement: the {what} on the CPU: its {bytes / 1e6:F0} MB of weights and their headroom ({need / 1e6:F0} MB) do not fit the {room / 1e6:F0} MB {asked} has free"));
