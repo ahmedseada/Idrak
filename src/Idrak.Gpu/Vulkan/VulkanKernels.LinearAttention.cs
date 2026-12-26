@@ -70,7 +70,7 @@ internal static partial class VulkanKernels
         var (block, h, s) = (k.GroupX, k.GroupY, k.GroupZ);
         var b = block * cb + col;
         var inColumn = b < dv;
-        var (kh, vh) = (h * keyHeads / heads, h * valueHeads / heads);
+        var (kh, vh) = (k.Select((flags & 8) > 0, h % keyHeads, h * keyHeads / heads), h * valueHeads / heads);   // flags 8: the key heads tiled
         var norm = (flags & 1) > 0;
         var hasBeta = (flags & 2) > 0;                                      // (each optional storage read only where given)
         var start = k.Local(0);

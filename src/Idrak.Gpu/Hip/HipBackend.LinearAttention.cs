@@ -58,7 +58,8 @@ internal sealed unsafe partial class HipBackend
         var starting = starts is null ? null : StartsOf(starts);
         try
         {
-            int flags = (delta ? 1 : 0) | gateFlag | (beta is null ? 0 : 8) | (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 16 : 0) | (starting is null ? 0 : 32);
+            int flags = (delta ? 1 : 0) | gateFlag | (beta is null ? 0 : 8) | (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 16 : 0) | (starting is null ? 0 : 32)
+                        | (shape.KeySharing == LinearHeadSharing.Tiled ? 64 : 0);
             if (Profiling)
             {
                 LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{f.Name} {sequences}x{tokens}x{shape.Heads} {shape.KeyDim}x{shape.ValueDim}"),

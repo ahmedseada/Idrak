@@ -12,7 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] LinearAttentionGroup =
     [
         ("linear attention: a decoding context's per-sequence state: made [batch, ..shape] as its kind starts (the built-ins and a plug-in's), reset, gathered with the rows, counted in StateBytes, rewound only to a snapshot (CanTruncate, Truncate's refusal), moved between devices with its snapshots", LinearStateContract),
-        ("linear attention: the device's fused kernels (rule additive and delta, gate none, per-head and per-key-channel) and the forms' composed path against the float64 reference over random configurations (heads grouped either way, key and value dims off the vector width, beta or none, L2 norm or none, scale, sequences with their own starts, chunk lengths that do not divide the prompt), a prompt at once and then token by token, within the bound float32 arithmetic gives", LinearAttentionAgainstReference),
+        ("linear attention: the device's fused kernels (rule additive and delta, gate none, per-head and per-key-channel) and the forms' composed path against the float64 reference over random configurations (heads grouped either way, fewer key heads read grouped or tiled, key and value dims off the vector width, beta or none, L2 norm or none, scale, sequences with their own starts, chunk lengths that do not divide the prompt), a prompt at once and then token by token, within the bound float32 arithmetic gives", LinearAttentionAgainstReference),
         ("linear attention: a plug-in's own forms (a rule reading before its write with a bonus for the current token, and a gate of its own) run by the composed path and match their own float64 reference; a plug-in's fused kernel for its pair is asked first; an unregistered form names the registered ones", LinearAttentionPluginForms),
         ("linear attention: the short causal convolution with its carry against the float64 reference (widths 1 to 5, bias or none, every activation, sequences with their own starts), a prompt at once equal to it in pieces and token by token", CausalConvAgainstReference),
     ];
@@ -99,7 +99,10 @@ internal abstract partial class Tests
         int dk = random.Next(dimsFrom, dimsTo + 1), dv = random.Next(dimsFrom, dimsTo + 1);
         bool norm = random.Next(4) != 0 || rule == "delta";
         float scale = norm ? 1f / MathF.Sqrt(dk) : random.Next(2) == 0 ? 1f : 0.5f;
-        var shape = new LinearAttentionShape(heads, keyHeads, valueHeads, dk, dv, rule, gate, norm ? LinearQueryKeyNorm.L2 : LinearQueryKeyNorm.None, 1e-6f, scale);
+        var shape = new LinearAttentionShape(heads, keyHeads, valueHeads, dk, dv, rule, gate, norm ? LinearQueryKeyNorm.L2 : LinearQueryKeyNorm.None, 1e-6f, scale)
+        {
+            KeySharing = keyHeads < heads && random.Next(2) == 0 ? LinearHeadSharing.Tiled : LinearHeadSharing.Grouped,   // fewer key heads shared either way
+        };
         int sequences = random.Next(1, 4), tokens = random.Next(1, tokensTo + 1);
         float keyRange = norm ? 1f : 1f / MathF.Sqrt(dk);
         float[] Values(int count, float lo, float hi) => [.. Enumerable.Range(0, count).Select(_ => lo + (hi - lo) * random.NextSingle())];
@@ -318,7 +321,7 @@ internal abstract partial class Tests
     }
 
     private static string Describe(LinearCase c) =>
-        $"heads {c.Shape.Heads} (key {c.Shape.KeyHeads}, value {c.Shape.ValueHeads}), dk {c.Shape.KeyDim}, dv {c.Shape.ValueDim}, {c.Sequences} sequences of {c.Tokens} tokens, chunk {c.Chunk}, "
+        $"heads {c.Shape.Heads} (key {c.Shape.KeyHeads} {c.Shape.KeySharing}, value {c.Shape.ValueHeads}), dk {c.Shape.KeyDim}, dv {c.Shape.ValueDim}, {c.Sequences} sequences of {c.Tokens} tokens, chunk {c.Chunk}, "
         + $"{c.Shape.QueryKeyNorm} norm, scale {c.Shape.Scale}, beta {(c.Beta is null ? "none" : "given")}, starts {(c.Starts is null ? "none" : string.Join(",", c.Starts))}";
 
     // A built-in form under another name: what a plug-in's form is to the library (no device kernel knows it), so the

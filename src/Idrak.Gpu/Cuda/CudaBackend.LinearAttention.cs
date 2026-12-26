@@ -158,7 +158,8 @@ internal sealed unsafe partial class CudaBackend
     private readonly record struct LinearOperands(Storage Q, Storage K, Storage V, Storage? Gate, Storage? Beta, Storage? Starts, int Flags);
 
     private static int LinearFlags(in LinearAttentionShape shape, Storage? beta, int[]? starts) =>
-        (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 1 : 0) | (beta is not null ? 2 : 0) | (starts is not null ? 4 : 0);
+        (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 1 : 0) | (beta is not null ? 2 : 0) | (starts is not null ? 4 : 0)
+        | (shape.KeySharing == LinearHeadSharing.Tiled ? 8 : 0);
 
     // The sequences' starts on the device (the caller releases them), or null without starts.
     private Storage? UploadStarts(int[]? starts, int sequences)

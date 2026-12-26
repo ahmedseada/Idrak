@@ -51,6 +51,13 @@ internal static partial class GcnKernels
             string t0 = w.V(), t1 = w.V();
             w.I(TrainingText($"v_mul_lo_u32 {t0}, {h}, {keyHeads}"));
             var (kh, _) = TrainingDivMod(w, t0, heads, headsReciprocal);
+            string notTiled = TrainingText($"{label}_nottiled");                // flags 64: the key heads tiled, h mod key heads
+            TrainingGate(w, flags, 6, notTiled);
+            var (_, tiled) = TrainingDivMod(w, h, keyHeads, TrainingReciprocal(w, keyHeads));
+            CvLines(w, $"""
+                v_mov_b32_e32 {kh}, {tiled}
+                {notTiled}:
+                """);
             w.I(TrainingText($"v_mul_lo_u32 {t1}, {h}, {valueHeads}"));
             var (vh, _) = TrainingDivMod(w, t1, heads, headsReciprocal);
 

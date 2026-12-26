@@ -140,6 +140,9 @@ internal static partial class PtxKernels
         L("setp.lt.u32 %inCol, %b, %dv;");
         L("mul.lo.u32 %r0, %h, %kh_n;");
         L("div.u32 %kh, %r0, %heads;");
+        L("and.b32 %r0, %flags, 8;");                                        // key heads tiled: h mod key heads
+        L("setp.ne.u32 %p9, %r0, 0;");
+        L("@%p9 rem.u32 %kh, %h, %kh_n;");
         L("mul.lo.u32 %r0, %h, %vh_n;");
         L("div.u32 %vh, %r0, %heads;");
         L("and.b32 %r0, %flags, 1;");
@@ -831,6 +834,9 @@ internal static partial class PtxKernels
         L("mov.u32 %sq, %ctaid.z;");
         L("mul.lo.u32 %r0, %h, %kh_n;");
         L("div.u32 %kh, %r0, %heads;");
+        L("and.b32 %r0, %flags, 8;");                                        // key heads tiled: h mod key heads
+        L("setp.ne.u32 %p9, %r0, 0;");
+        L("@%p9 rem.u32 %kh, %h, %kh_n;");
         L("mul.lo.u32 %r0, %h, %vh_n;");
         L("div.u32 %vh, %r0, %heads;");
         L("and.b32 %r0, %flags, 1;");

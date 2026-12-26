@@ -14,7 +14,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] GcnLinearGroup =
     [
         ("gcn kernels: linear attention: linear_attention_f32 and causal_conv_f32 assemble for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 with their block of 256 declared, their printed text reading back to its bytes, with their profile cost; GcnKernels.All lists each once", GcnLinearAssembled),
-        ("gcn kernels: linear attention: linear_attention_f32 (rule additive and delta, gate none, per-head and per-key-channel, beta or none, L2 norm or none, heads grouped either way, sequences with their own starts, a prompt at once on a full grid and then token by token on one block's stride, head dims of 128 too) against the float64 reference within float32 arithmetic's bound, the state too, on gfx906, gfx1030, gfx1100 and gfx1201", GcnLinearAttention),
+        ("gcn kernels: linear attention: linear_attention_f32 (rule additive and delta, gate none, per-head and per-key-channel, beta or none, L2 norm or none, heads grouped either way, fewer key heads read grouped or tiled, sequences with their own starts, a prompt at once on a full grid and then token by token on one block's stride, head dims of 128 too) against the float64 reference within float32 arithmetic's bound, the state too, on gfx906, gfx1030, gfx1100 and gfx1201", GcnLinearAttention),
         ("gcn kernels: linear attention: causal_conv_f32 (widths 1 to 5, bias or none, every activation, starts) against the float64 reference, the carry exact, at once and in pieces, on gfx906, gfx1030, gfx1100 and gfx1201", GcnCausalConv),
     ];
 
@@ -103,7 +103,7 @@ internal abstract partial class Tests
             var beta = c.Beta is null ? [0f] : Part(c.Beta, heads);
             var starts = c.Starts is null ? [0f] : c.Starts.Select(st => BitConverter.Int32BitsToSingle(Math.Clamp(st - done, 0, count))).ToArray();
             int flags = (s.Rule == "delta" ? 1 : 0) | (s.Gate == "per-head" ? 2 : s.Gate == "per-key-channel" ? 4 : 0) | (c.Beta is null ? 0 : 8)
-                | (s.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 16 : 0) | (c.Starts is null ? 0 : 32);
+                | (s.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 16 : 0) | (c.Starts is null ? 0 : 32) | (s.KeySharing == LinearHeadSharing.Tiled ? 64 : 0);
             int items = c.Sequences * heads * s.ValueDim;
             int blocks = split > 0 ? 1 : Math.Max(1, (items + GcnKernels.RowThreads - 1) / GcnKernels.RowThreads);
             var outputs = RowsOnGcn([q, k, v, g, beta, state, new float[c.Sequences * count * heads * s.ValueDim], starts], (memory, a) =>

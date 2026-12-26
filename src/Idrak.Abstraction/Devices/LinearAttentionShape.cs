@@ -20,7 +20,8 @@ public enum LinearQueryKeyNorm
 /// state head h, a matrix S of [<see cref="KeyDim"/>, <see cref="ValueDim"/>] carried from token to token, which the
 /// <see cref="Gate"/> form decays and the <see cref="Rule"/> form writes and reads (<see cref="LinearAttentionRules"/>,
 /// <see cref="LinearAttentionGates"/>: the library's, or a plug-in's). Head h reads query/key head h · KeyHeads / Heads
-/// and value head h · ValueHeads / Heads, so either may be grouped (both divide <see cref="Heads"/>).
+/// (or h mod KeyHeads where <see cref="KeySharing"/> is <see cref="LinearHeadSharing.Tiled"/>) and value head
+/// h · ValueHeads / Heads, so either may be shared (both divide <see cref="Heads"/>).
 /// </summary>
 /// <param name="Heads">State heads (the output's heads).</param>
 /// <param name="KeyHeads">Query and key heads.</param>
@@ -35,8 +36,15 @@ public enum LinearQueryKeyNorm
 public readonly record struct LinearAttentionShape(int Heads, int KeyHeads, int ValueHeads, int KeyDim, int ValueDim, string Rule, string Gate,
     LinearQueryKeyNorm QueryKeyNorm = LinearQueryKeyNorm.None, float NormEps = 1e-6f, float Scale = 1f)
 {
-    /// <summary>The query/key head state head <paramref name="head"/> reads.</summary>
-    public int KeyHeadOf(int head) => (int)((long)head * KeyHeads / Heads);
+    /// <summary>
+    /// How the state heads share fewer query/key heads: <see cref="LinearHeadSharing.Grouped"/> (head h reads h · KeyHeads /
+    /// Heads, the default) or <see cref="LinearHeadSharing.Tiled"/> (h mod KeyHeads: the key heads repeated in turn), so
+    /// q and k are read as given either way, never repeated to the state heads first.
+    /// </summary>
+    public LinearHeadSharing KeySharing { get; init; }
+
+    /// <summary>The query/key head state head <paramref name="head"/> reads (<see cref="KeySharing"/>).</summary>
+    public int KeyHeadOf(int head) => KeySharing == LinearHeadSharing.Tiled ? head % KeyHeads : (int)((long)head * KeyHeads / Heads);
 
     /// <summary>The value head state head <paramref name="head"/> reads.</summary>
     public int ValueHeadOf(int head) => (int)((long)head * ValueHeads / Heads);

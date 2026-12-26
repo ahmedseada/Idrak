@@ -41,7 +41,7 @@ public enum LinearHeadSharing
     /// <summary>Each key head by a run of state heads side by side: h · KeyHeads / Heads (as the operation reads them, <see cref="LinearAttentionShape.KeyHeadOf"/>).</summary>
     Grouped,
 
-    /// <summary>The key heads repeated in turn: h mod KeyHeads (q and k repeated to the state heads before the operation).</summary>
+    /// <summary>The key heads repeated in turn: h mod KeyHeads (the operation reads them so, <see cref="LinearAttentionShape.KeySharing"/>).</summary>
     Tiled,
 }
 

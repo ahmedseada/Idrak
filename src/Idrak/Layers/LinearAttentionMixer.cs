@@ -231,11 +231,8 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
             var shape = s;
             if (Spec.KeyHeadSharing == LinearHeadSharing.Tiled && s.KeyHeads < s.Heads)
             {
-                // State head h reads key head h mod KeyHeads: q and k repeated in turn to the state heads.
-                int repeats = s.Heads / s.KeyHeads;
-                q = q.Reshape(batch, time, 1, s.KeyHeads, s.KeyDim).Expand(batch, time, repeats, s.KeyHeads, s.KeyDim).Contiguous().Reshape(batch, time, s.Heads, s.KeyDim);
-                k = k.Reshape(batch, time, 1, s.KeyHeads, s.KeyDim).Expand(batch, time, repeats, s.KeyHeads, s.KeyDim).Contiguous().Reshape(batch, time, s.Heads, s.KeyDim);
-                shape = s with { KeyHeads = s.Heads };
+                // State head h reads key head h mod KeyHeads: the operation reads q and k as they are (no repeated copy).
+                shape = s with { KeySharing = LinearHeadSharing.Tiled };
             }
 
             var gateForm = LinearAttentionGates.Of(s.Gate, _provided);

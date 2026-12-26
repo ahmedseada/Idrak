@@ -78,7 +78,8 @@ internal sealed partial class VulkanBackend
 
             var copy = shape;
             Storage[] storages = [q, k, v, gate ?? q, beta ?? q, state, y, startStorage ?? q];
-            int flags = (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 1 : 0) | (beta is not null ? 2 : 0) | (starts is not null ? 4 : 0);
+            int flags = (shape.QueryKeyNorm == LinearQueryKeyNorm.L2 ? 1 : 0) | (beta is not null ? 2 : 0) | (starts is not null ? 4 : 0)
+                        | (shape.KeySharing == LinearHeadSharing.Tiled ? 8 : 0);
             int length = tokens <= 1 ? 1 : chunk > 0 ? chunk : MeasuredLinearChunk(delta, gateKind, slots, copy, sequences, tokens, storages, flags);
             RunLinear(delta, gateKind, slots, length, copy, sequences, tokens, storages, flags);
         }
