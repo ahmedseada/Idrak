@@ -56,7 +56,10 @@ internal static unsafe class MappedReads
             }
         }
 
-        public void Dispose()
+        public void Dispose() => Release(free: false);
+
+        // Its buffer given back: to the read buffers' pool, or with `free` to the system (memory the host needs).
+        internal void Release(bool free)
         {
             try
             {
@@ -70,34 +73,160 @@ internal static unsafe class MappedReads
             _read = null;
             if (Interlocked.Exchange(ref _buffer, 0) is var buffer and not 0)
             {
-                Buffers.Return(buffer, _capacity);
+                if (free)
+                {
+                    NativeMemory.AlignedFree((void*)buffer);
+                }
+                else
+                {
+                    Buffers.Return(buffer, _capacity);
+                }
+            }
+        }
+
+        // The bytes it holds (its buffer's capacity), and its place in the host tier: the storage it holds the bytes of, and
+        // its neighbours there (the most recently used first).
+        internal long Held => _capacity;
+
+        // The storage's bytes it holds.
+        internal int Length => _length;
+
+        internal MappedStorage? Owner;
+
+        internal Staged? Newer, Older;
+
+        internal bool InTier;
+    }
+
+    // The host tier (ComputeResources.HostWeightCacheBytes): bytes read from their files kept after their upload, the most
+    // recently used first, so a weight copied in again (an expert a decoding step picks again) uploads from the host's
+    // memory instead of reading its file; bounded by the setting and by the host's available memory less a reserve
+    // (ComputeResources.HostWeightCacheReserveBytes), checked at every addition: under it, the least recently used go back
+    // to the system.
+    private static readonly Lock s_tier = new();
+    private static Staged? s_newest, s_oldest;
+    private static long s_tierBytes;
+
+    /// <summary>The bytes the host tier holds now.</summary>
+    internal static long TierBytes => Volatile.Read(ref s_tierBytes);
+
+    /// <summary>The bytes the host tier served (copies in uploaded from bytes kept), since the process started.</summary>
+    internal static long ServedBytes => Interlocked.Read(ref s_servedBytes);
+
+    private static long s_servedBytes;
+
+    /// <summary>
+    /// After <paramref name="storage"/>'s upload from <paramref name="staged"/>: with the host tier on
+    /// (<see cref="ComputeResources.HostWeightCacheBytes"/> not 0), its bytes kept as the most recently used, for its next
+    /// move (the tier then trimmed to its bound and the host's reserve); else given back.
+    /// </summary>
+    internal static void Uploaded(MappedStorage storage, Staged staged)
+    {
+        if (ComputeResources.HostWeightCacheBytes is 0)
+        {
+            staged.Dispose();
+            return;
+        }
+
+        staged.Owner = storage;
+        if (Interlocked.CompareExchange(ref storage.Staged, staged, null) is not null)
+        {
+            staged.Dispose();                                                // read again meanwhile: that one stays
+            return;
+        }
+
+        lock (s_tier)
+        {
+            Link(staged);
+            Trim();
+        }
+    }
+
+    // The tier's least recently used given back while it holds more than its bound, or while the host's available memory
+    // is under the reserve: to the read buffers' pool (the next read's, a tier at its bound taking one for each it gives),
+    // the rest past the pool's bound to the system. Under the tier's lock.
+    private static void Trim()
+    {
+        long bound = ComputeResources.HostWeightCacheBytes ?? long.MaxValue;
+        long reserve = ComputeResources.HostWeightCacheReserveBytes ?? CpuBackend.HostReserve(0);
+        while (s_oldest is { } oldest && (s_tierBytes > bound || CpuBackend.HostAvailable() < reserve))
+        {
+            Unlink(oldest);
+            if (oldest.Owner is { } owner && Interlocked.CompareExchange(ref owner.Staged, null, oldest) == oldest)
+            {
+                oldest.Release(free: false);
             }
         }
     }
 
-    // The read buffers, kept for the next reads: aligned to the sector, in size classes of powers of two (a buffer's first
-    // write costs the system a zeroed page each, a fresh one at every read), at most KeptBytes of them kept.
+    private static void Link(Staged staged)
+    {
+        staged.Older = s_newest;
+        staged.Newer = null;
+        if (s_newest is { } newest)
+        {
+            newest.Newer = staged;
+        }
+
+        s_newest = staged;
+        s_oldest ??= staged;
+        staged.InTier = true;
+        s_tierBytes += staged.Held;
+    }
+
+    private static void Unlink(Staged staged)
+    {
+        if (!staged.InTier)
+        {
+            return;
+        }
+
+        if (staged.Newer is { } newer)
+        {
+            newer.Older = staged.Older;
+        }
+        else
+        {
+            s_newest = staged.Older;
+        }
+
+        if (staged.Older is { } older)
+        {
+            older.Newer = staged.Newer;
+        }
+        else
+        {
+            s_oldest = staged.Newer;
+        }
+
+        (staged.Newer, staged.Older, staged.InTier) = (null, null, false);
+        s_tierBytes -= staged.Held;
+    }
+
+    // The read buffers, kept for the next reads: aligned to the sector, their sizes whole steps of 64 KiB (the bytes a
+    // weight's rows take come close: a buffer kept in the host tier wastes at most a step), those up to 4 MiB kept for
+    // the next read of their size (a buffer's first write costs the system a zeroed page each), at most KeptBytes of them.
     private static class Buffers
     {
-        private const int Classes = 32;
+        private const int Step = 64 << 10, Classes = 64;
         private const long KeptBytes = 256L << 20;
-        private static readonly Stack<nint>[] s_kept = [.. Enumerable.Range(0, Classes).Select(_ => new Stack<nint>())];
+        private static readonly Stack<nint>?[] s_kept = new Stack<nint>?[Classes + 1];
         private static readonly Lock s_lock = new();
         private static long s_keptBytes;
 
         // A buffer of at least `bytes` (its capacity given back with it).
         public static nint Rent(int bytes, out int capacity)
         {
-            int cls = Math.Max(16, 32 - System.Numerics.BitOperations.LeadingZeroCount((uint)Math.Max(1, bytes - 1)));
-            capacity = cls >= 31 ? bytes : 1 << cls;
-            if (cls < Classes)
+            long steps = Math.Max(1, ((long)bytes + Step - 1) / Step);
+            capacity = (int)Math.Min(int.MaxValue / Step * (long)Step, steps * Step);
+            if (steps <= Classes)
             {
                 lock (s_lock)
                 {
-                    if (s_kept[cls].TryPop(out nint kept))
+                    if (s_kept[steps] is { } kept && kept.TryPop(out nint buffer))
                     {
                         s_keptBytes -= capacity;
-                        return kept;
+                        return buffer;
                     }
                 }
             }
@@ -107,14 +236,14 @@ internal static unsafe class MappedReads
 
         public static void Return(nint buffer, int capacity)
         {
-            int cls = 32 - System.Numerics.BitOperations.LeadingZeroCount((uint)Math.Max(1, capacity - 1));
-            if (cls < Classes && capacity == 1 << cls)
+            long steps = capacity / Step;
+            if (capacity % Step == 0 && steps is > 0 and <= Classes)
             {
                 lock (s_lock)
                 {
                     if (s_keptBytes + capacity <= KeptBytes)
                     {
-                        s_kept[cls].Push(buffer);
+                        (s_kept[steps] ??= new Stack<nint>()).Push(buffer);
                         s_keptBytes += capacity;
                         return;
                     }
@@ -139,14 +268,15 @@ internal static unsafe class MappedReads
     /// reads at once; with <paramref name="wait"/>, returns once they are read, else at once (a move of one waits for its
     /// reads, <see cref="Take"/>).
     /// </summary>
-    internal static void ReadAhead(IEnumerable<Storage> storages, bool wait)
+    internal static void ReadAhead(IEnumerable<Storage> storages, bool wait, bool pass = true, Device? device = null)
     {
         var pieces = new List<Piece>();
         var staged = new List<(MappedStorage Storage, nint Buffer, int Capacity, int Start, int Length)>();
         long pieceBytes = Math.Max(Sector, ComputeResources.FileReadPieceBytes / Sector * Sector);
         foreach (var s in storages)
         {
-            if (s is not MappedStorage { Staged: null } mapped || mapped.Mapping.Length > int.MaxValue - 2 * Sector)
+            if (s is not MappedStorage { Staged: null } mapped || mapped.Mapping.Length > int.MaxValue - 2 * Sector
+                || Reading(mapped.Mapping, device) is var reading && (reading is MappedUploadReading.Mapping || reading is MappedUploadReading.PromptPasses && !pass))
             {
                 continue;
             }
@@ -211,7 +341,18 @@ internal static unsafe class MappedReads
     internal static Staged? Take(MappedStorage storage, bool now = true)
     {
         ArgumentNullException.ThrowIfNull(storage);
-        if (Interlocked.Exchange(ref storage.Staged, null) is not { } staged)
+        var staged = Interlocked.Exchange(ref storage.Staged, null);
+        if (staged is { InTier: true })
+        {
+            lock (s_tier)
+            {
+                Unlink(staged);                                              // in use: out of the tier until it is kept again
+            }
+
+            Interlocked.Add(ref s_servedBytes, staged.Length);
+        }
+
+        if (staged is null)
         {
             if (!now)
             {
@@ -231,30 +372,45 @@ internal static unsafe class MappedReads
         return staged;
     }
 
-    /// <summary>A storage released for good gives back the bytes it holds read ahead, if any.</summary>
-    internal static void Release(MappedStorage storage) => Interlocked.Exchange(ref storage.Staged, null)?.Dispose();
-
-    // Whether a mapping's reads go past the system's cache: as set, else where the file is larger than the host's memory
-    // available now (its cache cannot hold it: its pages would only push the rest of the host's memory out).
-    private static bool Unbuffered(FileMapping mapping)
+    /// <summary>A storage released for good gives back the bytes it holds read ahead or kept, if any.</summary>
+    internal static void Release(MappedStorage storage)
     {
-        if (ComputeResources.FileReadsUnbuffered is { } set)
+        if (Interlocked.Exchange(ref storage.Staged, null) is { } staged)
         {
-            return set;
-        }
+            lock (s_tier)
+            {
+                Unlink(staged);
+            }
 
-        long size;
-        try
-        {
-            size = new FileInfo(mapping.Path).Length;
+            staged.Dispose();
         }
-        catch (IOException)
-        {
-            return false;
-        }
-
-        return size > CpuBackend.HostAvailable();
     }
+
+    /// <summary>
+    /// How the copies in of <paramref name="mapping"/>'s weights reach another device: <see cref="ComputeResources.MappedUploadReads"/>,
+    /// <see cref="MappedUploadReading.Auto"/> decided once a file (FileMapping.AutoChoice).
+    /// </summary>
+    internal static MappedUploadReading Reading(FileMapping mapping, Device? device)
+    {
+        if (ComputeResources.MappedUploadReads is not MappedUploadReading.Auto)
+        {
+            return ComputeResources.MappedUploadReads;
+        }
+
+        var (reads, why) = mapping.AutoChoice(device);
+        Volatile.Write(ref s_autoChoice, why);
+        return reads ? MappedUploadReading.Always : MappedUploadReading.Mapping;
+    }
+
+    /// <summary>The last choice <see cref="MappedUploadReading.Auto"/> took for a file, and why (null before any).</summary>
+    internal static string? AutoChoice => Volatile.Read(ref s_autoChoice);
+
+    private static string? s_autoChoice;
+
+    // Whether a mapping's reads go past the system's cache: as set, else where the file is larger than the host's
+    // available physical memory (its cache cannot hold it: its pages would only push the rest of the host's memory out),
+    // decided once a file as Reading decides.
+    private static bool Unbuffered(FileMapping mapping) => ComputeResources.FileReadsUnbuffered ?? mapping.LargerThanMemory;
 
     // The pieces read, FileReadsInFlight at once (each to its end: a read may return fewer bytes than asked), the calling
     // thread among the readers.

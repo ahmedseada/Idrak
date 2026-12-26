@@ -30,6 +30,7 @@ public sealed unsafe class FileMapping : IDisposable
     {
         (_file, Path, Offset, Length) = (file, path, offset, length);
         _view = file.Map.CreateViewAccessor(offset, length, MemoryMappedFileAccess.Read);
+        Interlocked.Add(ref file.MappedBytes, length);
         try
         {
             byte* start = null;
@@ -151,8 +152,17 @@ public sealed unsafe class FileMapping : IDisposable
 
         _view.SafeMemoryMappedViewHandle.ReleasePointer();
         _view.Dispose();
+        Interlocked.Add(ref _file.MappedBytes, -Length);
         _file.Release();
     }
+
+    // Whether the file is larger than the host's available physical memory, as it was when first asked (once a file:
+    // every reader of its weights decides alike, MappedReads).
+    internal bool LargerThanMemory => _file.Decided(Path, null).Larger;
+
+    // MappedUploadReading.Auto's choice for the file (once a file, at the first ask: the weights' copies in to `device`,
+    // whose memory still to be taken charges the host's commit its share), and why.
+    internal (bool Reads, string Why) AutoChoice(Device? device) => _file.Decided(Path, device) is var d ? (d.Reads, d.Why) : default;
 
     // The file opened for explicit reads of its ranges (MappedReads), through the system's cache or past it (null where
     // the system refuses that), while the mapping lives: opened once a file at its first read, closed with the file.
@@ -204,6 +214,46 @@ public sealed unsafe class FileMapping : IDisposable
         }
 
         private bool _noUnbuffered;
+
+        // The bytes of the file's ranges mapped now (its weights read in place).
+        public long MappedBytes;
+
+        private Decision? _decided;
+
+        // What the file's readers decide once (at the first ask): whether it is larger than the host's available physical
+        // memory, and MappedUploadReading.Auto's choice: reads where it is and the host tier can expect room (the commit
+        // available less its reserve and less what the device's memory still to be taken charges it: its DeviceCommitShare)
+        // for HostWeightCacheLeastShare of the file's mapped bytes; with why.
+        public sealed record Decision(bool Larger, bool Reads, string Why);
+
+        public Decision Decided(string path, Device? device)
+        {
+            if (Volatile.Read(ref _decided) is { } known)
+            {
+                return known;
+            }
+
+            long size;
+            try
+            {
+                size = new FileInfo(path).Length;
+            }
+            catch (IOException)
+            {
+                size = 0;
+            }
+
+            var (physical, commit) = Cpu.CpuBackend.HostAvailableParts();
+            long reserve = ComputeResources.HostWeightCacheReserveBytes ?? Cpu.CpuBackend.HostReserve(0);
+            long charged = device is { Type: not DeviceType.Cpu } d && d.Backend.AvailableMemory() is { } still ? (long)(d.Backend.DeviceCommitShare * still) : 0;
+            long room = Math.Max(0, commit - reserve - charged), mapped = Math.Max(0, Interlocked.Read(ref MappedBytes));
+            double share = ComputeResources.HostWeightCacheLeastShare;
+            bool larger = size > physical, reads = larger && ComputeResources.HostWeightCacheBytes is not 0 && room >= share * mapped;
+            string why = string.Create(CultureInfo.InvariantCulture,
+                $"{(reads ? "read, the host tier keeping what is read" : "the mapping")}: the file {size / 1e9:0.0} GB against {physical / 1e9:0.0} GB of physical memory available{(larger ? $"; the tier's room {room / 1e9:0.0} GB (the commit's {commit / 1e9:0.0} GB less a {reserve / 1e9:0.0} GB reserve and {charged / 1e9:0.0} GB the device's memory still to be taken charges it) against {share:0.##} of {mapped / 1e9:0.0} GB read in place" : "")}");
+            Interlocked.CompareExchange(ref _decided, new Decision(larger, reads, why), null);
+            return _decided!;
+        }
 
         // The flag that opens a file for reads past the system's cache (Windows' FILE_FLAG_NO_BUFFERING's value).
         internal const FileOptions NoBuffering = (FileOptions)0x20000000;
@@ -334,7 +384,12 @@ public static class MappedWeights
         }
 
         return new(Interlocked.Read(ref s_mapped), Interlocked.Read(ref s_mappedBytes), Interlocked.Read(ref s_released),
-            Interlocked.Read(ref s_releasedBytes), Interlocked.Read(ref s_copies), Interlocked.Read(ref s_copiedBytes), MappedWeightCounts.ByName(copied));
+            Interlocked.Read(ref s_releasedBytes), Interlocked.Read(ref s_copies), Interlocked.Read(ref s_copiedBytes), MappedWeightCounts.ByName(copied))
+        {
+            KeptBytes = MappedReads.TierBytes,
+            KeptServedBytes = MappedReads.ServedBytes,
+            AutoChoice = MappedReads.AutoChoice,
+        };
     }
 
     /// <summary>
@@ -429,8 +484,22 @@ public sealed record MappedWeightCounts(long Mapped, long MappedBytes, long Rele
         }
 
         return new MappedWeightCounts(Mapped - before.Mapped, MappedBytes - before.MappedBytes, Released - before.Released, ReleasedBytes - before.ReleasedBytes,
-            Copies - before.Copies, CopiedBytes - before.CopiedBytes, ByName(differences));
+            Copies - before.Copies, CopiedBytes - before.CopiedBytes, ByName(differences))
+        {
+            KeptBytes = KeptBytes,
+            KeptServedBytes = KeptServedBytes - before.KeptServedBytes,
+            AutoChoice = AutoChoice,
+        };
     }
+
+    /// <summary>The last choice MappedUploadReading.Auto took for a file's copies in, and why (null before any).</summary>
+    public string? AutoChoice { get; init; }
+
+    /// <summary>The bytes of weights read from their files the host keeps now (the host tier, ComputeResources.HostWeightCacheBytes).</summary>
+    public long KeptBytes { get; init; }
+
+    /// <summary>The bytes the host tier served: copies in uploaded from bytes kept, reading nothing.</summary>
+    public long KeptServedBytes { get; init; }
 
     // Bytes by reason, as CopiedFor holds them: the names in order, equal names' bytes summed.
     internal static OrderedNames<long> ByName(List<(string Name, long Bytes)> counted) => SortedNames.Summed(counted);
@@ -439,8 +508,14 @@ public sealed record MappedWeightCounts(long Mapped, long MappedBytes, long Rele
     public override string ToString()
     {
         string line = string.Create(CultureInfo.InvariantCulture, $"weights mapped: {Mapped} read in place from the file ({Megabytes(MappedBytes)}); {Copies} copies ({Megabytes(CopiedBytes)}");
-        return CopiedFor.Count == 0 ? line + ")"
+        line = CopiedFor.Count == 0 ? line + ")"
             : line + ": " + string.Join(", ", CopiedFor.OrderByDescending(p => p.Value).Select(p => $"{p.Key} {Megabytes(p.Value)}")) + ")";
+        if (KeptBytes != 0 || KeptServedBytes != 0)
+        {
+            line += string.Create(CultureInfo.InvariantCulture, $"; {Megabytes(KeptBytes)} kept on the host, {Megabytes(KeptServedBytes)} of copies in served from them");
+        }
+
+        return AutoChoice is { } choice ? $"{line}; auto: {choice}" : line;
     }
 
     private static string Megabytes(long bytes) => string.Create(CultureInfo.InvariantCulture, $"{bytes / 1e6:0.##} MB");

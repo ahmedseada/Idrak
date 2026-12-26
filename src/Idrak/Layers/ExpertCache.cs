@@ -189,6 +189,9 @@ public sealed class ExpertCache
         }
     }
 
+    // Auto decided this cache's file is copied out of its mapping (MappedReads.Reading, once a file).
+    private bool _autoMaps;
+
     /// <summary>
     /// With <see cref="ComputeResources.MappedUploadReads"/> (for a pass over several positions, <paramref name="pass"/>,
     /// or always): the weights of the experts of <paramref name="experts"/> not
@@ -205,6 +208,11 @@ public sealed class ExpertCache
             return;
         }
 
+        if (ComputeResources.MappedUploadReads is MappedUploadReading.Auto && _autoMaps)
+        {
+            return;                                                          // Auto chose the mapping for this cache's file
+        }
+
         List<Storage>? storages = null;
         foreach (int e in experts)
         {
@@ -215,13 +223,20 @@ public sealed class ExpertCache
 
             foreach (var tensor in _experts[e].Parameters().Concat(_experts[e].Buffers()))
             {
+                if (ComputeResources.MappedUploadReads is MappedUploadReading.Auto && tensor.Storage is Idrak.Abstraction.Devices.Cpu.MappedStorage mapped
+                    && Idrak.Abstraction.Devices.MappedReads.Reading(mapped.Mapping, Device) is MappedUploadReading.Mapping)
+                {
+                    _autoMaps = true;                                        // decided once a file: every weight of it alike
+                    return;
+                }
+
                 (storages ??= []).Add(tensor.Storage);
             }
         }
 
         if (storages is not null)
         {
-            Idrak.Abstraction.Devices.MappedReads.ReadAhead(storages, wait);
+            Idrak.Abstraction.Devices.MappedReads.ReadAhead(storages, wait, pass, Device);
         }
     }
 

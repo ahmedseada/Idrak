@@ -66,6 +66,17 @@ public enum MappedUploadReading
 
     /// <summary>Always: read ahead where the copies in are known before (a wave's), else read on the move itself.</summary>
     Always,
+
+    /// <summary>
+    /// Decided once a file, at its first copy in: <see cref="Always"/> (with the host tier,
+    /// <see cref="ComputeResources.HostWeightCacheBytes"/>) where the file is larger than the host's available physical
+    /// memory (its cache cannot hold it: the mapping's faults would wait on the disk a page at a time) and the tier can
+    /// expect room (the commit available less <see cref="ComputeResources.HostWeightCacheReserveBytes"/>) for at least
+    /// <see cref="ComputeResources.HostWeightCacheLeastShare"/> of the file's weights read in place; <see cref="Mapping"/>
+    /// elsewhere (a file the host's memory holds: its pages stay the process's, a copy in takes no fault; or a tier too
+    /// small to serve a decoding step's copies, which would then read the disk for each).
+    /// </summary>
+    Auto,
 }
 
 /// <summary>
@@ -174,19 +185,77 @@ public static class ComputeResources
     /// When a weight read in place from a file's mapping that moves to another device (an expert copied in) is read from
     /// the file with explicit reads, <see cref="FileReadsInFlight"/> at once (the disk's speed where the system's cache does
     /// not hold the file), instead of copied out of the mapping (its page faults, a page or a few at a time): see
-    /// <see cref="MappedUploadReading"/>. The mapping by default: where the file is in the system's cache its pages are the
-    /// process's already and a decoding step's copies take no fault; where it is not, a prompt's pass read past the cache
-    /// (<see cref="MappedUploadReading.PromptPasses"/> with <see cref="FileReadsUnbuffered"/>) takes about half the time
-    /// and keeps the host's memory free, but the steps after it find nothing cached and decode slower. IDRAK_MAPPED_UPLOADS
-    /// sets it: map, prompt or read.
+    /// <see cref="MappedUploadReading"/>. <see cref="MappedUploadReading.Auto"/> by default: the mapping where the file
+    /// fits the host's available memory (its pages are the process's already and a decoding step's copies take no fault),
+    /// every copy read, past the cache, with the host tier keeping what was read, where it does not and the tier has room
+    /// (a prompt's pass about twice as fast and decoding served from the host's memory: faster to the answer than the
+    /// mapping's faults, the host's memory kept above the reserve). IDRAK_MAPPED_UPLOADS sets it: auto, map, prompt or read.
     /// </summary>
     public static MappedUploadReading MappedUploadReads { get; set; } = Environment.GetEnvironmentVariable("IDRAK_MAPPED_UPLOADS")?.Trim().ToLowerInvariant() switch
     {
         "map" or "mapped" or "mapping" => MappedUploadReading.Mapping,
         "prompt" or "passes" => MappedUploadReading.PromptPasses,
         "read" or "always" => MappedUploadReading.Always,
-        _ => MappedUploadReading.Mapping,
+        _ => MappedUploadReading.Auto,
     };
+
+    /// <summary>
+    /// The most bytes of weights read from their files (<see cref="MappedUploadReads"/>) the host keeps after their upload,
+    /// the most recently used first (the host tier), so a weight copied in again (an expert a decoding step picks again)
+    /// uploads from the host's memory instead of reading its file: null (the default) for as many as the host's available
+    /// memory holds beside <see cref="HostWeightCacheReserveBytes"/>, 0 for none. Every addition checks the host's
+    /// available memory: under the reserve, the least recently used go back to the system, so the tier shrinks as the run
+    /// or another program takes memory and never holds what the host lacks. IDRAK_HOST_WEIGHT_CACHE_MB sets it in MiB (auto:
+    /// the default; 0: none kept).
+    /// </summary>
+    public static long? HostWeightCacheBytes { get; set; } = Environment.GetEnvironmentVariable("IDRAK_HOST_WEIGHT_CACHE_MB")?.Trim() is { Length: > 0 } tier
+        && long.TryParse(tier, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long tierMb) && tierMb >= 0 ? tierMb << 20 : null;
+
+    /// <summary>
+    /// The least share of a file's weights read in place (its mapped bytes) the host tier must expect room for before
+    /// <see cref="MappedUploadReading.Auto"/> reads the file: below it, a decoding step's copies would mostly read the disk
+    /// and the mapping's cache serves them better. 0.25 by default (a tier of a fifth of a mixture's experts already answers
+    /// faster than the mapping where the file does not fit the host's memory, one of a seventh slower);
+    /// IDRAK_HOST_WEIGHT_CACHE_LEAST_SHARE sets it (0 to 1).
+    /// </summary>
+    public static double HostWeightCacheLeastShare
+    {
+        get => s_hostWeightLeastShare;
+        set
+        {
+            if (value is < 0 or > 1 || double.IsNaN(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "A share from 0 to 1.");
+            }
+
+            s_hostWeightLeastShare = value;
+        }
+    }
+
+    private static double s_hostWeightLeastShare = EnvironmentDouble("IDRAK_HOST_WEIGHT_CACHE_LEAST_SHARE") is { } least and >= 0 and <= 1 ? least : 0.25;
+
+    /// <summary>
+    /// The host's available memory the host tier (<see cref="HostWeightCacheBytes"/>) always leaves: it keeps no weight
+    /// that would take the host's available memory under this, and gives back its least recently used where the host's
+    /// available memory falls under it. Null (the default): the library's host reserve, the room a placement leaves the
+    /// host (<see cref="HostMemoryReserve"/>, an eighth of the host's memory unless set), so the tier and a placement
+    /// leave the host the same. IDRAK_HOST_WEIGHT_CACHE_RESERVE_MB sets it in MiB.
+    /// </summary>
+    public static long? HostWeightCacheReserveBytes
+    {
+        get => s_hostWeightReserve;
+        set
+        {
+            if (value is < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The host tier's reserve is 0 or more bytes, or null: the library's host reserve.");
+            }
+
+            s_hostWeightReserve = value;
+        }
+    }
+
+    private static long? s_hostWeightReserve = EnvironmentMebibytes("IDRAK_HOST_WEIGHT_CACHE_RESERVE_MB");
 
     /// <summary>
     /// The reads of a file the library keeps under way at once (<see cref="MappedUploadReads"/>: a wave's experts, each a

@@ -95,16 +95,30 @@ public sealed partial class Tensor
             }
 
             int piece = (int)(PieceBytes / sizeof(float));
-            if (ComputeResources.MappedUploadReads != MappedUploadReading.Mapping
-                && Devices.MappedReads.Take(mapped, now: ComputeResources.MappedUploadReads == MappedUploadReading.Always) is { } staged)
+            var reading = Devices.MappedReads.Reading(mapped.Mapping, device);
+            if (reading != MappedUploadReading.Mapping && Devices.MappedReads.Take(mapped, now: reading == MappedUploadReading.Always) is { } staged)
             {
-                using (staged)
+                bool uploaded = false;
+                try
                 {
                     var read = MemoryMarshal.Cast<byte, float>(staged.Bytes);
                     for (int at = 0; at < storage.Length; at += piece)
                     {
                         int count = Math.Min(piece, storage.Length - at);
                         device.Backend.UploadRange(read.Slice(at, count), storage, at);
+                    }
+
+                    uploaded = true;
+                }
+                finally
+                {
+                    if (uploaded)
+                    {
+                        Devices.MappedReads.Uploaded(mapped, staged);                // kept in the host tier, or given back
+                    }
+                    else
+                    {
+                        staged.Dispose();
                     }
                 }
 

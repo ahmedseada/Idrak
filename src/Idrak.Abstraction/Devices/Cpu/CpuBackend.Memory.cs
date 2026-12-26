@@ -88,6 +88,25 @@ internal sealed partial class CpuBackend
     /// <summary>Tests: what <see cref="HostAvailable"/> reports instead of the host's reading (null: the host's).</summary>
     internal static Func<long>? HostAvailableForTests;
 
+    /// <summary>
+    /// <see cref="HostAvailable"/>'s two readings apart: the physical memory available, and the commit the system can still
+    /// charge (on Windows GlobalMemoryStatusEx's; elsewhere both what <see cref="HostAvailable"/> reads).
+    /// </summary>
+    internal static (long Physical, long Commit) HostAvailableParts()
+    {
+        if (HostAvailableForTests is null && s_hostAvailableSetting is null && OperatingSystem.IsWindows())
+        {
+            var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+            if (GlobalMemoryStatusEx(ref status))
+            {
+                return ((long)Math.Min(status.AvailPhys, long.MaxValue), (long)Math.Min(status.AvailPageFile, long.MaxValue));
+            }
+        }
+
+        long available = HostAvailable();
+        return (available, available);
+    }
+
     // IDRAK_HOST_AVAILABLE_MB (diagnostics: a host of that much memory left, to reproduce a smaller machine's room).
     private static readonly long? s_hostAvailableSetting =
         long.TryParse(Environment.GetEnvironmentVariable("IDRAK_HOST_AVAILABLE_MB"), NumberStyles.Integer, CultureInfo.InvariantCulture, out long mib) && mib >= 0 ? mib << 20 : null;

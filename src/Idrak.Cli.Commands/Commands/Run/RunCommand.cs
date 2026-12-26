@@ -136,6 +136,7 @@ internal sealed class RunCommand : Command
 
         var trafficBefore = Idrak.Abstraction.Devices.OffloadTraffic.Read();   // what crosses the bus while answering (plan 37, W0)
         var expertsBefore = Idrak.Layers.ExpertTraffic.Read();                  // what the experts placed apart did (plan 37, R1)
+        var mappedBefore = Idrak.Abstraction.Devices.MappedWeights.Read();       // weights read in place: their copies out, the host tier
         ChatAnswer answer;
         try
         {
@@ -161,6 +162,7 @@ internal sealed class RunCommand : Command
             if (!expertTraffic.IsEmpty)
             {
                 context.ErrorOutput.WriteLine(expertTraffic.Describe(answer.GeneratedTokens));
+                context.ErrorOutput.WriteLine(Idrak.Abstraction.Devices.MappedWeights.Read().Since(mappedBefore).ToString());
             }
 
             foreach (string line in LoadedChat.MemoryLines(memory.Parts, memory.Usage))

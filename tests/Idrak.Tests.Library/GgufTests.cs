@@ -508,8 +508,11 @@ internal abstract partial class Tests
             long expertBytes = expertWeights.Sum(l => l.Stored!.Type.ByteCount(l.Stored.Size));
             var reads = ComputeResources.MappedUploadReads;
             bool? pastCache = ComputeResources.FileReadsUnbuffered;
+            long? tier = ComputeResources.HostWeightCacheBytes;
+            long? reserve = ComputeResources.HostWeightCacheReserveBytes;
             try
             {
+                ComputeResources.HostWeightCacheBytes = 0;                    // every move reads (the host tier below)
                 foreach (var (read, past) in new (MappedUploadReading, bool?)[] { (MappedUploadReading.Always, false), (MappedUploadReading.Always, true), (MappedUploadReading.Mapping, null) })
                 {
                     (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (read, past);
@@ -535,6 +538,7 @@ internal abstract partial class Tests
                 try
                 {
                     (ComputeResources.FileReadPieceBytes, ComputeResources.FileReadsInFlight) = (4096, 3);
+                    ComputeResources.MappedUploadReads = MappedUploadReading.Always;
                     foreach (bool past in new[] { false, true })
                     {
                         ComputeResources.FileReadsUnbuffered = past;
@@ -556,10 +560,60 @@ internal abstract partial class Tests
                 {
                     (ComputeResources.FileReadPieceBytes, ComputeResources.FileReadsInFlight) = (piece, inFlight);
                 }
+
+                // The host tier: an expert read from its file and moved to the other device keeps its bytes after the upload;
+                // moved there again it uploads them and reads nothing, its bytes there its mapping's still; a bound under one
+                // weight's bytes, or a reserve past the host's memory, keeps none.
+                (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (MappedUploadReading.Always, false);
+                (ComputeResources.HostWeightCacheBytes, ComputeResources.HostWeightCacheReserveBytes) = (null, 0);
+                var placed = PlacementDevice(device);
+                var tierStart = MappedWeights.Read();
+                expert.To(placed);
+                expert.To(Device.Cpu);
+                long kept = Idrak.Abstraction.Devices.MappedReads.TierBytes;
+                var firstMove = MappedWeights.Read().Since(tierStart);
+                expert.To(placed);
+                var secondMove = MappedWeights.Read().Since(tierStart);
+                bool sameThere = expertWeights.Select(l => l.Stored!.ToBytes()).Zip(mappedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second));
+                expert.To(Device.Cpu);
+                Check(firstMove.CopiedBytes == expertBytes && secondMove.CopiedBytes == expertBytes && kept >= expertBytes && sameThere,
+                    $"the host tier: {kept} bytes kept after the first move ({firstMove.CopiedBytes} read of {expertBytes}); the second move read {secondMove.CopiedBytes - firstMove.CopiedBytes} more, its bytes {(sameThere ? "the mapping's" : "not the mapping's")}");
+                foreach (var (bound, keep) in new (long?, long?)[] { (1, 0), (null, long.MaxValue) })
+                {
+                    (ComputeResources.HostWeightCacheBytes, ComputeResources.HostWeightCacheReserveBytes) = (bound, keep);
+                    expert.To(placed);
+                    expert.To(Device.Cpu);
+                    Check(Idrak.Abstraction.Devices.MappedReads.TierBytes == 0,
+                        $"the host tier under a bound of {bound?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "auto"} and a reserve of {keep} keeps {Idrak.Abstraction.Devices.MappedReads.TierBytes} bytes");
+                }
+
+                // Auto, decided once the file (so last here): a host whose memory the file passes and a tier the least share
+                // asks no room of reads the file, and says why.
+                double leastShare = ComputeResources.HostWeightCacheLeastShare;
+                try
+                {
+                    (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (MappedUploadReading.Auto, null);
+                    (ComputeResources.HostWeightCacheBytes, ComputeResources.HostWeightCacheReserveBytes, ComputeResources.HostWeightCacheLeastShare) = (null, 0, 0);
+                    Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailableForTests = () => 1;
+                    var autoStart = MappedWeights.Read();
+                    expert.To(placed);
+                    var autoMove = MappedWeights.Read().Since(autoStart);
+                    bool autoThere = expertWeights.Select(l => l.Stored!.ToBytes()).Zip(mappedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second));
+                    expert.To(Device.Cpu);
+                    Check(autoMove.CopiedFor.Any(p => p.Key.StartsWith("read from its file", StringComparison.Ordinal)) && autoThere
+                          && autoMove.AutoChoice is { } why && why.StartsWith("read", StringComparison.Ordinal),
+                        $"auto on a host the file passes: {autoMove.AutoChoice ?? "no choice"}; the bytes there {(autoThere ? "the mapping's" : "not the mapping's")}");
+                }
+                finally
+                {
+                    Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailableForTests = null;
+                    ComputeResources.HostWeightCacheLeastShare = leastShare;
+                }
             }
             finally
             {
                 (ComputeResources.MappedUploadReads, ComputeResources.FileReadsUnbuffered) = (reads, pastCache);
+                (ComputeResources.HostWeightCacheBytes, ComputeResources.HostWeightCacheReserveBytes) = (tier, reserve);
             }
 
             Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "after the round trip, the logits bit for bit");
