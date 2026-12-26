@@ -1045,7 +1045,12 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
                 ReleaseCachedMemory();
             }
 
-            if (Chunked(bytes) && ChunkTake(bytes) is { } chunkBlock)
+            if (Slabbed(bytes) && SlabTake(cls, bytes) is { } slot)
+            {
+                block = slot;                                               // a slot of its size class's slab
+                _memory.Reused(BlockBytes(block.Capacity));
+            }
+            else if (Chunked(bytes) && ChunkTake(bytes) is { } chunkBlock)
             {
                 block = chunkBlock;                                         // a long-lived block in a shared chunk
                 _memory.Reused(BlockBytes(block.Capacity));

@@ -24,6 +24,11 @@ namespace Idrak.Gpu.Cuda;
 // - Accounting: a new chunk counts as cached; a block taken from it moves its bytes to in use, as a cached block reused.
 // - Never while a graph is recorded (the recording owns the blocks freed meanwhile), and never for a host block.
 // - A full device: any block may take a chunk's free room (ChunkRoom) before the allocation fails.
+// - Slabs (Backend.SlabAllocations: an expert cache's experts, blocks of a few sizes made and freed over and over): a
+//   slab is a chunk of one size class's slots, kept apart from the shared chunks (ChunkRoom never walks it); a slot is
+//   taken from its class's free slots and given back to them in constant time, and a slab with nothing taken goes back to
+//   the driver. Experts churned through the shared chunks fragmented them, and every other block's first fit then walked
+//   their ranges: the 35B's decoding at half its speed.
 internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 {
     internal sealed class Chunk(ulong address, long bytes)
@@ -40,6 +45,10 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
 
         // Blocks taken from it now.
         public int Taken;
+
+        // A slab's slot (Backend.SlabAllocations: every block in it this many bytes, of size class Class); 0 for a shared chunk.
+        public long SlotBytes;
+        public int Class;
     }
 
     /// <summary>A range of a chunk, taken (a block's) or free, between its neighbours in address order.</summary>
@@ -58,8 +67,33 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     private readonly List<Chunk> _chunks = [];
     private int _chunkBlocks;
 
+    // This thread's long-lived scopes (Backend.LongLivedAllocations) in the low bits and its slab scopes
+    // (Backend.SlabAllocations, each also a long-lived one) from SlabStep up: one field for both.
     [ThreadStatic]
     private static int t_longLived;
+
+    // A slab scope's step in t_longLived (above any depth of long-lived scopes a thread nests).
+    private const int SlabStep = 1 << 16;
+
+    // Slabs (Backend.SlabAllocations): chunks of one size class's slots, apart from the shared chunks (ChunkRoom never walks
+    // them), each class's free slots a stack (taken and given back in constant time). Under the pool lock.
+    private readonly List<Chunk> _slabs = [];
+    private readonly Stack<ChunkRange>?[] _slabFree = new Stack<ChunkRange>?[SizeClasses.Count];
+
+    /// <summary>Slabs taken from the driver and slots taken from them (tests and diagnostics).</summary>
+    internal long SlabsAllocated, SlabbedBlocks;
+
+    /// <summary>The slabs held now (tests and diagnostics).</summary>
+    internal int SlabCount
+    {
+        get
+        {
+            lock (_pool)
+            {
+                return _slabs.Count;
+            }
+        }
+    }
 
     private long _page = -1;                                             // the driver's allocation page; 0 when it reports none
 
@@ -82,6 +116,26 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     {
         t_longLived++;
         return new LongLived();
+    }
+
+    IDisposable ILongLivedAllocations.BeginSlabAllocations()
+    {
+        t_longLived += SlabStep + 1;                                      // long-lived too: a block no slot takes goes to the shared chunks
+        return new SlabScope();
+    }
+
+    private sealed class SlabScope : IDisposable
+    {
+        private bool _done;
+
+        public void Dispose()
+        {
+            if (!_done)
+            {
+                _done = true;
+                t_longLived -= SlabStep + 1;
+            }
+        }
     }
 
     private sealed class LongLived : IDisposable
@@ -117,7 +171,91 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     internal long ChunkSize => ComputeResources.GpuChunkBytes is { } set ? Math.Max(0, set) : 32 * Page;
 
     // Whether a new long-lived block of `bytes` goes into a chunk (a new one when none has room).
-    private bool Chunked(long bytes) => t_longLived > 0 && Chunkable(bytes);
+    private bool Chunked(long bytes) => (t_longLived & (SlabStep - 1)) > 0 && Chunkable(bytes);
+
+    // Whether a new block of `bytes` goes into a slot of a slab of its size class (a new slab when none has a free slot).
+    private bool Slabbed(long bytes) => t_longLived >= SlabStep && Chunkable(bytes);
+
+    // A slot of size class `cls` for a block of `bytes` from the class's free slots, else from a new slab of the class (a
+    // chunk's size of whole slots, rounded to whole pages: the driver rounds nothing); null when no slab can be made (the
+    // caller then places the block as a long-lived one). With the work stream held, outside the pool lock.
+    private CudaBlock? SlabTake(int cls, long bytes)
+    {
+        long slot = (bytes + ChunkAlignment - 1) / ChunkAlignment * ChunkAlignment;
+        lock (_pool)
+        {
+            if (_slabFree[cls] is { Count: > 0 } free)
+            {
+                return SlotTaken(free.Pop(), bytes);
+            }
+        }
+
+        long page = Page;
+        long slabBytes = (Math.Max(1, ChunkSize / slot) * slot + page - 1) / page * page;
+        if (cuMemGetInfo(out nuint room, out _) != 0 || (long)room - slabBytes < MemoryReserve || TakeFromDriver(out ulong address, slabBytes) != 0)
+        {
+            return null;
+        }
+
+        lock (_pool)
+        {
+            var slab = new Chunk(address, slabBytes) { Place = _slabs.Count, SlotBytes = slot, Class = cls };
+            _slabs.Add(slab);
+            SlabsAllocated++;
+            _memory.Allocated(slabBytes);
+            _memory.Returned(slabBytes);                                   // a slab's free slots are cached memory
+            var stack = _slabFree[cls] ??= new Stack<ChunkRange>();
+            for (long offset = (slabBytes / slot - 1) * slot; offset > 0; offset -= slot)
+            {
+                stack.Push(new ChunkRange(slab, offset, slot));
+            }
+
+            return SlotTaken(new ChunkRange(slab, 0, slot), bytes);
+        }
+    }
+
+    // A slab's free slot taken as a block of `bytes` (its capacity the request's: TakeFrom). Under the pool lock.
+    private CudaBlock SlotTaken(ChunkRange range, long bytes)
+    {
+        var slab = range.Chunk;
+        range.Free = false;
+        slab.FreeBytes -= slab.SlotBytes;
+        slab.Taken++;
+        SlabbedBlocks++;
+        return CudaBlock.Chunked(slab.Address + (ulong)range.Offset, (int)(bytes / sizeof(float)), range);
+    }
+
+    // A cached slot back to its class's free slots, and its slab back to the driver when nothing in it is taken (its free
+    // slots taken off the class's stack). Under the pool lock, the work stream synchronized.
+    private void SlotRelease(ChunkRange range)
+    {
+        var slab = range.Chunk;
+        range.Free = true;
+        slab.FreeBytes += slab.SlotBytes;
+        slab.Taken--;
+        var stack = _slabFree[slab.Class]!;
+        if (slab.Taken > 0)
+        {
+            stack.Push(range);
+            return;
+        }
+
+        var kept = stack.Where(r => r.Chunk != slab).ToArray();          // top first
+        stack.Clear();
+        for (int i = kept.Length - 1; i >= 0; i--)
+        {
+            stack.Push(kept[i]);
+        }
+
+        Check(GiveToDriver(slab.Address, slab.Bytes), nameof(cuMemFree));
+        _slabs.RemoveAt(slab.Place);
+        for (int i = slab.Place; i < _slabs.Count; i++)
+        {
+            _slabs[i].Place = i;
+        }
+
+        _memory.Freed(slab.Bytes);
+    }
 
     // Whether a block of `bytes` may sit in a chunk: one the driver would round (not whole pages: above half a page to the
     // next page, below it to its own size classes), at most a quarter of a chunk, never while a graph is recorded.
@@ -141,7 +279,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         {
             foreach (var chunk in _chunks)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is { } found)
+                if (chunk.FreeBytes >= size && TakeFrom(chunk, size, bytes) is { } found)
                 {
                     return found;
                 }
@@ -162,7 +300,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             ChunksAllocated++;
             _memory.Allocated(chunkBytes);
             _memory.Returned(chunkBytes);                                  // free space in a chunk is cached memory
-            return TakeFrom(made, size);
+            return TakeFrom(made, size, bytes);
         }
     }
 
@@ -180,7 +318,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         {
             foreach (var chunk in _chunks)
             {
-                if (chunk.FreeBytes >= size && TakeFrom(chunk, size) is { } found)
+                if (chunk.FreeBytes >= size && TakeFrom(chunk, size, bytes) is { } found)
                 {
                     return found;
                 }
@@ -191,8 +329,12 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
     }
 
     // The first free range of `chunk` (in address order) that holds `size` bytes, taken from its start (the rest a free
-    // range after it); null when none does. Under the pool lock.
-    private CudaBlock? TakeFrom(Chunk chunk, long size)
+    // range after it), as a block of the `bytes` asked: its capacity the request's (its size class's), not the range's (the
+    // request rounded to ChunkAlignment), so the pool files it at the class asked and the next request of that class
+    // takes it again (a range's capacity filed a small block a class above, where its own requests never found it, and
+    // each carved another range: the 35B's decoding carved 65,000 of them, and every first fit walked them). Null when
+    // none does. Under the pool lock.
+    private CudaBlock? TakeFrom(Chunk chunk, long size, long bytes)
     {
         for (var range = chunk.First; range is not null; range = range.Next)
         {
@@ -217,7 +359,7 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
             chunk.Taken++;
             _chunkBlocks++;
             ChunkedBlocks++;
-            return CudaBlock.Chunked(chunk.Address + (ulong)range.Offset, (int)(size / sizeof(float)), range);
+            return CudaBlock.Chunked(chunk.Address + (ulong)range.Offset, (int)(bytes / sizeof(float)), range);
         }
 
         return null;
@@ -230,6 +372,12 @@ internal sealed unsafe partial class CudaBackend : ILongLivedAllocations
         if (block.Range is not { Free: false } range)
         {
             return false;
+        }
+
+        if (range.Chunk.SlotBytes > 0)
+        {
+            SlotRelease(range);                                            // a slab's slot: back to its class's free slots
+            return true;
         }
 
         var chunk = range.Chunk;

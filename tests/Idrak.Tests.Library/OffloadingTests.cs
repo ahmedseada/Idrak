@@ -849,6 +849,16 @@ internal abstract partial class Tests
                 AssertClose(values, outside.ToArray(), 0f, "a block in a chunk's free room keeps its values");
             }
 
+            // A small block a chunk's room takes keeps its size class: freed to the pool, the next request of that class
+            // takes it again (a block filed at its range's rounded capacity was a class above, and each request carved anew).
+            long beforeSmall = cuda.ChunkedBlocks;
+            for (int i = 0; i < 8; i++)
+            {
+                using var tiny = Tensor.Zeros([5], device);
+            }
+
+            Check(cuda.ChunkedBlocks - beforeSmall <= 1, $"a small block from a chunk's room reused by its class: {cuda.ChunkedBlocks - beforeSmall} ranges carved for 8 alike");
+
             ComputeResources.ReleaseCachedMemory(device);
             chunked = cuda.ChunkedBlocks;
 

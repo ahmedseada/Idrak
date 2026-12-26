@@ -63,7 +63,7 @@ internal sealed unsafe partial class CudaBackend
                     Note(GiveToDriver(block.Pointer, BlockBytes(block.Capacity)), nameof(cuMemFree));
                 }
 
-                foreach (var chunk in _chunks)
+                foreach (var chunk in _chunks.Concat(_slabs))
                 {
                     Note(GiveToDriver(chunk.Address, chunk.Bytes), nameof(cuMemFree));
                 }
@@ -75,6 +75,8 @@ internal sealed unsafe partial class CudaBackend
 
                 _deviceBlocks.Clear();
                 _chunks.Clear();
+                _slabs.Clear();
+                Array.Clear(_slabFree);
                 _chunkBlocks = 0;
                 foreach (var bucket in _hostPool)
                 {

@@ -1059,6 +1059,13 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// </summary>
     public IDisposable? LongLivedAllocations() => _longLived?.BeginLongLivedAllocations();
 
+    /// <summary>
+    /// Until the result is disposed, this thread's allocations on the device are long-lived blocks of a few sizes made and
+    /// freed over and over (an expert cache's experts): the device may place each in a slot of its size
+    /// (<see cref="ILongLivedAllocations.BeginSlabAllocations"/>). Null on devices that place every block alike. Scopes nest.
+    /// </summary>
+    public IDisposable? SlabAllocations() => _longLived?.BeginSlabAllocations();
+
     /// <summary>Pinned buffers for background copies to and from system memory, or null when the device has none (see <see cref="IHostStaging"/>).</summary>
     public virtual IHostStaging? CreateHostStaging(int slots, int slotFloats) => null;
 

@@ -693,6 +693,11 @@ public sealed class PretrainedModel : IDisposable
             plan = placement.Place(request);
             // What it was decided from, said on its line (the free memory then, the reserve, the weights, caches and working memory).
             plan = plan with { Inputs = AutoWeights.PlacementInputs(spec, request, options.AutoWeightsBudget is not null, cacheSaid) };
+            if (expertPlan is { Offload: true })
+            {
+                // A layer's bytes are those beside the experts kept in system memory: said, so the weights read as the device's.
+                plan = plan with { Inputs = $"{plan.Inputs}; a layer's bytes with {expertPlan.DeviceExperts} of its {spec.Experts} experts on the device, the rest in system memory" };
+            }
             placedRequest = request;
             if (plan.Split && architecture is INetworkBuildingArchitecture)
             {

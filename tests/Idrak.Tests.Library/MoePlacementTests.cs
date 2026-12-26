@@ -21,7 +21,7 @@ internal abstract partial class Tests
     [
         ("moe placement: auto keeps every expert resident when the model fits the measured free memory and offloads when it does not, the device's experts sized by the free memory or IDRAK_MOE_DEVICE_EXPERTS_MB; IDRAK_MOE_COLD takes copy or cpu", MoePlacementPlans),
         ("moe placement: a layer whose experts are placed apart (caches of 1, 2 and every expert; cold experts copied in or computed by the CPU; routed on the device and on the host) gives the resident layer's results bit for bit (a CUDA or Vulkan device's cold rows computed by the CPU within 1e-5: the CPU's activation), keeps at most its capacity on the device, keeps the most picked, and routes on the device once every expert is resident", MoePlacementLayer),
-        ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory, the time per token measured cold and warm", MoePlacementLimit),
+        ("moe placement: under a device memory limit below every expert's bytes, the layer with its experts placed apart runs and holds less device memory (on CUDA the experts copied in placed in slots of their size class's slabs), the time per token measured cold and warm", MoePlacementLimit),
         ("moe placement: a checkpoint loaded with the experts offloaded (each layer's cache) or lazily (each expert read the first time the router picks it, those never picked never read) predicts the whole load's logits bit for bit", MoePlacementLoad),
         ("weight placement: the host's room holds what it is charged with (the device's planned bytes times Backend.DeviceCommitShare, the host's own copies of the weights it keeps): AutoWeights.FitHost takes experts off the device first, then layers, each only where it lowers the need, and gives none where nothing that moves does; a load with a forced share and a small host room trades experts and layers and says so, and one whose host copies alone pass the room refuses before reading a weight, with the numbers", PlacementHostRoom),
         ("weight placement: a build never passes the device: a layer the device cannot hold as it is built (a limit below the placement's count, every layer asked on the device) is made on the host with every layer after it, the reason said (DecoderBuildOptions.Fell), the device's bytes in use never past the limit, the logits the whole build's (bit for bit on the test device, the CPU's activations on CUDA and Vulkan)", PlacementBuildFalls),
@@ -516,6 +516,7 @@ internal abstract partial class Tests
             Check(Experts * expertBytes > room, $"every expert ({Experts * expertBytes} bytes) exceeds the room the limit leaves ({room} bytes): a resident layer would not fit");
 
             using var input2 = Tensor.From(values, [1, Tokens, Dim], target);
+            long slottedBefore = backend is Idrak.Gpu.Cuda.CudaBackend before ? before.SlabbedBlocks : 0;
             long start = Stopwatch.GetTimestamp();
             var first = PlacementRun(moe, input2, onDevice: true);
             double coldMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -528,6 +529,14 @@ internal abstract partial class Tests
                 "under the limit, the resident layer's values bit for bit");
             Check(cache.Resident <= Capacity && moe.Experts.Where(e => e.WeightsDevice == target).Sum(ExpertCache.Bytes) < residentBytes,
                 $"the device holds {cache.Resident} experts ({moe.Experts.Where(e => e.WeightsDevice == target).Sum(ExpertCache.Bytes)} bytes), the resident layer {residentBytes}");
+            if (backend is Idrak.Gpu.Cuda.CudaBackend cuda && cuda.ChunkSize > 0)
+            {
+                // The experts the cache copies in live on the device until evicted, each the size of the others: placed in
+                // slots of their size class's slabs (the driver's rounding paid once a slab); an evicted expert's blocks are
+                // the next one's (the pool's, by size), so the slots are the resident experts' at least.
+                Check(cuda.SlabbedBlocks - slottedBefore >= cache.Resident && cuda.SlabCount > 0,
+                    $"{cuda.SlabbedBlocks - slottedBefore} slots taken in {cuda.SlabCount} slabs for {cache.Resident} resident experts ({cache.Misses} copied in)");
+            }
             Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"    {target}: {Experts} experts of {expertBytes} bytes, {Capacity} on the device under a limit of {ComputeResources.GpuMemoryLimit} bytes; resident layer {residentBytes} bytes, placed apart {deviceBytes} bytes; {Tokens} tokens: cold {coldMs:0.##} ms ({coldMs / Tokens:0.###} ms a token), warm {warmMs:0.##} ms ({warmMs / Tokens:0.###} ms a token); {cache}"));
         }

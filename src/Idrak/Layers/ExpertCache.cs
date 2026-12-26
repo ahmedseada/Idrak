@@ -339,13 +339,20 @@ public sealed class ExpertCache
 
     private void Load(int e)
     {
-        if (!_built[e])
+        // A resident expert lives on the device until it is evicted, and an expert of a layer's role is the same size as
+        // every other: each block in a slot of its size (Backend.SlabAllocations), so the driver's rounding of each expert's
+        // few blocks is paid once a slab, not once a block (a mixture's experts are thousands of blocks of under a page or
+        // two), and a slot is taken and given back in constant time, apart from the shared chunks.
+        using (Device.Backend.SlabAllocations())
         {
-            Replace(e, _build!(e, Device));
-        }
-        else
-        {
-            _experts[e].To(Device);
+            if (!_built[e])
+            {
+                Replace(e, _build!(e, Device));
+            }
+            else
+            {
+                _experts[e].To(Device);
+            }
         }
 
         long bytes = Bytes(_experts[e]);

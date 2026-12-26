@@ -420,4 +420,12 @@ public interface ILongLivedAllocations
     /// <see cref="ComputeResources.GpuChunkBytes"/>, so the rounding is paid once a chunk). Scopes nest.
     /// </summary>
     IDisposable BeginLongLivedAllocations();
+
+    /// <summary>
+    /// Until the result is disposed, this thread's allocations on the device are long-lived blocks of a few sizes made and
+    /// freed over and over (an expert cache's experts): the device may place each in a slot of its size (CUDA: slabs of
+    /// one size class carved from chunks, a slot taken and given back in constant time, apart from the shared chunks).
+    /// By default the long-lived scope (<see cref="BeginLongLivedAllocations"/>). Scopes nest.
+    /// </summary>
+    IDisposable BeginSlabAllocations() => BeginLongLivedAllocations();
 }
