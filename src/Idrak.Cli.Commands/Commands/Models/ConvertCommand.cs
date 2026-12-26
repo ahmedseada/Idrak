@@ -31,7 +31,9 @@ internal sealed class ConvertCommand : Command
         Options:
           -o, --out DIR      OUT as an option
           -w, --weights TYPE the type a .gguf OUT's weights are written as (a built-in type's name: q2_k, q3_k, q4_k,
-                             q8_0, ...)
+                             q8_0, ...); below 4 bits a value, each group of matrices as a plan measured on the model
+                             gives it within the roles mix's bytes (IDRAK_WEIGHT_MIX: measured by default, roles or
+                             pure), the same plan a load with -w takes
           -f, --force        write into a folder that is not empty, or over a .gguf file that exists
               --float32      write every weight as float32 (default: each in the type the model stores it in; a type
                              safetensors does not hold, such as a GGUF file's q8_0 or q4_k blocks, needs it)
@@ -42,7 +44,11 @@ internal sealed class ConvertCommand : Command
           idrak convert ./qwen3-30b-a3b-q4_k_m.gguf ./qwen3-30b-a3b-q2_k.gguf -w q2_k
 
         A load with -w keeps its converted copy in the cache by itself (IDRAK_CONVERTED_CACHE_MB) and reads it next
-        time; convert writes one where you name it.
+        time; convert writes one where you name it. The measured plan is made once a source and type, on the default
+        device, from the calibration text the library ships (weight-calibration.en.txt; IDRAK_WEIGHT_PROBE_TEXT for
+        another), and kept in the cache folder's weight-plans: convert measures every group, with its progress shown
+        (IDRAK_WEIGHT_PROBE_SECONDS bounds it; stopped short, the roles mix is written and the next run resumes); a
+        load measures for at most 15 minutes and resumes the next time.
 
         Gaps: language models as .ikm packages (a package holds a network built from a builder description; a
         pretrained decoder is not loaded from one yet).

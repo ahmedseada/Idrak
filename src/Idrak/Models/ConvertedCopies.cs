@@ -14,11 +14,11 @@ namespace Idrak.Models;
 /// (its bytes the load's own, so a load of the copy holds the same bits) and every other tensor as stored, the source's
 /// metadata whole beside three keys of its own (<c>idrak.converted.*</c>: the key, the type, the source). Its key is the
 /// source's identity (its path, size and time of change, and a hash of its header and tensor index), the type (its name
-/// and its description's fields) and the encoder's version (the fingerprint of its code: a changed encoder never reuses a
-/// stale copy); a copy is reused only where its own key reads so and its tensors lie within its length, else it is deleted
-/// and the load converts again. Written beside its path and moved over it once complete (GgufWriter), within
-/// ComputeResources.ConvertedCacheBytes (the least recently used copies given back first: each copy's time of last access,
-/// set when it is written and each time it is reused).
+/// and its description's fields), the encoder's version (the fingerprint of its code: a changed encoder never reuses a
+/// stale copy) and the weight mix (IWeightMix.Key: a measured plan's holds its plan); a copy is reused only where its own
+/// key reads so and its tensors lie within its length, else it is deleted and the load converts again. Written beside its
+/// path and moved over it once complete (GgufWriter), within ComputeResources.ConvertedCacheBytes (the least recently used
+/// copies given back first: each copy's time of last access, set when it is written and each time it is reused).
 /// </summary>
 internal static class ConvertedCopies
 {
@@ -37,16 +37,17 @@ internal static class ConvertedCopies
 
     /// <summary>
     /// The key of a converted copy of the GGUF file <paramref name="source"/> as <paramref name="type"/>: its full path, size and
-    /// time of change, a hash of its header and tensor index, the type's name and the encoder's version.
+    /// time of change, a hash of its header and tensor index, the type's name, the encoder's version and the weight mix's key
+    /// (<paramref name="mix"/>: a measured plan's holds the plan's hash, so another plan is another copy).
     /// </summary>
-    internal static string Key(GgufFile source, IElementType type)
+    internal static string Key(GgufFile source, IElementType type, IWeightMix mix)
     {
         var info = new FileInfo(source.Path);
         var header = new byte[checked((int)source.HeaderBytes)];
         source.ReadRange(header, 0);
         string hash = Convert.ToHexString(SHA256.HashData(header));
         return string.Create(CultureInfo.InvariantCulture,
-            $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{hash}|{type.Name}|{type.Description.CpuFingerprint}|{s_quantizer.Value}");
+            $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{hash}|{type.Name}|{type.Description.CpuFingerprint}|{s_quantizer.Value}|{mix.Key}");
     }
 
     /// <summary>Where the copy of <paramref name="key"/> is kept: the source's name, the type and the key's hash.</summary>

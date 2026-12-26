@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- the measured weight plan's calibration text (WeightMixes.CalibrationText): generic everyday prose, ours to ship. -->
+    <EmbeddedResource Include="Resources\weight-calibration.en.txt" LogicalName="Idrak.weight-calibration.en.txt" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Idrak.Tests" />
     <InternalsVisibleTo Include="Idrak.Tests.Library" />
     <InternalsVisibleTo Include="Idrak.Text" />

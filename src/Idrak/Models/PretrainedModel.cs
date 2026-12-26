@@ -200,6 +200,17 @@ public sealed record PretrainedOptions
     /// </summary>
     public IElementType? Weights { get; init; }
 
+    /// <summary>
+    /// How each weight matrix takes its type from <see cref="Weights"/> (<see cref="WeightMixes"/>: every matrix the type, a
+    /// mix by the matrices' roles, a plan measured on the model within the roles' bytes, the caller's types for named
+    /// matrices or roles over any of them); null takes <see cref="WeightMixes.Default"/> (IDRAK_WEIGHT_MIX, default the
+    /// measured plan below 4 bits a value; IDRAK_WEIGHT_TYPES).
+    /// </summary>
+    public IWeightMix? WeightMix { get; init; }
+
+    // False for the measured plan's own load of the model (WeightProbe): no converted copy of it read or kept.
+    internal bool KeepsConvertedCopy { get; init; } = true;
+
     // Where given, the converted copy of a GGUF source (Weights) is written there whatever the converted copies' cache
     // holds (PretrainedModel.ConvertGguf), and no copy in the cache is read instead of the source.
     internal string? WriteConvertedTo { get; init; }
@@ -489,8 +500,10 @@ public sealed class PretrainedModel : IDisposable
     /// weight and the token table written as <paramref name="weights"/> by its type's encoder, as a load with
     /// <see cref="PretrainedOptions.Weights"/> writes them (the same bytes), every other tensor and the metadata as the
     /// source holds them, beside the copy's own keys (<c>idrak.converted.*</c>): a load of the copy, with or without the same
-    /// Weights, holds the converted load's bits without converting. The model is built on the CPU to convert it. Returns
-    /// what was written.
+    /// Weights, holds the converted load's bits without converting. The model is built on the CPU to convert it; below 4
+    /// bits a value the weight mix's plan is the one a load takes (<see cref="WeightMixes.Default"/>: the measured plan,
+    /// its probe on <see cref="Idrak.Abstraction.Device.Default"/>, every group measured unless its time is set). Returns
+    /// what was written, after what the mix did.
     /// </summary>
     /// <exception cref="InvalidOperationException">No tensor was written as the type (none whose rows are whole groups of its blocks).</exception>
     public static string ConvertGguf(string source, string destination, IElementType weights, IFamilyProvider? families = null)
@@ -502,8 +515,10 @@ public sealed class PretrainedModel : IDisposable
         {
             Device = Idrak.Abstraction.Device.Cpu, Families = families, Weights = weights, LazyLayers = false, WriteConvertedTo = Path.GetFullPath(destination),
         });
-        return model.Notes.LastOrDefault(n => n.StartsWith("converted and written", StringComparison.Ordinal))
+        string written = model.Notes.LastOrDefault(n => n.StartsWith("converted and written", StringComparison.Ordinal))
             ?? throw new InvalidOperationException($"{source}: no tensor was written as {weights.Name} (none whose rows are whole groups of its blocks), so no converted copy was written.");
+        // The weight mix's plan first (made, reused, or the roles' types and why), then the copy.
+        return string.Join('\n', [.. model.Notes.Where(n => n.StartsWith("measured weight plan", StringComparison.Ordinal) || n.StartsWith("weight mix", StringComparison.Ordinal)), written]);
     }
 
     /// <summary>
@@ -522,19 +537,28 @@ public sealed class PretrainedModel : IDisposable
         }
 
         var format = options.Format ?? FormatOf(folder, options.Families);
+        string requested = folder;
         folder = format.Prepare(folder);                            // a .gguf file: config, tokenizer and template from its metadata
 
         // A GGUF source whose weights are written as another type: its converted copy in the cache read instead where one is
-        // kept and valid (ConvertedCopies: keyed by the source's identity, the type and the encoder's version), else the
-        // copy this load makes kept there after it (ComputeResources.ConvertedCacheBytes 0: none).
+        // kept and valid (ConvertedCopies: keyed by the source's identity, the type, the encoder's version and the weight mix
+        // with its plan), else the copy this load makes kept there after it (ComputeResources.ConvertedCacheBytes 0: none).
         string? convertedKey = null, convertedPath = null, convertedReused = null;
-        if (options.Weights is { } writes && format is GgufCheckpointFormat && !options.Deferred
+        // How each matrix takes its type: a measured plan made (or read from the plans kept) before anything else is read.
+        var mix = options.Weights is null ? null : options.WeightMix ?? WeightMixes.Default;
+        var planNotes = new List<string>();
+        if (mix is WeightMixes.IPlannedMix toPlan && options.Weights is { } asked && !options.Deferred)
+        {
+            mix = toPlan.Planned(measured => WeightProbe.Plan(measured, requested, folder, format, asked, options, planNotes));
+        }
+
+        if (options.Weights is { } writes && format is GgufCheckpointFormat && !options.Deferred && options.KeepsConvertedCopy
             && (options.WriteConvertedTo is not null || ComputeResources.ConvertedCacheBytes is not 0))
         {
             string source = GgufModel.SourceOf(folder);
             using (var sourceFile = GgufFile.Open(source))
             {
-                convertedKey = ConvertedCopies.Key(sourceFile, writes);
+                convertedKey = ConvertedCopies.Key(sourceFile, writes, mix!);
             }
 
             convertedPath = options.WriteConvertedTo ?? ConvertedCopies.PathOf(source, writes, convertedKey);
@@ -564,7 +588,7 @@ public sealed class PretrainedModel : IDisposable
             architecture = fitted.ForCheckpoint(reader.Names.ToHashSet(StringComparer.Ordinal));     // the naming this checkpoint uses
         }
 
-        var notes = new List<string>();
+        var notes = new List<string>(planNotes);
         if (convertedReused is not null)
         {
             notes.Add($"converted copy reused: {convertedReused}.");
@@ -572,6 +596,8 @@ public sealed class PretrainedModel : IDisposable
 
         var spec = architecture.Spec(config, notes);
         int maxPositions = Math.Min(options.MaxPositions ?? spec.MaxPositions, spec.MaxPositions);
+        // Each matrix counted as the load holds it: the type its mix gives it (AutoWeights' placements).
+        var held = HeldWeights.For(spec, architecture, reader, options.Weights, mix);
 
         // The weight placement (plan 37, W1): on a device other than the CPU, where the layers go when the model may not fit:
         // the one handed over, else the one IDRAK_WEIGHT_PLACEMENT names (the library's placements walked here, where the
@@ -604,7 +630,7 @@ public sealed class PretrainedModel : IDisposable
             // weights are written as), so the device keeps as many experts as its room holds at their real size.
             expertRequest = AutoWeights.ExpertRequest(spec, loadContext, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
                 options.DeviceExpertBytes ?? ExpertPlacements.DefaultCacheBytes, options.ColdExpertsOnCpu ?? ExpertPlacements.DefaultColdOnCpu, options.AutoWeightsHeadroom,
-                reader, options.Weights);
+                reader, held);
             // The one handed over, else the one IDRAK_MOE_EXPERTS names (the library's placements walked here, where the
             // variable's text comes in, each placement's own name compared), else auto.
             var expertPlacement = options.ExpertPlacement;
@@ -633,7 +659,7 @@ public sealed class PretrainedModel : IDisposable
         {
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
-                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, reader, options.Weights);
+                options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, reader, held);
             request = request with
             {
                 Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging,
@@ -668,7 +694,7 @@ public sealed class PretrainedModel : IDisposable
                 // copies nothing), and where nothing fits both the load refuses before any weight is read.
                 bool layersMayMove = mayLeaveDevice && request.DeviceLayers is null;
                 int experts0 = expertPlan is { Offload: true } ? expertPlan.DeviceExperts : spec.Experts;
-                var (layerCopy, expertCopy) = AutoWeights.HostCopies(spec, reader, options.Weights, expertRequest?.ExpertLayers ?? 0);
+                var (layerCopy, expertCopy) = AutoWeights.HostCopies(spec, reader, held, expertRequest?.ExpertLayers ?? 0);
                 long LayerAt(int deviceExperts) => expertRequest is not null && deviceExperts < spec.Experts
                     ? AutoWeights.LayerBytesBeside(wholeLayerBytes, expertRequest, deviceExperts, spec.Layers) : wholeLayerBytes;
                 long DeviceBytes(int layers, int deviceExperts) => request.FixedBytes + request.WorkingBytes + layers * (LayerAt(deviceExperts) + request.LayerCacheBytes);
@@ -735,7 +761,7 @@ public sealed class PretrainedModel : IDisposable
         }
 
         var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress), Writes = options.Weights,
-            Converted = keepConverted ? [] : null };
+            Mix = mix, Converted = keepConverted ? [] : null };
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         if ((options.LazyLayers ?? WeightPlacements.DefaultLazy) && !lazy)
@@ -746,7 +772,7 @@ public sealed class PretrainedModel : IDisposable
         bool follow = placement is not null && placedRequest is not null && plan is { Stream: false } && mayLeaveDevice && !buildsOwnNetwork
             && placedRequest.DeviceLayers is null && (options.FollowMemory ?? WeightPlacements.DefaultGrow);
         var lazyReader = lazy ? format.Open(folder) : null;
-        var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) { Writes = options.Weights } : weights;
+        var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) { Writes = options.Weights, Mix = mix } : weights;
         // A layer the device cannot hold as it is built goes to the host with those after it (DecoderBuilder): the plan then
         // says the layers the device holds, and why.
         (int Layers, string Why)? fell = null;

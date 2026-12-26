@@ -407,6 +407,9 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     /// <summary>The type the stored weights are written as (<see cref="PretrainedOptions.Weights"/>), or null: kept as stored.</summary>
     public IElementType? Writes { get; init; }
 
+    /// <summary>How each weight matrix takes its type from <see cref="Writes"/> (<see cref="PretrainedOptions.WeightMix"/>), or null: the type for every one.</summary>
+    public IWeightMix? Mix { get; init; }
+
     // Where given, each stored tensor written as another type than it is stored in (Writes) is listed as it is made: its
     // stored name and the tensor holding its bytes (ConvertedCopies writes a converted copy of the checkpoint from them).
     internal List<(string Stored, Tensor Kept)>? Converted { get; init; }
@@ -588,6 +591,13 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     // (Backend.StoredFloat32).
     private Tensor? Kept(string name, IReadOnlyList<int> stored, Device device, IElementType? writes, bool weight, Device runsOn, bool inPlace = false)
     {
+        if (weight && writes is not null && Mix is { } mix && stored.Count == 2)
+        {
+            // The mix's type for this matrix, told the type its checkpoint stores it in.
+            var storedType = architecture.TensorName(name) is { } storedAs && reader.Contains(storedAs) ? reader.TypeOf(storedAs) : null;
+            writes = mix.TypeOf(WeightMatrix.Of(name, stored, storedType), writes) ?? writes;
+        }
+
         if (Deferred)
         {
             return DeferredKept(name, stored, writes, weight);

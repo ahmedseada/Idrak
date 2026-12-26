@@ -53,7 +53,13 @@ internal static class ModelChoices
           -w, --weights TYPE     every projection's weight and the token table written as TYPE by its type's encoder
                                  (a built-in type's name: q4_k, q8_0, int8, bfloat16, float8_e4m3, ...; int8 and int16
                                  rows carry a float32 scale a row; the alias's "weights"); kept as its checkpoint
-                                 stores it when not given
+                                 stores it when not given. Below 4 bits a value (q2_k, q3_k) each group of matrices
+                                 takes the type a plan measured on the model gives it, within the bytes of the roles
+                                 mix (the table and head q6_k, value, attention-output and down one step up): a load
+                                 measures it on the calibration text the library ships (weight-calibration.en.txt)
+                                 for at most 15 minutes, keeps what it measured in the cache folder and uses the roles
+                                 mix until every group is measured; the next load resumes (IDRAK_WEIGHT_MIX: measured
+                                 by default, roles or pure; IDRAK_WEIGHT_PROBE_SECONDS; idrak convert -w measures all)
         """;
 
     /// <summary>The option giving a vision family's own options, KEY=VALUE (repeatable).</summary>

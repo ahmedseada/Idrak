@@ -105,7 +105,12 @@ public static class AutoWeights
     /// layers hold.
     /// </remarks>
     public static WeightPlacementRequest PlacementRequest(DecoderSpec spec, int context, Device device, long? available, int? deviceLayers,
-        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null)
+        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null) =>
+        PlacementRequest(spec, context, device, available, deviceLayers, headroom, stored, HeldWeights.As(writes));
+
+    // PlacementRequest with each matrix counted as `held` gives it (a weight mix's type for each matrix).
+    internal static WeightPlacementRequest PlacementRequest(DecoderSpec spec, int context, Device device, long? available, int? deviceLayers,
+        double headroom, ITensorStore? stored, HeldWeights held)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(device);
@@ -116,7 +121,7 @@ public static class AutoWeights
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
         long layerCache = CacheBytes(spec, context) / Math.Max(1, spec.Layers);   // a layer's share (a linear layer keeps none)
         IReadOnlyList<StoredLayerWeights>? types = null;
-        if (stored is not null && Counted(spec, stored, writes) is { } counted)
+        if (stored is not null && Counted(spec, stored, held) is { } counted)
         {
             (types, layerBytes, fixedBytes, weights) = counted;
         }
@@ -129,7 +134,7 @@ public static class AutoWeights
     // table by type), a layer's bytes (with its vectors as float32), the fixed weights (the vocabulary's tensors and the
     // other vectors), all of it; null when the checkpoint names no tensor.
     private static (IReadOnlyList<StoredLayerWeights> Types, long LayerBytes, long FixedBytes, long Weights)? Counted(DecoderSpec spec, ITensorStore stored,
-        IElementType? writes)
+        HeldWeights held)
     {
         var types = new List<(IElementType Type, long Bytes)>();
         long vectors = 0, fixedBytes = 0;
@@ -137,12 +142,7 @@ public static class AutoWeights
         {
             int[] shape = stored.ShapeOf(name);
             long values = shape.Aggregate(1L, (a, d) => a * d);
-            var type = stored.TypeOf(name);
-            int columns = shape.Length > 0 ? shape[^1] : 1;
-            if (shape.Length >= 2 && writes?.ForRow(columns) is { } asked && asked.ByteCount(2L * columns) == 2 * asked.ByteCount(columns))
-            {
-                type = asked;                                               // held as the type the weights are written as
-            }
+            var type = held.Of(name, shape, stored.TypeOf(name));          // as the load holds it (the type it writes, or as stored)
 
             if (shape.Contains(spec.Vocabulary))
             {
@@ -191,21 +191,26 @@ public static class AutoWeights
     /// </summary>
     /// <remarks>
     /// With the checkpoint (<paramref name="stored"/>) the weights are counted as they are held, as
-    /// <see cref="PlacementRequest"/> counts them: each matrix at its stored type, or at <paramref name="writes"/>
+    /// <see cref="PlacementRequest(DecoderSpec, int, Device, long?, int?, double, ITensorStore?, IElementType?)"/> counts them: each matrix at its stored type, or at <paramref name="writes"/>
     /// (<see cref="PretrainedOptions.Weights"/>) where its rows are whole groups of that type's blocks; the vectors as float32
     /// values. An expert's bytes are then the mean of the experts' own matrices (the store's matrices of an expert's shapes,
     /// [hidden, dim] and [dim, hidden], where it holds one for every projection of every expert), else the float32 bytes
     /// scaled by what the layers' matrices take against their float32 values. Without it: float32 values.
     /// </remarks>
     public static ExpertPlacementRequest ExpertRequest(DecoderSpec spec, int context, Device device, long? available, long? cacheBytes, bool coldOnCpu,
-        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null)
+        double headroom = DefaultHeadroom, ITensorStore? stored = null, IElementType? writes = null) =>
+        ExpertRequest(spec, context, device, available, cacheBytes, coldOnCpu, headroom, stored, HeldWeights.As(writes));
+
+    // ExpertRequest with each matrix counted as `held` gives it (a weight mix's type for each matrix).
+    internal static ExpertPlacementRequest ExpertRequest(DecoderSpec spec, int context, Device device, long? available, long? cacheBytes, bool coldOnCpu,
+        double headroom, ITensorStore? stored, HeldWeights held)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(device);
         int expertLayers = Enumerable.Range(0, spec.Layers).Count(spec.IsExpertLayer);
         long expertBytes = (long)spec.Dim * spec.ExpertHidden * (spec.Gated ? 3 : 2) * sizeof(float);
         long weights = WeightBytes(spec);
-        if (stored is not null && StoredExperts(spec, stored, writes, expertLayers) is { } counted)
+        if (stored is not null && StoredExperts(spec, stored, held, expertLayers) is { } counted)
         {
             (expertBytes, weights) = counted;
         }
@@ -227,7 +232,7 @@ public static class AutoWeights
 
     // The checkpoint's weights as held (ExpertRequest's remarks): one expert's bytes and the weights' bytes in all; null when
     // the checkpoint names no matrix.
-    private static (long ExpertBytes, long Weights)? StoredExperts(DecoderSpec spec, ITensorStore stored, IElementType? writes, int expertLayers)
+    private static (long ExpertBytes, long Weights)? StoredExperts(DecoderSpec spec, ITensorStore stored, HeldWeights held, int expertLayers)
     {
         long weights = 0, matrixBytes = 0, matrixValues = 0, expertMatrixBytes = 0, expertMatrices = 0;
         int dim = spec.Dim, hidden = spec.ExpertHidden;
@@ -241,12 +246,7 @@ public static class AutoWeights
                 continue;
             }
 
-            var type = stored.TypeOf(name);
-            if (writes?.ForRow(shape[^1]) is { } asked && asked.ByteCount(2L * shape[^1]) == 2 * asked.ByteCount(shape[^1]))
-            {
-                type = asked;                                              // held as the type the weights are written as
-            }
-
+            var type = held.Of(name, shape, stored.TypeOf(name));          // as the load holds it (the type it writes, or as stored)
             long bytes = type.ByteCount(values);
             weights += bytes;
             matrixBytes += bytes;
@@ -275,7 +275,11 @@ public static class AutoWeights
     // products do not read in place, a store that does not map it, ComputeResources.MapWeights off), and the vectors
     // (float32 values); the vocabulary's tensors stay with the device. An expert's matrices are those of its shapes, as
     // StoredExperts counts them.
-    internal static (long Layer, long Expert) HostCopies(DecoderSpec spec, ITensorStore stored, IElementType? writes, int expertLayers)
+    internal static (long Layer, long Expert) HostCopies(DecoderSpec spec, ITensorStore stored, IElementType? writes, int expertLayers) =>
+        HostCopies(spec, stored, HeldWeights.As(writes), expertLayers);
+
+    // HostCopies with each matrix counted as `held` gives it (a weight mix's type for each matrix).
+    internal static (long Layer, long Expert) HostCopies(DecoderSpec spec, ITensorStore stored, HeldWeights held, int expertLayers)
     {
         long layerBytes = 0, expertBytes = 0;
         int dim = spec.Dim, hidden = spec.ExpertHidden;
@@ -295,15 +299,15 @@ public static class AutoWeights
             }
 
             var type = stored.TypeOf(name);
-            var held = writes?.ForRow(shape[^1]) is { } asked && asked.ByteCount(2L * shape[^1]) == 2 * asked.ByteCount(shape[^1]) ? asked : type;
-            bool inPlace = ComputeResources.MapWeights && held.Description == type.Description && Idrak.Abstraction.Devices.Cpu.CpuBackend.ReadsInPlace(held, shape[^1])
+            var heldAs = held.Of(name, shape, type);
+            bool inPlace = ComputeResources.MapWeights && heldAs.Description == type.Description && Idrak.Abstraction.Devices.Cpu.CpuBackend.ReadsInPlace(heldAs, shape[^1])
                 && stored.CanMapStored(name);
             if (inPlace)
             {
                 continue;
             }
 
-            long bytes = held.ByteCount(values);
+            long bytes = heldAs.ByteCount(values);
             bool expert = spec.Experts > 0 && shape.Length == 2 && (shape[0] == hidden && shape[1] == dim || shape[0] == dim && shape[1] == hidden);
             (layerBytes, expertBytes) = expert ? (layerBytes, expertBytes + bytes) : (layerBytes + bytes, expertBytes);
         }
@@ -350,4 +354,104 @@ public static class AutoWeights
 
     /// <summary>Bytes as gigabytes with one decimal ("8.1 GB", invariant culture).</summary>
     public static string Gigabytes(long bytes) => (bytes / 1e9).ToString("F1", CultureInfo.InvariantCulture) + " GB";
+}
+
+// The type a load holds each stored matrix in (what AutoWeights counts): the type its weights are written as
+// (PretrainedOptions.Weights), as a weight mix gives it for the matrix (its name in the description, found from the
+// store's name through the architecture), as that type gives itself for the matrix's rows where they are whole groups of
+// its blocks; else the matrix's stored type. A vector (a norm, a bias) is counted as stored.
+internal sealed class HeldWeights
+{
+    private readonly IElementType? _writes;
+    private readonly IWeightMix? _mix;
+    private readonly (string Stored, string Name)[] _names;                // sorted by the store's name (ordinal)
+
+    private HeldWeights(IElementType? writes, IWeightMix? mix, (string Stored, string Name)[] names) => (_writes, _mix, _names) = (writes, mix, names);
+
+    // Every matrix as `writes` (no mix).
+    internal static HeldWeights As(IElementType? writes) => new(writes, null, []);
+
+    // Every matrix as `mix` gives it from `writes`: the store's names of the description's matrices (the table, the head,
+    // each layer's attention, feed-forward, shared and routed experts' and linear mixer's projections) through `architecture`.
+    internal static HeldWeights For(DecoderSpec spec, IPretrainedArchitecture architecture, ITensorStore store, IElementType? writes, IWeightMix? mix)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(architecture);
+        ArgumentNullException.ThrowIfNull(store);
+        if (writes is null || mix is null or WeightMixes.PureMix)
+        {
+            return As(writes);
+        }
+
+        string[] parts = ["attn.q", "attn.k", "attn.v", "attn.o", "attn.gate", "mlp.gate", "mlp.up", "mlp.down", "mlp.shared.gate", "mlp.shared.up", "mlp.shared.down",
+            "mixer.in_proj", "mixer.q_proj", "mixer.k_proj", "mixer.v_proj", "mixer.out_proj", "mixer.gate_proj", "mixer.beta_proj", "mixer.z_proj"];
+        string[] expertParts = ["gate", "up", "down"];
+        var names = new List<(string, string)>();
+        void Add(string name)
+        {
+            if (architecture.TensorName($"{name}.weight") is { } storedName && store.Contains(storedName))
+            {
+                names.Add((storedName, name));
+            }
+        }
+
+        Add("embed");
+        Add("head");
+        for (int i = 0; i < spec.Layers; i++)
+        {
+            foreach (string part in parts)
+            {
+                Add(string.Create(CultureInfo.InvariantCulture, $"layers.{i}.{part}"));
+            }
+
+            for (int j = 0; j < spec.Experts; j++)
+            {
+                foreach (string part in expertParts)
+                {
+                    Add(string.Create(CultureInfo.InvariantCulture, $"layers.{i}.mlp.experts.{j}.{part}"));
+                }
+            }
+        }
+
+        var sorted = names.ToArray();
+        Array.Sort(sorted, (a, b) => string.CompareOrdinal(a.Item1, b.Item1));
+        return new HeldWeights(writes, mix, sorted);
+    }
+
+    // The type the stored tensor `name` [shape], stored as `stored`, is held in.
+    internal IElementType Of(string name, int[] shape, IElementType stored)
+    {
+        if (_writes is null || shape.Length < 2)
+        {
+            return stored;
+        }
+
+        var asked = _writes;
+        if (_mix is not null && shape.Length == 2 && NameOf(name) is { } described)
+        {
+            asked = _mix.TypeOf(WeightMatrix.Of(described, shape, stored), _writes) ?? _writes;
+        }
+
+        int columns = shape[^1];
+        return asked.ForRow(columns) is { } fitted && fitted.ByteCount(2L * columns) == 2 * fitted.ByteCount(columns) ? fitted : stored;
+    }
+
+    // The description's name of the store's `name`, or null (a tensor the description does not name as a matrix).
+    private string? NameOf(string name)
+    {
+        int lo = 0, hi = _names.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            int order = string.CompareOrdinal(_names[mid].Stored, name);
+            if (order == 0)
+            {
+                return _names[mid].Name;
+            }
+
+            (lo, hi) = order < 0 ? (mid + 1, hi) : (lo, mid);
+        }
+
+        return null;
+    }
 }
