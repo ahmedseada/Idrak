@@ -32,12 +32,86 @@ internal abstract partial class Tests
 
     internal static readonly (string Name, Action<Device> Run)[] BertGroup =
     [
+        ("placement: an encoder whose weights do not fit the device's room is built on the CPU, said in its notes, its hidden states the CPU's (HostWhenShort false: built on the device and failing as before); one on the device under a limit its whole batch does not fit encodes in halves, the vectors the unlimited encoding's within float rounding", EncoderPlacedWhereItFits),
         ("engine: post-norm block: TransformerEncoderLayer with NormPlacement.After equals its own sublayers composed as LayerNorm(x + Attention(x)), then LayerNorm(x + FeedForward(x)) (tanh GELU fused, and an exact GELU), in inference and with the gradient recorded (every parameter gets a gradient); cached steps equal the whole causal sequence; Before stays the default and the earlier overloads' bits; the layer description and the network builder carry \"norms\": \"after\" both ways; an undefined placement and unknown norms are refused naming the setting", PostNormBlock),
         ("plugins: bert: the tiny checkpoint read as BertForMaskedLM, BertModel and BertForSequenceClassification (each by its own name, through the families handed over) gives transformers' hidden states, pooled output, masked-LM logits and classification logits within 1e-4 for three single texts and a padded batch of pairs with token types, in inference and with the gradient recorded; the folder's WordPiece tokenizer gives transformers' ids and type ids", BertMatchesTransformers),
         ("bert real: (the owner's: make_tiny_bert.py --real first) google-bert/bert-base-uncased and aubmindlab/bert-base-arabertv02 from the cache give transformers' ids, hidden states and pooled output within 2e-3 and the masked-LM logits of each [MASK] at transformers' 32 best tokens, the best the same", BertReal),
     ];
 
     internal static readonly string[] BertCases = ["single0", "single1", "single2", "batch"];
+
+    internal static void EncoderPlacedWhereItFits(Device device)
+    {
+        var target = PlacementDevice(device);
+        string folder = BertFolder();
+        long? limit = ComputeResources.GpuMemoryLimit;
+        var families = Idrak.Text.Plugins.BuiltInFamilies.All;
+        string[] texts = ["the quarterly report", "a letter about the delivery dates", "the network upgrade this weekend", "minutes of the meeting",
+            "the newsletter's awards", "thank you for your letter", "the office opening", "revenue growth in services"];
+        float[] Hidden(PretrainedEncoderModel model)
+        {
+            using var noGrad = Autograd.NoGrad();
+            using var ids = Tensor.From([2f, 7f, 11f, 3f], [1, 4], model.Device);
+            using var hidden = model.Hidden(ids);
+            return hidden.ToArray();
+        }
+
+        try
+        {
+            float[] onCpu;
+            float[][] unlimited;
+            using (var cpu = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = Device.Cpu, Families = families }))
+            {
+                onCpu = Hidden(cpu);
+            }
+
+            using (var whole = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = target, Families = families }))
+            {
+                Check(whole.Device == target && !whole.Notes.Any(n => n.StartsWith("placement:", StringComparison.Ordinal)), $"with room, the encoder on {whole.Device}");
+                unlimited = new TextEncoder(whole.Encoder, whole.Tokenizer!, 32, padId: 0).Encode(texts, 8);
+
+                // Under a limit its weights fit but a batch of eight does not: halves, then single texts; the same vectors.
+                target.Backend.ReleaseCachedMemory();
+                ComputeResources.ResetPeakMemoryUsage(target);
+                long weights = target.Backend.GetMemoryUsage().InUse;
+                _ = new TextEncoder(whole.Encoder, whole.Tokenizer!, 32, padId: 0).Encode([texts[0]], 1);
+                long one = Math.Max(1, target.Backend.GetMemoryUsage().Peak - weights);
+                target.Backend.ReleaseCachedMemory();
+                ComputeResources.GpuMemoryLimit = weights + one * 2;
+                var halved = new TextEncoder(whole.Encoder, whole.Tokenizer!, 32, padId: 0).Encode(texts, 8);
+                ComputeResources.GpuMemoryLimit = limit;
+                Check(halved.Length == unlimited.Length, "every text encoded in halves");
+                AssertClose([.. unlimited.SelectMany(v => v)], [.. halved.SelectMany(v => v)], 1e-5f,
+                    $"encoded in halves under a limit {one} bytes a text past its weights: the unlimited vectors (other batches pad otherwise)");
+            }
+
+            // A device with no room: the encoder on the CPU, said, its hidden states the CPU's; asked to stay, it fails.
+            ComputeResources.GpuMemoryLimit = 1024;
+            using (var placed = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = target, Families = families }))
+            {
+                Check(placed.Device == Device.Cpu && placed.Notes.Any(n => n.StartsWith("placement: the encoder on the CPU", StringComparison.Ordinal))
+                      && Hidden(placed).AsSpan().SequenceEqual(onCpu),
+                    $"no room: on {placed.Device}; {string.Join(" | ", placed.Notes)}");
+            }
+
+            bool refused = false;
+            try
+            {
+                using var stays = PretrainedEncoderModel.Load(folder, new PretrainedEncoderOptions { Device = target, Families = families, HostWhenShort = false });
+            }
+            catch (ResourceLimitExceededException)
+            {
+                refused = true;
+            }
+
+            Check(refused, "HostWhenShort false: the encoder built on the device, failing for want of room");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 
     internal static string BertData(string relative) => TestData(Path.Combine("plugins", "bert", relative));
 

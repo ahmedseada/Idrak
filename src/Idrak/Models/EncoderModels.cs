@@ -348,12 +348,70 @@ public sealed record PretrainedEncoderOptions
     /// <c>BuiltInFamilies.All</c>); null: none, and the load is refused naming the checkpoint's name.
     /// </summary>
     public IFamilyProvider? Families { get; init; }
+
+    /// <summary>
+    /// Whether a model whose weights do not fit the device's room is built on the CPU instead, wholly, said in its notes
+    /// (and one that runs out of the device's memory part way through its build built again there): null (the default)
+    /// unless IDRAK_WEIGHT_PLACEMENT names every weight on the device (<see cref="WeightPlacements.AllOnDevice"/>); false:
+    /// built on the device asked, a model that does not fit failing as it did.
+    /// </summary>
+    public bool? HostWhenShort { get; init; }
 }
 
 // What both loaders read first: the folder prepared by its checkpoint format (the library's that opens it), its config.json
 // and architecture name; and the family stating that name.
 internal static class EncoderCheckpoints
 {
+    /// <summary>
+    /// The network <paramref name="build"/> makes on the device it is handed: <paramref name="asked"/> where the store's
+    /// weights (read as float32, as the families build them) and a headroom of them (<see cref="AutoWeights.DefaultHeadroom"/>)
+    /// fit the room the device has now, else the CPU, said in <paramref name="notes"/>; a build on the device that runs out
+    /// of its memory part way (each family gives back what it built) is built again on the CPU, said too. With
+    /// <paramref name="hostWhenShort"/> false (or, when null, IDRAK_WEIGHT_PLACEMENT naming every weight on the device),
+    /// on the device asked whatever its room.
+    /// </summary>
+    public static T Placed<T>(Device asked, Idrak.Abstraction.Formats.ITensorStore store, bool? hostWhenShort, List<string> notes, string what,
+        Func<Device, T> build)
+    {
+        bool may = hostWhenShort ?? !string.Equals(Environment.GetEnvironmentVariable(WeightPlacements.PlacementVariable)?.Trim(), WeightPlacements.AllOnDevice,
+            StringComparison.OrdinalIgnoreCase);
+        if (!may || asked.Type == DeviceType.Cpu)
+        {
+            return build(asked);
+        }
+
+        long bytes = 0;
+        foreach (string name in store.Names)
+        {
+            long count = 1;
+            foreach (int dimension in store.ShapeOf(name))
+            {
+                count *= dimension;
+            }
+
+            bytes += count * sizeof(float);
+        }
+
+        long need = bytes + (long)(bytes * AutoWeights.DefaultHeadroom);
+        if (asked.Backend.AvailableMemory() is { } room && need > room)
+        {
+            notes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"placement: the {what} on the CPU: its {bytes / 1e6:F0} MB of weights and their headroom ({need / 1e6:F0} MB) do not fit the {room / 1e6:F0} MB {asked} has free"));
+            return build(Device.Cpu);
+        }
+
+        try
+        {
+            return build(asked);
+        }
+        catch (ResourceLimitExceededException e)
+        {
+            asked.Backend.ReleaseCachedMemory();
+            notes.Add($"placement: the {what} on the CPU: it did not fit {asked} as it was built ({e.Message})");
+            return build(Device.Cpu);
+        }
+    }
+
     public static (string Folder, JsonObject Config, string Name, ICheckpointFormat Format) Read(string folder, string? architecture, IFamilyProvider? families)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
@@ -440,17 +498,20 @@ public sealed class PretrainedEncoderModel : IDisposable
         IReadOnlyList<EncoderHead> heads;
         using (var reader = format.Open(prepared))
         {
-            var checkpoint = new PretrainedCheckpoint(name, config, reader, prepared, options.Device ?? Device.Default, notes);
-            encoder = family.Build(checkpoint) ?? throw new InvalidOperationException($"The encoder family '{name}' built no encoder.");
-            try
+            (encoder, heads) = EncoderCheckpoints.Placed(options.Device ?? Device.Default, reader, options.HostWhenShort, notes, "encoder", device =>
             {
-                heads = family.Heads(checkpoint, encoder);
-            }
-            catch
-            {
-                encoder.Dispose();
-                throw;
-            }
+                var checkpoint = new PretrainedCheckpoint(name, config, reader, prepared, device, notes);
+                var built = family.Build(checkpoint) ?? throw new InvalidOperationException($"The encoder family '{name}' built no encoder.");
+                try
+                {
+                    return (built, family.Heads(checkpoint, built));
+                }
+                catch
+                {
+                    built.Dispose();
+                    throw;
+                }
+            });
         }
 
         // By kind, in the checkpoint's order (a later head of a kind over an earlier one): a few, walked.
@@ -541,8 +602,9 @@ public sealed class PretrainedSeq2SeqModel : IDisposable
         ISeq2SeqModel model;
         using (var reader = format.Open(prepared))
         {
-            model = family.Build(new PretrainedCheckpoint(name, config, reader, prepared, options.Device ?? Device.Default, notes))
-                    ?? throw new InvalidOperationException($"The encoder-decoder family '{name}' built no model.");
+            model = EncoderCheckpoints.Placed(options.Device ?? Device.Default, reader, options.HostWhenShort, notes, "encoder-decoder", device =>
+                family.Build(new PretrainedCheckpoint(name, config, reader, prepared, device, notes))
+                    ?? throw new InvalidOperationException($"The encoder-decoder family '{name}' built no model."));
         }
 
         var tokenizer = PretrainedTokenizers.TryLoad(prepared, options.Tokenizer);

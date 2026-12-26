@@ -119,7 +119,10 @@ public sealed class TextEncoder : IEmbedder
     /// <summary>The vector of one text.</summary>
     public float[] Encode(string text) => Encode([text])[0];
 
-    /// <summary>The vectors of several texts, computed in batches of <paramref name="batchSize"/>.</summary>
+    /// <summary>
+    /// The vectors of several texts, computed in batches of <paramref name="batchSize"/>: a batch that does not fit the
+    /// device's memory is halved and computed again (down to one text), the same vectors.
+    /// </summary>
     public float[][] Encode(IReadOnlyList<string> texts, int batchSize = 256)
     {
         var result = new float[texts.Count][];
@@ -130,6 +133,28 @@ public sealed class TextEncoder : IEmbedder
             for (int start = 0; start < texts.Count; start += batchSize)
             {
                 int count = Math.Min(batchSize, texts.Count - start);
+                if (EncodeBatch(texts, start, count, result) is false)
+                {
+                    batchSize = Math.Max(1, count / 2);                      // short of the device's memory: smaller batches
+                    start -= batchSize;
+                }
+            }
+        }
+        finally
+        {
+            Model.Train(wasTraining);
+        }
+
+        return result;
+    }
+
+    // Texts [start, start + count) into `result`; false where the batch ran out of the device's memory (more than one text:
+    // the caller halves it).
+    private bool EncodeBatch(IReadOnlyList<string> texts, int start, int count, float[][] result)
+    {
+        try
+        {
+            {
                 using var noGrad = Autograd.NoGrad();
                 using var scope = new TensorScope();
                 // The batch is downloaded once into a pooled buffer (returned in finally) and each vector copied out of it.
@@ -149,13 +174,14 @@ public sealed class TextEncoder : IEmbedder
                     ArrayPool<float>.Shared.Return(flat);
                 }
             }
-        }
-        finally
-        {
-            Model.Train(wasTraining);
-        }
 
-        return result;
+            return true;
+        }
+        catch (ResourceLimitExceededException) when (count > 1)
+        {
+            Device.Backend.ReleaseCachedMemory();
+            return false;
+        }
     }
 
     /// <summary>
