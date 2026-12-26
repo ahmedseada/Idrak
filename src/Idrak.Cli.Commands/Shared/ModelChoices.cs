@@ -328,7 +328,7 @@ internal static class ModelChoices
     /// Loads a pretrained language model on <paramref name="device"/> (default: the command's device), with a progress line
     /// while it loads.
     /// </summary>
-    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null)
+    public static PretrainedModel Load(CommandContext context, ModelChoice choice, Device? device = null, int? placementContext = null)
     {
         device ??= context.Device;
         string folder = Resolve(context, choice.Model);
@@ -349,7 +349,7 @@ internal static class ModelChoices
                 ModelParts = [Idrak.Audio.Plugins.BuiltInAudioFamilies.ModelPart],
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
-                AutoWeightsContext = choice.Context ?? DefaultContext,
+                AutoWeightsContext = choice.Context ?? placementContext ?? DefaultContext,   // the positions the run's caches hold (score: a window's)
                 AutoWeightsCacheLayout = CacheLayout(choice),                 // the cache the run generates with (--kv, else the default)
                 DeviceLayers = choice.DeviceLayers,
                 ExpertPlacement = choice.MoeExperts,

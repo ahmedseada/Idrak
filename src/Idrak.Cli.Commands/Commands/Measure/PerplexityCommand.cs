@@ -60,9 +60,11 @@ internal sealed class PerplexityCommand : Command
         }
 
         var choice = ModelChoices.Choose(context, modelName);
-        using var model = ModelChoices.Load(context, choice);
+        // A window's cache is all a score holds (each window starts afresh): the placement keeps room for that many positions
+        // (the window asked, else the default's most), not a generation's context.
+        using var model = ModelChoices.Load(context, choice, placementContext: Math.Max(2, context.IntOption("--window", DefaultWindow)));
         var tokenizer = model.Tokenizer ?? throw new InvalidOperationException($"{choice.Model} has no tokenizer (tokenizer.json).");
-        int window = context.IntOption("--window", Math.Min(model.MaxPositions, 1024));
+        int window = context.IntOption("--window", Math.Min(model.MaxPositions, DefaultWindow));
         if (window < 2 || window > model.MaxPositions)
         {
             throw new UsageException($"--window needs 2 to {model.MaxPositions} tokens (the model's context), not {window}.");
@@ -128,6 +130,9 @@ internal sealed class PerplexityCommand : Command
 
     /// <summary>The outcome of <see cref="Measure"/>.</summary>
     internal sealed record Result(double Perplexity, double MeanNll, int Scored, int Windows, double Seconds);
+
+    // The tokens a window holds when --window is not given: the model's context, at most this.
+    private const int DefaultWindow = 1024;
 
     /// <summary>
     /// Scores <paramref name="ids"/> in windows: every position predicts the next token from the window so far, the
