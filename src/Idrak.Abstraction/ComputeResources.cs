@@ -541,8 +541,9 @@ public static class ComputeResources
     /// whatever their distribution), and once every candidate's interval puts it inside the 3 % tie band of the fastest
     /// or outside it, whatever the others' medians within theirs, its rounds stop. A head to head stops once every other
     /// lane is slower than the leader at this confidence. A quiet measurement settles in a few rounds and a noisy one
-    /// takes more. The fewest rounds that can settle follow from the confidence. 0.9 by default; IDRAK_TUNE_CONFIDENCE
-    /// sets it; 1 takes every round.
+    /// takes more. The fewest rounds that can settle follow from the confidence. 0.8 by default (against 0.9, it shortens
+    /// a first run's measurements with the tuned runs' speed the same, measured on models of three sizes);
+    /// IDRAK_TUNE_CONFIDENCE sets it; 1 takes every round.
     /// </summary>
     public static double TuningConfidence
     {
@@ -722,7 +723,7 @@ public static class ComputeResources
 
     private static TimeSpan s_tuningBudget = TimeSpan.FromMilliseconds(EnvironmentDouble("IDRAK_TUNE_BUDGET_MS") is { } budget && budget > 0 ? budget : 500);
 
-    private static double s_tuningConfidence = EnvironmentDouble("IDRAK_TUNE_CONFIDENCE") is { } confidence && confidence > 0 && confidence <= 1 ? confidence : 0.9;
+    private static double s_tuningConfidence = EnvironmentDouble("IDRAK_TUNE_CONFIDENCE") is { } confidence && confidence > 0 && confidence <= 1 ? confidence : 0.8;
 
     private static double s_tuningRoundsShare = EnvironmentDouble("IDRAK_TUNE_ROUNDS_SHARE") is { } roundsShare && roundsShare >= 0 && !double.IsPositiveInfinity(roundsShare) ? roundsShare : 4;
 

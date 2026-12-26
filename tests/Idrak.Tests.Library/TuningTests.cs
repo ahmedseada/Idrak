@@ -854,7 +854,7 @@ internal abstract partial class Tests
         TuneTiming.HeadToHead([0, 1], _ => { calls++; return 1f; }, stop: new TuneRounds(0.9, 0));
         Check(calls == 2 * TuneTiming.Rounds, $"equal lanes: every round ({calls} timings)");
 
-        // The settings: 0.9 and four budgets by default; out of range refused.
+        // The settings: 0.8 and four budgets by default; out of range refused.
         Check(ComputeResources.TuningConfidence is > 0 and <= 1 && ComputeResources.TuningRoundsShare >= 0, "the settings in range");
         var (confidence, share) = (ComputeResources.TuningConfidence, ComputeResources.TuningRoundsShare);
         try

@@ -170,6 +170,6 @@ internal sealed class TuneRounds
         ? string.Create(CultureInfo.InvariantCulture, $"(the rounds' share of the budget, {_capMs:F0} ms, reached)")
         : string.Create(CultureInfo.InvariantCulture, $"(settled at {_confidence:0.###})");
 
-    /// <summary>Each phase's rounds, for the log ("rounds: pairs 6 of 24 (settled at 0.9), head to head 10 of 24 (settled at 0.9)"); empty before any.</summary>
+    /// <summary>Each phase's rounds, for the log ("rounds: pairs 6 of 24 (settled at 0.8), head to head 10 of 24 (settled at 0.8)"); empty before any.</summary>
     internal string Said => _said.Count == 0 ? "" : "rounds: " + string.Join(", ", _said);
 }
