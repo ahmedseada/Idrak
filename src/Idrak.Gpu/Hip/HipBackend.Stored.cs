@@ -6,8 +6,9 @@ using Idrak.Gpu.Cuda;
 namespace Idrak.Gpu.Hip;
 
 // The key/value caches of stored rows (KeyValueLayouts.Stored, IStoredKeyValueBackend) on HIP's own GCN kernels
-// (GcnKernels.Stored.cs): rows of bfloat16 values two a word and rows of int8 codes after their float32 scale, told from
-// the row type's description (PtxKernels.StoredReadOf; float16 rows are the float16 cache's own, HipBackend.Half.cs: where
+// (GcnKernels.Stored.cs): rows of bfloat16 values two a word and rows of int8 codes after their float32 scale (one a row,
+// or one a group of 4 to 32 of their values: the _s8g kernels), told from the row type's description
+// (PtxKernels.StoredReadOf; float16 rows are the float16 cache's own, HipBackend.Half.cs: where
 // HIP holds a float16 cache it never makes such rows, and where it does not its stored rows would have the same limits).
 // Each way has its write, rounding each row once bit for bit as KeyValueLayouts.RoundRows does, and its span kernel
 // (attention_spans_sb, attention_spans_s8), which every attention over such a cache runs, reading the rows as stored and
@@ -18,18 +19,21 @@ namespace Idrak.Gpu.Hip;
 // cache, itself (norm_rope_heads_sb, _s8, _h: NormRopeCache), each row rounded as the write rounds it.
 internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
 {
-    // The kernels of rows read as `read` and their row's words for head size `dim`, or null for rows no kernel here reads.
-    private static (GcnKernelRef Write, GcnKernelRef Spans, int Words)? StoredForm(PtxKernels.StoredRead read, int dim) => read switch
+    // The kernels of rows read as `read` (int8 rows' `scales`) and their row's words for head size `dim`, or null for rows
+    // no kernel here reads (float16 scales among them).
+    private static (GcnKernelRef Write, GcnKernelRef Spans, int Words)? StoredForm(PtxKernels.StoredRead read, PtxKernels.CodeScales scales, int dim) => read switch
     {
         PtxKernels.StoredRead.Brain16 => (Kernel.KvWriteSb, Kernel.AttentionSpansSb, dim / 2),
-        PtxKernels.StoredRead.Codes8 => (Kernel.KvWriteS8, Kernel.AttentionSpansS8, 1 + dim / 4),
+        PtxKernels.StoredRead.Codes8 when scales == PtxKernels.CodeScales.Row => (Kernel.KvWriteS8, Kernel.AttentionSpansS8, 1 + dim / 4),
+        PtxKernels.StoredRead.Codes8 when !scales.Half && scales.Group >= 4 => (Kernel.KvWriteS8g, Kernel.AttentionSpansS8g, scales.RowBytes(dim) / 4),
         _ => null,
     };
 
     // norm_rope_heads' kernel for the keys and values it writes and the row's words it takes as its stride
     // (NormRopeHeadsKernel): float32 words (no cache, or one of `stride` floats a row); the float16 cache (an untyped cache
     // of rows of cols / 2 words, norm_rope_heads_h); typed keys and values of rows of cols values of bfloat16
-    // (norm_rope_heads_sb, cols / 2 words) or of int8 codes after their scale (norm_rope_heads_s8, 1 + cols / 4), the row
+    // (norm_rope_heads_sb, cols / 2 words) or of int8 codes after their scale (norm_rope_heads_s8, 1 + cols / 4; after a
+    // scale a group of their values, norm_rope_heads_s8g, the groups' and cols / 4 words), the row
     // types this backend's caches hold. Null where no kernel here writes the cache (another stored type, mixed types, a head
     // past AttentionMaxDim, a block without the staged kernels' LDS: the device's reported limit), so the caller rounds the
     // rows with the layout's write after the float32 pass.
@@ -43,22 +47,25 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
 
         (GcnKernelRef Kernel, int Words)? form = !typed ? (Kernel.NormRopeHeadsH, stride)
             : position is null || !yk.Typed || !yv.Typed || !Equals(yk.Type.Description, yv.Type.Description) || stride != cols ? null
-            : PtxKernels.StoredReadOf(yk.Type.Description) switch
+            : PtxKernels.StoredReadOf(yk.Type.Description, out var scales) switch
             {
                 PtxKernels.StoredRead.Brain16 when cols % 2 == 0 => (Kernel.NormRopeHeadsSb, cols / 2),
-                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 => (Kernel.NormRopeHeadsS8, 1 + cols / 4),
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 && scales == PtxKernels.CodeScales.Row => (Kernel.NormRopeHeadsS8, 1 + cols / 4),
+                PtxKernels.StoredRead.Codes8 when cols % 4 == 0 && !scales.Half && scales.Group >= 4 => (Kernel.NormRopeHeadsS8g, scales.RowBytes(cols) / 4),
                 _ => null,
             };
         return form is { } f && cols <= GcnKernels.AttentionMaxDim
-                             && GcnKernels.NormRopeStagedLdsBytes(f.Kernel == Kernel.NormRopeHeadsS8) <= DeviceLimits.SharedMemoryPerBlock ? f : null;
+                             && GcnKernels.NormRopeStagedLdsBytes(f.Kernel == Kernel.NormRopeHeadsS8 || f.Kernel == Kernel.NormRopeHeadsS8g) <= DeviceLimits.SharedMemoryPerBlock
+            ? f : null;
     }
 
-    // Why rows of `row` (read as `read`) of head size `dim` would not be held here, or null where they would.
-    private string? StoredRefusal(IElementType row, PtxKernels.StoredRead read, int dim)
+    // Why rows of `row` (read as `read`, int8 rows' `scales`) of head size `dim` would not be held here, or null where they would.
+    private string? StoredRefusal(IElementType row, PtxKernels.StoredRead read, PtxKernels.CodeScales scales, int dim)
     {
-        if (StoredForm(read, dim) is not var (write, spans, _))
+        if (StoredForm(read, scales, dim) is not var (write, spans, _))
         {
-            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scale (float16 rows are the float16 cache's own), not {row.Name}";
+            return $"{Name}'s kernels read cache rows of bfloat16 values and of int8 codes after their float32 scales (one a row, or one a group of 4 to 32 values; "
+                   + $"float16 rows are the float16 cache's own), not {row.Name}";
         }
 
         bool codes = read == PtxKernels.StoredRead.Codes8;
@@ -80,19 +87,20 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
     private (GcnKernelRef Write, GcnKernelRef Spans, int Words) StoredFits(IElementType row, int dim)
     {
         ArgumentNullException.ThrowIfNull(row);
-        var read = PtxKernels.StoredReadOf(row.Description);
-        if (StoredRefusal(row, read, dim) is { } why)
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        if (StoredRefusal(row, read, scales, dim) is { } why)
         {
             throw new NotSupportedException($"A key/value cache of {row.Name} of head size {dim} has no kernels on {Name}: {why}.");
         }
 
-        return StoredForm(read, dim)!.Value;
+        return StoredForm(read, scales, dim)!.Value;
     }
 
     string? IStoredKeyValueBackend.WhyNoStoredKeyValues(IElementType row, int dim, long bytes)
     {
         ArgumentNullException.ThrowIfNull(row);
-        return StoredRefusal(row, PtxKernels.StoredReadOf(row.Description), dim)
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        return StoredRefusal(row, read, scales, dim)
                ?? (bytes >= 4 * GcnKernels.ShapeMostElements
                    ? $"its {bytes:N0} bytes a layer's keys pass the {4 * GcnKernels.ShapeMostElements:N0} bytes {Name}'s cache kernels of {row.Name} index (32-bit offsets)"
                    : null);
@@ -114,7 +122,7 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
                                             + $"the 32-bit offsets of {Name}'s kernels.");
         }
 
-        if (write == Kernel.KvWriteS8)
+        if (write == Kernel.KvWriteS8 || write == Kernel.KvWriteS8g)
         {
             // A block a row: the keys' rows, then the values'.
             LaunchRows(f, (int)(2 * rows), dim, Cost(f.Name).Flops, P(keys), P(values), P(cacheKeys), P(cacheValues), P(position), U((int)rows), U(steps), U(capacity),
@@ -142,7 +150,7 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
     }
 
     // Attention over a cache of stored rows causal from the position, a query head a cache row (a prompt's rows, or a
-    // decoding step's): R rows of a head a block sharing each tile of the rows as stored (attention_tiled_r{R}_sb, _s8),
+    // decoding step's): R rows of a head a block sharing each tile of the rows as stored (attention_tiled_r{R}_sb, _s8, _s8g),
     // or the span kernel, a block a row, as the lane says (PromptLane over the rows' form: measured, or
     // IDRAK_HIP_ATTENTION_ROWS's; the formula's the tiled kernel only where one split takes the keys). False where the span
     // kernel is the lane or no tiled kernel takes the shape (IDRAK_HIP_HIDE's attention.tiled.stored among them): the
@@ -150,7 +158,8 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
     private bool TiledStored(SpansLane spans, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rows, int steps, int capacity,
         int dim, float scale, AttentionVariant variant)
     {
-        var cache = spans.Kernel == Kernel.AttentionSpansS8 ? GcnKernels.AttentionCache.Codes8 : GcnKernels.AttentionCache.Brain16;
+        var cache = spans.Kernel == Kernel.AttentionSpansS8 ? GcnKernels.AttentionCache.Codes8
+            : spans.Kernel == Kernel.AttentionSpansS8g ? GcnKernels.AttentionCache.Codes8Groups : GcnKernels.AttentionCache.Brain16;
         Span<int> lanes = stackalloc int[2 * GcnKernels.AttentionTiledRows.Length + 1];
         int offered = OfferedLanes(cache, heads, rows, steps, capacity, dim, lanes);
         if (offered == 0 || lanes[offered - 1] < 2)
@@ -164,7 +173,8 @@ internal sealed unsafe partial class HipBackend : IStoredKeyValueBackend
             return false;
         }
 
-        LaunchTiled(tiled, lane, q, keys, values, position, y, null, heads, rows, steps, capacity, dim, scale, variant);
+        LaunchTiled(tiled, lane, q, keys, values, position, y, null, heads, rows, steps, capacity, dim, scale, variant,
+            cache == GcnKernels.AttentionCache.Codes8Groups ? spans.Words : 0);
         return true;
     }
 

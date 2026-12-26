@@ -38,6 +38,10 @@ namespace Idrak.Gpu.Hip;
 // the dot products, a key's score its scale times the dot of its codes, a value's weight staged as its weight times its
 // scale, 0 past the row's range). Their sums are attention_spans_sb's and _s8's in order, so causal from the position
 // without a window their rows are those span kernels' bits. Heads even (bfloat16) or a multiple of 4 (int8).
+// attention_tiled_r{R}_s8g is the _s8 form over rows of a float32 scale a group of their values (the int8 layout's: the
+// rows' words an argument, rowwords, before n; CodeGroups): each group's dot product times its scale added into the
+// key's score in group order, the weight staged alone (0 past the row's range) and each value its code times its group's
+// scale, as attention_spans_s8g, so causal from the position without a window its rows are that kernel's bits.
 //
 // | Kernel                 | Arguments                                                                            | Launch (blocks of 256)              | Unit                 | Flops | Bytes |
 // |------------------------|--------------------------------------------------------------------------------------|-------------------------------------|----------------------|-------|-------|
@@ -46,6 +50,7 @@ namespace Idrak.Gpu.Hip;
 // | attention_tiled_rR_hs  | as attention_tiled_rR_h's (a head up to 128)                                         | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
 // | attention_tiled_rR_sb  | as attention_tiled_rR_f32's (keys and values rows of bfloat16 words)                 | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 4 / R |
 // | attention_tiled_rR_s8  | as attention_tiled_rR_f32's (keys and values rows of a scale and int8 codes)         | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 2 / R |
+// | attention_tiled_rR_s8g | as _s8's, rowwords before n (rows of a scale a group of their values, then codes)    | heads · ⌈rph / R⌉ (or fewer)        | row x position x dim | 4     | 2 / R |
 //
 // bph: a head's blocks, ⌈rph / R⌉; n = heads · bph. Block b takes rows [(b mod bph) · R, … + R) of head b / bph (those
 // below rph); row i of head h sees positions [begin, end), end = min(pos + i mod steps, cap - 1) + 1, begin = end - window
@@ -83,7 +88,8 @@ internal static partial class GcnKernels
             AttentionCache.Float32 => "f32",
             AttentionCache.Half16 => "h",
             AttentionCache.Brain16 => "sb",
-            _ => "s8",
+            AttentionCache.Codes8 => "s8",
+            _ => "s8g",
         };
         return string.Create(CultureInfo.InvariantCulture, $"attention_tiled_r{rows}_{form}");
     }
@@ -109,12 +115,14 @@ internal static partial class GcnKernels
             throw new ArgumentException("the split-rows form is the float16 cache's", nameof(split));
         }
 
-        bool pairs = cache is AttentionCache.Half16 or AttentionCache.Brain16, codes = cache == AttentionCache.Codes8, stored = pairs || codes;
+        bool pairs = cache is AttentionCache.Half16 or AttentionCache.Brain16, codes = cache is AttentionCache.Codes8 or AttentionCache.Codes8Groups, stored = pairs || codes;
+        bool grouped = cache == AttentionCache.Codes8Groups;
         int held = split ? rows / 2 : rows;                                      // the rows a thread accumulates in phase 3
         var w = new RowWriter(split ? AttentionTiledSplitKernel(rows) : AttentionTiledKernel(rows, cache), arrays: rows,
             extraLds: 4 * AttentionTile * rows + 4 * AttentionTiledMaxDim * rows);
         int weightsLds = w.ExtraLdsBase, queryLds = w.ExtraLdsBase + 4 * AttentionTile * rows;
-        var a = w.Arguments(["q", "keys", "values", "pos", "y", "lse"], ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]);
+        var a = w.Arguments(["q", "keys", "values", "pos", "y", "lse"],
+            grouped ? ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "rowwords", "n"] : ["rph", "steps", "cap", "dim", "scale", "window", "softcap", "bph", "n"]);
         string dim = a.Scalar("dim"), scale = a.Scalar("scale"), softcap = a.Scalar("softcap"), rph = a.Scalar("rph"), window = a.Scalar("window");
         string q = a.Pointer("q"), keys = a.Pointer("keys"), values = a.Pointer("values"), y = a.Pointer("y"), lse = a.Pointer("lse");
 
@@ -123,8 +131,15 @@ internal static partial class GcnKernels
         // thread's value in a cached row (its last dimension's past the head) and, over stored rows, the shift that brings
         // its part low.
         string rowBytes = w.S(), ln2 = w.S(), capInverse = w.V(), dimBytes = w.V(), tid4 = w.V(), bits = w.S(), value = w.V(), position = w.S(), last = w.S();
-        string capRow = w.S(), lastDim = w.S(), valueAt = w.V(), halfShift = stored ? w.V() : "", rowWords = codes ? w.S() : "";
-        if (codes)
+        string capRow = w.S(), lastDim = w.S(), valueAt = w.V(), halfShift = stored ? w.V() : "", rowWords = grouped ? a.Scalar("rowwords") : codes ? w.S() : "";
+        var (_, groupShift, codesAt) = grouped ? CodeGroups(w, dim, rowWords) : default;
+        string groupMask = grouped ? w.S() : "", scaleFrom = grouped ? w.V() : "";
+        if (grouped)
+        {
+            w.L($"s_lshl_b32 {groupMask}, 1, {groupShift}");
+            w.L($"s_sub_u32 {groupMask}, {groupMask}, 1");
+        }
+        else if (codes)
         {
             w.L($"""
                 s_lshr_b32 {rowWords}, {dim}, 2
@@ -174,13 +189,24 @@ internal static partial class GcnKernels
 
         if (codes)
         {
-            // Dimension d's code: byte d mod 4 of word 1 + d / 4 (after the row's scale), its byte offset in the row.
+            // Dimension d's code: byte d mod 4 of word 1 + d / 4 (after the row's scale; by groups, of word groups + d / 4,
+            // its group's scale at word d / G: `scaleFrom` that byte less the code's), its byte offset in the row.
+            if (grouped)
+            {
+                w.L($"v_lshrrev_b32_e32 {scaleFrom}, {groupShift}, {valueAt}");
+                w.L($"v_lshlrev_b32_e32 {scaleFrom}, 2, {scaleFrom}");
+            }
+
             w.L($"""
                 v_and_b32_e32 {halfShift}, 3, {valueAt}
                 v_lshlrev_b32_e32 {halfShift}, 3, {halfShift}
                 v_and_b32_e32 {valueAt}, -4, {valueAt}
-                v_add_u32_e32 {valueAt}, 4, {valueAt}
+                v_add_u32_e32 {valueAt}, {(grouped ? codesAt : "4")}, {valueAt}
                 """);
+            if (grouped)
+            {
+                w.L($"v_sub_u32_e32 {scaleFrom}, {scaleFrom}, {valueAt}");
+            }
         }
         else
         {
@@ -322,8 +348,20 @@ internal static partial class GcnKernels
             w.L($"v_mov_b32_e32 {dot[r]}, 0");
         }
 
-        string keyScale = codes ? w.V() : "", valueScale = codes ? w.V() : "";
-        if (codes)
+        string keyScale = codes ? w.V() : "", valueScale = codes ? w.V() : "", keyRowAt = grouped ? w.V() : "";
+        var totals = new string[rows];
+        if (grouped)
+        {
+            // An int8 row of a scale a group: its scales, then its codes; each group's dot products are added times its scale.
+            w.L($"v_mov_b32_e32 {keyRowAt}, {at4}");
+            w.L($"v_add_u32_e32 {at4}, {codesAt}, {at4}");
+            for (int r = 0; r < rows; r++)
+            {
+                totals[r] = w.V();
+                w.L($"v_mov_b32_e32 {totals[r]}, 0");
+            }
+        }
+        else if (codes)
         {
             // An int8 row: its float32 scale, then its codes from the next word; the key's value row's scale too (phase 2's).
             w.L($"global_load_dword {keyScale}, {at4}, {kb}");
@@ -379,6 +417,12 @@ internal static partial class GcnKernels
             }
         }
 
+        if (grouped)
+        {
+            // A group's last four dimensions: each row's dot product times the group's scale (word d / G) into its total.
+            GroupDotEnd(w, d, groupShift, groupMask, keyRowAt, kb, [.. Enumerable.Range(0, rows).Select(r => (dot[r], totals[r]))], ".Lt_dot_group");
+        }
+
         w.L($"""
             v_add_u32_e32 {at4}, {(codes ? 4 : pairs ? 8 : 16)}, {at4}
             v_add_u32_e32 {queryRead}, 16, {queryRead}
@@ -427,7 +471,11 @@ internal static partial class GcnKernels
         w.L($"v_mov_b32_e32 {negInf}, {RowWriter.NegativeInfinity}");
         for (int r = 0; r < rows; r++)
         {
-            if (codes)
+            if (grouped)
+            {
+                w.L($"v_mov_b32_e32 {dot[r]}, {totals[r]}");                 // the key's score: its groups' scaled dot products
+            }
+            else if (codes)
             {
                 w.L($"v_mul_f32_e32 {dot[r]}, {dot[r]}, {keyScale}");        // the key's score: its scale times the dot of its codes
             }
@@ -495,7 +543,7 @@ internal static partial class GcnKernels
                 // past the row's range (as no weight of the span kernel's row is staged there).
                 string weighted = w.V();
                 w.L($"""
-                    v_mul_f32_e32 {weighted}, {p}, {valueScale}
+                    {(grouped ? AttentionText($"v_mov_b32_e32 {weighted}, {p}") : AttentionText($"v_mul_f32_e32 {weighted}, {p}, {valueScale}"))}
                     v_cmp_le_u32_e64 {seen}, {begins[r]}, {key}
                     v_cmp_gt_u32_e64 {below}, {ends[r]}, {key}
                     s_and_b64 vcc, {seen}, {below}
@@ -571,9 +619,21 @@ internal static partial class GcnKernels
             w.L($"global_load_dword {vs[e]}, {ats[e]}, {vb}");
         }
 
+        var groupScales = new string[4];
+        for (int e = 0; grouped && e < 4; e++)
+        {
+            (groupScales[e], string scaleAt) = (w.V(), w.V());
+            w.L($"v_add_u32_e32 {scaleAt}, {scaleFrom}, {ats[e]}");
+            w.L($"global_load_dword {groupScales[e]}, {scaleAt}, {vb}");
+        }
+
         for (int e = 0; stored && e < 4; e++)
         {
             AttentionWidenPart(w, cache, vs[e], halfShift);                   // the word's part of this dimension, widened
+            if (grouped)
+            {
+                w.L($"v_mul_f32_e32 {vs[e]}, {vs[e]}, {groupScales[e]}");     // the code times its group's scale
+            }
         }
 
         string weights = AttentionText($"%v[{AttentionRange(w, 4)}]");
@@ -600,7 +660,15 @@ internal static partial class GcnKernels
             s_cbranch_scc1 .Lt_acc_end
             global_load_dword {v1}, {o}, {vb}
             """);
-        if (stored)
+        if (grouped)
+        {
+            string s1 = w.V(), s1At = w.V();
+            w.L($"v_add_u32_e32 {s1At}, {scaleFrom}, {o}");
+            w.L($"global_load_dword {s1}, {s1At}, {vb}");
+            AttentionWidenPart(w, cache, v1, halfShift);
+            w.L($"v_mul_f32_e32 {v1}, {v1}, {s1}");
+        }
+        else if (stored)
         {
             AttentionWidenPart(w, cache, v1, halfShift);
         }

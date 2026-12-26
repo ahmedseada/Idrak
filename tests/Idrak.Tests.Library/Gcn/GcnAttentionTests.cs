@@ -143,7 +143,7 @@ internal abstract partial class Tests
     {
         _ = device;
         var names = AttentionAndShapes.Select(k => k.Name).ToArray();
-        Check(names.Length == 38 && names.Distinct().Count() == names.Length, $"38 attention, shape, stored-cache and conversion kernels, each once: {string.Join(", ", names)}");
+        Check(names.Length == 43 && names.Distinct().Count() == names.Length, $"43 attention, shape, stored-cache and conversion kernels, each once: {string.Join(", ", names)}");
         var vgprs = new List<(string Name, GcnIsaVersion Isa, int Vgprs)>();
         foreach (string name in names)
         {
@@ -155,11 +155,11 @@ internal abstract partial class Tests
                 Check(code is { RequiredWorkgroupSize: (256, 1, 1), MaxFlatWorkgroupSize: 256, WaveSize: 64 },
                     $"{name} ({isa}): declares the block of 256 (required {code.RequiredWorkgroupSize}, max flat {code.MaxFlatWorkgroupSize}, wave {code.WaveSize})");
                 bool rows = name is "attention_decode_f32" or "attention_spans_f32" or "attention_decode_h" or GcnKernels.AttentionDecodeDeepName or "attention_spans_h" or "attention_spans_sb"
-                    or "attention_spans_s8";
+                    or "attention_spans_s8" or "attention_spans_s8g";
                 int tiled = name.StartsWith("attention_tiled_r", StringComparison.Ordinal) ? name["attention_tiled_r".Length] - '0' : 0;
                 bool named = tiled == 0 || Enum.GetValues<GcnKernels.AttentionCache>().Any(cache => GcnKernels.AttentionTiledKernel(tiled, cache) == name)
                     || GcnKernels.AttentionTiledSplitKernel(tiled) == name;
-                int lds = rows ? GcnKernels.AttentionLdsBytes : tiled > 0 ? GcnKernels.AttentionTiledLdsBytes(tiled) : name == "kv_write_s8" ? GcnKernels.StoredWriteLdsBytes : 0;
+                int lds = rows ? GcnKernels.AttentionLdsBytes : tiled > 0 ? GcnKernels.AttentionTiledLdsBytes(tiled) : name is "kv_write_s8" or "kv_write_s8g" ? GcnKernels.StoredWriteLdsBytes : 0;
                 Check(code.LdsBytes == lds && named,
                     $"{name} ({isa}): {code.LdsBytes} bytes of LDS ({lds}: {(rows ? "the reductions, a tile's weights and the query" : tiled > 0 ? "a row's reductions, tile weights and query" : "none")})");
                 Console.WriteLine($"    {name} ({isa}): {code.Code.Length} bytes of code, {code.Vgprs} VGPRs, {code.Sgprs} SGPRs, {code.LdsBytes} bytes of LDS");

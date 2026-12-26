@@ -115,6 +115,7 @@ internal static partial class GcnKernels
         kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Half16));
         kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Brain16));
         kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Codes8));
+        kernels.Add(NormRope(NormRopeForm.Heads, AttentionCache.Codes8Groups));
         kernels.Add(TopKCandidates(greedy: false));
         kernels.Add(TopKCandidates(greedy: true));
         kernels.Add(Sampler(SamplerForm.Rows));
@@ -315,18 +316,20 @@ internal static partial class GcnKernels
     };
 
     // norm_rope_heads' kernel over a cache of rows of `cache`: float32 words (norm_rope_heads_f32), the float16 cache
-    // (norm_rope_heads_h), rows of bfloat16 (norm_rope_heads_sb) or of int8 codes after their scale (norm_rope_heads_s8).
+    // (norm_rope_heads_h), rows of bfloat16 (norm_rope_heads_sb) or of int8 codes after their scale (norm_rope_heads_s8) or
+    // after a scale a group of their values (norm_rope_heads_s8g).
     private static string NormRopeHeadsKernel(AttentionCache cache) => cache switch
     {
         AttentionCache.Half16 => "norm_rope_heads_h",
         AttentionCache.Brain16 => "norm_rope_heads_sb",
         AttentionCache.Codes8 => "norm_rope_heads_s8",
+        AttentionCache.Codes8Groups => "norm_rope_heads_s8g",
         _ => "norm_rope_heads_f32",
     };
 
     /// <summary>
     /// The LDS a norm_rope_heads kernel that writes a cache of stored rows declares (norm_rope_heads_h, _sb; with
-    /// <paramref name="codes"/>, _s8): its reductions' areas (one array, or three for the int8 row's largest magnitude and
+    /// <paramref name="codes"/>, _s8 and _s8g): its reductions' areas (one array, or three for the int8 row's largest magnitude and
     /// first NaN) and a row of <see cref="AttentionMaxDim"/> floats staged. The backend runs them only where a block may
     /// have this much.
     /// </summary>
@@ -418,17 +421,19 @@ internal static partial class GcnKernels
     // - norm_rope_heads_h, _sb and _s8: norm_rope_heads_f32 into a cache of stored rows (flags & 4 always; stride the
     //   row's words): each row's outputs staged in LDS as floats, then queries stored as floats and each key and value row
     //   rounded once into the cache's form: the float16 cache's pairs as kv_write_h rounds them, bfloat16 pairs as
-    //   kv_write_sb, an int8 row's scale and codes as kv_write_s8 (CodesRow): the bytes the write gives the same floats.
+    //   kv_write_sb, an int8 row's scale and codes as kv_write_s8 (CodesRow): the bytes the write gives the same floats;
+    //   norm_rope_heads_s8g an int8 row of a scale a group as kv_write_s8g (its groups from cols and stride: CodeGroups).
     // `read`: gains kept as stored (both, of one type), each read through its type where the norm uses it (the loads all
     // issued, then made float32; a table type's table buffer after the pointers).
     private static GcnKernelSource NormRope(NormRopeForm form, AttentionCache cache = AttentionCache.Float32, ElementRead? read = null)
     {
         bool pair = form == NormRopeForm.Pair, heads3 = form == NormRopeForm.Heads, staged = heads3 && cache != AttentionCache.Float32;
-        bool codes = cache == AttentionCache.Codes8;
+        bool codes = cache is AttentionCache.Codes8 or AttentionCache.Codes8Groups;
         var w = new RowWriter(heads3 ? NormRopeHeadsKernel(cache) : NormRopeKernel(form), arrays: codes ? 3 : 1, extraLds: staged ? 4 * AttentionMaxDim : 0);
         int stageLds = w.ExtraLdsBase;
         var (pointerNames, scalarNames) = NormRopeNames(form);
         var a = w.Arguments(read is { Table: true } ? [.. pointerNames, "tables"] : pointerNames, scalarNames);
+        (string Groups, string Shift, string CodesAt)? groups = cache == AttentionCache.Codes8Groups ? CodeGroups(w, a.Scalar("cols"), a.Scalar("stride")) : null;
         string tables = read is { Table: true } ? a.Pointer("tables") : "";
         string cols = a.Scalar("cols"), half = a.Scalar("half"), steps = a.Scalar("steps");
         string rc = w.ReciprocalOf(cols), bySteps = AttentionReciprocal(w, steps), byHeads = AttentionReciprocal(w, a.Scalar("heads"));
@@ -700,7 +705,7 @@ internal static partial class GcnKernels
         w.Label(".Lrest_end");
         if (staged)
         {
-            StagedRowOut(w, cache, cols, cacheRow, yb, stageLds);
+            StagedRowOut(w, cache, cols, cacheRow, yb, stageLds, groups);
         }
 
         w.EndRows();
@@ -711,7 +716,8 @@ internal static partial class GcnKernels
     // thread wrote its part: a query row (cacheRow 0) as cols floats at yb; a key or value row (cacheRow 1) rounded once
     // into the cache's form at yb, its row's words: 16-bit pairs (two staged floats a word) or an int8 row (its scale, then
     // its codes four a word). The block meets a barrier after, so the next row's staging waits for every read.
-    private static void StagedRowOut(RowWriter w, AttentionCache cache, string cols, string cacheRow, string yb, int stageLds)
+    private static void StagedRowOut(RowWriter w, AttentionCache cache, string cols, string cacheRow, string yb, int stageLds,
+        (string Groups, string Shift, string CodesAt)? groups = null)
     {
         string first = w.S(), index = w.V(), ldsAt = w.V(), at = w.V(), value = w.V(), saved = w.SPair(), limit = w.S();
         w.L($"""
@@ -719,14 +725,14 @@ internal static partial class GcnKernels
             s_cmp_eq_u32 {cacheRow}, 0
             s_cbranch_scc1 .Lstaged_floats
             """);
-        if (cache == AttentionCache.Codes8)
+        if (cache is AttentionCache.Codes8 or AttentionCache.Codes8Groups)
         {
             string largest = w.V(), wordAt = w.V(), quad = w.V();
             w.L($"""
                 s_lshr_b32 {limit}, {cols}, 2
                 v_mov_b32_e32 {largest}, 0x42fe0000
                 v_lshlrev_b32_e32 {wordAt}, 2, {w.Tid}
-                v_add_u32_e32 {wordAt}, 4, {wordAt}
+                v_add_u32_e32 {wordAt}, {(groups is { } g ? g.CodesAt : "4")}, {wordAt}
                 v_lshlrev_b32_e32 {quad}, 4, {w.Tid}
                 v_add_u32_e32 {quad}, 0x{stageLds:x}, {quad}
                 """);
@@ -736,7 +742,7 @@ internal static partial class GcnKernels
                 {
                     w.L($"ds_read_b32 {xs[e]}, {quad}{AttentionOffset(4 * e)}");
                 }
-            }, yb, largest, wordAt);
+            }, yb, largest, wordAt, groups);
         }
         else
         {

@@ -1059,6 +1059,49 @@ internal static partial class GcnKernels
         }
 
         /// <summary>
+        /// Each of <paramref name="held"/> combined over each group of 2^<paramref name="log2"/> consecutive threads (a
+        /// scalar register; a group within a wave): every thread ends with its group's, its first thread's combined with
+        /// the others' in thread order. The LDS areas alternate as <see cref="Reduce"/>'s do.
+        /// </summary>
+        public void ReduceGroups(Combine combine, string log2, params string[] held)
+        {
+            string[] other = new string[held.Length];
+            for (int i = 0; i < held.Length; i++)
+            {
+                other[i] = V();
+                L($"ds_write_b32 {Area}, {held[i]}{Offset(1024 * i)}");
+            }
+
+            string lead = V(), count = S(), j = S(), label = NewLabel();
+            L($"s_barrier");
+            L($"v_lshrrev_b32_e32 {lead}, {log2}, {Tid}");
+            L($"v_lshlrev_b32_e32 {lead}, {log2}, {lead}");
+            L($"v_lshl_add_u32 {lead}, {lead}, 2, {AreaBase}");
+            for (int i = 0; i < held.Length; i++)
+            {
+                L($"ds_read_b32 {held[i]}, {lead}{Offset(1024 * i)}");
+            }
+
+            L($"s_lshl_b32 {count}, 1, {log2}");
+            L($"s_mov_b32 {j}, 1");
+            Label(label);
+            L($"s_cmp_ge_u32 {j}, {count}");
+            L($"s_cbranch_scc1 {label}_end");
+            L($"v_add_u32_e32 {lead}, 4, {lead}");
+            for (int i = 0; i < held.Length; i++)
+            {
+                L($"ds_read_b32 {other[i]}, {lead}{Offset(1024 * i)}");
+            }
+
+            Lines(combine(this, held, other));
+            L($"s_add_u32 {j}, {j}, 1");
+            L($"s_branch {label}");
+            Label(label + "_end");
+            L($"v_xor_b32_e32 {Area}, 0x{_areaBytes:x}, {Area}");
+            L($"v_xor_b32_e32 {AreaBase}, 0x{_areaBytes:x}, {AreaBase}");
+        }
+
+        /// <summary>
         /// Each of <paramref name="held"/> summed over the block in CUDA's order (PtxKernels.Rows.cs's BlockReduce: each 32
         /// threads, a CUDA warp, combined by the butterfly over offsets 16, 8, 4, 2, 1, here lane l with lane l + offset in LDS;
         /// then every thread adds the 8 warps' sums in warp order to 0), so a row kernel's sums equal CUDA's bit for bit where

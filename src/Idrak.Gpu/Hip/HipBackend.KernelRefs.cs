@@ -16,6 +16,7 @@ internal sealed unsafe partial class HipBackend
     private static readonly GcnKernelRef[] TiledHalfSplitKernels = [Kernel.AttentionTiledR2Hs, Kernel.AttentionTiledR4Hs, Kernel.AttentionTiledR8Hs];
     private static readonly GcnKernelRef[] TiledBrainKernels = [Kernel.AttentionTiledR2Sb, Kernel.AttentionTiledR4Sb, Kernel.AttentionTiledR8Sb];
     private static readonly GcnKernelRef[] TiledCodesKernels = [Kernel.AttentionTiledR2S8, Kernel.AttentionTiledR4S8, Kernel.AttentionTiledR8S8];
+    private static readonly GcnKernelRef[] TiledCodeGroupsKernels = [Kernel.AttentionTiledR2S8g, Kernel.AttentionTiledR4S8g, Kernel.AttentionTiledR8S8g];
 
     // The kernels of GcnKernels.All the operations launch, each a reference resolved once to its index there (GcnKernelRef),
     // so an operation reads the loaded set's slot (Gcn), not a name's lookup.
@@ -43,6 +44,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef AttentionSpansF32 = new("attention_spans_f32");
         internal static readonly GcnKernelRef AttentionSpansH = new("attention_spans_h");
         internal static readonly GcnKernelRef AttentionSpansS8 = new("attention_spans_s8");
+        internal static readonly GcnKernelRef AttentionSpansS8g = new("attention_spans_s8g");
         internal static readonly GcnKernelRef AttentionSpansSb = new("attention_spans_sb");
         internal static readonly GcnKernelRef AttentionTiledR2F32 = new("attention_tiled_r2_f32");
         internal static readonly GcnKernelRef AttentionTiledR4F32 = new("attention_tiled_r4_f32");
@@ -59,6 +61,9 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef AttentionTiledR2S8 = new("attention_tiled_r2_s8");
         internal static readonly GcnKernelRef AttentionTiledR4S8 = new("attention_tiled_r4_s8");
         internal static readonly GcnKernelRef AttentionTiledR8S8 = new("attention_tiled_r8_s8");
+        internal static readonly GcnKernelRef AttentionTiledR2S8g = new("attention_tiled_r2_s8g");
+        internal static readonly GcnKernelRef AttentionTiledR4S8g = new("attention_tiled_r4_s8g");
+        internal static readonly GcnKernelRef AttentionTiledR8S8g = new("attention_tiled_r8_s8g");
         internal static readonly GcnKernelRef AttnBwdDF32 = new("attn_bwd_d_f32");
         internal static readonly GcnKernelRef AttnBwdKvF32 = new("attn_bwd_kv_f32");
         internal static readonly GcnKernelRef AttnBwdQF32 = new("attn_bwd_q_f32");
@@ -133,6 +138,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef KvWriteF32 = new("kv_write_f32");
         internal static readonly GcnKernelRef KvWriteH = new("kv_write_h");
         internal static readonly GcnKernelRef KvWriteS8 = new("kv_write_s8");
+        internal static readonly GcnKernelRef KvWriteS8g = new("kv_write_s8g");
         internal static readonly GcnKernelRef KvWriteSb = new("kv_write_sb");
         internal static readonly GcnKernelRef LayernormBwdF32 = new("layernorm_bwd_f32");
         internal static readonly GcnKernelRef LayernormBwdParamsF32 = new("layernorm_bwd_params_f32");
@@ -166,6 +172,7 @@ internal sealed unsafe partial class HipBackend
         internal static readonly GcnKernelRef NormRopeHeadsF32 = new("norm_rope_heads_f32");
         internal static readonly GcnKernelRef NormRopeHeadsH = new("norm_rope_heads_h");
         internal static readonly GcnKernelRef NormRopeHeadsS8 = new("norm_rope_heads_s8");
+        internal static readonly GcnKernelRef NormRopeHeadsS8g = new("norm_rope_heads_s8g");
         internal static readonly GcnKernelRef NormRopeHeadsSb = new("norm_rope_heads_sb");
         internal static readonly GcnKernelRef NormStatsF32 = new("norm_stats_f32");
         internal static readonly GcnKernelRef NormStatsFinalF32 = new("norm_stats_final_f32");

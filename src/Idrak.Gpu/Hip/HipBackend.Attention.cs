@@ -179,11 +179,11 @@ internal sealed unsafe partial class HipBackend
     {
         "attention_decode_f32" or "attention_spans_f32" => (4, 8),                // per row × position × dimension
         "attention_decode_h" or "attention_decode_h_deep" or "attention_spans_h" or "attention_spans_sb" => (4, 4),   // 16-bit rows: two bytes a key's value and a value's
-        "attention_spans_s8" => (4, 2),                                           // int8 rows: a byte each (the rows' scales left out)
+        "attention_spans_s8" or "attention_spans_s8g" => (4, 2),                  // int8 rows: a byte each (the rows' scales left out)
         "kv_write_h" or "kv_write_sb" => (0, 24),                                 // per word of keys and of values
-        "kv_write_s8" => (3, 5),                                                  // per value of a row: its division, rounding and hold; 4 bytes in, 1 out
+        "kv_write_s8" or "kv_write_s8g" => (3, 5),                                                  // per value of a row: its division, rounding and hold; 4 bytes in, 1 out
         "norm_rope_heads_h" or "norm_rope_heads_sb" => (7, 18),                   // per element: norm_rope_heads_f32's, keys and values stored in two bytes
-        "norm_rope_heads_s8" => (9, 17),                                          // per element: with an int8 row's division and rounding, a byte stored
+        "norm_rope_heads_s8" or "norm_rope_heads_s8g" => (9, 17),                                          // per element: with an int8 row's division and rounding, a byte stored
         "attention_merge_f32" => (3, 4),                                          // per row × split × dimension
         "attention_tiled_r2_f32" => (4, 4),                                       // per row × position × dimension: K and V once for R rows
         "attention_tiled_r4_f32" => (4, 2),
@@ -197,9 +197,9 @@ internal sealed unsafe partial class HipBackend
         "attention_tiled_r2_sb" => (4, 2),                                        // bfloat16 rows: two bytes a key's value and a value's
         "attention_tiled_r4_sb" => (4, 1),
         "attention_tiled_r8_sb" => (4, 0.5),
-        "attention_tiled_r2_s8" => (4, 1),                                        // int8 rows: a byte each (the rows' scales left out)
-        "attention_tiled_r4_s8" => (4, 0.5),
-        "attention_tiled_r8_s8" => (4, 0.25),
+        "attention_tiled_r2_s8" or "attention_tiled_r2_s8g" => (4, 1),            // int8 rows: a byte each (the rows' scales left out)
+        "attention_tiled_r4_s8" or "attention_tiled_r4_s8g" => (4, 0.5),
+        "attention_tiled_r8_s8" or "attention_tiled_r8_s8g" => (4, 0.25),
         "kv_write_f32" or "gather_f32" or "index_words_f32" => (0, 8),
         "convert_f32_f16" or "convert_f32_bf16" or "convert_f16_f32" or "convert_bf16_f32" => (0, 6),   // per value: 4 bytes one way, 2 the other
         "convert_f32_i32" or "convert_i32_f32" => (1, 8),
@@ -229,7 +229,7 @@ internal sealed unsafe partial class HipBackend
 
     // The kernel's part of a split's key (TuneOp.DecodeSplits' variant): each kernel its own, + 8 for a window shorter
     // than the capacity (a row then reads the window), + 16 with a log-sum-exp written, + 32 over tables of ranges, + 64
-    // with a bias.
+    // with a bias (attention_spans_s8g: _s8's with 128).
     internal static int DecodeSplitVariant(string kernel, AttentionVariant variant, int capacity, bool logSumExp, bool tables = false, bool bias = false) => kernel switch
     {
         "attention_decode_f32" => 0,
@@ -237,6 +237,7 @@ internal sealed unsafe partial class HipBackend
         "attention_decode_h" => 2,
         "attention_spans_sb" => 3,
         "attention_spans_s8" => 4,
+        "attention_spans_s8g" => 4 + 128,
         "attention_spans_h" => 5,
         "attention_spans_f32" => 6,
         _ => 7,
@@ -551,7 +552,8 @@ internal sealed unsafe partial class HipBackend
     /// Whether the tiled kernel of <paramref name="perBlock"/> rows a block over a cache of <paramref name="cache"/>'s rows
     /// takes this shape on a block of <paramref name="ldsPerBlock"/> bytes of LDS: rows a block within the rows of a head
     /// and the LDS, a head within its dimensions (even over 16-bit rows, a multiple of 4 over int8 rows), a cached head's
-    /// bytes (dim floats a row, dim / 2 words, or 1 + dim / 4) and the rows' floats within the kernels' 32-bit offsets.
+    /// bytes (dim floats a row, dim / 2 words, 1 + dim / 4, or by groups at most dim / 2: a group's 4 values at least) and
+    /// the rows' floats within the kernels' 32-bit offsets.
     /// </summary>
     internal static bool TiledFits(int perBlock, int heads, int rowsPerHead, int steps, int capacity, int dim, int ldsPerBlock, GcnKernels.AttentionCache cache)
     {
@@ -560,6 +562,7 @@ internal sealed unsafe partial class HipBackend
         {
             GcnKernels.AttentionCache.Float32 => (1, dim),
             GcnKernels.AttentionCache.Codes8 => (4, 1 + dim / 4),
+            GcnKernels.AttentionCache.Codes8Groups => (4, dim / 2),
             _ => (2, dim / 2),
         };
         return perBlock >= 2 && perBlock <= rowsPerHead && GcnKernels.AttentionTiledLdsBytes(perBlock) <= ldsPerBlock && dim >= 1 && dim <= GcnKernels.AttentionTiledMaxDim
@@ -629,7 +632,8 @@ internal sealed unsafe partial class HipBackend
                 GcnKernels.AttentionCache.Float32 => TiledKernels,
                 GcnKernels.AttentionCache.Half16 => split ? TiledHalfSplitKernels : TiledHalfKernels,
                 GcnKernels.AttentionCache.Brain16 => TiledBrainKernels,
-                _ => TiledCodesKernels,
+                GcnKernels.AttentionCache.Codes8 => TiledCodesKernels,
+                _ => TiledCodeGroupsKernels,
             })[perBlock switch
             {
                 2 => 0,
@@ -670,13 +674,15 @@ internal sealed unsafe partial class HipBackend
     /// <summary>
     /// A prompt lane's key (TuneOp.AttentionPath, variant 200): the heads, the rows of a head's class, the capacity's class,
     /// the head size, and whether a log-sum-exp is written (1), a window shorter than the capacity read (2), the scores
-    /// capped (4), the cache's rows (8 float16, 16 bfloat16, 24 int8 after their scale; 0 float32), and whether the
-    /// float16 cache's split-rows lanes are among those offered (32), so a choice made without them is not read for them.
+    /// capped (4), the cache's rows (8 float16, 16 bfloat16, 24 int8 after their scale, 24 + 64 int8 after a scale a group;
+    /// 0 float32), and whether the float16 cache's split-rows lanes are among those offered (32), so a choice made without
+    /// them is not read for them.
     /// </summary>
     internal static TuneKey PromptLaneKey(int heads, int rowsPerHead, int capacity, int dim, bool logSumExp, AttentionVariant variant,
         GcnKernels.AttentionCache cache = GcnKernels.AttentionCache.Float32, bool split = false) =>
         new(TuneOp.AttentionPath, PromptLaneVariant, heads, TuneSizes.Class(rowsPerHead), TuneSizes.Class(capacity), dim,
-            (logSumExp ? 1 : 0) | (variant.Window > 0 && variant.Window < capacity ? 2 : 0) | (variant.Softcap > 0 ? 4 : 0) | 8 * (int)cache | (split ? 32 : 0));
+            (logSumExp ? 1 : 0) | (variant.Window > 0 && variant.Window < capacity ? 2 : 0) | (variant.Softcap > 0 ? 4 : 0)
+            | (cache == GcnKernels.AttentionCache.Codes8Groups ? 24 | 64 : 8 * (int)cache) | (split ? 32 : 0));
 
     // A cache of stored rows' span kernel as a prompt's lane 1 (CacheSpans' kernel, the rows' name and their words).
     private readonly record struct SpansLane(GcnKernelRef Kernel, string What, int Words);
@@ -736,9 +742,10 @@ internal sealed unsafe partial class HipBackend
         {
             if (lane >= 2 && TiledKernel(lane, heads, rowsPerHead, steps, capacity, dim, cache) is { } tiled)
             {
-                LaunchTiled(tiled, lane, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+                LaunchTiled(tiled, lane, q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant,
+                    cache == GcnKernels.AttentionCache.Codes8Groups ? spans.Words : 0);
             }
-            else if (cache is GcnKernels.AttentionCache.Brain16 or GcnKernels.AttentionCache.Codes8)
+            else if (cache is GcnKernels.AttentionCache.Brain16 or GcnKernels.AttentionCache.Codes8 or GcnKernels.AttentionCache.Codes8Groups)
             {
                 CacheSpans(spans.Kernel, spans.What, spans.Words, q, keys, values, null, null, position, null, y, heads, heads, 1, rowsPerHead, steps, capacity, dim, 1, 0,
                     scale, variant);
@@ -751,9 +758,10 @@ internal sealed unsafe partial class HipBackend
             }
         }, inPass: true);
 
-    // The tiled kernel of lane `lane` (TiledKernel's: R rows a block, a split lane's R), its blocks a head's rows in turn.
+    // The tiled kernel of lane `lane` (TiledKernel's: R rows a block, a split lane's R), its blocks a head's rows in turn;
+    // `rowWords` the rows' words where the kernel takes them (attention_tiled_r{R}_s8g; 0 for the others).
     private void LaunchTiled(GcnFunction function, int lane, Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
-        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant, int rowWords = 0)
     {
         long rows = (long)heads * rowsPerHead;
         int perBlock = LaneRows(lane);
@@ -763,7 +771,16 @@ internal sealed unsafe partial class HipBackend
             LabelNextLaunch(string.Create(CultureInfo.InvariantCulture, $"{function.Name} {rows}x{capacity}x{dim}"), Cost(function.Name).Flops * rows * (double)capacity * dim);
         }
 
-        LaunchKernel(function, (uint)Math.Min(blocks, DeviceLimits.MaxGridDimX), 1, P(q), P(keys), P(values), P(position), P(y), logSumExp is null ? 0UL : P(logSumExp),
+        uint grid = (uint)Math.Min(blocks, DeviceLimits.MaxGridDimX);
+        ulong output = logSumExp is null ? 0UL : P(logSumExp);
+        if (rowWords > 0)
+        {
+            LaunchKernel(function, grid, 1, P(q), P(keys), P(values), P(position), P(y), output, U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale),
+                U(Math.Max(0, variant.Window)), F(variant.Softcap), U(blocksPerHead), U(rowWords), U(blocks));
+            return;
+        }
+
+        LaunchKernel(function, grid, 1, P(q), P(keys), P(values), P(position), P(y), output,
             U(rowsPerHead), U(steps), U(capacity), U(dim), F(scale), U(Math.Max(0, variant.Window)), F(variant.Softcap), U(blocksPerHead), U(blocks));
     }
 

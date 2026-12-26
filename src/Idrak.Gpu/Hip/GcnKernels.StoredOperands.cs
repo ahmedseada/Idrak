@@ -148,7 +148,7 @@ internal static partial class GcnKernels
         "conv_dw_f32", "conv_dw_bwd_input_f32", "conv_fwd_tile_f32", "conv_bwd_input_tile_f32", "conv_fwd_f32", "conv_bwd_input_f32", "group_scale_shift_f32",
         "gru_cell_f32", "lstm_step_f32", "gru_step_f32", "lstm_seq_f32", "gru_seq_f32",
         "add_rms_norm_affine_f32", "rms_norm_rope_f32", "rms_norm_rope2_f32", "norm_rope_heads_f32", "norm_rope_heads_h", "norm_rope_heads_sb", "norm_rope_heads_s8",
-        "permute_f32",
+        "permute_f32", "norm_rope_heads_s8g",
     ];
 
     /// <summary>Places in <see cref="StoredOperandNames"/>.</summary>
@@ -162,6 +162,7 @@ internal static partial class GcnKernels
         "norm_rope_heads_h" => 23,
         "norm_rope_heads_sb" => 24,
         "norm_rope_heads_s8" => 25,
+        "norm_rope_heads_s8g" => 27,
         _ => 22,
     };
 
@@ -219,6 +220,7 @@ internal static partial class GcnKernels
             23 => NormRope(NormRopeForm.Heads, AttentionCache.Half16, read),
             24 => NormRope(NormRopeForm.Heads, AttentionCache.Brain16, read),
             25 => NormRope(NormRopeForm.Heads, AttentionCache.Codes8, read),
+            27 => NormRope(NormRopeForm.Heads, AttentionCache.Codes8Groups, read),
             StoredPermute => ShapePermute(read),
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, "not a stored operand's kernel"),
         };

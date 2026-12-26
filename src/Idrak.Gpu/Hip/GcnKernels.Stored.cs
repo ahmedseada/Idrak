@@ -15,18 +15,23 @@ namespace Idrak.Gpu.Hip;
 //   carried as the CPU's MathF.Max carries it: the row's first NaN in value order), the scale largest / 127 (correctly
 //   rounded), each code round-to-even(x / scale) held to [-127, 127] (0 for a zero scale and for a NaN quotient), four
 //   codes a thread. A row's first NaN as the scale: its sign cleared and quieted, as the CPU's division by 127 leaves it.
+// - kv_write_s8g: kv_write_s8 over rows of a float32 scale a group of their values (the int8 layout's rows: the groups the
+//   row's words less dim / 4, each a power of two G of 4 to 32 values, CodeGroups): each group's largest magnitude and
+//   first NaN over its G / 4 threads (RowWriter.ReduceGroups), its scale and codes as kv_write_s8's (the group's first
+//   thread writes its scale at word g), the codes from the word after the scales.
 //
 // | Kernel      | Arguments                                                                | Unit                         | Flops | Bytes |
 // |-------------|--------------------------------------------------------------------------|------------------------------|-------|-------|
 // | kv_write_sb | keys, values, ckeys, cvalues, pos; stepswords, words, cap, capwords, n   | a word of keys and of values | 0     | 24    |
 // | kv_write_s8 | keys, values, ckeys, cvalues, pos; hs, steps, cap, dim, rowwords, n      | a value of a row             | 3     | 5     |
+// | kv_write_s8g| as kv_write_s8's (rowwords: the groups' scales and dim / 4 codes' words)  | a value of a row             | 3     | 5     |
 internal static partial class GcnKernels
 {
     /// <summary>The LDS kv_write_s8 declares: the block tree's two areas of its three arrays (the largest magnitude, the first NaN's index and bits).</summary>
     internal const int StoredWriteLdsBytes = 2 * 1024 * 3;
 
     /// <summary>The stored rows' write kernels, in the order they join <see cref="All"/> (made on first use: kv_write_s8's division is RowMath's, whose state is another file's static).</summary>
-    internal static IReadOnlyList<GcnKernelSource> StoredCache => _storedCache ??= [BrainWrite(), CodesWrite()];
+    internal static IReadOnlyList<GcnKernelSource> StoredCache => _storedCache ??= [BrainWrite(), CodesWrite(grouped: false), CodesWrite(grouped: true)];
 
     private static GcnKernelSource[]? _storedCache;
 
@@ -99,12 +104,14 @@ internal static partial class GcnKernels
     // An int8 row of the cache (KeyValueLayouts.RoundRows' rounding, see the file's remarks): a block a row r < n = 2 · hs
     // (hs = heads · steps): the keys' row j = r, or the values' j = r - hs, of head j / steps at slot pos + j mod steps (a
     // slot past the capacity not written); thread i takes values 4i to 4i + 3 (dim a multiple of 4, at most 4 · 256).
-    private static GcnKernelSource CodesWrite()
+    // `grouped`: kv_write_s8g, a scale a group of the row's values (CodeGroups from dim and rowwords).
+    private static GcnKernelSource CodesWrite(bool grouped)
     {
-        var w = new RowWriter("kv_write_s8", arrays: 3);
+        var w = new RowWriter(grouped ? "kv_write_s8g" : "kv_write_s8", arrays: 3);
         var a = w.Arguments(["keys", "values", "ckeys", "cvalues", "pos"], ["hs", "steps", "cap", "dim", "rowwords", "n"]);
         string hs = a.Scalar("hs"), steps = a.Scalar("steps"), cap = a.Scalar("cap"), dim = a.Scalar("dim"), rowWords = a.Scalar("rowwords");
         string bits = w.S(), loaded = w.V(), position = w.S(), words = w.S(), largest = w.V(), quad = w.V(), wordAt = w.V();
+        var groups = grouped ? CodeGroups(w, dim, rowWords) : default;
         w.L($"""
             s_load_dword {bits}, {a.Pointer("pos")}, 0x0
             v_cvt_u32_f32_e32 {loaded}, {bits}
@@ -113,7 +120,7 @@ internal static partial class GcnKernels
             v_mov_b32_e32 {largest}, 0x42fe0000
             v_lshlrev_b32_e32 {quad}, 4, {w.Tid}
             v_lshlrev_b32_e32 {wordAt}, 2, {w.Tid}
-            v_add_u32_e32 {wordAt}, 4, {wordAt}
+            v_add_u32_e32 {wordAt}, {(grouped ? groups.CodesAt : "4")}, {wordAt}
             """);
         string bySteps = AttentionReciprocal(w, steps);
         w.BeginRows(a.Scalar("n"));
@@ -144,7 +151,7 @@ internal static partial class GcnKernels
             {
                 w.L($"global_load_dword {xs[e]}, {quad}, {sourceBase}{AttentionOffset(4 * e)}");
             }
-        }, targetBase, largest, wordAt);
+        }, targetBase, largest, wordAt, grouped ? groups : null);
         w.Label(".Lcodes_row_end");
         w.EndRows();
         return w.Source();
@@ -154,7 +161,11 @@ internal static partial class GcnKernels
     // RoundRows' rounding): thread i's values 4i to 4i + 3 read by `load` into its registers (under the threads below
     // `words`, dim / 4), the row's largest magnitude and first NaN over the block's tree (CodesCombine: the writer's three
     // arrays), the scale and the codes. `largest` holds 127.0, `wordAt` 4 + 4i (the thread's codes' byte in the row).
-    private static void CodesRow(RowWriter w, string words, Action<string[]> load, string targetBase, string largest, string wordAt)
+    // With `groups` (CodeGroups': a scale a group of G = 2^shift values), each group's largest magnitude and first NaN
+    // over its G / 4 threads (RowWriter.ReduceGroups), its scale written by its first thread at word g, `wordAt` the
+    // codes' byte after the scales (4 · groups + 4i).
+    private static void CodesRow(RowWriter w, string words, Action<string[]> load, string targetBase, string largest, string wordAt,
+        (string Groups, string Shift, string CodesAt)? groups = null)
     {
         // This thread's four values, its largest magnitude and its first NaN (index -1 for none), over the block's tree.
         var xs = new string[4];
@@ -190,7 +201,16 @@ internal static partial class GcnKernels
         }
 
         w.L($"s_or_b64 exec, exec, {mine}");
-        w.Reduce(CodesCombine, most, nanAt, nanBits);
+        string threads = groups is not null ? w.S() : "";
+        if (groups is { } form)
+        {
+            w.L($"s_sub_u32 {threads}, {form.Shift}, 2");                     // log2 of a group's threads: G / 4
+            w.ReduceGroups(CodesCombine, threads, most, nanAt, nanBits);
+        }
+        else
+        {
+            w.Reduce(CodesCombine, most, nanAt, nanBits);
+        }
 
         // The scale: largest / 127, or the row's first NaN (its sign cleared, quieted); written by the first thread.
         string scale = w.V(), quiet = w.V();
@@ -201,7 +221,26 @@ internal static partial class GcnKernels
             v_cmp_ne_u32_e32 vcc, -1, {nanAt}
             v_cndmask_b32_e32 {scale}, {scale}, {quiet}, vcc
             """);
-        w.StoreFirstLane((targetBase, scale));
+        if (groups is not null)
+        {
+            // The group's scale, by its first thread, at the row's word g (this thread's group: i >> log2 of its threads).
+            string group = w.V(), lead = w.V(), first = w.SPair(), within = w.SPair(), saved = w.SPair();
+            w.L($"""
+                v_lshrrev_b32_e32 {group}, {threads}, {w.Tid}
+                v_lshlrev_b32_e32 {lead}, {threads}, {group}
+                v_cmp_eq_u32_e64 {first}, {lead}, {w.Tid}
+                v_cmp_gt_u32_e64 {within}, {words}, {w.Tid}
+                s_and_b64 vcc, {first}, {within}
+                s_and_saveexec_b64 {saved}, vcc
+                v_lshlrev_b32_e32 {group}, 2, {group}
+                global_store_dword {group}, {scale}, {targetBase}
+                s_or_b64 exec, exec, {saved}
+                """);
+        }
+        else
+        {
+            w.StoreFirstLane((targetBase, scale));
+        }
 
         // The codes: round-to-even(x / scale) held to [-127, 127] (a NaN quotient 0; a zero scale every code 0), four to
         // a word after the scale's.
@@ -234,6 +273,56 @@ internal static partial class GcnKernels
             global_store_dword {wordAt}, {packed}, {targetBase}
             s_or_b64 exec, exec, {mineAgain}
             """);
+    }
+
+    // Rows of int8 codes after a float32 scale a group of their values (AttentionCache.Codes8Groups, kv_write_s8g,
+    // norm_rope_heads_s8g), from a row's values `dim` and words `rowWords` (scalars), once a call into fresh scalar
+    // registers: the groups (rowWords - dim / 4), log2 of a group's values (the power of two G with dim / G = groups) and
+    // the codes' first byte (4 · groups).
+    private static (string Groups, string Shift, string CodesAt) CodeGroups(RowWriter w, string dim, string rowWords)
+    {
+        string groups = w.S(), shift = w.S(), t = w.S(), codesAt = w.S(), label = w.NewLabel();
+        w.L($"""
+            s_lshr_b32 {t}, {dim}, 2
+            s_sub_u32 {groups}, {rowWords}, {t}
+            s_lshl_b32 {codesAt}, {groups}, 2
+            s_mov_b32 {shift}, 2
+            """);
+        w.Label(label);
+        w.L($"""
+            s_lshr_b32 {t}, {dim}, {shift}
+            s_cmp_gt_u32 {t}, {groups}
+            s_cbranch_scc0 {label}_end
+            s_add_u32 {shift}, {shift}, 1
+            s_branch {label}
+            """);
+        w.Label(label + "_end");
+        return (groups, shift, codesAt);
+    }
+
+    // A step's end in a dot product over int8 rows of a scale a group (`d` the step's first dimension, a scalar): where the
+    // step ends a group ((d + 4) & mask == 0, mask G - 1), each pair's dot times the group's scale (word d >> shift of the
+    // row at byte `rowAt` from `rowBase`) added into its total, the dot then 0. `label` the skip's, once a kernel.
+    private static void GroupDotEnd(RowWriter w, string d, string shift, string mask, string rowAt, string rowBase, (string Dot, string Total)[] sums, string label)
+    {
+        string t = w.S(), at = w.V(), scale = w.V();
+        w.L($"""
+            s_add_u32 {t}, {d}, 4
+            s_and_b32 {t}, {t}, {mask}
+            s_cmp_lg_u32 {t}, 0
+            s_cbranch_scc1 {label}
+            s_lshr_b32 {t}, {d}, {shift}
+            s_lshl_b32 {t}, {t}, 2
+            v_add_u32_e32 {at}, {t}, {rowAt}
+            global_load_dword {scale}, {at}, {rowBase}
+            """);
+        foreach (var (dot, total) in sums)
+        {
+            w.L($"v_fma_f32 {total}, {dot}, {scale}, {total}");
+            w.L($"v_mov_b32_e32 {dot}, 0");
+        }
+
+        w.Label(label);
     }
 
     // kv_write_s8's tree step: the larger magnitude; the first NaN (the smaller index, -1 for none, as unsigned) with its bits.

@@ -7,7 +7,8 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's key/value caches of stored rows in GCN (GcnKernels.Stored.cs, plan B2b), run by the GCN interpreter: rows of
-// bfloat16 values and of int8 codes after their float32 scale. The writes against KeyValueLayouts.RoundRows bit for bit,
+// bfloat16 values and of int8 codes after their float32 scale (int8row's) or a float32 scale a group of their values (the
+// int8 layout's: the _s8g kernels). The writes against KeyValueLayouts.RoundRows bit for bit,
 // the span and tiled kernels against a float64 reference over the values the rows hold (read back by the row type). Every kernel is
 // assembled for gfx90c, gfx906, gfx1030, gfx1100 and gfx1201 (GcnAttentionAssembled), run on two grids and wave orders to give the
 // same bits, and the interpreter reports no missing wait, race or access out of range (a report fails the run).
@@ -47,25 +48,27 @@ internal abstract partial class Tests
     internal static void GcnStoredWrite(Device device)
     {
         _ = device;
-        const int Heads = 3, Steps = 5, Capacity = 9, Dim = 40, Position = 6;      // slots 6 to 10: 9 and 10 past the capacity
+        const int Heads = 3, Steps = 5, Capacity = 9, Position = 6;                // slots 6 to 10: 9 and 10 past the capacity
         var random = new Random(64);
-        foreach (string name in (string[])["bfloat16", "int8row"])
+        // int8 (the layout's rows: a scale per 32 values, the largest power of two that divides the head) at 40 (groups of 8)
+        // and 64 (of 32), each group's own NaN, infinity and zero cases among the rows.
+        foreach (var (name, dim) in ((string, int)[])[("bfloat16", 40), ("int8row", 40), ("int8", 40), ("int8", 64)])
         {
-            var row = StoredRowOf(name, Dim);
-            int rowWords = checked((int)(row.ByteCount(Dim) / 4));
-            float[] keys = RowsRandom(random, Heads * Steps * Dim, 3f), values = RowsRandom(random, Heads * Steps * Dim, 1e-3f);
-            if (name == "int8row")
+            var row = StoredRowOf(name, dim);
+            int rowWords = checked((int)(row.ByteCount(dim) / 4));
+            float[] keys = RowsRandom(random, Heads * Steps * dim, 3f), values = RowsRandom(random, Heads * Steps * dim, 1e-3f);
+            if (name is "int8row" or "int8")
             {
                 // A row of ties at the codes (its largest 127, so the scale 1: 2.5 to 2, 3.5 to 4), a row of zeros (scale 0),
                 // a row with two NaNs (the first, with a payload, its scale), one with an infinity, one of tiny values.
                 float[] ties = [127f, 2.5f, 3.5f, -2.5f, -3.5f, 0.5f, 1.5f, -0.5f, 126.5f, -126.5f];
                 ties.CopyTo(keys, 0);
-                Array.Clear(keys, Dim, Dim);
-                (keys[2 * Dim + 5], keys[2 * Dim + 9]) = (BitConverter.Int32BitsToSingle(unchecked((int)0xffa12345)), float.NaN);
-                keys[3 * Dim + 7] = float.NegativeInfinity;
-                for (int i = 0; i < Dim; i++)
+                Array.Clear(keys, dim, dim);
+                (keys[2 * dim + 5], keys[2 * dim + 9]) = (BitConverter.Int32BitsToSingle(unchecked((int)0xffa12345)), float.NaN);
+                keys[3 * dim + 7] = float.NegativeInfinity;
+                for (int i = 0; i < dim; i++)
                 {
-                    keys[4 * Dim + i] = (i % 3 - 1) * 1e-42f;
+                    keys[4 * dim + i] = (i % 3 - 1) * 1e-42f;
                 }
             }
             else
@@ -83,7 +86,7 @@ internal abstract partial class Tests
 
             float[] cacheKeys = RowsRandom(random, Heads * Capacity * rowWords, 1f), cacheValues = RowsRandom(random, Heads * Capacity * rowWords, 1f);
             float[] wantKeys = (float[])cacheKeys.Clone(), wantValues = (float[])cacheValues.Clone();
-            float[] keyWords = StoredWords(row, keys, Dim), valueWords = StoredWords(row, values, Dim);
+            float[] keyWords = StoredWords(row, keys, dim), valueWords = StoredWords(row, values, dim);
             for (int h = 0; h < Heads; h++)
             {
                 for (int t = 0; t < Steps && Position + t < Capacity; t++)
@@ -93,12 +96,13 @@ internal abstract partial class Tests
                 }
             }
 
-            int rows = 2 * Heads * Steps, n = Heads * Steps * (Dim / 2);
-            string kernel = name == "int8row" ? "kv_write_s8" : "kv_write_sb";
+            int rows = 2 * Heads * Steps, n = Heads * Steps * (dim / 2);
+            bool codes = name is "int8row" or "int8";
+            string kernel = name == "int8" ? "kv_write_s8g" : codes ? "kv_write_s8" : "kv_write_sb";
             foreach (var isa in AttentionIsas)
             {
-                ShapesCase($"{kernel} ({isa}), {Heads} heads x {Steps} steps of {Dim} at {Position} into {Capacity}", [keys, values, cacheKeys, cacheValues, [Position]],
-                    name == "int8row" ? rows : ShapeGrid(n) + 1, [2, 3],
+                ShapesCase($"{kernel} ({isa}), {Heads} heads x {Steps} steps of {dim} at {Position} into {Capacity}", [keys, values, cacheKeys, cacheValues, [Position]],
+                    codes ? rows : ShapeGrid(n) + 1, [2, 3],
                     (b, s) =>
                     {
                         b.Upload(wantKeys, s[2]);
@@ -106,14 +110,14 @@ internal abstract partial class Tests
                     },
                     (m, a, grid, seed) =>
                     {
-                        if (name == "int8row")
+                        if (codes)
                         {
-                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], Heads * Steps, Steps, Capacity, Dim, (ulong)rowWords,
+                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], Heads * Steps, Steps, Capacity, (ulong)dim, (ulong)rowWords,
                                 (ulong)rows);
                         }
                         else
                         {
-                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], Steps * (Dim / 2), Dim / 2, Capacity, Capacity * (Dim / 2),
+                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], (ulong)(Steps * (dim / 2)), (ulong)(dim / 2), Capacity, (ulong)(Capacity * (dim / 2)),
                                 (ulong)n);
                         }
                     });
@@ -136,9 +140,9 @@ internal abstract partial class Tests
             ("causal, a position bias past some slots", 2, 2, 1, 6, 3, 40, 25, 40, 0, 0f, 4, 22, 0),
             ("causal over three splits", 2, 1, 1, 2, 1, 600, 590, 64, 0, 0f, 2, 600, 256),
         ];
-        foreach (string form in (string[])["bfloat16", "int8row"])
+        foreach (string form in (string[])["bfloat16", "int8row", "int8"])
         {
-            string kernel = form == "int8row" ? "attention_spans_s8" : "attention_spans_sb";
+            string kernel = form switch { "int8row" => "attention_spans_s8", "int8" => "attention_spans_s8g", _ => "attention_spans_sb" };
             foreach (var (name, heads, kvHeads, hpt, rows, steps, capacity, position, dim, window, softcap, biasRows, biasColumns, chunk) in cases)
             {
                 var row = StoredRowOf(form, dim);
@@ -217,9 +221,17 @@ internal abstract partial class Tests
             (11, 11, 40, 24, 5, 0f),                                              // a window
             (9, 9, 30, 40, 0, 2f),                                                // a soft-cap
         ];
-        foreach (var (form, cache) in new[] { ("bfloat16", GcnKernels.AttentionCache.Brain16), ("int8row", GcnKernels.AttentionCache.Codes8) })
+        foreach (var (form, cache) in new[]
+                 {
+                     ("bfloat16", GcnKernels.AttentionCache.Brain16), ("int8row", GcnKernels.AttentionCache.Codes8), ("int8", GcnKernels.AttentionCache.Codes8Groups),
+                 })
         {
-            string spans = cache == GcnKernels.AttentionCache.Codes8 ? "attention_spans_s8" : "attention_spans_sb";
+            string spans = cache switch
+            {
+                GcnKernels.AttentionCache.Codes8 => "attention_spans_s8",
+                GcnKernels.AttentionCache.Codes8Groups => "attention_spans_s8g",
+                _ => "attention_spans_sb",
+            };
             foreach (var (rph, steps, capacity, dim, window, softcap) in cases)
             {
                 var row = StoredRowOf(form, dim);
@@ -238,9 +250,11 @@ internal abstract partial class Tests
                     int blocksPerHead = (rph + perBlock - 1) / perBlock, blocks = Heads * blocksPerHead;
                     foreach (var isa in AttentionIsas)
                     {
+                        // (attention_tiled_r{R}_s8g takes the rows' words before n.)
                         void Tiled(GcnMemory m, ulong[] a, (int X, int Y) grid, ulong seed) =>
-                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, a[0], a[1], a[2], a[3], a[4], a[5], (ulong)rph, (ulong)steps, (ulong)capacity, (ulong)dim,
-                                Bits(Scale), (ulong)window, Bits(softcap), (ulong)blocksPerHead, (ulong)blocks);
+                            AttentionDispatch(kernel, isa, m, (grid.X, 1), seed, [a[0], a[1], a[2], a[3], a[4], a[5], (ulong)rph, (ulong)steps, (ulong)capacity, (ulong)dim,
+                                Bits(Scale), (ulong)window, Bits(softcap), (ulong)blocksPerHead, .. (cache == GcnKernels.AttentionCache.Codes8Groups ? [(ulong)words] : Array.Empty<ulong>()),
+                                (ulong)blocks]);
                         string what = $"{kernel} ({isa}), {Heads} heads x {rph} rows ({steps} steps), cache {capacity} at {position}, head {dim}, window {window}, cap {softcap}";
                         float[][] first = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (Math.Min(blocks, 2), 1), 1));
                         float[][] second = RowsOnGcn(inputs, (m, a) => Tiled(m, a, (blocks, 1), 7));
@@ -266,7 +280,7 @@ internal abstract partial class Tests
         RowsReport(worst);
     }
 
-    // The fused heads' pass into a cache of stored rows (norm_rope_heads_h, _sb and _s8, GcnKernels.Decoding.cs): its
+    // The fused heads' pass into a cache of stored rows (norm_rope_heads_h, _sb, _s8 and _s8g, GcnKernels.Decoding.cs): its
     // queries norm_rope_heads_f32's floats bit for bit, each key and value row it writes the words the cache's write gives
     // norm_rope_heads_f32's floats (the float16 cache's (Half) pairs; KeyValueLayouts.RoundRows' bfloat16 and int8 rows),
     // every other row kept; the same bits on two grids and wave orders. The values are copied as they are, so their
@@ -308,15 +322,16 @@ internal abstract partial class Tests
                     float[] yq = RowsRandom(random, Rows1 * cols, 1f), floatCache = new float[Batch * KvHeads * Capacity * cols];
                     float[][] floats = RowsOnGcn([q, gainQ, k, gainK, v, cos, sin, positions, [Start], yq, floatCache, (float[])floatCache.Clone()],
                         (m, a) => Run("norm_rope_heads_f32", isa, m, a, false, 1, cols));
-                    foreach (string form in (string[])["h", "sb", "s8"])
+                    foreach (string form in (string[])["h", "sb", "s8", "s8g"])
                     {
                         IElementType? row = form switch
                         {
                             "sb" => StoredRowOf("bfloat16", cols),
                             "s8" => StoredRowOf("int8row", cols),
+                            "s8g" => StoredRowOf("int8", cols),
                             _ => null,
                         };
-                        int words = form == "s8" ? 1 + cols / 4 : cols / 2;
+                        int words = row is null ? cols / 2 : checked((int)(row.ByteCount(cols) / 4));
                         float[] cacheKeys = RowsRandom(random, Batch * KvHeads * Capacity * words, 1f), cacheValues = RowsRandom(random, cacheKeys.Length, 1f);
                         float[] wantKeys = (float[])cacheKeys.Clone(), wantValues = (float[])cacheValues.Clone();
                         for (int head = 0; head < Batch * KvHeads; head++)
