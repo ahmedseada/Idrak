@@ -764,10 +764,10 @@ internal abstract partial class Tests
         // A row of whole words: an odd head size of bfloat16 takes a half word.
         var odd = Failure<NotSupportedException>(() => KeyValueLayouts.Of("bfloat16").RowWidth(5));
         Check(odd.Message.Contains("whole four-byte words", StringComparison.Ordinal), odd.Message);
-        // The int8 layout's rows on this device: a scale per 32 values where its kernels read them (the CPU, CUDA and
-        // Vulkan); one a row (int8row's) on HIP, whose kernels read no grouped rows yet.
+        // The int8 layout's rows on this device: a scale per 32 values on every device whose kernels read them (the CPU,
+        // CUDA, Vulkan and HIP).
         var int8Rows = ((IStoredKeyValueLayout)KeyValueLayouts.Of("int8")).StoredRow(128, device)!;
-        int expectedGroup = device.Backend is Idrak.Gpu.Hip.HipBackend ? 128 : 32;
+        const int expectedGroup = 32;
         Check(int8Rows.Description.Scales is [{ Values: var perScale }] && perScale == expectedGroup,
             $"int8's rows of 128 on {device}: {int8Rows.Name} (a scale per {expectedGroup} expected)");
         Check(KeyValueLayouts.Of("int8").RowWidth(128) == 36 && KeyValueLayouts.Of("int8row").RowWidth(128) == 33 && KeyValueLayouts.Of("bfloat16").RowWidth(128) == 64,
