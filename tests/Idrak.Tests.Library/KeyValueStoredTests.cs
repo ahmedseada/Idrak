@@ -403,6 +403,7 @@ internal abstract partial class Tests
                     CudaBackend.ForcedDecodeLane = cuda && lane is int count ? 384 + count : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan ? lane : null;
                     float[] got;
+                    int tiled = CudaBackend.TiledStoredRunsForTests;
                     try
                     {
                         using var y = biased ? layout.AttendComposed(qt, cache, context, steps, scale, variant, bt)
@@ -414,6 +415,11 @@ internal abstract partial class Tests
                     {
                         CudaBackend.ForcedDecodeLane = null;
                         Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = null;
+                    }
+
+                    if (device.Backend is CudaBackend && layout.Name is "int8" or "int8row" && steps >= 8 && !biased && dim % 4 == 0 && dim <= PtxKernels.FlashMaxDim)
+                    {
+                        Check(CudaBackend.TiledStoredRunsForTests > tiled, $"a prompt over a {layout.Name} cache ({name}, dim {dim}) through the tiled path over its widened rows");
                     }
 
                     double own = RelativeRms(got, stored);

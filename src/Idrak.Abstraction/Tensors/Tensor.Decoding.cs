@@ -175,6 +175,31 @@ public sealed partial class Tensor
         return Traced("attention_decode", y, start);
     }
 
+    /// <summary>
+    /// A prompt's attention of q [heads, rowsPerHead, dim] over a cache of stored rows filled up to <paramref name="position"/>
+    /// (as <see cref="AttentionTiled"/>, causal) through the device's tiled prompt path; null where it has none for the rows,
+    /// head size or variant.
+    /// </summary>
+    internal static Tensor? AttentionTiledStored(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant)
+    {
+        long start = Telemetry.Start(TelemetryLevel.Operations);
+        int heads = q._shape[0], rowsPerHead = q._shape[1], dim = q._shape[2];
+        if (q.Rank != 3 || heads != cache.Keys._shape[0] || dim != cache.HeadDim || steps <= 0 || rowsPerHead % steps != 0)
+        {
+            return null;
+        }
+
+        var y = Empty([heads, rowsPerHead, dim], q.Device);
+        if (!StoredKernels(q).AttentionTiledStored(cache.Keys.Storage.Type, q.Storage, cache.Keys.Storage, cache.Values.Storage, position.Storage, y.Storage,
+                heads, rowsPerHead, steps, cache.Keys._shape[1], dim, scale, variant))
+        {
+            y.Dispose();
+            return null;
+        }
+
+        return Traced("attention_tiled", y, start);
+    }
+
     /// <summary><see cref="AttentionComposedHalf"/> over a cache of stored rows, through the device's own kernels: decoding, a prompt and the composed paths.</summary>
     internal static Tensor AttentionComposedStored(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, AttentionVariant variant, Tensor? bias)
     {

@@ -883,11 +883,13 @@ public static class KeyValueLayouts
             Own(cache) ? OwnKernels(q, cache, context, steps, scale, default, decoderKernels) : Plain.Attend(q, cache, context, steps, scale, decoderKernels);
 
         // A decoder's decoding step (fewer than 8 new positions) through the device's decoding lane where it has one for
-        // the rows and head size; a prompt, the multi-head attention layer and the rest through its span kernel.
+        // the rows and head size; a prompt (8 positions or more) through its tiled prompt path where it has one; the
+        // multi-head attention layer and the rest through its span kernel.
         private static Tensor OwnKernels(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, AttentionVariant variant, bool decoderKernels)
         {
             var position = context.PositionOf(cache);
             return decoderKernels && steps < 8 && Tensor.AttentionDecodeStored(q, cache, position, steps, scale, variant) is { } decoded ? decoded
+                : steps >= 8 && Tensor.AttentionTiledStored(q, cache, position, steps, scale, variant) is { } tiled ? tiled
                 : Tensor.AttentionComposedStored(q, cache, position, steps, scale, variant, null);
         }
 

@@ -173,6 +173,15 @@ public interface IStoredKeyValueBackend
     /// </summary>
     bool AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant);
+
+    /// <summary>
+    /// A prompt's attention (q [heads, rowsPerHead, dim], each row causal from <paramref name="position"/>[0] as
+    /// <see cref="Backend.AttentionTiled"/>'s, within the variant's window) over caches of rows of <paramref name="row"/>
+    /// ([heads, capacity] rows) through the device's tiled prompt path; false where the device has none for the rows, head
+    /// size or variant (the default: the caller then attends through <see cref="AttentionSpansStored"/>).
+    /// </summary>
+    bool AttentionTiledStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
+        int capacity, int dim, float scale, AttentionVariant variant) => false;
 }
 
 /// <summary>

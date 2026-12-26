@@ -109,6 +109,80 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             U(biasColumns));
     }
 
+    // ------------------------------------------------------------------ a prompt's tiled pass
+
+    // A prompt over int8 rows through the float32 cache's tiled kernels (AttentionTiledKernel: its tensor-core prompt lanes
+    // and its flash kernel): the slots the prompt's rows can see widened to float32 (stored_widen_f32: each value its code
+    // times its group's scale, as the span kernel reads a value) into two blocks kept for the purpose, a layer after
+    // another, then the tiled pass over them. False where the rows are not int8 rows, the head passes the flash kernels'
+    // (FlashMaxDim: past it the float32 path is a span kernel as well), the variant is merged, the widening's module did
+    // not load or its blocks cannot be had (the span kernel attends: AttentionSpansStored).
+    private readonly KeptScratch _widenedKeys = new(), _widenedValues = new();
+    private readonly CudaFunction?[] _widen = new CudaFunction?[PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
+    private readonly bool[] _widenMade = new bool[PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
+
+    bool IStoredKeyValueBackend.AttentionTiledStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        var read = PtxKernels.StoredReadOf(row.Description, out var scales);
+        long floats = (long)heads * capacity * dim;
+        if (read != PtxKernels.StoredRead.Codes8 || variant.Merged > 0 || dim > PtxKernels.FlashMaxDim || dim % 4 != 0 || steps <= 0 || heads <= 0
+            || rowsPerHead <= 0 || scales.Group > 0 && dim % scales.Group != 0 || floats > int.MaxValue || WidenKernel(dim, scales) is not { } widen)
+        {
+            return false;
+        }
+
+        Storage widenedKeys, widenedValues;
+        try
+        {
+            widenedKeys = _widenedKeys.Get(this, (int)floats);
+            widenedValues = _widenedValues.Get(this, (int)floats);
+        }
+        catch (Exception e) when (Idrak.Abstraction.Training.OutOfMemoryPolicies.IsAllocationFailure(e))
+        {
+            return false;
+        }
+
+        int rows = heads * capacity;
+        uint blocks = (uint)(((long)rows * (dim / 4) + PtxKernels.StoredWidenThreads - 1) / PtxKernels.StoredWidenThreads);
+        Launch(default, widen, blocks, 1, PtxKernels.StoredWidenThreads, 1, P(keys), P(widenedKeys), P(position), U(rows), U(capacity), U(steps));
+        Launch(default, widen, blocks, 1, PtxKernels.StoredWidenThreads, 1, P(values), P(widenedValues), P(position), U(rows), U(capacity), U(steps));
+        AttentionTiledKernel(q, widenedKeys, widenedValues, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        Interlocked.Increment(ref s_tiledStoredRuns);
+        return true;
+    }
+
+    // Tests: the prompts attended through the tiled path over widened rows (AttentionTiledStored), in this process.
+    private static int s_tiledStoredRuns;
+
+    /// <summary>Tests: the prompts attended through the tiled path over widened int8 rows in this process.</summary>
+    internal static int TiledStoredRunsForTests => Volatile.Read(ref s_tiledStoredRuns);
+
+    // The widening kernel of a head size and form of int8 rows' scales, made the first time; null where it did not load.
+    private CudaFunction? WidenKernel(int dim, PtxKernels.CodeScales scales) =>
+        KernelOnce(_widen, _widenMade, scales.Place * (PtxKernels.FlashMaxDim / 4 + 1) + dim / 4, () =>
+        {
+            string name = PtxKernels.StoredWidenName(dim, scales);
+            var text = Ptx(header => PtxKernels.StoredWidenModule(header, dim, scales).Source);
+            if (LoadModuleText(name, text, out string? reason) is not { } loaded)
+            {
+                KeepFailure($"{name}: {reason}");
+                return null;
+            }
+
+            using var quiet = DeviceException.Handled();
+            try
+            {
+                return loaded.Function(name, PtxKernels.StoredWidenParameterCount, 0, -1);
+            }
+            catch (CudaException e)
+            {
+                KeepFailure($"{name}: {e.Message}");
+                return null;
+            }
+        });
+
     // ------------------------------------------------------------------ the decoding lane
 
     // The SIMT decoding lane over stored rows (PtxKernels.AttentionStored): a slot per way of reading (bfloat16, int8), form
