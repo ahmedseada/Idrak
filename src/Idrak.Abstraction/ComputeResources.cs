@@ -121,6 +121,16 @@ public static class ComputeResources
         Environment.GetEnvironmentVariable("IDRAK_LINEAR_ATTENTION_APPROX_NORM") is not ("0" or "false" or "off" or "no");
 
     /// <summary>
+    /// What a prompt over int8 key/value rows widens the slots it can see to, where a device runs the float caches'
+    /// prompt lanes over them (Vulkan; CUDA widens to float32): false (the default) float16, one rounding past each value's
+    /// code times its scale, the float16 cache's prompt lanes (its cooperative ones among them) taking the rows; true
+    /// float32, every value exact, the float32 cache's lanes. IDRAK_KV_PROMPT_WIDEN: float16 or float32. Read at each
+    /// prompt.
+    /// </summary>
+    public static bool StoredPromptsInFloat32 { get; set; } =
+        string.Equals(Environment.GetEnvironmentVariable("IDRAK_KV_PROMPT_WIDEN"), "float32", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// How many snapshots of the recurrent layers' state a decoding context keeps for each run of sequences
     /// (<c>DecodingContext.Snapshot</c>: the lengths it can rewind to), 0 for automatic: a snapshot is kept while the
     /// device's measured room holds it twice over, the oldest giving way. The environment variable IDRAK_STATE_SNAPSHOTS

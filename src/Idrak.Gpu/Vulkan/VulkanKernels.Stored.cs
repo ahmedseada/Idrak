@@ -41,10 +41,16 @@ internal static partial class VulkanKernels
 
         /// <summary>norm_rope_heads_s8: the attention layer's heads with the keys and values written into rows of int8 codes after their scale.</summary>
         CodesNormRope,
+
+        /// <summary>stored_widen_f32: the slots a prompt's rows can see of rows of int8 codes widened to float32 rows (a prompt's tiled pass over them).</summary>
+        CodesWiden,
+
+        /// <summary>stored_widen_f16: those slots widened to float16 rows, two values a word as the float16 cache's (its prompt lanes over them).</summary>
+        CodesWidenHalf,
     }
 
     /// <summary>The number of <see cref="StoredForm"/>s.</summary>
-    internal const int StoredForms = 8;
+    internal const int StoredForms = 10;
 
     /// <summary>The fused heads' form writing rows read as <paramref name="read"/>, or null where no kernel here writes them.</summary>
     internal static StoredForm? StoredNormRopeOf(PtxKernels.StoredRead read) => read switch
@@ -91,8 +97,55 @@ internal static partial class VulkanKernels
             StoredForm.CodesDecode => () => Attention("attention_decode_s8" + tag, half: true, form: PtxKernels.StoredRead.Codes8, scales: scales),
             StoredForm.BrainNormRope => static () => NormRopeHeads("norm_rope_heads_sb", storedRows: PtxKernels.StoredRead.Brain16),
             StoredForm.CodesNormRope => () => NormRopeHeads("norm_rope_heads_s8" + tag, storedRows: PtxKernels.StoredRead.Codes8, scales: scales),
+            StoredForm.CodesWiden => () => CodesWiden(scales, half: false),
+            StoredForm.CodesWidenHalf => () => CodesWiden(scales, half: true),
             _ => throw new ArgumentOutOfRangeException(nameof(form), form, "A stored cache kernel's form."),
         });
+    }
+
+    // target[r, d] = the code of value d of int8 row r times its group's scale (as the span kernel reads a value) for the
+    // rows r < rows = heads · capacity whose slot r mod capacity a prompt's rows can see (below position[0] + steps), each
+    // exact in float32; the rows past it not written. Rows of 1 + dim / 4 words (a scale a row) or dim / G + dim / 4 (a
+    // scale a group of G values, the scales first). An invocation a value; with `half` (stored_widen_f16) an invocation
+    // two, the float32 values rounded to float16 into a word as the float16 cache's write rounds them (PackHalves).
+    private static SpirvKernel CodesWiden(PtxKernels.CodeScales scales, bool half)
+    {
+        var k = new KernelBuilder((half ? "stored_widen_f16" : "stored_widen_f32") + scales.Tag, Block);
+        var (source, target, position) = (k.Buffer("source"), k.Buffer("target"), k.Buffer("position"));
+        var (rows, capacity, steps, dim) = (k.PushInt("rows"), k.PushInt("capacity"), k.PushInt("steps"), k.PushInt("dim"));
+        int g = scales.Group;
+        var groups = g == 0 ? k.Int(1) : dim / g;
+        var words = groups + dim / 4;
+        var limit = position[k.Int(0)].ToInt() + steps;
+        if (half)
+        {
+            Grid(k, rows * (dim / 2), i =>
+            {
+                var (r, d) = (i / (dim / 2), i % (dim / 2) * 2);
+                k.If(r % capacity < limit, () =>
+                {
+                    var at = r * words;
+                    var scale = source[g == 0 ? at : at + d / g];
+                    var word = source[at + groups + d / 4].AsInt();
+                    target[i] = k.PackHalves(k.BitFieldSExtract(word, d % 4 * 8, k.Int(8)).ToFloat() * scale,
+                        k.BitFieldSExtract(word, d % 4 * 8 + 8, k.Int(8)).ToFloat() * scale);
+                });
+            });
+            return k.Build();
+        }
+
+        Grid(k, rows * dim, i =>
+        {
+            var (r, d) = (i / dim, i % dim);
+            k.If(r % capacity < limit, () =>
+            {
+                var at = r * words;
+                var scale = source[g == 0 ? at : at + d / g];
+                var word = source[at + groups + d / 4].AsInt();
+                target[i] = k.BitFieldSExtract(word, d % 4 * 8, k.Int(8)).ToFloat() * scale;
+            });
+        });
+        return k.Build();
     }
 
     // cacheKeys[h, position[0] + t, w] = keys[h, t, 2w] and keys[h, t, 2w + 1] rounded to bfloat16 into one word, and the

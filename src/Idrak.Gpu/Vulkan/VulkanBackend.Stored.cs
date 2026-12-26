@@ -10,7 +10,8 @@ namespace Idrak.Gpu.Vulkan;
 // after their float32 scales (one a row, or one a group of its values: PtxKernels.CodeScales), told from the row type's
 // description (PtxKernels.StoredReadOf; float16 rows are the float16 cache's own kernels'). Each way has its write,
 // rounding each row once as KeyValueLayouts.RoundRows does, and its span kernel (VulkanKernels.Stored.cs), which every
-// attention over such a cache runs, reading the rows as stored.
+// attention over such a cache runs, reading the rows as stored; a prompt over int8 rows takes a float cache's tiled pass
+// over its visible slots widened to float16, or to float32 where set (AttentionTiledStored).
 internal sealed partial class VulkanBackend : IStoredKeyValueBackend
 {
     // The stored caches' kernels: a slot per form, width class, reductions (subgroups or not) and form of int8 rows'
@@ -119,6 +120,69 @@ internal sealed partial class VulkanBackend : IStoredKeyValueBackend
         _ = StoredReadHere(row, out var scales);
         DispatchKernel(StoredKernel(spans, Width, Limits.SubgroupReductions, scales), RowGroups(blocks), 1, 1, storages, push);
     }
+
+    // A prompt over int8 rows through a float cache's tiled pass: the slots the prompt's rows can see widened (each value
+    // its code times its group's scale, as the span kernel reads a value) into two storages taken for the call (reused in
+    // queue order), then that cache's pass over them, its lanes measured as its own prompts' are. By default to float16
+    // (stored_widen_f16, rounded as the float16 cache's write rounds: the float16 cache's tiled pass, its cooperative lanes
+    // among them); with ComputeResources.StoredPromptsInFloat32 (IDRAK_KV_PROMPT_WIDEN=float32) to float32, every value
+    // exact (stored_widen_f32: the float32 cache's AttentionTiledKernel). False where the rows are not int8 rows, the
+    // variant is merged, kernels are off, a head the kernels do not take, the widened rows past a binding or their
+    // storages not to be had (the span kernel attends: AttentionSpansStored).
+    bool IStoredKeyValueBackend.AttentionTiledStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        var read = StoredReadHere(row, out var scales);
+        bool exact = ComputeResources.StoredPromptsInFloat32;
+        long floats = (long)heads * capacity * (exact ? dim : dim / 2);    // the widened rows' words
+        if (read != PtxKernels.StoredRead.Codes8 || variant.Merged > 0 || KernelsOff || StoredDim(read, dim) is not null || steps <= 0 || heads <= 0
+            || rowsPerHead <= 0 || capacity <= 0 || floats > int.MaxValue || BlockBytes((int)floats) > MaxStorageBytes || !Fit(q, keys, values, position, y))
+        {
+            return false;
+        }
+
+        Storage? widenedKeys = null, widenedValues = null;
+        try
+        {
+            try
+            {
+                widenedKeys = Allocate((int)floats, zeroed: false);
+                widenedValues = Allocate((int)floats, zeroed: false);
+            }
+            catch (Exception e) when (Idrak.Abstraction.Training.OutOfMemoryPolicies.IsAllocationFailure(e))
+            {
+                return false;
+            }
+
+            var widen = StoredKernel(exact ? VulkanKernels.StoredForm.CodesWiden : VulkanKernels.StoredForm.CodesWidenHalf, Width, subgroups: false, scales);
+            Span<byte> b = stackalloc byte[16];
+            var push = new Push(b).I(heads * capacity).I(capacity).I(steps).I(dim).Bytes;
+            DispatchKernel(widen, GridGroups(floats), 1, 1, [keys, widenedKeys, position], push);
+            DispatchKernel(widen, GridGroups(floats), 1, 1, [values, widenedValues, position], push);
+            if (exact)
+            {
+                AttentionTiledKernel(q, widenedKeys, widenedValues, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            }
+            else
+            {
+                AttendTiled(half: true, [q, widenedKeys, widenedValues, position, y], heads, rowsPerHead, steps, capacity, dim, scale, variant);
+            }
+        }
+        finally
+        {
+            widenedKeys?.Release();                                            // reused in queue order
+            widenedValues?.Release();
+        }
+
+        Interlocked.Increment(ref s_tiledStoredRuns);
+        return true;
+    }
+
+    // Prompts over int8 rows that took the tiled pass over their widened rows (tests: TiledStoredRunsForTests).
+    private static int s_tiledStoredRuns;
+
+    /// <summary>Prompts over int8 rows that took a float cache's tiled pass over their widened rows, in this process (tests).</summary>
+    internal static int TiledStoredRunsForTests => Volatile.Read(ref s_tiledStoredRuns);
 
     // Decoding through the stored rows' decoding kernel (attention_decode_sb, attention_decode_s8: the float16 cache's
     // decoding kernel with the rows read as stored; over int8 rows also the grouped block lane and its parts form, measured

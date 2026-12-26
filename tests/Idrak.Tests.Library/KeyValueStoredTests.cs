@@ -407,10 +407,13 @@ internal abstract partial class Tests
                 bool grouped = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.MemoryModel | Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks)
                     && !Idrak.Gpu.Vulkan.VulkanHide.Process.GroupedBlocksHidden;
                 bool parted = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks) && !Idrak.Gpu.Vulkan.VulkanHide.Process.PartsHidden;
+                // (A prompt over int8 rows on Vulkan: widened as the process sets it, float16 by default, then to float32, -3.)
+                bool vulkanPrompt = vulkan && steps >= 8 && !biased && layout.Name is "int8" or "int8row";
                 int?[] lanes = steps == 1 && !biased && (cuda || vulkan)
                     ? cuda ? tensor ? [null, 384 + 1, 384 + 4, 384 + 16, 128 + 1, 256 + 2, 256 + 4] : [null, 384 + 1, 384 + 4, 384 + 16]
                     : [null, 1, 4, 16, .. grouped ? new int?[] { -1 } : [], .. parted ? new int?[] { -2 } : []]
-                    : [null];
+                    : vulkanPrompt ? [null, -3] : [null];
+                bool exactSetting = Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32;
                 foreach (int? lane in lanes)
                 {
                     CudaBackend.ForcedDecodeLane = cuda ? lane : null;
@@ -418,8 +421,10 @@ internal abstract partial class Tests
                     Idrak.Gpu.Vulkan.VulkanBackend.GroupedLane = vulkan && lane == -1 ? true : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.PartsLane = vulkan && lane == -2 ? true : null;
                     long groupedRuns = vulkanBackend?.GroupedLaneRuns ?? 0, partsRuns = vulkanBackend?.PartsLaneRuns ?? 0;
+                    Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32 = exactSetting || lane == -3;
+                    bool halfWidened = vulkanPrompt && !Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32;
                     float[] got;
-                    int tiled = CudaBackend.TiledStoredRunsForTests;
+                    int tiled = CudaBackend.TiledStoredRunsForTests, vulkanTiled = Idrak.Gpu.Vulkan.VulkanBackend.TiledStoredRunsForTests;
                     try
                     {
                         using var y = biased ? layout.AttendComposed(qt, cache, context, steps, scale, variant, bt)
@@ -438,6 +443,7 @@ internal abstract partial class Tests
                         Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = null;
                         Idrak.Gpu.Vulkan.VulkanBackend.GroupedLane = null;
                         Idrak.Gpu.Vulkan.VulkanBackend.PartsLane = null;
+                        Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32 = exactSetting;
                     }
 
                     if (device.Backend is CudaBackend && layout.Name is "int8" or "int8row" && steps >= 8 && !biased && dim % 4 == 0 && dim <= PtxKernels.FlashMaxDim)
@@ -445,19 +451,28 @@ internal abstract partial class Tests
                         Check(CudaBackend.TiledStoredRunsForTests > tiled, $"a prompt over a {layout.Name} cache ({name}, dim {dim}) through the tiled path over its widened rows");
                     }
 
+                    if (vulkan && layout.Name is "int8" or "int8row" && steps >= 8 && !biased)
+                    {
+                        Check(Idrak.Gpu.Vulkan.VulkanBackend.TiledStoredRunsForTests > vulkanTiled,
+                            $"a prompt over a {layout.Name} cache ({name}, dim {dim}) on Vulkan through a float cache's tiled pass over its widened rows");
+                    }
+
                     double own = RelativeRms(got, stored);
                     double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
                     string what = steps == 1
                         ? lane is int forced ? cuda ? $"decoding (lane {forced})" : forced == -1 ? "decoding (the grouped lane)" : forced == -2 ? "decoding (the grouped lane's two dispatches)" : $"decoding ({forced} splits)"
                         : "decoding"
-                        : "a prompt";
+                        : vulkanPrompt ? halfWidened ? "a prompt (widened to float16)" : "a prompt (widened to float32)" : "a prompt";
                     if (vulkan && lane is -1 or -2)
                     {
                         long ran = lane == -1 ? vulkanBackend!.GroupedLaneRuns - groupedRuns : vulkanBackend!.PartsLaneRuns - partsRuns;
                         Check(ran == 1, $"{what} over a {layout.Name} cache ({name}, dim {dim}): the forced lane ran ({ran} runs)");
                     }
                     lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
-                    Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
+                    // Widened to float16, each value takes one float16 rounding past the int8 row's (within float16's 2^-11 of
+                    // the value): the cache as stored is then held within that; every other path within 1e-5 of it.
+                    double ownBound = halfWidened ? 1.0 / 2048 : 1e-5;
+                    Check(own <= ownBound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored, past {ownBound:E2}");
                     Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
                 }
             }
