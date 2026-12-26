@@ -658,6 +658,16 @@ public static class ComputeResources
     private static long? s_convertedCacheBytes = EnvironmentMebibytes("IDRAK_CONVERTED_CACHE_MB");
 
     /// <summary>
+    /// Whether the caches of a mixture's experts placed apart follow the device's memory: a prompt's pass that meets a
+    /// shortage first takes a quarter of each back, once a pass (the least used experts to system memory, at least one a
+    /// layer kept), before layers go back to the host or the pass takes smaller pieces; a prompt's pieces are sized
+    /// beside the caches' room still to fill; and at step boundaries they grow back, up to the size they were placed at,
+    /// into room beside the run's need. On by default; IDRAK_MOE_CACHE_ELASTIC=0 (or off, false, no) keeps each cache at
+    /// its placed size.
+    /// </summary>
+    public static bool ElasticExpertCaches { get; set; } = !SwitchedOff(Environment.GetEnvironmentVariable("IDRAK_MOE_CACHE_ELASTIC"));
+
+    /// <summary>
     /// The size of the chunks a device places long-lived blocks in (<see cref="Backend.LongLivedAllocations"/>: weights and
     /// attention caches), so the driver's page rounding of each block (a block of a page and a little more takes two
     /// pages) is paid once a chunk. Null (the default): 32 of the device's allocation pages, as its driver reports them; 0:

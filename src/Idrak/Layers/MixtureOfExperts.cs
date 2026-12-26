@@ -802,6 +802,9 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     }
 
     /// <inheritdoc />
+    long IRoutedLayer.RoutingFloatsPerPosition => 3L * ExpertsPerToken * Router.InFeatures + Experts.Count;
+
+    /// <inheritdoc />
     IEnumerable<(Module Part, int Times)> IRoutedLayer.PartsPerPosition()
     {
         yield return (Router, 1);

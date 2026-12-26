@@ -231,7 +231,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
     // Floats one row's position holds at once in a prompt's pass, from the model's own dimensions: the widest module up to
     // the last cached layer, each linear output in it (a block's query, key and value, its attention output, its
-    // feed-forward's hidden and output; a mixture's routed experts only) and its input twice (the residual and its
+    // feed-forward's hidden and output; a mixture's routed experts only, with its routing's rows: IRoutedLayer.RoutingFloatsPerPosition) and its input twice (the residual and its
     // normalization). 0 when there is no linear layer to measure (one pass).
     private long PositionWidth => _positionWidth ??= Widest(Model.Take(CachedLayers));
 
@@ -244,7 +244,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     private static long Outputs(Module module) => module switch
     {
         ILinearLayer linear => linear.OutFeatures,
-        IRoutedLayer routed => routed.PartsPerPosition().Sum(p => p.Times * Outputs(p.Part)),
+        IRoutedLayer routed => routed.PartsPerPosition().Sum(p => p.Times * Outputs(p.Part)) + routed.RoutingFloatsPerPosition,
         _ => module.Children().Sum(Outputs),
     };
 
@@ -252,6 +252,22 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     private (List<IAttentionCacheInfo> Layers, bool PositionAware) Attention => _attention ??= PackedSequences.AttentionLayers(Model);
 
     private (List<IAttentionCacheInfo> Layers, bool PositionAware)? _attention;
+
+    // Bytes the caches of experts placed apart on the device still take as the routing fills them (each cache's room left
+    // in experts): the pass's pieces are sized beside full caches, which a pass's own copies would otherwise crowd.
+    private long ExpertsToCome()
+    {
+        long bytes = 0;
+        foreach (var mixture in Model.Descendants().OfType<MixtureOfExperts>())
+        {
+            if (mixture.Cache is { } cache && cache.Device == Device && cache.Host != Device)
+            {
+                bytes += (long)Math.Max(0, cache.Capacity - cache.Resident) * cache.ExpertBytes;
+            }
+        }
+
+        return bytes;
+    }
 
     // Bytes the attention layers' key/value caches take once `decoding` makes them for a prompt's pass of `length` positions
     // (their slots for it while caches grow; none once made): what the device's free memory holds besides the prompt's pass.
@@ -306,7 +322,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
             free = Math.Min(free, limit - usage.InUse);
         }
 
-        long room = (long)((free - CachesToCome(decoding, length)) * ComputeResources.WorkspaceShare);
+        long room = (long)((free - CachesToCome(decoding, length) - ExpertsToCome()) * ComputeResources.WorkspaceShare);
         return PieceOf(room, decoding.Batch * PositionWidth * sizeof(float), LeastPiece(options), length);
     }
 
@@ -340,12 +356,31 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         }
 
         var layers = Model.Descendants().OfType<DecoderBlock>().Select(b => b.Layers).FirstOrDefault(l => l is { Follows: not null });
-        int giving = 1 << Math.Min(shortage - 1, 30);
+        int pieces = (positions + piece - 1) / Math.Max(1, piece);
+        if (ComputeResources.ElasticExpertCaches && !tried.Any(action => action.Contains(ExpertsGivenBack, StringComparison.Ordinal)))
+        {
+            // The experts' caches are the room that gives first, once a pass: a quarter, the least used experts back to system
+            // memory (a shortage their room does not serve, such as a measurement's scratch, goes on to the layers and pieces).
+            var experts = layers is not null ? layers.GiveBackExperts()
+                : DecoderLayers.GiveBackExperts(Model.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache).OfType<ExpertCache>()
+                    .Where(c => c.Device == Device && c.Host != Device));
+            if (experts.Experts > 0)
+            {
+                Said("give back experts", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{experts.Experts}{ExpertsGivenBack} ({experts.Bytes / 1e6:F0} MB of experts back to the host; the caches hold at most {experts.Capacity} a layer now): a prompt's pass of {positions} positions needed more than {failure}"),
+                    pieces);
+                return piece;
+            }
+        }
+
+        // Layers go back 1, 2, 4, … at a time, counted over this pass's earlier give-backs of layers (not of experts).
+        int givenBefore = tried.Count(action => action.Contains(LayersGivenBack, StringComparison.Ordinal));
+        int giving = 1 << Math.Min(Math.Min(givenBefore, shortage - 1), 30);
         if (layers is not null && layers.GiveBack(giving, decoding) is { Layers: > 0 } given)
         {
             Said("give back layers", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{given.Layers} layers given back to the host ({given.Bytes / 1e6:F0} MB, {layers.DeviceLayers} left on {Device}): a prompt's pass of {positions} positions needed more than {failure}"),
-                (positions + piece - 1) / Math.Max(1, piece));
+                $"{given.Layers}{LayersGivenBack} ({given.Bytes / 1e6:F0} MB, {layers.DeviceLayers} left on {Device}): a prompt's pass of {positions} positions needed more than {failure}"),
+                pieces);
             return piece;
         }
 
@@ -360,6 +395,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
         return null;
     }
+
+    // How MakeRoom says layers went back (after their count), which it counts its earlier give-backs of layers by.
+    private const string LayersGivenBack = " layers given back to the host";
+
+    // How MakeRoom says the experts' caches gave room (after the experts' count): once a pass.
+    private const string ExpertsGivenBack = " experts of the caches' room given back";
 
     // The failure of a prompt's pass that no room made could save: the device's own message, with what was tried.
     internal ResourceLimitExceededException Exhausted(ResourceLimitExceededException error, int positions, List<string> tried) =>

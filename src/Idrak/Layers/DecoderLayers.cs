@@ -158,6 +158,85 @@ internal sealed class DecoderLayers
         {
             MoveTo(Math.Clamp(target, 0, Count), context);
         }
+        else if (ComputeResources.ElasticExpertCaches && request.AvailableBytes is { } free)
+        {
+            // Room beside the run's need (and the experts' room a shortage took): the experts' caches take it back.
+            GrowExperts(ExpertCaches(), free - request.WorkingBytes - _expertsNeed);
+        }
+    }
+
+    /// <summary>The caches of the experts placed apart in the layers on the device (built ones), in layer order.</summary>
+    public IReadOnlyList<ExpertCache> ExpertCaches()
+    {
+        var caches = new List<ExpertCache>();
+        lock (_slots)
+        {
+            for (int i = 0; i < DeviceLayers && i < _slots.Length; i++)
+            {
+                if (_slots[i] is DecoderBlock { FeedForward: MixtureOfExperts { Cache: { } cache } } && cache.Device == Device && cache.Host != Device)
+                {
+                    caches.Add(cache);
+                }
+            }
+        }
+
+        return caches;
+    }
+
+    /// <summary>
+    /// A run that met a shortage of the device's memory: each cache of experts placed apart in the device's layers holds a
+    /// quarter fewer experts (at least one), the least used going back to the host (an expert read in place from its
+    /// file takes no copy back). The room taken stands as the run's need for the caches alone: a step boundary grows them
+    /// only into room beside it, and the layers follow the memory as before (it is not their working memory).
+    /// Returns the experts of room taken from the caches (their capacities' drop), the bytes the experts going back freed,
+    /// and the most a cache holds now (none taken where every cache holds one).
+    /// </summary>
+    public (int Experts, long Bytes, int Capacity) GiveBackExperts()
+    {
+        var caches = ExpertCaches();
+        long room = caches.Sum(c => (long)c.Capacity * c.ExpertBytes);
+        var given = GiveBackExperts(caches);
+        _expertsNeed += room - caches.Sum(c => (long)c.Capacity * c.ExpertBytes);
+        return given;
+    }
+
+    /// <summary>Each of <paramref name="caches"/> holds a quarter fewer experts (at least one): what <see cref="GiveBackExperts()"/> does to its own.</summary>
+    public static (int Experts, long Bytes, int Capacity) GiveBackExperts(IEnumerable<ExpertCache> caches)
+    {
+        ArgumentNullException.ThrowIfNull(caches);
+        int experts = 0, most = 0;
+        long bytes = 0;
+        foreach (var cache in caches)
+        {
+            if (cache.Capacity > 1)
+            {
+                int capacity = cache.Capacity;
+                bytes += cache.Shrink(capacity - Math.Max(1, capacity / 4));
+                experts += capacity - cache.Capacity;
+            }
+
+            most = Math.Max(most, cache.Capacity);
+        }
+
+        return (experts, bytes, most);
+    }
+
+    // `room` beside the run's need: each cache grows by its share of it in experts, up to the size it was placed at.
+    private static void GrowExperts(IReadOnlyList<ExpertCache> caches, long room)
+    {
+        if (caches.Count == 0 || room <= 0)
+        {
+            return;
+        }
+
+        long share = room / caches.Count;
+        foreach (var cache in caches)
+        {
+            if (cache.Capacity < cache.PlacedCapacity && cache.ExpertBytes > 0)
+            {
+                cache.Grow(cache.Capacity + (int)Math.Min(cache.PlacedCapacity, share / cache.ExpertBytes));
+            }
+        }
     }
 
     // The request now: the device's free memory measured (within the user's limit), one built layer's weights and cache as held.
@@ -196,6 +275,9 @@ internal sealed class DecoderLayers
     }
 
     private DecoderBlock? _measured;
+
+    // The experts' room a shortage took from the caches: kept free beside the working memory when they grow back.
+    private long _expertsNeed;
     private long _measuredBytes;
 
     // The bytes a block's weights take (its parameters and packed buffers).

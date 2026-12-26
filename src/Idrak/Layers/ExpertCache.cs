@@ -59,15 +59,15 @@ public sealed class ExpertCache
     /// <summary>Where the other experts live (system memory).</summary>
     public Device Host { get; }
 
-    /// <summary>The experts resident at most now (the placement's <see cref="PlacedCapacity"/>).</summary>
+    /// <summary>The experts resident at most now (the placement's <see cref="PlacedCapacity"/>, less what a shortage took back).</summary>
     public int Capacity { get; private set; }
 
-    /// <summary>The experts resident at most as the placement sized the cache at load (by the room measured after the build).</summary>
+    /// <summary>The experts resident at most as the placement sized the cache at load: the most it grows back to.</summary>
     public int PlacedCapacity { get; private set; }
 
     /// <summary>
-    /// Holds at most <paramref name="capacity"/> experts as placed (at least one, at most every one). The least used
-    /// resident ones go back to the host where more are resident.
+    /// Holds at most <paramref name="capacity"/> experts as placed (at least one, at most every one): the size it grows back
+    /// to after a shortage. The least used resident ones go back to the host where more are resident.
     /// </summary>
     internal void Place(int capacity)
     {
@@ -243,6 +243,29 @@ public sealed class ExpertCache
 
     // The resident expert to give back: the least picked outside `keep` (the least recently picked among equals; the lowest
     // index among those), or -1 with `allowNone` when every resident one is kept.
+    /// <summary>
+    /// Holds at most <paramref name="capacity"/> experts from now on (at least one): the least used resident ones go back to
+    /// the host until that many are left. Returns the bytes given back (their device memory, free again).
+    /// </summary>
+    internal long Shrink(int capacity)
+    {
+        capacity = Math.Clamp(capacity, 1, Capacity);
+        long given = EvictedBytes;
+        while (Resident > capacity && Victim([], allowNone: true) is var e and >= 0)
+        {
+            Evict(e);
+        }
+
+        Capacity = capacity;
+        return EvictedBytes - given;
+    }
+
+    /// <summary>
+    /// Holds up to <paramref name="capacity"/> experts from now on, never past <see cref="PlacedCapacity"/>: the room a
+    /// shortage took back given again (the experts come back as the routing picks them).
+    /// </summary>
+    internal void Grow(int capacity) => Capacity = Math.Clamp(Math.Max(capacity, Capacity), 1, PlacedCapacity);
+
     private int Victim(IReadOnlyList<int> keep, bool allowNone = false)
     {
         int victim = -1;

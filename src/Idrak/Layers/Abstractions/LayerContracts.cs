@@ -91,6 +91,13 @@ public interface IRoutedLayer
 {
     /// <summary>The parts one position runs through, each with how many of its like run (the experts per token).</summary>
     IEnumerable<(Module Part, int Times)> PartsPerPosition();
+
+    /// <summary>
+    /// The floats one position's routing holds at once beside its parts' outputs (a mixture: the rows gathered for the
+    /// experts it picks, their outputs, those outputs in the positions' order, and the router's probabilities): 0 unless
+    /// the layer says.
+    /// </summary>
+    long RoutingFloatsPerPosition => 0;
 }
 
 /// <summary>
