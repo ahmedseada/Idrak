@@ -22,6 +22,7 @@ internal abstract partial class Tests
         ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
         ("linear attention: a hybrid decoder with experts (the key heads tiled, the attention's gate in its query) on a device with memory of its own: a long prompt's logits, its plain pass and its cached prompt, with the experts held on the host (cold ones copied in, or computed by the CPU), with the layers split between the device and the host, with linear layers moved to the host between two steps of the prompt (DecoderLayers.MoveTo, as a placement that follows the memory moves them: the mixer's own tensors and its state with it), and the whole model moved to the host and back, those of every layer on the device", HybridExpertsPlacedApart),
         ("moe placement: a prompt's pass that meets a shortage gives back the experts' caches first (a quarter of each, once a pass; the room taken kept beside the caches alone, the layers' working memory as it was), then layers (1, 2, … at a time), then smaller pieces; a cache grows back no further than its placed size; with IDRAK_MOE_CACHE_ELASTIC off, layers go back first; a generation under a limit just above the model answers as without one", ExpertsMakeRoomFirst),
+        ("moe placement: a step boundary short of the run's working memory takes the room from the experts' caches where they hold it (the least used back to the host, spread over the caches, as few as cover it), every layer kept, and the next boundary neither takes again nor grows into it; short of more than they hold beside one expert each, layers go back as before", ExpertsGiveAtStepBoundary),
     ];
 
     // The mixer's broadcasts as it runs them (a vector over each row where the rows lie: LinearGateSteps' bias and scale,
@@ -200,6 +201,77 @@ internal abstract partial class Tests
                 ComputeResources.GpuMemoryLimit = target.Backend.GetMemoryUsage().InUse + (256L << 10);
                 string reply = new TextGenerator(model, letters, 1024) { KeepCache = false }.Generate(prompt, greedy).Text;
                 Check(reply == expected, $"under the limit, the answer without one ('{reply}', '{expected}')");
+            }
+        }
+        finally
+        {
+            ComputeResources.ElasticExpertCaches = elastic;
+            ComputeResources.GpuMemoryLimit = limit;
+        }
+    }
+
+    internal static void ExpertsGiveAtStepBoundary(Device device)
+    {
+        var target = PlacementDevice(device);
+        var spec = HybridExpertSpec() with { MaxPositions = 1024 };
+        var request = Idrak.Models.AutoWeights.PlacementRequest(spec, 1024, target, null, null);
+        var apart = new ExpertPlan("offload", true, 6, false, "the test's");
+        float[] ids = [.. Enumerable.Range(0, 64).Select(i => (float)((i * 11 + 5) % spec.Vocabulary))];
+        bool elastic = ComputeResources.ElasticExpertCaches;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        try
+        {
+            ComputeResources.ElasticExpertCaches = true;
+            foreach (bool covered in new[] { true, false })
+            {
+                ComputeResources.GpuMemoryLimit = null;
+                using var model = spec.Build(null, new DecoderBuildOptions
+                {
+                    Device = target, Seed = 5, HostDevice = Device.Cpu, Experts = apart,
+                    FollowMemory = (new WeightPlacements.AutoPlacement(), request with { AvailableBytes = null }),
+                });
+                model.Eval();
+                using var noGrad = Autograd.NoGrad();
+                var layers = model.Descendants().OfType<DecoderBlock>().First().Layers ?? throw new InvalidOperationException("layers that follow the memory have their placement");
+                var caches = model.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache!).ToList();
+                using var context = new DecodingContext(target, 1, 700);
+                using (var scope = new TensorScope())
+                {
+                    // A pass over the prompt fills the caches (and the layers watch the context's step boundaries).
+                    context.BeginStep(ids.Length);
+                    using var input = Tensor.From(ids, [1, ids.Length], target);
+                    _ = model.ForwardCached(input, context);
+                    context.EndStep(ids.Length);
+                }
+
+                int deviceLayers = layers.DeviceLayers;
+                int[] resident = [.. caches.Select(c => c.Resident)], capacity = [.. caches.Select(c => c.Capacity)];
+                long expert = caches[0].ExpertBytes, spare = caches.Sum(c => (long)Math.Max(0, c.Resident - 1) * c.ExpertBytes);
+                long working = layers.Follows!.Value.Request.WorkingBytes;
+                long shortfall = covered ? Math.Max(1, spare / 2) : spare + 1;
+                target.Backend.ReleaseCachedMemory();
+                ComputeResources.GpuMemoryLimit = target.Backend.GetMemoryUsage().InUse + working - shortfall;
+                context.BeginStep(1);
+                context.EndStep(1);
+                long freed = caches.Select((c, i) => (long)(resident[i] - c.Resident) * c.ExpertBytes).Sum();
+                if (covered)
+                {
+                    int[] after = [.. caches.Select(c => c.Capacity)];
+                    Check(spare > expert && layers.DeviceLayers == deviceLayers && freed >= shortfall && freed < shortfall + expert && caches.All(c => c.Resident >= 1 && c.Resident <= c.Capacity)
+                          && caches.Where((c, i) => c.Resident < resident[i]).All(c => c.Capacity >= after.Max() - 1),
+                        $"short {shortfall} bytes, the caches hold {spare} beside one expert each: {freed} bytes of experts back to the host, {layers.DeviceLayers} of {deviceLayers} layers kept (capacities {string.Join(",", capacity)} then {string.Join(",", after)})");
+
+                    // The next boundary under the same limit: the room taken stands, nothing taken or grown again.
+                    context.BeginStep(1);
+                    context.EndStep(1);
+                    Check(caches.Select(c => c.Capacity).SequenceEqual(after) && layers.DeviceLayers == deviceLayers,
+                        $"the next boundary keeps the caches as they gave ({string.Join(",", caches.Select(c => c.Capacity))} against {string.Join(",", after)}) and every layer");
+                }
+                else
+                {
+                    Check(layers.DeviceLayers < deviceLayers && freed == 0 && caches.Select(c => c.Capacity).SequenceEqual(capacity),
+                        $"short {shortfall} bytes, more than the caches hold beside one expert each ({spare}): layers go back ({layers.DeviceLayers} of {deviceLayers} kept), the caches as they were ({freed} bytes given)");
+                }
             }
         }
         finally

@@ -700,8 +700,9 @@ public static class ComputeResources
     /// Whether the caches of a mixture's experts placed apart follow the device's memory: a prompt's pass that meets a
     /// shortage first takes a quarter of each back, once a pass (the least used experts to system memory, at least one a
     /// layer kept), before layers go back to the host or the pass takes smaller pieces; a prompt's pieces are sized
-    /// beside the caches' room still to fill; and at step boundaries they grow back, up to the size they were placed at,
-    /// into room beside the run's need. On by default; IDRAK_MOE_CACHE_ELASTIC=0 (or off, false, no) keeps each cache at
+    /// beside the caches' room still to fill; at a step boundary short of the run's working memory they give the room
+    /// (the least used experts, spread over the caches) before a layer goes back to the host; and at step boundaries they
+    /// grow back, up to the size they were placed at, into room beside the run's need. On by default; IDRAK_MOE_CACHE_ELASTIC=0 (or off, false, no) keeps each cache at
     /// its placed size.
     /// </summary>
     public static bool ElasticExpertCaches { get; set; } = !SwitchedOff(Environment.GetEnvironmentVariable("IDRAK_MOE_CACHE_ELASTIC"));

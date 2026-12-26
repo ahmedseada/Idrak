@@ -144,7 +144,9 @@ internal sealed class DecoderLayers
         }
     }
 
-    // A step boundary: the placement says how many layers the device holds now; the ones to move go with their caches.
+    // A step boundary: the placement says how many layers the device holds now; the ones to move go with their caches. With
+    // the experts' caches elastic, room short of the working memory comes out of them first (TakeFromExperts), and room
+    // beside the run's need goes back into them.
     private void StepEnded(DecodingContext context)
     {
         if (Follows is not { } follows || Device == Host)
@@ -154,6 +156,12 @@ internal sealed class DecoderLayers
 
         var request = Measured(follows.Request, context);
         int target = follows.Placement.Adjust(request, DeviceLayers);
+        if (target < DeviceLayers && ComputeResources.ElasticExpertCaches && request.AvailableBytes is { } tight
+            && TakeFromExperts(request.WorkingBytes - tight))
+        {
+            return;                                                  // the experts' caches gave the room: every layer stays
+        }
+
         if (target != DeviceLayers)
         {
             MoveTo(Math.Clamp(target, 0, Count), context);
@@ -222,6 +230,53 @@ internal sealed class DecoderLayers
     }
 
     // `room` beside the run's need: each cache grows by its share of it in experts, up to the size it was placed at.
+    // A step boundary `shortfall` bytes short of the run's working memory: the experts' caches give it where they hold that
+    // much beside one expert each, a resident expert at a time from the cache holding the most (the least used of it going
+    // back to the host), as few as cover it; a cache not full drops to what it holds first. The room taken stands as the
+    // caches' need (they grow back only beside it), so the next boundary neither takes again nor grows into it. False, with
+    // nothing taken, where they cannot cover it: layers go back as before.
+    private bool TakeFromExperts(long shortfall)
+    {
+        var caches = ExpertCaches();
+        if (shortfall <= 0 || caches.Count == 0 || caches.Sum(c => (long)Math.Max(0, c.Resident - 1) * c.ExpertBytes) < shortfall)
+        {
+            return false;
+        }
+
+        var capacities = new int[caches.Count];
+        for (int i = 0; i < caches.Count; i++)
+        {
+            capacities[i] = Math.Min(caches[i].Capacity, caches[i].Resident);
+        }
+
+        for (long freed = 0; freed < shortfall;)
+        {
+            int most = 0;
+            for (int i = 1; i < caches.Count; i++)
+            {
+                if (capacities[i] > capacities[most])
+                {
+                    most = i;
+                }
+            }
+
+            capacities[most]--;
+            freed += caches[most].ExpertBytes;
+        }
+
+        long room = caches.Sum(c => (long)c.Capacity * c.ExpertBytes);
+        for (int i = 0; i < caches.Count; i++)
+        {
+            if (capacities[i] < caches[i].Capacity)
+            {
+                caches[i].Shrink(capacities[i]);
+            }
+        }
+
+        _expertsNeed += room - caches.Sum(c => (long)c.Capacity * c.ExpertBytes);
+        return true;
+    }
+
     private static void GrowExperts(IReadOnlyList<ExpertCache> caches, long room)
     {
         if (caches.Count == 0 || room <= 0)
