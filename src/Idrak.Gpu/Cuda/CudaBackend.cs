@@ -273,7 +273,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
     {
         FewRows = PtxKernels.GemvRows,
         DecodeAttentionHeadDim = PtxKernels.DecodeMaxDim,
-        TiledAttentionHeadDim = PtxKernels.FlashMaxDim,
+        TiledAttentionHeadDim = PtxKernels.FlashMaxDim,                    // set with the span kernels' head sizes (SpanHeadDim) once the limits are read
         SpanAttentionHeadDim = PtxKernels.FlashMaxDim,                     // set from the device's limits (SpanHeadDim) once they are read
     };
 
@@ -532,7 +532,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IMe
         // capability every gate reads is the limits' (IDRAK_CUDA_COMPUTE may lower it: as a lower device runs).
         _limits = CudaDeviceLimits.Read(device, (long)memory);
         (_computeMajor, _computeMinor) = (_limits.ComputeMajor, _limits.ComputeMinor);
-        Capabilities = Capabilities with { SpanAttentionHeadDim = SpanHeadDim(_limits) };   // the span kernels this device holds
+        Capabilities = Capabilities with { SpanAttentionHeadDim = SpanHeadDim(_limits), TiledAttentionHeadDim = SpanHeadDim(_limits) };   // the span kernels this device holds (a tiled pass past FlashMaxDim runs on them)
         _shapes = KernelShapes.Derive(_limits, out string? unsupported)
                   ?? throw new CudaException($"{Marshal.PtrToStringAnsi((IntPtr)name)} cannot run the Idrak kernels: {unsupported}.");
         // The CUDA version the installed driver supports (13000 = 13.0), not the driver's own release number.

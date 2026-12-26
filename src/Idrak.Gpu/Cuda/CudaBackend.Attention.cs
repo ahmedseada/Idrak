@@ -250,13 +250,25 @@ internal sealed unsafe partial class CudaBackend : IHalfKeyValueBackend
         }
     }
 
+    // A prompt over a float16 cache: the tensor cores' prompt lane where the head size has one (plain causal), else, for a
+    // head past FlashMaxDim (the decoding lanes would take the prompt's rows otherwise), the float16 span kernels causal
+    // from the position (each cache row its queries', a window and a cap as the variant has them); false otherwise (the
+    // decoding pass).
     bool IHalfKeyValueBackend.AttentionTiledHalf(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps,
         int capacity, int dim, float scale, AttentionVariant variant)
     {
         using var operation = EnterOperation();
         if (!variant.IsPlain || variant.Merged > 0 || HalfLaneKernels(dim) is not { } lanes || lanes.Tensor[PtxKernels.PromptHalfSlot] == 0)
         {
-            return false;
+            int fd = PtxKernels.SpanFloatDim(dim);
+            if (dim <= PtxKernels.FlashMaxDim || variant.Merged > 0 || dim > Capabilities.TiledAttentionHeadDim
+                || !(fd > 0 && !ForcedGenericHalfSpans && HalfTiled(fd) is not null || HalfGeneric(dim) is not null))
+            {
+                return false;
+            }
+
+            SpansHalf(q, keys, values, null, null, position, null, y, heads, heads, 1, rowsPerHead, steps, capacity, dim, 1, 0, scale, variant);
+            return true;
         }
 
         LaunchPrompt(lanes.Tensor[PtxKernels.PromptHalfSlot], q, keys, values, position, y, heads, rowsPerHead, steps, capacity, scale,

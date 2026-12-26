@@ -505,12 +505,18 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     public override void GatedActivationBackwardKernel(Storage gate, Storage up, Storage dy, Storage dgate, Storage dup, int n, int kind, int flags) =>
         Launch1D(_k.GatedActBwdF32, n, P(gate), P(up), P(dy), P(dgate), P(dup), U(kind), U(flags), U(n));
 
-    // Windows and soft-caps included (attention_flash_f32 and its backward). A head past FlashMaxDim: without a
-    // log-sum-exp the decoding path, with one (training) the host's tiled pass, never a missing kernel.
+    // Windows and soft-caps included (attention_flash_f32 and its backward). A head past FlashMaxDim: the span kernels
+    // over each row's causal range made on the device (TiledSpans) where this device holds them for the head size; else
+    // without a log-sum-exp the decoding path, with one (training) the host's tiled pass, never a missing kernel.
     public override void AttentionTiledKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage? logSumExp, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
         NotMerged(variant, nameof(AttentionTiled));
+
+        if (dim > PtxKernels.FlashMaxDim && TiledSpans(q, keys, values, position, y, logSumExp, null, heads, rowsPerHead, steps, capacity, dim, scale, variant))
+        {
+            return;
+        }
 
         if (dim > PtxKernels.FlashMaxDim && logSumExp is null)
         {
@@ -533,6 +539,107 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
 
         Flash(q, keys, values, position, y, logSumExp, heads, rowsPerHead, steps, capacity, dim, scale, variant);
     }
+
+    // A tiled pass's gradient operands (AttentionTiledBackward).
+    private readonly record struct TiledGradient(Storage Output, Storage DOutput, Storage Dq, Storage Dkeys, Storage Dvalues);
+
+    // Tiled attention (or, with `gradient`, its gradient) of a head past FlashMaxDim through the span kernels: each row's
+    // causal range [start, end) made on the device from the position (tiled_ranges_f32: end = min(position[0] + row % steps
+    // + 1, capacity), start = end − the window where shorter), one table read by every head, then the span kernel (its
+    // gradient) over it, the variant's cap passed on. False where this device does not hold the span kernels for the head
+    // size (its reported shared memory: SpanHeadDim; a head that is not whole fours), or the ranges' module did not load.
+    // The gradient takes no position: its ranges are AttentionTiledBackward's, causal from offset 0 (row i over the keys up
+    // to i % steps), as the CPU's.
+    private bool TiledSpans(Storage q, Storage keys, Storage values, Storage? position, Storage? y, Storage? logSumExp, TiledGradient? gradient, int heads,
+        int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
+    {
+        int fd = PtxKernels.SpanFloatDim(dim);
+        if (dim > Capabilities.SpanAttentionHeadDim || fd == 0 || steps <= 0 || (long)heads * rowsPerHead > int.MaxValue
+            || (gradient is null ? SpanFunction(fd) is null : SpanBackwardWide() is null) || TiledRangesKernel() is not { } ranges)
+        {
+            return false;
+        }
+
+        if (heads <= 0 || rowsPerHead <= 0)
+        {
+            return true;
+        }
+
+        using var operation = EnterOperation();
+        var starts = Allocate(rowsPerHead, zeroed: false);
+        var ends = Allocate(rowsPerHead, zeroed: false);
+        Storage? offset = null;
+        try
+        {
+            if (position is null)
+            {
+                offset = Allocate(1, zeroed: false);
+                Upload([0f], offset);
+            }
+
+            Launch(default, ranges, (uint)((rowsPerHead + PtxKernels.TiledRangesThreads - 1) / PtxKernels.TiledRangesThreads), 1, PtxKernels.TiledRangesThreads, 1,
+                P(position ?? offset!), P(starts), P(ends), U(rowsPerHead), U(steps), U(capacity), U(variant.Window));
+            var capped = new AttentionVariant(0, variant.Softcap);
+            if (gradient is { } g)
+            {
+                AttentionSpansBackwardKernel(q, keys, values, starts, ends, g.Output, logSumExp!, g.DOutput, g.Dq, g.Dkeys, g.Dvalues, heads, heads, heads, rowsPerHead,
+                    capacity, dim, scale, capped);
+            }
+            else
+            {
+                AttentionSpansKernel(q, keys, values, starts, ends, y!, logSumExp, heads, heads, heads, rowsPerHead, capacity, dim, scale, capped);
+            }
+        }
+        finally
+        {
+            starts.Release();                                                 // reused in stream order
+            ends.Release();
+            offset?.Release();
+        }
+
+        return true;
+    }
+
+    // tiled_ranges_f32, made the first time a tiled pass past FlashMaxDim needs it (null where its module did not load).
+    private CudaFunction? TiledRangesKernel()
+    {
+        if (Volatile.Read(ref _tiledRangesMade))
+        {
+            return _tiledRanges;
+        }
+
+        lock (_tiledRangesGate)
+        {
+            if (!_tiledRangesMade)
+            {
+                var text = Ptx(header => PtxKernels.TiledRangesModule(header).Source);
+                if (LoadModuleText("tiled ranges", text, out string? reason) is { } loaded)
+                {
+                    using var quiet = DeviceException.Handled();
+                    try
+                    {
+                        _tiledRanges = loaded.Function(PtxKernels.TiledRangesName, PtxKernels.TiledRangesParameterCount, 0, -1);
+                    }
+                    catch (CudaException e)
+                    {
+                        KeepFailure($"tiled ranges: {e.Message}");
+                    }
+                }
+                else
+                {
+                    KeepFailure($"tiled ranges: {reason}");
+                }
+
+                Volatile.Write(ref _tiledRangesMade, true);
+            }
+
+            return _tiledRanges;
+        }
+    }
+
+    private CudaFunction? _tiledRanges;
+    private bool _tiledRangesMade;
+    private readonly Lock _tiledRangesGate = new();
 
     // attention_flash_f32 (attention_flash4_f32 where the head size is whole fours and the operands lie on 16 bytes: four
     // values a load). `repeatable`: LaunchSettings.Repeatable.
@@ -577,10 +684,17 @@ internal sealed unsafe partial class CudaBackend : IRowAttentionBackend
     }
 
     // attn_bwd_d_f32, attn_bwd_kv_f32 and attn_bwd_q_f32 (rows of up to FlashMaxDim in shared memory); a head past it the
-    // host's, as its forward pass.
+    // span kernels' gradient over the rows' causal ranges where this device holds it (TiledSpans), else the host's.
     public override void AttentionTiledBackwardKernel(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput,
         Storage dq, Storage dkeys, Storage dvalues, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
+        if (dim > PtxKernels.FlashMaxDim
+            && TiledSpans(q, keys, values, position: null, y: null, logSumExp, new TiledGradient(output, dOutput, dq, dkeys, dvalues), heads, rowsPerHead, steps,
+                capacity, dim, scale, variant))
+        {
+            return;
+        }
+
         if (dim > PtxKernels.FlashMaxDim)
         {
             base.AttentionTiledBackwardKernel(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, rowsPerHead, steps, capacity, dim, scale, variant);
