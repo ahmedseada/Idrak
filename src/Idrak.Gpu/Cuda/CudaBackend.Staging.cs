@@ -62,7 +62,7 @@ internal sealed unsafe partial class CudaBackend
             byte* staging = (byte*)_stagingHost + offset;
             fixed (float* p = source)
             {
-                Buffer.MemoryCopy(p, staging, size, size);
+                CopyIntoStaging((byte*)p, staging, size);
             }
 
             Check(cuMemcpyHtoDAsync(P(destination) + ((ulong)destinationOffset * sizeof(float)), staging, (nuint)size, _stream), nameof(cuMemcpyHtoDAsync));
@@ -73,6 +73,27 @@ internal sealed unsafe partial class CudaBackend
             AsyncUploads++;
             return true;
         }
+    }
+
+    // `size` bytes copied into the staging: split over the host's threads where it has several stretches of
+    // ComputeResources.UploadCopyStretchBytes (at most UploadCopyThreads), since one thread's copy out of memory not in the
+    // caches (a file's mapping: an expert copied in) takes a share of what the memory gives several. The same bytes.
+    private static void CopyIntoStaging(byte* from, byte* to, int size)
+    {
+        int threads = (int)Math.Min(Math.Min(ComputeResources.UploadCopyThreads ?? ComputeResources.MaxCpuThreads, ComputeResources.MaxCpuThreads),
+            size / Math.Max(1, ComputeResources.UploadCopyStretchBytes));
+        if (threads <= 1)
+        {
+            Buffer.MemoryCopy(from, to, size, size);
+            return;
+        }
+
+        nint source = (nint)from, target = (nint)to;
+        Parallel.For(0, threads, ComputeResources.ParallelOptions, i =>
+        {
+            long first = (long)size * i / threads, end = (long)size * (i + 1) / threads;
+            Buffer.MemoryCopy((byte*)source + first, (byte*)target + first, end - first, end - first);
+        });
     }
 
     private static IntPtr CreateEvent()

@@ -115,6 +115,45 @@ public static class ComputeResources
         }
     }
 
+    /// <summary>
+    /// The most host threads one upload's copy into CUDA's pinned staging is split over: a copy of several
+    /// stretches of <see cref="UploadCopyStretchBytes"/> runs on as many threads as it has stretches, up to this, since one
+    /// thread's copy out of memory not yet in the caches (a weight read in place from a file's mapping, an expert copied in)
+    /// takes a share of what the memory gives several. Null (the default): <see cref="MaxCpuThreads"/>; 1: every copy on
+    /// the calling thread. IDRAK_UPLOAD_COPY_THREADS sets it.
+    /// </summary>
+    public static int? UploadCopyThreads
+    {
+        get => s_uploadCopyThreads;
+        set
+        {
+            if (value is < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "An upload's copy takes 1 thread or more, or null: every CPU thread the library uses.");
+            }
+
+            s_uploadCopyThreads = value;
+        }
+    }
+
+    private static int? s_uploadCopyThreads = EnvironmentInt("IDRAK_UPLOAD_COPY_THREADS") is { } copyThreads and >= 1 ? copyThreads : null;
+
+    /// <summary>
+    /// The least bytes each thread copies of an upload split over several (<see cref="UploadCopyThreads"/>): a copy shorter
+    /// than two stretches stays on the calling thread. 128 KiB by default; IDRAK_UPLOAD_COPY_STRETCH_KB sets it in KiB.
+    /// </summary>
+    public static long UploadCopyStretchBytes
+    {
+        get => s_uploadCopyStretch;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            s_uploadCopyStretch = value;
+        }
+    }
+
+    private static long s_uploadCopyStretch = EnvironmentInt("IDRAK_UPLOAD_COPY_STRETCH_KB") is { } stretch and >= 1 ? (long)stretch << 10 : 128L << 10;
+
     /// <summary>Maximum bytes of tensor memory on the CPU (null = unlimited). IDRAK_CPU_MEMORY_LIMIT_MB sets it in MiB.</summary>
     public static long? CpuMemoryLimit { get; set; } = EnvironmentMebibytes("IDRAK_CPU_MEMORY_LIMIT_MB");
 

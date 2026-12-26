@@ -241,8 +241,6 @@ public sealed class ExpertCache
         Device = device;
     }
 
-    // The resident expert to give back: the least picked outside `keep` (the least recently picked among equals; the lowest
-    // index among those), or -1 with `allowNone` when every resident one is kept.
     /// <summary>
     /// Holds at most <paramref name="capacity"/> experts from now on (at least one): the least used resident ones go back to
     /// the host until that many are left. Returns the bytes given back (their device memory, free again).
@@ -266,6 +264,8 @@ public sealed class ExpertCache
     /// </summary>
     internal void Grow(int capacity) => Capacity = Math.Clamp(Math.Max(capacity, Capacity), 1, PlacedCapacity);
 
+    // The resident expert to give back: the least picked outside `keep` (the least recently picked among equals; the lowest
+    // index among those), or -1 with `allowNone` when every resident one is kept.
     private int Victim(IReadOnlyList<int> keep, bool allowNone = false)
     {
         int victim = -1;
