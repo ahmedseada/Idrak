@@ -231,7 +231,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
     // Floats one row's position holds at once in a prompt's pass, from the model's own dimensions: the widest module up to
     // the last cached layer, each linear output in it (a block's query, key and value, its attention output, its
-    // feed-forward's hidden and output; a mixture's routed experts only, with its routing's rows: IRoutedLayer.RoutingFloatsPerPosition) and its input twice (the residual and its
+    // feed-forward's hidden and output, a gated one's gate, up and their product held at once; a mixture's routed experts
+    // only, with its routing's rows: IRoutedLayer.RoutingFloatsPerPosition) and its input twice (the residual and its
     // normalization). 0 when there is no linear layer to measure (one pass).
     private long PositionWidth => _positionWidth ??= Widest(Model.Take(CachedLayers));
 
@@ -245,6 +246,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     {
         ILinearLayer linear => linear.OutFeatures,
         IRoutedLayer routed => routed.PartsPerPosition().Sum(p => p.Times * Outputs(p.Part)) + routed.RoutingFloatsPerPosition,
+        FeedForward { Gate: not null } gated => module.Children().Sum(Outputs) + gated.Up.OutFeatures,   // the gate times up, beside both
         _ => module.Children().Sum(Outputs),
     };
 
@@ -347,40 +349,13 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     // piece to run with, or null when no room is left to make (the failure is the caller's to throw).
     internal int? MakeRoom(ResourceLimitExceededException error, DecodingContext decoding, int positions, int shortage, int piece, bool shrinks, GenerationOptions options, List<string> tried)
     {
-        string failure = error.Message.Split(" (")[0];
-        void Said(string policy, string action, int pieces)
-        {
-            tried.Add(action);
-            Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new OutOfMemoryRecovered(nameof(TextGenerator), policy, $"{error.GetType().Name}: {failure}",
-                positions, pieces, shortage, Device.ToString(), action));
-        }
-
-        var layers = Model.Descendants().OfType<DecoderBlock>().Select(b => b.Layers).FirstOrDefault(l => l is { Follows: not null });
+        // The order of the room made: the experts' caches (room the run takes back), then smaller pieces (a prompt's pass a
+        // little slower), and only then layers to the host (every later step slower: a layer given back is read across the
+        // bus each step after).
         int pieces = (positions + piece - 1) / Math.Max(1, piece);
-        if (ComputeResources.ElasticExpertCaches && !tried.Any(action => action.Contains(ExpertsGivenBack, StringComparison.Ordinal)))
+        string need = $"a prompt's pass of {positions} positions";
+        if (GiveRoom(Model, Device, error, need, positions, pieces, shortage, decoding, tried, nameof(TextGenerator), layers: false))
         {
-            // The experts' caches are the room that gives first, once a pass: a quarter, the least used experts back to system
-            // memory (a shortage their room does not serve, such as a measurement's scratch, goes on to the layers and pieces).
-            var experts = layers is not null ? layers.GiveBackExperts()
-                : DecoderLayers.GiveBackExperts(Model.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache).OfType<ExpertCache>()
-                    .Where(c => c.Device == Device && c.Host != Device));
-            if (experts.Experts > 0)
-            {
-                Said("give back experts", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"{experts.Experts}{ExpertsGivenBack} ({experts.Bytes / 1e6:F0} MB of experts back to the host; the caches hold at most {experts.Capacity} a layer now): a prompt's pass of {positions} positions needed more than {failure}"),
-                    pieces);
-                return piece;
-            }
-        }
-
-        // Layers go back 1, 2, 4, … at a time, counted over this pass's earlier give-backs of layers (not of experts).
-        int givenBefore = tried.Count(action => action.Contains(LayersGivenBack, StringComparison.Ordinal));
-        int giving = 1 << Math.Min(Math.Min(givenBefore, shortage - 1), 30);
-        if (layers is not null && layers.GiveBack(giving, decoding) is { Layers: > 0 } given)
-        {
-            Said("give back layers", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{given.Layers}{LayersGivenBack} ({given.Bytes / 1e6:F0} MB, {layers.DeviceLayers} left on {Device}): a prompt's pass of {positions} positions needed more than {failure}"),
-                pieces);
             return piece;
         }
 
@@ -388,12 +363,116 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
         if (shrinks && CachedLayers > 0 && current > least)
         {
             int half = Math.Max(least, (current + 1) / 2);
-            Said("smaller pieces", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"a prompt's pass of {positions} positions runs again in pieces of {half} (it met {failure})"), (positions + half - 1) / half);
+            string failure = error.Message.Split(" (")[0];
+            string action = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"a prompt's pass of {positions} positions runs again in pieces of {half} (it met {failure})");
+            tried.Add(action);
+            Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new OutOfMemoryRecovered(nameof(TextGenerator), "smaller pieces", $"{error.GetType().Name}: {failure}",
+                positions, (positions + half - 1) / half, shortage, Device.ToString(), action));
             return half;
         }
 
-        return null;
+        return GiveRoom(Model, Device, error, need, positions, pieces, shortage, decoding, tried, nameof(TextGenerator), experts: false) ? piece : null;
+    }
+
+    // Room made on `device` for a pass through `model` that met a shortage of its memory (`error`, its `shortage`-th, from 1),
+    // `need` naming the pass ("a prompt's pass of N positions"): the experts' caches give first, once a pass (a quarter, the
+    // least used experts back to system memory: ComputeResources.ElasticExpertCaches); then the layers that follow the memory
+    // (PretrainedOptions.FollowMemory) give back to the host twice as many each time (1, 2, 4, ...: DecoderLayers.GiveBack,
+    // with their caches in `decoding`, their bytes kept as the run's working memory). Each step said to the telemetry as
+    // `source`'s (OutOfMemoryRecovered, the pass's `pieces`) and added to `tried`. `experts` and `layers` false leave that
+    // step out (a prompt's pass halves its pieces between them). False where none gave any room.
+    internal static bool GiveRoom(Module model, Device device, ResourceLimitExceededException error, string need, int positions, int pieces, int shortage,
+        DecodingContext? decoding, List<string> tried, string source, bool experts = true, bool layers = true)
+    {
+        string failure = error.Message.Split(" (")[0];
+        void Said(string policy, string action)
+        {
+            tried.Add(action);
+            Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new OutOfMemoryRecovered(source, policy, $"{error.GetType().Name}: {failure}",
+                positions, pieces, shortage, device.ToString(), action));
+        }
+
+        var following = model.Descendants().OfType<DecoderBlock>().Select(b => b.Layers).FirstOrDefault(l => l is { Follows: not null });
+        if (experts && ComputeResources.ElasticExpertCaches && !tried.Any(action => action.Contains(ExpertsGivenBack, StringComparison.Ordinal)))
+        {
+            // The experts' caches are the room that gives first, once a pass: a quarter, the least used experts back to system
+            // memory (a shortage their room does not serve, such as a measurement's scratch, goes on to the layers and pieces).
+            var given = following is not null ? following.GiveBackExperts()
+                : DecoderLayers.GiveBackExperts(model.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache).OfType<ExpertCache>()
+                    .Where(c => c.Device == device && c.Host != device));
+            if (given.Experts > 0)
+            {
+                Said("give back experts", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{given.Experts}{ExpertsGivenBack} ({given.Bytes / 1e6:F0} MB of experts back to the host; the caches hold at most {given.Capacity} a layer now): {need} needed more than {failure}"));
+                return true;
+            }
+        }
+
+        // Layers go back 1, 2, 4, … at a time, counted over this pass's earlier give-backs of layers (not of experts).
+        int givenBefore = tried.Count(action => action.Contains(LayersGivenBack, StringComparison.Ordinal));
+        int giving = 1 << Math.Min(givenBefore, 30);
+        if (layers && following is not null && following.GiveBack(giving, decoding) is { Layers: > 0 } back)
+        {
+            Said("give back layers", string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{back.Layers}{LayersGivenBack} ({back.Bytes / 1e6:F0} MB, {following.DeviceLayers} left on {device}): {need} needed more than {failure}"));
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A whole pass of <paramref name="positions"/> positions through <paramref name="model"/> on <paramref name="device"/>
+    /// (<paramref name="pass"/>: a scored window, its tensors in a scope of its own so a failed try gives them back) that
+    /// meets a shortage of the device's memory run again with room made in a prompt's pass's order: the experts' caches,
+    /// then the rows the pass scores at a time halved down to <paramref name="leastRows"/> (from
+    /// <paramref name="rows"/>, handed to <paramref name="pass"/>; 0: none to halve), and only then the layers that follow
+    /// the memory, 1, 2, 4, ... to the host. Each step said to the telemetry as <paramref name="source"/>'s. Bounded: each
+    /// step gives back experts once, halves the rows above the least, or gives back layers the device holds. Where no room
+    /// is left to make, the device's failure, with what was tried.
+    /// </summary>
+    internal static T WithRoom<T>(Module model, Device device, int positions, string source, Func<int, T> pass, int rows = 0, int leastRows = 0)
+    {
+        var tried = new List<string>();
+        string need = $"a pass of {positions} positions";
+        for (int shortage = 1; ; shortage++)
+        {
+            try
+            {
+                return pass(rows);
+            }
+            catch (ResourceLimitExceededException error)
+            {
+                if (GiveRoom(model, device, error, need, positions, 1, shortage, null, tried, source, layers: false))
+                {
+                    continue;
+                }
+
+                if (leastRows > 0 && rows > leastRows)
+                {
+                    int half = Math.Max(leastRows, (rows + 1) / 2);
+                    string failure = error.Message.Split(" (")[0];
+                    string action = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{need} scores its rows {half} at a time (it met {failure})");
+                    tried.Add(action);
+                    Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new OutOfMemoryRecovered(source, "smaller pieces", $"{error.GetType().Name}: {failure}",
+                        positions, (positions + half - 1) / half, shortage, device.ToString(), action));
+                    rows = half;
+                    continue;
+                }
+
+                if (!GiveRoom(model, device, error, need, positions, 1, shortage, null, tried, source, experts: false))
+                {
+                    if (tried.Count == 0)
+                    {
+                        throw;
+                    }
+
+                    throw new ResourceLimitExceededException($"{error.Message} A pass of {positions} positions on {device} still did not fit after: {string.Join("; ", tried)}.");
+                }
+            }
+        }
     }
 
     // How MakeRoom says layers went back (after their count), which it counts its earlier give-backs of layers by.

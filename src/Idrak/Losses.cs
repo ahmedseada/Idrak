@@ -95,13 +95,16 @@ public static class Losses
         int chunkRows = 1024) =>
         Tensor.TokenCrossEntropyRows(hidden, head, rows, targets, weights, normalizer, chunkRows);
 
+    /// <summary>The rows <see cref="TokenLogProbabilities"/> scores at a time by default (their logits over the vocabulary on the device at once).</summary>
+    public const int TokenLogProbabilityRows = 1024;
+
     /// <summary>
     /// The log-probability of chosen tokens: log p(<paramref name="targets"/>[i] | position <paramref name="rows"/>[i]) under
     /// <paramref name="head"/>(hidden) for hidden [positions, dim], for scoring given answers (the likelihood of each
     /// candidate continuation, perplexity). Computed on the device <paramref name="chunkRows"/> rows at a time with a fused
     /// log-softmax, so only one value per listed row leaves it (never the [rows, vocabulary] logits). Not recorded.
     /// </summary>
-    public static float[] TokenLogProbabilities(Tensor hidden, Func<Tensor, Tensor> head, int[] rows, int[] targets, int chunkRows = 1024) =>
+    public static float[] TokenLogProbabilities(Tensor hidden, Func<Tensor, Tensor> head, int[] rows, int[] targets, int chunkRows = TokenLogProbabilityRows) =>
         Tensor.TokenLogProbabilities(hidden, head, rows, targets, chunkRows);
 
     /// <summary>

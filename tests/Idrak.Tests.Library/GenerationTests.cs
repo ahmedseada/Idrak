@@ -27,14 +27,16 @@ internal abstract partial class Tests
         ("generation: a windowed decoder generating far past its window with sliding windows' caches gives the texts of caches holding the whole reply (one row through recorded steps, a batch of two)", SlidingWindowGeneration),
         ("generation: ReuseDecoding keeps the decoding context, sampler and recorded step between generations (the same objects while the size and sampling match, new ones otherwise, no sampler without a seed) and every text is a fresh generator's; ReleaseCache frees them", DecodingReuse),
         ("generation: the prompt's pass (its rows, pieces and piece size) and each decoding chunk reach telemetry's Stages level from one prompt and from a batch (GenerateBatch), nothing waited for", GenerationStagesReported),
-        ("generation: a prompt's pass that meets a shortage of the device's memory makes room and runs again: layers that follow the memory go back to the host (each give-back said to the telemetry), layers that stay take smaller pieces down to the least, and a pass nothing saves fails saying what was tried; a placement counts a pass at the least piece", PromptPassShortage),
+        ("generation: a prompt's pass that meets a shortage of the device's memory makes room and runs again: smaller pieces down to the least first, then layers that follow the memory go back to the host (each give-back said to the telemetry), layers that stay take smaller pieces only, and a pass nothing saves fails saying what was tried; a placement counts a pass at the least piece", PromptPassShortage),
+        ("generation: a whole pass (a scored window) that meets a shortage of the device's memory makes room in a prompt's pass's order and runs again (fewer rows scored at a time down to the least, then layers that follow the memory back to the host, 1 then 2, each said to the telemetry as the pass's source), its result returned; bounded, the failure saying what was tried; with no room to make, the pass's own failure", WholePassShortage),
         ("generation: a long prompt's pass in pieces (PrefillChunk) gives one pass's last logits within float rounding, its cache length and its greedy tokens: one row, after a kept cache's prefix, with sliding windows' caches, and rows of different lengths padded on the left (row starts)", PrefillInPieces),
         ("generation: the sampler is as wide as the model's logits: a tokenizer with ids added past the model's vocabulary generates the model's own tokens (one prompt, a batch, a reused decoding), never an added id; a tokenizer with fewer ids than the model's logits is refused naming both sizes", SamplerWidthIsTheModels),
     ];
 
     // A prompt's pass that meets a shortage of the device's memory (its limit set just above what the model holds, so the
-    // pass's cache and activations do not fit): with layers that follow the memory, layers go back to the host (1, 2, 4,
-    // ... each said to the telemetry) until the pass fits, and the generation ends as it does with no limit; with layers
+    // pass's cache and activations do not fit): pieces halve down to the least first; then, with layers that follow the
+    // memory, layers go back to the host (1, 2, 4, ... each said to the telemetry) until the pass fits, and the generation
+    // ends as it does with no limit; with layers
     // that stay, pieces half the size, down to the least; and where nothing makes room, the failure says what was tried.
     // A placement counts a prompt's pass at the least piece beside the weights.
     internal static void PromptPassShortage(Device device)
@@ -142,6 +144,82 @@ internal abstract partial class Tests
         public IReadOnlyList<int> Encode(string text) => inner.Encode(text);
 
         public string Decode(IEnumerable<int> ids) => string.Concat(ids.Select(id => id < inner.VocabularySize ? inner.Decode([id]) : "<added>"));
+    }
+
+    internal static void WholePassShortage(Device device)
+    {
+        var letters = new CharTokenizer("abcdefghijklmnopqrstuvwxyz .,");
+        var spec = new DecoderSpec
+        {
+            Vocabulary = letters.VocabularySize, Dim = 64, Layers = 6, Heads = 4, KvHeads = 2, HeadDim = 16, FfDim = 128, MaxPositions = 256,
+            Rope = new RopeSettings(10000f),
+        };
+        var fake = new ResourceLimitExceededException("Allocating 1,000 bytes on the device would exceed its memory limit of 10 bytes (0 in use). Raise the limit.");
+        using (var plain = spec.Build(null, new DecoderBuildOptions { Device = device, Seed = 5 }))
+        {
+            int tries = 0;
+            ResourceLimitExceededException? seenError = null;
+            try
+            {
+                _ = TextGenerator.WithRoom<int>(plain, device, 8, "a test's pass", _ => { tries++; throw fake; });
+            }
+            catch (ResourceLimitExceededException e)
+            {
+                seenError = e;
+            }
+
+            Check(ReferenceEquals(seenError, fake) && tries == 1, $"no layers follow the memory: the pass's own failure, tried once ({tries}; {seenError?.Message})");
+
+            // Fewer rows scored at a time before any layer: a pass short while its rows are above 256 runs at 1024, 512, 256.
+            var asked = new List<int>();
+            int scoredAt = TextGenerator.WithRoom(plain, device, 1024, "a test's pass", rows => { asked.Add(rows); return rows > 256 ? throw fake : rows; }, 1024, 256);
+            Check(scoredAt == 256 && asked.SequenceEqual([1024, 512, 256]), $"the rows halved to the least: {string.Join(", ", asked)}");
+        }
+
+        if (device.Type == DeviceType.Cpu)
+        {
+            Skip("the layers give back to the host from a device with memory of its own (CUDA, Vulkan, HIP); the failure with no room to make was checked");
+            return;
+        }
+
+        var request = Idrak.Models.AutoWeights.PlacementRequest(spec, 256, device, null, null);
+        DecoderLayers Following(out Module model)
+        {
+            model = spec.Build(null, new DecoderBuildOptions
+            {
+                Device = device, Seed = 5, HostDevice = Device.Cpu, FollowMemory = (new WeightPlacements.AutoPlacement(), request with { AvailableBytes = null }),
+            });
+            return model.Descendants().OfType<DecoderBlock>().First().Layers ?? throw new InvalidOperationException("layers that follow the memory have their placement");
+        }
+
+        var seen = new Recoveries();
+        using var subscription = Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(seen);
+        var layers = Following(out var following);
+        using (following)
+        {
+            int calls = 0;
+            int result = TextGenerator.WithRoom(following, device, 64, "a test's pass", _ => ++calls < 3 ? throw fake : calls);
+            var given = seen.Seen.Where(e => e.Where == "a test's pass" && e.Policy == "give back layers").ToList();
+            Check(result == 3 && layers.DeviceLayers == spec.Layers - 3 && given.Count == 2 && given.All(e => e.Action.Contains("a pass of 64 positions needed more than", StringComparison.Ordinal)),
+                $"two shortages: 1 then 2 layers back to the host, the third try's result ({result}; {layers.DeviceLayers} of {spec.Layers} left; {string.Join(" | ", given.Select(e => e.Action))})");
+        }
+
+        var starvedLayers = Following(out var starved);
+        using (starved)
+        {
+            string? failure = null;
+            try
+            {
+                _ = TextGenerator.WithRoom<int>(starved, device, 64, "a test's pass", _ => throw fake);
+            }
+            catch (ResourceLimitExceededException e)
+            {
+                failure = e.Message;
+            }
+
+            Check(failure is not null && failure.Contains("still did not fit after", StringComparison.Ordinal) && starvedLayers.DeviceLayers == 0,
+                $"bounded: every layer given back, then the failure with what was tried ({starvedLayers.DeviceLayers} left): {failure}");
+        }
     }
 
     // The sampler's width is the model's logit width (TextGenerator.Vocabulary), not the tokenizer's size.

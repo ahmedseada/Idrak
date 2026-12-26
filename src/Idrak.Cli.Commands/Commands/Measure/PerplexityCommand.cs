@@ -148,6 +148,7 @@ internal sealed class PerplexityCommand : Command
         var head = network[network.Count - 1];
         double sum = 0;
         int scored = 0, windows = 0;
+        int scoredRows = Losses.TokenLogProbabilityRows;                  // the rows a window scores at a time: fewer once a shortage asked (kept for the next)
         using var noGrad = Autograd.NoGrad();
         for (int start = 0; start + 1 < ids.Count; start += window)
         {
@@ -157,14 +158,21 @@ internal sealed class PerplexityCommand : Command
                 break;
             }
 
-            using var scope = new TensorScope();
-            var input = Tensor.From([.. ids.Skip(start).Take(length).Select(i => (float)i)], [1, length], device);
-            using var decoding = cache is null ? null : new DecodingContext(device, 1, length, cache);
-            var hidden = decoding is null ? network.ForwardFirst(input, network.Count - 1) : network.ForwardCached(input, decoding, network.Count - 1);
-            var flat = hidden.Reshape(length, hidden.Shape[^1]);
-            int[] rows = [.. Enumerable.Range(from - 1, length - from)];
+            // A window that meets a shortage of the device's memory runs again with room made (TextGenerator.WithRoom: the
+            // experts' caches, then fewer rows scored at a time, then layers to the host); its tensors in a scope of its own.
+            int at = start;
             int[] targets = [.. ids.Skip(start + from).Take(length - from)];
-            var logProbabilities = Losses.TokenLogProbabilities(flat, head.Forward, rows, targets);
+            var logProbabilities = Idrak.Generation.TextGenerator.WithRoom(network, device, length, "idrak score", rowsAtOnce =>
+            {
+                scoredRows = rowsAtOnce;
+                using var scope = new TensorScope();
+                var input = Tensor.From([.. ids.Skip(at).Take(length).Select(i => (float)i)], [1, length], device);
+                using var decoding = cache is null ? null : new DecodingContext(device, 1, length, cache);
+                var hidden = decoding is null ? network.ForwardFirst(input, network.Count - 1) : network.ForwardCached(input, decoding, network.Count - 1);
+                var flat = hidden.Reshape(length, hidden.Shape[^1]);
+                int[] rows = [.. Enumerable.Range(from - 1, length - from)];
+                return Losses.TokenLogProbabilities(flat, head.Forward, rows, targets, rowsAtOnce);
+            }, scoredRows, Idrak.Generation.TextGenerator.LeastPiece(null));
             sum -= logProbabilities.Sum(v => (double)v);
             scored += logProbabilities.Length;
             windows++;

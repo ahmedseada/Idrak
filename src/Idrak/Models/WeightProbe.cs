@@ -559,13 +559,15 @@ internal static class WeightProbe
     }
 
     // The mean negative log-likelihood of `ids` in windows of `window` tokens, each scored from its `from`-th token (as idrak
-    // score measures it, no cache).
+    // score measures it, no cache); a window that meets a shortage of the device's memory runs again with room made
+    // (TextGenerator.WithRoom: the experts' caches, then fewer rows scored at a time, then layers to the host).
     private static double MeanLoss(PretrainedModel model, int[] ids, int window, int from, Device device)
     {
         var network = model.Network;
         var head = network[network.Count - 1];
         double sum = 0;
         int scored = 0;
+        int scoredRows = Losses.TokenLogProbabilityRows;                  // fewer once a shortage asked, kept for the next window
         using var noGrad = Autograd.NoGrad();
         for (int start = 0; start + 1 < ids.Length; start += window)
         {
@@ -575,19 +577,25 @@ internal static class WeightProbe
                 break;
             }
 
-            using var scope = new TensorScope();
-            var values = new float[length];
-            for (int i = 0; i < length; i++)
-            {
-                values[i] = ids[start + i];
-            }
-
-            var input = Tensor.From(values, [1, length], device);
-            var hidden = network.ForwardFirst(input, network.Count - 1);
-            var flat = hidden.Reshape(length, hidden.Shape[^1]);
-            int[] rows = [.. Enumerable.Range(from - 1, length - from)];
+            int at = start;
             int[] targets = ids.AsSpan(start + from, length - from).ToArray();
-            foreach (float logProbability in Losses.TokenLogProbabilities(flat, head.Forward, rows, targets))
+            float[] logProbabilities = Generation.TextGenerator.WithRoom(network, device, length, "the weight-mix probe", rowsAtOnce =>
+            {
+                scoredRows = rowsAtOnce;
+                using var scope = new TensorScope();                      // a failed try's tensors given back before the next
+                var values = new float[length];
+                for (int i = 0; i < length; i++)
+                {
+                    values[i] = ids[at + i];
+                }
+
+                var input = Tensor.From(values, [1, length], device);
+                var hidden = network.ForwardFirst(input, network.Count - 1);
+                var flat = hidden.Reshape(length, hidden.Shape[^1]);
+                int[] rows = [.. Enumerable.Range(from - 1, length - from)];
+                return Losses.TokenLogProbabilities(flat, head.Forward, rows, targets, rowsAtOnce);
+            }, scoredRows, Generation.TextGenerator.LeastPiece(null));
+            foreach (float logProbability in logProbabilities)
             {
                 sum -= logProbability;
             }

@@ -21,7 +21,7 @@ internal abstract partial class Tests
         ("linear attention: a mixer's broadcasts (the gate steps' bias and scale, the output norm's gain, D) run over each row where the rows lie, the values of a copy of the vector to every row and the operation (a scale with no shift its fma: a product of 0 keeps no sign), a scale and shift a column each element's fma (the CPU's column path); a hybrid decoder's cached prompt on a device that keeps no views takes no strided copy on the host", MixerBroadcastsInPlace),
         ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
         ("linear attention: a hybrid decoder with experts (the key heads tiled, the attention's gate in its query) on a device with memory of its own: a long prompt's logits, its plain pass and its cached prompt, with the experts held on the host (cold ones copied in, or computed by the CPU), with the layers split between the device and the host, with linear layers moved to the host between two steps of the prompt (DecoderLayers.MoveTo, as a placement that follows the memory moves them: the mixer's own tensors and its state with it), and the whole model moved to the host and back, those of every layer on the device", HybridExpertsPlacedApart),
-        ("moe placement: a prompt's pass that meets a shortage gives back the experts' caches first (a quarter of each, once a pass; the room taken kept beside the caches alone, the layers' working memory as it was), then layers (1, 2, … at a time), then smaller pieces; a cache grows back no further than its placed size; with IDRAK_MOE_CACHE_ELASTIC off, layers go back first; a generation under a limit just above the model answers as without one", ExpertsMakeRoomFirst),
+        ("moe placement: a prompt's pass that meets a shortage gives back the experts' caches first (a quarter of each, once a pass; the room taken kept beside the caches alone, the layers' working memory as it was), then smaller pieces down to the least, and only then layers (1, 2, … at a time); a cache grows back no further than its placed size; with IDRAK_MOE_CACHE_ELASTIC off, smaller pieces first, then layers; a generation under a limit just above the model answers as without one", ExpertsMakeRoomFirst),
         ("moe placement: a step boundary short of the run's working memory takes the room from the experts' caches where they hold it (the least used back to the host, spread over the caches, as few as cover it), every layer kept, and the next boundary neither takes again nor grows into it; short of more than they hold beside one expert each, layers go back as before", ExpertsGiveAtStepBoundary),
     ];
 
@@ -148,7 +148,8 @@ internal abstract partial class Tests
         long? limit = ComputeResources.GpuMemoryLimit;
         try
         {
-            // The order: the caches give a quarter once a pass (6 to 5), then layers go back 1, 2, 1 (the device's last), then pieces.
+            // The order: the caches give a quarter once a pass (6 to 5), then the piece halves to the least (630, 315, 256), and
+            // only then layers go back 1, 2, 1 (the device's last).
             ComputeResources.ElasticExpertCaches = true;
             using (var model = spec.Build(null, Options()))
             {
@@ -160,30 +161,35 @@ internal abstract partial class Tests
                 var seen = new List<string>();
                 long working = layers.Follows!.Value.Request.WorkingBytes;
                 var workings = new List<long>();
-                for (int attempt = 1; attempt <= 10 && generator.MakeRoom(fake, context, 630, attempt, 630, true, greedy, tried) is not null; attempt++)
+                int piece = 630;
+                for (int attempt = 1; attempt <= 10 && generator.MakeRoom(fake, context, 630, attempt, piece, true, greedy, tried) is { } next; attempt++)
                 {
-                    seen.Add($"{caches.Max(c => c.Capacity)}/{layers.DeviceLayers}");
+                    piece = next;
+                    seen.Add($"{caches.Max(c => c.Capacity)}/{layers.DeviceLayers}/{piece}");
                     workings.Add(layers.Follows!.Value.Request.WorkingBytes);
                 }
 
-                Check(seen.Take(5).SequenceEqual(["5/4", "5/3", "5/1", "5/0", "5/0"]) && tried.Count(t => t.Contains("experts of the caches' room given back", StringComparison.Ordinal)) == 1 && tried[0].Contains("experts of the caches' room given back", StringComparison.Ordinal)
+                Check(seen.SequenceEqual(["5/4/630", "5/4/315", "5/4/256", "5/3/256", "5/1/256", "5/0/256"]) && tried.Count(t => t.Contains("experts of the caches' room given back", StringComparison.Ordinal)) == 1 && tried[0].Contains("experts of the caches' room given back", StringComparison.Ordinal)
                       && caches.All(c => c.Resident <= c.Capacity),
-                    $"the caches give first, then layers: {string.Join(", ", seen)} (the most a cache holds / the device's layers); {string.Join(" | ", tried)}");
+                    $"the caches give first, then smaller pieces, then layers: {string.Join(", ", seen)} (the most a cache holds / the device's layers / the piece); {string.Join(" | ", tried)}");
                 Check(workings[0] == working, "the experts' room given back is the caches' need alone: the layers' working memory stays through the experts' give-back");
                 caches[0].Grow(1000);
                 Check(caches[0].Capacity == caches[0].PlacedCapacity && caches[0].PlacedCapacity == 6, $"a cache grows back to its placed size at most ({caches[0].Capacity} of {caches[0].PlacedCapacity})");
             }
 
-            // Off: layers go back first, the caches as placed.
+            // Off: the caches as placed; the piece halves first, and a layer goes back once it is at its least.
             ComputeResources.ElasticExpertCaches = false;
             using (var model = spec.Build(null, Options()))
             {
                 var layers = model.Descendants().OfType<DecoderBlock>().First().Layers!;
                 var generator = new TextGenerator(model, letters, 1024) { KeepCache = false };
                 using var context = new DecodingContext(target, 1, 700);
-                Check(generator.MakeRoom(fake, context, 630, 1, 630, true, greedy, []) is not null && layers.DeviceLayers == 3
+                var tried = new List<string>();
+                int? halved = generator.MakeRoom(fake, context, 630, 1, 630, true, greedy, tried);
+                int left = layers.DeviceLayers;
+                Check(halved == 315 && left == 4 && generator.MakeRoom(fake, context, 630, 2, 256, true, greedy, tried) is not null && layers.DeviceLayers == 3
                       && model.Descendants().OfType<MixtureOfExperts>().All(m => m.Cache!.Capacity == 6),
-                    $"with the caches kept, a layer goes back first ({layers.DeviceLayers} of 4 left)");
+                    $"with the caches kept, the piece halves first ({halved}, {left} of 4 layers left), then a layer goes back ({layers.DeviceLayers} of 4 left)");
             }
 
             // A generation under a limit just above what the model holds answers as without one.
