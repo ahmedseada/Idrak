@@ -213,8 +213,19 @@ internal sealed class CommandContext : IDisposable
     /// </summary>
     public string CacheFolder => Option("--cache") ?? Config.Get("cache") ?? ComputeResources.CacheFolder;
 
-    /// <summary>The device from <c>--device</c> or the config, else <see cref="Device.Default"/>.</summary>
-    public Device Device => _device ??= (Option("--device") ?? Config.Get("device")) is { } name ? Commands.Health.Machine.Named(name) : Device.Default;
+    /// <summary>
+    /// The device from <c>--device</c> or the config, else <see cref="Device.Default"/>, the default's reason a verbose line
+    /// (<see cref="Detail"/>: which device was picked, how, and what proving it took).
+    /// </summary>
+    public Device Device => _device ??= (Option("--device") ?? Config.Get("device")) is { } name ? Commands.Health.Machine.Named(name) : DefaultDevice();
+
+    // Device.Default, said with its reason on a verbose run.
+    private Device DefaultDevice()
+    {
+        var device = Device.Default;
+        Detail(Shared.Messages.T("default device: {0}", $"{device} ({Commands.Health.Machine.DefaultWhy})"));
+        return device;
+    }
 
     /// <summary>Whether <paramref name="flag"/> was given.</summary>
     public bool Flag(string flag) => _flags.Contains(flag, StringComparer.Ordinal);

@@ -240,53 +240,91 @@ public static class DeviceProof
     /// one's; the device and driver it names this one's; not refused) holds its model step agreeing and timed, and the CPU,
     /// are scored by that step's time a weight value (<see cref="ModelStep.Score"/>: a prompt's rows prompted at once and as
     /// many decoded one at a time; each device by its own clock, the CPU by settled host rounds, its fastest among the
-    /// records): the least wins. Every one within 3 % of the least ties (the owner's tie rule), and the tied ones are
-    /// re-timed head to head, each opened and timed its own way, the least total winning by any amount: once, the outcome
-    /// recorded beside the proofs and read while the tied records stand (<see cref="ProofRecords.Decided"/>). Nothing is
-    /// opened otherwise. The CPU where no listed device has a step recorded, when the proof is off (IDRAK_DEVICE_PROOF=off)
-    /// or no records are kept (IDRAK_TUNING_CACHE=0). <paramref name="why"/> says which, with the times.
+    /// records): the least wins. A listed device with no such record (a fresh cache or tuning folder, a driver update) is
+    /// opened, and its open proof times the step and records it (once: a warm start reads the record); one its record
+    /// refused is left out, as is one that does not open. Every one within 3 % of the least ties (the owner's tie rule),
+    /// and the tied ones are re-timed head to head, each opened and timed its own way, the least total winning by any
+    /// amount: once, the outcome recorded beside the proofs and read while the tied records stand
+    /// (<see cref="ProofRecords.Decided"/>). The CPU when no listed device proved a step, when the proof is off
+    /// (IDRAK_DEVICE_PROOF=off) or no records are kept (IDRAK_TUNING_CACHE=0). <paramref name="why"/> says which, with the
+    /// times and the devices proved here; and wherever the CPU is picked while another device is listed, the reason goes out
+    /// as a device notice too (<see cref="Telemetry.DeviceFailed"/>, at <see cref="TelemetryLevel.Devices"/>: a verbose
+    /// run's lines, an app's log), so it is never silent.
     /// </summary>
     public static Device Fastest(IEnumerable<IDeviceKind> kinds, out string why)
     {
         ArgumentNullException.ThrowIfNull(kinds);
+        var listed = new List<Device>();
+        foreach (var kind in kinds)
+        {
+            if (!ReferenceEquals(kind, CpuDevices.Kind))
+            {
+                listed.AddRange(kind.Devices.Where(found => found.Found.Listed));
+            }
+        }
+
         if (Setting(Environment.GetEnvironmentVariable("IDRAK_DEVICE_PROOF")).Depth is null)
         {
-            why = "the CPU: the proof is off (IDRAK_DEVICE_PROOF=off)";
-            return Device.Cpu;
+            return OnCpu(listed, "the CPU: the proof is off (IDRAK_DEVICE_PROOF=off)", out why);
         }
 
         if (ProofRecords.Folder() is null)
         {
-            why = "the CPU: no proof is recorded (IDRAK_TUNING_CACHE=0)";
-            return Device.Cpu;
+            return OnCpu(listed, "the CPU: no proof is recorded (IDRAK_TUNING_CACHE=0)", out why);
         }
 
         var scored = new List<(Device Device, double Score)>();
+        var proved = new List<string>();
+        var left = new List<string>();
         double cpu = double.MaxValue;
         string types = "";
-        foreach (var kind in kinds)
+        foreach (var device in listed)
         {
-            if (ReferenceEquals(kind, CpuDevices.Kind))
+            var steps = ProofRecords.Steps(device);
+            if (steps is null)
             {
-                continue;
+                if (ProofRecords.Refusal(device) is { } refused)
+                {
+                    left.Add($"{device} refused by its recorded proof ({refused})");
+                    continue;
+                }
+
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    _ = device.Backend;                                    // opened: its open proof times a model step, recorded
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    left.Add($"{device} did not open ({e.Message})");
+                    continue;
+                }
+
+                steps = ProofRecords.Steps(device) ?? StepsOf(device.Proof);
+                double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (steps is null)
+                {
+                    left.Add($"{device}'s proof timed no model step");
+                    continue;
+                }
+
+                proved.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{device} {(device.Proof is { Recorded: false } ? "proved as it opened" : "opened")} in {ms:0} ms"));
             }
 
-            foreach (var device in kind.Devices)
+            if (ModelStep.Score(steps, cpu: false) is { } score && ModelStep.Score(steps, cpu: true) is { } cpuScore)
             {
-                if (device.Found.Listed && ProofRecords.Steps(device) is { } steps && ModelStep.Score(steps, cpu: false) is { } score
-                    && ModelStep.Score(steps, cpu: true) is { } cpuScore)
-                {
-                    scored.Add((device, score));
-                    cpu = Math.Min(cpu, cpuScore);
-                    types = types.Length > 0 ? types : string.Join(", ", Once(steps.Select(s => s.Type)));
-                }
+                scored.Add((device, score));
+                cpu = Math.Min(cpu, cpuScore);
+                types = types.Length > 0 ? types : string.Join(", ", Once(steps.Select(s => s.Type)));
             }
         }
 
+        string notes = (proved.Count > 0 ? "; " + string.Join(", ", proved) + " (its step recorded for the next start)" : "")
+                       + (left.Count > 0 ? "; left out: " + string.Join("; ", left) : "");
         if (scored.Count == 0)
         {
-            why = "the CPU: no listed device has a model step recorded (its proof times one as it opens)";
-            return Device.Cpu;
+            return OnCpu(listed, "the CPU: no listed device has a model step recorded (its proof times one as it opens)" + notes, out why);
         }
 
         scored.Add((Device.Cpu, cpu));
@@ -295,15 +333,38 @@ public static class DeviceProof
         string basis = string.Create(CultureInfo.InvariantCulture,
             $"a model step's work ({types}: {ModelStep.PromptRows} rows prompted at once and as many decoded one at a time), ns a weight value: {Scores()} (recorded)");
         var tied = scored.Where(s => s.Score * ModelStep.TieMargin <= scored[0].Score).ToList();
-        if (tied.Count == 1)
+        string how = "";
+        var won = tied.Count == 1 ? tied[0].Device : HeadToHead(tied, out how);
+        why = (won == Device.Cpu ? "the CPU" : "the fastest") + " at " + basis + (tied.Count == 1 ? "" : "; " + how) + notes;
+        return won == Device.Cpu ? OnCpu(listed, why, out why) : won;
+    }
+
+    // The CPU picked while `listed` devices could have been: the reason as a device notice too (a verbose run's line, an
+    // app's log), so a default on the CPU is never silent.
+    private static Device OnCpu(List<Device> listed, string reason, out string why)
+    {
+        why = reason;
+        if (listed.Count > 0)
         {
-            why = (tied[0].Device == Device.Cpu ? "the CPU" : "the fastest") + " at " + basis;
-            return tied[0].Device;
+            Telemetry.DeviceFailed(new DeviceFailed(listed[0].Kind, "default device",
+                $"the default device is the CPU, not {string.Join(", ", listed)}: {reason}", RetriedOnHost: false,
+                Hint: "--device or Device.Default names the device to run on; the default is measured where the proof is on (IDRAK_DEVICE_PROOF) and its records kept (IDRAK_TUNING_CACHE)"));
         }
 
-        var won = HeadToHead(tied, out string how);
-        why = (won == Device.Cpu ? "the CPU" : "the fastest") + " at " + basis + "; " + how;
-        return won;
+        return Device.Cpu;
+    }
+
+    // A proof's model step (ModelStep.Score: each step type's decoding and prompt products agreeing and timed on both
+    // sides), or null: a report not recorded (a cache folder that cannot be written) still scores the device it proved.
+    private static IReadOnlyList<ProvedCase>? StepsOf(ProofReport? report)
+    {
+        if (report is null || report.DeviceRefused is not null)
+        {
+            return null;
+        }
+
+        var steps = report.Cases.Where(c => c.Operation is ModelStep.Decode or ModelStep.Prompt).ToList();
+        return ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null ? steps : null;
     }
 
     // The tied candidates (within 3 % of the least score) re-timed head to head, once: the outcome the default's record holds
@@ -688,6 +749,41 @@ internal static class ProofRecords
                 if (ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null)
                 {
                     return steps;
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    // Why the device's record (its open proof's, else its full one's; its device and driver lines this device's) refused
+    // the whole device, or null where none did (or there is no such record).
+    internal static string? Refusal(Device device)
+    {
+        foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
+        {
+            try
+            {
+                if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+                {
+                    continue;
+                }
+
+                var lines = System.IO.File.ReadAllLines(path);
+                if (lines.Length < 3 || lines[0] != Header || lines[1] != "device: " + Who(device) || lines[2] != "driver: " + (device.Found.Driver ?? ""))
+                {
+                    continue;
+                }
+
+                if (lines.FirstOrDefault(l => l.StartsWith("refused: ", StringComparison.Ordinal)) is { } refused)
+                {
+                    return refused["refused: ".Length..];
                 }
             }
             catch (IOException)

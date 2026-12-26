@@ -344,6 +344,175 @@ internal abstract partial class Tests
         }
     }
 
+    // A listed device with no model step recorded (an empty proof folder) is opened and proved by the default's pick: picked
+    // where its step is faster, the proof's time said; the CPU picked while it is listed is said as a device notice.
+    internal static void DefaultProvesUnrecorded(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateTempSubdirectory("idrak-proof-unrecorded-").FullName;
+        var notices = new List<DeviceFailed>();
+        using var hook = Telemetry.Subscribe(new DefaultNotices(notices));
+        try
+        {
+            WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = folder, ["IDRAK_DEVICE_PROOF"] = null }, () =>
+            {
+                var kind = new PickKind();
+                IDeviceKind[] kinds = [CpuDevices.Kind, kind];
+                bool Said(string what) => notices.Any(n => n.Message.Contains(what, StringComparison.Ordinal));
+
+                // Its clock reports a thousandth of its time: its step scores faster than the CPU's.
+                var fast = new Device(kind, new StepFound(new StepBackend(clockShare: 0.001), 0));
+                kind.Found = [fast];
+                Check(fast.Proof is null && ProofRecords.Steps(fast) is null, "an empty proof folder: the device unopened, no step recorded");
+                var picked = DeviceProof.Fastest(kinds, out string why);
+                Check(fast.Proof is { Recorded: false, DeviceRefused: null } && ProofRecords.Steps(fast) is { } recorded
+                      && ModelStep.Score(recorded, cpu: false) is not null, $"the pick opened it: its open proof timed the step and recorded it ({fast.Proof?.Summary})");
+                Check(picked == fast && why.StartsWith("the fastest", StringComparison.Ordinal) && why.Contains("pick:0 proved as it opened in ", StringComparison.Ordinal)
+                      && notices.Count == 0, $"faster: picked, what proving it took said, no notice: {why}");
+                Check(DeviceProof.Fastest(kinds, out string warm) == fast && warm.Contains("(recorded)", StringComparison.Ordinal)
+                      && !warm.Contains("proved as it opened", StringComparison.Ordinal), $"the next pick reads its record: {warm}");
+
+                // A thousand times its time: slower than the CPU, the CPU picked and said.
+                var slow = new Device(kind, new StepFound(new StepBackend(clockShare: 1000), 1));
+                kind.Found = [slow];
+                Check(DeviceProof.Fastest(kinds, out string slower) == Device.Cpu && slower.StartsWith("the CPU", StringComparison.Ordinal)
+                      && slower.Contains("pick:1 proved as it opened in ", StringComparison.Ordinal) && Said("the default device is the CPU, not pick:1"),
+                    $"slower: the CPU, said as a notice: {slower}");
+
+                // The proof off and no records kept: the CPU, said; a device that does not open: left out, the CPU said.
+                notices.Clear();
+                WithEnvironment(new Dictionary<string, string?> { ["IDRAK_DEVICE_PROOF"] = "off" }, () =>
+                    Check(DeviceProof.Fastest(kinds, out string off) == Device.Cpu && Said("IDRAK_DEVICE_PROOF=off"), $"the proof off: the CPU, said: {off}"));
+                notices.Clear();
+                WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = "0" }, () =>
+                    Check(DeviceProof.Fastest(kinds, out string unkept) == Device.Cpu && Said("IDRAK_TUNING_CACHE=0"), $"no records kept: the CPU, said: {unkept}"));
+                notices.Clear();
+                var broken = new Device(kind, new StepFound(null, 2));
+                kind.Found = [broken];
+                Check(DeviceProof.Fastest(kinds, out string unopened) == Device.Cpu && unopened.Contains("pick:2 did not open", StringComparison.Ordinal)
+                      && Said("the default device is the CPU, not pick:2"), $"a device that does not open: left out, the CPU said: {unopened}");
+            });
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // The default's notices (DeviceProof.Fastest's CPU while a device is listed).
+    private sealed class DefaultNotices(List<DeviceFailed> events) : ITelemetryHook
+    {
+        public TelemetryLevel Levels => TelemetryLevel.Devices;
+
+        public void OnDeviceFailed(in DeviceFailed e)
+        {
+            if (e.Operation == "default device")
+            {
+                lock (events)
+                {
+                    events.Add(e);
+                }
+            }
+        }
+    }
+
+    // A listed test device whose backend times a model step (null: one that does not open).
+    private sealed class StepFound(StepBackend? backend, int ordinal) : IFoundDevice
+    {
+        public int Ordinal => ordinal;
+
+        public string Name => "step test device";
+
+        public DeviceType Type => DeviceType.Other;
+
+        public Guid? Uuid => null;
+
+        public long? MemoryBytes => null;
+
+        public string? Driver => null;
+
+        public bool Listed => true;
+
+        public string? Note => "test backend";
+
+        public bool IsOpen => false;
+
+        public Backend Open() => backend ?? throw new DeviceException("pick", "a test device that does not open");
+
+        public Backend? OpenSeparate(SeparateBackendOptions options) => null;
+    }
+
+    // Memory and copies as the minimal backend's, every stored type read, a stored product of its own (the host's, so its
+    // results are the CPU's and a model step's proof runs), a small memory (the step's weight small), and a clock of its
+    // own that reports `clockShare` of the host's time (faster or slower than the CPU as the test asks).
+    private sealed class StepBackend(double clockShare) : Backend, IMemoryReport, IDeviceTiming
+    {
+        private readonly MemoryAccountant _memory = new(() => null, "step");
+
+        public override BackendCapabilities Capabilities { get; } = CpuBackend.Instance.Capabilities;
+
+        public override string Kind => "step";
+
+        public override string Name => "step test device";
+
+        public long LastCacheBytes => 0;
+
+        public double? TimeQueued(Action run, int runs)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int i = 0; i < runs; i++)
+            {
+                run();
+            }
+
+            return System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds * clockShare;
+        }
+
+        long? IMemoryReport.ReportAvailableMemory() => 64L << 20;
+
+        long? IMemoryReport.ReportFreeMemory() => null;
+
+        public override bool Reads(TypeDescription description) => true;
+
+        [ReadsStored(nameof(weight))]
+        public override void StoredMatMulKernel(Storage x, Storage weight, Storage y, int m, int n, int k) => base.StoredMatMulKernel(x, weight, y, m, n, k);
+
+        public override Storage Allocate(int length, bool zeroed)
+        {
+            _memory.Allocated(length * 4L);
+            return new MinimalStorage(this, new float[length], length);
+        }
+
+        public override void Return(Storage storage)
+        {
+            _memory.Returned(storage.Length * 4L);
+            _memory.Freed(storage.Length * 4L);
+        }
+
+        protected override void Detach(Storage storage) => ((MinimalStorage)storage).Data = null!;
+
+        protected override void Attach(Storage storage, Storage fresh) => ((MinimalStorage)storage).Data = ((MinimalStorage)fresh).Data;
+
+        public override MemoryUsage GetMemoryUsage() => _memory.Usage;
+
+        public override void ReleaseCachedMemory()
+        {
+        }
+
+        public override void Upload(ReadOnlySpan<float> source, Storage destination) => source.CopyTo(((MinimalStorage)destination).Data);
+
+        public override void Download(Storage source, Span<float> destination) => ((MinimalStorage)source).Data.AsSpan(0, destination.Length).CopyTo(destination);
+
+        public override void DownloadRange(Storage source, int offset, Span<float> destination) =>
+            ((MinimalStorage)source).Data.AsSpan(offset, destination.Length).CopyTo(destination);
+
+        public override void Synchronize()
+        {
+        }
+
+        public override void Copy(Storage x, Storage y, int n) => ((MinimalStorage)x).Data.AsSpan(0, n).CopyTo(((MinimalStorage)y).Data);
+    }
+
     // A test kind whose devices the test hands it.
     private sealed class PickKind : IDeviceKind
     {
