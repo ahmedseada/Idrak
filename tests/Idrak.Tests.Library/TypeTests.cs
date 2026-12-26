@@ -22,7 +22,7 @@ internal abstract partial class Tests
         ("types: every built-in and alien type read through the default matches its description's own decode, bit for bit", TypesReadAsDescribed),
         ("types: a described type's reading of many values (spread over the threads) is its reading group by group, bit for bit, as float32 and as float64, a last group of fewer values too", TypesReadSpread),
         ("types: the arithmetic rounding of wide codes is the table's rounding on every narrow float and integer", TypesWideRounding),
-        ("types: an evenly spaced grid's targets four at a time take the ranks one at a time takes (midpoints, ties, ends, NaN)", TypesUniformFours),
+        ("types: an evenly spaced grid's targets eight at a time in float32 (a grid exact in floats) and four at a time take the ranks one at a time takes (midpoints, ties, ends, NaN)", TypesUniformFours),
         ("types: the encoder writes every alien type: finite, every code reachable, its error against the least-squares bound", TypesEncoderWrites),
         ("types: wide scale levels' numbers ordered, stored and rounded by their own arithmetic", TypesWideLevels),
         ("types: Q8_1's and Q8_K's sums written from the values stored and read back", TypesSums),

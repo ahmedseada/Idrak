@@ -1667,8 +1667,29 @@ internal sealed class DescribedEncoder
             w.Quantizer.Factors.AsSpan(0, unit / f.Values).CopyTo(factorSlots.Slice(u * unit / f.Values));
         }
 
+        // Each value's residual in float32 (eight at a time: the same operations, unfused), its square in float64, the squares
+        // added in the values' order as one at a time adds them: the same error to the bit.
         double error = 0;
-        for (int i = 0; i < unit; i++)
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            var times = Vector256.Create(a);
+            var plus = Vector256.Create(c);
+            Span<double> squares = stackalloc double[8];
+            for (; i + 8 <= unit; i += 8)
+            {
+                var r = Vector256.Create(y.Slice(i, 8)) - (times * Vector256.Create(numbers.Slice(i, 8)) + plus);
+                var (low, high) = Vector256.Widen(r);
+                (low * low).CopyTo(squares);
+                (high * high).CopyTo(squares[4..]);
+                for (int k = 0; k < 8; k++)
+                {
+                    error += squares[k];
+                }
+            }
+        }
+
+        for (; i < unit; i++)
         {
             float r = y[i] - (a * numbers[i] + c);
             error += (double)r * r;
@@ -2186,7 +2207,7 @@ internal sealed class DescribedEncoder
         private readonly NumberType type;
         private readonly int[] ranks;
         private readonly double[] mids;
-        private readonly bool uniform, half;
+        private readonly bool uniform, half, spaced, exactInFloats;
         private readonly double first, step, inverse, overflow;
         private readonly int negativeZero = -1, positiveZero = -1;
 
@@ -2238,6 +2259,15 @@ internal sealed class DescribedEncoder
             step = Values.Length > 1 ? Values[1] - Values[0] : 1;
             inverse = 1 / step;
             uniform = Values.Length > 1 && Values.Select((v, i) => v == first + i * step).All(x => x);
+            // Each float the grid holds the float first + r · step narrows to, bit for bit (no zero of the other sign):
+            // UniformFours then makes a rank's number from the rank itself.
+            spaced = uniform && Floats.Select((v, i) => BitConverter.SingleToInt32Bits(v) == BitConverter.SingleToInt32Bits((float)(first + i * step))).All(x => x);
+            // Every number, every midpoint, the first and the step exactly a float, the step a power of two (so (x − first) ·
+            // inverse is exact in float64): each test UniformFours makes in float64 on a float target then gives the same
+            // answer made in float32, eight targets at a time (UniformEights).
+            static bool Float(double v) => (double)(float)v == v;
+            exactInFloats = spaced && Float(first) && Float(step) && step > 0 && Math.ScaleB(1, Math.ILogB(step)) == step
+                && Values.All(Float) && mids.All(Float) && Count <= 1 << 24;
             half = bias == 0 && type is { Kind: NumberKind.Float, Bits: 16, Exponent: 5, Mantissa: 10, ExponentBias: 15, Signed: true, Subnormals: true, Specials: FloatSpecials.Ieee };
 
             // A float's overflow: past its largest number by half the step the next exponent would take (the largest plus
@@ -2465,6 +2495,91 @@ internal sealed class DescribedEncoder
             return i;
         }
 
+        // UniformFours' ranks eight targets at a time in float32, for a grid whose numbers, midpoints, first and step are
+        // floats exactly and whose step is a power of two (exactInFloats): each target (y − c0) · t made in float32 as
+        // before; none above the first (NaN among them) rank 0 and at or past the last number the last, as UniformFours'
+        // float64 q decides them (x − first is exact in float64, its scaling by the step's inverse too); between, the step's
+        // estimate moved until the numbers either side hold the target, each number and midpoint compared exactly as a
+        // float, a tie by Even itself: the same ranks, the encoder's codes the same bytes.
+        private int UniformEights(ReadOnlySpan<float> y, float t, float c0, Span<float> numbers, Span<int> ranks)
+        {
+            int last = Count - 1, i = 0;
+            bool keep = !ranks.IsEmpty;
+            var lowest = Vector256.Create((float)first);
+            var highest = Vector256.Create(Floats[last]);
+            var by = Vector256.Create((float)inverse);
+            var gap = Vector256.Create((float)step);
+            var top = Vector256.Create((float)last);
+            var below = Vector256.Create((float)(last - 1));
+            var one = Vector256<float>.One;
+            var half = Vector256.Create(0.5f);
+            var offset = Vector256.Create(c0);
+            var times = Vector256.Create(t);
+            Span<float> r8 = stackalloc float[8];
+            for (; i + 8 <= y.Length; i += 8)
+            {
+                var x = (Vector256.Create(y.Slice(i, 8)) - offset) * times;
+                var low = ~Vector256.GreaterThan(x, lowest);
+                var high = Vector256.GreaterThanOrEqual(x, highest);
+                var ends = low | high;
+                var estimate = Vector256.Max(Vector256.Floor((x - lowest) * by), Vector256<float>.Zero);
+                var r = Vector256.ConditionalSelect(ends, Vector256<float>.Zero, Vector256.Min(estimate, below));
+                var lower = lowest + r * gap;
+                var upper = lowest + (r + one) * gap;
+                while (true)
+                {
+                    var down = Vector256.GreaterThan(r, Vector256<float>.Zero) & Vector256.LessThan(x, lower) & ~ends;
+                    if (down.AsUInt32() == Vector256<uint>.Zero)
+                    {
+                        break;
+                    }
+
+                    r -= one & down;
+                    (lower, upper) = (lowest + r * gap, lowest + (r + one) * gap);
+                }
+
+                while (true)
+                {
+                    var up = Vector256.LessThan(r, below) & Vector256.GreaterThanOrEqual(x, upper) & ~ends;
+                    if (up.AsUInt32() == Vector256<uint>.Zero)
+                    {
+                        break;
+                    }
+
+                    r += one & up;
+                    (lower, upper) = (lowest + r * gap, lowest + (r + one) * gap);
+                }
+
+                var mid = (lower + upper) * half;
+                var above = Vector256.GreaterThan(x, mid);
+                var tie = ~(above | Vector256.LessThan(x, mid)) & ~ends;
+                var rank = Vector256.ConditionalSelect(low, Vector256<float>.Zero, Vector256.ConditionalSelect(high, top, r + (one & above)));
+                if (tie.AsUInt32() == Vector256<uint>.Zero)
+                {
+                    (lowest + rank * gap).CopyTo(numbers.Slice(i, 8));
+                    if (keep)
+                    {
+                        Vector256.ConvertToInt32(rank).CopyTo(ranks.Slice(i, 8));
+                    }
+
+                    continue;
+                }
+
+                rank.CopyTo(r8);
+                for (int j = 0; j < 8; j++)
+                {
+                    int rj = tie.AsUInt32().GetElement(j) != 0 ? Even((int)r8[j], (int)r8[j] + 1) : (int)r8[j];
+                    numbers[i + j] = Floats[rj];
+                    if (keep)
+                    {
+                        ranks[i + j] = rj;
+                    }
+                }
+            }
+
+            return i;
+        }
+
         private int Even(int a, int b) => (Codes[a] & 1) == 0 ? a : b;
 
         /// <summary>
@@ -2520,7 +2635,8 @@ internal sealed class DescribedEncoder
             bool keep = !ranks.IsEmpty;
             if (uniform)
             {
-                int i = Vector256.IsHardwareAccelerated ? UniformFours(y, t, c0, numbers, ranks) : 0;
+                int i = !Vector256.IsHardwareAccelerated ? 0 : exactInFloats ? UniformEights(y, t, c0, numbers, ranks) : 0;
+                i += Vector256.IsHardwareAccelerated ? UniformFours(y[i..], t, c0, numbers[i..], ranks.IsEmpty ? ranks : ranks[i..]) : 0;
                 for (; i < y.Length; i++)
                 {
                     int r = Uniform((y[i] - c0) * t);
