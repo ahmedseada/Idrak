@@ -122,10 +122,9 @@ public static class ComputeResources
 
     /// <summary>
     /// What a prompt over int8 key/value rows widens the slots it can see to, where a device runs the float caches'
-    /// prompt lanes over them (Vulkan; CUDA widens to float32): false (the default) float16, one rounding past each value's
-    /// code times its scale, the float16 cache's prompt lanes (its cooperative ones among them) taking the rows; true
-    /// float32, every value exact, the float32 cache's lanes. IDRAK_KV_PROMPT_WIDEN: float16 or float32. Read at each
-    /// prompt.
+    /// prompt lanes over them (CUDA, Vulkan): false (the default) float16, one rounding past each value's code times its
+    /// scale, the float16 cache's prompt lanes (tensor-core or cooperative ones among them) taking the rows; true float32,
+    /// every value exact, the float32 cache's lanes. IDRAK_KV_PROMPT_WIDEN: float16 or float32. Read at each prompt.
     /// </summary>
     public static bool StoredPromptsInFloat32 { get; set; } =
         string.Equals(Environment.GetEnvironmentVariable("IDRAK_KV_PROMPT_WIDEN"), "float32", StringComparison.OrdinalIgnoreCase);

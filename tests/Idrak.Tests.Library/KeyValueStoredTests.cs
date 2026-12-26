@@ -407,22 +407,27 @@ internal abstract partial class Tests
                 bool grouped = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.MemoryModel | Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks)
                     && !Idrak.Gpu.Vulkan.VulkanHide.Process.GroupedBlocksHidden;
                 bool parted = codes && vulkanBackend!.Has(Idrak.Gpu.Vulkan.VulkanFeatures.AttentionBlocks) && !Idrak.Gpu.Vulkan.VulkanHide.Process.PartsHidden;
-                // (A prompt over int8 rows on Vulkan: widened as the process sets it, float16 by default, then to float32, -3.)
+                // (A prompt over int8 rows on CUDA and Vulkan: widened as the process sets it, float16 by default, then to
+                // float32, -3; on CUDA float16 where the float16 cache's tensor-core prompt kernel takes the shape, required
+                // wherever the device decodes a float16 cache on the tensor cores at a plain causal variant.)
                 bool vulkanPrompt = vulkan && steps >= 8 && !biased && layout.Name is "int8" or "int8row";
+                bool cudaPrompt = device.Backend is CudaBackend && steps >= 8 && !biased && layout.Name is "int8" or "int8row" && dim % 4 == 0 && dim <= PtxKernels.FlashMaxDim;
+                bool cudaHalfExpected = cudaPrompt && variant.IsPlain && dim % 32 == 0 && ((CudaBackend)device.Backend).TensorDecodesForTests(dim);
                 int?[] lanes = steps == 1 && !biased && (cuda || vulkan)
                     ? cuda ? tensor ? [null, 384 + 1, 384 + 4, 384 + 16, 128 + 1, 256 + 2, 256 + 4] : [null, 384 + 1, 384 + 4, 384 + 16]
                     : [null, 1, 4, 16, .. grouped ? new int?[] { -1 } : [], .. parted ? new int?[] { -2 } : []]
-                    : vulkanPrompt ? [null, -3] : [null];
+                    : vulkanPrompt || cudaPrompt ? [null, -3] : [null];
                 bool exactSetting = Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32;
                 foreach (int? lane in lanes)
                 {
-                    CudaBackend.ForcedDecodeLane = cuda ? lane : null;
+                    CudaBackend.ForcedDecodeLane = cuda && lane > 0 ? lane : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan && lane > 0 ? lane : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.GroupedLane = vulkan && lane == -1 ? true : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.PartsLane = vulkan && lane == -2 ? true : null;
                     long groupedRuns = vulkanBackend?.GroupedLaneRuns ?? 0, partsRuns = vulkanBackend?.PartsLaneRuns ?? 0;
                     Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32 = exactSetting || lane == -3;
-                    bool halfWidened = vulkanPrompt && !Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32;
+                    bool exactNow = Idrak.Abstraction.ComputeResources.StoredPromptsInFloat32;
+                    int halfRuns = CudaBackend.HalfWidenedRunsForTests;
                     float[] got;
                     int tiled = CudaBackend.TiledStoredRunsForTests, vulkanTiled = Idrak.Gpu.Vulkan.VulkanBackend.TiledStoredRunsForTests;
                     try
@@ -457,12 +462,20 @@ internal abstract partial class Tests
                             $"a prompt over a {layout.Name} cache ({name}, dim {dim}) on Vulkan through a float cache's tiled pass over its widened rows");
                     }
 
+                    bool cudaHalf = CudaBackend.HalfWidenedRunsForTests > halfRuns;
+                    bool halfWidened = vulkanPrompt && !exactNow || cudaHalf;
+                    if (cudaPrompt)
+                    {
+                        Check(!cudaHalf || !exactNow, $"a prompt over a {layout.Name} cache ({name}, dim {dim}) widened to float16 where float32 was set");
+                        Check(cudaHalf || exactNow || !cudaHalfExpected, $"a prompt over a {layout.Name} cache ({name}, dim {dim}) widened to float16 by default");
+                    }
+
                     double own = RelativeRms(got, stored);
                     double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
                     string what = steps == 1
                         ? lane is int forced ? cuda ? $"decoding (lane {forced})" : forced == -1 ? "decoding (the grouped lane)" : forced == -2 ? "decoding (the grouped lane's two dispatches)" : $"decoding ({forced} splits)"
                         : "decoding"
-                        : vulkanPrompt ? halfWidened ? "a prompt (widened to float16)" : "a prompt (widened to float32)" : "a prompt";
+                        : vulkanPrompt || cudaPrompt ? halfWidened ? "a prompt (widened to float16)" : "a prompt (widened to float32)" : "a prompt";
                     if (vulkan && lane is -1 or -2)
                     {
                         long ran = lane == -1 ? vulkanBackend!.GroupedLaneRuns - groupedRuns : vulkanBackend!.PartsLaneRuns - partsRuns;

@@ -18,19 +18,22 @@ internal static partial class PtxKernels
     /// <summary>The widening kernel's parameters: the rows, the float32 rows, position, rows, capacity, steps.</summary>
     internal const int StoredWidenParameterCount = 6;
 
-    /// <summary>The widening kernel's name for a head size and form of scales.</summary>
-    internal static string StoredWidenName(int dim, CodeScales scales) => string.Create(CultureInfo.InvariantCulture, $"stored_widen_f32_d{dim}{scales.Tag}");
+    /// <summary>The widening kernel's name for a head size and form of scales (<paramref name="half"/>: to float16).</summary>
+    internal static string StoredWidenName(int dim, CodeScales scales, bool half = false) =>
+        string.Create(CultureInfo.InvariantCulture, $"stored_widen_{(half ? "f16" : "f32")}_d{dim}{scales.Tag}");
 
     /// <summary>
     /// The module (PTX 6.0, sm_50) of <see cref="StoredWidenName"/>: a thread a word of four codes (row r = t / (dim / 4) of
     /// the cache's [rows] rows, its slot r mod capacity), each code times its group's scale (cvt.rn.f32.s32, mul.rn.f32),
     /// the four written as one 16-byte store to row r of float32 values; a slot at or past position[0] + steps is left as
     /// it is. Grid: rows · dim / 4 / StoredWidenThreads blocks of StoredWidenThreads threads. <paramref name="dim"/> is a
-    /// multiple of 4, and of the group where the scales are a group's.
+    /// multiple of 4, and of the group where the scales are a group's. With <paramref name="half"/> the rows are float16,
+    /// two values a word as the float16 cache's (each rounded to nearest, ties to even: cvt.rn.f16x2.f32), the four one
+    /// 8-byte store.
     /// </summary>
-    internal static (string Name, string Source) StoredWidenModule(PtxHeader header, int dim, CodeScales scales)
+    internal static (string Name, string Source) StoredWidenModule(PtxHeader header, int dim, CodeScales scales, bool half = false)
     {
-        string name = StoredWidenName(dim, scales);
+        string name = StoredWidenName(dim, scales, half);
         int words = dim / 4, rowBytes = scales.RowBytes(dim), codesAt = scales.CodesAt(dim);
         var s = new StringBuilder();
         void L(string line) => s.Append("    ").AppendLine(line);
@@ -104,11 +107,20 @@ internal static partial class PtxKernels
 
         L("ld.param.u64 %rd6, [p_dst];");
         L("cvta.to.global.u64 %rd6, %rd6;");
-        L(string.Create(CultureInfo.InvariantCulture, $"mul.wide.u32 %rd7, %r5, {4 * dim};"));
+        L(string.Create(CultureInfo.InvariantCulture, $"mul.wide.u32 %rd7, %r5, {(half ? 2 : 4) * dim};"));
         L("add.u64 %rd6, %rd6, %rd7;");
-        L("mul.wide.u32 %rd7, %r6, 16;");
+        L(string.Create(CultureInfo.InvariantCulture, $"mul.wide.u32 %rd7, %r6, {(half ? 8 : 16)};"));
         L("add.u64 %rd6, %rd6, %rd7;");
-        L("st.global.v4.f32 [%rd6], {%f3, %f4, %f5, %f6};");
+        if (half)
+        {
+            L("cvt.rn.f16x2.f32 %r18, %f4, %f3;");                           // a word: the first value low, the second high
+            L("cvt.rn.f16x2.f32 %r19, %f6, %f5;");
+            L("st.global.v2.b32 [%rd6], {%r18, %r19};");
+        }
+        else
+        {
+            L("st.global.v4.f32 [%rd6], {%f3, %f4, %f5, %f6};");
+        }
         s.AppendLine("DONE:");
         L("ret;");
         s.AppendLine("}");

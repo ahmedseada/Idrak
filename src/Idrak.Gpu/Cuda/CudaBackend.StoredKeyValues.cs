@@ -111,24 +111,35 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
 
     // ------------------------------------------------------------------ a prompt's tiled pass
 
-    // A prompt over int8 rows through the float32 cache's tiled kernels (AttentionTiledKernel: its tensor-core prompt lanes
-    // and its flash kernel): the slots the prompt's rows can see widened to float32 (stored_widen_f32: each value its code
-    // times its group's scale, as the span kernel reads a value) into two blocks kept for the purpose, a layer after
-    // another, then the tiled pass over them. False where the rows are not int8 rows, the head passes the flash kernels'
-    // (FlashMaxDim: past it the float32 path is a span kernel as well), the variant is merged, the widening's module did
-    // not load or its blocks cannot be had (the span kernel attends: AttentionSpansStored).
+    // A prompt over int8 rows through a float cache's tiled kernels: the slots the prompt's rows can see widened (each value
+    // its code times its group's scale, as the span kernel reads a value) into two blocks kept for the purpose, a layer
+    // after another, then that cache's pass over them: by default to float16 (stored_widen_f16, each value rounded to
+    // nearest: one rounding past the int8 row's) and the float16 cache's tensor-core prompt kernel, where it takes the
+    // shape; with ComputeResources.StoredPromptsInFloat32 (IDRAK_KV_PROMPT_WIDEN=float32), or a shape it does not take, to
+    // float32 (stored_widen_f32, every value exact) and the float32 cache's AttentionTiledKernel (its tensor-core prompt
+    // lanes and its flash kernel). False where the rows are not int8 rows, the head passes the flash kernels' (FlashMaxDim:
+    // past it the float32 path is a span kernel as well), the variant is merged, the widening's module did not load or its
+    // blocks cannot be had (the span kernel attends: AttentionSpansStored).
     private readonly KeptScratch _widenedKeys = new(), _widenedValues = new();
-    private readonly CudaFunction?[] _widen = new CudaFunction?[PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
-    private readonly bool[] _widenMade = new bool[PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
+    private readonly CudaFunction?[] _widen = new CudaFunction?[2 * PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
+    private readonly bool[] _widenMade = new bool[2 * PtxKernels.CodeScales.Places * (PtxKernels.FlashMaxDim / 4 + 1)];
 
     bool IStoredKeyValueBackend.AttentionTiledStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         using var operation = EnterOperation();
         var read = PtxKernels.StoredReadOf(row.Description, out var scales);
-        long floats = (long)heads * capacity * dim;
+
+        // To float16 (the default) where the float16 cache's tensor-core prompt kernel takes the shape (plain causal, its
+        // kernel loaded): that kernel over them, as a float16 cache's prompt runs; else (ComputeResources.StoredPromptsInFloat32,
+        // IDRAK_KV_PROMPT_WIDEN=float32, or a shape it does not take) to float32, every value exact, and the float32 cache's
+        // tiled pass.
+        var prompt = !ComputeResources.StoredPromptsInFloat32 && variant.IsPlain && HalfLaneKernels(dim) is { } halfLanes
+            ? halfLanes.Tensor[PtxKernels.PromptHalfSlot] : null;
+        bool half = prompt is not null;
+        long floats = (long)heads * capacity * (half ? dim / 2 : dim);     // the widened rows' words
         if (read != PtxKernels.StoredRead.Codes8 || variant.Merged > 0 || dim > PtxKernels.FlashMaxDim || dim % 4 != 0 || steps <= 0 || heads <= 0
-            || rowsPerHead <= 0 || scales.Group > 0 && dim % scales.Group != 0 || floats > int.MaxValue || WidenKernel(dim, scales) is not { } widen)
+            || rowsPerHead <= 0 || scales.Group > 0 && dim % scales.Group != 0 || floats > int.MaxValue || WidenKernel(dim, scales, half) is not { } widen)
         {
             return false;
         }
@@ -148,23 +159,38 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         uint blocks = (uint)(((long)rows * (dim / 4) + PtxKernels.StoredWidenThreads - 1) / PtxKernels.StoredWidenThreads);
         Launch(default, widen, blocks, 1, PtxKernels.StoredWidenThreads, 1, P(keys), P(widenedKeys), P(position), U(rows), U(capacity), U(steps));
         Launch(default, widen, blocks, 1, PtxKernels.StoredWidenThreads, 1, P(values), P(widenedValues), P(position), U(rows), U(capacity), U(steps));
-        AttentionTiledKernel(q, widenedKeys, widenedValues, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        if (half)
+        {
+            LaunchPrompt(prompt, q, widenedKeys, widenedValues, position, y, heads, rowsPerHead, steps, capacity, scale,
+                MayRepeat([P(y)], [P(q), P(widenedKeys), P(widenedValues), P(position)]));
+            Interlocked.Increment(ref s_halfWidenedRuns);
+        }
+        else
+        {
+            AttentionTiledKernel(q, widenedKeys, widenedValues, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant);
+        }
+
         Interlocked.Increment(ref s_tiledStoredRuns);
         return true;
     }
 
-    // Tests: the prompts attended through the tiled path over widened rows (AttentionTiledStored), in this process.
-    private static int s_tiledStoredRuns;
+    // Tests: the prompts attended through the tiled path over widened rows (AttentionTiledStored), and those of them widened
+    // to float16, in this process.
+    private static int s_tiledStoredRuns, s_halfWidenedRuns;
 
     /// <summary>Tests: the prompts attended through the tiled path over widened int8 rows in this process.</summary>
     internal static int TiledStoredRunsForTests => Volatile.Read(ref s_tiledStoredRuns);
 
-    // The widening kernel of a head size and form of int8 rows' scales, made the first time; null where it did not load.
-    private CudaFunction? WidenKernel(int dim, PtxKernels.CodeScales scales) =>
-        KernelOnce(_widen, _widenMade, scales.Place * (PtxKernels.FlashMaxDim / 4 + 1) + dim / 4, () =>
+    /// <summary>Tests: those of them widened to float16 (the float16 cache's tensor-core prompt kernel over them).</summary>
+    internal static int HalfWidenedRunsForTests => Volatile.Read(ref s_halfWidenedRuns);
+
+    // The widening kernel of a head size and form of int8 rows' scales (`half`: to float16), made the first time; null
+    // where it did not load.
+    private CudaFunction? WidenKernel(int dim, PtxKernels.CodeScales scales, bool half) =>
+        KernelOnce(_widen, _widenMade, ((half ? 1 : 0) * PtxKernels.CodeScales.Places + scales.Place) * (PtxKernels.FlashMaxDim / 4 + 1) + dim / 4, () =>
         {
-            string name = PtxKernels.StoredWidenName(dim, scales);
-            var text = Ptx(header => PtxKernels.StoredWidenModule(header, dim, scales).Source);
+            string name = PtxKernels.StoredWidenName(dim, scales, half);
+            var text = Ptx(header => PtxKernels.StoredWidenModule(header, dim, scales, half).Source);
             if (LoadModuleText(name, text, out string? reason) is not { } loaded)
             {
                 KeepFailure($"{name}: {reason}");
