@@ -292,9 +292,29 @@ internal abstract partial class Tests
                 var backend = device.Backend;
                 bool fused = backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, steps, heads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
                     cosT.Storage, sinT.Storage, steps0.Storage, half, interleaved, yq.Storage, cache.Keys.Storage, cache.Values.Storage, at.Storage, capacity, dim);
-                Check(backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, steps, heads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
-                    cosT.Storage, sinT.Storage, steps0.Storage, half, interleaved, eq.Storage, ek.Storage, ev.Storage, null, steps, dim),
-                    $"{device}: the heads' pass without a cache (head size {dim})");
+                // Vulkan's pass without a cache runs the candidate the device measures (HeadRowCandidates: a workgroup a head
+                // at each width and reduction, a team of lanes a head), whose sums may differ in the last bit; its stored rows'
+                // pass is the default candidate's (the device's width and reductions). The pass without a cache is held to
+                // that candidate, so both sum in one order.
+                var vulkan = backend as Idrak.Gpu.Vulkan.VulkanBackend;
+                try
+                {
+                    if (vulkan is not null)
+                    {
+                        Idrak.Gpu.Vulkan.VulkanBackend.HeadRowsLane = vulkan.HeadRowCandidates[0];
+                    }
+
+                    Check(backend.NormRopeHeads(qt.Storage, kt.Storage, vt.Storage, 1, steps, heads, kvHeads, dim, gainQ.Storage, 1e-6f, 0f, gainK.Storage, 1e-6f, 0f,
+                        cosT.Storage, sinT.Storage, steps0.Storage, half, interleaved, eq.Storage, ek.Storage, ev.Storage, null, steps, dim),
+                        $"{device}: the heads' pass without a cache (head size {dim})");
+                }
+                finally
+                {
+                    if (vulkan is not null)
+                    {
+                        Idrak.Gpu.Vulkan.VulkanBackend.HeadRowsLane = null;
+                    }
+                }
                 if (!fused)
                 {
                     Check(!fuses, $"{device} does not fuse the heads' pass into a {layout.Name} cache of head size {dim}");
