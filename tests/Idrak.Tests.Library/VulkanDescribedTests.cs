@@ -198,7 +198,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] VulkanDescribedGroup =
     [
         ("vulkan linear attention: the device's fused kernels (rule additive and delta, gate none, per-head and per-key-channel; a prompt in chunks with its state carried, a token alone by the recurrence) and its short causal convolution with the carry against the float64 reference over the random configurations and a Gated DeltaNet head of 16 heads of 128, within the float32 bound, the device's own kernels seen to run; the fused time against the composed path's", VulkanLinearAttention),
-        ("vulkan described: a prompt lane whose pipeline the driver refuses (the wide int8 lane, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the prompt measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each product within float32's rounding of float64's, nothing thrown, the refusal named", VulkanRefusedWideLane),
+        ("vulkan described: a prompt lane whose pipeline the driver refuses (the wide int8 lane, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the prompt measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each product's rows within the gate of the forms its lanes take x as (one int8 digit a block for a scaled integer block type, by default) of float64's, nothing thrown, the refusal named", VulkanRefusedWideLane),
         ("vulkan described: a stored product's prompt measurement builds its candidates' pipelines side by side before their first runs, only for kernels its runs dispatch (as built inside the runs, one after another, with IDRAK_VULKAN_HIDE=tune.prebuild), the product within float32's rounding of float64's either way", VulkanPrebuiltCandidates),
         ("vulkan described: a stored weight placed on the device (Backend.StoredPlaced) builds its type's prompt candidates' kernels ahead, only kernels its prompt measurement's runs then dispatch, none built again by the measurement; nothing ahead inside a span that holds the measurements or with IDRAK_VULKAN_HIDE=prebuild.load; the product within float32's rounding of float64's", VulkanPromptAhead),
         ("vulkan described: a prompt measurement leaves out the splits of k whose partial sums pass the room the device has (VulkanBackend.KeepWithinRoom: a split's partial sums with what the measurement holds, against the memory budget less the reserve): those that fit kept in order, the first (the whole of k) always", d => { CpuOnly(d); PromptSplitsWithinRoom(); }),
@@ -210,7 +210,7 @@ internal abstract partial class Tests
         ("vulkan described: every built-in type the device reads gives float64's stored product over the CPU's read of its rows (4 rows of x by 16 rows of the type, 256 values each or a whole pattern: each place of the rows lane and of its factored form (each chunk's factors once) within float32's rounding of the terms' magnitudes, the measured product within the proof's 0.04 of the outputs' rms; integer codes of 8 bits and more over values past ±1, so a 64-bit integer's high word and a code's every field count)", VulkanDescribedProducts),
         ("vulkan described: the reader's reads at a run-time position (Int8At, Int8InRun over runs of 32 or 16 values, ScaleProductAt, MinProductAt: fields placed by the description's arithmetic, listed places through their narrow table) equal its reads at each compile-time position bit for bit, every built-in type, blocks of whole words and of any byte", VulkanDescribedAt),
         ("vulkan described: an experts' lane whose pipeline the driver refuses (cooperative_matrix2's int8 lane over one expert's rows, refused by injection: IDRAK_VULKAN_REFUSE_KERNELS) is left out of the experts' measurement, which chooses among the other lanes, and a stored choice of it is withdrawn and chosen again among the rest under the same key; each row within the type's gate of the float64 product, nothing thrown, the refusal named", VulkanRefusedExpertLane),
-        ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads", VulkanExpertLanes),
+        ("vulkan described: every lane of the stored experts' products (each prompt lane over one expert's rows: the tiles, the term lane, the integer-dot tile, int8 matrices, cooperative_matrix2's int8 lane) is within the type's gate of the float64 product of the decoded weights (each row by its expert's), an expert of no rows among them, every built-in type the device reads (the gate of the forms its lanes take x as: one int8 digit a block for a scaled integer block type, by default)", VulkanExpertLanes),
         ("vulkan described: the cooperative_matrix2 float16 prompt lane (k whole and in splits) of every built-in type with a float16 reading is within 1e-5 of the terms' magnitudes of the float64 product of x as the lane rounds it (float16 terms in each row's power of two) and within the type's gate of x as it is; rows and columns past whole tiles, an outlier row and a tiny row", VulkanCoop2HalfLane),
         ("vulkan described: the cooperative_matrix2 int8 and float16 prompt lanes staged ahead (the int8 lane over one and two tiles of x's rows, the float16 lane; k whole and in splits) give the bits of the lanes they stage, every built-in type they read (codes that are their own int8s as stored among them where coop2bytes is enabled), the int8 lane staged ahead by 16-byte loads too (coop2quads) its covering form (coop2cover: W's blocks that are not whole 16-byte words by the 16-byte words that cover them) and its wide form (coop2wide: two tiles of W's rows over two of x's, x in one stage); patterns of one and of several steps, rows and columns past whole tiles (W of 72 rows and of 73, whose rows' bytes may end inside a 16-byte word), an outlier row and a tiny row", VulkanCoop2PipedLanes),
     ];
@@ -382,10 +382,11 @@ internal abstract partial class Tests
     // read of the weight; with IDRAK_VULKAN_HIDE=tune.prebuild (BuildsInFirstRuns) another type's measurement builds none
     // side by side, its pipelines again only its runs' kernels.
     // A fresh backend whose wide int8 prompt lane's pipeline is refused (VulkanBackend.RefuseKernels, read as a backend
-    // starts) measures a Q4_K prompt shape from nothing: no error out of the product, which is float64's within float32's
-    // rounding of the terms' magnitudes, the refusal among the backend's, the measured choice another lane. Then the wide
-    // lane stored as the shape's choice (as a process where it built leaves it): the product withdraws it, measures the
-    // rest under the same key and stores another lane, again float64's within float32's rounding and nothing thrown.
+    // starts) measures a Q4_K prompt shape from nothing: no error out of the product, each of whose rows is float64's within
+    // the gate of the forms its lanes take x as (LaneGate: one int8 digit a block by default), the refusal among the
+    // backend's, the measured choice another lane. Then the wide lane stored as the shape's choice (as a process where it
+    // built leaves it): the product withdraws it, measures the rest under the same key and stores another lane, again
+    // within that gate of float64's and nothing thrown.
     internal static void VulkanRefusedWideLane(Device device)
     {
         if (device.Type != DeviceType.Vulkan)
@@ -426,21 +427,20 @@ internal abstract partial class Tests
             backend.Upload(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(stored.AsSpan()), weight);
             backend.Upload(x, xs);
             var want = new double[M * N];
-            var magnitude = new double[M * N];
             for (int r = 0; r < M; r++)
             {
                 for (int c = 0; c < N; c++)
                 {
                     for (int j = 0; j < K; j++)
                     {
-                        double term = (double)x[r * K + j] * w[(long)c * K + j];
-                        want[r * N + c] += term;
-                        magnitude[r * N + c] += Math.Abs(term);
+                        want[r * N + c] += (double)x[r * K + j] * w[(long)c * K + j];
                     }
                 }
             }
 
-            // The product run once (y cleared first): what it threw, if anything, and its worst error against float64's.
+            // The product run once (y cleared first): what it threw, if anything, and its worst row's relative error against
+            // float64's, against the gate of the forms its lanes may take x as (LaneGate).
+            double gate = LaneGate(type.Description);
             (Exception? Thrown, double Worst) Run()
             {
                 backend.Upload(new float[M * N], y);
@@ -457,9 +457,17 @@ internal abstract partial class Tests
                 var got = new float[M * N];
                 backend.Download(y, got);
                 double worst = 0;
-                for (int i = 0; i < got.Length; i++)
+                for (int r = 0; r < M; r++)
                 {
-                    worst = Math.Max(worst, Math.Abs(got[i] - want[i]) / (magnitude[i] + 1e-30));
+                    double err2 = 0, exact2 = 0;
+                    for (int c = 0; c < N; c++)
+                    {
+                        double e = want[r * N + c];
+                        err2 += (got[r * N + c] - e) * (got[r * N + c] - e);
+                        exact2 += e * e;
+                    }
+
+                    worst = Math.Max(worst, exact2 > 0 ? Math.Sqrt(err2 / exact2) : err2 > 0 ? double.PositiveInfinity : 0);
                 }
 
                 return (thrown, worst);
@@ -467,7 +475,7 @@ internal abstract partial class Tests
 
             var (thrown, worst) = Run();
             Check(thrown is null, $"{device}: the product with the wide lane refused threw {thrown?.GetType().Name}: {thrown?.Message}");
-            Check(worst <= 1e-3, $"{device}: the measured product within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+            Check(worst <= gate, $"{device}: the measured product's rows within the lanes' gate of float64's ({worst:E2}, the gate {gate:E2})");
             Check(backend.RefusedKernels.Any(refusal => refusal.Kernel == wide), $"{device}: {wide} among the refused kernels ({string.Join(", ", backend.RefusedKernels.Select(refusal => refusal.Kernel))})");
             var choice = backend.PromptChoiceForTests(type.Description, M, N, K);
             Check(choice is int chosen && (chosen & 0xFF) != VulkanBackend.Coop2WideLaneForTests, $"{device}: the measured choice ({choice?.ToString() ?? "none"}) a lane other than the refused wide one");
@@ -477,7 +485,7 @@ internal abstract partial class Tests
             long measured = backend.Measurements;
             (thrown, worst) = Run();
             Check(thrown is null, $"{device}: the product with the refused wide lane as its stored choice threw {thrown?.GetType().Name}: {thrown?.Message}");
-            Check(worst <= 1e-3, $"{device}: the product after the stored lane's withdrawal within float32's rounding of float64's ({worst:E2} of the terms' magnitude)");
+            Check(worst <= gate, $"{device}: the product's rows after the stored lane's withdrawal within the lanes' gate of float64's ({worst:E2}, the gate {gate:E2})");
             var again = backend.PromptChoiceForTests(type.Description, M, N, K);
             Check(again is int rechosen && (rechosen & 0xFF) != VulkanBackend.Coop2WideLaneForTests && backend.Measurements > measured,
                 $"{device}: the stored wide choice withdrawn and the shape measured again among the rest (choice {again?.ToString() ?? "none"}, {backend.Measurements - measured} measurements)");
@@ -1006,6 +1014,11 @@ internal abstract partial class Tests
         }
     }
 
+    // The gate of the forms a type's lanes may take x as: its int8 digits' (ProductPrecision.Gate with XForm.Int8Blocks: one
+    // digit a block by default) where it is a scaled integer block type, beside the share's every other form takes.
+    private static double LaneGate(TypeDescription description) =>
+        Math.Max(ProductPrecision.Gate(description), ProductPrecision.IntegerBlocks(description) ? ProductPrecision.Gate(description, XForm.Int8Blocks) : 0);
+
     internal static void VulkanExpertLanes(Device device)
     {
         if (device.Type != DeviceType.Vulkan)
@@ -1095,7 +1108,7 @@ internal abstract partial class Tests
                 }
 
                 var yV = Made(backend.Allocate(Rows * N, zeroed: true));
-                double gate = ProductPrecision.Gate(type.Description);
+                double gate = LaneGate(type.Description);
                 var got = new float[Rows * N];
                 for (int way = 0; way < ways; way++)
                 {
