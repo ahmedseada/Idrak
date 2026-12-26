@@ -43,13 +43,18 @@ internal sealed record BenchSettle(double Tolerance, int Rounds, TimeSpan Round,
 /// still re-times a measured choice's tie in the real step or pass (Backend.ChoicesOpen), the warm-up runs on, at most
 /// <see cref="Rounds"/> rounds. A round is a whole generation while a tie takes its samples in decoding steps
 /// (Backend.StepChoicesOpen); while only a prompt's ties are open it is the prompt alone (its pass and first token, no
-/// decoding step), except every <see cref="FullEvery"/>-th such round in a row, which is whole. Each is set by an option
-/// and an environment variable (the option wins).
+/// decoding step), except every <see cref="FullEvery"/>-th such round in a row, which is whole. The fill stops before its
+/// bound once <see cref="Stall"/> rounds in a row leave the device's open choices as they were (<see cref="FillStall"/>:
+/// a tie the run never reaches, such as a decoding step's whose step does not replay in chunks with a mixture's experts
+/// placed apart, would otherwise hold it to its bound). Each is set by an option and an environment variable (the option
+/// wins).
 /// </summary>
 /// <param name="Rounds">The most rounds a fill adds (a bound on a device that never settles); 0: none.</param>
 /// <param name="FullEvery">While only a prompt's ties are open, every this-many-th round in a row is a whole generation
 /// (so a prompt's tie used only while decoding still gets its samples); 1: every round is whole.</param>
-internal sealed record BenchFill(int Rounds, int FullEvery)
+/// <param name="Stall">The rounds in a row that leave every open choice as it was (the same sites, nothing more taken or
+/// timed) after which the fill stops; 0: it never stops for that.</param>
+internal sealed record BenchFill(int Rounds, int FullEvery, int Stall)
 {
     /// <summary>The variable of <see cref="Rounds"/> (<c>--fill-rounds</c>).</summary>
     public const string RoundsVariable = "IDRAK_BENCH_FILL_ROUNDS";
@@ -57,8 +62,33 @@ internal sealed record BenchFill(int Rounds, int FullEvery)
     /// <summary>The variable of <see cref="FullEvery"/> (<c>--fill-full-every</c>).</summary>
     public const string FullEveryVariable = "IDRAK_BENCH_FILL_FULL_EVERY";
 
-    /// <summary>At most 1000 rounds, a whole generation every 32 rounds of the prompt alone.</summary>
-    public static BenchFill Default { get; } = new(1000, 32);
+    /// <summary>The variable of <see cref="Stall"/> (<c>--fill-stall</c>).</summary>
+    public const string StallVariable = "IDRAK_BENCH_FILL_STALL";
+
+    /// <summary>At most 1000 rounds, a whole generation every 32 rounds of the prompt alone, stopped after 3 rounds in a row that changed no open choice.</summary>
+    public static BenchFill Default { get; } = new(1000, 32, 3);
+}
+
+/// <summary>
+/// Whether a bench's fill still makes progress (<see cref="BenchFill.Stall"/>): each round's open choices as the device says
+/// them (Backend.OpenChoices: each tie's site and how far it stands) against the round before; <see cref="Round"/> says to
+/// stop once <paramref name="rounds"/> rounds in a row changed none (0: never).
+/// </summary>
+internal sealed class FillStall(int rounds)
+{
+    private string[]? _before;
+    private int _still;
+
+    /// <summary>The rounds in a row so far that left the open choices as they were.</summary>
+    public int Still => _still;
+
+    /// <summary>Notes a round's open choices; true where the fill should stop (that many rounds in a row changed nothing).</summary>
+    public bool Round(IReadOnlyList<string> open)
+    {
+        _still = _before is not null && open.SequenceEqual(_before, StringComparer.Ordinal) ? _still + 1 : 0;
+        _before = [.. open];
+        return rounds > 0 && _still >= rounds;
+    }
 }
 
 /// <summary>One timed measurement.</summary>

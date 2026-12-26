@@ -62,6 +62,8 @@ internal sealed class BenchCommand : Command
         "      --fill-full-every N with a model: while only a prompt's ties are open, a fill run is the prompt alone,\n" +
         "                        no decoding after it, and every Nth in a row a whole generation (default 32; 1: every\n" +
         "                        run whole; IDRAK_BENCH_FILL_FULL_EVERY)\n" +
+        "      --fill-stall N    with a model: the fill stops once N runs in a row left every open choice as it was\n" +
+        "                        (a tie the run never reaches; default 3; 0: never; IDRAK_BENCH_FILL_STALL)\n" +
         "      --devices LIST    the same benchmark on several devices in one table: 'all' (every listed device)\n" +
         "                        or names, e.g. cpu,vulkan:0 (instead of --device)\n" +
         "      --draft MODEL     with a model: also time speculative decoding with MODEL drafting (a smaller model of\n" +
@@ -86,7 +88,7 @@ internal sealed class BenchCommand : Command
     private static readonly string[] WarmupOptions = ["--warmup", "--warmup-calls", "--settle", "--settle-rounds", "--warmup-round"];
 
     // A model benchmark's fill options (BenchFill).
-    private static readonly string[] FillOptions = ["--fill-rounds", "--fill-full-every"];
+    private static readonly string[] FillOptions = ["--fill-rounds", "--fill-full-every", "--fill-stall"];
 
     public override IReadOnlyCollection<string> Flags => ["--small"];
 
@@ -281,7 +283,8 @@ internal sealed class BenchCommand : Command
         }
 
         var fallback = BenchFill.Default;
-        return new BenchFill(Whole("--fill-rounds", BenchFill.RoundsVariable, 0, fallback.Rounds), Whole("--fill-full-every", BenchFill.FullEveryVariable, 1, fallback.FullEvery));
+        return new BenchFill(Whole("--fill-rounds", BenchFill.RoundsVariable, 0, fallback.Rounds), Whole("--fill-full-every", BenchFill.FullEveryVariable, 1, fallback.FullEvery),
+            Whole("--fill-stall", BenchFill.StallVariable, 0, fallback.Stall));
     }
 
     // Loads the model on the run's device, then times the prompt and the generation (median of the runs) and reads the device's memory.
@@ -324,7 +327,11 @@ internal sealed class BenchCommand : Command
         // no open tie takes its samples in a decoding step (Backend.StepChoicesOpen), a run is the prompt alone (its pass and
         // first token): the decoded tokens between two prompt passes would only add time. Every fill.FullEvery-th such run
         // in a row is whole, so a prompt's tie used only while decoding still gets its samples.
+        // A run that left every open choice as it was made no progress: after fill.Stall such runs in a row the fill stops (a
+        // tie the run never reaches would hold it to fill.Rounds).
         var fill = Fill(context);
+        var stall = new FillStall(fill.Stall);
+        bool stalled = false;
         int filled = 0, alone = 0, inRow = 0;
         while (device.Backend.ChoicesOpen && filled < fill.Rounds)
         {
@@ -340,9 +347,16 @@ internal sealed class BenchCommand : Command
             if (device.Backend.ChoicesOpen)
             {
                 // Every choice still open after the round, by its site (the device's words): what the next round re-times.
-                foreach (string site in device.Backend.OpenChoices)
+                var open = device.Backend.OpenChoices;
+                foreach (string site in open)
                 {
                     context.Detail(string.Create(CultureInfo.InvariantCulture, $"  fill round {filled}: still open on {device}: {site}"));
+                }
+
+                if (stall.Round(open))
+                {
+                    stalled = true;
+                    break;
                 }
             }
         }
@@ -350,7 +364,7 @@ internal sealed class BenchCommand : Command
         if (filled > 0)
         {
             context.Detail(string.Create(CultureInfo.InvariantCulture,
-                $"  {filled} more warm-up run(s), {alone} of them the prompt alone, while {device} re-timed choices in the real step or pass{(device.Backend.ChoicesOpen ? " (some still open)" : "")}"));
+                $"  {filled} more warm-up run(s), {alone} of them the prompt alone, while {device} re-timed choices in the real step or pass{(stalled ? $" (stopped: {fill.Stall} runs in a row left the open choices as they were)" : device.Backend.ChoicesOpen ? " (some still open)" : "")}"));
         }
 
         var prompts = new List<double>();
@@ -392,7 +406,7 @@ internal sealed class BenchCommand : Command
             ["parameters"] = model.Spec.ParameterCount,
             ["num_ctx"] = window,
             ["kv_grow"] = DecodingContext.DefaultGrowCaches,
-            ["fill"] = new JsonObject { ["rounds"] = fill.Rounds, ["full_every"] = fill.FullEvery, ["runs"] = filled, ["prompt_alone"] = alone },
+            ["fill"] = new JsonObject { ["rounds"] = fill.Rounds, ["full_every"] = fill.FullEvery, ["stall"] = fill.Stall, ["runs"] = filled, ["prompt_alone"] = alone, ["stalled"] = stalled },
         };
         document["memory"] = new JsonObject
         {
