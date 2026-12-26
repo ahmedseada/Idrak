@@ -123,9 +123,11 @@ internal sealed record CudaDeviceLimits
     public bool SizesEachRows { get; init; }
 
     /// <summary>
-    /// IDRAK_CUDA_HIDE's "rows.lend": every few row count of a stored product (2 to TypedGemvRows' last) measures its own
-    /// route and sizes (as before), where otherwise a count no measurement has reached takes the nearest measured count's
-    /// within ComputeResources.TuningNeighbourOctaves (CudaBackend.Tuning.cs: NearestFewRowsLocked).
+    /// IDRAK_CUDA_HIDE's "rows.lend": every few row count of a stored product (2 to TypedGemvRows' last) and every rows
+    /// class past them measures its own route and sizes (as before; a weight whose measurement costs more than the work it
+    /// tunes still lends its classes, RowsLending), where otherwise a count or class no measurement has reached takes the
+    /// nearest measured one's within ComputeResources.TuningNeighbourOctaves (CudaBackend.Tuning.cs: NearestFewRowsLocked,
+    /// NearestRowsLocked).
     /// </summary>
     public bool FewRowsOwn { get; init; }
 

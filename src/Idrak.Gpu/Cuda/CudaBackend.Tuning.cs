@@ -450,16 +450,19 @@ internal sealed unsafe partial class CudaBackend
     // ComputeResources.TuningNeighbourOctaves of its positions; false when none is, the distance is 0, or the key has no
     // data-sized fields. The neighbours are the keys made from the size classes within reach of each data-sized class
     // (TuneSizes.ClassesWithin: a float32 product's n and k stay its own), each read from the record by its key, the
-    // nearest kept (the first met where two are as near). `widen`: over 0 for a stored product whose measurement costs
-    // more than the work it tunes (RowsLending: its keys' rows class, A, lent from the nearest measured class of rows
-    // past a few within this many times the reach); 0 for every other key.
+    // nearest kept (the first met where two are as near). A stored product's key past a few rows (its route, a lane's
+    // sizes, its split: ProductRoute, rows A over TypedGemvRows' last) takes its rows class from the nearest measured
+    // class within the reach (NearestRowsLocked): a mixture's experts each run their own count of rows, every class of
+    // them met in a prompt's pass, and each class measured its lanes' sizes for itself, hundreds of measurements a model;
+    // `widen` over 0 (RowsLending: a stored product whose measurement costs more than the work it tunes) reaches this many
+    // times as far; 0 for every other key. IDRAK_CUDA_HIDE's rows.lend: only the widened lending (as before).
     private bool NearestTunedLocked(TuneKey key, ReadOnlySpan<int> candidates, double widen, out int value)
     {
         value = 0;
         double reach = ComputeResources.TuningNeighbourOctaves;
-        if (key.Op == TuneOp.ProductRoute && widen > 0 && key.A > PtxKernels.TypedGemvRows[^1])
+        if (key.Op == TuneOp.ProductRoute && key.A > PtxKernels.TypedGemvRows[^1] && (widen > 0 || !_limits.FewRowsOwn))
         {
-            return NearestRowsLocked(key, candidates, reach * widen, out value);
+            return NearestRowsLocked(key, candidates, reach * Math.Max(widen, 1), out value);
         }
 
         if (key.Op == TuneOp.ProductRoute && key.A > 1 && key.A <= PtxKernels.TypedGemvRows[^1] && !_limits.FewRowsOwn)

@@ -50,6 +50,7 @@ internal abstract partial class Tests
         ("tuning: a measurement on a CUDA or Vulkan device gives back what it left in the device's pool (ComputeResources.TuningGivesBack): a float32 product measured fresh leaves no more cached than the same product with its choice known, the results unchanged", TuneGivesBackPool),
         ("tuning: a hold on measuring (Backend.HoldMeasurements, over a device's proof) measures nothing: a stored product at a shape no choice holds runs under it with no measurement and keeps no choice (a second run under it measures nothing either), and asked once the hold has ended it is measured; the held run gives the CPU's result", HeldMeasurements),
         ("tuning: a very large stored product (its weight past four times the last cache, the cache here taken as 256 KiB) is measured on a slice of its weight's rows and its choices kept for the whole product (asked again, nothing measured); a rows class nobody measured takes the nearest measured class's choice within four times the neighbour reach (nothing measured), a few rows' class measures its own, and with a reach of 0 every class is measured; each result the CPU's", SlicedLending),
+        ("tuning: a stored product past a few rows whose weight is small (as a mixture's experts each run their own count of rows) at a rows class nobody measured takes the nearest measured class's choice within the neighbour reach (nothing measured), one past the reach measures its own, a few rows' class its own, and with a reach of 0 every class is measured; each result the CPU's", SmallRowsLending),
         ("tuning: a measurement's budget only bounds how many clearly slower candidates get full rounds: all are measured where all fit; past the budget every candidate within the margin of the quickest single run is measured in full whatever the budget, the clearly slower ones only while the rounds still fit (quickest first), the candidates' order kept; before a Vulkan replay the clearly slower ones left out whatever the budget (IDRAK_VULKAN_HIDE=tune.screen: only past it)", TuneBudgetPrunes),
         ("tuning: what is kept by size is at places its numbers compute (no table): a size's class holds it within an eighth of its power of two (a pool's blocks reused within their class); a lane site's widths and a weight's lanes are settled at their classes under one setting and generation, a class past the arrays answered by the record; TuneSizes' class places are one a class, in order", ComputedPlaces),
         ("tuning: a few rows' rows product keys its first two size places by the rows its kernel holds (3 rows with 4, 5 to 7 with 8), its lanes and warps and every prompt by their own; IDRAK_CUDA_HIDE's sizes.each keeps every count's own, and each tuner's way is read by its own name", SizeRowsKeys),
@@ -403,6 +404,76 @@ internal abstract partial class Tests
                 measured = Routes();
                 ComputeResources.TuningNeighbourOctaves = 0;
                 Product(60, "reach 0");
+                Check(Routes() > measured, "with a reach of 0 every class is measured");
+            }
+        }
+        finally
+        {
+            CudaBackend.Autotune = autotune;
+            CudaBackend.PersistTuning = persist;
+            CudaBackend.LastCacheForTests = null;
+            ComputeResources.TuningNeighbourOctaves = reach;
+            cuda.ForgetTuning();
+        }
+    }
+
+    internal static void SmallRowsLending(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            return;                                                              // CUDA's lending
+        }
+
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning;
+        double reach = ComputeResources.TuningNeighbourOctaves;
+        var tunings = new TuningCounter();
+        try
+        {
+            CudaBackend.PersistTuning = false;                                   // measure here, whatever an earlier run kept
+            CudaBackend.Autotune = true;
+            CudaBackend.LastCacheForTests = 64 << 20;                            // the weight far inside it: not a very large product
+            ComputeResources.TuningNeighbourOctaves = 1;
+            cuda.ForgetTuning();
+            var type = Idrak.Abstraction.Types.BF16.Type;
+            const int N = 512, K = 2048;
+            var random = new Random(37);
+            var bytes = new byte[type.ByteCount((long)N * K)];
+            type.Write([.. Enumerable.Range(0, N * K).Select(_ => random.NextSingle() * 2 - 1)], bytes);
+            using var weight = Tensor.Stored(type, bytes, [N, K], device);
+            using var cpuWeight = Tensor.Stored(type, bytes, [N, K], Device.Cpu);
+            int Routes() => tunings.Count("ProductRoute");
+            void Product(int m, string what)
+            {
+                float[] xs = [.. Enumerable.Range(0, m * K).Select(_ => random.NextSingle() * 2 - 1)];
+                using var x = Tensor.From(xs, [m, K], device);
+                using var y = Tensor.Empty([m, N], device);
+                device.Backend.StoredMatMul(x.Storage, weight.Storage, y.Storage, m, N, K);
+                using var cx = Tensor.From(xs, [m, K], Device.Cpu);
+                using var cy = Tensor.Empty([m, N], Device.Cpu);
+                Device.Cpu.Backend.StoredMatMul(cx.Storage, cpuWeight.Storage, cy.Storage, m, N, K);
+                var (got, want) = (y.ToArray(), cy.ToArray());
+                AssertClose(got, want, 4e-2f * Math.Max(1f, want.Max(Math.Abs)), $"{what}: {m} rows against the CPU");
+            }
+
+            using (Telemetry.Subscribe(tunings))
+            {
+                Product(40, "measured");
+                int measured = Routes();
+                if (measured == 0)
+                {
+                    Skip($"the shape offers one lane on {device}: nothing to measure");
+                }
+
+                Product(30, "lent");
+                Check(Routes() == measured, $"a rows class within an octave takes the measured class's choice: {Routes() - measured} measured");
+                Product(17, "past the reach");
+                Check(Routes() > measured, "a rows class past the neighbour reach measures its own");
+                measured = Routes();
+                Product(4, "a few rows");
+                Check(Routes() > measured, "a few rows' class measures its own");
+                measured = Routes();
+                ComputeResources.TuningNeighbourOctaves = 0;
+                Product(24, "reach 0");
                 Check(Routes() > measured, "with a reach of 0 every class is measured");
             }
         }

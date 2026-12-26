@@ -1247,7 +1247,8 @@ internal sealed unsafe partial class CudaBackend
     // measurement runs hundreds of times (a step a few: the head of a vocabulary once a chunk of a loss's rows, whose last
     // chunk's rows change every step). Its rows classes nobody measured take the nearest measured class's choices
     // (NearestTunedLocked: lent, as a float32 product's are) within RowsLendWidening times ComputeResources.
-    // TuningNeighbourOctaves (0 there: every class measured); the classes measured keep the tie rule. 0 for every other.
+    // TuningNeighbourOctaves (0 there: every class measured); every other stored product past a few rows lends within the
+    // reach itself; the classes measured keep the tie rule. 0 for every other.
     private const double RowsLendWidening = 4;
 
     private double RowsLending(DescribedPlan plan, TypeDescription description, int m, int n, int k)
