@@ -230,10 +230,43 @@ internal sealed class DescribedReader
     // A group's factors' numbers a call holds at most on the stack (beyond it, a buffer rented for the call).
     private const int StackNumbers = 256;
 
-    // The values group by group (floats or doubles, whichever is given), each as ValueOf reads it. A group's factors'
-    // numbers (most a factor, the plan's) are held on the stack, or past StackNumbers in a buffer rented from the shared
-    // pool for the call and given back after it: nothing allocated a call, nothing kept for a thread.
-    private void Units(ReadOnlySpan<byte> stored, int count, Span<float> floats, Span<double> doubles)
+    // Values from which the groups are read on all the threads (fewer: on the caller's), as DescribedWriting writes them.
+    private const int ParallelValues = 1 << 16;
+
+    // The values group by group (floats or doubles, whichever is given), each as ValueOf reads it: many spread over the
+    // threads in ranges of whole groups (each group's values from its own bytes alone, so the values are the same however
+    // they are spread: a -w load's decoding of each piece no longer holds every other core waiting), few on this thread.
+    private unsafe void Units(ReadOnlySpan<byte> stored, int count, Span<float> floats, Span<double> doubles)
+    {
+        int groups = (count + n - 1) / n, threads = ComputeResources.MaxCpuThreads;
+        if (count < ParallelValues || groups < 2 || threads < 2)
+        {
+            GroupsOf(stored, count, floats, doubles);
+            return;
+        }
+
+        int ranges = (int)Math.Min(groups, 4L * threads), bytes = stored.Length;
+        bool toFloats = !floats.IsEmpty;
+        fixed (byte* s = stored)
+        fixed (float* f = floats)
+        fixed (double* w = doubles)
+        {
+            nint from = (nint)s, intoFloats = (nint)f, intoDoubles = (nint)w;
+            Parallel.For(0, ranges, ComputeResources.ParallelOptions, r =>
+            {
+                long g0 = (long)groups * r / ranges, g1 = (long)groups * (r + 1) / ranges;
+                int first = (int)(g0 * n), values = (int)Math.Min(count, g1 * n) - first;
+                var unitBytes = new ReadOnlySpan<byte>((byte*)from + g0 * size, (int)Math.Min(bytes - g0 * size, (g1 - g0) * size));
+                GroupsOf(unitBytes, values, toFloats ? new Span<float>((float*)intoFloats + first, values) : default,
+                    toFloats ? default : new Span<double>((double*)intoDoubles + first, values));
+            });
+        }
+    }
+
+    // Units' groups on this thread. A group's factors' numbers (most a factor, the plan's) are held on the stack, or past
+    // StackNumbers in a buffer rented from the shared pool for the call and given back after it: nothing allocated a call,
+    // nothing kept for a thread.
+    private void GroupsOf(ReadOnlySpan<byte> stored, int count, Span<float> floats, Span<double> doubles)
     {
         int need = Math.Max(1, most * (scales.Length + mins.Length));
         if (need <= StackNumbers)

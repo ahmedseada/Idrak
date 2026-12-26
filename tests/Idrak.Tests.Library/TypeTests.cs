@@ -20,6 +20,7 @@ internal abstract partial class Tests
     [
         ("types: the built-in list holds each type once, each valid and written, its native kind from its description; every description equal by value to a copy of itself and to no other type's", TypesBuiltInList),
         ("types: every built-in and alien type read through the default matches its description's own decode, bit for bit", TypesReadAsDescribed),
+        ("types: a described type's reading of many values (spread over the threads) is its reading group by group, bit for bit, as float32 and as float64, a last group of fewer values too", TypesReadSpread),
         ("types: the arithmetic rounding of wide codes is the table's rounding on every narrow float and integer", TypesWideRounding),
         ("types: an evenly spaced grid's targets four at a time take the ranks one at a time takes (midpoints, ties, ends, NaN)", TypesUniformFours),
         ("types: the encoder writes every alien type: finite, every code reachable, its error against the least-squares bound", TypesEncoderWrites),
@@ -335,6 +336,42 @@ internal abstract partial class Tests
         }
 
         Console.WriteLine($"  {count} types, {values} values: every one the description's own decode, bit for bit (NaN as NaN)");
+    }
+
+    private static void TypesReadSpread(Device device)
+    {
+        CpuOnly(device);
+        var random = new Random(11);
+        int count = 0;
+        foreach (var type in BuiltInTypes.All.Types.Concat(AlienTypes()).Where(t => t.Native == NativeKind.None))
+        {
+            var d = type.Description;
+            int units = (int)Math.Max(2, (1L << 17) / d.UnitValues + 3);       // past the spread's threshold
+            var stored = new byte[units * d.UnitBytes];
+            random.NextBytes(stored);
+            int n = units * d.UnitValues - (d.UnitValues > 1 ? 1 : 0);          // a last group of fewer values
+            var floats = new float[n];
+            var doubles = new double[n];
+            type.Read(stored, floats);
+            type.Read(stored, doubles);
+            var oneFloats = new float[d.UnitValues];
+            var oneDoubles = new double[d.UnitValues];
+            for (int g = 0; g < units; g++)
+            {
+                int values = Math.Min(d.UnitValues, n - g * d.UnitValues);
+                var unit = stored.AsSpan(g * d.UnitBytes, d.UnitBytes);
+                type.Read(unit, oneFloats.AsSpan(0, values));
+                type.Read(unit, oneDoubles.AsSpan(0, values));
+                bool same = System.Runtime.InteropServices.MemoryMarshal.AsBytes(floats.AsSpan(g * d.UnitValues, values)).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(oneFloats.AsSpan(0, values)))
+                    && System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles.AsSpan(g * d.UnitValues, values)).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(oneDoubles.AsSpan(0, values)));
+                Check(same, $"{type}: group {g} of {units} read in one call differs from its reading alone");
+            }
+
+            count++;
+        }
+
+        Check(count > 0, "no described type read");
+        Console.WriteLine($"  {count} described types, each over {1 << 17:N0} values and more: the one call's values those of each group read alone, bit for bit");
     }
 
     private static void TypesWideRounding(Device device)
