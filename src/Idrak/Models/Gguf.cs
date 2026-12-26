@@ -11,9 +11,12 @@ namespace Idrak.Models;
 /// <param name="Name">Its name (llama.cpp's naming, e.g. blk.0.attn_q.weight).</param>
 /// <param name="Type">The ggml type id the file stores it in (GGUF's own table, <see cref="GgufFile.TypeOfId"/>, says which type it is).</param>
 /// <param name="Dimensions">Sizes, innermost first (ggml's ne: [columns, rows, …]).</param>
-/// <param name="Offset">Byte offset of its data in the file.</param>
+/// <param name="Offset">Byte offset of its data in the file (a split model's: in its part, <see cref="Part"/>).</param>
 public sealed record GgufTensorInfo(string Name, int Type, long[] Dimensions, long Offset)
 {
+    /// <summary>The part of a split model that holds it (0, the first, for a file of its own; <see cref="GgufFile.Parts"/>).</summary>
+    public int Part { get; init; }
+
     /// <summary>Number of elements.</summary>
     public long Count => Dimensions.Aggregate(1L, (a, b) => a * b);
 
@@ -29,6 +32,12 @@ public sealed record GgufTensorInfo(string Name, int Type, long[] Dimensions, lo
 /// each as the type its ggml type id names (GGUF's own table, <see cref="TypeOfId"/>): its stored bytes as they lie
 /// (<see cref="ReadStored"/>, never widened), or its values read through its type as float32 (<see cref="Read"/>). An id
 /// the table does not hold is refused when read.
+/// <para>
+/// A split model (llama.cpp's gguf-split: parts named <c>NAME-00001-of-0000N.gguf</c>, each a GGUF file of its own
+/// holding its own tensors at offsets in it, the first one the model's metadata, every one its <c>split.no</c> and
+/// <c>split.count</c>, the first its <c>split.tensors.count</c>) is read as one: opening any part opens every part
+/// (<see cref="Parts"/>), each checked against the others, and its tensors are read from the part that holds them.
+/// </para>
 /// </summary>
 public sealed class GgufFile : IDisposable
 {
@@ -41,8 +50,15 @@ public sealed class GgufFile : IDisposable
         _file = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.RandomAccess);
     }
 
-    /// <summary>The file.</summary>
+    /// <summary>The file (a split model's first part).</summary>
     public string Path { get; }
+
+    // A split model's parts after the first, in order (each a GgufFile of its own, holding its tensors); none for a file of
+    // its own.
+    private GgufFile[] _others = [];
+
+    /// <summary>The files the model is read from, in order: this one alone, or a split model's every part (the first holds its metadata).</summary>
+    public IReadOnlyList<string> Parts => [Path, .. _others.Select(o => o.Path)];
 
     /// <summary>The GGUF version (2 or 3).</summary>
     public int Version { get; private set; }
@@ -87,8 +103,31 @@ public sealed class GgufFile : IDisposable
         };
     }
 
-    /// <summary>Opens <paramref name="path"/> and reads its header, metadata and tensor index.</summary>
+    /// <summary>
+    /// Opens <paramref name="path"/> and reads its header, metadata and tensor index; a split model's part opens every part
+    /// (found by gguf-split's naming beside it), checked against each other, read as one model.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">A split model's part is missing (named in the message).</exception>
+    /// <exception cref="InvalidDataException">A split model's parts disagree, or a part is not named as gguf-split names them.</exception>
     public static GgufFile Open(string path)
+    {
+        var file = OpenOne(path);
+        try
+        {
+            return file.Get(SplitCount, 0L) > 1 ? Joined(file) : file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    // gguf-split's keys: the parts in all (every part), this part's number from 0 (every part), the tensors in all (the first).
+    internal const string SplitCount = "split.count", SplitNo = "split.no", SplitTensors = "split.tensors.count";
+
+    // One file's header, metadata and tensor index.
+    private static GgufFile OpenOne(string path)
     {
         var file = new GgufFile(path);
         try
@@ -101,6 +140,101 @@ public sealed class GgufFile : IDisposable
             file.Dispose();
             throw;
         }
+    }
+
+    // The split model `opened` is a part of, read as one: the first part with every other part's tensors (each its part).
+    private static GgufFile Joined(GgufFile opened)
+    {
+        long count = opened.Get(SplitCount, 0L), no = opened.Get(SplitNo, -1L);
+        if (!GgufSplits.TryName(opened.Path, out string prefix, out int named, out int namedCount) || namedCount != count || named != no + 1)
+        {
+            throw new InvalidDataException($"{opened.Path} is part {no + 1} of a split model of {count} parts ({SplitNo} {no}, {SplitCount} {count}), "
+                                           + $"but its name is not gguf-split's NAME-{no + 1:D5}-of-{count:D5}.gguf: its other parts cannot be found.");
+        }
+
+        var parts = new GgufFile?[count];
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                string part = GgufSplits.PartPath(prefix, i + 1, (int)count);
+                if (string.Equals(System.IO.Path.GetFullPath(part), opened.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    parts[i] = opened;
+                }
+                else if (!File.Exists(part))
+                {
+                    throw new FileNotFoundException($"{part} is missing: {opened.Path} is part {no + 1} of a split model of {count} parts, and every part is needed "
+                                                    + $"({GgufSplits.PartPath(prefix, 1, (int)count)} to {GgufSplits.PartPath(prefix, (int)count, (int)count)}).", part);
+                }
+                else
+                {
+                    parts[i] = OpenOne(part);
+                }
+
+                var p = parts[i]!;
+                if (p.Get(SplitCount, 0L) != count || p.Get(SplitNo, -1L) != i)
+                {
+                    throw new InvalidDataException($"{p.Path} says it is part {p.Get(SplitNo, -1L) + 1} of {p.Get(SplitCount, 0L)} ({SplitNo}, {SplitCount}); "
+                                                   + $"its name makes it part {i + 1} of {count}.");
+                }
+            }
+
+            var first = parts[0]!;
+            for (int k = 1; k < count; k++)
+            {
+                foreach (var info in parts[k]!._tensors.Values)
+                {
+                    if (!first._tensors.TryAdd(info.Name, info with { Part = k }))
+                    {
+                        throw new InvalidDataException($"{parts[k]!.Path}: the tensor '{info.Name}' is also in an earlier part (a split model holds each tensor once).");
+                    }
+                }
+            }
+
+            long listed = first.Get(SplitTensors, -1L);
+            if (listed >= 0 && listed != first._tensors.Count)
+            {
+                throw new InvalidDataException($"{first.Path}: its {count} parts hold {first._tensors.Count} tensors; its {SplitTensors} says {listed}.");
+            }
+
+            first._others = [.. parts.Skip(1).Select(p => p!)];
+            return first;
+        }
+        catch
+        {
+            foreach (var part in parts)
+            {
+                if (part is not null && !ReferenceEquals(part, opened))
+                {
+                    part.Dispose();
+                }
+            }
+
+            throw;
+        }
+    }
+
+    // The file that holds the tensor `info`'s data: this one, or a split model's part.
+    private GgufFile Holder(GgufTensorInfo info) => info.Part == 0 ? this : _others[info.Part - 1];
+
+    /// <summary>
+    /// The model's identity, for keys of what is made from it: each file's full path, size, time of change and a hash of its
+    /// header and tensor index, every part of a split model in order (a file of its own: its own alone).
+    /// </summary>
+    internal string Identity()
+    {
+        var identity = new StringBuilder();
+        foreach (var file in (GgufFile[])[this, .. _others])
+        {
+            var info = new FileInfo(file.Path);
+            var header = new byte[checked((int)file.HeaderBytes)];
+            file.ReadAt(header, 0);
+            identity.Append(identity.Length == 0 ? "" : "|").Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(header))}");
+        }
+
+        return identity.ToString();
     }
 
     /// <summary>
@@ -153,7 +287,7 @@ public sealed class GgufFile : IDisposable
     {
         var (info, type) = Typed(name);
         var bytes = GC.AllocateUninitializedArray<byte>(checked((int)type.ByteCount(info.Count)));
-        ReadAt(bytes, info.Offset);
+        Holder(info).ReadAt(bytes, info.Offset);
         return bytes;
     }
 
@@ -182,7 +316,7 @@ public sealed class GgufFile : IDisposable
             throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows) into {destination.Length} bytes.");
         }
 
-        ReadAt(destination[..(int)(rowBytes * count)], info.Offset + first * rowBytes);
+        Holder(info).ReadAt(destination[..(int)(rowBytes * count)], info.Offset + first * rowBytes);
         return true;
     }
 
@@ -213,7 +347,7 @@ public sealed class GgufFile : IDisposable
             throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows of {columns}) into {destination.Length} bytes.");
         }
 
-        ReadAt(destination[..checked((int)(rowBytes * count))], info.Offset + first * rowBytes);
+        Holder(info).ReadAt(destination[..checked((int)(rowBytes * count))], info.Offset + first * rowBytes);
         return true;
     }
 
@@ -225,7 +359,7 @@ public sealed class GgufFile : IDisposable
         var values = GC.AllocateUninitializedArray<float>(checked((int)info.Count));
         if (info.Type == 0)
         {
-            ReadFloats(values, info.Offset);
+            Holder(info).ReadFloats(values, info.Offset);
             return values;
         }
 
@@ -276,7 +410,7 @@ public sealed class GgufFile : IDisposable
 
         if (info.Type == 0)
         {
-            ReadFloats(values, info.Offset + firstRow * columns * sizeof(float));
+            Holder(info).ReadFloats(values, info.Offset + firstRow * columns * sizeof(float));
             return;
         }
 
@@ -298,7 +432,7 @@ public sealed class GgufFile : IDisposable
     {
         long columns = info.Dimensions[0], rowBytes = type.ByteCount(columns);
         var bytes = buffer.AsSpan(0, checked((int)(rowBytes * (values.Length / columns))));
-        ReadAt(bytes, info.Offset + firstRow * rowBytes);
+        Holder(info).ReadAt(bytes, info.Offset + firstRow * rowBytes);
         type.Read(bytes, values);
     }
 
@@ -326,6 +460,10 @@ public sealed class GgufFile : IDisposable
     {
         _file.Dispose();
         Interlocked.Exchange(ref _mapping, null)?.Dispose();               // its ranges keep the file mapped until they are disposed
+        foreach (var part in _others)
+        {
+            part.Dispose();
+        }
     }
 
     // The file mapped for its tensors' ranges (MapStoredInnerRows), made the first time one is asked.
@@ -365,6 +503,12 @@ public sealed class GgufFile : IDisposable
             throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + count}) of '{name}' ({rows} rows of {columns}).");
         }
 
+        return Holder(info).Mapping().Map(info.Offset + first * rowBytes, rowBytes * count);
+    }
+
+    // This file mapped (read-only), made the first time it is asked.
+    private Idrak.Abstraction.Devices.MappedFileReader Mapping()
+    {
         var mapping = Volatile.Read(ref _mapping);
         if (mapping is null)
         {
@@ -376,7 +520,7 @@ public sealed class GgufFile : IDisposable
             }
         }
 
-        return mapping.Map(info.Offset + first * rowBytes, rowBytes * count);
+        return mapping;
     }
 
     // ------------------------------------------------------------------ header
@@ -386,12 +530,13 @@ public sealed class GgufFile : IDisposable
     // Each metadata entry's key and where its value lies (its type id, then the value) in the file, in file order.
     private readonly List<(string Key, long At, long Bytes)> _entries = [];
 
-    /// <summary>The bytes of the file's header, its metadata and its tensor index (what comes before the data's alignment).</summary>
+    /// <summary>The bytes of the file's header, its metadata and its tensor index (what comes before the data's alignment; a split model's first part's).</summary>
     public long HeaderBytes { get; private set; }
 
     /// <summary>
     /// The file's metadata entries in file order, each as GGUF stores it (its value's type id, then the value, unchanged):
-    /// what a writer copies to keep a file's metadata whole, every key's type as the file gave it (GgufWriter).
+    /// what a writer copies to keep a file's metadata whole, every key's type as the file gave it (GgufWriter). A split
+    /// model's are its first part's, its <c>split.*</c> keys among them (a writer of one file leaves them out).
     /// </summary>
     public IReadOnlyList<GgufMetadataEntry> Entries()
     {
@@ -406,8 +551,8 @@ public sealed class GgufFile : IDisposable
         return entries;
     }
 
-    /// <summary>The bytes [<paramref name="offset"/>, + <paramref name="destination"/>'s length) of the file, as they lie.</summary>
-    internal void ReadRange(Span<byte> destination, long offset) => ReadAt(destination, offset);
+    /// <summary>The bytes [<paramref name="offset"/>, + <paramref name="destination"/>'s length) of the file (a split model's part <paramref name="part"/>), as they lie.</summary>
+    internal void ReadRange(Span<byte> destination, long offset, int part = 0) => (part == 0 ? this : _others[part - 1]).ReadAt(destination, offset);
 
     /// <summary>The GGUF type id that names <paramref name="type"/> (<see cref="TypeOfId"/>'s inverse, by description), or null for a type GGUF has no id for.</summary>
     public static int? IdOfType(IElementType type)
@@ -655,5 +800,97 @@ public sealed class GgufFile : IDisposable
             destination = destination[read..];
             offset += read;
         }
+    }
+}
+
+/// <summary>
+/// llama.cpp's gguf-split naming: a split model's part <c>i</c> of <c>n</c> is <c>PREFIX-iiiii-of-nnnnn.gguf</c> (five
+/// digits each, from 1).
+/// </summary>
+internal static class GgufSplits
+{
+    private const string Suffix = ".gguf";
+
+    // `path`'s prefix, part number (from 1) and count where it is named as a split model's part.
+    internal static bool TryName(string path, out string prefix, out int no, out int count)
+    {
+        (prefix, no, count) = ("", 0, 0);
+        // "-00001-of-00003.gguf": a dash, five digits, "-of-", five digits, ".gguf".
+        const int Tail = 1 + 5 + 4 + 5;
+        if (path.Length < Tail + Suffix.Length + 1 || !path.EndsWith(Suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var tail = path.AsSpan(path.Length - Suffix.Length - Tail, Tail);
+        if (tail[0] != '-' || !tail.Slice(6, 4).Equals("-of-", StringComparison.OrdinalIgnoreCase)
+            || !int.TryParse(tail.Slice(1, 5), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out no)
+            || !int.TryParse(tail.Slice(10, 5), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out count)
+            || no < 1 || count < 1 || no > count)
+        {
+            (no, count) = (0, 0);
+            return false;
+        }
+
+        prefix = path[..(path.Length - Suffix.Length - Tail)];
+        return true;
+    }
+
+    // Part `no` (from 1) of `count` of the split model `prefix`.
+    internal static string PartPath(string prefix, int no, int count) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{prefix}-{no:D5}-of-{count:D5}{Suffix}");
+
+    // Every part of the split model `path` is named a part of (those on disk, in order), else `path` alone.
+    internal static IReadOnlyList<string> PartsOf(string path)
+    {
+        if (!TryName(path, out string prefix, out _, out int count))
+        {
+            return [path];
+        }
+
+        var parts = new List<string>(count);
+        for (int i = 1; i <= count; i++)
+        {
+            if (File.Exists(PartPath(prefix, i, count)))
+            {
+                parts.Add(PartPath(prefix, i, count));
+            }
+        }
+
+        return parts;
+    }
+
+    // A split model's first part where `path` is named as one of its parts, else `path`.
+    internal static string FirstPartOf(string path) => TryName(path, out string prefix, out int no, out int count) && no != 1 ? PartPath(prefix, 1, count) : path;
+
+    // The model a folder holds where its .gguf files (at its top) are one model: one file, or every part of one split model
+    // (its first part); else null.
+    internal static string? ModelIn(string folder)
+    {
+        if (!Directory.Exists(folder) || File.Exists(System.IO.Path.Combine(folder, "config.json")))
+        {
+            return null;
+        }
+
+        var files = Directory.GetFiles(folder, "*" + Suffix);
+        if (files.Length == 1)
+        {
+            return files[0];
+        }
+
+        if (files.Length == 0 || !TryName(files[0], out string prefix, out _, out int count) || files.Length != count)
+        {
+            return null;
+        }
+
+        for (int i = 1; i <= count; i++)
+        {
+            if (!files.Any(f => string.Equals(System.IO.Path.GetFullPath(f), System.IO.Path.GetFullPath(PartPath(prefix, i, count)), StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+        }
+
+        return PartPath(prefix, 1, count);
     }
 }

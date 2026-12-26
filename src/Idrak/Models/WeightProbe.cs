@@ -126,18 +126,14 @@ internal static class WeightProbe
     private static bool Fits(IElementType type, int columns) =>
         type.ForRow(columns) is { } fitted && fitted.ByteCount(2L * columns) == 2 * fitted.ByteCount(columns);
 
-    // The source's identity: a GGUF file's path, size, time of change and a hash of its header and tensor index; a model
-    // folder's files' names, sizes and times of change.
+    // The source's identity: a GGUF file's path, size, time of change and a hash of its header and tensor index (a split
+    // model's every part's); a model folder's files' names, sizes and times of change.
     private static string Identity(string folder, ICheckpointFormat format)
     {
         if (format is GgufCheckpointFormat)
         {
-            string source = GgufModel.SourceOf(folder);
-            using var file = GgufFile.Open(source);
-            var header = new byte[checked((int)file.HeaderBytes)];
-            file.ReadRange(header, 0);
-            var info = new FileInfo(source);
-            return string.Create(CultureInfo.InvariantCulture, $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{Convert.ToHexString(SHA256.HashData(header))}");
+            using var file = GgufFile.Open(GgufModel.SourceOf(folder));
+            return file.Identity();                                        // a split model's every part
         }
 
         var files = Directory.GetFiles(folder);

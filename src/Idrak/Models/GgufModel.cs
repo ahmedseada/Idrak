@@ -38,11 +38,13 @@ public static class GgufModel
     /// time) under <paramref name="cacheRoot"/>/gguf (default: the library's cache folder, <see cref="ComputeResources.CacheFolder"/>):
     /// its family the one of <paramref name="families"/>' GGUF mappings that states the file's <c>general.architecture</c>,
     /// its tokenizer the built-in converter that states its <c>tokenizer.ggml.model</c>, its split pattern the pre-tokenizer
-    /// handed over that states its <c>tokenizer.ggml.pre</c>, each list walked where the file comes in.
+    /// handed over that states its <c>tokenizer.ggml.pre</c>, each list walked where the file comes in. A split model's part
+    /// (llama.cpp's gguf-split, <see cref="GgufFile"/>) prepares the model from its first part, whichever part is given.
     /// </summary>
     public static string Prepare(string gguf, string? cacheRoot = null, IFamilyProvider? families = null)
     {
-        string path = Path.GetFullPath(gguf);
+        // A split model's part: its first part (the one holding its metadata) names it, whichever part was given.
+        string path = GgufSplits.FirstPartOf(Path.GetFullPath(gguf));
         var info = new FileInfo(path);
         if (!info.Exists)
         {

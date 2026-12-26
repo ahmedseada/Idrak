@@ -116,10 +116,14 @@ internal sealed class RmCommand : Command
         }
         else if (File.Exists(path))
         {
-            File.Delete(path);
-            if (File.Exists(path + ".part"))
+            // A split model's first part stands for every part (llama.cpp's gguf-split): each deleted, its partial download too.
+            foreach (string file in Idrak.Models.GgufSplits.PartsOf(path))
             {
-                File.Delete(path + ".part");
+                File.Delete(file);
+                if (File.Exists(file + ".part"))
+                {
+                    File.Delete(file + ".part");
+                }
             }
         }
     }

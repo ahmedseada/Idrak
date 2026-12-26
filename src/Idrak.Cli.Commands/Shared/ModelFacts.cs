@@ -86,7 +86,7 @@ internal sealed class ModelFacts
         if (local.File is { } gguf)
         {
             format = "gguf";
-            weightBytes = new FileInfo(gguf).Length;
+            weightBytes = GgufSplits.PartsOf(GgufSplits.FirstPartOf(Path.GetFullPath(gguf))).Sum(p => new FileInfo(p).Length);   // a split model's every part
         }
         else
         {

@@ -34,7 +34,8 @@ public sealed class SafeTensorsCheckpointFormat : ICheckpointFormat
 /// <summary>
 /// A .gguf file (described once by a folder in the Hugging Face layout, <see cref="GgufModel.Prepare"/>), or that folder;
 /// the weights are read from the file, through the GGUF mappings of <paramref name="families"/> (the one that states the
-/// file's <c>general.architecture</c>).
+/// file's <c>general.architecture</c>). A split model (llama.cpp's gguf-split) is read as one from any of its parts, or
+/// from a folder whose .gguf files are its parts (or one file) and that holds no config.json.
 /// </summary>
 /// <param name="families">The families whose GGUF mappings and pre-tokenizers read the files.</param>
 public sealed class GgufCheckpointFormat(IFamilyProvider? families) : ICheckpointFormat
@@ -44,10 +45,12 @@ public sealed class GgufCheckpointFormat(IFamilyProvider? families) : ICheckpoin
 
     /// <inheritdoc />
     public bool CanOpen(string path) =>
-        File.Exists(path) && path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || Directory.Exists(path) && GgufModel.IsPrepared(path);
+        File.Exists(path) && path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) || Directory.Exists(path) && (GgufModel.IsPrepared(path) || GgufSplits.ModelIn(path) is not null);
 
     /// <inheritdoc />
-    public string Prepare(string path) => File.Exists(path) ? GgufModel.Prepare(path, families: families) : path;   // config, tokenizer and template from the file's metadata
+    public string Prepare(string path) =>                                   // config, tokenizer and template from the file's metadata
+        File.Exists(path) ? GgufModel.Prepare(path, families: families)
+        : !GgufModel.IsPrepared(path) && GgufSplits.ModelIn(path) is { } model ? GgufModel.Prepare(model, families: families) : path;
 
     /// <inheritdoc />
     public ITensorStore Open(string folder) => GgufModel.OpenTensors(folder, families);

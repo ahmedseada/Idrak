@@ -36,19 +36,13 @@ internal static class ConvertedCopies
     private static readonly Lazy<string> s_quantizer = new(() => Idrak.Abstraction.Devices.Cpu.CpuCode.Of(typeof(DescribedEncoder)));
 
     /// <summary>
-    /// The key of a converted copy of the GGUF file <paramref name="source"/> as <paramref name="type"/>: its full path, size and
-    /// time of change, a hash of its header and tensor index, the type's name, the encoder's version and the weight mix's key
-    /// (<paramref name="mix"/>: a measured plan's holds the plan's hash, so another plan is another copy).
+    /// The key of a converted copy of the GGUF file <paramref name="source"/> as <paramref name="type"/>: its identity (its full
+    /// path, size and time of change, a hash of its header and tensor index; a split model's every part, GgufFile.Identity),
+    /// the type's name, the encoder's version and the weight mix's key (<paramref name="mix"/>: a measured plan's holds the
+    /// plan's hash, so another plan is another copy).
     /// </summary>
-    internal static string Key(GgufFile source, IElementType type, IWeightMix mix)
-    {
-        var info = new FileInfo(source.Path);
-        var header = new byte[checked((int)source.HeaderBytes)];
-        source.ReadRange(header, 0);
-        string hash = Convert.ToHexString(SHA256.HashData(header));
-        return string.Create(CultureInfo.InvariantCulture,
-            $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}|{hash}|{type.Name}|{type.Description.CpuFingerprint}|{s_quantizer.Value}|{mix.Key}");
-    }
+    internal static string Key(GgufFile source, IElementType type, IWeightMix mix) =>
+        string.Create(CultureInfo.InvariantCulture, $"{source.Identity()}|{type.Name}|{type.Description.CpuFingerprint}|{s_quantizer.Value}|{mix.Key}");
 
     /// <summary>Where the copy of <paramref name="key"/> is kept: the source's name, the type and the key's hash.</summary>
     internal static string PathOf(string sourcePath, IElementType type, string key) =>
@@ -135,7 +129,8 @@ internal static class ConvertedCopies
             if (made.Length == 0 || made.All(t => t is null))
             {
                 long at = info.Offset, bytes = storedType.ByteCount(info.Count);
-                tensors.Add(new GgufTensorEntry(info.Name, info.Dimensions, storedType, output => CopyRange(source, at, bytes, output)));
+                int part = info.Part;                                       // a split source's part that holds it
+                tensors.Add(new GgufTensorEntry(info.Name, info.Dimensions, storedType, output => CopyRange(source, part, at, bytes, output)));
                 continue;
             }
 
@@ -148,7 +143,8 @@ internal static class ConvertedCopies
             tensors.Add(new GgufTensorEntry(info.Name, info.Dimensions, parts0[0].Type, output => WriteParts(parts0, heads, output)));
         }
 
-        var metadata = source.Entries().Where(e => !e.Key.StartsWith("idrak.converted.", StringComparison.Ordinal)).ToList();
+        // The source's metadata (a split source's first part's) without its own copy keys or gguf-split's: the copy is one file.
+        var metadata = source.Entries().Where(e => !e.Key.StartsWith("idrak.converted.", StringComparison.Ordinal) && !e.Key.StartsWith("split.", StringComparison.Ordinal)).ToList();
         metadata.Add(GgufMetadataEntry.Of("idrak.converted.key", key));
         metadata.Add(GgufMetadataEntry.Of("idrak.converted.type", type.Name));
         metadata.Add(GgufMetadataEntry.Of("idrak.converted.source", source.Path));
@@ -199,8 +195,8 @@ internal static class ConvertedCopies
             $"converted and kept: {path} ({AutoWeights.Gigabytes(new FileInfo(path).Length)}, written in {seconds:F1} s){(removed.Count > 0 ? $"; least recently used given back: {string.Join(", ", removed)}" : "")}.");
     }
 
-    // Bytes [at, + bytes) of the source copied to `output` a piece at a time.
-    private static void CopyRange(GgufFile source, long at, long bytes, Stream output)
+    // Bytes [at, + bytes) of the source (a split source's `part`) copied to `output` a piece at a time.
+    private static void CopyRange(GgufFile source, int part, long at, long bytes, Stream output)
     {
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent((int)Math.Min(bytes, 4L << 20) is var size && size > 0 ? size : 1);
         try
@@ -208,7 +204,7 @@ internal static class ConvertedCopies
             for (long done = 0; done < bytes;)
             {
                 int count = (int)Math.Min(buffer.Length, bytes - done);
-                source.ReadRange(buffer.AsSpan(0, count), at + done);
+                source.ReadRange(buffer.AsSpan(0, count), at + done, part);
                 output.Write(buffer, 0, count);
                 done += count;
             }

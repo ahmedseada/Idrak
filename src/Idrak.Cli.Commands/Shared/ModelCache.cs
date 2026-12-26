@@ -28,6 +28,29 @@ internal static class ModelCache
     /// <param name="Removable">Whether <c>idrak rm</c> may delete it (false for another tool's cache).</param>
     public sealed record Entry(string Name, string Kind, string Path, string? Revision, long Bytes, string Format, DateTime LastUse, bool Removable);
 
+    // A split model's part (llama.cpp's gguf-split) as the cache lists it: its first part stands for the model, its bytes
+    // every part's, a partial download until every part is there; a later part is listed by none (its first part lists it).
+    // False where `gguf` is not named as a split model's part.
+    private static bool SplitEntry(string gguf, string name, string? commit, Dictionary<string, DateTime> uses, out Entry? listed)
+    {
+        listed = null;
+        if (!GgufSplits.TryName(gguf, out _, out int no, out int count))
+        {
+            return false;
+        }
+
+        if (no == 1)
+        {
+            var parts = GgufSplits.PartsOf(gguf);
+            long bytes = parts.Sum(p => new FileInfo(p).Length);
+            listed = parts.Count == count
+                ? new Entry(name, "gguf", gguf, commit, bytes, "gguf", LastUse(uses, gguf), true)
+                : new Entry(name, "partial", gguf, commit, bytes, $"partial download ({parts.Count} of {count} parts)", LastUse(uses, gguf), true);
+        }
+
+        return true;
+    }
+
     /// <summary>The download cache under <paramref name="cacheFolder"/> (what <see cref="Downloader.CacheFolder"/> is by default).</summary>
     public static string Downloads(string cacheFolder) => System.IO.Path.Combine(cacheFolder, "downloads");
 
@@ -67,6 +90,16 @@ internal static class ModelCache
                         foreach (string gguf in ggufs)
                         {
                             string file = System.IO.Path.GetRelativePath(revision, gguf).Replace('\\', '/');
+                            if (SplitEntry(gguf, $"{id}/{file}", commit, uses, out var listed))
+                            {
+                                if (listed is not null)
+                                {
+                                    entries.Add(listed);
+                                }
+
+                                continue;
+                            }
+
                             entries.Add(new Entry($"{id}/{file}", "gguf", gguf, commit, new FileInfo(gguf).Length, "gguf", LastUse(uses, gguf), true));
                         }
 
@@ -110,6 +143,16 @@ internal static class ModelCache
             foreach (string gguf in Directory.GetFiles(urls, "*.gguf", SearchOption.AllDirectories))
             {
                 string name = System.IO.Path.GetRelativePath(urls, gguf).Replace('\\', '/');
+                if (SplitEntry(gguf, name, null, uses, out var listed))
+                {
+                    if (listed is not null)
+                    {
+                        entries.Add(listed);
+                    }
+
+                    continue;
+                }
+
                 entries.Add(new Entry(name, "gguf", gguf, null, new FileInfo(gguf).Length, "gguf", LastUse(uses, gguf), true));
             }
 

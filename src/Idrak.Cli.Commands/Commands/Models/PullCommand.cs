@@ -220,8 +220,11 @@ internal sealed class PullCommand : Command
             throw new UsageException($"{repo} has no GGUF file {(file is not null ? $"named {file}" : $"tagged {tag}")}. Its GGUF files: {list}");
         }
 
-        // The parts of one split file (name-00001-of-00003.gguf) belong together; anything else must be one file.
-        string Stem(string path) => System.Text.RegularExpressions.Regex.Replace(path, @"-\d{5}-of-\d{5}\.gguf$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        // The parts of one split file (name-00001-of-00003.gguf) belong together: a part chosen brings every other part (a
+        // split model is read only with all of them); anything else must be one file.
+        string Stem(string path) => GgufSplits.TryName(path, out string prefix, out _, out _) ? prefix : path;
+        var splits = chosen.Where(c => GgufSplits.TryName(c.Path, out _, out _, out _)).Select(c => Stem(c.Path)).ToList();
+        chosen = [.. ggufs.Where(g => chosen.Contains(g) || GgufSplits.TryName(g.Path, out _, out _, out _) && splits.Contains(Stem(g.Path), StringComparer.OrdinalIgnoreCase))];
         if (chosen.Select(c => Stem(c.Path)).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
         {
             throw new UsageException($"{repo} has {chosen.Count} GGUF files: {string.Join(", ", chosen.Select(g => $"{g.Path} ({Units.Bytes(g.Size)})"))}. "
