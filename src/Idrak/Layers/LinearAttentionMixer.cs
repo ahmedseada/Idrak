@@ -256,9 +256,12 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
             if (Skip is not null)
             {
                 int group = s.Heads / s.ValueHeads;
-                var spread = v.Reshape(batch, time, s.ValueHeads, 1, s.ValueDim).Expand(batch, time, s.ValueHeads, group, s.ValueDim).Contiguous().Reshape(batch, time, s.Heads, s.ValueDim);
-                var d = Skip.Size == s.Heads ? Skip.Reshape(s.Heads, 1).Expand(s.Heads, s.ValueDim).Contiguous() : Skip.Reshape(s.Heads, s.ValueDim);
-                y = y + spread * d.Reshape(1, s.Heads * s.ValueDim).Expand(batch * time, s.Heads * s.ValueDim).Reshape(batch, time, s.Heads, s.ValueDim);
+                var spread = group == 1 ? v : v.Reshape(batch, time, s.ValueHeads, 1, s.ValueDim).Expand(batch, time, s.ValueHeads, group, s.ValueDim).Contiguous();
+                // D a head (each head's values by its one D) or a head and value channel, scaled where the values lie.
+                var skipped = Skip.Size == s.Heads
+                    ? spread.Reshape(batch * time, s.Heads * s.ValueDim).GroupAffine(Skip.Reshape(s.Heads), null, s.Heads, s.ValueDim)
+                    : spread.Reshape(batch * time, s.Heads * s.ValueDim).GroupAffine(Skip.Reshape(s.Heads * s.ValueDim), null, s.Heads * s.ValueDim, 1);
+                y = y + skipped.Reshape(batch, time, s.Heads, s.ValueDim);
             }
 
             var rows = y.Contiguous().Reshape(batch * time * s.Heads, s.ValueDim);
@@ -269,8 +272,8 @@ public sealed class LinearAttentionMixer : Module, ITokenMixer, IStatefulModule
                 {
                     var gain = Spec.OutputNormOffset == 0f ? Norm : Norm + Spec.OutputNormOffset;
                     rows = Spec.OutputNormPerHead
-                        ? (rows.Reshape(batch * time, s.Heads * s.ValueDim) * gain.Reshape(1, s.Heads * s.ValueDim).Expand(batch * time, s.Heads * s.ValueDim)).Reshape(batch * time * s.Heads, s.ValueDim)
-                        : rows * gain.Reshape(1, s.ValueDim).Expand(batch * time * s.Heads, s.ValueDim);
+                        ? rows.Reshape(batch * time, s.Heads * s.ValueDim).GroupAffine(gain.Reshape(s.Heads * s.ValueDim), null, s.Heads * s.ValueDim, 1).Reshape(batch * time * s.Heads, s.ValueDim)
+                        : rows.GroupAffine(gain.Reshape(s.ValueDim), null, s.ValueDim, 1);       // the gain over each row where it lies
                 }
             }
 

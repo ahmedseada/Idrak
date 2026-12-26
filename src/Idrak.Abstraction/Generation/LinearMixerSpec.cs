@@ -170,7 +170,7 @@ public interface ILinearGateStep
 public static class LinearGateSteps
 {
     /// <summary>x + tensor.</summary>
-    public static ILinearGateStep AddBias { get; } = new Step("add-bias", (x, t, _) => x + Broadcast(t!, x));
+    public static ILinearGateStep AddBias { get; } = new Step("add-bias", (x, t, _) => AddTrailing(x, t!));
 
     /// <summary>softplus(x) = log(1 + eˣ), computed as max(x, 0) + log(1 + e^−|x|).</summary>
     public static ILinearGateStep Softplus { get; } = new Step("softplus", (x, _, _) => x.Relu() + ((-x.Abs()).Exp() + 1f).Log());
@@ -182,10 +182,10 @@ public static class LinearGateSteps
     public static ILinearGateStep LogSigmoid { get; } = new Step("log-sigmoid", (x, _, _) => -((-x).Relu() + ((-x.Abs()).Exp() + 1f).Log()));
 
     /// <summary>x · tensor.</summary>
-    public static ILinearGateStep Mul { get; } = new Step("mul", (x, t, _) => x * Broadcast(t!, x));
+    public static ILinearGateStep Mul { get; } = new Step("mul", (x, t, _) => MulTrailing(x, t!));
 
     /// <summary>x · −e^tensor (an A kept as its log: Mamba2's A_log).</summary>
-    public static ILinearGateStep MulNegExp { get; } = new Step("mul-neg-exp", (x, t, _) => x * Broadcast(-t!.Exp(), x));
+    public static ILinearGateStep MulNegExp { get; } = new Step("mul-neg-exp", (x, t, _) => MulTrailing(x, -t!.Exp()));
 
     /// <summary>x · constant.</summary>
     public static ILinearGateStep Scale { get; } = new Step("scale", (x, _, c) => x * c);
@@ -199,6 +199,13 @@ public static class LinearGateSteps
     /// <summary>The step <paramref name="name"/> names: among <paramref name="provided"/> first, else the built-ins (case ignored).</summary>
     /// <exception cref="NotSupportedException">No step has that name: the message names those there are.</exception>
     public static ILinearGateStep Of(string name, IEnumerable<object>? provided = null) => LinearForms.Of(name, provided, BuiltIns, s => s.Name, "linear gate step");
+
+    // x + t, t [d] (or [..]) over x's trailing values: added a row at a time where it lies (no copy of t to x's size).
+    private static Tensor AddTrailing(Tensor x, Tensor t) => (x.Reshape(x.Size / t.Size, t.Size) + t.Reshape(t.Size)).Reshape(x.Shape);
+
+    // x · t, t over x's trailing values: each row scaled where it lies (Tensor.GroupAffine, no copy of t to x's size); the
+    // same products as x times t broadcast.
+    private static Tensor MulTrailing(Tensor x, Tensor t) => x.Reshape(x.Size / t.Size, t.Size).GroupAffine(t.Reshape(t.Size), null, t.Size, 1).Reshape(x.Shape);
 
     // `t` [d] (or [..]) over x [.., d]: its trailing dims.
     private static Tensor Broadcast(Tensor t, Tensor x)

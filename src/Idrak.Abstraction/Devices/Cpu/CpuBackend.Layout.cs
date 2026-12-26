@@ -693,9 +693,45 @@ internal sealed unsafe partial class CpuBackend
 
             using TypedInput ts = scale is null ? default : new(scale, ws, 0, groups, "GroupScaleShift"), tt = shift is null ? default : new(shift, wt, 1, groups, "GroupScaleShift");
             float* ps = scale is null ? null : ts.Range(0, groups), pt = shift is null ? null : tt.Range(0, groups);
+            if (inner == 1 && groups > 1 && n % groups == 0 && NativeFloats(x))
+            {
+                // A scale and shift a column (a vector over each row of `groups`): a row at a time, its columns side by side,
+                // each element as the general path computes it (the same fma: the same bits).
+                int rows = n / groups;
+                Rows(CpuLaneSites.GroupScaleShift, new ColumnRows(px, ps, pt, py, groups, accumulate, rows), rows, groups, 1);
+                return;
+            }
+
             int runs = n / Math.Max(1, inner);
             Rows(CpuLaneSites.GroupScaleShift, new GroupRows(px, null, ps, pt, null, py, groups, inner, accumulate ? 3 : 2, runs, 0f, new TypedRanges(x, 0, "GroupScaleShift")), runs,
                 inner, 1);
+        }
+    }
+
+    // GroupScaleShift with a scale and shift a column (inner 1): row r of `cols` values, y = fma(x, scale, shift) element by
+    // element (a missing scale 1, a missing shift 0), added to y where accumulating, as GroupRows computes each element.
+    private struct ColumnRows(float* x, float* scale, float* shift, float* y, int cols, bool accumulate, int rows) : IRowKernel
+    {
+        private float* _y = y;
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public readonly void Row<TV, TF>(int run, CpuWorker worker) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            long at = (long)run * cols;
+            var map = new ColumnMap(x + at, scale, shift, _y + at, accumulate);
+            RowMap<TV, TF, ColumnMap>(ref map, cols);
+        }
+
+        public void Redirect(ref Scratch scratch) => _y = scratch.Take((long)rows * cols);
+    }
+
+    private readonly struct ColumnMap(float* x, float* scale, float* shift, float* y, bool accumulate) : IRowMap
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Step<TV, TF>(nint i) where TV : unmanaged where TF : struct, IFloats<TV>
+        {
+            var v = TF.Fma(TF.Load(x + i), scale == null ? TF.All(1f) : TF.Load(scale + i), shift == null ? TF.All(0f) : TF.Load(shift + i));
+            TF.Store(y + i, accumulate ? TF.Add(TF.Load(y + i), v) : v);
         }
     }
 

@@ -18,10 +18,80 @@ internal abstract partial class Tests
     [
         ("linear attention: a hybrid decoder (linear-mixer layers between attention layers, an output gate on the attention, the D skip term, a convolution with its carry): its plain pass, its cached prompt and its token-by-token steps give the same logits; its blocks name their mixers (Attention refuses a linear block); its spec round-trips JSON; its memory counts the state apart from the cache; a generator reuses a shared prompt through the state's snapshot and answers as a fresh one does", HybridDecoderPaths),
         ("linear attention: a hybrid decoder through shared pages (TextGenerator.SharePrefix): the state is kept beside the pages at a page's end, a prompt that starts alike opens there with that state and answers as a fresh generator does, pages are shared, and a page with no state kept is not opened at", HybridDecoderPages),
+        ("linear attention: a mixer's broadcasts (the gate steps' bias and scale, the output norm's gain, D) run over each row where the rows lie, the values of a copy of the vector to every row and the operation (a scale with no shift its fma: a product of 0 keeps no sign), a scale and shift a column each element's fma (the CPU's column path); a hybrid decoder's cached prompt on a device that keeps no views takes no strided copy on the host", MixerBroadcastsInPlace),
         ("linear attention: a plug-in's own token mixer from public pieces alone (an in-projection, a gated short convolution over the state contract's carry, an out-projection) in a decoder block: a plain pass, a cached prompt and token-by-token steps agree", PluginTokenMixer),
         ("linear attention: a hybrid decoder with experts (the key heads tiled, the attention's gate in its query) on a device with memory of its own: a long prompt's logits, its plain pass and its cached prompt, with the experts held on the host (cold ones copied in, or computed by the CPU), with the layers split between the device and the host, with linear layers moved to the host between two steps of the prompt (DecoderLayers.MoveTo, as a placement that follows the memory moves them: the mixer's own tensors and its state with it), and the whole model moved to the host and back, those of every layer on the device", HybridExpertsPlacedApart),
         ("moe placement: a prompt's pass that meets a shortage gives back the experts' caches first (a quarter of each, once a pass; the room taken kept beside the caches alone, the layers' working memory as it was), then layers (1, 2, … at a time), then smaller pieces; a cache grows back no further than its placed size; with IDRAK_MOE_CACHE_ELASTIC off, layers go back first; a generation under a limit just above the model answers as without one", ExpertsMakeRoomFirst),
     ];
+
+    // The mixer's broadcasts as it runs them (a vector over each row where the rows lie: LinearGateSteps' bias and scale,
+    // the output norm's gain, D) give the values of the copy of the vector to every row and the element-wise operation
+    // (equal as floats: a scale with no shift is fma(x, s, 0), so a product of 0 keeps no sign), the CPU's column path
+    // (a scale and shift over each row) each element's fma; and a hybrid decoder's pass on a device that keeps no views
+    // copies none (no strided copy on the host).
+    internal static void MixerBroadcastsInPlace(Device device)
+    {
+        var random = new Random(23);
+        float[] Values(int n) => [.. Enumerable.Range(0, n).Select(_ => random.NextSingle() * 4 - 2)];
+        foreach (var (rows, cols) in new[] { (37, 24), (5, 130), (1, 7) })
+        {
+            using var scope = new TensorScope();
+            float[] xs = Values(rows * cols), ts = Values(cols), us = Values(cols);
+            var x = Tensor.From(xs, [rows, cols], device);
+            var t = Tensor.From(ts, [cols], device);
+            var u = Tensor.From(us, [cols], device);
+            var copied = t.Reshape(1, cols).Expand(rows, cols);
+            float[] mulOld = (x * copied).ToArray(), mulNew = x.GroupAffine(t, null, cols, 1).ToArray();
+            float[] addOld = (x + copied).ToArray(), addNew = (x + t).ToArray();
+            float[] fused = x.GroupAffine(t, u, cols, 1).ToArray();
+            for (int i = 0; i < xs.Length; i++)
+            {
+                int c = i % cols;
+                Check(mulNew[i] == mulOld[i], $"{rows}x{cols}: the scale over each row ({mulNew[i]}) is the copy's product ({mulOld[i]}) at {i}");
+                Check(BitConverter.SingleToInt32Bits(addNew[i]) == BitConverter.SingleToInt32Bits(addOld[i]), $"{rows}x{cols}: the bias over each row is the copy's sum at {i}");
+                float expected = MathF.FusedMultiplyAdd(xs[i], ts[c], us[c]);
+                Check(BitConverter.SingleToInt32Bits(fused[i]) == BitConverter.SingleToInt32Bits(expected), $"{rows}x{cols}: a scale and shift over each row at {i} is {fused[i]}, the fma {expected}");
+            }
+
+            // A scale a head over its values ([rows, heads · dim]: groups the heads, inner the values a head).
+            const int heads = 3, dim = 4;
+            float[] hs = Values(heads), ys = Values(rows * heads * dim);
+            var h = Tensor.From(hs, [heads], device);
+            var y = Tensor.From(ys, [rows, heads * dim], device);
+            float[] headOld = (y * h.Reshape(heads, 1).Expand(heads, dim).Contiguous().Reshape(1, heads * dim).Expand(rows, heads * dim)).ToArray();
+            float[] headNew = y.GroupAffine(h, null, heads, dim).ToArray();
+            for (int i = 0; i < ys.Length; i++)
+            {
+                Check(headNew[i] == headOld[i], $"{rows} rows: a head's scale at {i} is {headNew[i]}, the copy's {headOld[i]}");
+            }
+        }
+
+        if (device.Backend.Capabilities.StridedInputs.Contains(Idrak.Abstraction.Operations.Ops.StridedCopy))
+        {
+            Console.WriteLine($"    {device}: keeps views (an expand there copies nothing)");
+            return;
+        }
+
+        // A hybrid decoder's cached prompt (grouped key heads, the gate's bias and scale, the output norm's gain, D): no
+        // strided copy taken by the host.
+        var (tiny, tokenizer) = TinyLanguageModel(device, context: 64);
+        tiny.Dispose();
+        using var model = HybridSpec(tokenizer.VocabularySize).Build(null, new DecoderBuildOptions { Device = device, Seed = 5 });
+        model.Eval();
+        long Strided() => Idrak.Abstraction.Operations.Kernels.HostCallsByOperation(device.Backend).TryGetValue("StridedCopy", out long n) ? n : 0;
+        long before = Strided();
+        using (var context = new DecodingContext(device, 1, 64) { LastPositionOnly = true })
+        using (Autograd.NoGrad())
+        using (var scope = new TensorScope())
+        using (var input = Tensor.From([3f, 7, 1, 4, 2, 6, 5], [1, 7], device))
+        {
+            _ = model.ForwardCached(input, context).ToArray();
+        }
+
+        long copies = Strided() - before;
+        Check(device.Backend is Idrak.Abstraction.Devices.Cpu.CpuBackend || copies == 0, $"{device}: a hybrid decoder's cached prompt took {copies} strided copies on the host");
+        Console.WriteLine($"    {device}: the mixer's broadcasts over each row, the copies' values; {copies} strided copies on the host in a cached prompt");
+    }
 
     private static DecoderSpec HybridSpec(int vocabulary) => new()
     {
