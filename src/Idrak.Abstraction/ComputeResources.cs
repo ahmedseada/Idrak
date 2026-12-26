@@ -257,6 +257,32 @@ public static class ComputeResources
     private static int s_tuningBuildsKept = EnvironmentInt("IDRAK_TUNING_KEEP") is { } kept and >= 1 ? kept : 4;
 
     /// <summary>
+    /// How long the default device's pick (DeviceProof.Fastest) waits for a listed device's proof where no record holds its
+    /// model step, in multiples of the proof time of the best device scored so far (proved in this pick, or as its record
+    /// keeps it): past it the device is left out of this pick and recorded as not finished, so later starts skip it until
+    /// its device or driver changes; its proof goes on and records its step when it ends. Devices of comparable speed prove
+    /// in comparable time (the same cases, each step timed for the same rounds), and 2 leaves room for one's kernels being
+    /// compiled where the other's are cached, while a device whose proof runs past it scores far behind. 2 by default; 0
+    /// waits for every proof. IDRAK_DEFAULT_PICK_WAIT sets it.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Negative, or not a number.</exception>
+    public static double DefaultPickWait
+    {
+        get => s_defaultPickWait;
+        set
+        {
+            if (!(value >= 0))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "a multiple of 0 or more (0 waits for every proof)");
+            }
+
+            s_defaultPickWait = value;
+        }
+    }
+
+    private static double s_defaultPickWait = EnvironmentDouble("IDRAK_DEFAULT_PICK_WAIT") is { } wait && wait >= 0 && !double.IsPositiveInfinity(wait) ? wait : 2;
+
+    /// <summary>
     /// The bytes the CPU pool's frees (a released model's sizes nobody holds, the sizes idle for <see cref="CpuPoolIdle"/>,
     /// <see cref="ReleaseCachedMemory"/>) add up to before the runtime's heap is compacted, a second after, so the memory goes
     /// back to the system (a full, compacting collection: every thread waits while it runs) rather than staying with the

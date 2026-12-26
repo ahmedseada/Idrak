@@ -455,6 +455,49 @@ internal abstract partial class Tests
         }
     }
 
+    // The default's pick waits for a device's proof (no record holds its step) at most ComputeResources.DefaultPickWait
+    // times the best's proof: a slow one is left out, said, and recorded as not finished, so the next pick skips it without
+    // waiting; its proof goes on, and once it has ended its record holds its step and the pick scores it.
+    internal static void DefaultPickWaitsBounded(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateTempSubdirectory("idrak-proof-wait-").FullName;
+        double wait = ComputeResources.DefaultPickWait;
+        try
+        {
+            WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = folder, ["IDRAK_DEVICE_PROOF"] = null }, () =>
+            {
+                ComputeResources.DefaultPickWait = 0.2;
+                var kind = new PickKind();
+                IDeviceKind[] kinds = [CpuDevices.Kind, kind];
+                var fast = new Device(kind, new StepFound(new StepBackend(clockShare: 0.001), 0));
+                var slow = new Device(kind, new StepFound(new StepBackend(clockShare: 0.01), 1, openMs: 4000));  // past 0.2 times the fast one's proof
+                kind.Found = [fast, slow];
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                Check(DeviceProof.Fastest(kinds, out string first) == fast && first.Contains("pick:1 still proving past 0.2 times pick:0's proof", StringComparison.Ordinal)
+                      && first.Contains("left out of this pick, recorded as not finished", StringComparison.Ordinal),
+                    $"the slow device not waited for, what happened to it said: {first}");
+                double firstMs = watch.Elapsed.TotalMilliseconds;
+                Check(ProofRecords.Facts(slow)?.Unfinished is { } unfinished && unfinished.Contains("slower than pick:0", StringComparison.Ordinal),
+                    $"recorded as not finished: {ProofRecords.Facts(slow)?.Unfinished}");
+                watch.Restart();
+                Check(DeviceProof.Fastest(kinds, out string next) == fast && next.Contains("pick:1 not proved: still proving past", StringComparison.Ordinal)
+                      && watch.Elapsed.TotalMilliseconds < firstMs, $"the next pick skips it without waiting ({watch.Elapsed.TotalMilliseconds:0} ms, the first {firstMs:0} ms): {next}");
+                _ = slow.Backend;                                                  // its proof, going on since, ended
+                var facts = ProofRecords.Facts(slow);
+                var picked = DeviceProof.Fastest(kinds, out string later);
+                Check(facts is { Steps: not null, Unfinished: null } && picked == fast && later.Contains("pick:1 ", StringComparison.Ordinal)
+                      && !later.Contains("not proved", StringComparison.Ordinal),
+                    $"once its proof ended, its record holds its step and the pick scores it: {later}");
+            });
+        }
+        finally
+        {
+            ComputeResources.DefaultPickWait = wait;
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     // The default's notices (DeviceProof.Fastest's CPU while a device is listed).
     private sealed class DefaultNotices(List<DeviceFailed> events) : ITelemetryHook
     {
@@ -473,7 +516,7 @@ internal abstract partial class Tests
     }
 
     // A listed test device whose backend times a model step (null: one that does not open).
-    private sealed class StepFound(StepBackend? backend, int ordinal) : IFoundDevice
+    private sealed class StepFound(StepBackend? backend, int ordinal, int openMs = 0) : IFoundDevice
     {
         public int Ordinal => ordinal;
 
@@ -493,7 +536,11 @@ internal abstract partial class Tests
 
         public bool IsOpen => false;
 
-        public Backend Open() => backend ?? throw new DeviceException("pick", "a test device that does not open");
+        public Backend Open()
+        {
+            Thread.Sleep(openMs);                                              // a slow device's start, as a driver's can be
+            return backend ?? throw new DeviceException("pick", "a test device that does not open");
+        }
 
         public Backend? OpenSeparate(SeparateBackendOptions options) => null;
     }

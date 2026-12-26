@@ -254,12 +254,31 @@ public static class DeviceProof
     public static Device Fastest(IEnumerable<IDeviceKind> kinds, out string why)
     {
         ArgumentNullException.ThrowIfNull(kinds);
-        var listed = new List<Device>();
-        foreach (var kind in kinds)
+
+        // Each kind lists its devices at once, side by side (its driver's start: CUDA's, Vulkan's instance and devices, the
+        // HIP runtime's search), so the pick waits for the slowest rather than for them all in turn.
+        var others = kinds.Where(kind => !ReferenceEquals(kind, CpuDevices.Kind)).ToList();
+        Parallel.ForEach(others, kind =>
         {
-            if (!ReferenceEquals(kind, CpuDevices.Kind))
+            try
+            {
+                _ = kind.Devices;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // a kind that cannot list its devices lists none below either
+            }
+        });
+
+        var listed = new List<Device>();
+        foreach (var kind in others)
+        {
+            try
             {
                 listed.AddRange(kind.Devices.Where(found => found.Found.Listed));
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
             }
         }
 
@@ -278,46 +297,91 @@ public static class DeviceProof
         var left = new List<string>();
         double cpu = double.MaxValue;
         string types = "";
-        foreach (var device in listed)
+        (Device Device, double Score, double? Ms)? best = null;              // the best scored so far, its proof's time
+
+        // A device's step scored (the CPU's beside it, the fastest among the records), the best kept with its proof's time.
+        void Score(Device device, IReadOnlyList<ProvedCase> steps, double? ms)
         {
-            var steps = ProofRecords.Steps(device);
-            if (steps is null)
-            {
-                if (ProofRecords.Refusal(device) is { } refused)
-                {
-                    left.Add($"{device} refused by its recorded proof ({refused})");
-                    continue;
-                }
-
-                long start = Stopwatch.GetTimestamp();
-                try
-                {
-                    _ = device.Backend;                                    // opened: its open proof times a model step, recorded
-                }
-                catch (Exception e) when (e is not OutOfMemoryException)
-                {
-                    left.Add($"{device} did not open ({e.Message})");
-                    continue;
-                }
-
-                steps = ProofRecords.Steps(device) ?? StepsOf(device.Proof);
-                double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if (steps is null)
-                {
-                    left.Add($"{device}'s proof timed no model step");
-                    continue;
-                }
-
-                proved.Add(string.Create(CultureInfo.InvariantCulture,
-                    $"{device} {(device.Proof is { Recorded: false } ? "proved as it opened" : "opened")} in {ms:0} ms"));
-            }
-
             if (ModelStep.Score(steps, cpu: false) is { } score && ModelStep.Score(steps, cpu: true) is { } cpuScore)
             {
                 scored.Add((device, score));
                 cpu = Math.Min(cpu, cpuScore);
                 types = types.Length > 0 ? types : string.Join(", ", Once(steps.Select(s => s.Type)));
+                if (best is not { } b || score < b.Score)
+                {
+                    best = (device, score, ms);
+                }
             }
+        }
+
+        // The recorded steps first, then each device without one proved as it opens, in the order listed: past
+        // ComputeResources.DefaultPickWait times the best's proof the pick goes on without it (recorded as not finished,
+        // its proof going on), so the start never waits long on a device that scores behind.
+        var unproved = new List<Device>();
+        foreach (var device in listed)
+        {
+            var facts = ProofRecords.Facts(device);
+            if (facts?.Steps is { } recorded)
+            {
+                Score(device, recorded, facts.Value.Ms);
+            }
+            else if (facts?.Refused is { } refused)
+            {
+                left.Add($"{device} refused by its recorded proof ({refused})");
+            }
+            else if (facts?.Unfinished is { } unfinished)
+            {
+                left.Add($"{device} not proved: {unfinished} (recorded at an earlier start; proved again where its device or driver changes, or where it is named)");
+            }
+            else
+            {
+                unproved.Add(device);
+            }
+        }
+
+        foreach (var device in unproved)
+        {
+            double share = ComputeResources.DefaultPickWait;
+            double? limit = share > 0 && best is { Ms: { } bestMs } ? share * bestMs : null;
+            long start = Stopwatch.GetTimestamp();
+            try
+            {
+                if (limit is { } ms)
+                {
+                    var opening = Task.Run(() => _ = device.Backend);                // opened: its open proof times a model step, recorded
+                    if (!opening.Wait(TimeSpan.FromMilliseconds(ms)))
+                    {
+                        _ = opening.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        string past = string.Create(CultureInfo.InvariantCulture,
+                            $"still proving past {share:0.##} times {best!.Value.Device}'s proof ({ms:0} ms), so slower than {best.Value.Device}");
+                        ProofRecords.Unfinish(device, past);
+                        left.Add($"{device} {past}: left out of this pick, recorded as not finished; its proof goes on and records its step when it ends");
+                        continue;
+                    }
+                }
+                else
+                {
+                    _ = device.Backend;                                            // opened: its open proof times a model step, recorded
+                }
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                var cause = e is AggregateException { InnerException: { } inner } ? inner : e;
+                left.Add($"{device} did not open ({cause.Message})");
+                continue;
+            }
+
+            var steps = ProofRecords.Steps(device) ?? StepsOf(device.Proof);
+            double took = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (steps is null)
+            {
+                left.Add($"{device}'s proof timed no model step");
+                continue;
+            }
+
+            proved.Add(string.Create(CultureInfo.InvariantCulture,
+                $"{device} {(device.Proof is { Recorded: false } ? "proved as it opened" : "opened")} in {took:0} ms"));
+            Score(device, steps, took);
         }
 
         string notes = (proved.Count > 0 ? "; " + string.Join(", ", proved) + " (its step recorded for the next start)" : "")
@@ -777,11 +841,11 @@ internal static class ProofRecords
         return Path.Combine(folder, name + ".txt");
     }
 
-    // The model step's cases of the device's record (its open proof's, else its full one's; the most recently used of its
-    // device and driver), read without opening the device: its step whole (ModelStep.Score: each step type's decoding and
-    // prompt products agreeing, timed on both sides, at their shapes); null where there is no such record or it refused
-    // the device.
-    internal static IReadOnlyList<ProvedCase>? Steps(Device device)
+    // What the device's record says without opening the device (its open proof's, else its full one's; the most recently
+    // used of its device and driver): its model step whole (ModelStep.Score: each step type's decoding and prompt products
+    // agreeing, timed on both sides, at their shapes; null where it refused the device), why it refused the device, why its
+    // proof did not finish (Unfinish), and how long the proof took; null where there is no such record.
+    internal static (IReadOnlyList<ProvedCase>? Steps, string? Refused, string? Unfinished, double? Ms)? Facts(Device device)
     {
         foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
         {
@@ -793,21 +857,34 @@ internal static class ProofRecords
                 }
 
                 var (lines, record) = latest;
-
                 var steps = new List<ProvedCase>();
-                bool refused = false;
+                string? refused = null, unfinished = null;
+                double? ms = null;
                 for (int i = record.Start + 5; i < record.End; i++)
                 {
-                    refused |= lines[i].StartsWith("refused: ", StringComparison.Ordinal);
-                    if (Case(lines[i].Split('\t')) is { Operation: ModelStep.Decode or ModelStep.Prompt } step)
+                    var parts = lines[i].Split('\t');
+                    if (lines[i].StartsWith("refused: ", StringComparison.Ordinal))
+                    {
+                        refused ??= lines[i]["refused: ".Length..];
+                    }
+                    else if (lines[i].StartsWith("unfinished: ", StringComparison.Ordinal))
+                    {
+                        unfinished ??= lines[i]["unfinished: ".Length..];
+                    }
+                    else if (parts is ["ms", var text])
+                    {
+                        ms = Number(text);
+                    }
+                    else if (Case(parts) is { Operation: ModelStep.Decode or ModelStep.Prompt } step)
                     {
                         steps.Add(step);
                     }
                 }
 
-                if (!refused && ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null)
+                bool whole = refused is null && ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null;
+                if (whole || refused is not null || unfinished is not null || depth == ProofDepth.Full)
                 {
-                    return steps;
+                    return (whole ? steps : null, refused, unfinished, ms);
                 }
             }
             catch (IOException)
@@ -821,38 +898,36 @@ internal static class ProofRecords
         return null;
     }
 
-    // Why the device's record (its open proof's, else its full one's; the most recently used of its device and driver)
-    // refused the whole device, or null where none did (or there is no such record).
-    internal static string? Refusal(Device device)
+    // The model step's cases of the device's record (Facts), or null.
+    internal static IReadOnlyList<ProvedCase>? Steps(Device device) => Facts(device)?.Steps;
+
+    // Why the device's record (Facts) refused the whole device, or null.
+    internal static string? Refusal(Device device) => Facts(device)?.Refused;
+
+    // Records that the device's proof did not finish within the default's pick (`why`): a record of its device and driver
+    // alone (its kernels unknown while it opens), first, so later picks skip it until a proof that finishes (its own
+    // record, then first) or another device or driver; best effort.
+    internal static void Unfinish(Device device, string why)
     {
-        foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
+        try
         {
-            try
+            if (File(device, ProofDepth.Open) is not { } path)
             {
-                if (Latest(device, depth) is not { } latest)
-                {
-                    continue;
-                }
+                return;
+            }
 
-                var (lines, record) = latest;
-
-                for (int i = record.Start + 5; i < record.End; i++)
-                {
-                    if (lines[i].StartsWith("refused: ", StringComparison.Ordinal))
-                    {
-                        return lines[i]["refused: ".Length..];
-                    }
-                }
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
+            string who = Who(device), driver = device.Found.Driver ?? "";
+            var text = new StringBuilder();
+            text.Append(Header).Append('\n').Append("device: ").Append(who).Append('\n').Append("driver: ").Append(driver).Append('\n')
+                .Append("kernels: -\n").Append("depth: ").Append(ProofDepth.Open).Append('\n').Append("unfinished: ").Append(Line(why)).Append('\n');
+            Rewrite(path, (who, driver, "-"), ProofDepth.Open, text.ToString());
         }
-
-        return null;
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     // A record's case line ("case", the operation, the type or "-", the outcome, the device's and the CPU's ms or "-", the
@@ -967,6 +1042,11 @@ internal static class ProofRecords
                     continue;
                 }
 
+                if (parts is ["ms", _])
+                {
+                    continue;
+                }
+
                 if (Case(parts) is not { } proved)
                 {
                     return null;
@@ -1023,6 +1103,8 @@ internal static class ProofRecords
             {
                 text.Append("path\t").Append(Line(kernelPath)).Append('\n');
             }
+
+            text.Append("ms\t").Append(report.Milliseconds.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
 
             Rewrite(path, (who, driver, kernels), report.Depth, text.ToString());
         }
