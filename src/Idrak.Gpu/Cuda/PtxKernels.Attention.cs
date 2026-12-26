@@ -53,8 +53,44 @@ internal static partial class PtxKernels
     /// <summary>Whether the attention lanes take head size <paramref name="dim"/> (the SIMT kernels: whole warps of a row).</summary>
     public static bool AttentionTakes(int dim) => dim > 0 && dim % 32 == 0 && dim <= AttentionMaxDim;
 
-    /// <summary>The decoding lane's split and direct kernels over a cache of stored rows (their module's slots).</summary>
-    internal const int StoredPartSlot = 0, StoredDirectSlot = 1, StoredSlots = 2;
+    /// <summary>
+    /// The decoding lane's split and direct kernels over a cache of stored rows (their module's slots), then the tensor-core
+    /// lane's over int8 rows (their module's: AttentionStoredTensor).
+    /// </summary>
+    internal const int StoredPartSlot = 0, StoredDirectSlot = 1, StoredTensorPartSlot = 2, StoredTensorDirectSlot = 3, StoredSlots = 4;
+
+    /// <summary>
+    /// Whether the tensor-core decoding lane takes int8 rows of <paramref name="scales"/> at head size <paramref name="dim"/>:
+    /// a multiple of 32 up to the tensor-core kernels' largest, the scales one a row or one a group of a multiple of 16 values
+    /// (a tile's 16 dimensions of one group).
+    /// </summary>
+    internal static bool StoredTensorTakes(int dim, CodeScales scales) =>
+        dim > 0 && dim % 32 == 0 && dim <= AttentionMmaMaxDim && (scales.Group == 0 || scales.Group % 16 == 0 && dim % scales.Group == 0);
+
+    /// <summary>
+    /// The tensor-core decoding lane over a cache of int8 rows of <paramref name="scales"/> (PtxKernels.CodeScales), head size
+    /// <paramref name="dim"/>: the float16 cache's tensor-core kernel (MmaDecode) over the codes widened to float16 in
+    /// registers, each group's scales applied as the SIMT lane applies them; its split kernel and its direct one (one block a
+    /// cache head's rows), the splits combined by the plain module's combine. Null where <paramref name="features"/> lack mma
+    /// f16 or movmatrix, or StoredTensorTakes does not take the rows. It declares PTX 7.8 and sm_80.
+    /// <paramref name="kernels"/>: what it declares.
+    /// </summary>
+    internal static string? AttentionStoredTensor(PtxHeader header, int dim, CodeScales scales, CudaFeatures features, List<AttentionKernel> kernels)
+    {
+        const CudaFeatures needs = CudaFeatures.MoveMatrix | CudaFeatures.MmaHalf;
+        if (!StoredTensorTakes(dim, scales) || (features & needs) != needs)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($".version {header.Version("7.8")}");
+        sb.AppendLine($".target {header.Target("sm_80")}");
+        sb.AppendLine(".address_size 64");
+        kernels.Add(MmaDecode(sb, dim, 0, part: true, StoredTensorPartSlot, scales));
+        kernels.Add(MmaDecode(sb, dim, AttentionClusters[0], part: false, StoredTensorDirectSlot, scales));
+        return sb.ToString();
+    }
 
     /// <summary>
     /// The SIMT decoding lane over a cache of stored rows read as <paramref name="read"/> (bfloat16 values, or int8 codes after
@@ -882,6 +918,64 @@ internal static partial class PtxKernels
         t.L($"cvt.rn.bf16x2.f32 {l}, %f57, %f56;");
     }
 
+    // A word of four int8 codes as two float16 pairs, exactly: lo = (code 0, code 1), hi = (code 2, code 3), each a register's
+    // low half then its high half. Each byte's sign bit flipped (code + 128, 0 .. 255) is put as the low byte of a float16
+    // of exponent 1024's (0x64XX = 1024 + it) by a byte permute, then 1152 subtracted (MmaDecode's codes; %cflip, %chigh
+    // and %cbias its constants, %cw1 its scratch).
+    private static void WidenCodes(AttentionText t, string word, string lo, string hi)
+    {
+        t.L($"xor.b32 %cw1, {word}, %cflip;");
+        t.L($"prmt.b32 {lo}, %cw1, %chigh, 0x4140;");
+        t.L($"prmt.b32 {hi}, %cw1, %chigh, 0x4342;");
+        t.L($"sub.f16x2 {lo}, {lo}, %cbias;");
+        t.L($"sub.f16x2 {hi}, {hi}, %cbias;");
+    }
+
+    // Group `g`'s scale of the int8 row at byte address `address` into `target` (a float16 scale widened), under
+    // `predicate` where one is given (the target then keeps its value where it is false).
+    private static void CodeScale(AttentionText t, CodeScales scales, string target, string address, int g, string? predicate)
+    {
+        string on = predicate is null ? "" : "@" + predicate + " ";
+        if (scales.Half)
+        {
+            t.L($"{on}ld.global.nc.b16 %h20, [{address}+{2 * g}];");
+            t.L($"{on}cvt.f32.f16 {target}, %h20;");
+        }
+        else
+        {
+            t.L($"{on}ld.global.nc.f32 {target}, [{address}+{4 * g}];");
+        }
+    }
+
+    // The scales of the lane's four score columns (positions pb + 8h + 2c, + 1 for h = 0, 1, each within the split's last
+    // r34) of the rows of `rowBytes` from `rows` (the head's first): every group's into `prefix`{4g + i}, i = 2h + j; with `norms`, each
+    // times its group's (`norms`{g}).
+    private static void CodeScalesAt(AttentionText t, CodeScales scales, int groups, int rowBytes, string prefix, string rows, string? norms)
+    {
+        for (int h = 0; h < 2; h++)
+        {
+            for (int j = 0; j < 2; j++)
+            {
+                int i = 2 * h + j;
+                t.L($"shl.b32 %r50, %r31, 1;");
+                t.L($"add.u32 %r50, %r50, %r26;");
+                t.L($"add.u32 %r50, %r50, {8 * h + j};");
+                t.L($"min.u32 %r50, %r50, %r34;");
+                t.L($"mul.wide.u32 %rd20, %r50, {rowBytes};");
+                t.L($"add.u64 %rd20, %rd20, {rows};");
+                for (int g = 0; g < groups; g++)
+                {
+                    string target = string.Create(CultureInfo.InvariantCulture, $"{prefix}{4 * g + i}");
+                    CodeScale(t, scales, target, "%rd20", g, null);
+                    if (norms is not null)
+                    {
+                        t.L($"mul.f32 {target}, {target}, {norms}{g};");
+                    }
+                }
+            }
+        }
+    }
+
     private static void Mma(AttentionText t, bool half, string d, string a0, string a1, string a2, string a3, string b0, string b1, string? c = null)
     {
         string kind = half ? "f16.f16" : "bf16.bf16";
@@ -900,11 +994,27 @@ internal static partial class PtxKernels
     // then: cluster 0 (`part`) the split's part; cluster 1 y written by the block; cluster c > 1 the splits of a cache head
     // are one cluster (grid y = c), each block's combined rows left in its shared memory and combined by the cluster's
     // blocks through distributed shared memory (mapa, ld.shared::cluster) between cluster barriers, y written.
-    private static AttentionKernel MmaDecode(StringBuilder sb, int dim, int cluster, bool part, int slot)
+    //
+    // `codes` (AttentionStoredTensor): a cache of int8 rows (their scales, one a row or one a group of 16 or 32 values, then
+    // the codes: KeyValueLayouts' int8 rows) on the same tensor cores. A lane's four codes of a tile are one 32-bit word,
+    // widened to float16 in registers (WidenCodes: each code exactly), so a tile's k is taken in the order the words hold
+    // its dimensions: a lane's B words (k 2c, 2c + 1 and 2c + 8, 2c + 9) are dimensions 16t + 4c .. + 3, and Q's A words the
+    // same dimensions (the sum over a tile's 16 the same). The key scales: a group's tiles summed apart, each position's
+    // scale of the group times that sum added to its score (one group: the score times the row's scale). The value scales:
+    // a group's output blocks take the weights times each position's scale of the group (the weights' sum l without it), as
+    // the SIMT lane applies them; each group's scales first brought under the split's largest one's power of two (2^-E:
+    // each weight within [0, 2), as a float16 cache's weights, so its two float16 terms keep their precision whatever the
+    // values' magnitude) and the split's o multiplied by 2^E after its loop, both exact. V's words of two 8-dimension blocks
+    // are one load (dimensions 16m + 4c .. + 3: blocks 2m's columns 2c, 2c + 1 and 2m + 1's), so O's block n holds
+    // dimensions 16 · (n / 2) + 2 · (n mod 2) + 4c, + 1, written to their place.
+    private static AttentionKernel MmaDecode(StringBuilder sb, int dim, int cluster, bool part, int slot, CodeScales? codes = null)
     {
         const int Rows = AttentionDecodeRows;
-        int tiles = dim / 16, blocks = dim / 8;
-        string name = string.Create(CultureInfo.InvariantCulture, $"attn_mma_h{(part ? "_part" : $"_c{cluster}_y0")}_d{dim}");
+        bool coded = codes is not null;
+        var cs = codes.GetValueOrDefault();
+        int tiles = dim / 16, blocks = dim / 8, rowBytes = coded ? cs.RowBytes(dim) : 2 * dim, codesAt = coded ? cs.CodesAt(dim) : 0;
+        int groups = coded ? cs.Groups(dim) : 1, groupTiles = tiles / groups, groupBlocks = blocks / groups;
+        string name = string.Create(CultureInfo.InvariantCulture, $"attn_mma_{(coded ? "q" + cs.Tag : "h")}{(part ? "_part" : $"_c{cluster}_y0")}_d{dim}");
         string[] pointers = ["q", "keys", "values", "pos", "out"];
         (string, string)[] scalars = [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("f32", "scale")];
         string registers = string.Create(CultureInfo.InvariantCulture, $"""
@@ -921,7 +1031,20 @@ internal static partial class PtxKernels
                 .reg .f32 %pr<4>;
                 .shared .align 16 .f32 {name}_ml[{4 * Rows * 2}];
                 .shared .align 16 .f32 {name}_o[{4 * Rows * dim}];
-            """) + (cluster > 1 ? string.Create(CultureInfo.InvariantCulture, $"\n    .shared .align 16 .f32 {name}_bp[{Rows * (dim + 2)}];") : "");
+            """) + (cluster > 1 ? string.Create(CultureInfo.InvariantCulture, $"\n    .shared .align 16 .f32 {name}_bp[{Rows * (dim + 2)}];") : "")
+            + (coded ? string.Create(CultureInfo.InvariantCulture, $"""
+
+                .reg .f32 %ksc<{4 * groups}>;
+                .reg .f32 %vsc<{4 * groups}>;
+                .reg .f32 %vnorm<{groups}>;
+                .reg .f32 %vback<{groups}>;
+                .reg .f32 %ta<4>;
+                .reg .f32 %pg<4>;
+                .reg .b32 %cw<2>;
+                .reg .b32 %cflip;
+                .reg .b32 %chigh;
+                .reg .b32 %cbias;
+            """) : "");
         int parameters = AttentionHead(sb, name, pointers, scalars, AttentionThreads, cluster, registers);
         var t = new AttentionText(sb);
         AttentionPointers(t, pointers);
@@ -973,10 +1096,11 @@ internal static partial class PtxKernels
         t.L($"min.u32 %r21, %r21, %r16;");
         t.L($"mul.lo.u32 %r22, %r6, %r10;");
         t.L($"mad.lo.u32 %r23, %r6, %r3, %r7;");
-        // Q fragments: dims 16t + 2c, +1 (a0) and 16t + 8 + 2c, +1 (a2) of the lane's row, scaled, 2 float16 terms.
+        // Q fragments: dims 16t + 2c, +1 (a0) and 16t + 8 + 2c, +1 (a2) of the lane's row, scaled, 2 float16 terms (codes:
+        // dims 16t + 4c, +1 and 16t + 4c + 2, +3, the order a word of codes holds them).
         t.L($"add.u32 %r24, %r23, %r30;");
         t.L($"mul.lo.u32 %r24, %r24, {dim};");
-        t.L($"shl.b32 %r25, %r31, 1;");
+        t.L($"shl.b32 %r25, %r31, {(coded ? 2 : 1)};");
         t.L($"add.u32 %r24, %r24, %r25;");
         t.L($"mul.wide.u32 %rd1, %r24, 4;");
         t.L($"add.u64 %rd1, %rd1, %b_q;");
@@ -986,8 +1110,16 @@ internal static partial class PtxKernels
             t.L($"mov.f32 %f4, 0f00000000;");
             t.L($"mov.f32 %f5, 0f00000000;");
             t.L($"mov.f32 %f6, 0f00000000;");
-            t.L($"@%p10 ld.global.v2.f32 {{%f3, %f4}}, [%rd1+{64 * k}];");
-            t.L($"@%p10 ld.global.v2.f32 {{%f5, %f6}}, [%rd1+{64 * k + 32}];");
+            if (coded)
+            {
+                t.L($"@%p10 ld.global.v4.f32 {{%f3, %f4, %f5, %f6}}, [%rd1+{64 * k}];");
+            }
+            else
+            {
+                t.L($"@%p10 ld.global.v2.f32 {{%f3, %f4}}, [%rd1+{64 * k}];");
+                t.L($"@%p10 ld.global.v2.f32 {{%f5, %f6}}, [%rd1+{64 * k + 32}];");
+            }
+
             for (int i = 3; i <= 6; i++)
             {
                 t.L($"mul.f32 %f{i}, %f{i}, %f0;");
@@ -1006,9 +1138,56 @@ internal static partial class PtxKernels
         t.L($"mov.f32 %f9, 0f00000000;");                                      // l
         // Lane byte offsets: K words 8t + c (b0) and 8t + 4 + c (b1) of a row; V words 4n + c.
         t.L($"mul.wide.u32 %rd2, %r31, 4;");
-        t.L($"mul.wide.u32 %rd3, %r22, {dim * 2};");
+        t.L($"mul.wide.u32 %rd3, %r22, {rowBytes};");
         t.L($"add.u64 %rd4, %rd3, %b_keys;");
         t.L($"add.u64 %rd5, %rd3, %b_values;");
+        if (coded)
+        {
+            t.L($"mov.b32 %cflip, 0x80808080;");
+            t.L($"mov.b32 %chigh, 0x64646464;");
+            t.L($"mov.b32 %cbias, 0x64806480;");                              // float16 1152, twice
+            // Each group's largest value scale over the split (positions r20 + 32i + lane, the warp's by shuffles; every
+            // warp the same): %vnorm its power of two's inverse 2^-E, %vback 2^E (0 where every scale is 0: o is 0).
+            for (int g = 0; g < groups; g++)
+            {
+                t.L($"mov.f32 %vback{g}, 0f00000000;");
+            }
+
+            t.L($"mov.u32 %r53, %r20;");
+            t.L($"VM:");
+            t.L($"setp.ge.u32 %p20, %r53, %r21;");
+            t.L($"@%p20 bra.uni VM_END;");
+            t.L($"add.u32 %r54, %r53, %r1;");
+            t.L($"setp.lt.u32 %p21, %r54, %r21;");
+            t.L($"mul.wide.u32 %rd23, %r54, {rowBytes};");
+            t.L($"add.u64 %rd23, %rd23, %rd5;");
+            for (int g = 0; g < groups; g++)
+            {
+                t.L($"mov.f32 %pg0, 0f00000000;");
+                CodeScale(t, cs, "%pg0", "%rd23", g, "%p21");
+                t.L($"abs.f32 %pg0, %pg0;");
+                t.L($"max.f32 %vback{g}, %vback{g}, %pg0;");
+            }
+
+            t.L($"add.u32 %r53, %r53, 32;");
+            t.L($"bra.uni VM;");
+            t.L($"VM_END:");
+            for (int g = 0; g < groups; g++)
+            {
+                foreach (int lanes in new[] { 16, 8, 4, 2, 1 })
+                {
+                    t.L($"shfl.sync.bfly.b32 %pg0, %vback{g}, {lanes}, 31, 0xffffffff;");
+                    t.L($"max.f32 %vback{g}, %vback{g}, %pg0;");
+                }
+
+                t.L($"mov.b32 %r54, %vback{g};");
+                t.L($"and.b32 %r54, %r54, 0x7F800000;");
+                t.L($"mov.b32 %vback{g}, %r54;");
+                t.L($"sub.u32 %r54, 0x7F000000, %r54;");
+                t.L($"mov.b32 %vnorm{g}, %r54;");
+            }
+        }
+
         t.L($"shl.b32 %r33, %r2, 4;");
         t.L($"add.u32 %r26, %r20, %r33;");
         t.L($"ML:");
@@ -1020,14 +1199,29 @@ internal static partial class PtxKernels
             t.L($"add.u32 %r35, %r26, {8 * h};");
             t.L($"add.u32 %r35, %r35, %r30;");
             t.L($"min.u32 %r35, %r35, %r34;");
-            t.L($"mul.wide.u32 %rd6, %r35, {dim * 2};");
+            t.L($"mul.wide.u32 %rd6, %r35, {rowBytes};");
             t.L($"add.u64 %rd6, %rd6, %rd4;");
             t.L($"add.u64 %rd6, %rd6, %rd2;");
             for (int k = 0; k < tiles; k++)
             {
-                t.L($"ld.global.nc.b32 %kw{h * 2 * tiles + 2 * k}, [%rd6+{32 * k}];");
-                t.L($"ld.global.nc.b32 %kw{h * 2 * tiles + 2 * k + 1}, [%rd6+{32 * k + 16}];");
+                string b0 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k}"), b1 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k + 1}");
+                if (coded)
+                {
+                    t.L($"ld.global.nc.b32 %cw0, [%rd6+{codesAt + 16 * k}];");
+                    WidenCodes(t, "%cw0", b0, b1);
+                }
+                else
+                {
+                    t.L($"ld.global.nc.b32 {b0}, [%rd6+{32 * k}];");
+                    t.L($"ld.global.nc.b32 {b1}, [%rd6+{32 * k + 16}];");
+                }
             }
+        }
+
+        // (codes: the key scales of the lane's score columns, positions pb + 8h + 2c, + 1, each within the split's last)
+        if (coded)
+        {
+            CodeScalesAt(t, cs, groups, rowBytes, "%ksc", "%rd4", null);
         }
 
         for (int h = 0; h < 2; h++)
@@ -1035,12 +1229,25 @@ internal static partial class PtxKernels
             t.L($"add.u32 %r35, %r26, {8 * h};");
             t.L($"add.u32 %r35, %r35, %r30;");
             t.L($"min.u32 %r35, %r35, %r34;");
-            t.L($"mul.wide.u32 %rd7, %r35, {dim * 2};");
+            t.L($"mul.wide.u32 %rd7, %r35, {rowBytes};");
             t.L($"add.u64 %rd7, %rd7, %rd5;");
             t.L($"add.u64 %rd7, %rd7, %rd2;");
-            for (int n = 0; n < blocks; n++)
+            if (coded)
             {
-                t.L($"ld.global.nc.b32 %vw{2 * n + h}, [%rd7+{16 * n}];");
+                // A word of codes a tile: blocks 2m's columns 2c, 2c + 1 and 2m + 1's (dimensions 16m + 4c .. + 3).
+                for (int m = 0; m < tiles; m++)
+                {
+                    t.L($"ld.global.nc.b32 %cw0, [%rd7+{codesAt + 16 * m}];");
+                    WidenCodes(t, "%cw0", string.Create(CultureInfo.InvariantCulture, $"%vw{2 * (2 * m) + h}"),
+                        string.Create(CultureInfo.InvariantCulture, $"%vw{2 * (2 * m + 1) + h}"));
+                }
+            }
+            else
+            {
+                for (int n = 0; n < blocks; n++)
+                {
+                    t.L($"ld.global.nc.b32 %vw{2 * n + h}, [%rd7+{16 * n}];");
+                }
             }
         }
 
@@ -1051,13 +1258,47 @@ internal static partial class PtxKernels
                 t.L($"mov.f32 %s{4 * h + j}, 0f00000000;");
             }
 
-            string d = string.Create(CultureInfo.InvariantCulture, $"{{%s{4 * h}, %s{4 * h + 1}, %s{4 * h + 2}, %s{4 * h + 3}}}");
-            for (int k = 0; k < tiles; k++)
+            // (codes: a group's tiles into a sum of their own, added to the scores times each position's key scale of the
+            // group; one group: the scores times the row's scale below)
+            for (int g = 0; g < groups; g++)
             {
-                string b0 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k}"), b1 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k + 1}");
-                Mma(t, true, d, string.Create(CultureInfo.InvariantCulture, $"%qh{2 * k}"), "%zero", string.Create(CultureInfo.InvariantCulture, $"%qh{2 * k + 1}"), "%zero", b0, b1);
-                Mma(t, true, d, string.Create(CultureInfo.InvariantCulture, $"%ql{2 * k}"), "%zero", string.Create(CultureInfo.InvariantCulture, $"%ql{2 * k + 1}"), "%zero", b0, b1);
+                bool own = groups > 1;
+                if (own)
+                {
+                    for (int j = 0; j < 4; j++)
+                    {
+                        t.L($"mov.f32 %ta{j}, 0f00000000;");
+                    }
+                }
+
+                string d = own ? "{%ta0, %ta1, %ta2, %ta3}" : string.Create(CultureInfo.InvariantCulture, $"{{%s{4 * h}, %s{4 * h + 1}, %s{4 * h + 2}, %s{4 * h + 3}}}");
+                for (int k = g * groupTiles; k < (g + 1) * groupTiles; k++)
+                {
+                    string b0 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k}"), b1 = string.Create(CultureInfo.InvariantCulture, $"%kw{h * 2 * tiles + 2 * k + 1}");
+                    Mma(t, true, d, string.Create(CultureInfo.InvariantCulture, $"%qh{2 * k}"), "%zero", string.Create(CultureInfo.InvariantCulture, $"%qh{2 * k + 1}"), "%zero", b0, b1);
+                    Mma(t, true, d, string.Create(CultureInfo.InvariantCulture, $"%ql{2 * k}"), "%zero", string.Create(CultureInfo.InvariantCulture, $"%ql{2 * k + 1}"), "%zero", b0, b1);
+                }
+
+                if (own)
+                {
+                    t.L($"fma.rn.f32 %s{4 * h}, %ta0, %ksc{4 * g + 2 * h}, %s{4 * h};");
+                    t.L($"fma.rn.f32 %s{4 * h + 1}, %ta1, %ksc{4 * g + 2 * h + 1}, %s{4 * h + 1};");
+                }
             }
+        }
+
+        if (coded)
+        {
+            if (groups == 1)
+            {
+                foreach (var (s, i) in new[] { ("%s0", 0), ("%s1", 1), ("%s4", 2), ("%s5", 3) })
+                {
+                    t.L($"mul.f32 {s}, {s}, %ksc{i};");                         // the row's key scale, once
+                }
+            }
+
+            // The value scales of the same positions, each under its group's power of two.
+            CodeScalesAt(t, cs, groups, rowBytes, "%vsc", "%rd5", "%vnorm");
         }
 
         // The lane's four scores: positions pb + 2c, +1 (s0, s1) and pb + 8 + 2c, +1 (s4, s5), masked past the split's end or the row's limit.
@@ -1100,23 +1341,45 @@ internal static partial class PtxKernels
 
         t.L($"fma.rn.f32 %f9, %f9, %f12, %f13;");
         t.L($"mov.f32 %f8, %f10;");
-        SplitHalf(t, "%pr0", "%pr1", "%ph0", "%pl0");
-        SplitHalf(t, "%pr2", "%pr3", "%ph1", "%pl1");
-        for (int n = 0; n < blocks; n++)
+        // (codes: a group's blocks take the weights times each position's value scale of the group, the sum l without it)
+        for (int g = 0; g < groups; g++)
         {
-            t.L($"mul.f32 %o{4 * n}, %o{4 * n}, %f12;");
-            t.L($"mul.f32 %o{4 * n + 1}, %o{4 * n + 1}, %f12;");
-            t.L($"movmatrix.sync.aligned.m8n8.trans.b16 %vt0, %vw{2 * n};");
-            t.L($"movmatrix.sync.aligned.m8n8.trans.b16 %vt1, %vw{2 * n + 1};");
-            string d = string.Create(CultureInfo.InvariantCulture, $"{{%o{4 * n}, %o{4 * n + 1}, %o{4 * n + 2}, %o{4 * n + 3}}}");
-            Mma(t, true, d, "%ph0", "%zero", "%ph1", "%zero", "%vt0", "%vt1");
-            Mma(t, true, d, "%pl0", "%zero", "%pl1", "%zero", "%vt0", "%vt1");
+            string[] w = coded ? ["%pg0", "%pg1", "%pg2", "%pg3"] : ["%pr0", "%pr1", "%pr2", "%pr3"];
+            if (coded)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    t.L($"mul.f32 %pg{i}, %pr{i}, %vsc{4 * g + i};");
+                }
+            }
+
+            SplitHalf(t, w[0], w[1], "%ph0", "%pl0");
+            SplitHalf(t, w[2], w[3], "%ph1", "%pl1");
+            for (int n = g * groupBlocks; n < (g + 1) * groupBlocks; n++)
+            {
+                t.L($"mul.f32 %o{4 * n}, %o{4 * n}, %f12;");
+                t.L($"mul.f32 %o{4 * n + 1}, %o{4 * n + 1}, %f12;");
+                t.L($"movmatrix.sync.aligned.m8n8.trans.b16 %vt0, %vw{2 * n};");
+                t.L($"movmatrix.sync.aligned.m8n8.trans.b16 %vt1, %vw{2 * n + 1};");
+                string d = string.Create(CultureInfo.InvariantCulture, $"{{%o{4 * n}, %o{4 * n + 1}, %o{4 * n + 2}, %o{4 * n + 3}}}");
+                Mma(t, true, d, "%ph0", "%zero", "%ph1", "%zero", "%vt0", "%vt1");
+                Mma(t, true, d, "%pl0", "%zero", "%pl1", "%zero", "%vt0", "%vt1");
+            }
         }
 
         t.L($"add.u32 %r26, %r26, 64;");
         t.L($"bra ML;");
         t.L($"ML_END:");
-        // The warps' partials: lane (g, c) holds row g's dimensions 8n + 2c, +1.
+        if (coded)
+        {
+            for (int n = 0; n < blocks; n++)
+            {
+                t.L($"mul.f32 %o{4 * n}, %o{4 * n}, %vback{n / groupBlocks};");     // (the value scales' powers of two back)
+                t.L($"mul.f32 %o{4 * n + 1}, %o{4 * n + 1}, %vback{n / groupBlocks};");
+            }
+        }
+
+        // The warps' partials: lane (g, c) holds row g's dimensions 8n + 2c, +1 (codes: 16 · (n / 2) + 2 · (n mod 2) + 4c, + 1).
         t.L($"mov.u32 %r40, {name}_ml;");
         t.L($"mov.u32 %r41, {name}_o;");
         t.L($"setp.eq.u32 %p6, %r31, 0;");
@@ -1125,13 +1388,14 @@ internal static partial class PtxKernels
         t.L($"add.u32 %r43, %r43, %r40;");
         t.L($"@%p6 st.shared.v2.f32 [%r43], {{%f8, %f9}};");
         t.L($"mul.lo.u32 %r43, %r42, {dim};");
-        t.L($"shl.b32 %r44, %r31, 1;");
+        t.L($"shl.b32 %r44, %r31, {(coded ? 2 : 1)};");
         t.L($"add.u32 %r43, %r43, %r44;");
         t.L($"shl.b32 %r43, %r43, 2;");
         t.L($"add.u32 %r43, %r43, %r41;");
         for (int n = 0; n < blocks; n++)
         {
-            t.L($"st.shared.v2.f32 [%r43+{32 * n}], {{%o{4 * n}, %o{4 * n + 1}}};");
+            int at = coded ? 64 * (n / 2) + 8 * (n % 2) : 32 * n;
+            t.L($"st.shared.v2.f32 [%r43+{at}], {{%o{4 * n}, %o{4 * n + 1}}};");
         }
 
         t.L($"bar.sync 0;");

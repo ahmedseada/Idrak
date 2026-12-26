@@ -197,9 +197,11 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
     private readonly StoredLaneKernels[] _storedLanes =
         [.. Enumerable.Range(0, (1 + PtxKernels.CodeScales.Places) * (PtxKernels.AttentionMaxDim / 32)).Select(_ => new StoredLaneKernels())];
 
-    // Decoding over a cache of stored rows through the SIMT lane: its split count measured per shape over the filled
-    // lengths (as float16's SIMT lane), the splits combined; false where the lane does not take the rows or the head size
-    // (the span kernel attends).
+    // Decoding over a cache of stored rows through the SIMT lane (384 + splits) and, over int8 rows causal, the tensor-core
+    // lane (one block a cache head's rows, 128 + 1, or its splits' parts then the combine, 256 + splits, each split at least
+    // the block's turn of 64 positions; the query rows read four floats at a time, so 16-byte aligned): the choice measured
+    // per shape over the filled lengths (as float16's lanes), the splits combined; false where the SIMT lane does not take
+    // the rows or the head size (the span kernel attends).
     bool IStoredKeyValueBackend.AttentionDecodeStored(IElementType row, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
@@ -212,23 +214,48 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
 
         int form = read == PtxKernels.StoredRead.Codes8 ? 3 : 2;
         var a = new LaneAttention(form, q, keys, values, y, heads, rowsPerHead, steps, capacity, dim, scale, variant);
-        Span<int> candidates = stackalloc int[SplitCountsLength];
-        candidates = candidates[..DecodeSplitCounts(SimtSplits(capacity), DecodeBlocks(heads, rowsPerHead), candidates)];
-        int forcedAt = -1;
-        for (int i = 0; i < candidates.Length; i++)
+        int blocks = DecodeBlocks(heads, rowsPerHead);
+        Span<int> candidates = stackalloc int[2 * SplitCountsLength];
+        int count = DecodeSplitCounts(SimtSplits(capacity), blocks, candidates), forcedAt = -1;
+        for (int i = 0; i < count; i++)
         {
             candidates[i] += 384;
             forcedAt = ForcedDecodeLane == candidates[i] ? i : forcedAt;
         }
 
-        int formulaAt = Math.Min(candidates.Length - 1, 4);
+        int formulaAt = Math.Min(count - 1, 4);                              // the SIMT lane's, placed first
+        if (variant.IsPlain && (P(q) & 15) == 0 && kernels[PtxKernels.StoredTensorPartSlot] is not null && kernels[PtxKernels.StoredTensorDirectSlot] is not null)
+        {
+            Span<int> splits = stackalloc int[SplitCountsLength];
+            splits = splits[..DecodeSplitCounts(Math.Clamp(capacity / 64, 1, 64), blocks, splits)];
+            Place(128 + 1, candidates);
+            foreach (int s in splits)
+            {
+                if (s >= 2)
+                {
+                    Place(256 + s, candidates);
+                }
+            }
+        }
+
+        candidates = candidates[..count];
         var key = new TuneKey(TuneOp.DecodeSplits, WindowedTuning(form == 3 ? 64 : 60, variant, capacity), TuneSizes.Class(heads * rowsPerHead),
             TuneSizes.Class(capacity), dim, rowsPerHead);
         int choice = ForcedDecodeLane is int forced ? Offered(forced, forcedAt, candidates)
             : TryTuned(key, candidates, candidates[formulaAt], out int known) ? known : MeasureStoredLane(key, candidates.ToArray(), formulaAt, a, kernels, lanes);
         RunStoredLane(choice, a, kernels, lanes, P(position), MayRepeat([P(y)], [P(q), P(keys), P(values), P(position)]));
         return true;
+
+        // A lane placed among the candidates, its position noted where it is the forced one (ForcedDecodeLane).
+        void Place(int lane, Span<int> placed)
+        {
+            forcedAt = ForcedDecodeLane == lane ? count : forcedAt;
+            placed[count++] = lane;
+        }
     }
+
+    /// <summary>Whether this device decodes a float16 cache of head size <paramref name="dim"/> on the tensor cores (tests: the int8 rows' tensor-core lane is then offered too).</summary>
+    internal bool TensorDecodesForTests(int dim) => Lanes(dim) is { } lanes && lanes.Tensor[PtxKernels.MmaCluster(0)] is not null;
 
     // Measures the stored lane's split counts over the filled lengths of DecodeTuneLengths (scratch positions), replayed with
     // the caches rotated past the L2 as a step reads each layer's (as MeasureLanes).
@@ -265,14 +292,16 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         }
     }
 
-    // Runs the stored lane with `choice` (384 + splits): one split written directly; else the splits' parts and the plain
-    // module's combine. `repeatable`: whether its attention's launch may run again as it is (LaunchSettings.Repeatable).
+    // Runs the stored lane with `choice` (lane · 128 + splits): 1 the tensor cores in one block, 2 the tensor cores' splits'
+    // parts, 3 SIMT (one split written directly); the parts combined by the plain module's combine. `repeatable`: whether
+    // its attention's launch may run again as it is (LaunchSettings.Repeatable).
     private void RunStoredLane(int choice, in LaneAttention a, CudaFunction?[] kernels, AttentionLanes lanes, ulong at, bool repeatable = false)
     {
-        int splits = Math.Max(1, choice % 128);
+        int lane = choice / 128, splits = Math.Max(1, choice % 128);
         int rows = a.Heads * a.RowsPerHead, zb = (a.RowsPerHead + PtxKernels.AttentionDecodeRows - 1) / PtxKernels.AttentionDecodeRows;
         uint gridX = (uint)(a.Heads * zb);
-        Storage? part = splits == 1 ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
+        bool direct = lane == 1 || (lane == 3 && splits == 1);
+        Storage? part = direct ? null : Allocate(rows * splits * (a.Dim + 2), zeroed: false);
         try
         {
             Span<ulong> args = stackalloc ulong[12];
@@ -286,11 +315,21 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
             args[n++] = U(a.Steps);
             args[n++] = U(a.Capacity);
             args[n++] = F(a.Scale);
-            args[n++] = U(a.Variant.Window);
-            args[n++] = F(a.Variant.Softcap);
+            if (lane == 3)
+            {
+                args[n++] = U(a.Variant.Window);
+                args[n++] = F(a.Variant.Softcap);
+            }
+
             args[n++] = U((int)gridX);
+            CudaFunction? kernel = lane switch
+            {
+                1 => kernels[PtxKernels.StoredTensorDirectSlot],
+                2 => kernels[PtxKernels.StoredTensorPartSlot],
+                _ => kernels[part is null ? PtxKernels.StoredDirectSlot : PtxKernels.StoredPartSlot],
+            };
             var settings = new LaunchSettings(Repeatable: repeatable);
-            Launch(settings, kernels[part is null ? PtxKernels.StoredDirectSlot : PtxKernels.StoredPartSlot], gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
+            Launch(settings, kernel, gridX, (uint)splits, 1, PtxKernels.AttentionThreads, 1, args[..n]);
             if (part is not null)
             {
                 n = 0;
@@ -362,6 +401,44 @@ internal sealed unsafe partial class CudaBackend : IStoredKeyValueBackend
         {
             Array.Clear(slot.Kernels);
             KeepFailure($"{what}: {e.Message}");
+            return;
+        }
+
+        // Over int8 rows, the tensor-core lane in a module of its own: one the device or driver refuses leaves the SIMT lane.
+        var tensor = new List<PtxKernels.AttentionKernel>();
+        string tensorWhat = $"the stored rows' tensor-core decoding lane ({read}{scales.Tag}) of head size {dim}";
+        if (read != PtxKernels.StoredRead.Codes8 || Ptx(header =>
+            {
+                tensor.Clear();
+                return PtxKernels.AttentionStoredTensor(header, dim, scales, _limits.Features, tensor);
+            }, made => made ?? "") is not ({ }, var tensorText))
+        {
+            return;
+        }
+
+        if (LoadModuleText(tensorWhat, tensorText, out string? why) is not { } module)
+        {
+            KeepPath($"{tensorWhat}: not loaded, the SIMT lane decodes ({why})");
+            if (!_limits.PlainOnly)
+            {
+                KeepFailure($"{tensorWhat}: {why}");
+            }
+
+            return;
+        }
+
+        try
+        {
+            foreach (var kernel in tensor)
+            {
+                slot.Kernels[kernel.Slot] = module.Function(kernel.Name, kernel.Parameters, 0, -1);
+            }
+        }
+        catch (CudaException e)
+        {
+            slot.Kernels[PtxKernels.StoredTensorPartSlot] = null;
+            slot.Kernels[PtxKernels.StoredTensorDirectSlot] = null;
+            KeepFailure($"{tensorWhat}: {e.Message}");
         }
     }
 

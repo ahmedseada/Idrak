@@ -393,14 +393,19 @@ internal abstract partial class Tests
                 double[] stored = SpanReference(q, rk, rv, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
                 double[] given = SpanReference(q, k, v, heads, heads, rows, filled, dim, scale, Range, variant.Softcap, Bias);
 
-                // A decoding step through the device's decoding lane: its measured split count, then one split, 4 and 16
-                // (combined), each forced in turn (CUDA: the SIMT lane, 384 + splits, where it takes the head size; Vulkan:
-                // the decoding kernel's splits).
+                // A decoding step through the device's decoding lane: its measured choice, then each forced in turn (CUDA,
+                // lane · 128 + splits: the SIMT lane at one split, 4 and 16 where it takes the head size, and over int8
+                // rows causal the tensor-core lane in one block and at 2 and 4 splits, offered wherever the device decodes
+                // a float16 cache on the tensor cores; Vulkan: the decoding kernel's splits 1, 4 and 16).
                 bool cuda = device.Backend is CudaBackend && dim % 32 == 0, vulkan = device.Backend is Idrak.Gpu.Vulkan.VulkanBackend;
-                int?[] lanes = steps == 1 && !biased && (cuda || vulkan) ? [null, 1, 4, 16] : [null];
+                bool tensor = cuda && steps == 1 && !biased && variant.IsPlain && layout.Name is "int8" or "int8row" && dim <= PtxKernels.AttentionMmaMaxDim;
+                bool tensorOffered = tensor && ((CudaBackend)device.Backend).TensorDecodesForTests(dim);
+                int?[] lanes = steps == 1 && !biased && (cuda || vulkan)
+                    ? cuda ? tensor ? [null, 384 + 1, 384 + 4, 384 + 16, 128 + 1, 256 + 2, 256 + 4] : [null, 384 + 1, 384 + 4, 384 + 16] : [null, 1, 4, 16]
+                    : [null];
                 foreach (int? lane in lanes)
                 {
-                    CudaBackend.ForcedDecodeLane = cuda && lane is int count ? 384 + count : null;
+                    CudaBackend.ForcedDecodeLane = cuda ? lane : null;
                     Idrak.Gpu.Vulkan.VulkanBackend.AttentionSplits = vulkan ? lane : null;
                     float[] got;
                     int tiled = CudaBackend.TiledStoredRunsForTests;
@@ -410,6 +415,11 @@ internal abstract partial class Tests
                             : variant.IsPlain ? layout.Attend(qt, cache, context, steps, scale, decoderKernels: true)
                             : ((ISlidingWindowLayout)layout).AttendVariant(qt, cache, context, steps, scale, variant)!;
                         got = y.ToArray();
+                    }
+                    catch (NotSupportedException) when (cuda && lane is < 384 && !tensorOffered)
+                    {
+                        lines.Add($"{layout.Name} dim {dim} decoding (lane {lane}) {name}: not offered here");
+                        continue;
                     }
                     finally
                     {
@@ -424,7 +434,7 @@ internal abstract partial class Tests
 
                     double own = RelativeRms(got, stored);
                     double bound = FormatBound(q, k, v, rk, rv, heads, rows, filled, dim, scale), total = LargestGap(got, given);
-                    string what = steps == 1 ? lane is int forced ? $"decoding ({forced} splits)" : "decoding" : "a prompt";
+                    string what = steps == 1 ? lane is int forced ? cuda ? $"decoding (lane {forced})" : $"decoding ({forced} splits)" : "decoding" : "a prompt";
                     lines.Add($"{layout.Name} dim {dim} {what} {name}: {own:E2} (stored), {total:E2} of a bound {bound:E2} (given)");
                     Check(own <= 1e-5, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {own:E2} from the float64 reference over the cache as stored");
                     Check(total <= bound, $"{what} over a {layout.Name} cache ({name}, dim {dim}): {total:E2} from the float64 reference over the keys and values as given, past the format's bound {bound:E2}");
