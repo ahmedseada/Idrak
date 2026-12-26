@@ -10,13 +10,13 @@ using Idrak.Gpu.Cuda;
 // through both forms (a prompt at once in chunks, then a prompt and its tokens one by one by the recurrence) at the
 // measured plans and at every plan CUDA offers (the recurrence at each lane count, the chunked form at each capacity),
 // CUDA's own kernels seen to run (no operation taken by the host); a Gated DeltaNet head of a small hybrid model's shape (16 heads,
-// key and value dims of 128) too, and its fused time against the composed path's; the short convolution's time over that
+// key and value dims of 128) and a prompt of 4096 tokens with slow decays too, and its fused time against the composed path's; the short convolution's time over that
 // head's q, k and v channels.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CudaLinearAttentionGroup =
     [
-        ("cuda linear attention: the device's fused kernels (rule additive and delta, gate none, per-head and per-key-channel; a prompt in chunks with its state carried, a token alone by the recurrence; at the measured plans and at every plan offered: the recurrence on 8, 16 and 32 lanes a column, chunks of 8, 16 and 32) and its short causal convolution with the carry against the float64 reference over the random configurations and a Gated DeltaNet head of 16 heads of 128, within the float32 bound, CUDA's own kernels seen to run (no host call); the fused time against the composed path's", CudaLinearAttention),
+        ("cuda linear attention: the device's fused kernels (rule additive and delta, gate none, per-head and per-key-channel; a prompt in chunks with its state carried, a token alone by the recurrence; at the measured plans and at every plan offered: the recurrence on 8, 16 and 32 lanes a column, chunks of 8, 16 and 32) and its short causal convolution with the carry against the float64 reference over the random configurations and a Gated DeltaNet head of 16 heads of 128 and a prompt of 4096 tokens with slow decays, within the float32 bound, CUDA's own kernels seen to run (no host call); the fused time against the composed path's", CudaLinearAttention),
     ];
 
     internal static void CudaLinearAttention(Device device)
@@ -52,6 +52,16 @@ internal abstract partial class Tests
         worst = Math.Max(worst, LinearCaseWithin(hybrid, device, "delta/per-head, 16 heads of 128"));
         worst = Math.Max(worst, LinearPlansWithin(cuda, hybrid, device, "delta/per-head, 16 heads of 128", ref plans));
         runs += 2;
+        // A long prompt with slow decays (the state's error carried over thousands of tokens): 4 heads of 128, delta/per-head.
+        var longShape = new LinearAttentionShape(4, 4, 4, 128, 128, "delta", "per-head", LinearQueryKeyNorm.L2, 1e-6f, 1f / MathF.Sqrt(128));
+        var longCase = LinearCaseOf(random, longShape, 1, 4096, 0);
+        longCase = longCase with { Gate = [.. longCase.Gate!.Select(g => g * 0.02f)] };
+        int longPlans = 0;
+        double longWorst = Math.Max(LinearCaseWithin(longCase, device, "delta/per-head, 4096 tokens"), LinearPlansWithin(cuda, longCase, device, "delta/per-head, 4096 tokens", ref longPlans));
+        worst = Math.Max(worst, longWorst);
+        runs += 2;
+        plans += longPlans;
+        string growth = LongErrorGrowth(longCase, device);
         long hosted = Idrak.Abstraction.Operations.Kernels.HostCalls(cuda) - before;
         string Why() => string.Join(" | ", cuda.KernelFailures.Concat(cuda.KernelPaths).Where(l => l.Contains("linear", StringComparison.Ordinal) || l.Contains("causal", StringComparison.Ordinal)));
         Check(hosted == 0, $"{device}: CUDA's own linear-attention kernels ran ({hosted} operations taken by the host; {Why()})");
@@ -60,9 +70,32 @@ internal abstract partial class Tests
         CausalConvAgainstReference(device);
         hosted = Idrak.Abstraction.Operations.Kernels.HostCalls(cuda) - before;
         Check(hosted == 0, $"{device}: CUDA's own causal convolution kernels ran ({hosted} operations taken by the host; {Why()})");
-        Console.WriteLine($"    {device}: {runs} fused runs at the measured plans and {plans} at each plan offered within their float32 bounds (the largest error {worst:P1} of its bound)");
+        Console.WriteLine($"    {device}: {runs} fused runs at the measured plans and {plans} at each plan offered within their float32 bounds (the largest error {worst:P1} of its bound; "
+            + $"a prompt of 4096 tokens with slow decays {longWorst:P1}: {growth})");
         LinearAttentionSpeed(device, shape);
         CausalConvSpeed(device, 2 * shape.KeyHeads * shape.KeyDim + shape.ValueHeads * shape.ValueDim, 4);
+    }
+
+    // The long case's error growth at the measured plan: the largest error over its first and its last 256 tokens, beside
+    // the outputs' root mean square.
+    private static string LongErrorGrowth(LinearCase c, Device device)
+    {
+        var (yRef, _, _) = LinearReference(c, LinearAttentionRules.Of(c.Shape.Rule), LinearAttentionGates.Of(c.Shape.Gate), 128);
+        var (y, _) = LinearOnDevice(c, device, 0, null);
+        int perToken = c.Shape.Heads * c.Shape.ValueDim;
+        double Largest(int from, int to)
+        {
+            double most = 0;
+            for (int i = from * perToken; i < to * perToken; i++)
+            {
+                most = Math.Max(most, Math.Abs(y[i] - yRef[i]));
+            }
+
+            return most;
+        }
+
+        double rms = Math.Sqrt(yRef.Sum(v => v * v) / yRef.Length);
+        return $"the largest error {Largest(0, 256):G3} over its first 256 tokens, {Largest(c.Tokens - 256, c.Tokens):G3} over its last 256 (the outputs' RMS {rms:G3})";
     }
 
     // Every plan CUDA offers the case (the recurrence at each lane count, the chunked form at each capacity), the prompt at

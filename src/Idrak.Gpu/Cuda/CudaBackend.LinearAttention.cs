@@ -392,7 +392,8 @@ internal sealed unsafe partial class CudaBackend
                 return null;
             }
 
-            return LoadLinearModule(name, Ptx(header => PtxKernels.LinearRecurrentModule(header, delta, gateKind, lanes, rows).Source), bytes);
+            bool approximate = ComputeResources.LinearAttentionApproximateNorm;
+            return LoadLinearModule(name, Ptx(header => PtxKernels.LinearRecurrentModule(header, delta, gateKind, lanes, rows, approximate).Source), bytes);
         });
     }
 

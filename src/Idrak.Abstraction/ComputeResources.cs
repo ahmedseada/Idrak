@@ -112,6 +112,15 @@ public static class ComputeResources
     }
 
     /// <summary>
+    /// Whether a linear attention's q and k norms take the hardware's reciprocal square root (CUDA's recurrent kernel's
+    /// rsqrt.approx, within the float32 bound its proof holds the kernels to) rather than the rounded square root and a
+    /// division. On by default; false (IDRAK_LINEAR_ATTENTION_APPROX_NORM=0) rounds them. Read when a device makes the
+    /// kernels.
+    /// </summary>
+    public static bool LinearAttentionApproximateNorm { get; set; } =
+        Environment.GetEnvironmentVariable("IDRAK_LINEAR_ATTENTION_APPROX_NORM") is not ("0" or "false" or "off" or "no");
+
+    /// <summary>
     /// How many snapshots of the recurrent layers' state a decoding context keeps for each run of sequences
     /// (<c>DecodingContext.Snapshot</c>: the lengths it can rewind to), 0 for automatic: a snapshot is kept while the
     /// device's measured room holds it twice over, the oldest giving way. The environment variable IDRAK_STATE_SNAPSHOTS

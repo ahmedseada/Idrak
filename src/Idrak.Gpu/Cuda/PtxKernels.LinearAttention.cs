@@ -737,42 +737,52 @@ internal static partial class PtxKernels
     internal static string LinearRecurrentName(bool delta, int gateKind, int lanes, int rows) => string.Create(CultureInfo.InvariantCulture,
         $"linear_recurrent_{(delta ? "delta" : "additive")}_g{gateKind}_l{lanes}_r{rows}");
 
-    /// <summary>The shared memory (bytes) of the recurrent kernel of a gate kind, lanes and rows: a stage's q and k (and its per-channel decays), v for the block's columns, β, the head's decays and each token's norm factors and q · k.</summary>
+    /// <summary>The shared memory (bytes) of the recurrent kernel of a gate kind, lanes and rows: a stage's normalized q and k (and its per-channel decays), v for the block's columns, β, the head's decays and each token's q̂ · k̂.</summary>
     internal static int LinearRecurrentShared(int gateKind, int lanes, int rows) => 4 * RecurrentLayout(gateKind, lanes, rows).Total;
 
-    // The shared memory's places (floats): q, k [stage][lanes · rows], the per-channel decays [stage][lanes · rows], v
-    // [stage][block columns], β, the head's decays, q's factor, k's factor, q · k [stage].
-    private static (int Q, int K, int G2, int V, int B, int G1, int RQ, int RK, int QK, int Total) RecurrentLayout(int gateKind, int lanes, int rows)
+    // A stage token's row stride (floats) in shared memory: each lane's rows contiguous, padded by 4 where they are read
+    // 4 at a time (rows a multiple of 4), so the 8 lanes of a 16-byte read's phase fall on distinct banks.
+    private static int RecurrentRowStride(int lanes, int rows) => lanes * (rows % 4 == 0 ? rows + 4 : rows);
+
+    // The shared memory's places (floats, each a multiple of 4): q̂, k̂, the per-channel decays [stage][row stride], v
+    // [stage][block columns], β, the head's decays, q̂ · k̂ [stage].
+    private static (int Q, int K, int G2, int V, int B, int G1, int QK, int Total) RecurrentLayout(int gateKind, int lanes, int rows)
     {
-        int P = RecurrentStage, dp = lanes * rows, cb = RecurrentThreads / lanes;
-        int q = 0, k = q + P * dp, g2 = k + P * dp, v = g2 + (gateKind == 2 ? P * dp : 0), b = v + P * cb, g1 = b + P, rq = g1 + P, rk = rq + P, qk = rk + P;
-        return (q, k, g2, v, b, g1, rq, rk, qk, qk + P);
+        int P = RecurrentStage, dp = RecurrentRowStride(lanes, rows), cb = RecurrentThreads / lanes;
+        static int Up(int x) => (x + 3) & ~3;
+        int q = 0, k = Up(q + P * dp), g2 = Up(k + P * dp), v = Up(g2 + (gateKind == 2 ? P * dp : 0)), b = Up(v + P * cb), g1 = Up(b + P), qk = Up(g1 + P);
+        return (q, k, g2, v, b, g1, qk, qk + P);
     }
 
     /// <summary>
     /// The module (PTX 6.0, sm_50) of the recurrent linear attention (a token at a time: decay, write, read) of a rule and a
     /// gate kind, a value column to <paramref name="lanes"/> lanes of a warp (8, 16 or 32), each lane holding
-    /// <paramref name="rows"/> rows of the column's state (a power of two, at most RecurrentRowsMost) in registers: lane l of
-    /// its column holds rows l + lanes · j. The block stages RecurrentStage tokens at a time in its dynamic shared memory
-    /// (q, k, v of its columns, β, the decays as factors), the next stage's operands read into registers while a stage runs
-    /// (rule 80); each staged token's norms and q · k are summed once, a warp a token, its lanes in order and then a
-    /// butterfly. A token's state reads (by k and by q) are each lane's rows in two interleaved sums, then a butterfly
-    /// over the column's lanes (rule 86): no barrier between a stage's tokens. Parameters as
-    /// <see cref="LinearAttentionModule"/>'s (the chunk length unread). Grid: (value dim / (RecurrentThreads / lanes),
-    /// heads, sequences); RecurrentThreads threads; <see cref="LinearRecurrentShared"/> bytes of dynamic shared memory.
+    /// <paramref name="rows"/> contiguous rows of the column's state (a power of two, at most RecurrentRowsMost) in
+    /// registers. The block stages RecurrentStage tokens at a time in its dynamic shared memory, the next stage's operands
+    /// read into registers while a stage runs (rule 80): a warp reads its own tokens' q and k, sums their norms and q · k
+    /// (its lanes' channels in order, then a butterfly) and writes them normalized, with v of the block's columns, β and
+    /// the decays as factors. A token's state reads (by k̂ and by q̂) are each lane's rows in two interleaved sums, then a
+    /// butterfly over the column's lanes (rule 86): no barrier between a stage's tokens. The norms' factor is the hardware's
+    /// reciprocal square root where <paramref name="approximateNorm"/>, else the rounded square root and division.
+    /// Parameters as <see cref="LinearAttentionModule"/>'s (the chunk length unread). Grid: (value dim / (RecurrentThreads
+    /// / lanes), heads, sequences); RecurrentThreads threads; <see cref="LinearRecurrentShared"/> bytes of dynamic shared
+    /// memory.
     /// </summary>
-    internal static (string Name, string Source) LinearRecurrentModule(PtxHeader header, bool delta, int gateKind, int lanes, int rows)
+    internal static (string Name, string Source) LinearRecurrentModule(PtxHeader header, bool delta, int gateKind, int lanes, int rows, bool approximateNorm = true)
     {
         string name = LinearRecurrentName(delta, gateKind, lanes, rows);
-        int R = rows, Lanes = lanes, W = 32 / lanes, CB = RecurrentThreads / lanes, P = RecurrentStage, T = RecurrentThreads;
-        int Dp = lanes * rows, lgL = BitOperations.Log2((uint)lanes), lgDp = BitOperations.Log2((uint)Dp), lgCB = BitOperations.Log2((uint)CB);
-        int C1 = Math.Max(1, P * Dp / T), M = Math.Max(1, Dp / 32);
-        var (oQ, oK, oG2, oV, oB, oG1, oRQ, oRK, oQK, _) = RecurrentLayout(gateKind, lanes, rows);
+        int R = rows, Lanes = lanes, W = 32 / lanes, CB = RecurrentThreads / lanes, P = RecurrentStage, T = RecurrentThreads, warps = T / 32;
+        int Dp = lanes * rows, Ds = RecurrentRowStride(lanes, rows), lane4 = rows % 4 == 0 ? rows + 4 : rows;
+        int lgL = BitOperations.Log2((uint)lanes), lgR = BitOperations.Log2((uint)rows), lgCB = BitOperations.Log2((uint)CB);
+        int TPW = P / warps, M = Math.Max(1, Dp / 32);
+        bool vector = rows % 4 == 0;
+        var (oQ, oK, oG2, oV, oB, oG1, oQK, _) = RecurrentLayout(gateKind, lanes, rows);
         var s = new StringBuilder();
         void L(string line) => s.Append("    ").AppendLine(line);
         void Label(string label) => s.Append(label).AppendLine(":");
         string I(int value) => value.ToString(CultureInfo.InvariantCulture);
         string At(int floats) => I(4 * floats);
+        string X(string prefix, int m, int c) => $"{prefix}{I(m)}_{I(c)}";
 
         s.AppendLine(CultureInfo.InvariantCulture, $".version {header.Version("6.0")}");
         s.AppendLine(CultureInfo.InvariantCulture, $".target {header.Target("sm_50")}");
@@ -788,18 +798,22 @@ internal static partial class PtxKernels
         L(".reg .pred %p<10>;");
         L(".reg .pred %inCol, %norm, %hasBeta, %hasStarts, %lead;");
         L(string.Create(CultureInfo.InvariantCulture, $".reg .pred %pr<{R}>;"));
+        L(string.Create(CultureInfo.InvariantCulture, $".reg .pred %pc<{M}>;"));
         L(".reg .b32 %r<16>;");
         L(".reg .b32 %heads, %kh_n, %vh_n, %dk, %dv, %tokens, %flags, %th, %lane, %li, %warp, %cbk, %b, %b0, %h, %sq, %kh, %vh, %start, %t0, %n, %i, %sm, %row0;");
-        L(".reg .b32 %aq, %ai, %av;");
+        L(".reg .b32 %aq, %ai, %av, %sw;");
+        L(string.Create(CultureInfo.InvariantCulture, $".reg .b32 %pa<{M}>;"));
         L(".reg .b64 %rd<8>;");
         L(".reg .b64 %pq, %pk, %pv_, %pg, %pb_, %pst, %py, %pstarts, %sY, %sS;");
         L(".reg .f32 %f<16>;");
-        L(".reg .f32 %eps, %scale, %v, %bt, %kk, %qq, %qk, %wp, %yp, %wp1, %yp1, %rk, %rq, %u, %ru, %xv, %xb, %xh;");
+        L(".reg .f32 %eps, %scale, %v, %bt, %qk, %wp, %yp, %wp1, %yp1, %u, %xv, %xb, %xh;");
         string Regs(string prefix, int count) => string.Join(", ", Enumerable.Range(0, count).Select(j => prefix + I(j)));
-        L($".reg .f32 {Regs("%s", R)}, {Regs("%q", R)}, {Regs("%k", R)}, {Regs("%xq", C1)}, {Regs("%xk", C1)};");
+        string Grid(string prefix) => string.Join(", ", Enumerable.Range(0, TPW).SelectMany(m => Enumerable.Range(0, M).Select(c => X(prefix, m, c))));
+        L($".reg .f32 {Regs("%s", R)}, {Regs("%q", R)}, {Regs("%k", R)}, {Grid("%xq")}, {Grid("%xk")};");
+        L($".reg .f32 {Regs("%nq", TPW)}, {Regs("%nk", TPW)}, {Regs("%nqk", TPW)}, {Regs("%rq", TPW)}, {Regs("%rk", TPW)};");
         if (gateKind == 2)
         {
-            L($".reg .f32 {Regs("%g", R)}, {Regs("%xg", C1)};");
+            L($".reg .f32 {Regs("%g", R)}, {Grid("%xg")};");
         }
 
         foreach (var (reg, param) in new[] { ("%pq", "p_q"), ("%pk", "p_k"), ("%pv_", "p_v"), ("%pg", "p_gate"), ("%pb_", "p_beta"), ("%pst", "p_state"), ("%py", "p_y"), ("%pstarts", "p_starts") })
@@ -856,14 +870,31 @@ internal static partial class PtxKernels
         Label("NOSTARTS");
         for (int j = 0; j < R; j++)
         {
-            L($"add.u32 %r0, %li, {I(Lanes * j)};");
+            L($"mad.lo.u32 %r0, %li, {I(R)}, {I(j)};");                      // the lane's row j: li · rows + j
             L($"setp.lt.u32 %pr{I(j)}, %r0, %dk;");
+        }
+
+        // This lane's channels of its warp's staged tokens (lane + 32 · c) and their places in a token's padded row.
+        for (int c = 0; c < M; c++)
+        {
+            L($"add.u32 %r0, %lane, {I(32 * c)};");
+            L($"setp.lt.u32 %pc{I(c)}, %r0, %dk;");
+            if (Dp < 32)
+            {
+                L($"setp.lt.and.u32 %pc{I(c)}, %r0, {I(Dp)}, %pc{I(c)};");
+            }
+
+            L(vector ? $"shr.u32 %r1, %r0, {I(lgR)};" : "mov.u32 %r1, 0;");
+            L(vector ? $"and.b32 %r2, %r0, {I(R - 1)};" : "mov.u32 %r2, %r0;");
+            L($"mad.lo.u32 %r1, %r1, {I(lane4)}, %r2;");
+            L($"mad.lo.u32 %r1, %warp, {I(Ds)}, %r1;");                    // the warp's first token's row
+            L("shl.b32 %r1, %r1, 2;");
+            L($"add.u32 %pa{I(c)}, %r1, %sm;");
         }
 
         L("mul.lo.u32 %r0, %heads, %dv;");
         L("mul.wide.u32 %sY, %r0, 4;");
-        L($"mul.lo.u32 %r0, %dv, {I(Lanes)};");
-        L("mul.wide.u32 %sS, %r0, 4;");
+        L("mul.wide.u32 %sS, %dv, 4;");
 
         // The output's pointer at token 0; tokens before the start output zeros.
         L("mul.lo.u32 %row0, %sq, %tokens;");                               // the sequence's first row of tokens
@@ -881,9 +912,10 @@ internal static partial class PtxKernels
         L("bra ZL;");
         Label("ZL_END");
 
-        // The state's rows of this lane (zeros past the key dim or the value dim).
+        // The state's rows of this lane (rows li · rows + j; zeros past the key dim or the value dim).
         L("mad.lo.u32 %r0, %sq, %heads, %h;");
-        L("mad.lo.u32 %r0, %r0, %dk, %li;");
+        L($"mul.lo.u32 %r1, %li, {I(R)};");
+        L("mad.lo.u32 %r0, %r0, %dk, %r1;");
         L("mad.lo.u32 %r0, %r0, %dv, %b;");
         L("mul.wide.u32 %rd0, %r0, 4;");
         L("add.u64 %rd6, %pst, %rd0;");
@@ -897,7 +929,7 @@ internal static partial class PtxKernels
         }
 
         // A stage's operands from token %r10 (its first) into the prefetch registers, zeros past the tokens or the dims:
-        // this thread's elements tid + T · c of [stage][Dp] (q, k and the per-channel decays), v's element tid of
+        // this warp's tokens warp + warps · m (q, k and the per-channel decays at this lane's channels), v's element tid of
         // [stage][block columns], and β and the head's decay of token tid.
         void Prefetch()
         {
@@ -905,36 +937,36 @@ internal static partial class PtxKernels
             L("setp.gt.u32 %p6, %r10, %tokens;");
             L("@%p6 mov.u32 %r11, 0;");
             L("add.u32 %r12, %row0, %r10;");                                // the stage's first row of tokens
-            for (int c = 0; c < C1; c++)
+            for (int m = 0; m < TPW; m++)
             {
-                L($"add.u32 %r0, %th, {I(T * c)};");
-                L($"shr.u32 %r1, %r0, {I(lgDp)};");                         // the token
-                L($"and.b32 %r2, %r0, {I(Dp - 1)};");                       // the key channel
+                L($"add.u32 %r1, %warp, {I(warps * m)};");                  // the token
                 L("setp.lt.u32 %p1, %r1, %r11;");
-                L("setp.lt.and.u32 %p1, %r2, %dk, %p1;");
-                if (T * (c + 1) > P * Dp)
-                {
-                    L($"setp.lt.and.u32 %p1, %r0, {I(P * Dp)}, %p1;");
-                }
-
                 L("add.u32 %r3, %r12, %r1;");
                 L("mad.lo.u32 %r4, %r3, %kh_n, %kh;");
-                L("mad.lo.u32 %r4, %r4, %dk, %r2;");
+                L("mad.lo.u32 %r4, %r4, %dk, %lane;");
                 L("mul.wide.u32 %rd0, %r4, 4;");
                 L("add.u64 %rd1, %rd0, %pq;");
                 L("add.u64 %rd2, %rd0, %pk;");
-                L($"mov.f32 %xq{I(c)}, 0f00000000;");
-                L($"mov.f32 %xk{I(c)}, 0f00000000;");
-                L($"@%p1 ld.global.nc.f32 %xq{I(c)}, [%rd1];");
-                L($"@%p1 ld.global.nc.f32 %xk{I(c)}, [%rd2];");
                 if (gateKind == 2)
                 {
                     L("mad.lo.u32 %r4, %r3, %heads, %h;");
-                    L("mad.lo.u32 %r4, %r4, %dk, %r2;");
+                    L("mad.lo.u32 %r4, %r4, %dk, %lane;");
                     L("mul.wide.u32 %rd0, %r4, 4;");
-                    L("add.u64 %rd1, %rd0, %pg;");
-                    L($"mov.f32 %xg{I(c)}, 0f00000000;");
-                    L($"@%p1 ld.global.nc.f32 %xg{I(c)}, [%rd1];");
+                    L("add.u64 %rd3, %rd0, %pg;");
+                }
+
+                for (int c = 0; c < M; c++)
+                {
+                    L($"and.pred %p2, %p1, %pc{I(c)};");
+                    L($"mov.f32 {X("%xq", m, c)}, 0f00000000;");
+                    L($"mov.f32 {X("%xk", m, c)}, 0f00000000;");
+                    L($"@%p2 ld.global.nc.f32 {X("%xq", m, c)}, [%rd1+{At(32 * c)}];");
+                    L($"@%p2 ld.global.nc.f32 {X("%xk", m, c)}, [%rd2+{At(32 * c)}];");
+                    if (gateKind == 2)
+                    {
+                        L($"mov.f32 {X("%xg", m, c)}, 0f00000000;");
+                        L($"@%p2 ld.global.nc.f32 {X("%xg", m, c)}, [%rd3+{At(32 * c)}];");
+                    }
                 }
             }
 
@@ -980,28 +1012,90 @@ internal static partial class PtxKernels
         L("@%p0 bra STAGE_END;");
         L("sub.u32 %n, %tokens, %t0;");
         L($"min.u32 %n, %n, {I(P)};");
+
+        // The warp's prefetched tokens' norms and q · k: its lanes' channels in order, then a butterfly over the warp
+        // (before the barrier: they read only this warp's registers).
+        for (int m = 0; m < TPW; m++)
+        {
+            L($"mul.f32 %nq{I(m)}, {X("%xq", m, 0)}, {X("%xq", m, 0)};");
+            L($"mul.f32 %nk{I(m)}, {X("%xk", m, 0)}, {X("%xk", m, 0)};");
+            L($"mul.f32 %nqk{I(m)}, {X("%xq", m, 0)}, {X("%xk", m, 0)};");
+            for (int c = 1; c < M; c++)
+            {
+                L($"fma.rn.f32 %nq{I(m)}, {X("%xq", m, c)}, {X("%xq", m, c)}, %nq{I(m)};");
+                L($"fma.rn.f32 %nk{I(m)}, {X("%xk", m, c)}, {X("%xk", m, c)}, %nk{I(m)};");
+                L($"fma.rn.f32 %nqk{I(m)}, {X("%xq", m, c)}, {X("%xk", m, c)}, %nqk{I(m)};");
+            }
+        }
+
+        for (int offset = 16; offset >= 1; offset /= 2)
+        {
+            for (int m = 0; m < TPW; m++)
+            {
+                foreach (string sum in new[] { "%nq", "%nk", "%nqk" })
+                {
+                    L($"shfl.sync.bfly.b32 %f3, {sum}{I(m)}, {I(offset)}, 31, 0xffffffff;");
+                    L($"add.f32 {sum}{I(m)}, {sum}{I(m)}, %f3;");
+                }
+            }
+        }
+
+        // k's factor 1 / sqrt(Σ k² + eps) and q's scale / sqrt(Σ q² + eps) (1 and the scale without the norm); q̂ · k̂.
+        for (int m = 0; m < TPW; m++)
+        {
+            L($"mov.f32 %rk{I(m)}, 0f3F800000;");
+            L($"mov.f32 %rq{I(m)}, %scale;");
+            L($"@%norm add.f32 %f3, %nk{I(m)}, %eps;");
+            L($"@%norm add.f32 %f4, %nq{I(m)}, %eps;");
+            if (approximateNorm)
+            {
+                L($"@%norm rsqrt.approx.f32 %rk{I(m)}, %f3;");
+                L("@%norm rsqrt.approx.f32 %f4, %f4;");
+                L($"@%norm mul.f32 %rq{I(m)}, %scale, %f4;");
+            }
+            else
+            {
+                L("@%norm sqrt.rn.f32 %f3, %f3;");
+                L($"@%norm div.rn.f32 %rk{I(m)}, 0f3F800000, %f3;");
+                L("@%norm sqrt.rn.f32 %f4, %f4;");
+                L($"@%norm div.rn.f32 %rq{I(m)}, %scale, %f4;");
+            }
+
+            L($"mul.f32 %nqk{I(m)}, %nqk{I(m)}, %rq{I(m)};");
+            L($"mul.f32 %nqk{I(m)}, %nqk{I(m)}, %rk{I(m)};");
+        }
+
         L("bar.sync 0;");                                                    // the last stage's tokens read
 
-        // The prefetched stage into shared memory (the decays as factors).
-        for (int c = 0; c < C1; c++)
+        // The prefetched stage into shared memory: q̂, k̂ (and the per-channel decays as factors) at this lane's channels
+        // of the warp's tokens; v, β and the head's decay by their threads; each token's q̂ · k̂ by its warp's lane 0.
+        string guard = Dp < 32 ? "@%p7 " : "";                              // lanes past a row of fewer than 32 channels
+        if (Dp < 32)
         {
-            string guard = T * (c + 1) > P * Dp ? "@%p3 " : "";
-            if (guard.Length > 0)
+            L($"setp.lt.u32 %p7, %lane, {I(Dp)};");
+        }
+
+        for (int m = 0; m < TPW; m++)
+        {
+            int row = warps * m * Ds;
+            for (int c = 0; c < M; c++)
             {
-                L($"add.u32 %r0, %th, {I(T * c)};");
-                L($"setp.lt.u32 %p3, %r0, {I(P * Dp)};");
+                L($"mul.f32 %f5, {X("%xq", m, c)}, %rq{I(m)};");
+                L($"mul.f32 %f6, {X("%xk", m, c)}, %rk{I(m)};");
+                L($"{guard}st.shared.f32 [%pa{I(c)}+{At(oQ + row)}], %f5;");
+                L($"{guard}st.shared.f32 [%pa{I(c)}+{At(oK + row)}], %f6;");
+                if (gateKind == 2)
+                {
+                    Exp(L, X("%xg", m, c));
+                    L($"{guard}st.shared.f32 [%pa{I(c)}+{At(oG2 + row)}], {X("%xg", m, c)};");
+                }
             }
 
-            L($"add.u32 %r1, %th, {I(T * c)};");
+            L("setp.eq.u32 %p5, %lane, 0;");
+            L($"add.u32 %r1, %warp, {I(warps * m)};");
             L("shl.b32 %r1, %r1, 2;");
             L("add.u32 %r1, %r1, %sm;");
-            L($"{guard}st.shared.f32 [%r1+{At(oQ)}], %xq{I(c)};");
-            L($"{guard}st.shared.f32 [%r1+{At(oK)}], %xk{I(c)};");
-            if (gateKind == 2)
-            {
-                Exp(L, $"%xg{I(c)}");
-                L($"{guard}st.shared.f32 [%r1+{At(oG2)}], %xg{I(c)};");
-            }
+            L($"@%p5 st.shared.f32 [%r1+{At(oQK)}], %nqk{I(m)};");
         }
 
         L("shl.b32 %r1, %th, 2;");
@@ -1020,92 +1114,47 @@ internal static partial class PtxKernels
         L($"add.u32 %r10, %t0, {I(P)};");
         Prefetch();                                                          // the next stage, read while this one runs
 
-        // Each staged token's norms and q · k: a warp a token, its lanes' channels in order, then a butterfly.
-        L("mov.u32 %i, %warp;");
-        Label("NL");
-        L("setp.ge.u32 %p0, %i, %n;");
-        L("@%p0 bra NL_END;");
-        L($"shl.b32 %r1, %i, {I(lgDp)};");
-        L("add.u32 %r1, %r1, %lane;");
-        L("shl.b32 %r1, %r1, 2;");
-        L("add.u32 %r1, %r1, %sm;");
-        L("mov.f32 %qq, 0f00000000;");
-        L("mov.f32 %kk, 0f00000000;");
-        L("mov.f32 %qk, 0f00000000;");
-        if (Dp < 32)
-        {
-            L($"setp.lt.u32 %p4, %lane, {I(Dp)};");
-        }
-
-        for (int m = 0; m < M; m++)
-        {
-            string guard = Dp < 32 ? "@%p4 " : "";
-            L("mov.f32 %f1, 0f00000000;");
-            L("mov.f32 %f2, 0f00000000;");
-            L($"{guard}ld.shared.f32 %f1, [%r1+{At(oQ + 32 * m)}];");
-            L($"{guard}ld.shared.f32 %f2, [%r1+{At(oK + 32 * m)}];");
-            L("fma.rn.f32 %qq, %f1, %f1, %qq;");
-            L("fma.rn.f32 %kk, %f2, %f2, %kk;");
-            L("fma.rn.f32 %qk, %f1, %f2, %qk;");
-        }
-
-        for (int offset = 16; offset >= 1; offset /= 2)
-        {
-            foreach (string sum in new[] { "%qq", "%kk", "%qk" })
-            {
-                L($"shfl.sync.bfly.b32 %f3, {sum}, {I(offset)}, 31, 0xffffffff;");
-                L($"add.f32 {sum}, {sum}, %f3;");
-            }
-        }
-
-        // k's factor 1 / sqrt(Σ k² + eps) and q's scale / sqrt(Σ q² + eps); 1 and the scale without the norm.
-        L("mov.f32 %rk, 0f3F800000;");
-        L("mov.f32 %rq, %scale;");
-        L("@%norm add.f32 %f3, %kk, %eps;");
-        L("@%norm sqrt.rn.f32 %f3, %f3;");
-        L("@%norm div.rn.f32 %rk, 0f3F800000, %f3;");
-        L("@%norm add.f32 %f4, %qq, %eps;");
-        L("@%norm sqrt.rn.f32 %f4, %f4;");
-        L("@%norm div.rn.f32 %rq, %scale, %f4;");
-        L("setp.eq.u32 %p5, %lane, 0;");
-        L("shl.b32 %r2, %i, 2;");
-        L("add.u32 %r2, %r2, %sm;");
-        L($"@%p5 st.shared.f32 [%r2+{At(oRQ)}], %rq;");
-        L($"@%p5 st.shared.f32 [%r2+{At(oRK)}], %rk;");
-        L($"@%p5 st.shared.f32 [%r2+{At(oQK)}], %qk;");
-        L($"add.u32 %i, %i, {I(RecurrentThreads / 32)};");
-        L("bra NL;");
-        Label("NL_END");
-        L("bar.sync 0;");
-
-        // The stage's tokens in order: decay, the state read by k and by q, u, the state's write, y.
+        // The stage's tokens in order: decay, the state read by k̂ and by q̂, u, the state's write, y.
+        L($"mul.lo.u32 %sw, %li, {I(lane4)};");
+        L("shl.b32 %sw, %sw, 2;");
+        L("add.u32 %sw, %sw, %sm;");                                        // this lane's rows in a token's padded row
         L("mov.u32 %i, 0;");
         Label("TL");
         L("setp.ge.u32 %p0, %i, %n;");
         L("@%p0 bra TL_END;");
-        L($"shl.b32 %aq, %i, {I(lgDp)};");
-        L("add.u32 %aq, %aq, %li;");
-        L("shl.b32 %aq, %aq, 2;");
-        L("add.u32 %aq, %aq, %sm;");
+        L($"mad.lo.u32 %aq, %i, {I(4 * Ds)}, %sw;");
         L("shl.b32 %ai, %i, 2;");
         L("add.u32 %ai, %ai, %sm;");
         L($"shl.b32 %av, %i, {I(lgCB)};");
         L("add.u32 %av, %av, %cbk;");
         L("shl.b32 %av, %av, 2;");
         L("add.u32 %av, %av, %sm;");
-        for (int j = 0; j < R; j++)
+        if (vector)
         {
-            L($"ld.shared.f32 %q{I(j)}, [%aq+{At(oQ + Lanes * j)}];");
-            L($"ld.shared.f32 %k{I(j)}, [%aq+{At(oK + Lanes * j)}];");
-            if (gateKind == 2)
+            for (int j = 0; j < R; j += 4)
             {
-                L($"ld.shared.f32 %g{I(j)}, [%aq+{At(oG2 + Lanes * j)}];");
+                L($"ld.shared.v4.f32 {{%q{I(j)}, %q{I(j + 1)}, %q{I(j + 2)}, %q{I(j + 3)}}}, [%aq+{At(oQ + j)}];");
+                L($"ld.shared.v4.f32 {{%k{I(j)}, %k{I(j + 1)}, %k{I(j + 2)}, %k{I(j + 3)}}}, [%aq+{At(oK + j)}];");
+                if (gateKind == 2)
+                {
+                    L($"ld.shared.v4.f32 {{%g{I(j)}, %g{I(j + 1)}, %g{I(j + 2)}, %g{I(j + 3)}}}, [%aq+{At(oG2 + j)}];");
+                }
+            }
+        }
+        else
+        {
+            for (int j = 0; j < R; j++)
+            {
+                L($"ld.shared.f32 %q{I(j)}, [%aq+{At(oQ + j)}];");
+                L($"ld.shared.f32 %k{I(j)}, [%aq+{At(oK + j)}];");
+                if (gateKind == 2)
+                {
+                    L($"ld.shared.f32 %g{I(j)}, [%aq+{At(oG2 + j)}];");
+                }
             }
         }
 
         L($"ld.shared.f32 %bt, [%ai+{At(oB)}];");
-        L($"ld.shared.f32 %rq, [%ai+{At(oRQ)}];");
-        L($"ld.shared.f32 %rk, [%ai+{At(oRK)}];");
         L($"ld.shared.f32 %qk, [%ai+{At(oQK)}];");
         L($"ld.shared.f32 %v, [%av+{At(oV)}];");
         if (gateKind == 1)
@@ -1159,11 +1208,10 @@ internal static partial class PtxKernels
             }
         }
 
-        // u = β (v − w) (delta, w = Sᵀ k̂) or β v; S ← S + k̂ ⊗ u; y = Sᵀ q̂ = rq (Sᵀ q + (k · q) rk u).
+        // u = β (v − w) (delta, w = Sᵀ k̂) or β v; S ← S + k̂ ⊗ u; y = Sᵀ q̂ = Sᵀ q̂ (before the write) + (q̂ · k̂) u.
         if (delta)
         {
-            L("mul.f32 %f5, %wp, %rk;");
-            L("sub.f32 %f5, %v, %f5;");
+            L("sub.f32 %f5, %v, %wp;");
             L("mul.f32 %u, %bt, %f5;");
         }
         else
@@ -1171,14 +1219,12 @@ internal static partial class PtxKernels
             L("mul.f32 %u, %bt, %v;");
         }
 
-        L("mul.f32 %ru, %u, %rk;");
         for (int j = 0; j < R; j++)
         {
-            L($"fma.rn.f32 %s{I(j)}, %k{I(j)}, %ru, %s{I(j)};");
+            L($"fma.rn.f32 %s{I(j)}, %k{I(j)}, %u, %s{I(j)};");
         }
 
-        L("fma.rn.f32 %f6, %qk, %ru, %yp;");
-        L("mul.f32 %f6, %f6, %rq;");
+        L("fma.rn.f32 %f6, %qk, %u, %yp;");
         L("@%lead st.global.f32 [%py], %f6;");
         L("add.u64 %py, %py, %sY;");
         L("add.u32 %i, %i, 1;");
