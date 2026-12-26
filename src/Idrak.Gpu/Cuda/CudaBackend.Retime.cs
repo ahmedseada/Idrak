@@ -187,6 +187,14 @@ internal sealed unsafe partial class CudaBackend
     /// <summary>Measures <paramref name="key"/> over <paramref name="candidates"/> as a product's choice is measured (tests).</summary>
     internal int TuneForTests(TuneKey key, int[] candidates, int formula, Action<int> run) => Tune(key, candidates, formula, run);
 
+    /// <summary>
+    /// Measures <paramref name="key"/> as a decoding step's choice is measured (tests): each candidate's first run by
+    /// <paramref name="run"/>, then replayed in graphs by <paramref name="replayed"/> over <paramref name="rotated"/> or its
+    /// copies rotated past the L2.
+    /// </summary>
+    internal int TuneReplayedForTests(TuneKey key, int[] candidates, int formula, Action<int> run, Storage[] rotated, Action<int, Storage[]> replayed) =>
+        Tune(key, candidates, formula, run, replay: new Replayed(rotated, (c, _, ops) => replayed(c, ops)) { Step = true });
+
     /// <summary>A product's split partials of <paramref name="length"/> floats for <paramref name="m"/> rows, as a product asks them (tests).</summary>
     internal Storage PartialsForTests(int length, int m) => Partials(length, m);
 

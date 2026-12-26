@@ -988,7 +988,7 @@ internal sealed unsafe partial class CudaBackend
             BusyRetried(key, () =>
             {
                 CalibrateBefore();
-                chosen = MeasureOnce(key, list, formula, run, record, cold, part, parts, replay, before, inPass, tied);
+                chosen = MeasureDropping(key, ref list, ref formula, ref counts, run, record, cold, part, parts, replay, before, inPass, tied);
             });
             return chosen;
         }
@@ -1003,6 +1003,58 @@ internal sealed unsafe partial class CudaBackend
                 _streamGate.ExitReadLock();
             }
         }
+    }
+
+    // MeasureOnce of `list`, a candidate whose run inside the measurement cannot have its memory (CandidateMemoryException:
+    // its scratch beside the measurement's own, the replay's rotated copies) dropped, said to the telemetry, and the rest
+    // measured again; the choice then kept in this process only (_shortNow, as TuneMeasuredTimed's drops), never an error
+    // for the work that asked. None left: the formula's choice, unmeasured, lent.
+    private int MeasureDropping(TuneKey key, ref int[] list, ref int formula, ref int[] counts, Action<int> run, bool record, bool cold, Action<int, int>? part,
+        int parts, Replayed? replay, Action? before, bool inPass, List<int>? tied)
+    {
+        while (true)
+        {
+            try
+            {
+                return MeasureOnce(key, list, formula, run, record, cold, part, parts, replay, before, inPass, tied);
+            }
+            catch (CandidateMemoryException dropped)
+            {
+                int formulaCandidate = FallbackOf(list, formula), at = Array.IndexOf(list, dropped.Candidate);
+                if (at < 0)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(dropped.InnerException!).Throw();   // not this measurement's: the allocation failure as it was
+                }
+
+                string why = dropped.InnerException!.Message.Split(" (")[0];
+                (_droppedNow ??= []).Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{dropped.Candidate} ({why})"));
+                _shortNow = true;
+                Idrak.Abstraction.Training.OutOfMemoryPolicies.Report(new Idrak.Abstraction.Diagnostics.OutOfMemoryRecovered("tuning", "skip candidate",
+                    $"{dropped.InnerException.GetType().Name}: {why}", 0, 0, _droppedNow.Count, Name, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{key.Op} {key.A}x{key.B}x{key.C}: candidate {dropped.Candidate} skipped as it was timed, its memory does not fit ({why}); the others measured")));
+                list = [.. list[..at], .. list[(at + 1)..]];
+                counts = counts.Length == list.Length + 1 ? [.. counts[..at], .. counts[(at + 1)..]] : counts;
+                _candidateLaunches = counts;
+                if (list.Length == 0)
+                {
+                    lock (_tuned)
+                    {
+                        LendLocked(key, formulaCandidate);                 // used in this process, never saved
+                    }
+
+                    return formulaCandidate;
+                }
+
+                formula = Math.Max(0, Array.IndexOf(list, formulaCandidate));
+            }
+        }
+    }
+
+    // A candidate's run inside a measurement that could not have its memory (an allocation failure, `inner`), naming the
+    // candidate for MeasureDropping.
+    private sealed class CandidateMemoryException(int candidate, Exception inner) : Exception($"Candidate {candidate}'s memory does not fit beside its measurement's.", inner)
+    {
+        public int Candidate { get; } = candidate;
     }
 
     // One measurement of `list` (TuneMeasuredTimed's, after the candidates' first runs): replayed where it records, else
@@ -1127,28 +1179,39 @@ internal sealed unsafe partial class CudaBackend
                 for (int p = 0; p < parts; p++)
                 {
                     int candidate = list[c], part = p;
-
-                    // The runs a graph holds: from one run's time as launched (an upper bound of its time in the graph).
-                    float once = TimeRuns(candidate, 1, k =>
+                    (IntPtr Executable, IntPtr Graph, List<Storage> Owned)? recorded;
+                    int runs;
+                    try
                     {
-                        replay.Before?.Invoke();
-                        replay.Run(k, part, copies[0]);
-                    });
-                    int runs = (int)Math.Clamp(MathF.Ceiling(ReplayMs / Math.Max(once, 1e-4f)), 1, ReplayMaxRuns);
-                    runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
-                    if (RecordRuns(() =>
-                    {
-                        for (int r = 0; r < runs; r++)
+                        // The runs a graph holds: from one run's time as launched (an upper bound of its time in the graph).
+                        float once = TimeRuns(candidate, 1, k =>
                         {
                             replay.Before?.Invoke();
-                            replay.Run(candidate, part, copies[r % copies.Length]);
-                        }
-                    }) is not { } recorded)
+                            replay.Run(k, part, copies[0]);
+                        });
+                        runs = (int)Math.Clamp(MathF.Ceiling(ReplayMs / Math.Max(once, 1e-4f)), 1, ReplayMaxRuns);
+                        runs = Math.Min(ReplayMaxRuns, (runs + copies.Length - 1) / copies.Length * copies.Length);
+                        int held = runs;
+                        recorded = RecordRuns(() =>
+                        {
+                            for (int r = 0; r < held; r++)
+                            {
+                                replay.Before?.Invoke();
+                                replay.Run(candidate, part, copies[r % copies.Length]);
+                            }
+                        });
+                    }
+                    catch (Exception error) when (Idrak.Abstraction.Training.OutOfMemoryPolicies.IsAllocationFailure(error))
+                    {
+                        throw new CandidateMemoryException(candidate, error);      // beside the copies its memory does not fit
+                    }
+
+                    if (recorded is not { } made)
                     {
                         return null;
                     }
 
-                    graphs[c * parts + p] = (recorded.Executable, recorded.Graph, recorded.Owned, runs);
+                    graphs[c * parts + p] = (made.Executable, made.Graph, made.Owned, runs);
                 }
             }
 

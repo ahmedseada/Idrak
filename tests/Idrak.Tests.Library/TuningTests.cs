@@ -25,6 +25,7 @@ internal abstract partial class Tests
         ("tuning: CUDA's decoding attention split counts (CudaBackend.DecodeSplitCounts): the powers of two and their halves up to the limit, then the counts whose blocks give every SM one block and two (8 heads' blocks a split on 70 SMs: 9 and 18) where within the limit and not among them, placed after the others; none added where they are there already (30 SMs: 4 and 8) or past the limit", TuneDecodeSplitCounts),
         ("tuning: a few rows' wide form against its route's other lanes (CudaBackend.WideAgainst): the wide lane at the winner's split where the winner is a rows, direct or generation lane and that lane is offered, none for another lane or a split not offered; IDRAK_CUDA_HIDE's sizes.wide read by its name alone", TuneWideAgainst),
         ("tuning: on CUDA a candidate whose memory does not fit the device is skipped (said to the telemetry), the others measured and their choice kept in this process only; none fitting, the formula's choice unmeasured, never an error for the caller", TuneCandidatesThatFit),
+        ("tuning: on CUDA a candidate whose memory fits its first run but not as a replayed measurement times it (beside the operands' rotated copies) is skipped as it is timed (said to the telemetry), the others measured and their choice kept in this process only; none fitting, the formula's choice unmeasured, never an error for the caller", TuneReplayedCandidatesThatFit),
         ("tuning: on CUDA a prompt's measurement keeps none of its candidates' split partials: a candidate's larger block is the measurement's alone, given back when it ends; a decoding step's and a run's partials are kept as before", TunePartialsNotKept),
         ("tuning: a few rows' stored product takes a measured neighbour's choice (CudaBackend.FewRowsWithin: the counts of 2 to 8 rows within ComputeResources.TuningNeighbourOctaves, the nearest first, one row neither lending nor borrowing, none at a reach of 0); IDRAK_CUDA_HIDE's rows.lend read by its name alone", TuneFewRowsLend),
         ("tuning: CUDA's replayed measurements settle the clocks once (CudaBackend.ReplayWarm): one after a pause past the busy window settles them over TuneTiming.WarmMinMs and windows that agree, one right after another replays each graph once; IDRAK_CUDA_HIDE's settle.each, read by its name alone, settles one right after another over the short warm-up as before", TuneReplayWarm),
@@ -1566,6 +1567,59 @@ internal abstract partial class Tests
             int fallback = cuda.TuneForTests(none, [40, 50], 1, Run);
             Check(fallback == 50 && seen.Seen.Count(e => e.Policy == "skip candidate") == 2 && cuda.LentForTests(none),
                 $"no candidate fitting: the formula's choice ({fallback}), unmeasured, kept in this process only");
+        }
+        finally
+        {
+            ComputeResources.GpuMemoryLimit = limit;
+            CudaBackend.Autotune = autotune;
+        }
+    }
+
+    // A replayed measurement (as a decoding step's lanes are measured: graphs over the operands rotated past the L2) in
+    // which one candidate's run asks a block far past the room only as it is timed (its first run small): that candidate
+    // skipped and named, the others measured, their choice lent; with every candidate's timed runs past the room, the
+    // formula's choice, unmeasured and lent; neither an error for the caller.
+    internal static void TuneReplayedCandidatesThatFit(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda || !cuda.GraphsRecorded)
+        {
+            Skip($"{device}: CUDA's replayed measurements (graphs recorded)");
+            return;
+        }
+
+        bool autotune = CudaBackend.Autotune;
+        long? limit = ComputeResources.GpuMemoryLimit;
+        var seen = new Recoveries();
+        using var operand = Tensor.Zeros([1 << 16], device);
+        try
+        {
+            using var subscription = Idrak.Abstraction.Diagnostics.Telemetry.Subscribe(seen);
+            CudaBackend.Autotune = true;
+            cuda.ReleaseCachedMemory();
+            long room = 2L * cuda.Limits.L2Bytes + (128L << 20);                // the replay's rotated copies (twice the L2) and a margin
+            ComputeResources.GpuMemoryLimit = cuda.GetMemoryUsage().InUse + room;
+            int far = (int)Math.Min(int.MaxValue, (room + (512L << 20)) / sizeof(float));   // a block past the room
+            void First(int candidate)
+            {
+                using var scratch = Tensor.Zeros([1 << 10], device);
+            }
+
+            void Timed(int candidate, Storage[] operands)
+            {
+                using var scratch = Tensor.Zeros([candidate == 3 || candidate >= 40 ? far : 1 << 10], device);
+            }
+
+            var key = new TuneKey(TuneOp.ProductRoute, 99994, 7, 11, 13);
+            int lane = cuda.TuneReplayedForTests(key, [1, 2, 3], 0, First, [operand.Storage], Timed);
+            var skipped = seen.Seen.Where(e => e.Where == "tuning" && e.Policy == "skip candidate").ToList();
+            Check(lane is 1 or 2 && skipped.Count == 1 && skipped[0].Action.Contains("candidate 3 skipped as it was timed", StringComparison.Ordinal) && cuda.LentForTests(key),
+                $"the candidate past the room as it is timed skipped ({string.Join(" | ", skipped.Select(e => e.Action))}), {lane} chosen of the others, kept in this process only ({cuda.LentForTests(key)})");
+
+            seen.Seen.Clear();
+            var none = key with { A = 8 };
+            int fallback = cuda.TuneReplayedForTests(none, [40, 50], 1, First, [operand.Storage], Timed);
+            Check(fallback == 50 && seen.Seen.Count(e => e.Policy == "skip candidate") == 2 && cuda.LentForTests(none),
+                $"no candidate's timed runs fitting: the formula's choice ({fallback}), unmeasured, kept in this process only");
         }
         finally
         {
