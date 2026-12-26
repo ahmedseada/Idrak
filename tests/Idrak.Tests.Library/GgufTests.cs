@@ -498,13 +498,21 @@ internal abstract partial class Tests
                 $"copied: the CPU's memory holds them ({copiedHeld} bytes in use, mapped {mappedHeld}; the projections read in place {bytes})");
             Check(Logits(mapped).AsSpan().SequenceEqual(Logits(copied)), "mapped and copied, the logits bit for bit");
 
-            // An expert moved to another device copies its bytes there once; moved back it takes its mapping again, no copy.
+            // An expert moved to another device copies its bytes there once, uploaded from its mapping (Tensor.StoredOnto: the
+            // same bytes); moved back it takes its mapping again, no copy.
             var expert = mapped.Network.Descendants().OfType<MixtureOfExperts>().First().Experts[0];
             var weight = Linears(expert).First(l => l.Stored is not null);
             var storage = weight.Stored!.Storage;
+            var expertWeights = Linears(expert).Where(l => l.Stored is not null).ToList();
+            var mappedBytes = expertWeights.Select(l => l.Stored!.ToBytes()).ToList();
+            long expertBytes = expertWeights.Sum(l => l.Stored!.Type.ByteCount(l.Stored.Size));
             var moving = MappedWeights.Read();
-            expert.To(PlacementDevice(device));
+            var other = PlacementDevice(device);
+            expert.To(other);
             var there = MappedWeights.Read().Since(moving);
+            Check(expertWeights.All(l => l.Stored!.Device == other && l.Stored.Storage is not Idrak.Abstraction.Devices.Cpu.MappedStorage)
+                  && expertWeights.Select(l => l.Stored!.ToBytes()).Zip(mappedBytes).All(p => p.First.AsSpan().SequenceEqual(p.Second)) && there.CopiedBytes == expertBytes,
+                $"an expert moved to {other}: its bytes there are its mapping's ({there.CopiedBytes} of {expertBytes} bytes counted as copied out of the mapping)");
             expert.To(Device.Cpu);
             var back = MappedWeights.Read().Since(moving);
             Check(ReferenceEquals(weight.Stored!.Storage, storage) && there.CopiedBytes > 0 && back.CopiedBytes == there.CopiedBytes && back.ReleasedBytes == 0,

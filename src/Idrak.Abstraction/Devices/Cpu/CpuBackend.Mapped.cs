@@ -60,6 +60,23 @@ internal sealed partial class CpuBackend : IMappedStorageBackend
         MappedWeights.CountCopied(available, reason);
     }
 
+    // Words [offset, offset + count) of a mapped storage as they lie in its mapping, for another device to upload from
+    // there (no copy out of it first), counted as a download: false for any other storage, or where the words pass the
+    // mapping's end (its last word's bytes past it, which a copy out reads as zero).
+    internal static bool TryMappedWords(Storage storage, int offset, int count, out ReadOnlySpan<float> words)
+    {
+        long start = (long)offset * sizeof(float), bytes = (long)count * sizeof(float);
+        if (storage is not MappedStorage mapped || offset < 0 || count < 0 || start + bytes > mapped.Mapping.Length)
+        {
+            words = default;
+            return false;
+        }
+
+        words = MemoryMarshal.Cast<byte, float>(mapped.Mapping.Bytes(start, (int)bytes));
+        MappedWeights.CountCopied(bytes, s_downloaded);
+        return true;
+    }
+
     // A write into a mapped storage: refused, the mapping is read-only (a loaded weight is never written in place; one a
     // caller means to change is loaded into the CPU's memory: IDRAK_MAP_WEIGHTS=0).
     private static void WriteIntoMapping(ReadOnlySpan<float> source, MappedStorage destination, int offset) =>

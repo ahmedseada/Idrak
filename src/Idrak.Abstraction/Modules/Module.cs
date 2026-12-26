@@ -221,11 +221,13 @@ public abstract class Module : ITensorOwner
         // A deferred tensor (plan 23, C8b) is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
         // A tensor of a stored type moves as its stored bytes (never widened), a piece of rows at a time (no array of its
-        // bytes whole, which a tensor past 2 GiB would not fit), and keeps taking gradients where it took them (a float32
+        // bytes whole, which a tensor past 2 GiB would not fit; one read in place from a file's mapping uploaded from there,
+        // Tensor.StoredOnto), and keeps taking gradients where it took them (a float32
         // table read as stored and trained, as a pipeline stage moves it to its device).
         var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device)
             ?? (tensor.Storage.Typed
-                ? Idrak.Abstraction.Devices.DeferredTensors.TryMoveTyped(tensor, device) ?? Tensor.Stored(tensor.Type, tensor.Shape, tensor.ReadStoredRows, device)
+                ? Idrak.Abstraction.Devices.DeferredTensors.TryMoveTyped(tensor, device) ?? tensor.StoredOnto(device)
+                    ?? Tensor.Stored(tensor.Type, tensor.Shape, tensor.ReadStoredRows, device)
                 : Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad));
         if (tensor.RequiresGrad && !moved.RequiresGrad)
         {

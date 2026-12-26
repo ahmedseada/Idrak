@@ -66,6 +66,55 @@ public sealed partial class Tensor
     }
 
     /// <summary>
+    /// This stored tensor on <paramref name="device"/> uploaded from where its words lie, a file's mapping (the CPU's
+    /// <see cref="Devices.Cpu.MappedStorage"/>), a piece at a time: one host copy (into the device's staging) where reading
+    /// its rows first copies them out of the mapping and again into a buffer of the pieces. The same words, so the same
+    /// tensor. Null for a tensor not read in place, a move to the CPU, or words the mapping does not hold whole (the caller
+    /// moves it as any).
+    /// </summary>
+    internal Tensor? StoredOnto(Device device)
+    {
+        ThrowIfDisposed();
+        var source = _storage;
+        long bytes = (long)source.Length * sizeof(float);
+        if (device.Type == DeviceType.Cpu || !source.Typed || source is not Devices.Cpu.MappedStorage mapped || mapped.Mapping.Length < bytes
+            || bytes != Type.ByteCount(Size))
+        {
+            return null;
+        }
+
+        var storage = device.Backend.Allocate(Type, Size, zeroed: false);
+        try
+        {
+            if (storage.Length != source.Length)
+            {
+                storage.Release();
+                return null;
+            }
+
+            int piece = (int)(PieceBytes / sizeof(float));
+            for (int at = 0; at < storage.Length; at += piece)
+            {
+                int count = Math.Min(piece, storage.Length - at);
+                if (!Devices.Cpu.CpuBackend.TryMappedWords(source, at, count, out var words))
+                {
+                    throw new InvalidOperationException($"Words [{at}, {at + count}) of a mapped {Type.Name} tensor are not in its mapping.");
+                }
+
+                device.Backend.UploadRange(words, storage, at);
+            }
+
+            device.Backend.StoredPlaced(storage, _shape);                    // a backend may build the type's kernels ahead
+            return new Tensor([.. _shape], storage, device, track: false);
+        }
+        catch
+        {
+            storage.Release();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// A tensor of <paramref name="shape"/> on <paramref name="device"/> over <paramref name="storage"/>, a storage of stored
     /// values its device made itself (over a file's mapping: <see cref="IMappedStorageBackend.MapStorage"/>), taken as it
     /// is: the tensor releases it. No <see cref="TensorScope"/> captures it.
