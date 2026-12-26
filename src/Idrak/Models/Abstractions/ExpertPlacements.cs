@@ -29,19 +29,27 @@ public sealed record ExpertPlacementRequest(Device Device, int ExpertLayers, int
     /// <summary>Every expert's bytes.</summary>
     public long ExpertsBytes => (long)ExpertLayers * Experts * ExpertBytes;
 
-    /// <summary>Whether every expert fits on the device beside the rest: always when it reports no free memory.</summary>
-    public bool Fits => AvailableBytes is not { } free || OtherBytes + ExpertsBytes <= free;
+    /// <summary>
+    /// The share of the experts' own bytes on the device kept free beside them, as the working memory keeps one of the other
+    /// weights there (<see cref="OtherBytes"/> holds that one): 0 unless the request says (AutoWeights.ExpertRequest gives
+    /// the load's headroom).
+    /// </summary>
+    public double Headroom { get; init; }
+
+    /// <summary>Whether every expert fits on the device beside the rest, with its headroom: always when it reports no free memory.</summary>
+    public bool Fits => AvailableBytes is not { } free || OtherBytes + (long)(ExpertsBytes * (1 + Math.Max(0, Headroom))) <= free;
 
     /// <summary>
     /// The experts of each layer the device keeps: what the user's limit holds, else what the free memory beside the rest
-    /// holds; at least one, at most every one.
+    /// holds with the experts' own headroom; at least one, at most every one.
     /// </summary>
     public int DeviceExperts
     {
         get
         {
             long room = CacheBytes ?? (AvailableBytes is { } free ? free - OtherBytes : ExpertsBytes);
-            long each = Math.Max(1, (long)Math.Max(1, ExpertLayers) * ExpertBytes);
+            double share = CacheBytes is null ? 1 + Math.Max(0, Headroom) : 1;
+            long each = Math.Max(1, (long)(Math.Max(1, ExpertLayers) * ExpertBytes * share));
             return (int)Math.Clamp(room / each, 1, Math.Max(1, Experts));
         }
     }

@@ -645,6 +645,12 @@ public sealed class PretrainedModel : IDisposable
                 // A layer holds only the experts kept on the device: the others live in system memory (their bytes as the
                 // layer's are counted, as held: ExpertRequest's stored count).
                 request = request with { LayerBytes = AutoWeights.LayerBytesBeside(request.LayerBytes, expertRequest, expertPlan.DeviceExperts, spec.Layers) };
+                // The working memory's headroom of the weights the device then holds, not of the experts left in system memory.
+                request = request with
+                {
+                    WorkingBytes = AutoWeights.PlacementWorkingBytes(spec, request.FixedBytes + (long)spec.Layers * request.LayerBytes,
+                        options.AutoWeightsHeadroom),
+                };
             }
 
             plan = placement.Place(request);
@@ -762,6 +768,13 @@ public sealed class PretrainedModel : IDisposable
                     var layers => new Sequential(layers) { Name = "decoder" },
                 }
                 : spec.Build(buildWeights, buildOptions);
+        }
+
+        // The experts' caches sized by the room measured now: the weights beside them are on the device, so what is left
+        // beside the run's working memory (its caches, a prompt's pass, the headroom of what the device holds) is theirs.
+        if (expertPlan is { Offload: true } && expertRequest is { CacheBytes: null } && !lazy && buildDevice is { Type: not DeviceType.Cpu } expertsDevice)
+        {
+            PlaceExpertCaches(network, expertsDevice, spec, loadContext, options.AutoWeightsHeadroom, notes);
         }
 
         long buildEnded = Stopwatch.GetTimestamp();
@@ -1098,6 +1111,32 @@ public sealed class PretrainedModel : IDisposable
     private readonly List<IModelPart> _modelParts = [];
 
     // The part of `kind` among `parts`, each asked by its own Kind.
+    // The caches of the experts placed apart on `device` sized once by the room the device has now, after the build: the
+    // free memory beside the run's working memory (AutoWeights.WorkingBytes of the bytes the device holds besides the
+    // experts' caches), each expert with the headroom of its own bytes. The load's count from the checkpoint plans the
+    // build; this measures what the build left (the device's own rounding, what it holds that the count does not know).
+    private static void PlaceExpertCaches(Sequential network, Device device, DecoderSpec spec, int context, double headroom, List<string> notes)
+    {
+        var caches = network.Descendants().OfType<MixtureOfExperts>().Select(m => m.Cache).OfType<ExpertCache>().Where(c => c.Device == device && c.Host != device).ToList();
+        if (caches.Count == 0 || caches[0].ExpertBytes <= 0 || device.Backend.AvailableMemory() is not { } free)
+        {
+            return;
+        }
+
+        long resident = caches.Sum(c => (long)c.Resident * c.ExpertBytes);
+        long held = Math.Max(0, device.Backend.GetMemoryUsage().InUse - resident);
+        long working = AutoWeights.WorkingBytes(spec, context, held, headroom);
+        double each = (double)caches.Count * caches[0].ExpertBytes * (1 + Math.Max(0, headroom));
+        int capacity = (int)Math.Clamp((free + resident - working) / each, 1, spec.Experts);
+        foreach (var cache in caches)
+        {
+            cache.Place(capacity);
+        }
+
+        notes.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"experts' caches placed by the room measured after the build: {capacity} of {spec.Experts} a layer on {device} ({AutoWeights.Gigabytes(free + resident)} beside {AutoWeights.Gigabytes(held)} held and {AutoWeights.Gigabytes(working)} of working memory)."));
+    }
+
     private static IModelPart PartOfKind(IReadOnlyList<IModelPart> parts, string kind)
     {
         foreach (var part in parts)

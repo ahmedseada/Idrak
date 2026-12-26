@@ -216,8 +216,8 @@ internal abstract partial class Tests
         var written = AutoWeights.ExpertRequest(spec, 64, Device.Cpu, null, null, false, stored: store, writes: q2);
         Check(held.ExpertBytes == expert && written.ExpertBytes == 3 * q2.ByteCount(512L * 256) && floats.ExpertBytes == 3L * 512 * 256 * sizeof(float),
             $"an expert's bytes as held: {held.ExpertBytes} (q4_k {expert}), written as q2_k {written.ExpertBytes}, without a checkpoint float32 {floats.ExpertBytes}");
-        long other = total - 2L * spec.Experts * expert + AutoWeights.WorkingBytes(spec, 64, total, AutoWeights.DefaultHeadroom);
-        Check(held.OtherBytes == other, $"the rest beside the experts as held: {held.OtherBytes} (expected {other})");
+        long rest = total - 2L * spec.Experts * expert, other = rest + AutoWeights.WorkingBytes(spec, 64, rest, AutoWeights.DefaultHeadroom);
+        Check(held.OtherBytes == other, $"the rest beside the experts as held, its working memory's headroom of those bytes: {held.OtherBytes} (expected {other})");
 
         // One expert of each layer's four on the device: a layer's bytes there are its own less the three kept off it, as held.
         var layers = AutoWeights.PlacementRequest(spec, 64, Device.Cpu, null, null, stored: store);

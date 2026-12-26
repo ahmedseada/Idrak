@@ -39,6 +39,7 @@ public sealed class ExpertCache
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(host);
         (_experts, Device, Host, Capacity, ColdOnCpu, _build) = (experts, device, host, Math.Clamp(capacity, 1, Math.Max(1, experts.Length)), coldOnCpu, build);
+        PlacedCapacity = Capacity;
         _resident = new bool[experts.Length];
         _built = new bool[experts.Length];
         _uses = new long[experts.Length];
@@ -58,8 +59,29 @@ public sealed class ExpertCache
     /// <summary>Where the other experts live (system memory).</summary>
     public Device Host { get; }
 
-    /// <summary>The experts resident at most.</summary>
-    public int Capacity { get; }
+    /// <summary>The experts resident at most now (the placement's <see cref="PlacedCapacity"/>).</summary>
+    public int Capacity { get; private set; }
+
+    /// <summary>The experts resident at most as the placement sized the cache at load (by the room measured after the build).</summary>
+    public int PlacedCapacity { get; private set; }
+
+    /// <summary>
+    /// Holds at most <paramref name="capacity"/> experts as placed (at least one, at most every one). The least used
+    /// resident ones go back to the host where more are resident.
+    /// </summary>
+    internal void Place(int capacity)
+    {
+        capacity = Math.Clamp(capacity, 1, Math.Max(1, _experts.Length));
+        while (Resident > capacity && Victim([], allowNone: true) is var e and >= 0)
+        {
+            Evict(e);
+        }
+
+        (Capacity, PlacedCapacity) = (capacity, capacity);
+    }
+
+    /// <summary>The bytes one expert's weights take on the device (the layer's experts take alike).</summary>
+    public long ExpertBytes => _experts.Length == 0 ? 0 : Bytes(_experts[0]);
 
     /// <summary>Whether a cold expert's rows are computed by the CPU instead of copied in.</summary>
     public bool ColdOnCpu { get; }

@@ -27,23 +27,51 @@ public static class AutoWeights
     }
 
     /// <summary>
-    /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every layer,
-    /// float32), a step's scores over the vocabulary, a prompt's pass at its least piece (<see cref="PassBytes"/>), and
-    /// <paramref name="headroom"/> of <paramref name="weightBytes"/>.
+    /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (the layers that
+    /// keep one, float32: <see cref="CacheBytes"/>), the linear layers' per-sequence state with a snapshot of it
+    /// (<see cref="Idrak.Diagnostics.ModelMemory.StateBytes"/>), a step's scores over the vocabulary, a prompt's pass at its
+    /// least piece (<see cref="PassBytes"/>), and <paramref name="headroom"/> of <paramref name="weightBytes"/> (the weights
+    /// the device holds: an expert placement's caller passes those beside the experts).
     /// </summary>
     public static long WorkingBytes(DecoderSpec spec, int context, long weightBytes, double headroom)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        long caches = 2L * spec.Layers * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
-        long scores = 2L * spec.Vocabulary * sizeof(float);
-        return caches + scores + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * weightBytes);
+        return CacheBytes(spec, context) + Idrak.Diagnostics.ModelMemory.StateBytes(spec, snapshots: 1) + StepBytes(spec, weightBytes, headroom);
+    }
+
+    /// <summary>
+    /// The key/value caches of <paramref name="context"/> tokens as a placement counts them: the layers that keep one (a
+    /// linear-mixer layer keeps a state instead), float32, the largest a format holds them in.
+    /// </summary>
+    public static long CacheBytes(DecoderSpec spec, int context)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        return Idrak.Diagnostics.ModelMemory.KeyValueCacheBytes(spec, Math.Max(1, context), Idrak.Abstraction.Generation.KeyValueLayouts.For(Idrak.Abstraction.Generation.KeyValueFormat.Float32));
+    }
+
+    // A step's scores over the vocabulary, a prompt's pass at its least piece and the headroom of the weights the device holds.
+    private static long StepBytes(DecoderSpec spec, long weightBytes, double headroom) =>
+        2L * spec.Vocabulary * sizeof(float) + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * Math.Max(0, weightBytes));
+
+    /// <summary>
+    /// A weight placement's working memory (<see cref="WeightPlacementRequest.WorkingBytes"/>, the caches counted a layer
+    /// apart) for <paramref name="deviceWeightBytes"/> held on the device: a step's scores, a prompt's pass at its least
+    /// piece, the linear layers' state with a snapshot, and <paramref name="headroom"/> of those bytes. A placement of
+    /// experts apart asks it again with the bytes the device keeps beside the experts in system memory.
+    /// </summary>
+    public static long PlacementWorkingBytes(DecoderSpec spec, long deviceWeightBytes, double headroom = DefaultHeadroom)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        return Idrak.Diagnostics.ModelMemory.StateBytes(spec, snapshots: 1) + StepBytes(spec, deviceWeightBytes, headroom);
     }
 
     /// <summary>
     /// The activations a prompt's pass of <paramref name="positions"/> positions holds at once in a layer of
     /// <paramref name="spec"/> (float32): each position's query, keys and values, its attention's output, its feed-forward's
     /// hidden values (gate and up; a mixture's routed and shared experts) and output, and its input twice (the residual
-    /// and its normalization), as the generator measures a piece's width. A run whose prompt is passed in pieces holds at
+    /// and its normalization), as the generator measures a piece's width; a mixture's routed path also holds each
+    /// position's rows gathered for its experts, their outputs and those outputs in the positions' order (three of the
+    /// width a picked expert), and the router's scores and probabilities. A run whose prompt is passed in pieces holds at
     /// least one piece of the least size (<c>IDRAK_PREFILL_MIN_CHUNK</c>), so a placement leaves it room.
     /// </summary>
     public static long PassBytes(DecoderSpec spec, int positions)
@@ -51,6 +79,11 @@ public static class AutoWeights
         ArgumentNullException.ThrowIfNull(spec);
         long hidden = spec.Experts > 0 ? (long)spec.ExpertsPerToken * spec.ExpertHidden + spec.SharedExpertFfDim : spec.FfDim;
         long width = (long)spec.Heads * spec.HeadDim + 2L * spec.KvHeads * spec.HeadDim + 2 * hidden + 4L * spec.Dim;
+        if (spec.Experts > 0)
+        {
+            width += 3L * spec.ExpertsPerToken * spec.Dim + 2L * spec.Experts;
+        }
+
         return Math.Max(0, positions) * width * sizeof(float);
     }
 
@@ -81,14 +114,14 @@ public static class AutoWeights
         long layerBytes = layerParameters * sizeof(float);
         long weights = WeightBytes(spec);
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
-        long layerCache = 2L * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
+        long layerCache = CacheBytes(spec, context) / Math.Max(1, spec.Layers);   // a layer's share (a linear layer keeps none)
         IReadOnlyList<StoredLayerWeights>? types = null;
         if (stored is not null && Counted(spec, stored, writes) is { } counted)
         {
             (types, layerBytes, fixedBytes, weights) = counted;
         }
 
-        long working = 2L * spec.Vocabulary * sizeof(float) + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * weights);
+        long working = PlacementWorkingBytes(spec, weights, headroom);
         return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null, types);
     }
 
@@ -177,8 +210,13 @@ public static class AutoWeights
             (expertBytes, weights) = counted;
         }
 
-        long other = Math.Max(0, weights - (long)expertLayers * spec.Experts * expertBytes) + WorkingBytes(spec, context, weights, headroom);
-        return new ExpertPlacementRequest(device, expertLayers, spec.Experts, spec.ExpertsPerToken, expertBytes, other, available, cacheBytes, coldOnCpu);
+        // The headroom is of the weights the device holds beside the experts (the experts' cache is sized from what is left).
+        long beside = Math.Max(0, weights - (long)expertLayers * spec.Experts * expertBytes);
+        long other = beside + WorkingBytes(spec, context, beside, headroom);
+        return new ExpertPlacementRequest(device, expertLayers, spec.Experts, spec.ExpertsPerToken, expertBytes, other, available, cacheBytes, coldOnCpu)
+        {
+            Headroom = headroom,
+        };
     }
 
     // A layer's bytes on the device beside its experts' placement (PretrainedModel's layers' request): `layerBytes` (every
