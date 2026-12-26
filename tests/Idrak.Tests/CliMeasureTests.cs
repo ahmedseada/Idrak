@@ -275,7 +275,8 @@ internal abstract partial class DesktopTests : Tests
         {
             Directory.CreateDirectory(Path.Combine(cache, "tuning", "cuda"));
             File.WriteAllText(Path.Combine(cache, "tuning", "cuda", "gpu.txt"),
-                "idrak-tuning 5\ndevice: Test GPU; compute 9.0\ndriver: CUDA 13000\nlibrary: 0.1\nGemvSplits 0 1 2048 1024 0 0 0 = 16\nMatMul 1 2 3 4 5 6 7 = 2\n");
+                "idrak-tuning 6\ndevice: Test GPU; compute 9.0\ndriver: CUDA 13000\nlibrary: 0.2\nGemvSplits 0 1 2048 1024 0 0 0 = 16\nMatMul 1 2 3 4 5 6 7 = 2\n"
+                + "idrak-tuning 6\ndevice: Test GPU; compute 9.0\ndriver: CUDA 13000\nlibrary: 0.1\nGemvSplits 0 1 2048 1024 0 0 0 = 8\n");
             Directory.CreateDirectory(Path.Combine(cache, "vulkan"));
             File.WriteAllText(Path.Combine(cache, "vulkan", "tuning.tsv"),
                 "dev/drv/1/ac/push-descriptors\t1\tTest Vulkan\nkernels/dev/drv/1/ac/w64/subgroups/v1/Gemv 0 1 768 256 0 0 0\t3\tTest Vulkan\n");
@@ -284,7 +285,8 @@ internal abstract partial class DesktopTests : Tests
                 "idrak-cpu-choices 1\nTest CPU; 8 threads; X64; .NET 10; avx2 fma\nlanes Softmax 2^3x2^10 Native\tWide256\nlanes MatMul 2^4x2^650 Native\tWide512\n");
             var json = IdrakJson(cache, "tuning", "show");
             var caches = json["caches"]!.AsArray().ToDictionary(c => (string)c!["backend"]!, c => c!["choices"]!.AsArray());
-            Check(caches["cpu"].Count == 2 && caches["cuda"].Count == 2 && caches["vulkan"].Count == 2, json.ToJsonString());
+            Check(caches["cpu"].Count == 2 && caches["cuda"].Count == 3 && caches["vulkan"].Count == 2, json.ToJsonString());
+            Check(caches["cuda"].Any(c => (string?)c!["value"] == "8" && ((string)c["device"]!).Contains("library 0.1")), $"each build's section with its own: {caches["cuda"].ToJsonString()}");
             Check(caches["cpu"].Any(c => (string?)c!["choice"] == "lanes Softmax 2^3x2^10 Native" && (string?)c["value"] == "Wide256" && ((string)c["device"]!).Contains("Test CPU")),
                 caches["cpu"].ToJsonString());
             Check(caches["cuda"].Any(c => (string?)c!["choice"] == "GemvSplits 0 1 2048 1024 0 0 0" && (string?)c["value"] == "16" && ((string)c["device"]!).Contains("Test GPU")), caches["cuda"].ToJsonString());

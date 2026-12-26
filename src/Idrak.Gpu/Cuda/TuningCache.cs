@@ -8,23 +8,32 @@ using System.Text;
 namespace Idrak.Gpu.Cuda;
 
 /// <summary>
-/// What a cache file of measured choices belongs to: the CUDA device (name, compute capability, SM count, memory), the driver
-/// (the CUDA version it supports and its own release) and the library build with its kernels. A file whose identity
-/// differs in any part is ignored and rewritten, so a driver update or new kernels are measured again.
+/// What a section of a cache file of measured choices belongs to: the CUDA device (name, compute capability, SM count,
+/// memory), the driver (the CUDA version it supports and its own release) and the library build with its kernels. An
+/// identity that differs in any part reads none of another's choices, so a driver update or new kernels are measured
+/// again; each keeps its own section, side by side.
 /// </summary>
 internal sealed record TuningIdentity(string Device, string Driver, string Library);
 
 /// <summary>
 /// Measured choices kept per CUDA device in the library's cache folder (<see cref="ComputeResources.CacheFolder"/>:
 /// <c>IDRAK_CACHE</c> or <c>~/.cache/idrak</c>, under <c>tuning/cuda/</c>), so they are not measured again at every start. <c>IDRAK_TUNING_CACHE=0</c> turns it off;
-/// <c>IDRAK_TUNING_CACHE=&lt;folder&gt;</c> uses that folder. One text file per CUDA device:
+/// <c>IDRAK_TUNING_CACHE=&lt;folder&gt;</c> uses that folder. One text file per CUDA device, one section per identity
+/// (<see cref="TuningIdentity"/>: a driver, a library build), the most recently used first, at most
+/// <see cref="ComputeResources.TuningBuildsKept"/> of them (the least recently used left out first), so builds run in turn
+/// on one machine each keep their own choices:
 /// <code>
-/// idrak-tuning 2
+/// idrak-tuning 6
 /// device: NVIDIA ... ; compute X.Y; N SMs; M MiB
 /// driver: CUDA ... ; ...
 /// library: 0.1.7+...; kernels 1a2b...
 /// GemvSplits 0 1 2048 1024 0 0 0 = 16
 /// open ProductRoute 6001 512 2048 2048 224 0 0 = 36,20,0 passes 0.85 1 0
+/// idrak-tuning 6
+/// device: NVIDIA ... ; compute X.Y; N SMs; M MiB
+/// driver: CUDA ... ; ...
+/// library: 0.1.8+...; kernels 3c4d...
+/// GemvSplits 0 1 2048 1024 0 0 0 = 8
 /// </code>
 /// An "open" line is a tie a process left open (<see cref="OpenTie"/>: its lanes, how it was re-timed, a use's ms, the
 /// processes that re-opened it since, those that carried it unasked); its choice's own line holds the head to head's winner, which an older build reads,
@@ -38,8 +47,12 @@ internal static class TuningCache
     /// ratios per round and the fused kernels timed whole (those of version 1 could be the plain kernel's, or noise).
     /// 3: candidates timed in pairs with the formula's choice (a drifting clock moved version 2's choices toward the
     /// candidates timed furthest from it), and decoding-sized products timed with a cold L2 cache, as decoding reads them.
+    /// 6: identities side by side, one section each (a section of version 5's file, one identity alone, is read the same).
     /// </summary>
-    internal const int FormatVersion = 5;
+    internal const int FormatVersion = 6;
+
+    // The oldest format whose sections hold the choices as this one does (read; written again as this format).
+    private const int OldestReadFormat = 5;
 
     private const string Magic = "idrak-tuning";
 
@@ -87,8 +100,8 @@ internal static class TuningCache
     }
 
     /// <summary>
-    /// Text of a cache file: the header, then one line per choice in a stable order, then one per tie left open
-    /// (<paramref name="open"/>, in its order).
+    /// Text of one identity's section of a cache file: the header, then one line per choice in a stable order, then one per
+    /// tie left open (<paramref name="open"/>, in its order). A file of one identity is its section alone.
     /// </summary>
     internal static string Serialize(TuningIdentity identity, IEnumerable<KeyValuePair<TuneKey, int>> entries, IReadOnlyList<(TuneKey Key, OpenTie Tie)>? open = null)
     {
@@ -112,24 +125,82 @@ internal static class TuningCache
     }
 
     /// <summary>
-    /// The choices in <paramref name="text"/>, or null when it is not a cache file of this format for
-    /// <paramref name="expected"/> (another CUDA device, driver, library build or format version). Lines that do not parse (an
-    /// operation this build does not know) are skipped. <paramref name="open"/>, where given, receives the ties left open
-    /// (their "open" lines; null skips them, as an older build does).
+    /// The choices of <paramref name="expected"/>'s section in <paramref name="text"/>, or null when it holds none (not a
+    /// cache file, a format this build does not read, or sections of other CUDA devices, drivers or library builds alone).
+    /// Lines that do not parse (an operation this build does not know) are skipped. <paramref name="open"/>, where given,
+    /// receives the ties left open (their "open" lines; null skips them, as an older build does).
     /// </summary>
     internal static Dictionary<TuneKey, int>? Parse(string text, TuningIdentity expected, List<(TuneKey Key, OpenTie Tie)>? open = null)
     {
         var lines = text.Split('\n');
-        if (lines.Length < 4 || lines[0].TrimEnd('\r') != $"{Magic} {FormatVersion.ToString(CultureInfo.InvariantCulture)}"
-            || lines[1].TrimEnd('\r') != "device: " + OneLine(expected.Device)
-            || lines[2].TrimEnd('\r') != "driver: " + OneLine(expected.Driver)
-            || lines[3].TrimEnd('\r') != "library: " + OneLine(expected.Library))
+        foreach (var section in Sections(lines))
         {
-            return null;
+            if (section.Is(lines, expected))
+            {
+                return ParseSection(lines, section, open);
+            }
         }
 
+        return null;
+    }
+
+    // One identity's lines in a cache file: its header's four from Start, its choices and open lines up to End.
+    private readonly record struct Section(int Start, int End)
+    {
+        public bool Is(string[] lines, TuningIdentity identity) =>
+            lines[Start + 1].TrimEnd('\r') == "device: " + OneLine(identity.Device)
+            && lines[Start + 2].TrimEnd('\r') == "driver: " + OneLine(identity.Driver)
+            && lines[Start + 3].TrimEnd('\r') == "library: " + OneLine(identity.Library);
+    }
+
+    // The sections of a cache file's lines in their order (the most recently used first): each from a format line this
+    // build reads with its three identity lines after it, to the next such line.
+    private static List<Section> Sections(string[] lines)
+    {
+        var starts = new List<int>();
+        for (int i = 0; i + 3 < lines.Length; i++)
+        {
+            if (IsFormatLine(lines[i].TrimEnd('\r')) && lines[i + 1].StartsWith("device: ", StringComparison.Ordinal)
+                && lines[i + 2].StartsWith("driver: ", StringComparison.Ordinal) && lines[i + 3].StartsWith("library: ", StringComparison.Ordinal))
+            {
+                starts.Add(i);
+            }
+        }
+
+        var sections = new List<Section>(starts.Count);
+        for (int i = 0; i < starts.Count; i++)
+        {
+            sections.Add(new Section(starts[i], i + 1 < starts.Count ? starts[i + 1] : lines.Length));
+        }
+
+        return sections;
+    }
+
+    // "idrak-tuning N" of a format whose sections this build reads.
+    private static bool IsFormatLine(string line) =>
+        line.StartsWith(Magic + " ", StringComparison.Ordinal)
+        && int.TryParse(line.AsSpan(Magic.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version)
+        && version is >= OldestReadFormat and <= FormatVersion;
+
+    // A section's text as this format writes it: its format line this one's, its other lines as they are.
+    private static void AppendSection(StringBuilder text, string[] lines, Section section)
+    {
+        text.Append(Magic).Append(' ').Append(FormatVersion.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        for (int i = section.Start + 1; i < section.End; i++)
+        {
+            string line = lines[i].TrimEnd('\r');
+            if (line.Length > 0)
+            {
+                text.Append(line).Append('\n');
+            }
+        }
+    }
+
+    // The choices of one section (its open lines into `open` where given).
+    private static Dictionary<TuneKey, int> ParseSection(string[] lines, Section section, List<(TuneKey Key, OpenTie Tie)>? open)
+    {
         var entries = new Dictionary<TuneKey, int>();
-        for (int i = 4; i < lines.Length; i++)
+        for (int i = section.Start + 4; i < section.End; i++)
         {
             var parts = lines[i].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (open is not null && parts.Length is 14 or 15 && parts[0] == OpenTies.Word && parts[9] == "=" && ParseKey(parts.AsSpan(1, 8), out var openKey)
@@ -191,8 +262,11 @@ internal static class TuningCache
     }
 
     /// <summary>
-    /// The choices kept in <paramref name="path"/> for <paramref name="identity"/>; empty when there are none or the file is
-    /// another identity's. <paramref name="open"/>, where given, receives the ties left open there.
+    /// The choices kept in <paramref name="path"/> for <paramref name="identity"/>; empty when there are none (no file, or
+    /// sections of other identities alone). <paramref name="open"/>, where given, receives the ties left open there. A
+    /// section read behind another is moved first (used now), under the file's lock across processes, so a save leaves out
+    /// the least recently used past <see cref="ComputeResources.TuningBuildsKept"/>; a file whose section is first already
+    /// (one build alone, or the one used last) is only read.
     /// </summary>
     internal static Dictionary<TuneKey, int> Load(string path, TuningIdentity identity, List<(TuneKey Key, OpenTie Tie)>? open = null)
     {
@@ -200,7 +274,20 @@ internal static class TuningCache
         {
             lock (FileLock)
             {
-                return File.Exists(path) ? Parse(File.ReadAllText(path), identity, open) ?? [] : [];
+                var (lines, sections) = Read(path);
+                int at = sections.FindIndex(section => section.Is(lines, identity));
+                if (at < 0)
+                {
+                    return [];
+                }
+
+                var entries = ParseSection(lines, sections[at], open);
+                if (at > 0)
+                {
+                    MoveFirst(path, identity);
+                }
+
+                return entries;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -210,8 +297,11 @@ internal static class TuningCache
     }
 
     /// <summary>
-    /// Writes <paramref name="entries"/> to <paramref name="path"/>, keeping the choices another process wrote there for
-    /// the same identity (ours win) and replacing a file of another identity. Read, merged and written under the file's
+    /// Writes <paramref name="entries"/> to <paramref name="identity"/>'s section of <paramref name="path"/>, keeping the
+    /// choices another process wrote there for the same identity (ours win), and the other identities' sections after it
+    /// in their order (the most recently used first), at most <see cref="ComputeResources.TuningBuildsKept"/> sections in
+    /// all: the least recently used left out first. A section of the older format of one identity a file is read and written
+    /// again as this format's. Read, merged and written under the file's
     /// lock across processes (<see cref="Idrak.Abstraction.Devices.TuningFiles.Lock"/>), so two processes saving at once
     /// both keep their choices; written to a temporary file first and moved into place, so a reader never sees half a
     /// file. False when it could not be written (a read-only folder, or the lock held too long: the choices are then
@@ -230,8 +320,10 @@ internal static class TuningCache
             lock (FileLock)
             {
                 using var held = Idrak.Abstraction.Devices.TuningFiles.Lock(path);
+                var (lines, sections) = Read(path);
+                int at = sections.FindIndex(section => section.Is(lines, identity));
                 var kept = new List<(TuneKey Key, OpenTie Tie)>();
-                var merged = File.Exists(path) ? Parse(File.ReadAllText(path), identity, kept) ?? [] : [];
+                var merged = at >= 0 ? ParseSection(lines, sections[at], kept) : [];
                 foreach (var (key, value) in entries)
                 {
                     merged[key] = value;
@@ -255,10 +347,9 @@ internal static class TuningCache
                     }
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string temporary = $"{path}.{Environment.ProcessId}.tmp";
-                File.WriteAllText(temporary, Serialize(identity, merged, kept));
-                File.Move(temporary, path, overwrite: true);
+                var text = new StringBuilder(Serialize(identity, merged, kept));
+                AppendOthers(text, lines, sections, at);
+                WriteMoved(path, text);
                 return true;
             }
         }
@@ -266,6 +357,60 @@ internal static class TuningCache
         {
             return false;
         }
+    }
+
+    // A file's lines and sections (none where there is no file).
+    private static (string[] Lines, List<Section> Sections) Read(string path)
+    {
+        string[] lines = File.Exists(path) ? File.ReadAllText(path).Split('\n') : [];
+        return (lines, Sections(lines));
+    }
+
+    // The sections other than `ours` after it, in their order, until the file holds ComputeResources.TuningBuildsKept.
+    private static void AppendOthers(StringBuilder text, string[] lines, List<Section> sections, int ours)
+    {
+        int room = ComputeResources.TuningBuildsKept - 1;
+        for (int i = 0; i < sections.Count && room > 0; i++)
+        {
+            if (i != ours)
+            {
+                AppendSection(text, lines, sections[i]);
+                room--;
+            }
+        }
+    }
+
+    // `identity`'s section moved first, the bound applied, under the file's lock across processes (read again inside it:
+    // another process's save since is kept). Best effort: a busy or read-only file stays as it is, its choices read.
+    private static void MoveFirst(string path, TuningIdentity identity)
+    {
+        try
+        {
+            using var held = Idrak.Abstraction.Devices.TuningFiles.Lock(path);
+            var (lines, sections) = Read(path);
+            int at = sections.FindIndex(section => section.Is(lines, identity));
+            if (at <= 0)
+            {
+                return;
+            }
+
+            var text = new StringBuilder();
+            AppendSection(text, lines, sections[at]);
+            AppendOthers(text, lines, sections, at);
+            WriteMoved(path, text);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    // The text written to a temporary file beside `path` and moved into place (a reader never sees half a file).
+    private static void WriteMoved(string path, StringBuilder text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = $"{path}.{Environment.ProcessId}.tmp";
+        File.WriteAllText(temporary, text.ToString());
+        File.Move(temporary, path, overwrite: true);
     }
 
     /// <summary>

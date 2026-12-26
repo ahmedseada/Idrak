@@ -24,10 +24,11 @@ internal sealed class TuningShowCommand : Command
         "[options]\n\n" +
         "Reads the tuning caches the backends write as they measure their choices: the CPU's measured choices\n" +
         "(tuning/cpu/choices-*.txt, one file per processor, threads and instruction sets: each operation's width and the\n" +
-        "described lane's variant per shape), the CUDA kernel choices (tuning/cuda/*.txt, one file per GPU and driver) and\n" +
-        "the Vulkan runtime and kernel choices (vulkan/tuning.tsv), and a cluster's: the link profiles idrak cluster\n" +
-        "calibrate fitted (cluster/link-*.txt) and the chunk and bucket sizes the collectives measured (cluster/tuning.txt),\n" +
-        "all under the cache folder unless the variables below move them. Each choice is shown with what it was measured on.\n\n" +
+        "described lane's variant per shape), the CUDA kernel choices (tuning/cuda/*.txt, one file per GPU, a section per\n" +
+        "driver and build, the most recently used first) and the Vulkan runtime and kernel choices (vulkan/tuning.tsv), and\n" +
+        "a cluster's: the link profiles idrak cluster calibrate fitted (cluster/link-*.txt) and the chunk and bucket sizes the\n" +
+        "collectives measured (cluster/tuning.txt), all under the cache folder unless the variables below move them. Each\n" +
+        "choice is shown with what it was measured on.\n\n" +
         "Options:\n" +
         "      --backend NAME  only cpu, cuda, vulkan or cluster\n" +
         "      --reset         delete the caches (or the --backend one): choices are measured again on next use\n\n" +
@@ -213,18 +214,26 @@ internal sealed class TuningShowCommand : Command
         }
     }
 
-    // A header (format, "device: …", "driver: …", "library: …"), then "Op variant a b c d e f = value" per choice.
+    // One section per identity, the most recently used first: a header (format, "device: …", "driver: …", "library: …"),
+    // then "Op variant a b c d e f = value" per choice (a file of the older format: one section).
     private static IEnumerable<Entry> ReadCuda(string path)
     {
         var lines = File.ReadAllLines(path);
-        string Header(string name) => lines.FirstOrDefault(l => l.StartsWith(name + ": ", StringComparison.Ordinal))?[(name.Length + 2)..] ?? "?";
-        string device = $"{Header("device")} (driver {Header("driver")}; {lines.FirstOrDefault() ?? "?"})";
-        foreach (string line in lines.Skip(4))
+        string device = "?";
+        for (int i = 0; i < lines.Length; i++)
         {
-            int equals = line.LastIndexOf(" = ", StringComparison.Ordinal);
+            if (lines[i].StartsWith("idrak-tuning ", StringComparison.Ordinal) && i + 3 < lines.Length && lines[i + 1].StartsWith("device: ", StringComparison.Ordinal)
+                && lines[i + 2].StartsWith("driver: ", StringComparison.Ordinal) && lines[i + 3].StartsWith("library: ", StringComparison.Ordinal))
+            {
+                device = $"{lines[i + 1]["device: ".Length..]} (driver {lines[i + 2]["driver: ".Length..]}; library {lines[i + 3]["library: ".Length..]}; {lines[i]})";
+                i += 3;
+                continue;
+            }
+
+            int equals = lines[i].LastIndexOf(" = ", StringComparison.Ordinal);
             if (equals > 0)
             {
-                yield return new Entry(device, line[..equals].Trim(), line[(equals + 3)..].Trim());
+                yield return new Entry(device, lines[i][..equals].Trim(), lines[i][(equals + 3)..].Trim());
             }
         }
     }

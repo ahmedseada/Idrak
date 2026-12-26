@@ -48,8 +48,11 @@ internal static class CpuChoices
     // A round's run of a candidate at least this long (its calls repeated, every candidate the same number of times).
     private const double SampleMs = 0.05;
 
-    /// <summary>The variants (codes, builds) a group keeps: the most recently measured.</summary>
-    internal const int MostVariants = 4;
+    /// <summary>
+    /// The variants (codes, builds) a group keeps, the most recently measured (<see cref="ComputeResources.TuningBuildsKept"/>,
+    /// IDRAK_TUNING_KEEP: 4 by default).
+    /// </summary>
+    internal static int MostVariants => ComputeResources.TuningBuildsKept;
 
     private static readonly ConcurrentDictionary<string, string> s_kept = new(StringComparer.Ordinal);
     private static readonly Lock s_gate = new();

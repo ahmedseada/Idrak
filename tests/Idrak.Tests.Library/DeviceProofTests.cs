@@ -399,6 +399,62 @@ internal abstract partial class Tests
         }
     }
 
+    // A device's proof records of builds run in turn are kept side by side (ProofRecords): each build reads its own, the pick
+    // the one used last; past ComputeResources.TuningBuildsKept the least recently used is left out; a file of the older
+    // format (one record) is read and written again as this format's.
+    internal static void ProofRecordsKeptPerBuild(Device device)
+    {
+        CpuOnly(device);
+        string folder = Directory.CreateTempSubdirectory("idrak-proof-builds-").FullName;
+        int bound = ComputeResources.TuningBuildsKept;
+        try
+        {
+            WithEnvironment(new Dictionary<string, string?> { ["IDRAK_TUNING_CACHE"] = folder }, () =>
+            {
+                var kind = new PickKind();
+                var on = new Device(kind, new StepFound(new StepBackend(1, "build a"), 0));
+                kind.Found = [on];
+                StepBackend[] builds = [new(1, "build a"), new(1, "build b"), new(1, "build c")];
+                string stepType = ModelStep.Types(CpuBackend.Instance, DeviceProof.OpenTypes).First().Name;
+                ProofReport Report(double decode) => new(on.ToString(), ProofDepth.Open,
+                [
+                    new ProvedCase("Copy", null, ProofOutcome.Agrees, null, null, null),
+                    new ProvedCase(ModelStep.Decode, stepType, ProofOutcome.Agrees, null, decode, 0.1) { Shape = "1x1000x1000" },
+                    new ProvedCase(ModelStep.Prompt, stepType, ProofOutcome.Agrees, null, 1.0, 10.0) { Shape = $"{ModelStep.PromptRows}x1000x1000" },
+                ], [], null, Recorded: false, 1);
+                double? Decode(ProofReport? report) => report?.Cases.FirstOrDefault(c => c.Operation == ModelStep.Decode)?.DeviceMs;
+
+                ProofRecords.Save(on, builds[0], Report(0.01));
+                ProofRecords.Save(on, builds[1], Report(0.02));
+                Check(ProofRecords.Steps(on)?.First(s => s.Operation == ModelStep.Decode).DeviceMs == 0.02, "the pick reads the record saved last");
+                Check(Decode(ProofRecords.Load(on, builds[0], ProofDepth.Open)) == 0.01 && Decode(ProofRecords.Load(on, builds[1], ProofDepth.Open)) == 0.02,
+                    "two builds saving in turn each read their own record");
+
+                ComputeResources.TuningBuildsKept = 2;
+                _ = ProofRecords.Load(on, builds[0], ProofDepth.Open);                // used now: the most recently used
+                ProofRecords.Save(on, builds[2], Report(0.03));
+                Check(ProofRecords.Load(on, builds[1], ProofDepth.Open) is null && Decode(ProofRecords.Load(on, builds[0], ProofDepth.Open)) == 0.01
+                      && Decode(ProofRecords.Load(on, builds[2], ProofDepth.Open)) == 0.03, "past the bound the least recently used is left out");
+
+                string path = Directory.GetFiles(Path.Combine(folder, "proof"), "*-open.txt").Single();
+                string text = System.IO.File.ReadAllText(path);
+                int second = text.IndexOf("idrak-proof 2", 1, StringComparison.Ordinal);
+                System.IO.File.WriteAllText(path, (second > 0 ? text[..second] : text).Replace("idrak-proof 2", "idrak-proof 1", StringComparison.Ordinal));
+                Check(Decode(ProofRecords.Load(on, builds[2], ProofDepth.Open)) == 0.03 && ProofRecords.Load(on, builds[0], ProofDepth.Open) is null,
+                    "a file of the older format (one record) is read");
+                ProofRecords.Save(on, builds[0], Report(0.04));
+                Check(!System.IO.File.ReadAllText(path).Contains("idrak-proof 1", StringComparison.Ordinal)
+                      && Decode(ProofRecords.Load(on, builds[2], ProofDepth.Open)) == 0.03 && Decode(ProofRecords.Load(on, builds[0], ProofDepth.Open)) == 0.04,
+                    "written again as this format's, its record kept beside the new one");
+            });
+        }
+        finally
+        {
+            ComputeResources.TuningBuildsKept = bound;
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     // The default's notices (DeviceProof.Fastest's CPU while a device is listed).
     private sealed class DefaultNotices(List<DeviceFailed> events) : ITelemetryHook
     {
@@ -445,8 +501,11 @@ internal abstract partial class Tests
     // Memory and copies as the minimal backend's, every stored type read, a stored product of its own (the host's, so its
     // results are the CPU's and a model step's proof runs), a small memory (the step's weight small), and a clock of its
     // own that reports `clockShare` of the host's time (faster or slower than the CPU as the test asks).
-    private sealed class StepBackend(double clockShare) : Backend, IMemoryReport, IDeviceTiming
+    private sealed class StepBackend(double clockShare, string? kernels = null) : Backend, IMemoryReport, IDeviceTiming
     {
+        // The build its records name (ProofRecords.Identity), as another build's kernels would: the test's, else its own.
+        public override string KernelsIdentity => kernels ?? base.KernelsIdentity;
+
         private readonly MemoryAccountant _memory = new(() => null, "step");
 
         public override BackendCapabilities Capabilities { get; } = CpuBackend.Instance.Capabilities;

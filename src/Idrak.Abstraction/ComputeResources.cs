@@ -235,6 +235,28 @@ public static class ComputeResources
     public static bool TuningGivesBack { get; set; } = Environment.GetEnvironmentVariable("IDRAK_TUNE_GIVE_BACK") is not ("0" or "false");
 
     /// <summary>
+    /// The builds whose measured choices a device's tuning file keeps side by side, the least recently used left out first:
+    /// CUDA's and HIP's files (one identity a section: the device, driver and library build), the kernel choices in
+    /// Vulkan's file (one generator fingerprint each; IDRAK_VULKAN_TUNING_KEEP over this), and the CPU's choices (the
+    /// variants of each shape). Two builds run in turn on one machine (an installed tool and an app at another commit, two
+    /// development builds) each keep their own rather than wiping the other's. 4 by default: the installed tool, an app and
+    /// two builds under development, while a file of a large model's choices stays small to read at each start. At least 1;
+    /// IDRAK_TUNING_KEEP sets it.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Fewer than 1.</exception>
+    public static int TuningBuildsKept
+    {
+        get => s_tuningBuildsKept;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            s_tuningBuildsKept = value;
+        }
+    }
+
+    private static int s_tuningBuildsKept = EnvironmentInt("IDRAK_TUNING_KEEP") is { } kept and >= 1 ? kept : 4;
+
+    /// <summary>
     /// The bytes the CPU pool's frees (a released model's sizes nobody holds, the sizes idle for <see cref="CpuPoolIdle"/>,
     /// <see cref="ReleaseCachedMemory"/>) add up to before the runtime's heap is compacted, a second after, so the memory goes
     /// back to the system (a full, compacting collection: every thread waits while it runs) rather than staying with the

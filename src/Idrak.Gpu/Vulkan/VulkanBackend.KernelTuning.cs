@@ -1432,10 +1432,11 @@ internal sealed unsafe partial class VulkanBackend
     internal static string GeneratorDigest => s_generatorDigest.Value;
 
     /// <summary>
-    /// The generator fingerprints whose kernel choices a device keeps in the shared cache file (IDRAK_VULKAN_TUNING_KEEP, 4
-    /// by default; at least 1, the running build's): the newest, by their latest line.
+    /// The generator fingerprints whose kernel choices a device keeps in the shared cache file (IDRAK_VULKAN_TUNING_KEEP,
+    /// else <see cref="ComputeResources.TuningBuildsKept"/>, 4 by default; at least 1, the running build's): the newest, by
+    /// their latest line.
     /// </summary>
-    internal static int KeptBuilds => PositiveSetting("IDRAK_VULKAN_TUNING_KEEP") ?? 4;
+    internal static int KeptBuilds => PositiveSetting("IDRAK_VULKAN_TUNING_KEEP") ?? ComputeResources.TuningBuildsKept;
 
     // The generator fingerprint a kernel choice's line names after `base` (16 hex digits after a "g"), or "" for a line
     // written before fingerprints were named.

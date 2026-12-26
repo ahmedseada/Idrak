@@ -35,7 +35,7 @@ internal abstract partial class Tests
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: a clock that rises part way through a measurement does not move the choice (ratios of pairs with the formula's choice), and the warm-up stops soon on a settled GPU, waits out a clock ramp and is bounded", GemvSelection),
         ("tuning: a device's warm-up (TuneTiming.DeviceWarm: windows of 50 ms agreeing within 2 %, at least two, at most 2 s) waits out a clock that holds part way up its ramp and then rises (an APU's after idling), which a measurement's own settle (25 ms of 5 ms windows within 3 %) takes for settled; it stops after two windows on a steady clock and at its cap on one that never settles", TuningDeviceWarm),
-        ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
+        ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs; drivers and builds run in turn each keep their own section (the most recently used first, the least recently used left out past ComputeResources.TuningBuildsKept), and a file of the older format is read and written again", TuningCacheFile),
         ("tuning: a tie a process left open in the cache file (OpenTies) is re-opened by CUDA and Vulkan at its choice's first use, no new measurement, its winner standing, each re-opening counted in the file at once; after OpenTies.Reopenings processes that re-opened it without deciding it is dropped, its winner kept; a tie no process asks is carried once a process and dropped at the save of the OpenTies.Carryings-th in a row, its winner kept", OpenTiesResumed),
         ("tuning: CUDA's prompt gate/up pair is keyed by its products' lane without the launch bit, so a tie on the products' launch (the 6001 key: dependent or launched after the kernel before it), whichever way it stands or is re-timed, keeps the pair's key and a later process measures nothing for the pair inside its passes", PromptPairKeyedWithoutLaunch),
         ("tuning: a prompt's tie re-timed by its uses' segments that no use asks through a whole prompt pass after it was opened or last asked is settled on its standing winner (saved, no open line left for a later process), one asked outside a prompt pass is not; a prompt pass is the first at its count of positions after a pass of another count (PassSpread.FirstAt: not clean, no sample of the passes' spread)", PromptTieSettledUnasked),
@@ -2566,11 +2566,49 @@ internal abstract partial class Tests
             stillOpen.Clear();
             Check(TuningCache.Load(path, identity, stillOpen)[tieKey] == 36 && stillOpen.Count == 0, "a tie carried out: its open line gone, its winner kept");
 
-            // A driver update: the old file is ignored and rewritten with the new identity only.
+            // A driver update: another identity, which reads none of the old driver's choices and keeps its own section beside
+            // them, each read by its own identity.
+            int first = TuningCache.Load(path, identity).Count;
             var updated = identity with { Driver = "CUDA 13010; 590.10" };
-            Check(TuningCache.Load(path, updated).Count == 0, "after a driver update nothing is kept");
-            Check(TuningCache.Save(path, updated, new Dictionary<TuneKey, int> { [new TuneKey(TuneOp.FloatTile, 0, 180, 1024, 1024)] = 64 }), "rewritten");
-            Check(TuningCache.Load(path, updated).Count == 1 && TuningCache.Load(path, identity).Count == 0, "only the new driver's choices remain");
+            Check(TuningCache.Load(path, updated).Count == 0, "after a driver update none of the old driver's choices are read");
+            Check(TuningCache.Save(path, updated, new Dictionary<TuneKey, int> { [new TuneKey(TuneOp.FloatTile, 0, 180, 1024, 1024)] = 64 }), "saved beside them");
+            Check(TuningCache.Load(path, updated).Count == 1 && TuningCache.Load(path, identity).Count == first, "each identity keeps its own choices");
+
+            // Builds run in turn: each saves into its own section and keeps its choices; past ComputeResources.TuningBuildsKept
+            // the least recently used (a load counts as a use) is left out.
+            var builds = Enumerable.Range(0, 3).Select(i => identity with { Library = $"0.1.{8 + i}+build{i}; kernels {i:x16}" }).ToArray();
+            var a = new TuneKey(TuneOp.DecodeSplits, 2, 16, 2048, 128);
+            Check(TuningCache.Save(path, builds[0], new Dictionary<TuneKey, int> { [a] = 4 }) && TuningCache.Save(path, builds[1], new Dictionary<TuneKey, int> { [a] = 8 })
+                  && TuningCache.Save(path, builds[0], new Dictionary<TuneKey, int> { [tieKey] = 20 })
+                  && TuningCache.Load(path, builds[0]) is { Count: 2 } zero && zero[a] == 4 && TuningCache.Load(path, builds[1]) is { Count: 1 } one && one[a] == 8,
+                "two builds saving in turn each keep their choices");
+            int bound = ComputeResources.TuningBuildsKept;
+            try
+            {
+                ComputeResources.TuningBuildsKept = 2;
+                Check(TuningCache.Load(path, updated).Count == 1 && TuningCache.Save(path, builds[2], new Dictionary<TuneKey, int> { [a] = 16 })
+                      && TuningCache.Load(path, builds[2]).Count == 1 && TuningCache.Load(path, updated).Count == 1
+                      && TuningCache.Load(path, builds[0]).Count == 0 && TuningCache.Load(path, builds[1]).Count == 0 && TuningCache.Load(path, identity).Count == 0,
+                    "past the bound the least recently used are left out, the two used last kept");
+                string text2 = File.ReadAllText(path);
+                Check(text2.Split('\n').Count(l => l.StartsWith("idrak-tuning ", StringComparison.Ordinal)) == 2
+                      && text2.IndexOf("CUDA 13010", StringComparison.Ordinal) < text2.IndexOf("build2", StringComparison.Ordinal),
+                    "two sections, the one used last first");
+            }
+            finally
+            {
+                ComputeResources.TuningBuildsKept = bound;
+            }
+
+            // A file of the older format (one identity alone) is read, and written again as this format's beside another.
+            string older = Path.Combine(folder, "older", TuningCache.FileName(identity.Device));
+            Directory.CreateDirectory(Path.GetDirectoryName(older)!);
+            File.WriteAllText(older, TuningCache.Serialize(identity, entries).Replace($"idrak-tuning {TuningCache.FormatVersion}", "idrak-tuning 5", StringComparison.Ordinal));
+            Check(TuningCache.Load(older, identity) is { } fromOlder && fromOlder.Count == entries.Count && entries.All(e => fromOlder[e.Key] == e.Value),
+                "a file of the older format is read");
+            Check(TuningCache.Save(older, updated, new Dictionary<TuneKey, int> { [a] = 2 }) && !File.ReadAllText(older).Contains("idrak-tuning 5", StringComparison.Ordinal)
+                  && TuningCache.Load(older, identity).Count == entries.Count && TuningCache.Load(older, updated).Count == 1,
+                "written again as this format's, its choices kept beside the new identity's");
             Check(!Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp").Any(), "no temporary file left");
         }
         finally

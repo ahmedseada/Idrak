@@ -661,10 +661,72 @@ public static class DeviceProof
     }
 }
 
-// The proof's records: one text file a device under the cache folder's tuning/proof.
+// The proof's records: one text file a device and depth under the cache folder's tuning/proof, one record a build in it
+// (its identity: the device, driver and kernels, Identity), the most recently used first, at most
+// ComputeResources.TuningBuildsKept: builds run in turn each keep their own proof rather than proving again over the other's.
 internal static class ProofRecords
 {
-    private const string Header = "idrak-proof 1";
+    // A record's first line: this format's (records side by side), or the older one's (a file of one record, read the same).
+    private const string Header = "idrak-proof 2", OlderHeader = "idrak-proof 1";
+
+    // The records of a file's lines in their order (the most recently used first): each from its first line to the next's.
+    private static List<(int Start, int End)> Records(string[] lines)
+    {
+        var starts = new List<int>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i] is Header or OlderHeader)
+            {
+                starts.Add(i);
+            }
+        }
+
+        var records = new List<(int Start, int End)>(starts.Count);
+        for (int i = 0; i < starts.Count; i++)
+        {
+            records.Add((starts[i], i + 1 < starts.Count ? starts[i + 1] : lines.Length));
+        }
+
+        return records;
+    }
+
+    // Whether a record names `device` and `driver` (and, where given, `kernels` and `depth`), a case or its refusal after them.
+    private static bool Names(string[] lines, (int Start, int End) record, string device, string driver, string? kernels = null, ProofDepth? depth = null) =>
+        record.End - record.Start >= 6 && lines[record.Start + 1] == "device: " + device && lines[record.Start + 2] == "driver: " + driver
+        && (kernels is null || lines[record.Start + 3] == "kernels: " + kernels) && (depth is null || lines[record.Start + 4] == "depth: " + depth);
+
+    // The most recently used record of `device` and its driver in the file of `depth`: the lines and the record, or null.
+    private static (string[] Lines, (int Start, int End) Record)? Latest(Device device, ProofDepth depth)
+    {
+        if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+        {
+            return null;
+        }
+
+        var lines = System.IO.File.ReadAllLines(path);
+        foreach (var record in Records(lines))
+        {
+            if (Names(lines, record, Who(device), device.Found.Driver ?? ""))
+            {
+                return (lines, record);
+            }
+        }
+
+        return null;
+    }
+
+    // A record's lines from its first, its first line this format's.
+    private static void AppendRecord(StringBuilder text, string[] lines, (int Start, int End) record)
+    {
+        text.Append(Header).Append('\n');
+        for (int i = record.Start + 1; i < record.End; i++)
+        {
+            if (lines[i].Length > 0)
+            {
+                text.Append(lines[i]).Append('\n');
+            }
+        }
+    }
 
     // The folder, or null when IDRAK_TUNING_CACHE turns the cache off (a path it names holds a proof folder).
     internal static string? Folder()
@@ -715,38 +777,35 @@ internal static class ProofRecords
         return Path.Combine(folder, name + ".txt");
     }
 
-    // The model step's cases of the device's record (its open proof's, else its full one's), read without opening the
-    // device: the record's device and driver lines this device's, and its step whole (ModelStep.Score: each step type's
-    // decoding and prompt products agreeing, timed on both sides, at their shapes); null where there is no such record or
-    // the device was refused.
+    // The model step's cases of the device's record (its open proof's, else its full one's; the most recently used of its
+    // device and driver), read without opening the device: its step whole (ModelStep.Score: each step type's decoding and
+    // prompt products agreeing, timed on both sides, at their shapes); null where there is no such record or it refused
+    // the device.
     internal static IReadOnlyList<ProvedCase>? Steps(Device device)
     {
         foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
         {
             try
             {
-                if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+                if (Latest(device, depth) is not { } latest)
                 {
                     continue;
                 }
 
-                var lines = System.IO.File.ReadAllLines(path);
-                if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + Who(device) || lines[2] != "driver: " + (device.Found.Driver ?? "")
-                    || lines.Any(l => l.StartsWith("refused: ", StringComparison.Ordinal)))
-                {
-                    continue;
-                }
+                var (lines, record) = latest;
 
                 var steps = new List<ProvedCase>();
-                foreach (var line in lines)
+                bool refused = false;
+                for (int i = record.Start + 5; i < record.End; i++)
                 {
-                    if (Case(line.Split('\t')) is { Operation: ModelStep.Decode or ModelStep.Prompt } step)
+                    refused |= lines[i].StartsWith("refused: ", StringComparison.Ordinal);
+                    if (Case(lines[i].Split('\t')) is { Operation: ModelStep.Decode or ModelStep.Prompt } step)
                     {
                         steps.Add(step);
                     }
                 }
 
-                if (ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null)
+                if (!refused && ModelStep.Score(steps, cpu: false) is not null && ModelStep.Score(steps, cpu: true) is not null)
                 {
                     return steps;
                 }
@@ -762,28 +821,27 @@ internal static class ProofRecords
         return null;
     }
 
-    // Why the device's record (its open proof's, else its full one's; its device and driver lines this device's) refused
-    // the whole device, or null where none did (or there is no such record).
+    // Why the device's record (its open proof's, else its full one's; the most recently used of its device and driver)
+    // refused the whole device, or null where none did (or there is no such record).
     internal static string? Refusal(Device device)
     {
         foreach (var depth in (ReadOnlySpan<ProofDepth>)[ProofDepth.Open, ProofDepth.Full])
         {
             try
             {
-                if (File(device, depth) is not { } path || !System.IO.File.Exists(path))
+                if (Latest(device, depth) is not { } latest)
                 {
                     continue;
                 }
 
-                var lines = System.IO.File.ReadAllLines(path);
-                if (lines.Length < 3 || lines[0] != Header || lines[1] != "device: " + Who(device) || lines[2] != "driver: " + (device.Found.Driver ?? ""))
-                {
-                    continue;
-                }
+                var (lines, record) = latest;
 
-                if (lines.FirstOrDefault(l => l.StartsWith("refused: ", StringComparison.Ordinal)) is { } refused)
+                for (int i = record.Start + 5; i < record.End; i++)
                 {
-                    return refused["refused: ".Length..];
+                    if (lines[i].StartsWith("refused: ", StringComparison.Ordinal))
+                    {
+                        return lines[i]["refused: ".Length..];
+                    }
                 }
             }
             catch (IOException)
@@ -871,6 +929,8 @@ internal static class ProofRecords
         }
     }
 
+    // The record of this build of the device (Identity) at `depth`, or null; read behind another build's, it is moved first
+    // (used now), so a save leaves out the least recently used.
     internal static ProofReport? Load(Device device, Backend backend, ProofDepth depth)
     {
         try
@@ -882,18 +942,25 @@ internal static class ProofRecords
 
             var (who, driver, kernels) = Identity(device, backend);
             var lines = System.IO.File.ReadAllLines(path);
-            if (lines.Length < 6 || lines[0] != Header || lines[1] != "device: " + who || lines[2] != "driver: " + driver || lines[3] != "kernels: " + kernels
-                || lines[4] != "depth: " + depth)
+            var records = Records(lines);
+            int at = records.FindIndex(r => Names(lines, r, who, driver, kernels, depth));
+            if (at < 0)
             {
                 return null;
             }
 
-            string? refused = lines[5].StartsWith("refused: ", StringComparison.Ordinal) ? lines[5]["refused: ".Length..] : null;
+            var (start, end) = records[at];
+            string? refused = lines[start + 5].StartsWith("refused: ", StringComparison.Ordinal) ? lines[start + 5]["refused: ".Length..] : null;
             var cases = new List<ProvedCase>();
             var paths = new List<string>();
-            foreach (var line in lines.Skip(refused is null ? 5 : 6))
+            for (int i = start + (refused is null ? 5 : 6); i < end; i++)
             {
-                var parts = line.Split('\t');
+                if (lines[i].Length == 0)
+                {
+                    continue;
+                }
+
+                var parts = lines[i].Split('\t');
                 if (parts is ["path", { } kernelPath])
                 {
                     paths.Add(kernelPath);
@@ -906,6 +973,11 @@ internal static class ProofRecords
                 }
 
                 cases.Add(proved);
+            }
+
+            if (at > 0)
+            {
+                Rewrite(path, (who, driver, kernels), depth, null);
             }
 
             return new ProofReport(device.ToString(), depth, cases, [], refused, Recorded: true, 0) { Paths = paths };
@@ -952,11 +1024,7 @@ internal static class ProofRecords
                 text.Append("path\t").Append(Line(kernelPath)).Append('\n');
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using var held = TuningFiles.Lock(path);
-            string temporary = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + ".tmp";
-            System.IO.File.WriteAllText(temporary, text.ToString());
-            System.IO.File.Move(temporary, path, overwrite: true);
+            Rewrite(path, (who, driver, kernels), report.Depth, text.ToString());
         }
         catch (IOException)
         {
@@ -965,6 +1033,45 @@ internal static class ProofRecords
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    // The file with this build's record first (`ours`, or the one it holds where null), the other builds' after it in
+    // their order, at most ComputeResources.TuningBuildsKept in all: read and written under the file's lock across
+    // processes, moved into place (a reader never sees half a file).
+    private static void Rewrite(string path, (string Device, string Driver, string Kernels) identity, ProofDepth depth, string? ours)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var held = TuningFiles.Lock(path);
+        var lines = System.IO.File.Exists(path) ? System.IO.File.ReadAllLines(path) : [];
+        var records = Records(lines);
+        int at = records.FindIndex(r => Names(lines, r, identity.Device, identity.Driver, identity.Kernels, depth));
+        var text = new StringBuilder();
+        if (ours is not null)
+        {
+            text.Append(ours);
+        }
+        else if (at >= 0)
+        {
+            AppendRecord(text, lines, records[at]);
+        }
+        else
+        {
+            return;
+        }
+
+        int room = ComputeResources.TuningBuildsKept - 1;
+        for (int i = 0; i < records.Count && room > 0; i++)
+        {
+            if (i != at)
+            {
+                AppendRecord(text, lines, records[i]);
+                room--;
+            }
+        }
+
+        string temporary = path + "." + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + ".tmp";
+        System.IO.File.WriteAllText(temporary, text.ToString());
+        System.IO.File.Move(temporary, path, overwrite: true);
     }
 
     private static string Ms(double? ms) => ms is { } value ? value.ToString("R", CultureInfo.InvariantCulture) : "-";
