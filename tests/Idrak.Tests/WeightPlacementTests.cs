@@ -18,11 +18,12 @@ internal abstract partial class DesktopTests : Tests
         ("offload telemetry: the counts add up, a snapshot's difference is what crossed since, the line and the JSON give per-token figures", OffloadTrafficCounts),
         ("offload telemetry: staging a layer's offloaded weights allocates nothing once warm (its storages found once, the forward's scope pooled), the weights staged on every pass and the next layer prefetched", StagingAllocatesNothing),
         ("offload telemetry: a device whose placement chose to read its layers in system memory in place for a decoding step (WeightPlan.Staged false) reads them there in a pass of its few-row products' rows (no staging, counted as read over the bus) and stages them in a longer pass, and one that chose it for a prompt's pass (PromptStaged false) the other way round; staged again once it chooses staging", InPlaceForFewRows),
-        ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement and a \"bus\" object", SplitTrafficCounted),
+        ("offload telemetry: a split model's activations are counted at each crossing (both ways, a step's positions × width × 4 bytes), no weight crosses; idrak run -v -j prints the placement, what it was decided from, and a \"bus\" object", SplitTrafficCounted),
     ];
 
     private static readonly (string Name, Action<Device> Run)[] WeightPlacementGroup =
     [
+        ("weight placement: a device layer's key/value cache is counted as the run is to hold it (a layout asked: its own bytes; auto: float16 where the layers' stored types pass the gate and the device holds float16 caches, float32 for float32 matrices), and said", CacheCountedAsHeld),
         ("weight placement: device, split, stream and auto plan from the request (the layers the free memory holds beside the fixed weights, the working memory and each layer's cache; the user's count; stream refused where the device cannot and the model does not fit; auto keeps a model that fits on the device); device layers parse", PlacementPlans),
         ("weight placement: layers follow the free memory at step boundaries (more on the device when it frees, fewer under pressure, a user's count kept), their weights and caches moved, the run going on with the all-CPU logits; FollowMemory off keeps them", LayersFollowMemory),
         ("weight placement: a type's reading is measured on the model's own type as stored, once per device and type, kept in the type's plan of the device (the CPU's slot, CUDA's plan of each device); the request counts a checkpoint's layers as stored, a type at a time", PlacementReadsTypes),
@@ -48,6 +49,34 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    private static void CacheCountedAsHeld(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(CacheCountedAsHeld)))
+        {
+            return;
+        }
+
+        var spec = TinyLlamaSpec();
+        const int context = 64;
+        long Each(KeyValueFormat format) => Idrak.Diagnostics.ModelMemory.KeyValueCacheBytes(spec, context, KeyValueLayouts.For(format)) / spec.Layers;
+        var quantized = new WeightPlacementRequest(Device.Cpu, spec.Layers, LayerBytes: 100, FixedBytes: 50, LayerCacheBytes: 0, WorkingBytes: 40, AvailableBytes: 1L << 40,
+            DeviceLayers: null, CanStream: false, Stored: [new StoredLayerWeights(Idrak.Types.Q4_K.Type, 100)]);
+        var floats = quantized with { Stored = [new StoredLayerWeights(Idrak.Types.Q4_K.Type, 60), new StoredLayerWeights(Idrak.Abstraction.Types.F32.Type, 40)] };
+        var uncounted = quantized with { Stored = null };
+        var auto = KeyValueLayouts.For(KeyValueFormat.Auto);
+        var (asked32, said32) = AutoWeights.LayerCache(spec, context, quantized, KeyValueLayouts.For(KeyValueFormat.Float32));
+        var (asked16, _) = AutoWeights.LayerCache(spec, context, floats, KeyValueLayouts.For(KeyValueFormat.Float16));
+        var (half, saidHalf) = AutoWeights.LayerCache(spec, context, quantized, auto);
+        var (full, saidFull) = AutoWeights.LayerCache(spec, context, floats, auto);
+        var (unknown, _) = AutoWeights.LayerCache(spec, context, uncounted, auto);
+        Check(asked32 == Each(KeyValueFormat.Float32) && said32 == "float32" && asked16 == Each(KeyValueFormat.Float16) && Each(KeyValueFormat.Float16) * 2 == Each(KeyValueFormat.Float32),
+            $"a layout asked: its own bytes ({asked32}, {asked16} of {Each(KeyValueFormat.Float32)}, {Each(KeyValueFormat.Float16)})");
+        Check(half == Each(KeyValueFormat.Float16) && saidHalf == "float16, the gate's choice foreseen" && full == Each(KeyValueFormat.Float32)
+              && saidFull == "float32, the gate's choice foreseen" && unknown == Each(KeyValueFormat.Float32),
+            $"auto on the CPU (which holds float16 caches): q4_k layers {half} ({saidHalf}), with float32 matrices {full} ({saidFull}), uncounted {unknown}");
+    }
+
     private static void SplitTrafficCounted(Device device)
     {
         int dim = TinyLlamaSpec().Dim;
@@ -60,6 +89,11 @@ internal abstract partial class DesktopTests : Tests
             long expected = 2L * (4 + 3) * dim * sizeof(float);          // to the CPU and back, at every position
             Check(model.DeviceLayersNow == 1 && crossed is { StagedBytes: 0, PrefetchedBytes: 0, MappedBytes: 0, BoundaryCrossings: 8 } && crossed.BoundaryBytes == expected,
                 $"{split}: activations only, {expected} bytes in 8 crossings ({crossed.Describe(4)})");
+            string said = model.Placement?.ToString() ?? "";
+            Check(model.Placement?.Inputs is { } inputs && said.EndsWith($"[from {inputs}]", StringComparison.Ordinal) && inputs.Contains(" free (", StringComparison.Ordinal)
+                  && inputs.Contains("key/value caches ", StringComparison.Ordinal) && inputs.Contains("working ", StringComparison.Ordinal)
+                  && inputs.Contains("a prompt's pass ", StringComparison.Ordinal) && inputs.Contains("the host's room ", StringComparison.Ordinal),
+                $"{split}: the placement says what it was decided from: {said}");
         }
 
         var (code, text, error) = RunIdrakOn(device, null, "run", CliModel, "Hello", "--max-tokens", "3", "--temperature", "0", "-j", "-v", "--device-layers", "1");
@@ -72,7 +106,8 @@ internal abstract partial class DesktopTests : Tests
         }
         else
         {
-            Check((long)bus!["boundary_bytes"]! > 0 && (long)bus["boundary_crossings"]! % 2 == 0 && error.Contains("placement auto: 1 of 2 layers on", StringComparison.Ordinal),
+            Check((long)bus!["boundary_bytes"]! > 0 && (long)bus["boundary_crossings"]! % 2 == 0 && error.Contains("placement auto: 1 of 2 layers on", StringComparison.Ordinal)
+                  && error.Contains("[from ", StringComparison.Ordinal),
                 $"{device}: the split said and its activations counted: {bus} {error}");
         }
     }

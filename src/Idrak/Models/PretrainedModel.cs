@@ -244,6 +244,14 @@ public sealed record PretrainedOptions
     /// </summary>
     public int? AutoWeightsContext { get; init; }
 
+    /// <summary>
+    /// The key/value cache layout the weight placement counts a device layer's cache in (the layout the run is to generate
+    /// with): null takes <see cref="Idrak.Abstraction.Generation.KeyValueLayouts.DefaultLayout"/> (IDRAK_KV_CACHE_TYPE, else
+    /// auto: the precision gate's choice, foreseen from the layers' stored types and the device, float16 where it would
+    /// take it).
+    /// </summary>
+    public Idrak.Abstraction.Generation.IKeyValueLayout? AutoWeightsCacheLayout { get; init; }
+
     /// <summary>The share of the weights' bytes the placements keep free beside the working memory (<see cref="Models.AutoWeights.DefaultHeadroom"/>, 0.1, by default).</summary>
     public double AutoWeightsHeadroom { get; init; } = Models.AutoWeights.DefaultHeadroom;
 
@@ -660,10 +668,13 @@ public sealed class PretrainedModel : IDisposable
             int context = loadContext;
             var request = AutoWeights.PlacementRequest(spec, context, placementTarget, options.AutoWeightsBudget ?? placementTarget.Backend.AvailableMemory(),
                 options.DeviceLayers ?? WeightPlacements.DefaultDeviceLayers, options.AutoWeightsHeadroom, reader, held);
+            // A device layer's cache as the run is to hold it (the layout it generates with; auto: the gate's choice foreseen).
+            var (layerCache, cacheSaid) = AutoWeights.LayerCache(spec, context, request, options.AutoWeightsCacheLayout ?? Idrak.Abstraction.Generation.KeyValueLayouts.DefaultLayout);
             request = request with
             {
                 Staging = options.StageOffloadedWeights ?? WeightPlacements.DefaultStaging,
                 PromptRows = options.PlacementPromptRows ?? WeightPlacements.DefaultPromptRows,
+                LayerCacheBytes = layerCache,
             };
             long wholeLayerBytes = request.LayerBytes;                     // every expert's, as held
             if (expertPlan is { Offload: true } && expertRequest is not null)
@@ -680,6 +691,8 @@ public sealed class PretrainedModel : IDisposable
             }
 
             plan = placement.Place(request);
+            // What it was decided from, said on its line (the free memory then, the reserve, the weights, caches and working memory).
+            plan = plan with { Inputs = AutoWeights.PlacementInputs(spec, request, options.AutoWeightsBudget is not null, cacheSaid) };
             placedRequest = request;
             if (plan.Split && architecture is INetworkBuildingArchitecture)
             {
@@ -702,7 +715,13 @@ public sealed class PretrainedModel : IDisposable
                     : ((long)(spec.Layers - layers) * spec.Experts + (long)layers * (spec.Experts - deviceExperts)) * expertRequest.ExpertLayers / Math.Max(1, spec.Layers);
                 long HostCopies(int layers, int deviceExperts) => (spec.Layers - layers) * layerCopy + HostExperts(layers, deviceExperts) * expertCopy;
                 double share = placementTarget.Backend.DeviceCommitShare;
-                long room = Math.Max(0, Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable() - Idrak.Abstraction.Devices.Cpu.CpuBackend.HostReserve(0));
+                long hostAvailable = Idrak.Abstraction.Devices.Cpu.CpuBackend.HostAvailable(), hostReserve = Idrak.Abstraction.Devices.Cpu.CpuBackend.HostReserve(0);
+                long room = Math.Max(0, hostAvailable - hostReserve);
+                plan = plan with
+                {
+                    Inputs = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{plan.Inputs}; the host's room {AutoWeights.Gigabytes(room)} ({AutoWeights.Gigabytes(hostAvailable)} available less a reserve of {AutoWeights.Gigabytes(hostReserve)}), charged {share:0.##} of the device's bytes"),
+                };
                 var fit = AutoWeights.FitHost(room, share, DeviceBytes, HostCopies, plan.DeviceLayers, experts0, layersMayMove, expertsMayMove && expertRequest is not null);
                 if (fit is not { } kept)
                 {

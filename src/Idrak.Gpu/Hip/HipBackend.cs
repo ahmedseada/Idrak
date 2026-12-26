@@ -818,6 +818,8 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
         }, () => GiveToDriver(pointer, CommitProbeBytes));
     }
 
+    long? IMemoryReport.ReportReserve() => MemoryReserve;
+
     long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();

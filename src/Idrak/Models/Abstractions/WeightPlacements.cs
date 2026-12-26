@@ -118,8 +118,14 @@ public sealed record WeightPlan(string Placement, int DeviceLayers, int Layers, 
     /// <summary>Whether some layers are computed by the CPU.</summary>
     public bool Split => !Stream && DeviceLayers < Layers;
 
+    /// <summary>
+    /// What the placement was decided from (the free memory then, the device's reserve, the weights, the caches, the
+    /// working memory with a prompt's pass), said after the reason; null where the load did not say.
+    /// </summary>
+    public string? Inputs { get; init; }
+
     /// <summary>"split: 20 of 32 layers on cuda:0, 12 on the CPU (…)".</summary>
-    public override string ToString() => $"{Placement}: {Reason}";
+    public override string ToString() => Inputs is null ? $"{Placement}: {Reason}" : $"{Placement}: {Reason} [from {Inputs}]";
 }
 
 /// <summary>A weight placement (<see cref="WeightPlacements"/>): how a decoder's layers are shared between the device and the CPU.</summary>

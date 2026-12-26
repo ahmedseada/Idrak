@@ -2631,6 +2631,12 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     public long? FreeMemory() => _memoryReport?.ReportFreeMemory();
 
     /// <summary>
+    /// Bytes of device memory this device keeps free (its reserve, which <see cref="AvailableMemory"/> leaves out), or null
+    /// when it keeps none it can tell. Read from <see cref="IMemoryReport"/>.
+    /// </summary>
+    public long? ReservedMemory() => _memoryReport?.ReportReserve();
+
+    /// <summary>
     /// The share of each byte of this device's memory the host's commit is charged with (<see cref="ComputeResources.DeviceCommitShare"/>
     /// where set): measured once a process at its first ask (<see cref="MeasureCommitShare"/>) and kept. 0 for a device whose
     /// memory is the host's own (the CPU's tensors are counted as the host's) or that measures none.

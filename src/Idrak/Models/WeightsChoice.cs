@@ -54,6 +54,90 @@ public static class AutoWeights
         2L * spec.Vocabulary * sizeof(float) + PassBytes(spec, Generation.TextGenerator.LeastPiece(null)) + (long)(Math.Max(0, headroom) * Math.Max(0, weightBytes));
 
     /// <summary>
+    /// One device layer's key/value cache of <paramref name="context"/> positions as the run is to hold it in
+    /// <paramref name="layout"/> (<see cref="WeightPlacementRequest.LayerCacheBytes"/>), and how it is said: the precision
+    /// gate's choice (<see cref="Idrak.Abstraction.Generation.KeyValueFormat.Auto"/>) foreseen from the request's stored types
+    /// and its device, as the attention layers make it once built: float16 where every stored type of a layer's matrices
+    /// (the key and value projections among them) passes the gate's float16 rounding and the device holds float16 caches of
+    /// the model's head size, else float32 (a layer with float32 matrices, or one not counted from its checkpoint).
+    /// </summary>
+    public static (long Bytes, string Said) LayerCache(DecoderSpec spec, int context, WeightPlacementRequest request,
+        Idrak.Abstraction.Generation.IKeyValueLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(layout);
+        var auto = Idrak.Abstraction.Generation.KeyValueLayouts.For(Idrak.Abstraction.Generation.KeyValueFormat.Auto);
+        var held = layout;
+        if (ReferenceEquals(layout, auto))
+        {
+            var backend = request.Device.Backend;
+            var rounding = new Idrak.Abstraction.Devices.XRounding(Idrak.Abstraction.Devices.XForm.Float16, 1);
+            bool gate = request.Stored is { Count: > 0 } stored && stored.All(s => s.Type.Native != NativeKind.Float32
+                && Idrak.Abstraction.Devices.ProductPrecision.Passes(s.Type.Description, rounding));
+            bool holds = backend.SupportsHalfKeyValues(spec.HeadDim) || backend.ChoosesStoredHalfKeyValues && spec.HeadDim % 2 == 0
+                && backend.StoredKeyValueRefusal(Idrak.Abstraction.Types.F16.Type.ForRow(spec.HeadDim), spec.HeadDim, 0) is null;
+            held = Idrak.Abstraction.Generation.KeyValueLayouts.For(gate && holds ? Idrak.Abstraction.Generation.KeyValueFormat.Float16
+                : Idrak.Abstraction.Generation.KeyValueFormat.Float32);
+        }
+
+        long bytes = Idrak.Diagnostics.ModelMemory.KeyValueCacheBytes(spec, Math.Max(1, context), held) / Math.Max(1, spec.Layers);
+        string name = Idrak.Abstraction.Generation.KeyValueLayouts.NameOf(held);
+        return (bytes, ReferenceEquals(layout, auto) ? $"{name}, the gate's choice foreseen" : name);
+    }
+
+    /// <summary>
+    /// What a placement of <paramref name="spec"/> was decided from, for people (<see cref="WeightPlan.Inputs"/>): the free
+    /// memory of <paramref name="request"/> (the device's driver's free figure, its pool's cache, its reserve and the user's
+    /// limit beside it), the weights (those every placement keeps on the device and a layer's), the key/value caches, and
+    /// the working memory (a step's scores, a prompt's pass at its least piece, the linear layers' state and the headroom).
+    /// </summary>
+    public static string PlacementInputs(DecoderSpec spec, WeightPlacementRequest request, bool budgetGiven, string? cache = null)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(request);
+        var backend = request.Device.Backend;
+        var usage = backend.GetMemoryUsage();
+        long scores = 2L * spec.Vocabulary * sizeof(float), pass = PassBytes(spec, Generation.TextGenerator.LeastPiece(null));
+        long state = Idrak.Diagnostics.ModelMemory.StateBytes(spec, snapshots: 1);
+        long headroom = Math.Max(0, request.WorkingBytes - scores - pass - state);
+        string free = request.AvailableBytes is { } available ? Size(available) : "unknown";
+        var beside = new List<string>();
+        if (budgetGiven)
+        {
+            beside.Add("the budget given");
+        }
+        else
+        {
+            if (backend.FreeMemory() is { } driver)
+            {
+                beside.Add($"the driver's free {Size(driver)}");
+            }
+
+            beside.Add($"cached {Size(usage.Cached)}");
+            if (backend.ReservedMemory() is { } reserve)
+            {
+                beside.Add($"less a reserve of {Size(reserve)}");
+            }
+
+            if (usage.Limit is { } limit)
+            {
+                beside.Add($"within a limit of {Size(limit)}, {Size(usage.InUse)} in use");
+            }
+        }
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{free} free ({string.Join(", ", beside)}); weights {Size(request.FixedBytes + (long)request.Layers * request.LayerBytes)} ({Size(request.FixedBytes)} kept on the device in every placement, {request.Layers} layers of {Size(request.LayerBytes)}); "
+            + $"key/value caches {Size((long)request.Layers * request.LayerCacheBytes)}{(cache is null ? "" : $" ({cache})")}; working {Size(request.WorkingBytes)} (a prompt's pass {Size(pass)}, a step's scores {Size(scores)}, "
+            + $"the linear layers' state {Size(state)}, headroom {Size(headroom)})");
+
+        // Bytes for people at the precision a placement's edge needs: GB to two places from 1 GB, MB below.
+        static string Size(long bytes) => bytes >= 1_000_000_000
+            ? (bytes / 1e9).ToString("F2", CultureInfo.InvariantCulture) + " GB"
+            : (bytes / 1e6).ToString("F0", CultureInfo.InvariantCulture) + " MB";
+    }
+
+    /// <summary>
     /// A weight placement's working memory (<see cref="WeightPlacementRequest.WorkingBytes"/>, the caches counted a layer
     /// apart) for <paramref name="deviceWeightBytes"/> held on the device: a step's scores, a prompt's pass at its least
     /// piece, the linear layers' state with a snapshot, and <paramref name="headroom"/> of those bytes. A placement of

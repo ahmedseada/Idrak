@@ -459,6 +459,8 @@ internal sealed unsafe partial class CudaBackend
         return CommitShareOf(CommitProbeBytes, () => TakeFromDriver(out pointer, CommitProbeBytes) == 0, () => GiveToDriver(pointer, CommitProbeBytes));
     }
 
+    long? IMemoryReport.ReportReserve() => MemoryReserve;
+
     long? IMemoryReport.ReportFreeMemory()
     {
         MakeCurrent();

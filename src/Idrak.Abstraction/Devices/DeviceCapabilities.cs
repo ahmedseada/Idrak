@@ -367,6 +367,12 @@ public interface IMemoryReport
     long? ReportFreeMemory();
 
     /// <summary>
+    /// Bytes of device memory the device keeps free (its reserve: <see cref="ReportAvailableMemory"/> leaves them out), or
+    /// null when it keeps none it can tell.
+    /// </summary>
+    long? ReportReserve() => null;
+
+    /// <summary>
     /// Whether pinning system memory lowers the free memory the device's driver reports (a device that shares its memory
     /// with the host), as the device measured it (the driver's free figure before and after a pinned block of its own),
     /// or null while it has not measured it. Default: null.

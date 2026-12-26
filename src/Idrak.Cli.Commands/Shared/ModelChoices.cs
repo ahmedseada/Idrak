@@ -350,6 +350,7 @@ internal static class ModelChoices
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
                 AutoWeightsContext = choice.Context ?? DefaultContext,
+                AutoWeightsCacheLayout = CacheLayout(choice),                 // the cache the run generates with (--kv, else the default)
                 DeviceLayers = choice.DeviceLayers,
                 ExpertPlacement = choice.MoeExperts,
                 Weights = choice.Weights,

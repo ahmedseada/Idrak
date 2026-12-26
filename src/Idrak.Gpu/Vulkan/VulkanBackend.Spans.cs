@@ -269,6 +269,8 @@ internal sealed partial class VulkanBackend : IMemoryReport
 
     // The driver's free memory: with the memory-budget extension, what its budget leaves this process on the storage heap
     // (budget less usage, never below 0); without it Vulkan reports none.
+    long? IMemoryReport.ReportReserve() => MemoryReserve;
+
     long? IMemoryReport.ReportFreeMemory() => StorageHeapBudget() is { } budget ? Math.Max(0, budget.Budget - budget.Usage) : null;
 
     /// <summary>Memory kept free on this device (ComputeResources.GpuMemoryReserve, else a sixteenth of the storage heap, at least the floor: DeviceMemoryFloors).</summary>
