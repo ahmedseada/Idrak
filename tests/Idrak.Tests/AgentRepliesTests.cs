@@ -86,9 +86,10 @@ internal abstract partial class DesktopTests
             var off = FakeChatModel.Script(FakeChatModel.ToolCall("list_files", new JsonObject()), FakeChatModel.Answer(shown));
             Check(new CodingAgent(off, new AgentOptions { NoChangeNudges = 0 }).RunAsync("x", new CodingTools(root)).GetAwaiter().GetResult() is { End: CodingAgentEnd.Answered, NoChangeNudges: 0, Rounds: 2 },
                 "NoChangeNudges 0: none");
-            var words = FakeChatModel.Script(FakeChatModel.ToolCall("list_files", new JsonObject()), FakeChatModel.Answer("Nothing needs changing."));
-            Check(new CodingAgent(words).RunAsync("x", new CodingTools(root)).GetAwaiter().GetResult() is { End: CodingAgentEnd.Answered, NoChangeNudges: 0, Rounds: 2 },
-                "an answer without code is not reminded");
+            // An answer without code after calls that changed nothing is reminded too (a claim is not read), and flagged.
+            var words = FakeChatModel.Script(FakeChatModel.ToolCall("list_files", new JsonObject()), FakeChatModel.Answer("Nothing needs changing."), FakeChatModel.Answer("Nothing needs changing."));
+            Check(new CodingAgent(words).RunAsync("x", new CodingTools(root)).GetAwaiter().GetResult() is { End: CodingAgentEnd.Answered, NoChangeNudges: 1, NoChangeMade: true, Rounds: 3 },
+                "an answer without code after calls that changed nothing is reminded once, and the run flagged");
         });
     }
 
@@ -100,7 +101,7 @@ internal abstract partial class DesktopTests
             // Qwen2.5-7B-Instruct's run 2: Chinese prose for an English request, with calls. Reminded after the results.
             const string chinese = "对其真实请求进行详细的分析和理解：首先，我将列出所有文件以确认当前的文件结构，然后创建并编辑相应的文件。\n```json\n{\"name\": \"list_files\", \"arguments\": {}}\n```";
             var fake = FakeChatModel.Script(new ChatMessage("assistant", chinese, ToolCalls: [new ToolCall("list_files", new JsonObject())]), FakeChatModel.Answer("Listed the files; nothing to change."));
-            var run = new CodingAgent(fake, new AgentOptions { NoToolNudges = 0 }).RunAsync("List the project's files and tell me what is there.", new CodingTools(root)).GetAwaiter().GetResult();
+            var run = new CodingAgent(fake, new AgentOptions { NoToolNudges = 0, NoChangeNudges = 0 }).RunAsync("List the project's files and tell me what is there.", new CodingTools(root)).GetAwaiter().GetResult();
             Check(run is { End: CodingAgentEnd.Answered, LanguageNudges: 1, Rounds: 2 } && fake.Requests[1].Messages[^2].Role == "tool"
                   && fake.Requests[1].Messages[^1] is { Role: "user" } note && note.Content == CodingAgent.LanguageReminder("Han")
                   && run.ToJson()["language_nudges"]?.GetValue<int>() == 1,

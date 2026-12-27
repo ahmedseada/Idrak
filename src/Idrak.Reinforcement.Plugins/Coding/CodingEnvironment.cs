@@ -41,7 +41,7 @@ namespace Idrak.Reinforcement.Plugins.Coding;
 /// </list>
 /// Options: <c>suite</c> (a suite folder, <see cref="CodingSuite"/>; unless the kind was made with tasks), <c>filter</c>,
 /// <c>reward</c> (and each term's options as term.key), <c>rounds</c> (40), <c>time</c> (seconds, 1200), <c>system</c>
-/// (the system prompt; <see cref="CodingAgent.SystemPrompt"/> of the languages), <c>languages</c> (the coding languages
+/// (the system prompt; <see cref="CodingAgent.SystemPrompt(IReadOnlyList{Idrak.Text.Abstractions.ICodingLanguage})"/> of the languages), <c>languages</c> (the coding languages
 /// the tools and the prompt work with, <see cref="CodingToolOptions.Languages"/>: all, detected in the tasks' folders,
 /// none, or names; IDRAK_CODING_LANGUAGES, else all), <c>protect</c> (globs of files whose edits count as test edits
 /// beside the hidden tests' paths, separated by commas; none by default), <c>think</c>, <c>sandbox</c>

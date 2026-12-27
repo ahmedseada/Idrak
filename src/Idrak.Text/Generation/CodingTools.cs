@@ -147,8 +147,27 @@ public sealed record CodingToolOptions
     /// </summary>
     public IReadOnlyList<string>? IgnoredDirectories { get; init; }
 
-    /// <summary>Only the reading tools (no edits, writes or commands).</summary>
+    /// <summary>Only the reading tools (no edits, writes or commands): edit_file, write_file and run_command left out (<see cref="LeftOut"/>).</summary>
     public bool ReadOnly { get; init; }
+
+    /// <summary>
+    /// The variable that names tools left out when <see cref="LeftOut"/> is not given: "IDRAK_AGENT_TOOLS_OFF", names
+    /// separated by commas (e.g. <c>run_command</c>).
+    /// </summary>
+    public const string LeftOutEnvironmentVariable = "IDRAK_AGENT_TOOLS_OFF";
+
+    /// <summary>The tools <see cref="LeftOutEnvironmentVariable"/> names, in its order; empty when it is not set.</summary>
+    public static IReadOnlyList<string> EnvironmentLeftOut =>
+        System.Environment.GetEnvironmentVariable(LeftOutEnvironmentVariable)?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+
+    /// <summary>
+    /// Tools not offered, each by its name on its own (list_files, read_file, search, edit_file, write_file, run_command):
+    /// the others are offered as they are, and the agent's system prompt names only what those offered can do
+    /// (<see cref="CodingAgent.SystemPrompt(IReadOnlyList{ICodingLanguage}, IReadOnlyCollection{string})"/>). By default the
+    /// ones <see cref="LeftOutEnvironmentVariable"/> (IDRAK_AGENT_TOOLS_OFF) names, else none. A name that is no coding
+    /// tool's is refused when the tools are made.
+    /// </summary>
+    public IReadOnlyList<string> LeftOut { get; init; } = EnvironmentLeftOut;
 
     /// <summary>
     /// Folders write_file and edit_file never write in, at any depth (by the path's text and through links, ignoring
@@ -308,7 +327,6 @@ public sealed partial class CodingTools
                     ("ignore_case", "boolean", "Match case-insensitively.", false)),
                 (args, _) => Task.FromResult(Search(Text(args, "pattern")!, Text(args, "path") ?? ".", Text(args, "glob"), args["ignore_case"]?.GetValue<bool>() ?? false))),
         };
-        if (!_options.ReadOnly)
         {
             tools.Add(Tool.Create("edit_file", "Replace an exact piece of a file with new text. old_text must match the file exactly " +
                 "(whitespace and indentation included) and occur once, unless replace_all is set; include enough surrounding lines to make it unique.",
@@ -331,6 +349,18 @@ public sealed partial class CodingTools
                 (args, token) => RunCommandAsync(Text(args, "command")!, Text(args, "directory") ?? ".", Number(args, "timeout_seconds"), token)));
         }
 
+        // The tools left out, each on its own (ReadOnly: every changing one and run_command); a name of none is refused.
+        foreach (string name in _options.LeftOut)
+        {
+            if (!tools.Any(t => t.Definition.Name == name))
+            {
+                throw new ArgumentException($"'{name}' is not a coding tool to leave out ({CodingToolOptions.LeftOutEnvironmentVariable}, CodingToolOptions.LeftOut): the tools are "
+                                            + $"{string.Join(", ", tools.Select(t => t.Definition.Name))}.", nameof(options));
+            }
+        }
+
+        string[] changing = ["edit_file", "write_file", "run_command"];
+        tools.RemoveAll(t => _options.LeftOut.Contains(t.Definition.Name, StringComparer.Ordinal) || _options.ReadOnly && changing.Contains(t.Definition.Name, StringComparer.Ordinal));
         All = [.. tools.Select(FailsOnError)];
     }
 

@@ -147,7 +147,7 @@ internal sealed class AgentCommand : Command
             ReadCallsInText = !context.Flag("--strict-calls"),
             Nudges = nudges,
         };
-        var messages = new List<ChatMessage> { new("system", settings.System ?? CodingAgent.SystemPrompt(coding.Languages)) };
+        var messages = new List<ChatMessage> { new("system", settings.System ?? CodingAgent.SystemPrompt(coding.Languages, [.. coding.All.Select(t => t.Definition.Name)])) };
         var answers = new List<ChatAnswer>();
         void Work(string text)
         {

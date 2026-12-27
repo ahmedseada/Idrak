@@ -129,11 +129,11 @@ internal abstract partial class DesktopTests
 
             // A failed read (not a changing tool) is not reminded; FailedCallNudges 0 sends none.
             var missing = FakeChatModel.Script(FakeChatModel.ToolCall("read_file", new JsonObject { ["path"] = "Missing.cs" }), FakeChatModel.Answer("There is no Missing.cs."));
-            Check(new CodingAgent(missing).RunAsync("Read Missing.cs", new CodingTools(root)).GetAwaiter().GetResult() is { End: CodingAgentEnd.Answered, FailureNudges: 0 },
+            Check(new CodingAgent(missing, new AgentOptions { NoChangeNudges = 0 }).RunAsync("Read Missing.cs", new CodingTools(root)).GetAwaiter().GetResult() is { End: CodingAgentEnd.Answered, FailureNudges: 0 },
                 "a failed read is not a failed change");
             File.WriteAllBytes(program, BenchProgram);
             var quiet = FakeChatModel.Script(read, FakeChatModel.ToolCall("edit_file", Guess()), FakeChatModel.Answer("Done."));
-            Check(new CodingAgent(quiet, new AgentOptions { FailedCallNudges = 0 }).RunAsync("Print 42", new CodingTools(root)).GetAwaiter().GetResult()
+            Check(new CodingAgent(quiet, new AgentOptions { FailedCallNudges = 0, NoChangeNudges = 0 }).RunAsync("Print 42", new CodingTools(root)).GetAwaiter().GetResult()
                     is { End: CodingAgentEnd.Answered, FailureNudges: 0 },
                 "FailedCallNudges 0: the answer ends the run");
         });
