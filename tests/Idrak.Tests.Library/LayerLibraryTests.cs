@@ -615,6 +615,17 @@ internal abstract partial class Tests
             Check(shape.SequenceEqual(store.ShapeOf(name)) && values.SequenceEqual(store.Read(name)), $"{name} round-trips");
         }
 
+        // As a store the same, whole and by rows (what a file is written from).
+        var own = encoder.AsStore("tower.");
+        Check(own.Names.SequenceEqual(back.Select(t => t.Name)) && !own.Contains("tower.nothing"), "AsStore names the same tensors");
+        foreach (var (name, shape, values) in back)
+        {
+            int columns = values.Length / shape[0], first = shape[0] / 3, count = shape[0] - first;
+            var rows = new float[count * columns];
+            Check(own.ShapeOf(name).SequenceEqual(shape) && own.Read(name).SequenceEqual(values), $"{name} from the store");
+            Check(own.ReadRows(name, first, count, rows) && rows.AsSpan().SequenceEqual(values.AsSpan(first * columns)), $"{name}: its rows from {first} on");
+        }
+
         // Load sets what it is given, under the stored layout, and names what it took.
         var replaced = new Dictionary<string, float[]>(StringComparer.Ordinal)
         {

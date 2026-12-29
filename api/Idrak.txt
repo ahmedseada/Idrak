@@ -2042,13 +2042,17 @@ public abstract class Idrak.Models.Abstractions.SavedTensor
   protected SavedTensor(string name, System.Collections.Generic.IReadOnlyList<int> shape)
   public System.Collections.Generic.IReadOnlyList<int> Shape { get; }
   public abstract void ReadRows(int first, int count, System.Span<float> destination)
+  public float[] ToArray()
   public int Columns { get; }
   public int Rows { get; }
   public static Idrak.Models.Abstractions.SavedTensor From(string name, Idrak.Abstraction.Formats.ITensorStore store, string stored)
   public static Idrak.Models.Abstractions.SavedTensor From(string name, Idrak.Abstraction.Generation.StoredWeight weight)
+  public static Idrak.Models.Abstractions.SavedTensor From(string name, Idrak.Abstraction.Modules.ILinearLayer layer, int firstOutput = 0, int? outputs = null)
+  public static Idrak.Models.Abstractions.SavedTensor From(string name, Idrak.Abstraction.Tensor tensor, System.Collections.Generic.IReadOnlyList<int> shape)
   public static Idrak.Models.Abstractions.SavedTensor From(string name, Idrak.Abstraction.Tensor tensor, bool transposed = false)
   public static Idrak.Models.Abstractions.SavedTensor From(string name, System.Collections.Generic.IReadOnlyList<int> shape, System.Func<float[]> values)
-  public static Idrak.Models.Abstractions.SavedTensor Merged(Idrak.Models.Abstractions.SavedTensor weight, Idrak.Abstraction.Modules.ILinearLayer layer, Idrak.Abstraction.Modules.ILinearAdapter adapter)
+  public static Idrak.Models.Abstractions.SavedTensor Merged(Idrak.Models.Abstractions.SavedTensor weight, Idrak.Abstraction.Modules.ILinearLayer layer, Idrak.Abstraction.Modules.ILinearAdapter adapter, Idrak.Abstraction.Device? device = null)
+  public static Idrak.Models.Abstractions.SavedTensor Turned(Idrak.Models.Abstractions.SavedTensor matrix)
   public string Name { get; }
   public virtual Idrak.Abstraction.ElementType? StoredType { get; }
   public virtual Idrak.Abstraction.Formats.StoredScaling? ReadScaling()
@@ -2626,6 +2630,7 @@ public sealed class Idrak.Models.PyTorchCheckpointReader : Idrak.Abstraction.For
   public Idrak.Abstraction.Formats.WeightFormat? FormatOf(string name)
   public System.Collections.Generic.IEnumerable<string> Names { get; }
   public bool Contains(string name)
+  public bool ReadPart(string name, int axis, int first, int count, System.Span<float> destination)
   public bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
   public bool ReadRows(string name, int first, int count, System.Span<float> destination)
   public bool SameValues(string first, string second)
@@ -2651,6 +2656,7 @@ public sealed class Idrak.Models.RenamedTensorStore : Idrak.Abstraction.Formats.
   public bool Contains(string name)
   public bool ReadBFloat16(string name, bool transposed, System.Span<ushort> destination, int stride)
   public bool ReadBFloat16Rows(string name, int first, int count, System.Span<ushort> destination)
+  public bool ReadPart(string name, int axis, int first, int count, System.Span<float> destination)
   public bool ReadRows(string name, bool transposed, int first, int count, System.Span<float> destination)
   public bool ReadRows(string name, int first, int count, System.Span<float> destination)
   public bool SameValues(string first, string second)
@@ -2774,6 +2780,7 @@ public static class Idrak.Models.StoredWeights
   public static Idrak.Layers.BatchNorm BatchNorm(Idrak.Abstraction.Formats.ITensorStore store, string name, float epsilon = 1E-05f, float momentum = 0.1f, Idrak.Abstraction.Device? device = null)
   public static Idrak.Layers.Conv2d Conv2d(Idrak.Abstraction.Formats.ITensorStore store, string name, (int, int)? stride = null, (int, int)? padding = null, (int, int)? dilation = null, int groups = 1, Idrak.Abstraction.Device? device = null)
   public static Idrak.Layers.Linear Joined(Idrak.Abstraction.Formats.ITensorStore store, System.Collections.Generic.IReadOnlyList<string> names, int inputs, Idrak.Abstraction.Tensor? bias, Idrak.Abstraction.Formats.WeightFormat kept, Idrak.Abstraction.Device device)
+  public static Idrak.Layers.Linear Joined(Idrak.Abstraction.Formats.ITensorStore store, System.Collections.Generic.IReadOnlyList<string> names, int inputs, Idrak.Abstraction.Tensor? bias, Idrak.Abstraction.Generation.IPackedFormat format, Idrak.Abstraction.Device device)
   public static Idrak.Layers.Linear Linear(Idrak.Abstraction.Formats.ITensorStore store, string name, Idrak.Abstraction.Generation.EncoderWeights weights = (Idrak.Abstraction.Generation.EncoderWeights)0, Idrak.Abstraction.Device? device = null)
   public static Idrak.Layers.Linear Linear(float[] values, int inputs, int outputs, Idrak.Abstraction.Tensor? bias, Idrak.Abstraction.Formats.WeightFormat kept, Idrak.Abstraction.Device device)
   public static Idrak.Layers.Linear Linear(float[] values, int inputs, int outputs, Idrak.Abstraction.Tensor? bias, bool bfloat16, Idrak.Abstraction.Device device)
@@ -2874,6 +2881,7 @@ public abstract class Idrak.Onnx.Abstractions.OnnxGraph
   public abstract Idrak.Onnx.Abstractions.OnnxValue Module(Idrak.Abstraction.Module module, Idrak.Onnx.Abstractions.OnnxValue input)
   public abstract System.Collections.Generic.IReadOnlyList<Idrak.Onnx.Abstractions.OnnxValue> Nodes(string op, System.Collections.Generic.IReadOnlyList<Idrak.Onnx.Abstractions.OnnxValue?> inputs, int outputs, params Idrak.Onnx.Abstractions.OnnxAttribute[] attributes)
   public const int Opset = 17
+  public virtual Idrak.Onnx.Abstractions.OnnxValue Constant(string hint, Idrak.Models.Abstractions.SavedTensor values)
 
 public sealed class Idrak.Onnx.Abstractions.OnnxGraphOpContext
   public Idrak.Layers.Abstractions.GraphNode Node { get; }

@@ -31,22 +31,38 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
         if (m > PtxKernels.GemvRows || k == 0)
         {
-            var w = Allocate(k * n, zeroed: false);
+            ExpandedProduct(PackedFormat.BFloat16, x, packed, null, y, m, n, k);
+            return;
+        }
+
+        PackedFewRows((int)PackedFormat.BFloat16 * 4 + GemvPlain, x, packed, packed, y, m, n, k, words);
+    }
+
+    // The shapes the packed product does not take: the weights as float32, a piece of outputs at a time (PackedProducts).
+    private void ExpandedProduct(PackedFormat format, Storage x, Storage packed, Storage? scales, Storage y, int m, int n, int k) =>
+        Abstraction.Generation.PackedProducts.ByOutputs(this, format, packed, scales, y, m, n, k, (part, partScales, output, columns) =>
+        {
+            var w = Allocate(checked(k * columns), zeroed: false);
             try
             {
-                BFloat16Dequantize(packed, w, k, n);
-                MatMul(x, w, y, m, n, k, false, false, 0f);
+                if (format == PackedFormat.Int4)
+                {
+                    Int4Dequantize(part, partScales!, w, k, columns);
+                }
+                else
+                {
+                    BFloat16Dequantize(part, w, k, columns);
+                }
+
+                MatMul(x, w, output, m, columns, k, false, false, 0f);
             }
             finally
             {
                 w.Release();
             }
 
-            return;
-        }
-
-        PackedFewRows((int)PackedFormat.BFloat16 * 4 + GemvPlain, x, packed, packed, y, m, n, k, words);
-    }
+            return true;
+        });
 
     public override void Int4MatMulKernel(Storage x, Storage q, Storage scales, Storage y, int m, int n, int k)
     {
@@ -58,17 +74,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
         if (m > PtxKernels.GemvRows || k == 0)
         {
-            var w = Allocate(k * n, zeroed: false);
-            try
-            {
-                Int4Dequantize(q, scales, w, k, n);
-                MatMul(x, w, y, m, n, k, false, false, 0f);
-            }
-            finally
-            {
-                w.Release();
-            }
-
+            ExpandedProduct(PackedFormat.Int4, x, q, scales, y, m, n, k);
             return;
         }
 

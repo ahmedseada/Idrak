@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using Idrak.Inference;
 using Idrak.Layers;
 using Idrak.Models;
+using Idrak.Models.Abstractions;
 using Idrak.Vision.Abstractions;
 
 namespace Idrak.Vision.Plugins.Crnn;
@@ -260,7 +261,7 @@ public sealed class CrnnRecognizer : IDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         Directory.CreateDirectory(folder);
-        SafeTensorsWriter.Write(Path.Combine(folder, WeightsFile), [.. CrnnFamily.Tensors(Network).Select(t => (t.Name, t.Tensor.Shape.ToArray(), t.Tensor.ToArray()))],
+        SafeTensorsWriter.Write(Path.Combine(folder, WeightsFile), [.. CrnnFamily.Tensors(Network).Select(t => SavedTensor.From(t.Name, t.Tensor))],
             SafeTensorType.F32);
         var json = new JsonObject { ["architectures"] = new JsonArray(CrnnPlugin.Architecture) };
         foreach (var (key, value) in Settings.ToJson())

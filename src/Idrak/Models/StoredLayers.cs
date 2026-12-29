@@ -177,8 +177,29 @@ public sealed class StoredLayers(ITensorStore store, Device device, bool trainab
         // Its rows are the outputs, as a linear layer's stored weight has them.
         string name = prefix + ".weight";
         var weight = Kept(name, StoredWeights.Filled([inFeatures, outFeatures], Device, Trainable, inFeatures, null,
-            (outputs, first, count, values) => outputs && store.ReadRows(name, first, count, values),
+            (outputs, first, count, values) => outputs ? store.ReadRows(name, first, count, values) : Inputs(first, count, values),
             () => HostParallel.Transpose(Read(name), outFeatures, inFeatures)), shape, transposed: true);
+
+        // Of a view the file keeps by its inputs: [out, count] turned.
+        bool Inputs(int first, int count, Span<float> values)
+        {
+            float[] part = System.Buffers.ArrayPool<float>.Shared.Rent(values.Length);
+            try
+            {
+                if (!store.ReadPart(name, 1, first, count, part.AsSpan(0, values.Length)))
+                {
+                    return false;
+                }
+
+                MatrixPieces.Transpose(part, count, values, outFeatures, outFeatures, count);
+                return true;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(part);
+            }
+        }
+
         return Layers.Linear.FromWeights(weight, Contains(prefix + ".bias") ? Tensor(prefix + ".bias", outFeatures) : null);
     }
 

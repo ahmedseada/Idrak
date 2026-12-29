@@ -113,14 +113,41 @@ public sealed class OnnxExporter
         return this;
     }
 
-    /// <summary>Writes the .onnx file.</summary>
-    public void Save(string path) => File.WriteAllBytes(path, ToBytes());
+    /// <summary>
+    /// Writes the .onnx file, its weights read from the model a piece at a time as they are written
+    /// (<see cref="ComputeResources.WeightPieceBytes"/>): no matrix is held in host memory a second time.
+    /// </summary>
+    public void Save(string path) => Write(model =>
+    {
+        using var stream = File.Create(path);
+        model.WriteTo(stream);
+    });
 
-    /// <summary>Writes the model to <paramref name="stream"/>.</summary>
-    public void Save(Stream stream) => stream.Write(ToBytes());
+    /// <summary>
+    /// Writes the model to <paramref name="stream"/>, as <see cref="Save(string)"/> does: from its position on, going back and
+    /// forth in what it writes where the stream seeks.
+    /// </summary>
+    public void Save(Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        Write(model => model.WriteTo(stream));
+    }
 
     /// <summary>The model as the bytes of an .onnx file.</summary>
     public byte[] ToBytes()
+    {
+        byte[] bytes = [];
+        Write(model =>
+        {
+            bytes = GC.AllocateUninitializedArray<byte>((int)model.Length);
+            using var stream = new MemoryStream(bytes);
+            model.WriteTo(stream);
+        });
+        return bytes;
+    }
+
+    // Translates the model and gives it to `take`, which writes it: its weights are read then, from the layers.
+    private void Write(Action<ProtoParts> take)
     {
         var sampleShape = _sampleShape ?? throw new InvalidOperationException("Call Input(sampleShape) with the shape of one input sample.");
         var graph = new OnnxGraphWriter(this);
@@ -134,8 +161,8 @@ public sealed class OnnxExporter
             var input = new OnnxValue(graph.Unique(_inputName), inputShape);
             var value = Emit(graph, _model, input);
             var output = graph.Output(value, _outputName, value.Shape!);
-            return graph.ToModel(input, inputShape, output, value.Shape!, _model.DisplayName, "Idrak",
-                typeof(Module).Assembly.GetName().Version?.ToString() ?? "", _metadata);
+            take(graph.ToModel(input, inputShape, output, value.Shape!, _model.DisplayName, "Idrak",
+                typeof(Module).Assembly.GetName().Version?.ToString() ?? "", _metadata));
         }
         finally
         {
@@ -147,7 +174,7 @@ public sealed class OnnxExporter
     // a zero sample of that shape.
     internal OnnxValue Emit(OnnxGraph graph, Module module, OnnxValue x)
     {
-        var device = module.WeightsDevice ?? _model.WeightsDevice ?? Device.Default;
+        var device = module.WeightsDevice ?? _model.WeightsDevice ?? (module as Layers.Linear)?.Device ?? Device.Default;   // a tied head lists no tensors of its own
         var inputShape = x.Shape ?? throw new InvalidOperationException($"The shape of the input of {module.DisplayName} is unknown.");
         var sample = Tensor.Zeros([1, .. inputShape.Skip(1)], device);
         var output = module.Forward(sample);                                   // both freed by the export's tensor scope

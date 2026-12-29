@@ -101,6 +101,14 @@ internal static class WeightEncoding
 
     private delegate void Piece(int firstRow, ReadOnlySpan<float> values);
 
+    // The rows of a piece: where that is more than a packed format's group, a whole number of them, so a merge or an expansion
+    // is asked for parts of the same sizes from one piece to the next and finds the memory of the last.
+    private static int PieceRows(int columns, int rows)
+    {
+        int piece = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
+        return piece >= rows || piece <= Int4Weight.GroupSize ? piece : piece - piece % Int4Weight.GroupSize;
+    }
+
     // Every row of a tensor a piece at a time, in place where its values lie in host memory, else through one pooled buffer.
     private static void ReadPieces(SavedTensor tensor, Piece take)
     {
@@ -110,7 +118,7 @@ internal static class WeightEncoding
             return;
         }
 
-        int piece = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
+        int piece = PieceRows(columns, rows);
         float[]? buffer = null;
         try
         {
@@ -169,6 +177,13 @@ internal static class WeightEncoding
     public static void Write(PieceWriter file, SavedTensor tensor, ElementType type, float[]? rowScales = null, bool fill = false)
     {
         int columns = tensor.Columns;
+        if (tensor is SavedTensor.TurnedMatrix turned && rowScales is null && file.CanSeek && type.BlockSize == 1 && type.BlockBits % 8 == 0
+            && ComputeResources.WeightPieceRows((long)turned.Source.Columns * sizeof(float), turned.Source.Rows) < turned.Source.Rows)
+        {
+            WriteTurned(file, turned.Source, type);
+            return;
+        }
+
         bool same = PlainFormat(type) == WeightFormat.Float32 && BitConverter.IsLittleEndian;
         ReadPieces(tensor, (first, values) =>
         {
@@ -191,12 +206,60 @@ internal static class WeightEncoding
             }
             catch
             {
-                PieceWriter.Return(bytes);
+                file.Return(bytes);
                 throw;
             }
 
             file.Write(bytes, length);
         });
+    }
+
+    // The transpose of a matrix as `type` (whole bytes a value) to the file, a piece of the matrix's rows at a time: each is a
+    // block of the file's columns, written over the file's rows. So every value is read once, and only a piece is held.
+    private static void WriteTurned(PieceWriter file, SavedTensor matrix, ElementType type)
+    {
+        int rows = matrix.Rows, columns = matrix.Columns, width = type.BlockBits / 8;
+        int piece = PieceRows(columns, rows);
+        bool same = PlainFormat(type) == WeightFormat.Float32 && BitConverter.IsLittleEndian;
+        long start = file.Position, rowBytes = (long)rows * width;
+        float[]? block = null;
+        try
+        {
+            for (int first = 0; first < rows && columns > 0; first += piece)
+            {
+                int count = Math.Min(piece, rows - first), size = checked(count * columns), length = checked(size * width);
+                byte[] bytes = file.Rent(length);
+                try
+                {
+                    if (same)
+                    {
+                        matrix.ReadTurned(first, count, MemoryMarshal.Cast<byte, float>(bytes.AsSpan(0, length)), count);   // the values are the stored bytes
+                    }
+                    else
+                    {
+                        block ??= ArrayPool<float>.Shared.Rent(size);            // the first piece is the longest
+                        matrix.ReadTurned(first, count, block.AsSpan(0, size), count);
+                        Encode(block.AsSpan(0, size), type, bytes.AsSpan(0, length), count, null, 0);
+                    }
+                }
+                catch
+                {
+                    file.Return(bytes);
+                    throw;
+                }
+
+                file.WriteRows(bytes, columns, count * width, start + (long)first * width, rowBytes);
+            }
+        }
+        finally
+        {
+            if (block is not null)
+            {
+                ArrayPool<float>.Shared.Return(block);
+            }
+        }
+
+        file.MoveTo(start + rowBytes * columns);
     }
 
     // A tensor's stored bytes to the file as they are, a piece of rows at a time.
@@ -214,7 +277,7 @@ internal static class WeightEncoding
             }
             catch
             {
-                PieceWriter.Return(bytes);
+                file.Return(bytes);
                 throw;
             }
 
@@ -304,12 +367,41 @@ internal sealed class PieceWriter(Stream stream) : IDisposable
 {
     private const int Small = 1 << 18;                                      // written at once: not worth handing to another thread
 
+    private readonly Stack<byte[]> _free = new(2);                          // this file's own: the shared pool keeps one per thread that returns it, unseen by the next to rent
     private Task? _writing;
 
-    // A buffer to fill and give to Write (which returns it to the pool), or to Return.
-    public byte[] Rent(int length) => ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+    // A buffer to fill and give to Write (which takes it back), or to Return.
+    public byte[] Rent(int length)
+    {
+        lock (_free)
+        {
+            while (_free.TryPop(out var buffer))
+            {
+                if (buffer.Length >= length)
+                {
+                    return buffer;
+                }
 
-    public static void Return(byte[] buffer) => ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        return ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+    }
+
+    public void Return(byte[] buffer)
+    {
+        lock (_free)
+        {
+            if (_free.Count < 2)
+            {
+                _free.Push(buffer);
+                return;
+            }
+        }
+
+        ArrayPool<byte>.Shared.Return(buffer);
+    }
 
     // Writes the first `length` bytes of a rented buffer, which it takes.
     public void Write(byte[] buffer, int length)
@@ -339,6 +431,59 @@ internal sealed class PieceWriter(Stream stream) : IDisposable
             try
             {
                 stream.Write(buffer, 0, length);
+            }
+            finally
+            {
+                Return(buffer);
+            }
+        });
+    }
+
+    // Whether MoveTo and WriteRows can be used.
+    public bool CanSeek => stream.CanSeek;
+
+    // Where the next piece goes, of a stream that seeks.
+    public long Position
+    {
+        get
+        {
+            Finish();
+            return stream.Position;
+        }
+    }
+
+    // Writes `rows` rows of `length` bytes, one after another in a rented buffer (which it takes), `stride` bytes apart in the
+    // file from `position` on. The next piece needs MoveTo.
+    public void WriteRows(byte[] buffer, int rows, int length, long position, long stride)
+    {
+        try
+        {
+            Finish();
+        }
+        catch
+        {
+            Return(buffer);
+            throw;
+        }
+
+        _writing = Task.Run(() =>
+        {
+            try
+            {
+                // A file straight at each row's place: a third less time than through the stream's position and buffer.
+                var file = stream.GetType() == typeof(FileStream) ? ((FileStream)stream).SafeFileHandle : null;
+                for (int row = 0; row < rows; row++)
+                {
+                    long at = position + row * stride;
+                    if (file is not null)
+                    {
+                        RandomAccess.Write(file, buffer.AsSpan(row * length, length), at);
+                        continue;
+                    }
+
+                    stream.Position = at;
+                    stream.Write(buffer, row * length, length);
+                }
             }
             finally
             {
@@ -384,6 +529,11 @@ internal sealed class PieceWriter(Stream stream) : IDisposable
         catch (Exception)
         {
             // Another error is on its way already.
+        }
+
+        while (_free.TryPop(out var buffer))
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 }

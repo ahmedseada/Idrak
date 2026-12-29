@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Formats;
 using Idrak.Layers;
 using Idrak.Models;
 
@@ -285,49 +286,104 @@ public sealed class VisionTransformerEncoder : Module
     /// <summary>
     /// The encoder's tensors by their names (prefix + name) in the checkpoint's layout, the inverse of <see cref="FromTensors"/>:
     /// Linear weights [in, out] transposed to [out, in], the fused [dim, 3·dim] q, k, v projection split into q_proj, k_proj
-    /// and v_proj. Packed (bfloat16) projections are read back as float32 values.
+    /// and v_proj. Packed (bfloat16) projections are read back as float32 values. Each tensor is read as it is reached, into
+    /// its own values alone; <see cref="AsStore"/> gives them without holding any whole.
     /// </summary>
     public IEnumerable<(string Name, int[] Shape, float[] Values)> Tensors(string prefix)
     {
+        var store = AsStore(prefix);
+        return store.Names.Select(name => (name, store.ShapeOf(name), store.Read(name)));
+    }
+
+    /// <summary>
+    /// The same tensors as a store, which reads them from the layers when they are asked for, a few rows at a time where that
+    /// is what is asked: <c>SavedTensor.From(name, store, name)</c> writes each to a file without a copy of it. It holds no
+    /// memory of its own and lives as long as the encoder; disposing it does nothing.
+    /// </summary>
+    /// <param name="prefix">What their names begin with.</param>
+    public ITensorStore AsStore(string prefix)
+    {
         ArgumentNullException.ThrowIfNull(prefix);
+        return new OwnTensors(Listed(prefix));
+    }
+
+    private IEnumerable<OwnTensor> Listed(string prefix)
+    {
         int dim = Config.Dim;
-        yield return ($"{prefix}embeddings.patch_embedding.weight", [dim, Config.Channels, Config.PatchSize, Config.PatchSize], Patches.Weight.ToArray());
-        yield return ($"{prefix}embeddings.patch_embedding.bias", [dim], Patches.Bias!.ToArray());
-        yield return ($"{prefix}embeddings.position_embedding.weight", [Config.Patches, dim], PositionEmbedding.ToArray());
+        yield return new($"{prefix}embeddings.patch_embedding.weight", [dim, Config.Channels, Config.PatchSize, Config.PatchSize], Patches.Weight);
+        yield return new($"{prefix}embeddings.patch_embedding.bias", [dim], Patches.Bias!);
+        yield return new($"{prefix}embeddings.position_embedding.weight", [Config.Patches, dim], PositionEmbedding);
         for (int i = 0; i < _weights.Length; i++)
         {
             var w = _weights[i];
             string l = $"{prefix}encoder.layers.{i}";
-            yield return ($"{l}.layer_norm1.weight", [dim], w.Norm1.Gamma.ToArray());
-            yield return ($"{l}.layer_norm1.bias", [dim], w.Norm1.Beta.ToArray());
-            yield return ($"{l}.layer_norm2.weight", [dim], w.Norm2.Gamma.ToArray());
-            yield return ($"{l}.layer_norm2.bias", [dim], w.Norm2.Beta.ToArray());
-            float[] qkv = ((ILinearLayer)w.Qkv).WeightValues(), qkvBias = w.Qkv.Bias!.ToArray();
+            yield return new($"{l}.layer_norm1.weight", [dim], w.Norm1.Gamma);
+            yield return new($"{l}.layer_norm1.bias", [dim], w.Norm1.Beta);
+            yield return new($"{l}.layer_norm2.weight", [dim], w.Norm2.Gamma);
+            yield return new($"{l}.layer_norm2.bias", [dim], w.Norm2.Beta);
             string[] parts = ["q_proj", "k_proj", "v_proj"];
-            for (int part = 0; part < 3; part++)
+            for (int part = 0; part < 3; part++)                              // the fused projection's outputs part · dim on
             {
-                var weight = new float[dim * dim];
-                for (int input = 0; input < dim; input++)
-                {
-                    for (int output = 0; output < dim; output++)
-                    {
-                        weight[output * dim + input] = qkv[input * 3 * dim + part * dim + output];
-                    }
-                }
-
-                yield return ($"{l}.self_attn.{parts[part]}.weight", [dim, dim], weight);
-                yield return ($"{l}.self_attn.{parts[part]}.bias", [dim], qkvBias[(part * dim)..((part + 1) * dim)]);
+                yield return new($"{l}.self_attn.{parts[part]}.weight", [dim, dim], null, w.Qkv, part * dim);
+                yield return new($"{l}.self_attn.{parts[part]}.bias", [dim], w.Qkv.Bias!, null, part * dim);
             }
 
             foreach (var (name, layer) in new[] { ("self_attn.out_proj", w.Output), ("mlp.fc1", w.Fc1), ("mlp.fc2", w.Fc2) })
             {
-                yield return ($"{l}.{name}.weight", [layer.OutFeatures, layer.InFeatures], HostParallel.Transpose(((ILinearLayer)layer).WeightValues(), layer.InFeatures, layer.OutFeatures));
-                yield return ($"{l}.{name}.bias", [layer.OutFeatures], layer.Bias!.ToArray());
+                yield return new($"{l}.{name}.weight", [layer.OutFeatures, layer.InFeatures], null, layer);
+                yield return new($"{l}.{name}.bias", [layer.OutFeatures], layer.Bias!);
             }
         }
 
-        yield return ($"{prefix}post_layernorm.weight", [dim], PostNorm.Gamma.ToArray());
-        yield return ($"{prefix}post_layernorm.bias", [dim], PostNorm.Beta.ToArray());
+        yield return new($"{prefix}post_layernorm.weight", [dim], PostNorm.Gamma);
+        yield return new($"{prefix}post_layernorm.bias", [dim], PostNorm.Beta);
+    }
+
+    // One of them: values of a tensor from `First` on, or the weights of a layer's outputs from `First` on.
+    private sealed record OwnTensor(string Name, int[] Shape, Tensor? Values, ILinearLayer? Layer = null, int First = 0);
+
+    private sealed class OwnTensors(IEnumerable<OwnTensor> tensors) : ITensorStore
+    {
+        private readonly OrderedDictionary<string, OwnTensor> _tensors = new(tensors.Select(t => KeyValuePair.Create(t.Name, t)), StringComparer.Ordinal);
+
+        public IEnumerable<string> Names => _tensors.Keys;
+
+        public bool Contains(string name) => _tensors.ContainsKey(name);
+
+        public int[] ShapeOf(string name) => [.. _tensors[name].Shape];
+
+        public float[] Read(string name)
+        {
+            var tensor = _tensors[name];
+            int rows = tensor.Shape[0], columns = tensor.Shape.Aggregate(1, (a, b) => a * b) / rows, piece = ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows);
+            var values = GC.AllocateUninitializedArray<float>(checked(rows * columns));
+            for (int first = 0; first < rows; first += piece)
+            {
+                int count = Math.Min(piece, rows - first);
+                if (!ReadRows(name, first, count, values.AsSpan(first * columns, count * columns)))
+                {
+                    return HostParallel.Transpose(tensor.Layer!.WeightValues(), columns, tensor.Layer.OutFeatures).AsSpan(tensor.First * columns, values.Length).ToArray();   // it gives them whole only
+                }
+            }
+
+            return values;
+        }
+
+        public bool ReadRows(string name, int first, int count, Span<float> destination)
+        {
+            var tensor = _tensors[name];
+            if (tensor.Values is not { } values)
+            {
+                return tensor.Layer!.ReadOutputs(tensor.First + first, count, destination);
+            }
+
+            values.CopyTo(destination, checked(tensor.First + first * (tensor.Shape.Aggregate(1, (a, b) => a * b) / tensor.Shape[0])));
+            return true;
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>
@@ -341,13 +397,49 @@ public sealed class VisionTransformerEncoder : Module
         ArgumentNullException.ThrowIfNull(values);
         int dim = Config.Dim;
         var taken = new List<string>();
-        void Set(string name, Tensor target, Func<float[], float[]>? layout = null)
+        void Set(string name, Tensor target)
         {
             if (values.TryGetValue(prefix + name, out var v))
             {
-                target.Load(layout is null ? v : layout(v));
+                target.Load(v);
                 taken.Add(prefix + name);
             }
+        }
+
+        // A projection's outputs from `first` on, from a stored [outputs, inputs]: written over their columns of the weight, a
+        // piece at a time, on its device.
+        void SetOutputs(string name, Layers.Linear layer, int first, int outputs)
+        {
+            if (!values.TryGetValue(prefix + name, out var v))
+            {
+                return;
+            }
+
+            int inputs = layer.InFeatures;
+            var weight = layer.Weight;                                          // refuses packed weights
+            if (v.Length != (long)outputs * inputs)
+            {
+                throw new ArgumentException($"'{prefix + name}' has {v.Length} values; [{outputs}, {inputs}] were expected.", nameof(values));
+            }
+
+            int piece = ComputeResources.WeightPieceRows((long)inputs * sizeof(float), outputs);
+            for (int from = 0; from < outputs; from += piece)
+            {
+                int count = Math.Min(piece, outputs - from), start = from * inputs;
+                using var columns = Tensor.Empty([inputs, count], weight.Device, track: false);
+                MatrixPieces.Fill(columns, inputs, (byOutputs, at, n, rows) =>
+                {
+                    if (byOutputs)
+                    {
+                        v.AsSpan(start + at * inputs, n * inputs).CopyTo(rows);
+                    }
+
+                    return byOutputs;
+                });
+                MatrixPieces.WriteColumns(weight, first + from, columns);
+            }
+
+            taken.Add(prefix + name);
         }
 
         Set("embeddings.patch_embedding.weight", Patches.Weight);
@@ -360,38 +452,25 @@ public sealed class VisionTransformerEncoder : Module
             Set($"{l}.layer_norm1.weight", w.Norm1.Gamma);
             Set($"{l}.layer_norm1.bias", w.Norm1.Beta);
             string[] parts = ["q_proj", "k_proj", "v_proj"];
-            if (parts.Any(p => values.ContainsKey($"{prefix}{l}.self_attn.{p}.weight") || values.ContainsKey($"{prefix}{l}.self_attn.{p}.bias")))
+            float[]? qkvBias = null;
+            for (int part = 0; part < 3; part++)
             {
-                float[] qkv = ((ILinearLayer)w.Qkv).WeightValues(), qkvBias = w.Qkv.Bias!.ToArray();
-                for (int part = 0; part < 3; part++)
+                SetOutputs($"{l}.self_attn.{parts[part]}.weight", w.Qkv, part * dim, dim);
+                if (values.TryGetValue($"{prefix}{l}.self_attn.{parts[part]}.bias", out var bias))
                 {
-                    if (values.TryGetValue($"{prefix}{l}.self_attn.{parts[part]}.weight", out var weight))
-                    {
-                        for (int input = 0; input < dim; input++)
-                        {
-                            for (int output = 0; output < dim; output++)
-                            {
-                                qkv[input * 3 * dim + part * dim + output] = weight[output * dim + input];
-                            }
-                        }
-
-                        taken.Add($"{prefix}{l}.self_attn.{parts[part]}.weight");
-                    }
-
-                    if (values.TryGetValue($"{prefix}{l}.self_attn.{parts[part]}.bias", out var bias))
-                    {
-                        bias.CopyTo(qkvBias, part * dim);
-                        taken.Add($"{prefix}{l}.self_attn.{parts[part]}.bias");
-                    }
+                    bias.CopyTo(qkvBias ??= w.Qkv.Bias!.ToArray(), part * dim);
+                    taken.Add($"{prefix}{l}.self_attn.{parts[part]}.bias");
                 }
+            }
 
-                w.Qkv.Weight.Load(qkv);
+            if (qkvBias is not null)
+            {
                 w.Qkv.Bias!.Load(qkvBias);
             }
 
             foreach (var (name, layer) in new[] { ("self_attn.out_proj", w.Output), ("mlp.fc1", w.Fc1), ("mlp.fc2", w.Fc2) })
             {
-                Set($"{l}.{name}.weight", layer.Weight, v => HostParallel.Transpose(v, layer.OutFeatures, layer.InFeatures));
+                SetOutputs($"{l}.{name}.weight", layer, 0, layer.OutFeatures);
                 Set($"{l}.{name}.bias", layer.Bias!);
             }
 

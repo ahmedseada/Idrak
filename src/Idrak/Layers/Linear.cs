@@ -403,6 +403,13 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         return true;
     }
 
+    // The same on the layer's device as they lie there, [inputs, count]; false, having written nothing, for a storage of another
+    // device, a weight that lies the other way round and one that expands whole only.
+    internal bool ExpandOutputs(int first, int count, Storage destination) =>
+        _tiedTo is null && ReferenceEquals(Device.Backend, destination.Backend)
+        && (_packed is { } packed ? packed.ExpandColumns(first, count, destination)
+            : ReferenceEquals(Weight.ElementType, ElementType.Float32) && MatrixPieces.GatherColumns(Weight, first, count, destination));
+
     /// <inheritdoc />
     Device IAdaptableLinear.Device => Device;
 
@@ -855,11 +862,19 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             // A float32 weight read in place from the file going to a device that does not multiply stored
             // float32 (a CPU layer moving to the GPU): the layer's own float weights there, expanded once (counted in
             // MappedWeights), so the device runs its float product; the mapping is closed.
-            using (var expanded = mapped.Dequantize())
+            // Read from the mapping a piece of outputs at a time.
+            var moved = Tensor.Empty([InFeatures, OutFeatures], device, track: false);
+            try
             {
-                _weight = Tensor.Persistent(expanded.ToArray(), [InFeatures, OutFeatures], device);
+                MatrixPieces.Fill(moved, InFeatures, (outputs, first, count, rows) => outputs && mapped.ReadColumns(first, count, rows));
+            }
+            catch
+            {
+                moved.Dispose();
+                throw;
             }
 
+            _weight = moved;
             mapped.Dispose();
             SetPacked(null);
         }

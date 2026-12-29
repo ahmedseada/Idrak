@@ -75,17 +75,7 @@ internal sealed partial class CpuBackend
     {
         if (m > CpuTuning.FewRows)                                       // the CPU's few-row limit (BackendCapabilities.FewRows)
         {
-            var w = Allocate(k * n, zeroed: false);
-            try
-            {
-                Int4Dequantize(q, scales, w, k, n);
-                MatMul(x, w, y, m, n, k, false, false, 0f);
-            }
-            finally
-            {
-                w.Release();
-            }
-
+            PackedProduct(new PackedWords(PackedKind.Int4, D(q), D(scales), n), D(x), D(y), m, n, k);
             return;
         }
 
@@ -193,17 +183,7 @@ internal sealed partial class CpuBackend
     {
         if (m > CpuTuning.FewRows)                                       // the CPU's few-row limit (BackendCapabilities.FewRows)
         {
-            var w = Allocate(k * n, zeroed: false);
-            try
-            {
-                BFloat16Dequantize(packed, w, k, n);
-                MatMul(x, w, y, m, n, k, false, false, 0f);
-            }
-            finally
-            {
-                w.Release();
-            }
-
+            PackedProduct(new PackedWords(PackedKind.BFloat16, D(packed), null, n), D(x), D(y), m, n, k);
             return;
         }
 

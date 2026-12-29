@@ -424,8 +424,8 @@ internal sealed unsafe partial class HipBackend
         return true;
     }
 
-    // Many rows through int4 or bfloat16 weights: expanded to float32 on the device, then the float32 product (CUDA's path
-    // without tensor cores).
+    // Many rows through int4 or bfloat16 weights: expanded to float32 on the device a piece of outputs at a time
+    // (PackedProducts), each piece through the float32 product.
     private bool ExpandedProduct(Weights format, Storage x, Storage packed, Storage? scales, Storage y, int m, int n, int k)
     {
         if ((long)k * n >= MostProductElements || Gcn(GcnKernels.DequantKernel(format)) is null || Gcn("matmul_f32") is null)
@@ -433,20 +433,19 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        var w = Allocate(k * n, zeroed: false);
-        try
-        {
-            if (!Expand(format, packed, scales, w, k, n) || !FloatProduct(x, w, y, 1, m, n, k, false, false, 0f, null))
+        return Abstraction.Generation.PackedProducts.ByOutputs(this, format == Weights.Int4 ? PackedFormat.Int4 : PackedFormat.BFloat16, packed, scales, y, m, n, k,
+            (part, partScales, output, columns) =>
             {
-                return false;
-            }
-        }
-        finally
-        {
-            w.Release();
-        }
-
-        return true;
+                var w = Allocate(checked(k * columns), zeroed: false);
+                try
+                {
+                    return Expand(format, part, partScales, w, k, columns) && FloatProduct(x, w, output, 1, m, columns, k, false, false, 0f, null);
+                }
+                finally
+                {
+                    w.Release();
+                }
+            });
     }
 
     public override void Int8DequantizeKernel(Storage q, Storage scales, Storage w, int k, int n)

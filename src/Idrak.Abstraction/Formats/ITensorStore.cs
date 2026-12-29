@@ -98,6 +98,21 @@ public interface ITensorStore : IDisposable
     bool ReadRows(string name, bool transposed, int first, int count, Span<float> destination) => !transposed && ReadRows(name, first, count, destination);
 
     /// <summary>
+    /// Reads the part [<paramref name="first"/>, <paramref name="first"/> + <paramref name="count"/>) of dimension
+    /// <paramref name="axis"/> of the tensor <paramref name="name"/>, every value of its other dimensions with it, row-major as
+    /// <see cref="Read"/> gives them ([…, <paramref name="count"/>, …]): what <see cref="ReadRows(string, int, int, Span{float})"/>
+    /// does for the first dimension. A store answers for the dimension it reads in one pass (the one whose parts lie one after
+    /// another in the file: a permuted view's is not its first) and false, having written nothing, for the others, a part of no
+    /// length included, by which a caller asks; the default gives rows alone.
+    /// </summary>
+    /// <param name="name">The tensor.</param>
+    /// <param name="axis">The dimension the part is of, 0 for the outermost.</param>
+    /// <param name="first">Where the part begins in it.</param>
+    /// <param name="count">Its length in it.</param>
+    /// <param name="destination">At least the part's values.</param>
+    bool ReadPart(string name, int axis, int first, int count, Span<float> destination) => axis == 0 && ReadRows(name, first, count, destination);
+
+    /// <summary>
     /// A text that changes whenever the stored values of the tensor <paramref name="name"/> may change (the file holding it,
     /// its size and time of change, the tensor's place and type in it), for caches of what is made from it (packed weights);
     /// null when the store cannot say (the default), and nothing made from the tensor is cached.

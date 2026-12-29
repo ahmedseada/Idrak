@@ -200,6 +200,12 @@ public static class DecoderBuilder
                             : Int8Weight.QuantizeColumns(inputs, outputs, device, Outputs);
                     }
 
+                    if (weights is not null && (isHead && headFactory is not null ? headFactory : factory) is { } own)
+                    {
+                        // A format of the app's own, from the same blocks where it packs those, else from the matrix whole.
+                        return PackedWeightFormats.Pack(own, inputs, outputs, device, tiedTable is not null ? TableRows : Outputs, Values);
+                    }
+
                     return isHead && headFactory is not null ? PackedWeightFormats.Pack(headFactory, Values(), inputs, outputs, device)
                         : factory is not null ? PackedWeightFormats.Pack(factory, Values(), inputs, outputs, device)
                         : PackedWeightFormats.Pack(packed!.Value, Values(), inputs, outputs, device);

@@ -199,18 +199,40 @@ public sealed class PyTorchCheckpointReader : ITensorStore
             throw new ArgumentOutOfRangeException(nameof(count), $"Rows [{first}, {first + (long)count}) of '{name}' {Tensor.FormatShape(shape)}.");
         }
 
-        // Part of its rows are one stretch of the storage only when they lie farthest apart in it; else each piece would pass
-        // over the whole tensor.
-        for (int d = 1; d < shape.Length && count < shape[0]; d++)
+        return ReadPart(name, entry, shape, stride, 0, first, count, destination);
+    }
+
+    /// <inheritdoc />
+    public bool ReadPart(string name, int axis, int first, int count, Span<float> destination)
+    {
+        var entry = Entry(name);
+        if (axis < 0 || axis >= entry.Shape.Length)
         {
-            if (shape[d] > 1 && Math.Abs(stride[d]) > Math.Abs(stride[0]))
+            return false;
+        }
+
+        if (first < 0 || count < 0 || first > entry.Shape[axis] - count)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), $"[{first}, {first + (long)count}) of dimension {axis} of '{name}' {Tensor.FormatShape(entry.Shape)}.");
+        }
+
+        return ReadPart(name, entry, [.. entry.Shape], [.. entry.Stride], axis, first, count, destination);
+    }
+
+    // Part of one dimension of a view is one stretch of the storage only when that dimension's neighbours lie farthest apart in
+    // it; else each piece would pass over the whole tensor.
+    private bool ReadPart(string name, TensorEntry entry, int[] shape, long[] stride, int axis, int first, int count, Span<float> destination)
+    {
+        for (int d = 0; d < shape.Length && count < shape[axis]; d++)
+        {
+            if (shape[d] > 1 && Math.Abs(stride[d]) > Math.Abs(stride[axis]))
             {
                 return false;
             }
         }
 
-        shape[0] = count;
-        Read(name, entry, shape, stride, entry.Offset + first * stride[0], destination[..checked((int)Elements(shape))]);
+        shape[axis] = count;
+        Read(name, entry, shape, stride, entry.Offset + first * stride[axis], destination[..checked((int)Elements(shape))]);
         return true;
     }
 

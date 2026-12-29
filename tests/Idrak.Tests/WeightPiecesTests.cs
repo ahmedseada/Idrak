@@ -10,6 +10,7 @@ using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Formats;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
+using Idrak.Gpu.Vulkan;
 using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
@@ -22,14 +23,38 @@ internal abstract partial class DesktopTests : Tests
     private static readonly (string Name, Action<Device> Run)[] WeightPiecesGroup =
     [
         ("weight pieces: DoRA reads the norms of its layer a piece of outputs at a time, whatever the layer holds (float32, a tied table, int8, int4, bfloat16, float16, q8_0, q4_k, an app's type, codes with scales and zero points by blocks): the bits of the sum over the whole matrix, and a training step with the same outputs, gradients and updated parameters in pieces of any size; the layer is never expanded on the host", DoraByPieces),
-        ("weight pieces: LoRA and DoRA merge into a float32 layer in place, a piece of outputs at a time, with the bits of the whole merge", MergesByPieces),
+        ("weight pieces: LoRA and DoRA merge into a float32 layer in place, a piece of outputs at a time, with the bits of the whole merge", OneKernel(MergesByPieces)),
         ("weight pieces: a PyTorch checkpoint's tensors of every type and any view (transposed, stepped, permuted, repeated, backwards, overlapping, one value, none), stored or deflated, read into place, transposed and by rows, in pieces of any size, are the elements PyTorch's strides name, bit for bit; every float16 pattern widens as (float)Half", d => { CpuOnly(d); TorchViews(); }),
         ("weight pieces: a tensor loads to the device, as stored or transposed, in pieces of any size, with the values its store's arrays hold, from safetensors (float32, bfloat16, an app's type) and PyTorch; a large one never exists in host memory besides", LoadsByPieces),
         ("weight pieces: bfloat16 weights rounded on their way to the device, as read or transposed, in pieces of any size, have the packed words of the whole matrix rounded at once, every one of the 65,536 patterns among them; a large one is never held on the host", BFloat16ByPieces),
-        ("weight pieces: a weight norm folds, projections join and an adapter merges as a checkpoint loads, a piece at a time, with the bits of the whole weights", FoldsByPieces),
+        ("weight pieces: a weight norm folds, projections join and an adapter merges as a checkpoint loads, a piece at a time, with the bits of the whole weights", OneKernel(FoldsByPieces)),
         ("weight pieces: the FP8 copy of a packed layer, made from a few of its outputs at a time, is the one made from the whole layer, on a device with FP8 products", Float8ByPieces),
+        ("weight pieces: a step over an int8, int4, bfloat16 or float16 layer (alone, with LoRA, with DoRA) gives the float32 layer's outputs and gradients within 1e-5, on the CPU the gradients bit for bit, in pieces of any size, and never takes half the layer's float32 size on the device", PackedTraining),
+        ("weight pieces: rows of a packed layer's inputs expand alone to the whole expansion's", PackedRowsExpand),
+        ("weight pieces: packed formats, built in or an app's own, pack a matrix from blocks of its columns with the bits of the whole one, as a model loads and as projections join; a format that takes matrices whole is given them as before", FormatsPackByColumns),
+        ("weight pieces: an ONNX file of a layer of every kind, with LoRA or DoRA folded in, has the same bytes in pieces of any size and on any stream, holds the layer's weights, and a large one is never held on the host", OneKernel(OnnxByPieces)),
+        ("weight pieces: a transpose is saved as each piece of the matrix is read, with the bytes of the transpose written whole", d => { CpuOnly(d); TurnedSaves(); }),
+        ("weight pieces: weights a checkpoint keeps by their inputs, kept as stored, not read, written over or loaded, save with adapters folded in as those kept by their outputs do", d => { CpuOnly(d); InputsFirstSaves(); }),
+        ("weight pieces: a permuted PyTorch view of three or four dimensions loads to the device along the dimension that lies outermost in the file, with the values of the whole and a few pieces of host memory", PermutedViews),
+        ("weight pieces: a layer from outside the library gives its weights by outputs, or whole without a second copy, for an adapter's norms and for a file", d => { CpuOnly(d); OutsideLayers(); }),
         ("weight pieces: a merge into a type without an encoder names each layer it writes as float32 and the type, in the text and in the JSON; the untouched layers keep their bytes", d => { CpuOnly(d); NamesWidened(); }),
     ];
+
+    // A test of what pieces change and nothing else: Vulkan measures which of its kernels runs a product of each shape, and
+    // they add a sum's terms in different orders, so a piece and the whole matrix take the same one here.
+    private static Action<Device> OneKernel(Action<Device> test) => device =>
+    {
+        int? before = VulkanBackend.MatMulKernel;
+        VulkanBackend.MatMulKernel = 0;                                       // the one that fits every shape; read on Vulkan alone
+        try
+        {
+            test(device);
+        }
+        finally
+        {
+            VulkanBackend.MatMulKernel = before;
+        }
+    };
 
     private static long HostAllocated(Action action)
     {
@@ -228,6 +253,28 @@ internal abstract partial class DesktopTests : Tests
                         whole ??= merged;
                         AssertSameBits(merged, whole, $"{(dora ? "DoRA" : "LoRA")} merged into [{inputs}, {outputs}] in pieces of {piece:N0} bytes");
                     });
+                }
+
+                if (device.Type == DeviceType.Vulkan)
+                {
+                    int? one = VulkanBackend.MatMulKernel;                    // with the kernels the device measured: the same but for a sum's order
+                    VulkanBackend.MatMulKernel = null;
+                    try
+                    {
+                        WithPieces(7L * inputs * sizeof(float), () =>
+                        {
+                            using var layer = Linear.FromWeights(Tensor.Persistent(w, [inputs, outputs], device, requiresGrad: true));
+                            Tensor down = Tensor.Persistent(a, [inputs, 4], device, requiresGrad: true), up = Tensor.Persistent(b, [4, outputs], device, requiresGrad: true);
+                            layer.Adapter = dora ? new DoraAdapter(down, up, Tensor.Persistent(m, [outputs], device, requiresGrad: true), 4, 0.5f) : new LoraAdapter(down, up, 4, 0.5f);
+                            layer.MergeAdapter();
+                            double apart = Apart(layer.Weight.ToArray(), whole!);
+                            Check(apart <= 1e-6, $"{(dora ? "DoRA" : "LoRA")} merged into [{inputs}, {outputs}] with the device's own kernels: {apart:E2} from the whole merge");
+                        });
+                    }
+                    finally
+                    {
+                        VulkanBackend.MatMulKernel = one;
+                    }
                 }
             }
         }

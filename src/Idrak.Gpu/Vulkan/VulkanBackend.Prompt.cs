@@ -369,6 +369,44 @@ internal sealed partial class VulkanBackend
         return true;
     }
 
+    // The product over the weights as float32, a piece of outputs at a time (PackedProducts): no more than a piece of them is
+    // expanded at once. Apart from RunPrompt so its usual calls make no closure.
+    private bool RunExpanded(VulkanKernels.PackedFormat format, Storage x, Storage weights, Storage? scales, Storage y, int m, int n, int k) =>
+        Abstraction.Generation.PackedProducts.ByOutputs(this, (PackedFormat)(int)format, weights, scales, y, m, n, k, (part, partScales, output, columns) =>
+        {
+            var w = Allocate(checked(k * columns), zeroed: false);
+            try
+            {
+                switch (format)
+                {
+                    case VulkanKernels.PackedFormat.Int8:
+                        // The weights unscaled through the product, then the column scales on the finished sums.
+                        if (!Int8Expand(part, partScales!, w, k, columns))
+                        {
+                            return false;
+                        }
+
+                        BatchedMatMul(x, w, output, 1, m, columns, k, false, false, 0f);
+                        Span<byte> scaled = stackalloc byte[8];
+                        Grid("scale_columns", (long)m * columns, [partScales!, output], new Push(scaled).I(m * columns).I(columns).Bytes);
+                        return true;
+                    case VulkanKernels.PackedFormat.Int4:
+                        Int4Dequantize(part, partScales!, w, k, columns);
+                        break;
+                    default:
+                        BFloat16Dequantize(part, w, k, columns);
+                        break;
+                }
+
+                BatchedMatMul(x, w, output, 1, m, columns, k, false, false, 0f);
+                return true;
+            }
+            finally
+            {
+                w.Release();                                                   // reused in queue order
+            }
+        });
+
     // Runs a prompt-sized packed product with `choice`; false when the few-rows kernels cannot take it.
     private bool RunPrompt(int choice, VulkanKernels.PackedFormat format, Storage x, Storage weights, Storage? scales, Storage y, int m, int n, int k)
     {
@@ -377,38 +415,7 @@ internal sealed partial class VulkanBackend
             case PromptFewRows:
                 return RunPromptRows(format, x, weights, scales, y, m, n, k);
             case PromptExpand:
-                var w = Allocate(k * n, zeroed: false);
-                try
-                {
-                    switch (format)
-                    {
-                        case VulkanKernels.PackedFormat.Int8:
-                            // The weights unscaled through the product, then the column scales on the finished sums.
-                            if (!Int8Expand(weights, scales!, w, k, n))
-                            {
-                                return false;
-                            }
-
-                            BatchedMatMul(x, w, y, 1, m, n, k, false, false, 0f);
-                            Span<byte> scaled = stackalloc byte[8];
-                            Grid("scale_columns", (long)m * n, [scales!, y], new Push(scaled).I(m * n).I(n).Bytes);
-                            return true;
-                        case VulkanKernels.PackedFormat.Int4:
-                            Int4Dequantize(weights, scales!, w, k, n);
-                            break;
-                        default:
-                            BFloat16Dequantize(weights, w, k, n);
-                            break;
-                    }
-
-                    BatchedMatMul(x, w, y, 1, m, n, k, false, false, 0f);
-                }
-                finally
-                {
-                    w.Release();                                               // reused in queue order
-                }
-
-                return true;
+                return RunExpanded(format, x, weights, scales, y, m, n, k);
             case PromptCoop or PromptMixed:
                 const int Block = VulkanKernels.CoopBlock;
                 Span<byte> pushed = stackalloc byte[12];

@@ -3,6 +3,8 @@
 
 using System.Buffers.Binary;
 using System.Text;
+using Idrak.Models;
+using Idrak.Models.Abstractions;
 
 namespace Idrak.Onnx;
 
@@ -10,6 +12,18 @@ namespace Idrak.Onnx;
 internal sealed class ProtoWriter
 {
     private readonly MemoryStream _buffer = new();
+
+    public long Length => _buffer.Length;
+
+    public void WriteTo(Stream stream) => _buffer.WriteTo(stream);
+
+    // The start of a field whose `length` bytes are written after it.
+    public ProtoWriter Head(int field, long length)
+    {
+        Tag(field, 2);
+        Varint((ulong)length);
+        return this;
+    }
 
     public ProtoWriter Int(int field, long value)
     {
@@ -74,5 +88,58 @@ internal sealed class ProtoWriter
         }
 
         _buffer.WriteByte((byte)value);
+    }
+}
+
+// A message too large to build in memory: what ProtoWriter wrote, in order, and the tensors whose values are read a piece at a
+// time where they go into the file (ComputeResources.WeightPieceBytes). Its length is known from their shapes.
+internal sealed class ProtoParts
+{
+    private readonly List<(ProtoWriter? Fields, SavedTensor? Values)> _parts = [];
+
+    public long Length { get; private set; }
+
+    public ProtoParts Add(ProtoWriter fields)
+    {
+        _parts.Add((fields, null));
+        Length += fields.Length;
+        return this;
+    }
+
+    public ProtoParts Message(int field, ProtoParts message)
+    {
+        Add(new ProtoWriter().Head(field, message.Length));
+        _parts.AddRange(message._parts);
+        Length += message.Length;
+        return this;
+    }
+
+    // A tensor's values as little-endian float32 bytes.
+    public ProtoParts Floats(int field, SavedTensor values)
+    {
+        long length = (long)values.Rows * values.Columns * sizeof(float);
+        Add(new ProtoWriter().Head(field, length));
+        _parts.Add((null, values));
+        Length += length;
+        return this;
+    }
+
+    public void WriteTo(Stream stream)
+    {
+        using var file = new PieceWriter(stream);
+        foreach (var (fields, values) in _parts)
+        {
+            if (values is null)
+            {
+                file.Finish();
+                fields!.WriteTo(stream);
+                continue;
+            }
+
+            WeightEncoding.Write(file, values, ElementType.Float32);
+            values.Release();
+        }
+
+        file.Finish();
     }
 }
