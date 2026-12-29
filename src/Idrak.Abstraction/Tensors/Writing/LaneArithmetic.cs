@@ -155,6 +155,7 @@ internal readonly struct LaneWhole<TPath>(Vector256<int> vector) : IWriterWhole<
     public static bool Any(LaneWhole<TPath> mask) => mask.Vector != Vector256<int>.Zero;
 
     // Eight looks at a table where the machine has no gather.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static unsafe Vector256<int> Gathered(WriterTable table, Vector256<int> index, int first)
     {
         int* from = table.Wholes + first;

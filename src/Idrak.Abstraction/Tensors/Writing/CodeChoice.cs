@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace Idrak.Abstraction;
@@ -27,34 +29,113 @@ internal sealed class PatternRows
     }
 }
 
-// What a type's groups share: sets of levels and tables of entries, made once each.
+// What a type's groups share: sets of levels, tables of entries and what is measured of them, made once each.
 internal sealed class CodeParts
 {
-    private readonly List<LevelSet> _sets = [];
-    private readonly List<(CodeBook Book, bool Signs, EntryTable Table)> _tables = [];
+    // By the book, which the finder makes once for codes that are the same; then by what it holds.
+    private readonly Dictionary<CodeBook, LevelSet> _setOf = [];
+    private readonly Dictionary<int, List<LevelSet>> _sets = [];
+    private readonly Dictionary<CodeBook, EntryTable> _tableOf = new(BookComparer.Levels);
+    private readonly Dictionary<int[], List<(int[] Places, WriterTable Table)>> _signs = [];
+    private readonly Dictionary<int, List<CodePlan>> _plans = [];
 
     public LevelSet SetOf(float[] levels, uint[] patterns, uint? nan = null, uint? up = null, uint? down = null)
     {
-        var made = _sets.Find(s => s.SameAs(levels, patterns) && (nan is null || s.NaN == (int)nan) && (up is null || s.Up == (int)up) && (down is null || s.Down == (int)down));
-        if (made is null)
+        var alike = CollectionsMarshal.GetValueRefOrAddDefault(_sets, BookComparer.HashOf(levels), out _) ??= [];
+        foreach (var set in alike)
         {
-            _sets.Add(made = new LevelSet(levels, patterns, nan, up, down));
+            if (set.SameAs(levels, patterns) && (nan is null || set.NaN == (int)nan) && (up is null || set.Up == (int)up) && (down is null || set.Down == (int)down))
+            {
+                return set;
+            }
         }
 
+        var made = new LevelSet(levels, patterns, nan, up, down);
+        alike.Add(made);
         return made;
     }
 
-    public LevelSet SetOf(CodeBook book) => SetOf(book.Levels, book.Patterns, book.NaN, book.Up, book.Down);
-
-    public EntryTable TableOf(CodeBook book, bool signs)
+    public LevelSet SetOf(CodeBook book)
     {
-        var made = _tables.Find(t => t.Signs == signs && t.Book.Size == book.Size && t.Book.Levels.AsSpan().SequenceEqual(book.Levels) && t.Book.Patterns.AsSpan().SequenceEqual(book.Patterns)).Table;
-        if (made is null)
+        ref var set = ref CollectionsMarshal.GetValueRefOrAddDefault(_setOf, book, out _);
+        return set ??= SetOf(book.Levels, book.Patterns, book.NaN, book.Up, book.Down);
+    }
+
+    public EntryTable TableOf(CodeBook book)
+    {
+        ref var table = ref CollectionsMarshal.GetValueRefOrAddDefault(_tableOf, book, out _);
+        return table ??= new EntryTable(book);
+    }
+
+    /// <summary>
+    /// The patterns that store signs, by the values that are turned in the order of a scope's codes: `places` says where each
+    /// lies in the scope, `stored` is by the bits of those. One table for all scopes that store them the same way.
+    /// </summary>
+    public WriterTable SignsOf(int[] stored, int[] places)
+    {
+        var alike = CollectionsMarshal.GetValueRefOrAddDefault(_signs, stored, out _) ??= [];
+        foreach (var (its, table) in alike)
         {
-            _tables.Add((book, signs, made = new EntryTable(book)));
+            if (its.AsSpan().SequenceEqual(places))
+            {
+                return table;
+            }
         }
 
+        var turned = new int[stored.Length];
+        for (int m = 0; m < turned.Length; m++)
+        {
+            int bits = 0;
+            for (int j = 0; j < places.Length; j++)
+            {
+                bits |= (m >> j & 1) << places[j];
+            }
+
+            turned[m] = stored[bits];
+        }
+
+        var made = WriterTable.Of(turned);
+        alike.Add((places, made));
         return made;
+    }
+
+    /// <summary>A plan whose codes are chosen as <paramref name="plan"/>'s are, or itself where it is the first such.</summary>
+    public CodePlan Alike(CodePlan plan)
+    {
+        var alike = CollectionsMarshal.GetValueRefOrAddDefault(_plans, plan.Likeness, out _) ??= [];
+        foreach (var other in alike)
+        {
+            if (other.Size == plan.Size && other.IsLike(plan))
+            {
+                return other;
+            }
+        }
+
+        alike.Add(plan);
+        return plan;
+    }
+}
+
+// Books by their levels and the patterns that store them; or, with All, by all they hold.
+internal sealed class BookComparer : IEqualityComparer<CodeBook>
+{
+    public static readonly BookComparer Levels = new(), All = new();
+
+    public bool Equals(CodeBook? x, CodeBook? y) => ReferenceEquals(x, y) || x is not null && y is not null && x.Size == y.Size
+        && (this == Levels || (x.NaN, x.Up, x.Down) == (y.NaN, y.Up, y.Down)) && x.Levels.AsSpan().SequenceEqual(y.Levels) && x.Patterns.AsSpan().SequenceEqual(y.Patterns);
+
+    public int GetHashCode(CodeBook book) => HashOf(book.Levels);
+
+    /// <summary>A hash of some of the levels: all of a few.</summary>
+    public static int HashOf(ReadOnlySpan<float> levels)
+    {
+        uint hash = (uint)levels.Length;
+        for (int k = 0; k < levels.Length; k += 1 + levels.Length / 64)
+        {
+            hash = (BitOperations.RotateLeft(hash, 5) ^ BitConverter.SingleToUInt32Bits(levels[k] + 0f)) * 0x9E3779B1;
+        }
+
+        return (int)hash;
     }
 }
 
@@ -64,6 +145,12 @@ internal abstract class CodePlan
 {
     // From so many levels on what is left of the values must be summed itself (LevelRests).
     private const int FineLevels = 512;
+
+    // Longer groups are measured with the same normal values again and again.
+    private const int MostSample = 4096;
+
+    // The sample made last: a type's groups, and most types, ask for the same one.
+    private static float[] _sample = [];
 
     public required int Size { get; init; }
 
@@ -108,12 +195,26 @@ internal abstract class CodePlan
     {
         int variantRow = group.Variants > 1 ? rows.Add(group.VariantBits) : -1;
         CodePlan plan = IsPlain(group) ? PlainPlan.Of(group.Positions, group.Scopes, group.Variants, variantRow, rows, parts) : EntryPlan.Of(group.Scopes, group.Variants, variantRow, rows, parts);
-        plan.Measure();
+        if (parts.Alike(plan) is var other && other != plan)
+        {
+            plan.TakeFrom(other);
+        }
+        else
+        {
+            plan.Measure();
+        }
+
         return plan;
     }
 
+    // Whether another plan of as many values chooses codes by the same levels: what is measured of one holds for the other.
+    // `Likeness` is the same for all of those.
+    public virtual bool IsLike(CodePlan other) => false;
+
+    public virtual int Likeness => Size;
+
     // Whether each value of the group has a level of its own.
-    public static bool IsPlain(CodeGroup group) => group.Scopes.All(c => c.Signs == SignForm.None && c.Units.All(u => u.Positions.Length == 1 || PlainPlan.FreeLevels(u) is not null));
+    public static bool IsPlain(CodeGroup group) => group.Scopes.All(c => c.Signs == SignForm.None && c.Units.All(u => u.Positions.Length == 1 || u.FreeLevels() is not null));
 
     // `count` numbers a field multiplies, as levels of what they multiply.
     public static CodePlan OfMultipliers(LevelSet multipliers, int count)
@@ -131,11 +232,11 @@ internal abstract class CodePlan
     {
         const int Lanes = LaneReal<PortableLanes>.Count;
         int times = Math.Max(1, 512 / (Lanes * Size));
-        float[] sample = NormalSample(times * Lanes * Size);
+        float[] sample = NormalSample(Math.Min(times * Lanes * Size, MostSample));
         var x = new LaneReal<PortableLanes>[times * Size];
         for (int i = 0; i < x.Length; i++)
         {
-            x[i] = new(Vector256.Create(sample, i * Lanes));
+            x[i] = new(Vector256.Create(sample, i * Lanes % sample.Length));
         }
 
         var choice = In<LaneReal<PortableLanes>, LaneWhole<PortableLanes>>();
@@ -147,7 +248,7 @@ internal abstract class CodePlan
             double b = 0, c = 0;
             for (int k = 0; k < times; k++)
             {
-                choice.Sums(x.AsSpan(k * Size, Size), default, t, t, out var sums, out _, rough: false);
+                choice.Sums(x.AsSpan(k * Size, Size), default, t, out var sums);
                 for (int lane = 0; lane < Lanes; lane++)
                 {
                     b += sums.XQ.Vector[lane];
@@ -168,7 +269,7 @@ internal abstract class CodePlan
             float most = 0;
             for (int i = 0; i < Size; i++)
             {
-                most = Math.Max(most, Math.Abs(sample[(k / Lanes * Size + i) * Lanes + k % Lanes]));
+                most = Math.Max(most, Math.Abs(sample[((k / Lanes * Size + i) * Lanes + k % Lanes) % sample.Length]));
             }
 
             reach += most;
@@ -180,17 +281,17 @@ internal abstract class CodePlan
     // The deviations of a normal distribution, evenly by chance, in a fixed mixed order.
     private static float[] NormalSample(int count)
     {
+        float[] last = Volatile.Read(ref _sample);
+        if (last.Length == count)
+        {
+            return last;
+        }
+
         var x = new float[count];
+        double at = -3;
         for (int i = 0; i < count; i++)
         {
-            double chance = (i + 0.5) / count, low = -8, high = 8;
-            for (int k = 0; k < 60; k++)
-            {
-                double middle = (low + high) / 2;
-                (low, high) = Below(middle) < chance ? (middle, high) : (low, middle);
-            }
-
-            x[i] = (float)low;
+            x[i] = Deviation((i + 0.5) / count, ref at);
         }
 
         uint seed = 12345;
@@ -201,7 +302,39 @@ internal abstract class CodePlan
             (x[i], x[j]) = (x[j], x[i]);
         }
 
+        Volatile.Write(ref _sample, x);
         return x;
+
+        // What a part `chance` of all values lies below: `at`, near it, brought nearer by the slope there; by halving where the
+        // float is not told that way.
+        static float Deviation(double chance, ref double at)
+        {
+            for (int k = 0; k < 8; k++)
+            {
+                double by = (chance - Below(at)) * 2.5066282746310002 * ExactMath.Exp(at * at / 2);
+                at += by;
+                if (Math.Abs(by) < 1e-9)
+                {
+                    break;
+                }
+            }
+
+            double low = at - 1e-11, high = at + 1e-11;
+            if (Math.Abs(at) < 8 && (float)low == (float)high && Below(low) < chance && Below(high) >= chance)
+            {
+                return (float)low;
+            }
+
+            (low, high) = (-8, 8);
+            for (int k = 0; k < 60; k++)
+            {
+                double middle = (low + high) / 2;
+                (low, high) = Below(middle) < chance ? (middle, high) : (low, middle);
+            }
+
+            at = low;
+            return (float)low;
+        }
 
         // The chance of a normal value below x: a rational fit of the error function, good to about a ten millionth.
         static double Below(double x)

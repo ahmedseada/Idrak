@@ -20,6 +20,8 @@ internal abstract partial class DesktopTests
         ("type writing: a type that changes only how its codes are chosen is written so in a save, packed weights and a cache, and the rest of the general method stays", OneStepChanged),
         ("type writing: weights stored to stay are searched and caches take the first guess, each with its own setting; a type's quick form writes at effort 0 only", EffortByUse),
         ("type writing: a type the general method cannot write is refused in every use, saying what in it cannot be written", GeneralRefusals),
+        ("type writing: a block of thousands of values is found or refused with no more work and memory for each value than a shorter one, codes that repeat share their levels, and it is written as well", LongBlocks),
+        ("type writing: the numbers types are found with are a seeded System.Random's, drawn one by one or many at a time", SeededDraws),
     ];
 
     // Types no format has, each with something a method could stumble on.
@@ -106,6 +108,112 @@ internal abstract partial class DesktopTests
             return c * b.Single(0) + c * c * c * b.Single(4);
         }), "neither scale nor shift"),
     ];
+
+    // Kinds of blocks of any length, in 16ths: codes alone, codes with a multiplier each group and a scale for all, a float32 scale
+    // each group (so that hardly any random block is without a number out of range), and two the general method cannot write.
+    private static ElementType LongType(string kind, int n) => kind switch
+    {
+        "codes" => Made($"long_codes_{n}", n, n, "signed bytes at a fixed step", (b, i) => b.SByte(i).ToFloat() * 0.03125f),
+        "groups" => Made($"long_groups_{n}", n, 4 + n / 16 + n / 2, "4-bit codes, an 8-bit multiplier each 16 and a float32 scale", (b, i) =>
+            (HalfByte(b, i, 4 + n / 16).ToFloat() - b.Float(8f)) * (b.Byte((i >> 4) + 4) + 1).ToFloat() * b.Single(0)),
+        "scales" => Made($"long_scales_{n}", n, n / 4 + n / 2, "4-bit codes and a float32 scale each 16", (b, i) =>
+            (HalfByte(b, i, n / 4).ToFloat() - b.Float(8f)) * b.UInt32((i >> 4) << 2).AsFloat()),
+        "cut" => Made($"long_cut_{n}", n, n + 4, "signed bytes times a number of 23 bits", (b, i) => b.SByte(i + 4).ToFloat() * ((b.UInt32(0) & 0x007FFFFF) | 0x3C000000).AsFloat()),
+        _ => Made($"long_chain_{n}", n, n + 4, "each value also takes the code before it", (b, i) => (b.SByte(i + 4) + b.SByte(b.Max(i - 1, b.Int(0)) + 4)).ToFloat() * b.Single(0)),
+    };
+
+    private static BlockValue HalfByte(BlockBuilder b, BlockValue i, int first) => (b.Byte((i >> 1) + first) >> ((i & 1) * 4)) & 15;
+
+    private static void LongBlocks(Device device)
+    {
+        const int Short = 2048, Long = 8192;
+        foreach (string kind in new[] { "codes", "groups", "scales" })
+        {
+            var structure = Grown(kind);
+            Check(structure is not null, $"{kind}: not found");
+            var books = structure!.Groups.SelectMany(g => g.Scopes).SelectMany(s => s.Units).Select(u => u.Books[0]).ToHashSet(ReferenceEqualityComparer.Instance);
+            Check(books.Count == 1 && structure.Groups.Length == (kind == "codes" ? 1 : Long / 16), $"{kind}: {books.Count} sets of levels in {structure.Groups.Length} groups");
+
+            // As near as the same kind of block at a usual length; with nothing shared, the same bytes.
+            ElementType type = LongType(kind, Long), usual = LongType(kind, 64);
+            float[] x = Normals(new Random(103), 3 * Long);
+            byte[] written = GeneralBytes(type, x), shorter = GeneralBytes(usual, x);
+            double error = RelativeError(type, x, written), least = RelativeError(usual, x, shorter);
+            Console.WriteLine($"    {kind}: error {error:G4}, {least:G4} in blocks of 64");
+            Check(kind == "codes" ? written.AsSpan().SequenceEqual(shorter) : error < 1.1 * least, $"{kind}: error {error}, in blocks of 64 {least}");
+        }
+
+        foreach (var (kind, why) in new[] { ("cut", "23 bits that are not a float32"), ("chain", "bits decide") })
+        {
+            Check(Grown(kind) is null, $"{kind}: found");
+            string text = BlockWriters.Refusal(LongType(kind, Long)) ?? "";
+            Check(text.Contains(why, StringComparison.Ordinal), $"{kind}: refused with \"{text}\"");
+        }
+
+        // The structure of the long block, found with about what the short one takes for each value: a little more where random
+        // blocks are mended (it goes with the logarithm of the groups); work that goes with the square would be four times as much.
+        static BlockStructure? Grown(string kind)
+        {
+            var (few, little, _) = Finding(LongType(kind, Short));
+            var (many, much, structure) = Finding(LongType(kind, Long));
+            string took = $"{kind}: for each value of {Long} {many:F0} are decoded and {much:F0} bytes allocated, of {Short} {few:F0} and {little:F0}";
+            Console.WriteLine($"    {took}");
+            Check(many <= 2 * few && much <= 2 * little, took);
+            return structure;
+        }
+
+        // The values decoded and the bytes allocated for each value of the block until its structure is known, and the structure.
+        static (double Decoded, double Bytes, BlockStructure? Structure) Finding(ElementType type)
+        {
+            long decoded = 0, before = GC.GetAllocatedBytesForCurrentThread();
+            BlockStructure? found = null;
+            try
+            {
+                found = BlockStructureFinder.Find(type.BlockSize, (int)type.ByteCount(type.BlockSize), (from, to) =>
+                {
+                    decoded += to.Length;
+                    type.Decode(from, to);
+                });
+            }
+            catch (CannotWriteException)
+            {
+                // Refused: why is checked where it is told.
+            }
+
+            return ((double)decoded / type.BlockSize, (double)(GC.GetAllocatedBytesForCurrentThread() - before) / type.BlockSize, found);
+        }
+    }
+
+    private static void SeededDraws(Device device)
+    {
+        foreach (int seed in new[] { 1, 37, 1001, 3001 })
+        {
+            var (random, some) = (new Random(seed), new SeededNumbers(seed));
+            for (int round = 0; round < 300; round++)
+            {
+                byte[] expected = new byte[round * 7 % 101], given = new byte[expected.Length];
+                random.NextBytes(expected);
+                some.NextBytes(given);
+                Check(expected.AsSpan().SequenceEqual(given), $"seed {seed}, round {round}: other bytes");
+                int count = 1 + round * 31;
+                Check(random.Next(count) == some.Next(count), $"seed {seed}, round {round}: another number below {count}");
+                Check(random.NextSingle() == some.NextSingle(), $"seed {seed}, round {round}: another number below 1");
+                int bits = round % 32;
+                Check((uint)random.NextInt64(1L << bits) == some.Pattern(bits), $"seed {seed}, round {round}: another pattern of {bits} bits");
+
+                // Bits one by one, eight of a byte, and across bytes.
+                int[] places = [3, 5, .. Enumerable.Range(16, 8 * (round % 5)), .. Enumerable.Range(70, 13), 100 + round % 20];
+                byte[] block = new byte[16], drawn = new byte[16];
+                foreach (int place in places)
+                {
+                    block[place >> 3] = (byte)(block[place >> 3] & ~(1 << (place & 7)) | random.Next(2) << (place & 7));
+                }
+
+                some.Into(drawn, new BitPlaces(places));
+                Check(block.AsSpan().SequenceEqual(drawn), $"seed {seed}, round {round}: other bits");
+            }
+        }
+    }
 
     private static byte[] GeneralBytes(ElementType type, float[] values, float[]? weights = null, int effort = 1)
     {

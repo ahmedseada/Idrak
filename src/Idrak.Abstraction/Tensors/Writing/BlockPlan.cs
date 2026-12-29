@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.InteropServices;
+
 namespace Idrak.Abstraction;
 
 // How hard a scale is searched for. Scales: tried over the whole range. Finer: tried between the best one's neighbours.
@@ -42,7 +44,7 @@ internal sealed class BlockPlan
             ? [new CodeGroup { Positions = [.. structure.Groups.SelectMany(g => g.Positions)], Scopes = [.. structure.Groups.SelectMany(g => g.Scopes)] }] : structure.Groups;
         var rows = new PatternRows();
         var parts = new CodeParts();
-        var fields = new List<NumberField>();
+        var fields = new Dictionary<int, List<NumberField>>();
         var order = new List<int>();
         Groups = new GroupPlan[groups.Length];
         for (int g = 0; g < groups.Length; g++)
@@ -53,7 +55,12 @@ internal sealed class BlockPlan
         }
 
         Order = [.. order];
-        InOrder = Order.Select((v, i) => v == i).All(same => same);
+        InOrder = true;
+        for (int i = 0; i < Order.Length; i++)
+        {
+            InOrder &= Order[i] == i;
+        }
+
         (Scale, ScaleRow) = (FieldOf(structure.Scale), rows.Add(structure.Scale.Bits));
         (Offset, OffsetRow) = (FieldOf(structure.Offset), rows.Add(structure.Offset.Bits));
         (Rows, Words, Moves) = (rows.Count, (structure.Bytes + 3) / 4, MovesOf(rows));
@@ -79,10 +86,11 @@ internal sealed class BlockPlan
 
         NumberField FieldOf(NumberSet numbers)
         {
-            var field = fields.Find(f => f.SameAs(numbers));
+            var alike = CollectionsMarshal.GetValueRefOrAddDefault(fields, BookComparer.HashOf(numbers.Values), out _) ??= [];
+            var field = alike.Find(f => f.SameAs(numbers));
             if (field is null)
             {
-                fields.Add(field = new NumberField(numbers));
+                alike.Add(field = new NumberField(numbers));
             }
 
             return field;
@@ -197,9 +205,16 @@ internal sealed class BlockPlan
 
     private static Move[] MovesOf(PatternRows rows)
     {
-        var moves = new List<Move>();
+        var stored = new int[rows.Count][];
         foreach (var (row, bits) in rows.Stored)
         {
+            stored[row] = bits;
+        }
+
+        var moves = new List<Move>();
+        for (int row = 0; row < stored.Length; row++)
+        {
+            int[] bits = stored[row] ?? [];
             for (int i = 0; i < bits.Length;)
             {
                 int next = i + 1;
@@ -213,6 +228,14 @@ internal sealed class BlockPlan
             }
         }
 
-        return [.. moves.OrderBy(m => m.Word).ThenBy(m => m.Row)];
+        // By word, those of a word as they are: by row.
+        var keys = new ulong[moves.Count];
+        for (int k = 0; k < keys.Length; k++)
+        {
+            keys[k] = (ulong)moves[k].Word << 32 | (uint)k;
+        }
+
+        Array.Sort(keys);
+        return Array.ConvertAll(keys, key => moves[(int)(uint)key]);
     }
 }

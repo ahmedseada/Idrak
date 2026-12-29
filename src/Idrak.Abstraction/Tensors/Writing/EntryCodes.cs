@@ -3,6 +3,8 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Idrak.Abstraction;
 
@@ -49,53 +51,75 @@ internal sealed class EntryTable
             }
         }
 
+        // The entries' levels, a value's after another's: distances to eight entries at a time.
+        var planes = new float[count * Size];
+        for (int e = 0; e < count; e++)
+        {
+            for (int j = 0; j < Size; j++)
+            {
+                planes[j * count + e] = book.Levels[e * Size + j];
+            }
+        }
+
         // Entries as near are taken in their own order, so the table is one and the same everywhere.
         int[] near = new int[total * Many], patterns = new int[total * Many];
-        Devices.HostParallel.For(total, 16, (first, last) =>
+        Devices.HostParallel.For(total, 16, (first, last) => Nearest(planes, count, width, first, last, near));
+        for (int k = 0; k < near.Length; k++)
         {
-            float[] far = ArrayPool<float>.Shared.Rent(count);
-            try
+            (near[k], patterns[k]) = (words[near[k]], (int)book.Patterns[near[k]]);
+        }
+
+        (Entries, Patterns) = (WriterTable.Of(near), WriterTable.Of(patterns));
+    }
+
+    // The entries nearest to the middle of each cell from `first` on, nearest first.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Nearest(ReadOnlySpan<float> planes, int count, float width, int first, int last, Span<int> near)
+    {
+        float[] rented = ArrayPool<float>.Shared.Rent(count);
+        try
+        {
+            var far = rented.AsSpan(0, count);
+            Span<float> at = stackalloc float[MostValues], kept = stackalloc float[Most];
+            for (int c = first; c < last; c++)
             {
-                Span<float> at = stackalloc float[MostValues], kept = stackalloc float[Most];
-                Span<int> which = stackalloc int[Most];
-                for (int c = first; c < last; c++)
+                for (int j = Size - 1, k = c; j >= 0; j--)
                 {
-                    for (int j = Size - 1, k = c; j >= 0; j--)
+                    (at[j], k) = (Low + k % Cells * width, k / Cells);
+                }
+
+                Distances(planes, at[..Size], far);
+                var which = near.Slice(c * Many, Many);
+                int have = 0;
+                for (int e = 0; e < count; e++)
+                {
+                    // Eight that are all further than the last one kept are passed over.
+                    if (have == Many && e + 8 <= count && !Vector256.LessThanAny(Vector256.LoadUnsafe(ref far[e]), Vector256.Create(kept[have - 1])))
                     {
-                        (at[j], k) = (Low + k % cells * width, k / cells);
+                        e += 7;
+                        continue;
                     }
 
-                    Distances(book.Levels, at[..Size], far.AsSpan(0, count));
-                    int have = 0;
-                    for (int e = 0; e < count; e++)
+                    float d = far[e];
+                    if (have == Many && !(d < kept[have - 1]))
                     {
-                        float d = far[e];
-                        if (have == Many && !(d < kept[have - 1]))
-                        {
-                            continue;
-                        }
-
-                        int k = have < Many ? have++ : have - 1;
-                        for (; k > 0 && d < kept[k - 1]; k--)
-                        {
-                            (kept[k], which[k]) = (kept[k - 1], which[k - 1]);
-                        }
-
-                        (kept[k], which[k]) = (d, e);
+                        continue;
                     }
 
-                    for (int k = 0; k < Many; k++)
+                    int k = have < Many ? have++ : have - 1;
+                    for (; k > 0 && d < kept[k - 1]; k--)
                     {
-                        (near[c * Many + k], patterns[c * Many + k]) = (words[which[k]], (int)book.Patterns[which[k]]);
+                        (kept[k], which[k]) = (kept[k - 1], which[k - 1]);
                     }
+
+                    (kept[k], which[k]) = (d, e);
                 }
             }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(far);
-            }
-        });
-        (Entries, Patterns) = (WriterTable.Of(near), WriterTable.Of(patterns));
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
+        }
     }
 
     public int Size { get; }
@@ -136,16 +160,30 @@ internal sealed class EntryTable
         return (int)Math.Min(power, int.MaxValue);
     }
 
-    // Σ (at - level)², in the order of the values.
-    private static void Distances(ReadOnlySpan<float> levels, ReadOnlySpan<float> at, Span<float> far)
+    // Each entry's sum of (at - level) squared, in the order of the values.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Distances(ReadOnlySpan<float> planes, ReadOnlySpan<float> at, Span<float> far)
     {
-        for (int e = 0; e < far.Length; e++)
+        int count = far.Length, e = 0;
+        ref float levels = ref MemoryMarshal.GetReference(planes), to = ref MemoryMarshal.GetReference(far);
+        for (; e + 8 <= count; e += 8)
         {
-            var entry = levels.Slice(e * at.Length, at.Length);
+            var sum = Vector256<float>.Zero;
+            for (int j = 0; j < at.Length; j++)
+            {
+                var d = Vector256.Create(at[j]) - Vector256.LoadUnsafe(ref levels, (nuint)(j * count + e));
+                sum += d * d;
+            }
+
+            sum.StoreUnsafe(ref to, (nuint)e);
+        }
+
+        for (; e < count; e++)
+        {
             float sum = 0;
             for (int j = 0; j < at.Length; j++)
             {
-                float d = at[j] - entry[j];
+                float d = at[j] - planes[j * count + e];
                 sum += d * d;
             }
 
@@ -183,22 +221,10 @@ internal sealed class EntryPlan : CodePlan
             int row = -1;
             if (scope.Signs != SignForm.None)
             {
-                var turned = new int[scope.SignPatterns.Length];
-                for (int m = 0; m < turned.Length; m++)
-                {
-                    int bits = 0;
-                    for (int j = 0; j < here.Length; j++)
-                    {
-                        bits |= (m >> j & 1) << Array.IndexOf(scope.Positions, here[j]);
-                    }
-
-                    turned[m] = scope.SignPatterns[bits];
-                }
-
-                (patterns, row) = (WriterTable.Of(turned), rows.Add(scope.SignBits));
+                (patterns, row) = (parts.SignsOf(scope.SignPatterns, Array.ConvertAll(here, i => Array.IndexOf(scope.Positions, i))), rows.Add(scope.SignBits));
             }
 
-            made.Add(new(from, here.Length, scope.Signs, row, patterns, [.. scope.Units.Select(u => new Unit(rows.Add(u.Bits), [.. u.Books.Select(b => parts.TableOf(b, row >= 0))]))]));
+            made.Add(new(from, here.Length, scope.Signs, row, patterns, [.. scope.Units.Select(u => new Unit(rows.Add(u.Bits), Array.ConvertAll(u.Books, parts.TableOf)))]));
             from += here.Length;
         }
 
@@ -209,6 +235,35 @@ internal sealed class EntryPlan : CodePlan
             Size = from, Order = [.. scopes.SelectMany(s => s.Units).SelectMany(u => u.Positions)], Scopes = [.. made], Variants = variants, VariantRow = variantRow,
             High = high, Low = made.Any(s => s.Signs != SignForm.None) ? -high : tables.Min(t => t.Low), Gap = tables.Max(t => t.Gap), Share = 0.67f,
         };
+    }
+
+    public override int Likeness => HashCode.Combine(Size, Scopes.Length, RuntimeHelpers.GetHashCode(Scopes[0].Units[0].Tables[0]));
+
+    public override bool IsLike(CodePlan other)
+    {
+        if (other is not EntryPlan entries || entries.Variants != Variants || entries.Scopes.Length != Scopes.Length)
+        {
+            return false;
+        }
+
+        for (int s = 0; s < Scopes.Length; s++)
+        {
+            Scope own = Scopes[s], its = entries.Scopes[s];
+            if (own.Count != its.Count || own.Signs != its.Signs || own.SignPatterns != its.SignPatterns || own.Units.Length != its.Units.Length)
+            {
+                return false;
+            }
+
+            for (int u = 0; u < own.Units.Length; u++)
+            {
+                if (!own.Units[u].Tables.AsSpan().SequenceEqual(its.Units[u].Tables))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }
 

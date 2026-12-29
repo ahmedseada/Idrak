@@ -75,6 +75,13 @@ internal sealed class NumberSet
         }
     }
 
+    /// <summary>The same numbers, stored in other bits.</summary>
+    public NumberSet For(int[] bits) => new()
+    {
+        Bits = bits, Values = Values, Patterns = Patterns, Wide = Wide, Unit = Unit, IsFloat = IsFloat, Shift = Shift, NormalRank = NormalRank, FirstNormal = FirstNormal,
+        Smallest = Smallest, ZeroPlace = ZeroPlace,
+    };
+
     // Sees whether the positive numbers are a small float format's.
     public NumberSet Shaped()
     {
@@ -141,6 +148,18 @@ internal sealed class CodeBook
 
     public required uint[] Patterns { get; init; }
 
+    private float[][]? _free;
+
+    /// <summary>
+    /// The levels of each value of an entry whose levels are free of each other (every combination is there): it is as many
+    /// plain values stored together. Null for any other.
+    /// </summary>
+    public float[][]? FreeLevels()
+    {
+        _free ??= [.. Enumerable.Range(0, Size).Select(j => Enumerable.Range(0, Count).Select(e => Levels[e * Size + j]).Distinct().Order().ToArray())];
+        return _free.Aggregate(1L, (n, l) => n * l.Length) == Count ? _free : null;
+    }
+
     // The patterns of a NaN and the infinities, where a type with no scale has them.
     public uint? NaN { get; init; }
 
@@ -157,6 +176,9 @@ internal sealed class CodeUnit
     public required int[] Bits { get; init; }
 
     public required CodeBook[] Books { get; init; }
+
+    /// <summary>Its values' levels where they are free of each other (<see cref="CodeBook.FreeLevels"/>), in a group without variants.</summary>
+    public float[][]? FreeLevels() => Books.Length == 1 ? Books[0].FreeLevels() : null;
 }
 
 // Codes whose values' signs are stored together, apart from the levels; one code when there are none. SignPatterns: the bits
@@ -245,4 +267,8 @@ internal sealed class BlockStructure
 }
 
 // Why a type cannot be written by the general method: a clause of its own ("a value depends on ...").
-internal sealed class CannotWriteException(string why) : Exception(why);
+internal sealed class CannotWriteException(string why, bool isCertain = false) : Exception(why)
+{
+    // Whether another draw would say the same.
+    public bool IsCertain => isCertain;
+}

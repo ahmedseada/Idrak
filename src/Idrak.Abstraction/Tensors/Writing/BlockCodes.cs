@@ -139,6 +139,14 @@ internal sealed class ChosenPlan : CodePlan
         var fields = new List<BlockCodeField>();
         var patterns = new List<int[]?>();
         var stored = new List<int>();
+        var places = new Dictionary<int, int>(group.Positions.Length);
+        foreach (int p in group.Positions)
+        {
+            places[p] = places.Count;
+        }
+
+        // Codes of the same book share its levels.
+        var levels = new Dictionary<(CodeBook Book, int Codes), float[]>();
         if (group.Variants > 1)
         {
             fields.Add(new(BlockCodeKind.Variant, [.. Enumerable.Range(0, group.Positions.Length)], group.Variants, []));
@@ -157,7 +165,7 @@ internal sealed class ChosenPlan : CodePlan
 
             foreach (var unit in scope.Units)
             {
-                fields.Add(new(BlockCodeKind.Levels, Places(unit.Positions), 1 << unit.Bits.Length, [.. unit.Books.Select(b => LevelsOf(b, 1 << unit.Bits.Length))]));
+                fields.Add(new(BlockCodeKind.Levels, Places(unit.Positions), 1 << unit.Bits.Length, [.. unit.Books.Select(b => Levels(b, 1 << unit.Bits.Length))]));
                 patterns.Add(null);
                 stored.Add(rows.Add(unit.Bits));
             }
@@ -171,7 +179,9 @@ internal sealed class ChosenPlan : CodePlan
         plan.TakeFrom(general);
         return plan;
 
-        int[] Places(int[] positions) => Array.ConvertAll(positions, p => Array.IndexOf(group.Positions, p));
+        int[] Places(int[] positions) => Array.ConvertAll(positions, p => places[p]);
+
+        float[] Levels(CodeBook book, int codes) => levels.TryGetValue((book, codes), out var known) ? known : levels[(book, codes)] = LevelsOf(book, codes);
 
         static float[] LevelsOf(CodeBook book, int codes)
         {
