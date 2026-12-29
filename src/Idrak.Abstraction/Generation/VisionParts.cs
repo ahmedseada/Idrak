@@ -106,6 +106,13 @@ public sealed record VisionEncoderOptions
     public EncoderWeights Weights { get; init; }
 
     /// <summary>
+    /// The registered packed format or element type (<see cref="PackedWeightFormats.Get"/>: int8, fp8, int4_x32, an app's own)
+    /// the encoder's projection weights are stored in once it is built, over <see cref="Weights"/>; null keeps
+    /// <see cref="Weights"/>. They are fixed then: leave it out for an encoder that trains.
+    /// </summary>
+    public string? WeightType { get; init; }
+
+    /// <summary>
     /// The vision parts (<see cref="VisionTuningParts"/> names) that train, or take trained values, in this encoder: a
     /// family builds them with float32 weights whatever <see cref="Weights"/> says, and the rest as <see cref="Weights"/>
     /// says, so a trained projector over a bfloat16 checkpoint keeps its tower in bfloat16 (half the tower's weight

@@ -84,7 +84,7 @@ internal sealed class PretrainCommand : Command
               --max-length N       the window and row length in tokens (2048, at most the model's)
               --batch-tokens N     positions per micro-batch (4096)
               --accumulate N       micro-batches per step (1)
-              --optimizer NAME     adamw, adam, adamw8bit or sgd (adamw)
+              --optimizer NAME     adamw, adam, adamw8bit or sgd (adamw); adamw/TYPE holds its moments in an element type (adamw/bf16)
               --weight-decay X     (0.1)
               --clip X             the gradient norm clipped to, 0 for none (1)
               --save-every N       steps between checkpoints (each stage's end only)
@@ -95,6 +95,7 @@ internal sealed class PretrainCommand : Command
               --no-checkpointing   never
               --recompute          recompute the feed-forward activations from the start
               --bf16-activations   hold activations as bfloat16 between the passes
+              --activation-type T  hold them in element type T instead: fp8, int8, a plug-in's (IDRAK_ACTIVATION_TYPE)
               --dtype TYPE         the element type the products compute in: auto (what the GPU computes natively),
                                    float32, bf16 or f16 (IDRAK_DEFAULT_DTYPE); the weights stay float32
               --host-optimizer     the optimizer's update on the CPU, its state in system memory
@@ -134,7 +135,7 @@ internal sealed class PretrainCommand : Command
     [
         "--tokens", "--token-type", "--data", "--images", "--weight", "--steps", "--trained", "--lr", "--min-lr", "--warmup", "--schedule", "--max-length",
         "--batch-tokens", "--accumulate", "--optimizer", "--weight-decay", "--clip", "--save-every", "--keep", "--eval", "--eval-every", "--log-every", "--out",
-        "--image-transform", "--vision", "--audio", "--feature-cache", "--sequences", "--teacher", "--temperature", "--alpha", "--top-k", "--teacher-device", ModelChoices.DtypeOption,
+        "--image-transform", "--vision", "--audio", "--feature-cache", "--sequences", "--teacher", "--temperature", "--alpha", "--top-k", "--teacher-device", ModelChoices.DtypeOption, "--activation-type",
         .. SpeechPretraining.ValueOptions, "--rank", .. ClusterJoin.Options, .. ClusterJoin.PipelineOptions,
     ];
 
@@ -448,6 +449,7 @@ internal sealed class PretrainCommand : Command
             Checkpointing = Switch("--checkpointing", "--no-checkpointing") ?? options.Checkpointing,
             RecomputeFeedForward = context.Flag("--recompute") ? true : options.RecomputeFeedForward,
             BFloat16Activations = context.Flag("--bf16-activations") ? true : options.BFloat16Activations,
+            ActivationType = ModelChoices.ActivationType(context) ?? options.ActivationType,
             HostOptimizer = context.Flag("--host-optimizer") || options.HostOptimizer,
             Packing = !context.Flag("--no-packing") && options.Packing,
             CudaGraphs = !context.Flag("--no-graphs") && options.CudaGraphs,

@@ -116,7 +116,7 @@ internal static class KernelBench
             using var layer = new MultiHeadAttention(dim, heads, causal: true, device: device, random: new Random(1));
             layer.Eval();
             using var step = Tensor.From(Values(dim), [1, 1, dim], device);
-            foreach (string format in new[] { "float32", "int8", "bfloat16" })
+            foreach (string format in new[] { "float32", "int8", "bfloat16" }.Union(KeyValueLayouts.Names, StringComparer.OrdinalIgnoreCase))   // and those a plug-in registers
             {
                 foreach (int length in lengths)
                 {

@@ -27,7 +27,7 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
     // Tags: each kind of message a range of its own; a micro-batch m takes two tags (its header, then its values).
     internal const int ActivationTag = 1 << 20, GradientTag = 2 << 20, InferenceTag = 3 << 20, ReturnTag = (3 << 20) + 8;
     internal const int CommandStop = 0, CommandCached = 1, CommandPlain = 2;
-    private const int HeaderBytes = 32, MaxRank = 8;
+    private const int HeaderBytes = 36, MaxRank = 8;
 
     private readonly Tensor _token;
     private readonly IDeviceTransport? _device;
@@ -146,10 +146,16 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
             throw new InvalidOperationException($"{Name}: a stage's input in generation is served (PipelineStage.Serve), not run as a module.");
         }
 
-        if (context.Format == KeyValueFormat.Custom || context.MemoryBytes > 0)
+        if (context.MemoryBytes > 0)
         {
-            throw new NotSupportedException("A pipeline's later stages keep caches of the built-in formats for text: a cache layout of one's own and a cross-attention memory "
-                + "are not mirrored to them; generate with a built-in KeyValueFormat.");
+            throw new NotSupportedException("A pipeline's later stages keep caches for text: a cross-attention memory is not mirrored to them.");
+        }
+
+        // The later stages make their caches from the format's name, so it must name the same one there.
+        if (context.Format == KeyValueFormat.Custom && !ReferenceEquals(KeyValueLayouts.Find(context.Layout.Name), context.Layout))
+        {
+            throw new NotSupportedException($"A pipeline's later stages find the key/value cache format by its name, and '{context.Layout.Name}' names no such format or element type here: "
+                + "register it (KeyValueLayouts.Register, ElementTypes.Register) in every process of the pipeline.");
         }
 
         return RoundTrip(input, context);
@@ -161,7 +167,8 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
         int answerer = Answerer ?? throw new InvalidOperationException($"{Name} does not answer generation: only the first stage's boundary does.");
         Generated = true;
         var header = new GenerationHeader(context is null ? CommandPlain : CommandCached, context?.Batch ?? 0, context?.Capacity ?? 0, context?.Length ?? 0,
-            context?.LastPositionOnly ?? false, context?.SlidingWindowSteps ?? 0, (int)(context?.Format ?? KeyValueFormat.Float32), context?.RowStarts);
+            context?.LastPositionOnly ?? false, context?.SlidingWindowSteps ?? 0, (int)(context?.Format ?? KeyValueFormat.Float32), context?.RowStarts,
+            context is { Format: KeyValueFormat.Custom } ? context.Layout.Name : null);
         SendGeneration(header, input, Peer);
         return ReceiveTensor(answerer, ReturnTag, Device);
     }
@@ -179,8 +186,16 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
         BinaryPrimitives.WriteInt32LittleEndian(bytes[20..], header.SlidingWindowSteps);
         BinaryPrimitives.WriteInt32LittleEndian(bytes[24..], header.Format);
         BinaryPrimitives.WriteInt32LittleEndian(bytes[28..], header.RowStarts?.Count ?? 0);
+        byte[] layout = header.Layout is null ? [] : System.Text.Encoding.UTF8.GetBytes(header.Layout);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes[32..], layout.Length);
         Transport.Send(to, bytes, InferenceTag);
         BytesSent += HeaderBytes;
+        if (layout.Length > 0)
+        {
+            Transport.Send(to, layout, InferenceTag + 3);
+            BytesSent += layout.Length;
+        }
+
         if (header.RowStarts is { Count: > 0 } starts)
         {
             var values = new byte[starts.Count * sizeof(int)];
@@ -212,6 +227,14 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
             throw new InvalidDataException($"{Name}: a generation header of {length} bytes from rank {from}, not {HeaderBytes}.");
         }
 
+        string? layout = null;
+        if (BinaryPrimitives.ReadInt32LittleEndian(bytes[32..]) is > 0 and var named)
+        {
+            var name = new byte[named];
+            BytesReceived += Transport.Receive(from, name, InferenceTag + 3);
+            layout = System.Text.Encoding.UTF8.GetString(name);
+        }
+
         int rows = BinaryPrimitives.ReadInt32LittleEndian(bytes[28..]);
         int[]? starts = null;
         if (rows > 0)
@@ -228,7 +251,7 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
 
         return new GenerationHeader(BinaryPrimitives.ReadInt32LittleEndian(bytes), BinaryPrimitives.ReadInt32LittleEndian(bytes[4..]),
             BinaryPrimitives.ReadInt32LittleEndian(bytes[8..]), BinaryPrimitives.ReadInt32LittleEndian(bytes[12..]), BinaryPrimitives.ReadInt32LittleEndian(bytes[16..]) != 0,
-            BinaryPrimitives.ReadInt32LittleEndian(bytes[20..]), BinaryPrimitives.ReadInt32LittleEndian(bytes[24..]), starts);
+            BinaryPrimitives.ReadInt32LittleEndian(bytes[20..]), BinaryPrimitives.ReadInt32LittleEndian(bytes[24..]), starts, layout);
     }
 
     /// <summary>Sends <paramref name="tensor"/>'s shape (under <paramref name="tag"/>) then its values (under tag + 1) to <paramref name="to"/>.</summary>
@@ -415,6 +438,7 @@ public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip
 }
 
 // What a generation step tells the following stages: the command, the decoding context's shape and position (each stage
-// keeps its own context in step with it), and the rows' starts of a batch of different lengths.
+// keeps its own context in step with it), the rows' starts of a batch of different lengths, and the name of a cache format
+// that is not a built-in one.
 internal readonly record struct GenerationHeader(int Command, int Batch, int Capacity, int Length, bool LastPositionOnly, int SlidingWindowSteps, int Format,
-    IReadOnlyList<int>? RowStarts);
+    IReadOnlyList<int>? RowStarts, string? Layout = null);

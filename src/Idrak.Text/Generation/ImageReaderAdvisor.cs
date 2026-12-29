@@ -60,7 +60,7 @@ internal sealed class ImageReaderAdvisor : ISettingAdvisor<ImageReader>
         }
 
         var model = reader.Model;
-        if (room >= 0 && options.CacheFormat == KeyValueFormat.Float32 && measured.Positions > 0)
+        if (room >= 0 && options.CacheLayout is null && options.CacheFormat == KeyValueFormat.Float32 && measured.Positions > 0)
         {
             long cache = ModelMemory.KeyValueCacheBytes(model.Spec, measured.Positions, KeyValueLayouts.For(KeyValueFormat.Float32));
             int fitHalf = 1 + (int)Math.Min(1024, room / Math.Max(1, perPage - cache / 2));

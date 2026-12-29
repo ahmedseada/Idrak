@@ -77,7 +77,14 @@ public sealed record SpeechTrainingOptions
     public float MaxGradientNorm { get; init; } = 1f;
 
     /// <summary>Hold the activations the backward pass reads as bfloat16 between the passes (true); null or false: float32.</summary>
-    public bool? BFloat16Activations { get; init; }
+    public bool? BFloat16Activations { get => field ?? (ActivationType is null ? null : true); init; }
+
+    /// <summary>The element type activations are held in between the passes instead of bfloat16, by name, any registered one that can be read and written (<see cref="ActivationMemory.CompressTo"/>); null: IDRAK_ACTIVATION_TYPE, else bfloat16, where they are compressed.</summary>
+    public string? ActivationType { get; init; }
+
+    // Holds activations as the options say on this thread until disposed; null when they stay float32.
+    internal ActivationMemory.Scope? HoldActivations() =>
+        BFloat16Activations == true ? ActivationMemory.CompressTo(ActivationMemory.Choose(ActivationType, compress: true)) : null;
 
     /// <summary>Recompute each block's activations in the backward pass instead of keeping them (activation checkpointing).</summary>
     public bool Checkpointing { get; init; } = true;
@@ -181,7 +188,7 @@ public sealed record SpeechTrainingOptions
         ["steps"] = Steps, ["batch_seconds"] = BatchSeconds, ["automatic_batch_share"] = AutomaticBatchShare, ["gradient_accumulation"] = GradientAccumulation, ["bucket_utterances"] = BucketUtterances,
         ["learning_rate"] = LearningRate, ["warmup_fraction"] = WarmupFraction, ["min_learning_rate"] = MinLearningRate, ["schedule"] = Schedule,
         ["optimizer"] = Optimizer, ["weight_decay"] = WeightDecay, ["momentum"] = Momentum, ["host_optimizer"] = HostOptimizer,
-        ["max_gradient_norm"] = MaxGradientNorm, ["bf16_activations"] = BFloat16Activations, ["checkpointing"] = Checkpointing,
+        ["max_gradient_norm"] = MaxGradientNorm, ["bf16_activations"] = BFloat16Activations, ["activation_type"] = ActivationType, ["checkpointing"] = Checkpointing,
         ["save_every"] = SaveEvery, ["keep_checkpoints"] = KeepCheckpoints, ["evaluate_every"] = EvaluateEvery, ["metric"] = Metric,
         ["decoder"] = Decoder, ["beam_width"] = BeamWidth, ["augmentations"] = new JsonArray([.. Augmentations.Select(a => (JsonNode)a)]),
         ["augmentation_options"] = AugmentationOptions.ToJson(), ["cleaning"] = new JsonArray([.. Cleaning.Select(c => (JsonNode)c)]),
@@ -213,6 +220,7 @@ public sealed record SpeechTrainingOptions
             HostOptimizer = (bool?)json["host_optimizer"] ?? d.HostOptimizer,
             MaxGradientNorm = (float?)json["max_gradient_norm"] ?? d.MaxGradientNorm,
             BFloat16Activations = (bool?)json["bf16_activations"],
+            ActivationType = (string?)json["activation_type"],
             Checkpointing = (bool?)json["checkpointing"] ?? d.Checkpointing,
             SaveEvery = (int?)json["save_every"] ?? d.SaveEvery,
             KeepCheckpoints = (int?)json["keep_checkpoints"] ?? d.KeepCheckpoints,

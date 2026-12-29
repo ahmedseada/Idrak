@@ -889,7 +889,20 @@ public sealed record FineTuningOptions
     /// Null (the default): off, and turned on when a step runs out of device memory with <see cref="RecomputeFeedForward"/>
     /// on already, before <see cref="Checkpointing"/>.
     /// </summary>
-    public bool? BFloat16Activations { get; init; }
+    public bool? BFloat16Activations { get => field ?? (ActivationType is null ? null : true); init; }
+
+    /// <summary>
+    /// The element type the activations the backward pass reads are held in between the passes, by name: any registered type
+    /// that can be read and written ("fp8", "int8", an app's own; <see cref="ActivationMemory.CompressTo"/>), a quarter of the
+    /// memory or less where bfloat16 takes half, with the type's rounding in the gradients; it turns
+    /// <see cref="BFloat16Activations"/>'s place in the ladder on with that type instead of bfloat16. Null (the default):
+    /// IDRAK_ACTIVATION_TYPE, else bfloat16, where they are compressed. Steps are not recorded as graphs with another type
+    /// than bfloat16.
+    /// </summary>
+    public string? ActivationType { get; init; }
+
+    // What activations are held in between the passes (null: their own float32 values).
+    internal ElementType? HeldActivations => BFloat16Activations == true ? ActivationMemory.Choose(ActivationType, compress: true) : null;
 
     /// <summary>
     /// Before the first step of each batch shape (rows × positions), estimate from the model's dimensions the device memory
@@ -1110,7 +1123,7 @@ public static class FineTuner
         }
 
         var rung = ActivationRung.Of(options);
-        long Bytes(int tokens) => ActivationEstimate.Bytes(model.Spec, backend.Capabilities, Math.Max(1, tokens / longest), longest, rung, options.LossChunkRows, pending);
+        long Bytes(int tokens) => ActivationEstimate.Bytes(model.Spec, backend.Capabilities, Math.Max(1, tokens / longest), longest, rung, options.LossChunkRows, pending, ActivationEstimate.HeldBits(options));
         while (batch / 2 >= longest && Bytes(batch) > room)
         {
             batch /= 2;
@@ -1731,7 +1744,7 @@ public static class FineTuner
                 pending += parameter.RequiresGrad && parameter.Grad is null ? parameter.Size : 0;
             }
 
-            long Bytes(ActivationRung r) => ActivationEstimate.Bytes(model.Spec, backend.Capabilities, rows, length, r, _options.LossChunkRows, pending);
+            long Bytes(ActivationRung r) => ActivationEstimate.Bytes(model.Spec, backend.Capabilities, rows, length, r, _options.LossChunkRows, pending, ActivationEstimate.HeldBits(_options));
             var start = ActivationRung.Of(_options);
             var (rung, bytes, without) = (start, Bytes(start), 0L);
             while (bytes > room && Next(rung) is { } next)
@@ -1926,6 +1939,10 @@ public static class FineTuner
             _recorded.Clear();
         }
 
+        // A recorded step holds activations as float32 or bfloat16, whose kernels every device that records has; another
+        // type's may run on the host, which a graph cannot hold.
+        private static bool Recordable(ElementType? held) => held is null || ReferenceEquals(held, ElementType.BFloat16);
+
         private (float Loss, long Tokens) RunOnce(IReadOnlyList<Batch> group, CancellationToken cancellationToken, Func<int, string> label, bool graphs)
         {
             var options = _options;
@@ -1934,7 +1951,7 @@ public static class FineTuner
             var shape = (batch.Rows.Length, batch.Length, batch.HasImages(_train) ? Math.Max(imageTokens, batch.ImageTokens(_train)) : 0);
 
             // A batch with images replays only when its features are values (no vision part trains): they are copied in.
-            if (graphs && _graphs == true && Custom is null && group.Count == 1 && batch.Packed && (shape.Item3 == 0 || options.Vision is { Parameters.Count: 0 }) && !batch.HasParts(_train))
+            if (graphs && _graphs == true && Recordable(options.HeldActivations) && Custom is null && group.Count == 1 && batch.Packed && (shape.Item3 == 0 || options.Vision is { Parameters.Count: 0 }) && !batch.HasParts(_train))
             {
                 var graph = _recorded.Where(g => g.Fits(batch, _train)).MinBy(g => g.ImageTokens);
                 if (graph is null && _seen.GetValueOrDefault(shape) >= 2 && RoomForAnother(shape))
@@ -2138,7 +2155,7 @@ public static class FineTuner
             using var packing = batch.Packed ? PackedSequences.Create([.. batch.Rows.Select(r => r.Select(i => train[i].Tokens.Length - 1).ToArray())], batch.Length, model.Device) : null;
             using var packed = packing?.Use();                                // forward and backward (checkpointed blocks run again)
             using var recompute = options.RecomputeFeedForward == true ? ActivationMemory.Recompute() : (ActivationMemory.Scope?)null;
-            using var compress = options.BFloat16Activations == true ? ActivationMemory.CompressToBFloat16() : (ActivationMemory.Scope?)null;
+            using var compress = options.HeldActivations is { } held ? ActivationMemory.CompressTo(held) : (ActivationMemory.Scope?)null;
             long hits = options.Vision?.CacheHits ?? 0, encoded = options.Vision?.Encoded ?? 0;
             var (lossTensor, count) = BatchLoss(model, train, batch, normalizer, options.LossChunkRows, options.Checkpointing == true, custom, sequences, options.Vision, options.Parts);
             if (options.LoadBalancingWeight > 0f && LoadBalancing(network) is { } balance)
@@ -3115,7 +3132,7 @@ public static class FineTuner
                     using (var scope = new TensorScope())
                     using (graph._packing.Use())
                     using (options.RecomputeFeedForward == true ? ActivationMemory.Recompute() : (ActivationMemory.Scope?)null)
-                    using (options.BFloat16Activations == true ? ActivationMemory.CompressToBFloat16() : (ActivationMemory.Scope?)null)
+                    using (options.HeldActivations is { } held ? ActivationMemory.CompressTo(held) : (ActivationMemory.Scope?)null)
                     {
                         var loss = NetworkLoss(model, graph._tokens, (hidden, head) => Tensor.TokenCrossEntropyRows(hidden, h => head.Forward(h),
                             graph._rows, graph._targets, graph._weights, 1f, options.LossChunkRows), options.Checkpointing == true, images);

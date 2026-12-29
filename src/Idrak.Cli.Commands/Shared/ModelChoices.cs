@@ -166,6 +166,55 @@ internal static class ModelChoices
     private static string? MoeExpertsOf(string? name) => name is null ? null
         : Parsed(() => Idrak.Models.Abstractions.ExpertPlacements.Get(name.Trim()).Name, MoeExpertsOption);
 
+    /// <summary>
+    /// Refuses <paramref name="weights"/> (<paramref name="option"/>'s value) unless it names weights a load takes
+    /// (<see cref="PretrainedOptions.WithWeights"/>): a registered packed format, any registered element type, rules by role
+    /// ("experts=int4;embed=fp8") or a registered type policy. Null is none.
+    /// </summary>
+    public static string? CheckWeights(string? weights, string option)
+    {
+        try
+        {
+            _ = new PretrainedOptions().WithWeights(weights is "auto" ? null : weights, option);
+            return weights;
+        }
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
+        {
+            throw new UsageException(e.Message);
+        }
+    }
+
+    /// <summary>--activation-type's element type, checked (<see cref="ActivationMemory.Choose"/>), or null when not given.</summary>
+    public static string? ActivationType(CommandContext context)
+    {
+        if (context.Option("--activation-type") is not { } name)
+        {
+            return null;
+        }
+
+        try
+        {
+            return ActivationMemory.Choose(name, compress: true)?.Name ?? "float32";
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"--activation-type {name}: {e.Message}");
+        }
+    }
+
+    /// <summary>The key/value cache format <paramref name="name"/> names (<see cref="Idrak.Abstraction.Generation.KeyValueLayouts.Find"/>: a registered one or any element type), or a usage error naming <paramref name="option"/>.</summary>
+    public static Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout(string name, string option)
+    {
+        try
+        {
+            return Idrak.Abstraction.Generation.KeyValueLayouts.Get(name);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"{option} {name}: {e.Message}");
+        }
+    }
+
     // The head's registered format name: bf16 is bfloat16's short name, as in --weights.
     private static string? HeadFormat(string? name) => name?.ToLowerInvariant() switch
     {
@@ -313,10 +362,6 @@ internal static class ModelChoices
             model = PretrainedModel.Load(folder, new PretrainedOptions
             {
                 Device = device,
-                Int8 = weights == "int8",
-                Int4 = weights == "int4",
-                BFloat16 = weights is "bf16" or "bfloat16",
-                PackedFormatName = weights is null or "int8" or "int4" or "bf16" or "bfloat16" or "float32" or "f32" ? null : choice.Weights,
                 HeadFormatName = HeadFormat(choice.HeadWeights),
                 MaxPositions = choice.Context,
                 MergeAdapter = choice.Adapter,
@@ -326,7 +371,7 @@ internal static class ModelChoices
                 ElementType = choice.Dtype,
                 ExpertPlacement = choice.MoeExperts,
                 ElementTypeSource = choice.DtypeSource ?? DtypeOption,
-            });
+            }.WithWeights(weights is null ? null : choice.Weights, "--weights"));
             progress.Clear();
         }
 
@@ -419,8 +464,8 @@ internal static class ModelChoices
         }
         catch (NotSupportedException e)
         {
-            throw new UsageException($"{e.Message} Use auto, {string.Join(", ", Idrak.Abstraction.Generation.KeyValueLayouts.Names.Order(StringComparer.Ordinal))}, "
-                                     + "or load a plug-in that registers it (--plugin).");
+            throw new UsageException($"{e.Message} Use auto, {string.Join(", ", Idrak.Abstraction.Generation.KeyValueLayouts.Names.Order(StringComparer.Ordinal))}, an element type "
+                                     + "that can be read and written, or load a plug-in that registers it (--plugin).");
         }
     }
 

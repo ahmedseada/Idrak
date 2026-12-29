@@ -398,8 +398,21 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             return null;
         }
 
-        return PackedWeightFormats.Names.Contains(name, StringComparer.OrdinalIgnoreCase) || name is "bfloat16" or "int8" or "int4" ? name
-            : throw new FormatException($"'{text}' is not a weights format: default, {string.Join(", ", WeightFormats())}.");
+        return Known(() => PackedWeightFormats.Find(name)) ? name
+            : throw new FormatException($"'{text}' is not a weights format: default, {string.Join(", ", WeightFormats())}, or a registered element type.");
+    }
+
+    // Whether `find` finds a format; one whose type cannot be read or written is refused with what it lacks.
+    private static bool Known(Func<object?> find)
+    {
+        try
+        {
+            return find() is not null;
+        }
+        catch (NotSupportedException e)
+        {
+            throw new FormatException(e.Message, e);
+        }
     }
 
     // "default" or "float32" is the library's own (null); a registered key/value layout otherwise.
@@ -411,8 +424,8 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             return null;
         }
 
-        return KeyValueLayouts.Names.Contains(name, StringComparer.OrdinalIgnoreCase) ? name
-            : throw new FormatException($"'{text}' is not a key/value cache format: default, {string.Join(", ", KeyValueLayouts.Names.Order(StringComparer.Ordinal))}.");
+        return Known(() => KeyValueLayouts.Find(name)) ? name
+            : throw new FormatException($"'{text}' is not a key/value cache format: default, {string.Join(", ", KeyValueLayouts.Names.Order(StringComparer.Ordinal))}, or a registered element type.");
     }
 
     private static string Text(long? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";

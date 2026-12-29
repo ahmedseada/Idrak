@@ -170,7 +170,7 @@ internal sealed partial class TranscribeCommand : Command
         string format = Format(context, output, toFolder);
         var options = Options(context, format);
         var (clean, cleanSource) = AudioFiles.AudioClean(context, AudioFiles.AudioCleanVariable);
-        var modelOptions = new SpeechModelOptions { Device = context.Device, Weights = Weights(context.Option("--weights")), Cache = Cache(context.Option("--kv")) };
+        var modelOptions = LoadOptions(context);
         var choice = ModelChoices.Choose(context, name);
         string folder = ModelChoices.Resolve(context, choice.Model);
         try
@@ -329,22 +329,37 @@ internal sealed partial class TranscribeCommand : Command
         return [.. values];
     }
 
-    private static EncoderWeights Weights(string? text) => text?.ToLowerInvariant() switch
+    private static SpeechModelOptions LoadOptions(CommandContext context)
     {
-        null or "as-stored" or "stored" => EncoderWeights.AsStored,
-        "f32" or "float32" => EncoderWeights.Float32,
-        "bf16" or "bfloat16" => EncoderWeights.BFloat16,
-        "f16" or "float16" => EncoderWeights.Float16,
-        _ => throw new UsageException($"--weights takes as-stored, f32, bf16 or f16, not '{text}'."),
-    };
+        var (weights, weightType) = Weights(context.Option("--weights"));
+        return new SpeechModelOptions
+        {
+            Device = context.Device, Weights = weights, WeightType = weightType,
+            CacheLayout = context.Option("--kv") is { } cache ? ModelChoices.CacheLayout(cache, "--kv") : null,
+        };
+    }
 
-    private static KeyValueFormat Cache(string? text) => text?.ToLowerInvariant() switch
+    // How the weights are held: the checkpoint's own way, one of the three precisions read straight from it, or any other
+    // registered packed format or element type, stored in it once read.
+    private static (EncoderWeights Weights, string? Type) Weights(string? text)
     {
-        null or "float32" or "f32" => KeyValueFormat.Float32,
-        "int8" => KeyValueFormat.Int8,
-        "bf16" or "bfloat16" => KeyValueFormat.BFloat16,
-        _ => throw new UsageException($"--kv takes float32, int8 or bf16, not '{text}'."),
-    };
+        switch (text?.ToLowerInvariant())
+        {
+            case null or "as-stored" or "stored": return (EncoderWeights.AsStored, null);
+            case "f32" or "float32": return (EncoderWeights.Float32, null);
+            case "bf16" or "bfloat16": return (EncoderWeights.BFloat16, null);
+            case "f16" or "float16": return (EncoderWeights.Float16, null);
+        }
+
+        try
+        {
+            return (EncoderWeights.AsStored, PackedWeightFormats.Get(text).Name);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException($"--weights takes as-stored, f32, bf16, f16, or a packed format or element type, not '{text}': {e.Message}");
+        }
+    }
 
     private static string Display(string file) => file == AudioFiles.StandardInputName ? "standard input" : Path.GetFileName(file);
 

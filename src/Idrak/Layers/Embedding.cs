@@ -44,6 +44,13 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
         BFloat16 = packed;
     }
 
+    private Embedding(StoredWeight table)
+    {
+        Vocabulary = table.Columns;
+        Dim = table.Rows;
+        Stored = table;
+    }
+
     private Embedding(Linear head)
     {
         Vocabulary = head.OutFeatures;
@@ -53,25 +60,46 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     }
 
     /// <summary>
-    /// A lookup table that reads the columns of a tied output head's bfloat16 weights [dim, vocabulary]: id i is column
-    /// i, so the model holds one copy of the table, the head's (a decoder whose embeddings are tied to a packed
-    /// bfloat16 head: half the table memory of a separate embedding). The head owns the weights; the table is fixed. When
-    /// the head's weights change format (<c>ToFloat32</c>, quantizing), the embedding takes its own bfloat16 copy first,
-    /// so its values never change.
+    /// A lookup table that reads the columns of a tied output head's weights [dim, vocabulary], bfloat16 ones or ones stored
+    /// in any element type (<see cref="StoredWeight"/>): id i is column i, so the model holds one copy of the table, the
+    /// head's (a decoder whose embeddings are tied to a packed head: no table of the embedding's own). The head owns the
+    /// weights; the table is fixed. When the head's weights change format (<c>ToFloat32</c>, quantizing), the embedding
+    /// takes its own copy first, in the same format, so its values never change.
     /// </summary>
-    /// <exception cref="ArgumentException">The head does not hold bfloat16 weights, or already serves an embedding.</exception>
+    /// <exception cref="ArgumentException">The head holds neither (<see cref="Serves"/>), or already serves an embedding.</exception>
     public static Embedding FromHead(Linear head)
     {
         ArgumentNullException.ThrowIfNull(head);
-        if (head.BFloat16 is null || head.SharedTable is not null)
+        if (!Serves(head))
         {
-            throw new ArgumentException($"{head} must hold bfloat16 weights [dim, vocabulary] and serve no other embedding.", nameof(head));
+            throw new ArgumentException($"{head} must hold bfloat16 weights [dim, vocabulary] (or weights stored in an element type) and serve no other embedding.", nameof(head));
         }
 
         return new Embedding(head);
     }
 
-    /// <summary>The output head whose bfloat16 weights this table reads (see <see cref="FromHead"/>), else null.</summary>
+    /// <summary>Whether <paramref name="head"/>'s weights can be an embedding's table too: bfloat16 or stored in an element type, and no other embedding reads them.</summary>
+    public static bool Serves(Linear head)
+    {
+        ArgumentNullException.ThrowIfNull(head);
+        return head.PackedWeight is BFloat16Weight or StoredWeight && head.SharedTable is null;
+    }
+
+    /// <summary>
+    /// A lookup table around weights stored in any element type (<see cref="StoredWeight"/>, [dim, vocabulary]: each stored
+    /// row is one id's vector), a checkpoint's own bytes or values encoded in the type; the layer takes ownership. A lookup
+    /// widens only the rows asked for. The table is fixed (not trained).
+    /// </summary>
+    public static Embedding FromStored(StoredWeight table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        return new Embedding(table);
+    }
+
+    /// <summary>What a refusal calls this use of an element type.</summary>
+    internal const string Use = "an embedding table";
+
+    /// <summary>The output head whose weights this table reads (see <see cref="FromHead"/>), else null.</summary>
     public Linear? Head => _head;
 
     private Linear? _head;
@@ -95,7 +123,7 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     /// <summary>The [vocabulary, dim] table.</summary>
     public Tensor Weight
     {
-        get => _weight ?? throw new InvalidOperationException($"{this} holds a bfloat16 table (see BFloat16); call ToFloat32() on the model to get float weights back.");
+        get => _weight ?? throw new InvalidOperationException($"{this} holds a {Format} table (see {(Stored is null ? nameof(BFloat16) : nameof(Stored))}); call ToFloat32() on the model to get float weights back.");
         private set => _weight = value;
     }
 
@@ -104,25 +132,32 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     /// <summary>The bfloat16 table when the layer holds one (see <see cref="FromBFloat16"/>), else null.</summary>
     public BFloat16Weight? BFloat16 { get; private set; }
 
+    /// <summary>The table as stored in an element type when the layer holds one of its own (see <see cref="FromStored"/>), else null.</summary>
+    public StoredWeight? Stored { get; private set; }
+
+    /// <summary>The format the table is read in: "float32", "bfloat16", or the element type it, or the head it reads, is stored in.</summary>
+    public string Format => _head?.PackedWeight?.Name ?? Stored?.Name ?? (BFloat16 is null ? "float32" : "bfloat16");
+
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input) =>
-        _head is { } head ? Tensor.EmbeddingLookupColumns(head.BFloat16!, input)
+        _head is { } head ? head.PackedWeight is StoredWeight columns ? columns.Lookup(input) : Tensor.EmbeddingLookupColumns(head.BFloat16!, input)
+        : Stored is { } table ? table.Lookup(input)
         : BFloat16 is { } h ? Tensor.EmbeddingLookup(h, input) : Weight.EmbeddingLookup(input);
 
     /// <inheritdoc />
     public override IEnumerable<Tensor> Parameters() => _weight is null ? [] : [_weight];
 
     /// <inheritdoc />
-    public override IEnumerable<Tensor> Buffers() => BFloat16 is { } h ? [h.Packed] : [];
+    public override IEnumerable<Tensor> Buffers() => Stored is { } table ? table.Buffers() : BFloat16 is { } h ? [h.Packed] : [];
 
-    internal Device Device => _head?.Device ?? (_weight ?? BFloat16!.Packed).Device;
+    internal Device Device => _head?.Device ?? Stored?.Device ?? (_weight ?? BFloat16!.Packed).Device;
 
     // The table's values [vocabulary, dim] on the host.
     internal float[] WeightValues()
     {
-        if (_head is { } head)
+        if ((_head?.PackedWeight ?? Stored) is { } packed)
         {
-            using var columns = head.BFloat16!.Dequantize();                          // [dim, vocabulary]
+            using var columns = packed.Dequantize();                                  // [dim, vocabulary]
             return HostParallel.Transpose(columns.ToArray(), Dim, Vocabulary);
         }
 
@@ -133,6 +168,48 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
 
         using var w = BFloat16!.Dequantize();
         return w.ToArray();
+    }
+
+    // Holds the table as `type` (a type that stores real values: TypeUses.For), from the values it holds now, a block of
+    // rows at a time; nothing for a table read from a head.
+    internal void ToStored(ElementType type)
+    {
+        if (_head is not null || ReferenceEquals(Stored?.Type, type))
+        {
+            return;
+        }
+
+        float[] values = WeightValues();
+        var stored = StoredWeight.FromRows(type, Vocabulary, Dim, Device, (first, count, destination) =>
+        {
+            values.AsSpan(first * Dim, count * Dim).CopyTo(destination);
+            return true;
+        }, transposed: true)!;
+        Release();
+        Stored = stored;
+    }
+
+    // Reads the table from `head`'s weights from now on, freeing its own; false when they cannot serve (Serves).
+    internal bool ReadFrom(Linear head)
+    {
+        if (!Serves(head) || head.InFeatures != Dim || head.OutFeatures != Vocabulary)
+        {
+            return false;
+        }
+
+        Release();
+        _head = head;
+        head.SharedTable = this;
+        return true;
+    }
+
+    // Frees the table the layer holds.
+    private void Release()
+    {
+        _weight?.Dispose();
+        BFloat16?.Dispose();
+        Stored?.Dispose();
+        (_weight, BFloat16, Stored) = (null, null, null);
     }
 
     internal void ToBFloat16()
@@ -160,8 +237,8 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
         _weight = null;
     }
 
-    // Stops reading the head's weights: the table becomes a bfloat16 copy of its own (the same values), before the head
-    // changes its weights' format.
+    // Stops reading the head's weights: the table becomes a copy of its own in the same format (the same values), before the
+    // head changes its weights' format.
     internal void TakeOwnTable()
     {
         if (_head is not { } head)
@@ -169,7 +246,15 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
             return;
         }
 
-        BFloat16 = BFloat16Weight.FromValues(WeightValues(), Vocabulary, Dim, head.Device);
+        if (head.PackedWeight is StoredWeight stored)
+        {
+            Stored = stored.Copy();
+        }
+        else
+        {
+            BFloat16 = BFloat16Weight.FromValues(WeightValues(), Vocabulary, Dim, head.Device);
+        }
+
         head.SharedTable = null;
         _head = null;
     }
@@ -177,6 +262,14 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     internal void ToFloat32(bool trainable)
     {
         TakeOwnTable();
+        if (Stored is not null)
+        {
+            var (values, device) = (WeightValues(), Device);
+            Release();
+            _weight = Tensor.Persistent(values, [Vocabulary, Dim], device, trainable);
+            return;
+        }
+
         if (BFloat16 is not { } h)
         {
             return;
@@ -196,6 +289,7 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     {
         _weight = _weight is null ? null : MoveTensor(_weight, device);
         BFloat16?.MoveWeights(device, MoveTensor);
+        Stored?.MoveWeights(device, MoveTensor);
     }
 
     /// <inheritdoc />
@@ -210,5 +304,5 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     IEnumerable<Tensor> IOffloadableLayer.StagedBuffers() => [];
 
     /// <inheritdoc />
-    public override string ToString() => $"Embedding({Vocabulary} -> {Dim}{(_head is not null ? ", bf16, the head's columns" : BFloat16 is null ? "" : ", bf16")})";
+    public override string ToString() => $"Embedding({Vocabulary} -> {Dim}{(Format == "float32" ? "" : Format == "bfloat16" ? ", bf16" : $", {Format}")}{(_head is null ? "" : ", the head's columns")})";
 }

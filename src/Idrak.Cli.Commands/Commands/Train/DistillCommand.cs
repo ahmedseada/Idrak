@@ -198,10 +198,7 @@ internal sealed class DistillCommand : Command
         string mode = onPolicy ? "on-policy" : generate ? "generate" : precompute is not null ? "precompute" : stored ? "stored logits" : "logits";
         Device? teacherDevice = context.Option("--teacher-device") is { } deviceName ? ParseDevice(deviceName) : null;
         var teacherChoice = new ModelChoices.ModelChoice(teacher, context.Option("--teacher-weights"), null, null, null);
-        if (teacherChoice.Weights?.ToLowerInvariant() is not (null or "int8" or "int4" or "bf16" or "bfloat16"))
-        {
-            throw new UsageException($"--teacher-weights {teacherChoice.Weights}: use int8, int4 or bf16.");
-        }
+        _ = ModelChoices.CheckWeights(teacherChoice.Weights, "--teacher-weights");
 
         var captured = context.Json ? new StringWriter() : null;
         var console = ToolHost.Console(context, captured ?? (context.Quiet ? TextWriter.Null : context.Output));

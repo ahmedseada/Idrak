@@ -58,7 +58,9 @@ public interface IGradientCompression
 /// The gradient compressions, by name: "none" (float32), "bf16" (bfloat16 on the wire, sums in
 /// float32), "top-k" (the largest share of each bucket's values, by magnitude, with the rest kept for the next step:
 /// error feedback), and "int8" and "fp8" (every value as one byte times a scale a piece, each rank's
-/// rounding error kept for its next step). A run names one with <see cref="ClusterOptions.Compression"/>
+/// rounding error kept for its next step). The name of any other registered element type that can be read and written
+/// ("int4", "fp8_e5m2", an app's own) sends every value in that type, with a scale a piece and error feedback alike.
+/// A run names one with <see cref="ClusterOptions.Compression"/>
 /// (<c>IDRAK_CLUSTER_COMPRESSION</c>).
 /// </summary>
 public static class GradientCompressions
@@ -95,14 +97,18 @@ public static class GradientCompressions
     /// <summary>Removes the app's compression of that name (the library's, if any, answers again).</summary>
     public static bool Unregister(string name) => Table.Unregister(name);
 
-    /// <summary>The compression of that name, or null.</summary>
-    public static IGradientCompression? Find(string name) => Table.Find(name);
+    /// <summary>The compression of that name, or the element type's of that name (every value in it, times a scale a piece); null when there is neither.</summary>
+    /// <exception cref="NotSupportedException">The element type named cannot be read or written: the message names the missing part.</exception>
+    public static IGradientCompression? Find(string name) => Table.Find(name) ?? (ElementTypes.Find(name) is not { } type ? null
+        : ReferenceEquals(type, ElementType.Float32) ? Table.Find("none") : ReferenceEquals(type, ElementType.BFloat16) ? Table.Find("bf16")
+        : new Compression.TypedCompression(type));
 
-    /// <summary>The compression of that name.</summary>
-    /// <exception cref="NotSupportedException">None is registered under that name.</exception>
-    public static IGradientCompression Get(string name) => Table.Find(name)
+    /// <summary>The compression <see cref="Find"/> finds.</summary>
+    /// <exception cref="NotSupportedException">None is registered under that name and no element type has it, or the type cannot be read or written.</exception>
+    public static IGradientCompression Get(string name) => Find(name)
         ?? throw new NotRegisteredException(nameof(GradientCompressions), name, Table.Keys,
-            $"Gradient compression '{name}' is not registered (registered: {string.Join(", ", Table.Keys)}); add one with GradientCompressions.Register (IDRAK_CLUSTER_COMPRESSION names it).");
+            $"Gradient compression '{name}' is not registered (registered: {string.Join(", ", Table.Keys)}, or any registered element type that can be read and written); "
+            + "add one with GradientCompressions.Register (IDRAK_CLUSTER_COMPRESSION names it).");
 
     /// <summary>The library's compression of that name, or null.</summary>
     public static IGradientCompression? Default(string name) => Table.Default(name);

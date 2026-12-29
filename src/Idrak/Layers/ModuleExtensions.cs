@@ -250,6 +250,64 @@ public static class ModuleExtensions
     /// </summary>
     public static int QuantizeInt4(this Module model, Func<IPackableLinear, bool>? targets = null) => Pack(model, PackedFormat.Int4, targets);
 
+    /// <summary>
+    /// Stores the weights of every linear layer that can hold packed weights (<see cref="IPackableLinear"/>), or those
+    /// <paramref name="targets"/> selects, in the format <paramref name="format"/> names: a registered one
+    /// (<see cref="PackedWeightFormats.Names"/>) or any registered element type (<see cref="PackedWeightFormats.For(ElementType)"/>),
+    /// an app's own among them. The weights become fixed; LoRA adapters on them still train, reading them as stored.
+    /// Returns how many layers changed.
+    /// </summary>
+    /// <exception cref="NotRegisteredException">Neither a format nor an element type of the name is registered.</exception>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public static int PackWeights(this Module model, string format, Func<IPackableLinear, bool>? targets = null) => PackWeights(model, PackedWeightFormats.Get(format), targets);
+
+    /// <summary><see cref="PackWeights(Module, string, Func{IPackableLinear, bool}?)"/> in <paramref name="type"/>, registered or not.</summary>
+    public static int PackWeights(this Module model, ElementType type, Func<IPackableLinear, bool>? targets = null) => PackWeights(model, PackedWeightFormats.For(type), targets);
+
+    private static int PackWeights(Module model, IPackedFormat format, Func<IPackableLinear, bool>? targets)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        int count = 0;
+        foreach (var linear in model.Descendants().OfType<IPackableLinear>()
+            .Where(l => !string.Equals(l.PackedWeight?.Name, format.Name, StringComparison.OrdinalIgnoreCase) && (targets?.Invoke(l) ?? true)).ToList())
+        {
+            linear.Pack(format);
+            count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Stores every embedding table (<see cref="Embedding"/>) that <paramref name="targets"/> selects (all when null) as
+    /// <paramref name="type"/>, read row by row as stored (<see cref="StoredWeight.Lookup"/>). The table becomes fixed; one
+    /// that reads its output head's weights already keeps no copy and is left as it is. Returns how many changed.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public static int StoreEmbeddings(this Module model, ElementType type, Func<Embedding, bool>? targets = null)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        type = TypeUses.For(type, Embedding.Use);
+        int count = 0;
+        foreach (var embedding in model.Descendants().OfType<Embedding>().Where(e => e.Head is null && !ReferenceEquals(e.Stored?.Type, type) && (targets?.Invoke(e) ?? true)).ToList())
+        {
+            foreach (var head in model.Descendants().OfType<Linear>().Where(l => ReferenceEquals(l.TiedTo, embedding)).ToList())
+            {
+                // A float tied head reads the table: it takes the stored weights, and the embedding reads them there.
+                ((IPackableLinear)head).Pack(PackedWeightFormats.For(type));
+                if (embedding.ReadFrom(head))
+                {
+                    break;
+                }
+            }
+
+            embedding.ToStored(type);
+            count++;
+        }
+
+        return count;
+    }
+
     // Packs the chosen layers that do not hold `format` already; returns how many changed.
     private static int Pack(Module model, PackedFormat format, Func<IPackableLinear, bool>? targets)
     {
@@ -279,7 +337,7 @@ public static class ModuleExtensions
             count++;
         }
 
-        foreach (var embedding in model.Descendants().OfType<Embedding>().Where(e => e.BFloat16 is not null).ToList())
+        foreach (var embedding in model.Descendants().OfType<Embedding>().Where(e => e.BFloat16 is not null || e.Stored is not null).ToList())
         {
             embedding.ToFloat32(trainable);
             count++;

@@ -625,10 +625,13 @@ public sealed class PipelineStage : IDisposable
     private DecodingContext Mirror(in GenerationHeader header)
     {
         if (_serving is null || _serving.Batch != header.Batch || _serving.Capacity != header.Capacity || (int)_serving.Format != header.Format
+            || header.Layout is not null && !_serving.Layout.Name.Equals(header.Layout, StringComparison.OrdinalIgnoreCase)
             || _serving.SlidingWindowSteps != header.SlidingWindowSteps)
         {
             _serving?.Dispose();
-            _serving = new DecodingContext(Device, header.Batch, header.Capacity, (KeyValueFormat)header.Format) { SlidingWindowSteps = header.SlidingWindowSteps };
+            _serving = null;
+            _serving = new DecodingContext(Device, header.Batch, header.Capacity, header.Layout is { } named ? KeyValueLayouts.Get(named) : KeyValueLayouts.For((KeyValueFormat)header.Format))
+                { SlidingWindowSteps = header.SlidingWindowSteps };
         }
 
         if (header.Length != _serving.Length)

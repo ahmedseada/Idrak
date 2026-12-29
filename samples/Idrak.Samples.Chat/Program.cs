@@ -37,7 +37,7 @@ TextPlugins.RegisterAll();                          // the model families (Llama
 var positional = new List<string>();
 bool int8 = false, bf16 = false, int4 = false, kv8 = false, kv16 = false, noThink = false;
 int context = 4096;
-string? folderOverride = null, adapterFolder = null;
+string? folderOverride = null, adapterFolder = null, weights = null, kv = null;
 MatMulPrecision? matmul = null;
 Device device = Device.Default;                                       // CUDA, else a Vulkan GPU with IDRAK_VULKAN_DEFAULT=1, else the CPU
 for (int i = 0; i < args.Length; i++)
@@ -51,8 +51,10 @@ for (int i = 0; i < args.Length; i++)
         case "--int8": int8 = true; break;
         case "--bf16": bf16 = true; break;
         case "--int4": int4 = true; break;
+        case "--weights": weights = args[++i]; break;                 // any packed format or element type, or rules: "experts=int4;embed=fp8"
         case "--kv8": kv8 = true; break;
         case "--kv16": kv16 = true; break;
+        case "--kv": kv = args[++i]; break;                           // any cache format or element type
         case "--no-think": noThink = true; break;
         case "--context": context = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
         case "--folder": folderOverride = args[++i]; break;
@@ -78,7 +80,7 @@ for (int i = 0; i < args.Length; i++)
 if (positional.Count < 2 || positional[0] is not ("info" or "chat" or "check" or "profile"))
 {
     Console.WriteLine("usage: info <folder> | chat <folder> | profile <folder> | check <reference.json>");
-    Console.WriteLine("       [--cuda|--cpu|--vulkan|--device NAME] [--int8|--int4|--bf16] [--kv8|--kv16] [--context N] [--adapter DIR] [--folder F] [--no-think] [--matmul fp32|bf16|fp8]");
+    Console.WriteLine("       [--cuda|--cpu|--vulkan|--device NAME] [--int8|--int4|--bf16|--weights TYPE] [--kv8|--kv16|--kv TYPE] [--context N] [--adapter DIR] [--folder F] [--no-think] [--matmul fp32|bf16|fp8]");
     Console.WriteLine("fine-tuning, evaluating, exporting and downloading models: idrak tune, idrak pull (src/Idrak.Cli)");
     return 1;
 }
@@ -88,7 +90,7 @@ if (positional.Count < 2 || positional[0] is not ("info" or "chat" or "check" or
 MixedPrecision.Default = matmul ?? (positional[0] == "check" ? MatMulPrecision.Float32 : MatMulPrecision.BFloat16);
 
 Device.Default = device;
-var cacheFormat = kv8 ? KeyValueFormat.Int8 : kv16 ? KeyValueFormat.BFloat16 : KeyValueFormat.Float32;
+var cacheFormat = kv is not null ? KeyValueLayouts.Get(kv) : KeyValueLayouts.For(kv8 ? KeyValueFormat.Int8 : kv16 ? KeyValueFormat.BFloat16 : KeyValueFormat.Float32);
 
 // A model folder, or a Hugging Face model id (owner/name): found in a cache or downloaded (with progress) on first use.
 static string ResolveModel(string model) =>
@@ -106,8 +108,8 @@ PretrainedModel Load(string folder)
     var model = PretrainedModel.Load(folder, new PretrainedOptions
     {
         Device = device, Int8 = int8, BFloat16 = bf16, Int4 = int4, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null,
-    });
-    Console.WriteLine($"Loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}{(int8 ? ", int8 weights" : int4 ? ", int4 weights" : bf16 ? ", bf16 weights" : "")}");
+    }.WithWeights(weights, "--weights"));
+    Console.WriteLine($"Loaded {model.Config["architectures"]?[0]} from {folder} in {watch.Elapsed.TotalSeconds:F1} s on {device}{(int8 ? ", int8 weights" : int4 ? ", int4 weights" : bf16 ? ", bf16 weights" : weights is not null ? $", {weights} weights" : "")}");
     Console.WriteLine($"  {model.Spec.ParameterCount / 1e6:F0}M parameters, {model.Spec.Layers} layers, dim {model.Spec.Dim}, heads {model.Spec.Heads}/{model.Spec.KvHeads}, "
                       + $"vocabulary {model.Spec.Vocabulary}, context {model.MaxPositions}");
     foreach (var note in model.Notes)

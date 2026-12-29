@@ -41,6 +41,9 @@ public sealed class OcrLabOptions
     /// <summary>The attention cache's format (<see cref="ImageReaderOptions.CacheFormat"/>); null: the library's.</summary>
     public KeyValueFormat? CacheFormat { get; set; }
 
+    /// <summary>The attention cache's format by name when it is not a built-in one, over <see cref="CacheFormat"/>: a registered format or element type (<see cref="KeyValueLayouts.Get"/>); null: <see cref="CacheFormat"/>.</summary>
+    public string? CacheName { get; set; }
+
     /// <summary>The longest prompt and answer in tokens, the page's image tokens included (<see cref="ImageReaderOptions.ContextLength"/>); null: the library's generation context (<see cref="GenerationOptions.NumCtx"/>).</summary>
     public int? Context { get; set; }
 
@@ -71,7 +74,7 @@ public sealed class OcrLabOptions
 
     /// <summary>What a model at <paramref name="path"/> is loaded as with these settings on <paramref name="device"/>.</summary>
     public VisionLoadRequest ToLoad(string model, string path, string device) =>
-        new(model, path, device, Weights, CacheFormat ?? new ImageReaderOptions().CacheFormat, Context ?? new GenerationOptions().NumCtx);
+        new(model, path, device, Weights, CacheFormat ?? new ImageReaderOptions().CacheFormat, Context ?? new GenerationOptions().NumCtx) { CacheName = CacheName };
 }
 
 /// <summary>
@@ -120,7 +123,7 @@ public static class OcrSettings
     {
         var request = new ImageReadRequest(ChatImage.FromBytes([0]), LibraryPrompt);
         var reader = new ImageReaderOptions();
-        string[] caches = [.. Enum.GetNames<KeyValueFormat>().Select(n => n.ToLowerInvariant())];
+        string[] caches = [.. KeyValueLayouts.Names];
         return
         [
             new("prompt", "Instruction", "Sent after the page in the user turn (ImageReadRequest.Prompt): what to read and how to answer.",
@@ -134,15 +137,33 @@ public static class OcrSettings
             new("repeat_stop", "Repetition stop", "Ends an answer that repeats one run of tokens this many times in a row; 0: off (ImageReadRequest.RepeatStop).",
                 LabSettingKind.Number, LabSettings.Show(request.RepeatStop), o => LabSettings.Show(o.RepeatStop), (o, t) => o.RepeatStop = LabSettings.Whole(t, 0)),
             new("weights", "Weights", "The decoder's projections once loaded (bfloat16, int8, int4 or a registered packed format); empty: the library's float32. Taken at the next load.",
-                LabSettingKind.Choice, "default (float32)", o => o.Weights ?? "", (o, t) => o.Weights = LabSettings.Registered(t, Weights(), "a weights format"), () => ["default", .. Weights()]),
+                LabSettingKind.Choice, "default (float32)", o => o.Weights ?? "", (o, t) => o.Weights = Named(t, Weights(), "a weights format", name => PackedWeightFormats.Find(name)?.Name), () => ["default", .. Weights()]),
             new("cache_format", "Attention cache", "The attention cache's format (ImageReaderOptions.CacheFormat). Taken at the next load.", LabSettingKind.Choice,
-                $"default ({reader.CacheFormat.ToString().ToLowerInvariant()})", o => o.CacheFormat?.ToString().ToLowerInvariant() ?? "",
-                (o, t) => o.CacheFormat = LabSettings.Registered(t, caches, "a cache format") is { } c ? Enum.Parse<KeyValueFormat>(c, ignoreCase: true) : null, () => ["default", .. caches]),
+                $"default ({reader.CacheFormat.ToString().ToLowerInvariant()})", o => o.CacheName ?? o.CacheFormat?.ToString().ToLowerInvariant() ?? "",
+                (o, t) => (o.CacheFormat, o.CacheName) = Cache(t, caches), () => ["default", .. caches]),
             new("context", "Context (tokens)", "The longest prompt and answer, the page's image tokens included; it sizes the attention cache the model is measured with. Taken at the next load.",
                 LabSettingKind.Number, LabSettings.Show(new GenerationOptions().NumCtx), o => LabSettings.Show(o.Context), (o, t) => o.Context = LabSettings.Whole(t, 16)),
             new("preview_px", "Picture size on the page (px)", "The longest side the page's picture is shrunk to on the screen only (the model reads the page itself); empty: the screen's, measured.",
                 LabSettingKind.Number, "the screen's", o => LabSettings.Show(o.PreviewPixels), (o, t) => o.PreviewPixels = LabSettings.Whole(t, 16)),
         ];
+    }
+
+    // The cache format a text names: a built-in one by its enum value, any other registered format or element type by name.
+    private static (KeyValueFormat? Format, string? Name) Cache(string text, IReadOnlyCollection<string> names) =>
+        Named(text, names, "a cache format", name => KeyValueLayouts.Find(name)?.Name) is not { } name ? (null, null)
+            : Enum.TryParse<KeyValueFormat>(name, ignoreCase: true, out var builtIn) && builtIn != KeyValueFormat.Custom ? (builtIn, null) : (null, name);
+
+    // The listed name a text gives, else the name `find` knows it by (an element type's); LabSettings' refusal for neither.
+    private static string? Named(string text, IReadOnlyCollection<string> names, string what, Func<string, string?> find)
+    {
+        try
+        {
+            return names.Contains(text, StringComparer.OrdinalIgnoreCase) || find(text) is not { } found ? LabSettings.Registered(text, names, what) : found;
+        }
+        catch (NotSupportedException e)
+        {
+            throw new FormatException(e.Message, e);
+        }
     }
 
     // The weights formats a load takes: the library's three and every registered packed format.

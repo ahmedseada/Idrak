@@ -117,15 +117,7 @@ public sealed class ChatModelService : IChatModelService
         var device = DeviceOf(request.Device);
         string? weights = request.Weights?.ToLowerInvariant();
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        var model = PretrainedModel.Load(folder, new PretrainedOptions
-        {
-            Device = device,
-            Int8 = weights == "int8",
-            Int4 = weights == "int4",
-            BFloat16 = weights is "bfloat16" or "bf16",
-            PackedFormatName = weights is null or "int8" or "int4" or "bfloat16" or "bf16" ? null : weights,
-            MaxPositions = request.Context,
-        });
+        var model = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, MaxPositions = request.Context }.WithWeights(weights));
         try
         {
             if (model.ChatTemplate is null)

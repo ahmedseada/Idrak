@@ -101,6 +101,7 @@ public static class ModuleFiles
             .Concat(int4.SelectMany(p => new[] { p.Weight.PackedValues, p.Weight.ScaleValues! }))
             .Concat(tables.Select(p => p.e.BFloat16!.Packed))
             .Concat(linears.Where(l => l.PackedWeight is { } packed && packed is not IKernelPackedWeight).SelectMany(l => l.PackedWeight!.Buffers()))   // formats of one's own
+            .Concat(module.Descendants().OfType<Embedding>().Where(e => e.Stored is not null).SelectMany(e => e.Stored!.Buffers()))                    // tables stored in an element type
             .ToHashSet(ReferenceEqualityComparer.Instance);
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         var parameters = module.Parameters().Concat(module.Buffers()).ToList();

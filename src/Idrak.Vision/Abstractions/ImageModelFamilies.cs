@@ -118,6 +118,12 @@ public sealed record ImageModelOptions
     /// </summary>
     public EncoderWeights Weights { get; init; } = EncoderWeights.AsStored;
 
+    /// <summary>
+    /// The registered packed format or element type (<see cref="PackedWeightFormats.Get"/>) the network's projection weights
+    /// are stored in once it is read, over <see cref="Weights"/>; null keeps <see cref="Weights"/>.
+    /// </summary>
+    public string? WeightType { get; init; }
+
     /// <summary>The architecture to read the checkpoint as, instead of the one its config.json (or ONNX metadata) names.</summary>
     public string? Architecture { get; init; }
 }

@@ -82,7 +82,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     Module? ITiedWeights.WeightsOf => _tiedTo;
 
     /// <summary>
-    /// The embedding that reads this layer's bfloat16 weights as its table (<see cref="Embedding.FromHead"/>), else null.
+    /// The embedding that reads this layer's bfloat16 or stored weights as its table (<see cref="Embedding.FromHead"/>), else null.
     /// Before the weights change format the embedding is given its own copy.
     /// </summary>
     public Embedding? SharedTable { get; internal set; }
@@ -160,6 +160,9 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
 
     /// <summary>A float32 weight of its own, no adapter: the layer is x·W (+ b), which fused operations may compute themselves.</summary>
     internal static bool PlainFloat(Linear layer) => layer._weight is not null && layer._tiedTo is null && layer.Adapter is null && layer._softcap is null;
+
+    // The layer's weights stored in an element type, when its product is just theirs and its bias (no adapter or soft-cap); else null.
+    internal static StoredWeight? PlainStored(Linear layer) => layer.Adapter is null && layer._softcap is null ? layer._packed as StoredWeight : null;
 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
@@ -402,6 +405,24 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Not a packed format.");
         }
+    }
+
+    /// <inheritdoc />
+    void IPackableLinear.Pack(IPackedFormat format)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        if (string.Equals(_packed?.Name, format.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        Untie();
+        DequantizeInt8(trainable: false);
+        ToFloat32(trainable: false);
+        var weight = Weight;
+        SetPacked(PackedWeightFormats.Pack(format, weight.Storage is IHostStorage host ? host.HostMemory[..weight.Size] : weight.ToArray(), InFeatures, OutFeatures, weight.Device));
+        weight.Dispose();
+        _weight = null;
     }
 
     /// <inheritdoc />

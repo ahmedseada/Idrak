@@ -318,7 +318,8 @@ public sealed record ClusterOptions
 
     /// <summary>
     /// How a gradient bucket is compressed on its way: a <c>GradientCompressions</c> name of Idrak.Network ("none",
-    /// "bf16", "top-k", "int8", "fp8", or a plug-in's), or null: "top-k" when <see cref="TopK"/> is set, "bf16" on a
+    /// "bf16", "top-k", "int8", "fp8", a plug-in's, or any registered element type that can be read and written, such as
+    /// "int4" or "fp8_e5m2"), or null: "top-k" when <see cref="TopK"/> is set, "bf16" on a
     /// bfloat16 <see cref="Wire"/>, else "none" (<c>IDRAK_CLUSTER_COMPRESSION</c>).
     /// </summary>
     public string? Compression { get; init; }

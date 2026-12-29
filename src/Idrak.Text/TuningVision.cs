@@ -359,7 +359,7 @@ public sealed class TuningVision : IDisposable
                     formats.Add(linear.PackedWeight?.Name ?? "float32");
                     break;
                 case Idrak.Layers.Embedding embedding:
-                    formats.Add(embedding.BFloat16 is not null ? "bfloat16" : "float32");
+                    formats.Add(embedding.Format);
                     break;
             }
         }

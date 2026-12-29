@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Text.Json.Nodes;
+using Idrak.Layers;
 using Idrak.Models.Abstractions;
 using Idrak.Onnx;
 using Idrak.Vision.Abstractions;
@@ -130,6 +131,11 @@ public static class ImageModels
         {
             model.Network?.Dispose();
             throw new InvalidOperationException($"Image model family '{checkpoint.Architecture}' described {checkpoint.Path} with {problem}.");
+        }
+
+        if (checkpoint.Options.WeightType is { } type && !TypeRules.IsFloat32(type))
+        {
+            model.Network!.PackWeights(type);
         }
 
         model.Network!.Eval();

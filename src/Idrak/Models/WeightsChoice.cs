@@ -52,11 +52,52 @@ public static class AutoWeights
     public const double DefaultHeadroom = 0.1;
 
     /// <summary>
+    /// The bytes a weight takes in <paramref name="format"/>, its share of the scales counted: float32 4, bfloat16 2, int8 1
+    /// and 1/16, int4 5/8; any other element type its bits a value (<see cref="Abstraction.ElementType.BitsPerValue"/>, a
+    /// plain integer type in its scaled form), and a packed format of an app's own what a small matrix packed in it takes.
+    /// </summary>
+    /// <exception cref="ArgumentException">Neither a format nor an element type of that name is registered.</exception>
+    /// <exception cref="NotSupportedException">It names a type that cannot be read or written (the message says what it lacks).</exception>
+    public static double BytesPerWeight(string format)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        switch (format)
+        {
+            case "float32": return 4;
+            case "bfloat16": return 2;
+            case "int8": return 1.0625;
+            case "int4": return 0.625;
+        }
+
+        if (TypeRules.IsFloat32(format))
+        {
+            return 4;
+        }
+
+        var packed = PackedWeightFormats.Find(format)
+            ?? throw new ArgumentException($"The weights choice counts {string.Join(", ", Formats)}, a registered packed format or any registered element type, not '{format}'.", nameof(format));
+        if (BytesPerValue.TryGetValue(packed, out var counted))
+        {
+            return (double)counted;
+        }
+
+        // Packed small, on the CPU: what its values, scales and padding come to for a matrix of a common width.
+        const int Rows = 256, Columns = 32;
+        using var sample = PackedWeightFormats.Pack(packed, new float[Rows * Columns], Rows, Columns, Device.Cpu);
+        double bytes = (double)sample.Bytes / (Rows * Columns);
+        BytesPerValue.AddOrUpdate(packed, bytes);
+        return bytes;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IPackedFormat, object> BytesPerValue = [];
+
+    /// <summary>
     /// The bytes <paramref name="spec"/>'s weights take in <paramref name="format"/>: float32 4 a weight; bfloat16 2; int8 1
     /// and its scales (1/16 more); int4 about 5 bits. With int8 and int4 the projections and the head are packed and the
-    /// token table stays beside them in bfloat16.
+    /// token table stays beside them in bfloat16. Any other format or element type counts <see cref="BytesPerWeight"/>, a
+    /// tied table once (the head is the table).
     /// </summary>
-    /// <exception cref="ArgumentException">A format not in <see cref="Formats"/>.</exception>
+    /// <exception cref="ArgumentException">Neither a format nor an element type of that name is registered.</exception>
     public static long WeightBytes(DecoderSpec spec, string format)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -70,9 +111,43 @@ public static class AutoWeights
             "bfloat16" => parameters * 2,
             "int8" => (long)((projections + table) * 1.0625) + table * 2,
             "int4" => (long)((projections + table) * 0.625) + table * 2,
-            _ => throw new ArgumentException($"The weights choice counts {string.Join(", ", Formats)}, not '{format}'.", nameof(format)),
+            _ => (long)((projections + table) * BytesPerWeight(format)) + (spec.TieEmbeddings ? 0 : table * 2),
         };
     }
+
+    // A decoder layer's projections as its build names them, with their shapes and how many there are of each.
+    private static IEnumerable<(string Name, int Inputs, int Outputs, int Count)> Projections(DecoderSpec spec, int layer, bool expertsOnly = false)
+    {
+        string p = $"layers.{layer}";
+        if (!expertsOnly)
+        {
+            yield return ($"{p}.attn.q", spec.Dim, spec.Heads * spec.HeadDim, 1);
+            yield return ($"{p}.attn.k", spec.Dim, spec.KvHeads * spec.HeadDim, 1);
+            yield return ($"{p}.attn.v", spec.Dim, spec.KvHeads * spec.HeadDim, 1);
+            yield return ($"{p}.attn.o", spec.Heads * spec.HeadDim, spec.Dim, 1);
+        }
+
+        bool experts = spec.IsExpertLayer(layer);
+        foreach (var (name, hidden, count) in new[] { ($"{p}.mlp.experts.0", spec.ExpertHidden, experts ? spec.Experts : 0),
+            ($"{p}.mlp.shared", spec.SharedExpertFfDim, experts && !expertsOnly && spec.SharedExpertFfDim > 0 ? 1 : 0), ($"{p}.mlp", spec.FfDim, experts || expertsOnly ? 0 : 1) })
+        {
+            if (count > 0)
+            {
+                if (spec.Gated)
+                {
+                    yield return ($"{name}.gate", spec.Dim, hidden, count);
+                }
+
+                yield return ($"{name}.up", spec.Dim, hidden, count);
+                yield return ($"{name}.down", hidden, spec.Dim, count);
+            }
+        }
+    }
+
+    // The bytes of projections, each in the format a policy names for it, else the load's.
+    private static long Bytes(IEnumerable<(string Name, int Inputs, int Outputs, int Count)> projections, string format, ITypePolicy types, Device device) =>
+        (long)projections.Sum(p => (double)p.Inputs * p.Outputs * p.Count
+            * BytesPerWeight(types.TypeFor(new StoredUse(p.Name, TypeRoles.Of(p.Name), [p.Inputs, p.Outputs], device, format == "float32" ? null : format)) ?? format));
 
     /// <summary>
     /// The working memory beside the weights: the key/value caches of <paramref name="context"/> tokens (every layer,
@@ -141,30 +216,30 @@ public static class AutoWeights
     /// What a weight placement is asked for <paramref name="spec"/> loaded as <paramref name="format"/> on
     /// <paramref name="device"/> (<see cref="WeightPlacementRequest"/>), counted from the spec before any weight is read:
     /// one decoder layer's weights (its share of the projections in the format's bytes a weight: float32 4, bfloat16 2, int8
-    /// 1 and its scales, int4 about 5 bits; a format of one's own is counted as bfloat16), the weights that stay on the
+    /// 1 and its scales, int4 about 5 bits, any other what it stores: <see cref="BytesPerWeight"/>; each projection in the type
+    /// <paramref name="types"/> names for it, when given), the weights that stay on the
     /// device (token table, head, final norm), one layer's float32 key/value cache for <paramref name="context"/> tokens, and
     /// a step's scores with <paramref name="headroom"/> of the weights; <paramref name="available"/> is the device's free
     /// memory (or a budget) and <paramref name="deviceLayers"/> the user's count, if any.
     /// </summary>
     public static WeightPlacementRequest PlacementRequest(DecoderSpec spec, string format, int context, Device device, long? available, int? deviceLayers,
-        double headroom = DefaultHeadroom)
+        double headroom = DefaultHeadroom, ITypePolicy? types = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(format);
         ArgumentNullException.ThrowIfNull(device);
-        string counted = Formats.Contains(format) ? format : "bfloat16";
-        double perWeight = counted switch
-        {
-            "float32" => 4,
-            "bfloat16" => 2,
-            "int8" => 1.0625,
-            _ => 0.625,
-        };
+        double perWeight = BytesPerWeight(format);
         long table = (long)spec.Vocabulary * spec.Dim;
         long layerParameters = Math.Max(0, spec.ParameterCount - (spec.TieEmbeddings ? table : 2 * table) - spec.Dim) / Math.Max(1, spec.Layers);
         long layerBytes = (long)(layerParameters * perWeight);
-        long weights = WeightBytes(spec, counted);
+        long weights = WeightBytes(spec, format);
         long fixedBytes = Math.Max(0, weights - layerBytes * spec.Layers);
+        if (types is not null)
+        {
+            layerBytes = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, types, device)) / Math.Max(1, spec.Layers);
+            weights = layerBytes * spec.Layers + fixedBytes;
+        }
+
         long layerCache = 2L * spec.KvHeads * spec.HeadDim * Math.Max(1, context) * sizeof(float);
         long working = 2L * spec.Vocabulary * sizeof(float) + (long)(Math.Max(0, headroom) * weights);
         return new WeightPlacementRequest(device, spec.Layers, layerBytes, fixedBytes, layerCache, working, available, deviceLayers, device.Backend.Offload is not null);
@@ -181,24 +256,39 @@ public static class AutoWeights
     /// limit on the experts kept there, if any.
     /// </summary>
     public static ExpertPlacementRequest ExpertRequest(DecoderSpec spec, string format, int context, Device device, long? available, long? cacheBytes, bool coldOnCpu,
-        double headroom = DefaultHeadroom)
+        double headroom = DefaultHeadroom, ITypePolicy? types = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(format);
         ArgumentNullException.ThrowIfNull(device);
-        string counted = Formats.Contains(format) ? format : "bfloat16";
-        double perWeight = counted switch
-        {
-            "float32" => 4,
-            "bfloat16" => 2,
-            "int8" => 1.0625,
-            _ => 0.625,
-        };
         int expertLayers = Enumerable.Range(0, spec.Layers).Count(spec.IsExpertLayer);
-        long expertBytes = (long)((long)spec.Dim * spec.ExpertHidden * (spec.Gated ? 3 : 2) * perWeight);
-        long weights = WeightBytes(spec, counted);
-        long other = Math.Max(0, weights - (long)expertLayers * spec.Experts * expertBytes) + WorkingBytes(spec, context, weights, headroom);
+        long expertBytes = (long)((long)spec.Dim * spec.ExpertHidden * (spec.Gated ? 3 : 2) * BytesPerWeight(format));
+        long weights = WeightBytes(spec, format);
+        long apart = (long)expertLayers * spec.Experts * expertBytes;
+        if (types is not null && expertLayers > 0)
+        {
+            // The policy's types for the experts, and for the projections that stay beside them.
+            long before = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, NoPolicy.Instance, device));
+            long after = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i), format, types, device));
+            apart = Enumerable.Range(0, spec.Layers).Sum(i => Bytes(Projections(spec, i, expertsOnly: true), format, types, device));
+            expertBytes = apart / ((long)expertLayers * spec.Experts);
+            weights = Math.Max(0, weights + after - before);
+        }
+
+        long other = Math.Max(0, weights - apart) + WorkingBytes(spec, context, weights, headroom);
         return new ExpertPlacementRequest(device, expertLayers, spec.Experts, spec.ExpertsPerToken, expertBytes, other, available, cacheBytes, coldOnCpu);
+    }
+
+    // The load's format for everything.
+    private sealed class NoPolicy : ITypePolicy
+    {
+        public static readonly NoPolicy Instance = new();
+
+        public string Name => "none";
+
+        public string Summary => "one format for every weight";
+
+        public string? TypeFor(StoredUse use) => null;
     }
 
     /// <summary>Bytes as gigabytes with one decimal ("8.1 GB", invariant culture).</summary>

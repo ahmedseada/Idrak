@@ -15,17 +15,25 @@ public sealed class InMemoryVectorStore : IVectorStore
     private readonly Lock _gate = new();
     private readonly Dictionary<string, int> _slots = [];                  // id → slot
     private readonly List<VectorRecord?> _records = [];                     // null: a removed record's free slot
+    private readonly StoredVectors? _format;
+    private readonly List<byte[]?> _stored = [];                            // the slots' vectors in _format's type (the records then hold none)
     private readonly Stack<int> _free = [];
 
     /// <summary>Creates an empty store for vectors of <paramref name="dimensions"/> values.</summary>
     /// <param name="dimensions">The length of every vector.</param>
     /// <param name="metric">Dot product (vectors already unit length) or cosine (vectors scaled to unit length when stored and searched).</param>
-    public InMemoryVectorStore(int dimensions, VectorMetric metric = VectorMetric.Cosine)
+    /// <param name="type">What the vectors are held in, any element type that can be read and written (<see cref="TypeUses.For"/>); null: float32.</param>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public InMemoryVectorStore(int dimensions, VectorMetric metric = VectorMetric.Cosine, ElementType? type = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
         Dimensions = dimensions;
         Metric = metric;
+        _format = StoredVectors.For(type, dimensions);
     }
+
+    /// <summary>What the vectors are held in (a plain integer type in its scaled form).</summary>
+    public ElementType Type => _format?.Type ?? ElementType.Float32;
 
     /// <summary>The length of every vector.</summary>
     public int Dimensions { get; }
@@ -58,6 +66,13 @@ public sealed class InMemoryVectorStore : IVectorStore
                 }
 
                 var stored = record with { Vector = Metric == VectorMetric.Cosine ? Unit(record.Vector) : [.. record.Vector] };
+                byte[]? bytes = null;
+                if (_format is { } format)
+                {
+                    bytes = format.Encode(stored.Vector);
+                    stored = stored with { Vector = [] };
+                }
+
                 if (_slots.TryGetValue(record.Id, out int slot))
                 {
                     _records[slot] = stored;
@@ -69,9 +84,13 @@ public sealed class InMemoryVectorStore : IVectorStore
                 }
                 else
                 {
-                    _slots[record.Id] = _records.Count;
+                    slot = _records.Count;
+                    _slots[record.Id] = slot;
                     _records.Add(stored);
+                    _stored.Add(null);
                 }
+
+                _stored[slot] = bytes;
             }
         }
 
@@ -92,11 +111,20 @@ public sealed class InMemoryVectorStore : IVectorStore
         {
             // The best hits kept in a heap over slots (ties to the earlier slot), then read back as ids.
             var best = new TopHits(top);
+            var widened = _format is null ? [] : new float[_format.Values];
             for (int slot = 0; slot < _records.Count; slot++)
             {
                 if (_records[slot] is { } record && Matches(record.Metadata, where))
                 {
-                    best.Offer(slot, Dot(q, record.Vector));
+                    if (_format is { } format)
+                    {
+                        format.Type.Decode(_stored[slot], widened);
+                        best.Offer(slot, Dot(q, widened.AsSpan(0, Dimensions)));
+                    }
+                    else
+                    {
+                        best.Offer(slot, Dot(q, record.Vector));
+                    }
                 }
             }
 
@@ -115,6 +143,7 @@ public sealed class InMemoryVectorStore : IVectorStore
                 if (_slots.Remove(id, out int slot))
                 {
                     _records[slot] = null;
+                    _stored[slot] = null;
                     _free.Push(slot);
                 }
             }

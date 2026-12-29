@@ -250,10 +250,7 @@ internal sealed class ReinforceCommand : Command
         string? teacherDeviceName = context.Option("--teacher-device") ?? Text(TeacherDeviceVariable);
         Device? teacherDevice = teacherDeviceName is null ? null : ParseDevice(teacherDeviceName);
         var teacherChoice = teacher is null ? null : new ModelChoices.ModelChoice(teacher, context.Option("--teacher-weights"), null, null, null);
-        if (teacherChoice?.Weights?.ToLowerInvariant() is not (null or "int8" or "int4" or "bf16" or "bfloat16"))
-        {
-            throw new UsageException($"--teacher-weights {teacherChoice!.Weights}: use int8, int4 or bf16.");
-        }
+        _ = ModelChoices.CheckWeights(teacherChoice?.Weights, "--teacher-weights");
 
         var policyOptions = PolicyOptions(context, teacher is not null);
         if (distill && teacher is null)
@@ -662,10 +659,9 @@ internal sealed class ReinforceCommand : Command
         }
 
         string? cacheFormat = context.Option("--kv") ?? o.CacheFormat;   // null or auto: the model's element type
-        if (cacheFormat is not null && !cacheFormat.Trim().Equals(KeyValueLayouts.Auto, StringComparison.OrdinalIgnoreCase)
-            && !KeyValueLayouts.Names.Contains(cacheFormat, StringComparer.OrdinalIgnoreCase))
+        if (cacheFormat is not null && !cacheFormat.Trim().Equals(KeyValueLayouts.Auto, StringComparison.OrdinalIgnoreCase))
         {
-            throw new UsageException($"--kv {cacheFormat}: unknown key/value cache format ({string.Join(", ", KeyValueLayouts.Names)}; IDRAK_RL_KV).");
+            _ = ModelChoices.CacheLayout(cacheFormat, "--kv (IDRAK_RL_KV)");
         }
 
         return o with

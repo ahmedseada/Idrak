@@ -243,20 +243,31 @@ public sealed record DecoderBuildOptions
 
     /// <summary>
     /// Store the projections in the packed format registered under this name (see <see cref="PackedWeightFormats.Names"/>:
-    /// "int8", "int4", "bfloat16", or a format of your own added with <see cref="PackedWeightFormats.Register"/>), packed on the
-    /// host as they are read. Takes precedence over <see cref="Int8"/>, <see cref="Int4"/> and <see cref="BFloat16"/>.
+    /// "int8", "int4", "bfloat16", or a format of your own added with <see cref="PackedWeightFormats.Register"/>) or in the
+    /// element type of this name (<see cref="ElementTypes"/>: fp8, int2, one of your own; <see cref="PackedWeightFormats.Get"/>),
+    /// packed on the host as they are read. Takes precedence over <see cref="Int8"/>, <see cref="Int4"/> and <see cref="BFloat16"/>.
     /// </summary>
     public string? PackedFormatName { get; init; }
 
     /// <summary>
-    /// Store the output head in the packed format registered under this name ("bfloat16", "int8", "int4", or one's own)
-    /// instead of the projections' format; null packs it as the projections. Only for builds whose projections are packed.
-    /// A tied head packed as bfloat16 is the model's only vocabulary table (the embedding reads its columns): with int8 or
+    /// Store the output head in the packed format registered under this name ("bfloat16", "int8", "int4", or one's own), or
+    /// the element type of this name, instead of the projections' format; null packs it as the projections. Only for builds
+    /// whose projections are packed.
+    /// A tied head packed as bfloat16 (or stored in an element type) is the model's only vocabulary table (the embedding reads its columns): with int8 or
     /// int4 projections that keeps the checkpoint's own next-token scores and lookups (exact for a bfloat16 checkpoint) in
     /// less memory than a packed head beside a separate bfloat16 table, at the cost of reading twice (int8) or about three
     /// times (int4) the head's bytes per generated token.
     /// </summary>
     public string? HeadFormatName { get; init; }
+
+    /// <summary>
+    /// What picks a type per layer and per role over the build's one format (<see cref="ITypePolicy"/>: rules such as
+    /// "experts=int4_x32; embed=fp8; layers.0.*=float32", <see cref="TypeRules.Parse"/>, or an app's own): asked for every
+    /// projection, the head and the token table before each is made. Null (the default) keeps the build's format throughout.
+    /// Weights it names a type for are fixed (LoRA adapters train over them), the others as the build makes them. The
+    /// router and the shared expert's gate stay float32.
+    /// </summary>
+    public ITypePolicy? Types { get; init; }
 
     /// <summary>
     /// Where a frozen build's separate token table lives (one beside a head of another format; a bfloat16 head is the

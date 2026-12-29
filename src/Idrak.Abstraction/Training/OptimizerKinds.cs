@@ -22,6 +22,13 @@ public sealed record OptimizerSettings(float LearningRate, float WeightDecay = 0
 
     /// <summary>The term added to the second moment's root (the Adam kinds); null for the kind's own (Adam's 1e-8).</summary>
     public float? Epsilon { get; init; }
+
+    /// <summary>
+    /// The element type the moments are stored in between steps, for a kind that takes one
+    /// (<see cref="IOptimizerKind.StoresState"/>): any registered type that can be read and written; null for the kind's own
+    /// (Adam's float32). A name says it too: "adamw/fp8" (<see cref="OptimizerKinds.Find"/>).
+    /// </summary>
+    public ElementType? StateType { get; init; }
 }
 
 /// <summary>What an optimizer is made with (<see cref="IOptimizerKind.Create"/>): the tensors it updates and its settings.</summary>
@@ -40,6 +47,9 @@ public interface IOptimizerKind : IKind
     /// <param name="request">The tensors it updates and its settings.</param>
     /// <exception cref="ArgumentException">A setting the kind cannot use (a negative rate, say).</exception>
     Optimizer Create(OptimizerRequest request);
+
+    /// <summary>Whether the kind stores its moments as <see cref="OptimizerSettings.StateType"/> asks (the library's "adam" and "adamw"); false (the default): it keeps them its own way, and a type named for it is refused.</summary>
+    bool StoresState => false;
 }
 
 /// <summary>
@@ -51,6 +61,9 @@ public interface IOptimizerKind : IKind
 /// <item>"adamw8bit": AdamW with its moments in 8 bits (Idrak's <c>AdamW8Bit</c>, registered by the Idrak package);</item>
 /// <item>"sgd": <see cref="Sgd"/>, with <see cref="OptimizerSettings.Momentum"/> and an L2 term.</item>
 /// </list>
+/// A kind that stores its state as asked (<see cref="IOptimizerKind.StoresState"/>) is also found with an element type after a
+/// slash, any registered one that can be read and written: "adamw/fp8", "adam/bfloat16", "adamw/int4_x32"
+/// (<see cref="StoredAdam"/>), so whatever names an optimizer can say what its moments take.
 /// Register another with <see cref="Register"/>; one under a library name takes the library's place, which
 /// <see cref="Unregister"/> brings back. An optimizer holds its moments from the first step to the last and a checkpoint
 /// saves them under its own names, so another kind cannot take over a run: the registry has no fallback.
@@ -65,14 +78,19 @@ public static class OptimizerKinds
 
     static OptimizerKinds()
     {
-        Table.RegisterDefault(new BuiltInKind("adamw", "AdamW: Adam with decoupled weight decay (beta1, beta2, epsilon)",
-            (ps, s) => new AdamW(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay)));
-        Table.RegisterDefault(new BuiltInKind("adam", "Adam: weight decay as an L2 term on the gradients (beta1, beta2, epsilon)",
-            (ps, s) => new Adam(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay)));
+        Table.RegisterDefault(new BuiltInKind("adamw", "AdamW: Adam with decoupled weight decay (beta1, beta2, epsilon); adamw/TYPE stores its moments in that element type",
+            (ps, s) => Stored(ps, s, decoupled: true) ?? new AdamW(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay), storesState: true));
+        Table.RegisterDefault(new BuiltInKind("adam", "Adam: weight decay as an L2 term on the gradients (beta1, beta2, epsilon); adam/TYPE stores its moments in that element type",
+            (ps, s) => Stored(ps, s, decoupled: false) ?? new Adam(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay), storesState: true));
         LibraryDefaults.Ensure(typeof(OptimizerKinds));
         Table.RegisterDefault(new BuiltInKind("sgd", "SGD with momentum and weight decay as an L2 term",
             (ps, s) => new Sgd(ps, s.LearningRate, s.Momentum, s.WeightDecay)));
     }
+
+    // The Adam kinds with their moments in another type than float32, or null for float32's own.
+    private static Optimizer? Stored(IReadOnlyList<Tensor> parameters, OptimizerSettings s, bool decoupled) =>
+        s.StateType is { } type && !ReferenceEquals(type, ElementType.Float32)
+            ? new StoredAdam(parameters, type, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay, decoupled) : null;
 
     /// <summary>Registers <paramref name="kind"/> under its <see cref="IKind.Name"/> (over the library's of that name, which stays behind it).</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)
@@ -84,12 +102,43 @@ public static class OptimizerKinds
     /// <summary>The registered names, in order.</summary>
     public static IReadOnlyCollection<string> Names => Table.Names;
 
-    /// <summary>The kind registered as <paramref name="name"/>, or null.</summary>
-    public static IOptimizerKind? Find(ReadOnlySpan<char> name) => Table.Find(name);
+    /// <summary>
+    /// The kind registered as <paramref name="name"/>, or "kind/type" (<c>adamw/fp8</c>): the kind with its moments stored in
+    /// that element type; null when there is none, or it stores its state its own way.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The element type named cannot be read or written: the message names the missing part.</exception>
+    public static IOptimizerKind? Find(ReadOnlySpan<char> name)
+    {
+        if (Table.Find(name) is { } kind)
+        {
+            return kind;
+        }
 
-    /// <summary>The kind registered as <paramref name="name"/>.</summary>
-    /// <exception cref="NotSupportedException">None is: the message names the registered ones.</exception>
-    public static IOptimizerKind Get(ReadOnlySpan<char> name) => Table.Get(name);
+        int slash = name.IndexOf('/');
+        return slash > 0 && Table.Find(name[..slash].Trim()) is { StoresState: true } of && ElementTypes.Find(name[(slash + 1)..].Trim()) is { } type
+            ? new StoredKind(of, TypeUses.For(type, "an optimizer's moments")) : null;
+    }
+
+    /// <summary>The kind <see cref="Find"/> finds.</summary>
+    /// <exception cref="NotSupportedException">None is registered under that name, it takes no state type, or the type named cannot be read or written: the message says which.</exception>
+    public static IOptimizerKind Get(ReadOnlySpan<char> name)
+    {
+        if (Find(name) is { } kind)
+        {
+            return kind;
+        }
+
+        int slash = name.IndexOf('/');
+        if (slash > 0 && Table.Find(name[..slash].Trim()) is { } of)
+        {
+            throw new NotSupportedException(of.StoresState
+                ? $"The optimizer '{name}' names the element type '{name[(slash + 1)..]}', which is not registered (registered: {string.Join(", ", ElementTypes.Names)}); add one with ElementTypes.Register."
+                : $"The optimizer '{of.Name}' stores its state its own way, not in a type named for it ('{name}'); those that take one: "
+                  + $"{string.Join(", ", Table.Names.Where(n => Table.Find(n) is { StoresState: true }))}.");
+        }
+
+        return Table.Get(name);
+    }
 
     /// <summary>The library's kind <paramref name="name"/>, whatever an app registered over it; null when the library has none.</summary>
     public static IOptimizerKind? Default(string name) => Table.Default(name);
@@ -113,8 +162,28 @@ public static class OptimizerKinds
         return parameters => kind.Create(new OptimizerRequest(parameters, settings)) ?? throw new InvalidOperationException($"The optimizer kind '{kind.Name}' made no optimizer.");
     }
 
-    private sealed class BuiltInKind(string name, string summary, Func<IReadOnlyList<Tensor>, OptimizerSettings, Optimizer> create) : IOptimizerKind
+    // "adamw/fp8": the kind with its moments in the type named, whatever the settings say.
+    private sealed class StoredKind(IOptimizerKind of, ElementType type) : IOptimizerKind
     {
+        public string Name { get; } = $"{of.Name}/{type.Name}";
+
+        public string Summary => $"{of.Summary}, with its moments stored as {type.Name}";
+
+        public bool StoresState => true;
+
+        public Optimizer Create(OptimizerRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            return of.Create(request with { Settings = request.Settings with { StateType = type } });
+        }
+
+        public override string ToString() => Name;
+    }
+
+    private sealed class BuiltInKind(string name, string summary, Func<IReadOnlyList<Tensor>, OptimizerSettings, Optimizer> create, bool storesState = false) : IOptimizerKind
+    {
+        public bool StoresState => storesState;
+
         public string Name => name;
 
         public string Summary => summary;

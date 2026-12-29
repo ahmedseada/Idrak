@@ -26,7 +26,7 @@ public static class ActivationMemory
     private static int t_recompute;
 
     [ThreadStatic]
-    private static int t_compress;
+    private static ElementType? t_compress;
 
     [ThreadStatic]
     private static int t_checkpoint;
@@ -45,7 +45,33 @@ public static class ActivationMemory
     }
 
     /// <summary>Whether kept activations are held as bfloat16 until the backward pass on this thread (see <see cref="CompressToBFloat16"/>).</summary>
-    public static bool BFloat16 => t_compress > 0;
+    public static bool BFloat16 => ReferenceEquals(t_compress, ElementType.BFloat16);
+
+    /// <summary>The element type kept activations are held in until the backward pass on this thread (<see cref="CompressTo"/>), or null for their own values.</summary>
+    public static ElementType? StoredType => t_compress;
+
+    /// <summary>
+    /// The type trainers hold activations in where their options name none and compress them: IDRAK_ACTIVATION_TYPE, any
+    /// registered element type that can be read and written; null (the default) for bfloat16.
+    /// </summary>
+    public static string? DefaultType { get; set; } = Environment.GetEnvironmentVariable("IDRAK_ACTIVATION_TYPE")?.Trim() is { Length: > 0 } name ? name : null;
+
+    /// <summary>
+    /// The type a trainer holds activations in, from its two settings: <paramref name="type"/> (a registered element type's
+    /// name) decides alone, else <see cref="DefaultType"/> or bfloat16 when <paramref name="compress"/> is on, else null (their
+    /// own float32 values).
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type named is not registered, or cannot be read or written.</exception>
+    public static ElementType? Choose(string? type, bool compress)
+    {
+        if ((type ?? (compress ? DefaultType : null)) is not { } name)
+        {
+            return compress ? ElementType.BFloat16 : null;
+        }
+
+        var found = ElementTypes.Get(name);
+        return ReferenceEquals(found, ElementType.Float32) ? null : TypeUses.For(found, "activations");
+    }
 
     /// <summary>
     /// Holds the activations the backward pass reads as bfloat16 between the passes on this thread until the returned
@@ -53,10 +79,20 @@ public static class ActivationMemory
     /// tensor-core products and attention (queries, keys, values, the attention output, the normalized inputs of the
     /// projections, the feed-forward gate, up and activation), which those products round to bfloat16 anyway.
     /// </summary>
-    public static Scope CompressToBFloat16()
+    public static Scope CompressToBFloat16() => CompressTo(ElementType.BFloat16);
+
+    /// <summary>
+    /// <see cref="CompressToBFloat16"/> with any element type that can be read and written, on this thread until the returned
+    /// scope is disposed: each activation is stored in the type by rows of its last dimension (a plain integer type in its
+    /// scaled form, <see cref="ScaledTypes"/>) and widened when its backward step reads it. A type narrower than bfloat16 takes
+    /// less memory and rounds what the gradients are made from; null leaves activations as they are.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public static Scope CompressTo(ElementType? type)
     {
-        t_compress++;
-        return new Scope(1);
+        var previous = t_compress;
+        t_compress = type is null || ReferenceEquals(type, ElementType.Float32) ? null : TypeUses.For(type, "activations");
+        return new Scope(1, previous);
     }
 
     /// <summary>Whether modules that run their own blocks checkpoint them on this thread (see <see cref="CheckpointBlocks"/>).</summary>
@@ -75,17 +111,17 @@ public static class ActivationMemory
         return new Scope(2);
     }
 
-    /// <summary>Holds the values as bfloat16 until the backward pass reads them, while <see cref="CompressToBFloat16"/> is in effect.</summary>
+    /// <summary>Holds the values in the type in effect until the backward pass reads them (<see cref="CompressTo"/>, <see cref="CompressToBFloat16"/>); nothing without one.</summary>
     public static void Compress(params Tensor?[] tensors)
     {
-        if (t_compress == 0 || !Autograd.IsEnabled)
+        if (t_compress is not { } type || !Autograd.IsEnabled)
         {
             return;
         }
 
         foreach (var tensor in tensors)
         {
-            tensor?.CompressToBFloat16();
+            tensor?.CompressTo(type);
         }
     }
 
@@ -128,12 +164,13 @@ public static class ActivationMemory
         }
     }
 
-    /// <summary>Ends <see cref="Recompute"/>, <see cref="CompressToBFloat16"/> or <see cref="CheckpointBlocks"/>.</summary>
+    /// <summary>Ends <see cref="Recompute"/>, <see cref="CompressTo"/>, <see cref="CompressToBFloat16"/> or <see cref="CheckpointBlocks"/>.</summary>
     public readonly struct Scope : IDisposable
     {
         private readonly int _kind;
+        private readonly ElementType? _previous;                            // what activations were held in before the scope
 
-        internal Scope(int kind) => _kind = kind;
+        internal Scope(int kind, ElementType? previous = null) => (_kind, _previous) = (kind, previous);
 
         /// <inheritdoc />
         public void Dispose()
@@ -144,7 +181,7 @@ public static class ActivationMemory
             }
             else if (_kind == 1)
             {
-                t_compress--;
+                t_compress = _previous;
             }
             else
             {

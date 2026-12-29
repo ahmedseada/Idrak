@@ -55,6 +55,30 @@ internal enum QuantizedFormat
 
     /// <summary>An 8-bit float, E4M3 (<see cref="Float8E4M3"/>).</summary>
     Float8E4M3,
+
+    /// <summary>Blocks of an <see cref="ElementType"/> (<see cref="TypedCompression"/>).</summary>
+    Typed,
+}
+
+/// <summary>
+/// Any element type as a gradient compression (<see cref="GradientCompressions.Find"/> with a type's name): every value of a
+/// piece, divided by the piece's largest magnitude, travels in the type's blocks after that scale, and with error feedback
+/// each rank's rounding error goes with its next step, as "int8" and "fp8" do with their own codes. A plain integer type
+/// travels in its scaled form (<see cref="ScaledTypes"/>).
+/// </summary>
+internal sealed class TypedCompression(ElementType type) : IGradientCompression
+{
+    private readonly ElementType _type = TypeUses.For(type, "gradients on their way across the ranks");
+
+    public string Name => _type.Name;
+
+    public string Summary => $"every gradient value travels as {_type.Name}, times its piece's scale; with error feedback (IDRAK_CLUSTER_ERROR_FEEDBACK) each rank's rounding error goes with its next step";
+
+    public IGradientCompressor Create(ICollectives collectives, IReadOnlyList<Tensor> parameters, ClusterOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new QuantizedCompressor(Name, QuantizedFormat.Typed, collectives, parameters, options.ErrorFeedback, _type);
+    }
 }
 
 /// <summary>
@@ -81,16 +105,20 @@ internal enum QuantizedFormat
 /// bucket with a NaN or an infinity travels as a NaN scale, so the step sees it, and the residuals it touched are dropped.
 /// </para>
 /// </summary>
-internal sealed class QuantizedCompressor(string name, QuantizedFormat format, ICollectives collectives, IReadOnlyList<Tensor> parameters, bool feedback) : IGradientCompressor
+internal sealed class QuantizedCompressor(string name, QuantizedFormat format, ICollectives collectives, IReadOnlyList<Tensor> parameters, bool feedback, ElementType? type = null)
+    : IGradientCompressor
 {
     private readonly HostValues _values = new(collectives);
     private readonly float[]?[] _residual = new float[]?[parameters.Count];
-    private readonly float _largestCode = format == QuantizedFormat.Int8 ? 127f : Float8E4M3.MaxValue;
+    private readonly float _largestCode = format switch { QuantizedFormat.Int8 => 127f, QuantizedFormat.Float8E4M3 => Float8E4M3.MaxValue, _ => 1f };
 
     public string Name => name;
 
-    /// <summary>The floats a block of <paramref name="values"/> codes takes: its scale, then its codes four to a float.</summary>
-    public static int Slots(int values) => 1 + ((values + 3) / 4);
+    /// <summary>The floats a block of <paramref name="values"/> values takes: its scale, then its codes four to a float (a type's whole blocks).</summary>
+    public int Slots(int values) => 1 + (type?.RowWords(values) ?? ((values + 3) / 4));
+
+    /// <summary>The bytes of the codes of <paramref name="values"/> values (a type's whole blocks).</summary>
+    private int CodeBytes(int values) => type is null ? values : checked((int)type.ByteCount(type.RowValues(values)));
 
     /// <summary>Where piece <paramref name="piece"/> of a bucket of <paramref name="values"/> values starts, of <paramref name="world"/> pieces (as a ring cuts it).</summary>
     public static int PieceStart(int values, int world, int piece) => (piece * (values / world)) + Math.Min(piece, values % world);
@@ -147,9 +175,9 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             if (weight != 0f)
             {
                 var own = codes.AsSpan(0, bytes);
-                own[n..].Clear();                                    // the last float's unused bytes travel as zeros
+                own[CodeBytes(n)..].Clear();                         // the last float's unused bytes travel as zeros
                 Prepare(values, weight, pieces);
-                mine[0] = Quantize(values, own[..n]);
+                mine[0] = Quantize(values, own[..CodeBytes(n)]);
                 Settle(values, mine[0], pieces);
                 Pack(own, mine[1..]);
             }
@@ -192,7 +220,7 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
                     var own = codes.AsSpan(0, bytes);
                     own.Clear();
                     int size = PieceSize(n, world, p);
-                    block[0] = Quantize(values.Slice(PieceStart(n, world, p), size), own[..size]);
+                    block[0] = Quantize(values.Slice(PieceStart(n, world, p), size), own[..CodeBytes(size)]);
                     finite &= !float.IsNaN(block[0]);
                     Pack(own, block[1..]);
                 }
@@ -224,7 +252,7 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             var block2 = gathered.Slice(rank * per, per);
             var own2 = codes.AsSpan(0, bytes);
             own2.Clear();
-            block2[0] = Quantize(reduced, own2[..mine]);
+            block2[0] = Quantize(reduced, own2[..CodeBytes(mine)]);
             Pack(own2, block2[1..]);
             if (feedback && !float.IsNaN(block2[0]))
             {
@@ -257,8 +285,12 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             return;                                                  // every value of it is zero
         }
 
-        var received = Unpack(block[1..], scratch)[..values.Length];
-        if (format == QuantizedFormat.Int8)
+        var received = Unpack(block[1..], scratch)[..CodeBytes(values.Length)];
+        if (type is not null)
+        {
+            AddTyped(type, values, received, scale);
+        }
+        else if (format == QuantizedFormat.Int8)
         {
             AddInt8(values, received, scale);
         }
@@ -320,7 +352,11 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
         }
 
         float scale = largest / _largestCode;
-        if (format == QuantizedFormat.Int8)
+        if (type is not null)
+        {
+            EncodeTyped(type, values, codes, inverse, scale);
+        }
+        else if (format == QuantizedFormat.Int8)
         {
             EncodeInt8(values, codes, inverse, scale);
         }
@@ -416,6 +452,57 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             byte code = Float8E4M3.Encode(values[i] * inverse);
             codes[i] = code;
             values[i] -= Float8E4M3.Decode(code) * scale;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="values"/> · <paramref name="inverse"/> in blocks of <paramref name="type"/>, the last filled up with
+    /// zeros; each value is left as v - decoded · scale (the receivers' decoding, bit for bit).
+    /// </summary>
+    internal static void EncodeTyped(ElementType type, Span<float> values, Span<byte> codes, float inverse, float scale)
+    {
+        int whole = type.RowValues(values.Length);
+        var pool = ArrayPool<float>.Shared;
+        var rented = pool.Rent(checked(2 * whole));
+        try
+        {
+            Span<float> scaled = rented.AsSpan(0, whole), decoded = rented.AsSpan(whole, whole);
+            for (int i = 0; i < values.Length; i++)
+            {
+                scaled[i] = values[i] * inverse;
+            }
+
+            scaled[values.Length..].Clear();
+            type.Encode(scaled, codes);
+            type.Decode(codes, decoded);
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] -= decoded[i] * scale;
+            }
+        }
+        finally
+        {
+            pool.Return(rented);
+        }
+    }
+
+    /// <summary>values += decoded · scale for each value of <paramref name="type"/>'s blocks.</summary>
+    internal static void AddTyped(ElementType type, Span<float> values, ReadOnlySpan<byte> codes, float scale)
+    {
+        int whole = type.RowValues(values.Length);
+        var rented = ArrayPool<float>.Shared.Rent(whole);
+        try
+        {
+            var decoded = rented.AsSpan(0, whole);
+            type.Decode(codes, decoded);
+            for (int i = 0; i < values.Length; i++)
+            {
+                values[i] += decoded[i] * scale;
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(rented);
         }
     }
 

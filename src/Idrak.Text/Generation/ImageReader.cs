@@ -21,6 +21,12 @@ public sealed record ImageReaderOptions
     /// <summary>The attention cache's format.</summary>
     public KeyValueFormat CacheFormat { get; init; } = KeyValueFormat.Float32;
 
+    /// <summary>
+    /// The attention cache stored by a layout, over <see cref="CacheFormat"/>: any registered format or element type
+    /// (<see cref="KeyValueLayouts.Get"/>, <see cref="KeyValueLayouts.For(ElementType)"/>), or one of your own. Null takes <see cref="CacheFormat"/>.
+    /// </summary>
+    public IKeyValueLayout? CacheLayout { get; init; }
+
     /// <summary>The longest prompt and answer in tokens, the image's included (the model's maximum when null).</summary>
     public int? ContextLength { get; init; }
 
@@ -216,7 +222,7 @@ public sealed class ImageReader : IDisposable
         try
         {
             _contextLength = Math.Min(options.ContextLength ?? model.MaxPositions, model.MaxPositions);
-            var chat = model.CreateChat(options.CacheFormat, _contextLength);
+            var chat = model.CreateChat(options.CacheLayout ?? KeyValueLayouts.For(options.CacheFormat), _contextLength);
             chat.Generator.KeepCache = options.KeepCache;
             chat.Generator.ReuseDecoding = options.ReuseDecoding;
             chat.Generator.PrefillPrecision = options.PrefillPrecision;

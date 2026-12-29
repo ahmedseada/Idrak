@@ -461,19 +461,25 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     public Abstraction.Generation.StoredWeightsSummary? StoredSummary => _kept + _expanded == 0 ? null
         : new(_kept, _keptBytes, _expanded, _expandedBytes, [.. _storedFormats], _expandedWhy);
 
-    public Abstraction.Generation.IPackedWeight? ReadStored(string name, IReadOnlyList<int> shape, Device device, bool keep)
+    public Abstraction.Generation.IPackedWeight? ReadStored(string name, IReadOnlyList<int> shape, Device device, bool keep) => Kept(name, shape, device, keep, table: false);
+
+    public Abstraction.Generation.StoredWeight? ReadStoredTable(string name, IReadOnlyList<int> shape, Device device, bool keep) => Kept(name, shape, device, keep, table: true);
+
+    // A weight [inputs, outputs], or a table [ids, width], in the file's own format: the file's rows are the outputs', or the ids'.
+    private Abstraction.Generation.StoredWeight? Kept(string name, IReadOnlyList<int> shape, Device device, bool keep, bool table)
     {
         // As stored only: [outputs, inputs] in the file (blocks along the inputs), nothing added on reading (an adapter).
-        if (Deferred || shape.Count != 2 || reader is not IStoredWeightStore store || !architecture.Transposed(name)
+        if (Deferred || shape.Count != 2 || reader is not IStoredWeightStore store || architecture.Transposed(name) == table
             || architecture.TensorName(name) is not { } storedName || !reader.Contains(storedName) || store.StoredTypeOf(storedName) is not { } type
             || Adapter is not null && storedName.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(storedName[..^".weight".Length]))
         {
             return null;
         }
 
-        int k = shape[0], n = shape[1];
+        int k = table ? shape[1] : shape[0], n = table ? shape[0] : shape[1];
         string? why = !keep ? $"kept packed off ({Abstraction.Generation.WeightStorage.EnvironmentVariable}, PretrainedOptions.KeepPacked)"
             : !Abstraction.Generation.WeightStorage.Multiplies(device.Backend, type) ? $"{device} has no {type.Name} product of its own, and none is registered for it (Kernels.RegisterFor)"
+            : table && !Abstraction.Generation.WeightStorage.Gathers(device.Backend, type) ? $"{device} has no {type.Name} lookup of its own, and none is registered for it (Kernels.RegisterFor)"
             : k % type.BlockSize != 0 ? $"rows of {k} are not whole {type.Name} blocks"
             : null;
         _storedFormats.Add(type.Name);
@@ -595,6 +601,35 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         _copiedBytes += bytes;
         _copiedWhy ??= why;
         MappedWeights.CountCopied(bytes, "at load: " + why);
+    }
+
+    public Abstraction.Generation.IPackedWeight? ReadEncoded(Abstraction.Generation.IStreamedFormat format, string name, IReadOnlyList<int> shape, Device device, bool transposed = false)
+    {
+        if (Stored(name, shape) is not { } stored)
+        {
+            return null;
+        }
+
+        // The file's own rows, a block at a time, whichever way the layer's weights lie: a projection stored [outputs, inputs]
+        // is encoded output by output as it is read. Not when the adapter adds to the tensor: merged whole, then encoded.
+        bool storedTransposed = architecture.Transposed(name);
+        bool updated = Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(stored[..^".weight".Length]);
+        if (!Deferred && !updated && shape.Count == 2)
+        {
+            int rows = storedTransposed ? shape[1] : shape[0], columns = storedTransposed ? shape[0] : shape[1];
+            if (format.FromRows(rows, columns, device, (first, count, destination) =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                bool read = reader.ReadRows(stored, first, count, destination);
+                _readTicks += Stopwatch.GetTimestamp() - start;
+                return read;
+            }, transposed != storedTransposed) is { } encoded)
+            {
+                return encoded;
+            }
+        }
+
+        return format.FromValues(Read(name, shape)!, shape[0], shape[1], device, transposed);
     }
 
     public BFloat16Weight? ReadBFloat16(string name, IReadOnlyList<int> shape, Device device, bool transposed = false)

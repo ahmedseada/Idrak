@@ -65,7 +65,9 @@ internal static class ActivationEstimate
     /// <param name="rung">What the step keeps between the passes.</param>
     /// <param name="lossChunkRows">The rows of the output head the loss computes at once (<see cref="FineTuningOptions.LossChunkRows"/>).</param>
     /// <param name="pendingGradients">The elements of trained parameters that have no gradient yet (the first step makes them).</param>
-    public static long Bytes(DecoderSpec spec, BackendCapabilities capabilities, int rows, int length, ActivationRung rung, int lossChunkRows, long pendingGradients = 0)
+    /// <param name="heldBits">The bits a value takes on a rung that compresses activations (<see cref="HeldBits"/>; bfloat16's 16).</param>
+    public static long Bytes(DecoderSpec spec, BackendCapabilities capabilities, int rows, int length, ActivationRung rung, int lossChunkRows, long pendingGradients = 0,
+        double heldBits = 16)
     {
         long positions = (long)rows * length;
         long d = spec.Dim, queries = (long)spec.Heads * spec.HeadDim, keys = (long)spec.KvHeads * spec.HeadDim;
@@ -83,7 +85,7 @@ internal static class ActivationEstimate
         long normalized = d * ((spec.ParallelBlocks ? 1 : 2) + (spec.PostNorms ? 2 : 0)) + (spec.QkNorm ? queries + keys : 0);
         long full = (compressible + ff + statistics + normalized) * sizeof(float);   // a block's every result, float32
         long kept = rung.Checkpointing ? d * sizeof(float)
-            : (compressible + (rung.Recompute ? 0 : ff)) * (rung.BFloat16 ? 2 : sizeof(float)) + (statistics + normalized) * sizeof(float);
+            : (long)Math.Ceiling((compressible + (rung.Recompute ? 0 : ff)) * (rung.BFloat16 ? heldBits / 8 : sizeof(float))) + (statistics + normalized) * sizeof(float);
 
         // Attention composed from score matrices (the head size above what the device tiles): each layer keeps its
         // weights, and the backward pass holds the scores' gradient beside them.
@@ -96,6 +98,9 @@ internal static class ActivationEstimate
         long loss = 2 * Math.Min(Math.Max(1, lossChunkRows), positions) * spec.Vocabulary * sizeof(float);   // a chunk's logits and their gradient
         return held + backward + residual + loss + pendingGradients * sizeof(float);
     }
+
+    /// <summary>The bits a value of a compressed activation takes with <paramref name="options"/> (<see cref="FineTuningOptions.ActivationType"/>, else bfloat16's).</summary>
+    public static double HeldBits(FineTuningOptions options) => (ActivationMemory.Choose(options.ActivationType, compress: true) ?? ElementType.Float32).BitsPerValue;
 
     /// <summary>Bytes as a line says them (GB from a gigabyte, MB below).</summary>
     public static string Size(double bytes) => bytes >= 1 << 30

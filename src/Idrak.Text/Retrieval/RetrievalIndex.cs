@@ -293,6 +293,7 @@ public sealed class RetrievalIndexBuilder
     private IEmbedder? _embedder;
     private IVectorStore? _store;
     private int _encodeBatch;
+    private ElementType? _vectorType;
     private (int K, int Depth)? _fusion;
 
     internal RetrievalIndexBuilder()
@@ -356,6 +357,18 @@ public sealed class RetrievalIndexBuilder
     }
 
     /// <summary>
+    /// Holds the chunk vectors as <paramref name="type"/>, any element type that can be read and written, in the index or the
+    /// in-memory store it makes (a store given with <see cref="VectorStore"/> holds them its own way): less memory and a
+    /// smaller saved index, with the type's rounding in the scores. Without it they are float32.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
+    public RetrievalIndexBuilder VectorType(ElementType type)
+    {
+        _vectorType = TypeUses.For(type, "vectors");
+        return this;
+    }
+
+    /// <summary>
     /// Merges keyword and vector results with reciprocal rank fusion: each chunk scores Σ 1 / (<paramref name="k"/> + rank)
     /// over the first <paramref name="depth"/> results of each search (k = 60 is the usual choice). Required when both are on.
     /// </summary>
@@ -379,7 +392,7 @@ public sealed class RetrievalIndexBuilder
         if (_embedder is TextEncoder encoder && _store is null)
         {
             var encoded = encoder.Encode([.. _chunks.Select(c => c.Text)], _encodeBatch);
-            var vectors = new VectorIndex(encoded.Length > 0 ? encoded[0].Length : 1, VectorMetric.Dot);
+            var vectors = new VectorIndex(encoded.Length > 0 ? encoded[0].Length : 1, VectorMetric.Dot, _vectorType);
             vectors.AddRange(encoded);
             return new RetrievalIndex([.. _chunks], _keywords, encoder, vectors, _fusion);
         }
@@ -406,7 +419,7 @@ public sealed class RetrievalIndexBuilder
                 throw new InvalidOperationException($"The embedder returned {vectors.Length} vectors for {batch.Count} texts.");
             }
 
-            store ??= new InMemoryVectorStore(vectors.Length > 0 ? vectors[0].Length : 1, VectorMetric.Cosine);
+            store ??= new InMemoryVectorStore(vectors.Length > 0 ? vectors[0].Length : 1, VectorMetric.Cosine, _vectorType);
             await store.UpsertAsync([.. batch.Select((c, i) => new VectorRecord(c.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), vectors[i],
                 new Dictionary<string, string> { ["document"] = c.DocumentId, ["position"] = c.Position.ToString(System.Globalization.CultureInfo.InvariantCulture) }))],
                 cancellationToken).ConfigureAwait(false);

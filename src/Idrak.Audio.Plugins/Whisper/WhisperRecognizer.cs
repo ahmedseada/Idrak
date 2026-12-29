@@ -40,7 +40,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
     private bool _disposed;
 
     internal WhisperRecognizer(WhisperConfig config, IPretrainedTokenizer tokenizer, IAudioFeatureExtractor features, WhisperEncoder encoder, Sequential decoder, Device device,
-        KeyValueFormat cache, IReadOnlyList<string> notes, WhisperSource? source = null, string? language = null, string? task = null)
+        IKeyValueLayout cache, IReadOnlyList<string> notes, WhisperSource? source = null, string? language = null, string? task = null)
     {
         Config = config;
         Tokenizer = tokenizer;
@@ -48,7 +48,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         Encoder = encoder;
         Decoder = decoder;
         Device = device;
-        CacheFormat = cache;
+        CacheLayout = cache;
         Notes = notes;
         Languages = config.Languages.Keys.ToHashSet(StringComparer.Ordinal);
         _crosses = [.. decoder.Descendants().OfType<CrossAttention>()];
@@ -90,8 +90,11 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
     /// <inheritdoc />
     public Device Device { get; }
 
-    /// <summary>The decoder's key/value cache format.</summary>
-    public KeyValueFormat CacheFormat { get; }
+    /// <summary>The decoder's key/value cache format: a built-in one, or <see cref="KeyValueFormat.Custom"/> (<see cref="CacheLayout"/> says which).</summary>
+    public KeyValueFormat CacheFormat => KeyValueLayouts.FormatOf(CacheLayout);
+
+    /// <summary>How the decoder's key/value cache is stored (<see cref="SpeechModelOptions.Layout"/>).</summary>
+    public IKeyValueLayout CacheLayout { get; }
 
     /// <summary>What was approximated while loading.</summary>
     public IReadOnlyList<string> Notes { get; }
@@ -161,7 +164,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         ArgumentNullException.ThrowIfNull(prompt);
         ThrowIfDisposed();
         using var noGrad = Autograd.NoGrad();
-        using var context = new DecodingContext(Device, 1, Config.MaxTargetPositions, CacheFormat) { LastPositionOnly = true };
+        using var context = new DecodingContext(Device, 1, Config.MaxTargetPositions, CacheLayout) { LastPositionOnly = true };
         foreach (var cross in _crosses)
         {
             cross.SetMemory(encoded, context);
@@ -234,7 +237,7 @@ public sealed class WhisperRecognizer : ISequenceSpeechModel
         bool timestamps = !prompt.Contains(Config.NoTimestampsToken);
         LogitsFilter? filter = timestamps && options.TimestampRules ? TimestampRules : null;
         using var noGrad = Autograd.NoGrad();
-        using var context = new DecodingContext(Device, beams, Config.MaxTargetPositions, CacheFormat) { LastPositionOnly = true, Cancellation = cancellationToken };
+        using var context = new DecodingContext(Device, beams, Config.MaxTargetPositions, CacheLayout) { LastPositionOnly = true, Cancellation = cancellationToken };
         foreach (var cross in _crosses)
         {
             cross.SetMemory(encoded, context);                               // the encoder's output projected once per segment

@@ -123,7 +123,10 @@ public sealed record PretrainingOptions
     public bool? RecomputeFeedForward { get; init; }
 
     /// <summary>Hold activations as bfloat16 between the passes; null: measured, as <see cref="FineTuningOptions.BFloat16Activations"/>.</summary>
-    public bool? BFloat16Activations { get; init; }
+    public bool? BFloat16Activations { get => field ?? (ActivationType is null ? null : true); init; }
+
+    /// <summary>The element type activations are held in between the passes instead of bfloat16, by name, any registered one that can be read and written (<see cref="FineTuningOptions.ActivationType"/>); null: IDRAK_ACTIVATION_TYPE, else bfloat16, where they are compressed.</summary>
+    public string? ActivationType { get; init; }
 
     /// <summary>Record steps as graphs where the device can (<see cref="FineTuningOptions.CudaGraphs"/>).</summary>
     public bool CudaGraphs { get; init; } = true;
@@ -209,6 +212,7 @@ public sealed record PretrainingOptions
         ["checkpointing"] = Checkpointing,
         ["recompute"] = RecomputeFeedForward,
         ["bf16_activations"] = BFloat16Activations,
+        ["activation_type"] = ActivationType,
         ["graphs"] = CudaGraphs,
         ["packing"] = Packing,
         ["seed"] = Seed,
@@ -259,6 +263,7 @@ public sealed record PretrainingOptions
             Checkpointing = (bool?)json["checkpointing"],
             RecomputeFeedForward = (bool?)json["recompute"],
             BFloat16Activations = (bool?)json["bf16_activations"],
+            ActivationType = (string?)json["activation_type"],
             CudaGraphs = (bool?)json["graphs"] ?? d.CudaGraphs,
             Packing = (bool?)json["packing"] ?? d.Packing,
             Seed = (int?)json["seed"] ?? d.Seed,
@@ -475,6 +480,7 @@ public static partial class Pretrainer
                     Checkpointing = options.Checkpointing,
                     RecomputeFeedForward = options.RecomputeFeedForward,
                     BFloat16Activations = options.BFloat16Activations,
+                    ActivationType = options.ActivationType,
                     CudaGraphs = options.CudaGraphs,
                     GradientAccumulation = options.GradientAccumulation,
                     MaxGradientNorm = options.MaxGradientNorm,

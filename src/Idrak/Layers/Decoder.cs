@@ -477,7 +477,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
             // Rows of different lengths: positions per token, and each row attends from its own start.
             if (cache.RowStartsLayout is not { } rowLayout)
             {
-                throw new NotSupportedException($"Rows of different lengths need a key/value cache format that attends from per-row starts (IRowStartsLayout: float32, bfloat16), not {cache.Layout.Name}.");
+                throw new NotSupportedException($"Rows of different lengths need a key/value cache format that attends from per-row starts (IRowStartsLayout: float32, bfloat16, one made from an element type), not {cache.Layout.Name}.");
             }
 
             if (!PlainCausal && !WindowKernels)
@@ -487,7 +487,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
 
             var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, packed: true, rotary: rotary);
             cache.Layout.Write(rk!, rv!, cache, context.PositionOf(cache));
-            var rows = rowLayout.AttendRows(rq, cache, context.PositionOf(cache), t, ScoreScale, context.TokenStarts!, KvHeads, Variant)
+            var rows = rowLayout.AttendRows(rq, cache, context, t, ScoreScale, context.TokenStarts!, KvHeads, Variant)
                        ?? throw new NotSupportedException($"Rows of different lengths need attention from per-row starts, which {input.Device} does not provide for head size {HeadDim}{(PlainCausal ? "" : " with a sliding window or soft-capped scores")} (Backend.SupportsAttentionRows).");
             return MergeHeads(rows, n, t);
         }
@@ -524,7 +524,7 @@ public sealed class CausalSelfAttention : Module, ICachedModule, IAttentionCache
         {
             if (cache.RowStartsLayout is null)
             {
-                throw new NotSupportedException($"Rows of different lengths need a key/value cache format that attends from per-row starts (IRowStartsLayout: float32, bfloat16), not {cache.Layout.Name}.");
+                throw new NotSupportedException($"Rows of different lengths need a key/value cache format that attends from per-row starts (IRowStartsLayout: float32, bfloat16, one made from an element type), not {cache.Layout.Name}.");
             }
 
             var (rq, rk, rv) = Project(input, rotary?.Index ?? context.RotaryPositions ?? context.TokenPositions!, packed: true, rotary: rotary);

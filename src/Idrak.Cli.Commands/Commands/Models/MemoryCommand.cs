@@ -93,8 +93,8 @@ internal sealed class MemoryCommand : Command
             long weightBytes = (long)(packed * perValue) + plain * 4;
             foreach (string kv in kvFormats)
             {
-                var layout = KeyValueLayouts.Get(Kv(kv));
-                long perPosition = (long)spec.Layers * spec.KvHeads * 2 * (layout.RowWidth(spec.HeadDim) * 4L + (layout is IScaledLayout ? 4 : 0));
+                var layout = Shared.ModelChoices.CacheLayout(Kv(kv), "--kv");
+                long perPosition = (long)spec.Layers * spec.KvHeads * (((long)layout.RowWidth(spec.HeadDim, keys: true) + layout.RowWidth(spec.HeadDim, keys: false)) * 4L + (layout is IScaledLayout ? 8 : 0));
                 rows.Add((w, kv, weightBytes, perPosition * contextLength * batch));
             }
         }
@@ -169,9 +169,20 @@ internal sealed class MemoryCommand : Command
             return 4;
         }
 
-        if (!PackedWeightFormats.Names.Contains(name, StringComparer.OrdinalIgnoreCase))
+        IPackedFormat? packed;
+        try
         {
-            throw new UsageException($"Unknown weight format '{format}'; registered: float32, {string.Join(", ", PackedWeightFormats.Names)} (plug-ins add more with --plugin).");
+            packed = PackedWeightFormats.Find(name);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new UsageException(e.Message);
+        }
+
+        if (packed is null)
+        {
+            throw new UsageException($"Unknown weight format '{format}'; registered: float32, {string.Join(", ", PackedWeightFormats.Names)}, or any registered element type "
+                                     + "that can be read and written (plug-ins add more with --plugin).");
         }
 
         const int Side = 256;
@@ -182,7 +193,7 @@ internal sealed class MemoryCommand : Command
             values[i] = (float)(random.NextDouble() * 2 - 1);
         }
 
-        using var weight = PackedWeightFormats.Pack(name, values, Side, Side, Device.Cpu);
+        using var weight = PackedWeightFormats.Pack(packed, values, Side, Side, Device.Cpu);
         return weight.Bytes / (double)values.Length;
     }
 
