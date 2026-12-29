@@ -57,6 +57,9 @@ internal enum TuneOp : byte
 
     /// <summary>HIP's products over weights kept as stored (HipBackend.Stored.cs): the values decoded at a time.</summary>
     HipStoredProduct,
+
+    /// <summary>The terms of k a block of the 16 × 16 float32 product holds at a time (CudaBackend.SmallProduct).</summary>
+    SmallProduct,
 }
 
 /// <summary>

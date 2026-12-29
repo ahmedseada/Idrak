@@ -357,7 +357,7 @@ internal abstract partial class Tests
             {
                 foreach (var (transA, transB) in new[] { (false, false), (true, false), (false, true), (true, true) })
                 {
-                    foreach (int? kernel in new int?[] { null, 0, 1, 2 })
+                    foreach (int? kernel in new int?[] { null, 0, 1, 2, 5 })
                     {
                         VulkanBackend.MatMulKernel = kernel;
                         float beta = kernel == 1 ? 0f : 0.5f;

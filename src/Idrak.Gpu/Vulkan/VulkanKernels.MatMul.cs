@@ -14,6 +14,7 @@ internal static partial class VulkanKernels
         // is fastest per shape.
         yield return ("batched_matmul", BatchedMatMul);
         yield return ("batched_matmul_tile", BatchedMatMulTile);
+        yield return ("batched_matmul_staged", BatchedMatMulStaged);
 
         // batched_matmul for small products (attention heads, few rows): one invocation per output, no workgroup memory or
         // barriers; any number of groups (grid stride over batch · m · n).
@@ -327,6 +328,97 @@ internal static partial class VulkanKernels
                 }
 
                 acc.V = sum;
+                k.Barrier();
+            });
+            k.If((row < m) & (col < n), () =>
+            {
+                var o = bi * m * n + row * n + col;
+                k.If(beta.Eq(0), () => c[o] = acc.V, () => c[o] = k.Fma(beta, c[o], acc.V));
+            });
+        }, k.GroupsZ);
+        return k.Build();
+    }
+
+    /// <summary>
+    /// Terms of k <c>batched_matmul_staged</c> holds in workgroup memory at a time: as many as the width's memory
+    /// (<see cref="SharedBytesBound"/>) has room for, a power of two.
+    /// </summary>
+    public static int MatStage(int width) => 1 << System.Numerics.BitOperations.Log2((uint)(SharedBytesBound(width) / (2 * sizeof(float) * MatSide(width))));
+
+    // batched_matmul_tile for long sums: the same S × S outputs a workgroup, an invocation each, adding the same terms in the
+    // same order, but MatStage(width) of them staged at a time instead of S, and the next ones on their way while a stage is
+    // added up: the workgroup waits for the memory once a stage (a 1 × 4 × 8192 product is one workgroup, whatever the device).
+    // Consecutive invocations read consecutive addresses, transposed or not (rule 83).
+    //
+    // Workgroup memory: tileA[row · stage + term], and tileB four terms of a column side by side, then the next column's (one
+    // load where the driver joins them, neighbouring columns in different banks); each element written by one invocation,
+    // between the barrier after the stage before was read and the one before this stage is.
+    private static SpirvKernel BatchedMatMulStaged()
+    {
+        int side = MatSide(Block), threads = side * side, stage = MatStage(Block);
+        int sideShift = System.Numerics.BitOperations.Log2((uint)side), stageShift = System.Numerics.BitOperations.Log2((uint)stage);
+        var k = new KernelBuilder("batched_matmul_staged", threads);
+        var (a, b, c) = (k.Buffer("a"), k.Buffer("b"), k.Buffer("c"));
+        var (batch, m, n, depth) = (k.PushInt("batch"), k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
+        var (transA, transB, beta) = (k.PushInt("transA"), k.PushInt("transB"), k.PushFloat("beta"));
+        var tileA = k.Shared("tileA", side * stage);
+        var tileB = k.Shared("tileB", side * stage);
+        var tid = k.LocalX;
+        var (tx, ty) = (tid & (side - 1), tid >> sideShift);
+        var (ta, tb) = (transA.Ne(0), transB.Ne(0));
+        var (rowBase, colBase) = (k.GroupY * side, k.GroupX * side);
+        var (row, col) = (rowBase + ty, colBase + tx);
+
+        // The invocation's p-th value of each stage: along k for a as stored and b transposed (`stage` consecutive invocations
+        // a line), across the lines for the others.
+        var loads = new (Val R, Val KA, Val Col, Val KB, Var A, Var B)[stage / side];
+        for (int p = 0; p < loads.Length; p++)
+        {
+            var l = tid + p * threads;
+            var (line, term, cross, crossTerm) = (l >> stageShift, l & (stage - 1), l & (side - 1), l >> sideShift);
+            loads[p] = (k.Select(ta, cross, line), k.Select(ta, crossTerm, term), k.Select(tb, line, cross), k.Select(tb, term, crossTerm),
+                k.Local(ScalarKind.Float), k.Local(ScalarKind.Float));
+        }
+
+        k.For(k.GroupZ, batch, bi =>
+        {
+            var aBase = bi * m * depth;
+            var bBase = bi * depth * n;
+            var acc = k.Local(0f);
+            void Load(Val from)
+            {
+                foreach (var (r, ka, across, kb, va, vb) in loads)
+                {
+                    var (line, term) = (rowBase + r, from + ka);
+                    va.V = k.Float(0f);
+                    k.If((line < m) & (term < depth), () => va.V = a[aBase + k.Select(ta, term * m + line, line * depth + term)]);
+                    var (column, termB) = (colBase + across, from + kb);
+                    vb.V = k.Float(0f);
+                    k.If((termB < depth) & (column < n), () => vb.V = b[bBase + k.Select(tb, column * depth + termB, termB * n + column)]);
+                }
+            }
+
+            Load(k.Int(0));
+            k.For(k.Int(0), depth, stage, t =>
+            {
+                foreach (var (r, ka, across, kb, va, vb) in loads)
+                {
+                    tileA[r * stage + ka] = va.V;
+                    tileB[(kb >> 2) * (4 * side) + 4 * across + (kb & 3)] = vb.V;
+                }
+
+                k.Barrier();
+                Load(t + stage);
+                k.If((row < m) & (col < n), () =>
+                {
+                    var sum = acc.V;
+                    for (int e = 0; e < stage; e++)
+                    {
+                        sum = k.Fma(tileA[ty * stage + e], tileB[tx * 4 + ((e >> 2) * 4 * side + (e & 3))], sum);
+                    }
+
+                    acc.V = sum;
+                });
                 k.Barrier();
             });
             k.If((row < m) & (col < n), () =>

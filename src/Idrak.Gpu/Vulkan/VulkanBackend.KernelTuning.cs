@@ -95,7 +95,7 @@ internal sealed unsafe partial class VulkanBackend
     internal static bool Autotune = !Idrak.Abstraction.Devices.TuningFiles.IsOff(Environment.GetEnvironmentVariable("IDRAK_AUTOTUNE"));
 
     // Bumped when kernels change what their variants mean, so stored choices of an older version are not used.
-    private const int TuningVersion = 6;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: a choice stored only once its candidates are compared to the end
+    private const int TuningVersion = 7;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: a choice stored only once its candidates are compared to the end; 7: staged products
 
     // Not readonly: a cluster rank shares rank 0's table (VulkanBackend.SharedTuning.cs).
     private Dictionary<VulkanTuneKey, int> _tuned = [];

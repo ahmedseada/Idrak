@@ -12,6 +12,7 @@ internal abstract partial class Tests
     internal static readonly (string Name, Action<Device> Run)[] TuningGroup =
     [
         ("tuning: card-dependent choices (few-row kernel and splits, prompt splits, tensor-core splits, tiles, decoding-attention splits) are measured on the device and give the results of the formulas' choices", TunedChoicesMatch),
+        ("tuning: a float32 product of long sums (few outputs, thousands of terms) holds 16 terms or a whole stage at a time: the same bits either way, transposed or not, in a batch, added to what was there, so the measured choice changes no result", LongSums),
         ("tuning: candidates are compared by their median time, so a lucky timing does not win and a close one keeps the formula's choice; a winner is timed again and kept only if it wins twice (noisy short prompt products)", TuneMedians),
         ("tuning: candidates are timed in pairs with the formula's choice, so a drifting clock does not move the choice (the 151936-column head kept 2-4% slower splits under a rising clock); decoding-sized products are timed with a cold L2 cache", TuneDrift),
         ("tuning: few-row products are measured over 1, 2, 3, 4, 6, 8, 12, ... splits with the kernel that then runs (fused add-and-normalize kept apart from the plain kernel), after a warm-up, in pairs with the formula's choice", GemvSelection),
@@ -99,6 +100,56 @@ internal abstract partial class Tests
             CudaBackend.Autotune = autotune;
             CudaBackend.PersistTuning = persist;
             cuda.ForgetTuning();
+        }
+    }
+
+    internal static void LongSums(Device device)
+    {
+        var r = new Random(29);
+        float[] Values(int count) => [.. Enumerable.Range(0, count).Select(_ => r.NextSingle() * 2 - 1)];
+        var cuda = device.Backend as CudaBackend;
+        bool persist = CudaBackend.PersistTuning;
+        try
+        {
+            CudaBackend.PersistTuning = false;                                   // measured here, whatever an earlier run kept
+            cuda?.ForgetTuning();
+            foreach (var (batch, m, n, k) in new[] { (1, 1, 4, 8192), (1, 1, 1, 2048), (1, 32, 4, 2049), (2, 17, 33, 300), (3, 5, 9, 1000), (1, 1, 3, 257) })
+            {
+                foreach (var (transA, transB) in new[] { (false, false), (true, false), (false, true), (true, true) })
+                {
+                    foreach (float beta in new[] { 0f, 0.5f })
+                    {
+                        var (a, b, before) = (Values(batch * m * k), Values(batch * k * n), Values(batch * m * n));
+                        float[] Product(Device on, int? depth)
+                        {
+                            using var ta = Tensor.From(a, [a.Length], on);
+                            using var tb = Tensor.From(b, [b.Length], on);
+                            using var tc = Tensor.From(before, [before.Length], on);
+                            CudaBackend.SmallProductDepth = depth;
+                            try
+                            {
+                                on.Backend.BatchedMatMul(ta.Storage, tb.Storage, tc.Storage, batch, m, n, k, transA, transB, beta);
+                                return tc.ToArray();
+                            }
+                            finally
+                            {
+                                CudaBackend.SmallProductDepth = null;
+                            }
+                        }
+
+                        string what = $"{batch} x {m}x{n}x{k}{(transA ? ", a transposed" : "")}{(transB ? ", b transposed" : "")}, beta {beta}";
+                        var plain = Product(device, 16);
+                        AssertClose(Product(Device.Cpu, null), plain, 2e-6f * k, what);
+                        Check(Product(device, 256).AsSpan().SequenceEqual(plain), $"{what}: a stage at a time gives other bits");
+                        Check(Product(device, null).AsSpan().SequenceEqual(plain), $"{what}: the measured choice gives other bits");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            CudaBackend.PersistTuning = persist;
+            cuda?.ForgetTuning();
         }
     }
 
