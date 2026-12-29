@@ -191,7 +191,7 @@ internal abstract partial class DesktopTests : Tests
                     float[] b = weight.MatMul(x).ToArray();
                     long packedly = ElementTypes.Conversions - start - plainly;
                     string what = $"packed {format} on {device} in {precision}, [{m}, {k}] x [{k}, {n}]";
-                    if (Math.Min(m, n) < 64)
+                    if (Math.Min(m, n) < 64 || device.Type != DeviceType.Cuda)       // only CUDA's products widen packed weights as they are staged
                     {
                         float largest = a.Max(MathF.Abs), apart = a.Zip(b, (p, q) => MathF.Abs(p - q)).Max(), allowed = precision == MatMulPrecision.Float16 ? 2e-3f : 0.1f;
                         Check(apart <= allowed * largest, $"{what}: an output is {apart} off (largest {largest})");

@@ -89,6 +89,8 @@ internal abstract partial class DesktopTests : Tests
         const int In = 768, Out = 45, Rank = 3, Rows = 5;                    // whole blocks of every type; a part of a group of outputs left over
         var made = SharedExponent();
         ElementTypes.Register(made);
+        int? parts = Idrak.Gpu.Vulkan.VulkanBackend.StoredParts;
+        Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = 1;                      // a gradient's sums in one order, whatever is measured fastest meanwhile
         try
         {
             var random = new Random(59);
@@ -147,6 +149,7 @@ internal abstract partial class DesktopTests : Tests
         }
         finally
         {
+            Idrak.Gpu.Vulkan.VulkanBackend.StoredParts = parts;
             ElementTypes.Unregister(made.Name);
         }
 

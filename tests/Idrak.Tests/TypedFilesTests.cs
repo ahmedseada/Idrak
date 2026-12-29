@@ -320,7 +320,13 @@ internal abstract partial class DesktopTests : Tests
             }
 
             using var again = PretrainedModel.Load(saved, new PretrainedOptions { Device = device, KeepPacked = true });
-            Check(again.KeptWeights?.Kept == kept.KeptWeights!.Kept, $"loaded again: {again.KeptWeights}");
+            int typed;                                                         // the embedding table among them: a table is kept in its type too
+            using (var file = SafeTensorsReader.Open(saved))
+            {
+                typed = file.Tensors.Values.Count(t => t.DType == "MADE_UP_3BIT");
+            }
+
+            Check(typed > kept.KeptWeights!.Kept && again.KeptWeights?.Kept == (multiplies ? typed : 0), $"loaded again: {again.KeptWeights}, {typed} in the file");
             if (device.Type == DeviceType.Cpu)
             {
                 using var floats = PretrainedModel.Load(saved, new PretrainedOptions { Device = device, KeepPacked = false });
@@ -616,7 +622,10 @@ internal abstract partial class DesktopTests : Tests
                         float[] a = expected.Read(tensor), b = actual.Read(tensor);
                         if (changed.Contains(tensor))
                         {
-                            AssertClose(a, b, 1e-5f, $"{(dora ? "DoRA" : "LoRA")}, {name}: {tensor} merged");
+                            // Saved in the type, a merged weight is what the type makes of the float32 model's: read back as that rounds.
+                            bool rounded = ((SafeTensorsReader)actual).Tensors[tensor].DType == "Q8_0";
+                            Check(rounded == name.EndsWith("q8_0", StringComparison.Ordinal), $"{name}: {tensor} is written in the type asked for");
+                            AssertClose(rounded ? Rounded(q8, a) : a, b, rounded ? 1e-4f : 1e-5f, $"{(dora ? "DoRA" : "LoRA")}, {name}: {tensor} merged");
                             Check(!b.AsSpan().SequenceEqual(source.Read(tensor)), $"{name}: the adapter changes {tensor}");
                             merged++;
                             continue;
@@ -645,7 +654,17 @@ internal abstract partial class DesktopTests : Tests
 
             // A float model asked for a type it is only read in.
             using var floats = PretrainedModel.Load(TestData("gguf/tiny-llama-hf"), new PretrainedOptions { Device = Device.Cpu });
-            ThrowsNaming<NotSupportedException>(() => floats.SaveHuggingFace(Path.Combine(root, "none"), q8), "float weights in a type without an encoder", "q8_0", "encoder");
+            var readOnly = SharedExponent(encodes: false);
+            ElementTypes.Register(readOnly);
+            try
+            {
+                ThrowsNaming<NotSupportedException>(() => floats.SaveHuggingFace(Path.Combine(root, "none"), readOnly), "float weights in a type without an encoder", readOnly.Name, "encoder");
+            }
+            finally
+            {
+                ElementTypes.Unregister(readOnly.Name);
+            }
+
             Check(!Directory.Exists(Path.Combine(root, "none")), "refused before anything is written");
         }
         finally

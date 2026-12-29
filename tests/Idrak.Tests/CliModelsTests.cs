@@ -265,7 +265,10 @@ internal abstract partial class DesktopTests : Tests
             var copied = ModelsJson(["convert", TestData("gguf/tiny-qwen3-q8.gguf"), same, "--type", "q8_0", .. c]);
             Check((string?)copied["type"] == "Q8_0" && new FileInfo(Path.Combine(same, "model.safetensors")).Length < new FileInfo(Path.Combine(converted, "model.safetensors")).Length / 2, $"convert --type q8_0: {copied}");
             Check((bool)ModelsJson(["diff", TestData("gguf/tiny-qwen3-q8.gguf"), same, .. c])["same"]!, "the copied tensors equal the GGUF file's");
-            Check(ModelsCli(["convert", hf, Path.Combine(folder, "none"), "--type", "q8_0", .. c]).Code == 1, "float weights are not saved in a type without an encoder");
+            string written = Path.Combine(folder, "written-q8");
+            ModelsJson(["convert", hf, written, "--type", "q8_0", .. c]);
+            Check(new FileInfo(Path.Combine(written, "model.safetensors")).Length < new FileInfo(Path.Combine(hf, "model.safetensors")).Length, "float weights are written in the type asked for");
+            Check(ModelsCli(["convert", hf, Path.Combine(folder, "none"), "--type", "no_such_type", .. c]).Code != 0, "a type nobody registered is refused");
 
             // An adapter with non-zero updates, merged: only the adapted projections change.
             string adapter = Path.Combine(folder, "adapter");

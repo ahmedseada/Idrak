@@ -626,7 +626,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
         // Chunks of stored rows are read through one pooled buffer and copied (or scattered, transposed) into the result
         // as 16-bit values: the stored order is never held whole, and nothing is widened to float32 and rounded back.
         var handle = _files[info.File].SafeFileHandle;
-        int chunkRows = Math.Max(1, (1 << 22) / columns);                              // 8 MB of 16-bit values
+        int chunkRows = Math.Min(Math.Max(1, (1 << 22) / columns), ComputeResources.WeightPieceRows((long)columns * 2, rows));   // 8 MB of 16-bit values at most
         byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent((int)Math.Min(info.Length, (long)chunkRows * columns * 2));
         try
         {
@@ -1314,7 +1314,7 @@ public static class SafeTensorsWriter
         int[]? blockSize, ICollection<SavedTensor>? widened = null)
     {
         ArgumentNullException.ThrowIfNull(tensors);
-        var dtype = DTypeOf(type, tensors);
+        var dtype = DTypeOf(type, tensors) with { Type = type };                       // the values are written as the type given writes them
         var others = Plain(rest) ?? throw new ArgumentException($"The tensors not stored in {type} are written as F32, F16 or BF16, not {rest}.", nameof(rest));
         Write(path, tensors, dtype, WeightEncoding.PlainFormat(type) is null ? new SafeTensorDType(rest.ToString(), others, SafeTensorUse.Weight) : dtype,
             SafeTensorScales.Get(scales ?? SafeTensorScales.Written), blockSize, metadata, widened);

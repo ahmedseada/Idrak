@@ -657,7 +657,14 @@ internal abstract partial class DesktopTests : Tests
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    LoRA over {type.Name}: losses within {lossGap:G3}, adapters within {gap:G3} of the decoded float32 base's"));
             }
 
-            ThrowsNaming<InvalidOperationException>(() => kept.MergeLora(), "merging an adapter into weights kept in a type", "merging an adapter");
+            // Merging folds the adapters into the values the type decodes to: the layers that had one are float32 from then on.
+            var others = kept.Descendants().OfType<Linear>().Where(l => l.Lora is null && l.PackedWeight is StoredWeight).ToList();
+            kept.Eval();
+            float[] apart = kept.Predict(input).ToArray();
+            kept.MergeLora();
+            float[] joined = kept.Predict(input).ToArray();
+            Check(Gap(joined, apart) <= 1e-4f * apart.Max(MathF.Abs), $"{device}: the merged model's outputs are {Gap(joined, apart)} from the ones with its adapters apart");
+            Check(linears.All(l => l is { PackedWeight: null, Lora: null }) && others.All(l => l.PackedWeight is StoredWeight), $"merged: the adapted layers in float32, the {others.Count} others still in {type.Name}");
         }
         finally
         {
@@ -1002,7 +1009,7 @@ internal abstract partial class DesktopTests : Tests
     {
         var type = TinyScaled();
         ElementTypes.Register(type);
-        string folder = WriteChatModel(TinyChatSpec());
+        string folder = WriteChatModel(TinyChatSpec() with { Dim = 64, HeadDim = 32 });       // heads every device packs sequences over
         try
         {
             var sequences = RandomSequences(24, 71);

@@ -84,9 +84,9 @@ public sealed partial class StoredWeight
         ArgumentNullException.ThrowIfNull(read);
         return Written(type, transposed ? columns : rows, transposed ? rows : columns, device, (stored, target) =>
         {
-            // About 16 MB of float32 a block, whole blocks of the type along the inputs.
+            // A piece of the weight at a time (ComputeResources.WeightPieceBytes), whole blocks of the type along the inputs.
             int unit = transposed ? 1 : stored.RowValues(1);
-            int block = Math.Max(1, (1 << 22) / Math.Max(1, columns) / unit) * unit;
+            int block = Math.Max(1, ComputeResources.WeightPieceRows((long)Math.Max(1, columns) * sizeof(float), rows) / unit) * unit;
             block = Math.Min(block, Math.Max(1, rows));
             float[] buffer = ArrayPool<float>.Shared.Rent(checked(block * columns));
             try

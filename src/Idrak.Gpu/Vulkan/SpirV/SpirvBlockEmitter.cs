@@ -411,7 +411,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
             BlockOp.FloatAdd => plain ? k.AddRounded(a, b) : k.AddKept(a, b),
             BlockOp.FloatSubtract => plain ? k.SubRounded(a, b) : k.SubKept(a, b),
             BlockOp.FloatMultiply => plain ? k.MulRounded(a, b) : k.MulKept(a, b),
-            _ => plain ? k.DivRounded(a, b) : k.DivKept(a, b),
+            _ => k.DivExact(a, b),
         };
         return op is BlockOp.FloatLess or BlockOp.FloatDivide ? value : Of(value, unit);
     }

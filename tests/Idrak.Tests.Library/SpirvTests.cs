@@ -44,8 +44,9 @@ internal abstract partial class Tests
                     var scales = cache ? [VulkanKernels.StoredScaleForm.None] : Enum.GetValues<VulkanKernels.StoredScaleForm>();
                     foreach (var scale in scales)
                     {
-                        var spec = new VulkanKernels.StoredSpec(form, width, form == VulkanKernels.StoredForm.CacheWrite ? 0 : 1, tile ? 16 : 0, scale,
-                            scale != VulkanKernels.StoredScaleForm.None, inline, declare, flushes);
+                        bool split = form == VulkanKernels.StoredForm.TransposedSplit;     // sums in 4 parts, met one lane at a time
+                        var spec = new VulkanKernels.StoredSpec(form, width, form == VulkanKernels.StoredForm.CacheWrite ? 0 : 1, tile ? 16 : split ? 4 : 0, scale,
+                            scale != VulkanKernels.StoredScaleForm.None, inline, declare, flushes, split ? 1 : 0);
                         foreach (var program in form == VulkanKernels.StoredForm.CacheWrite ? [encoder] : programs)
                         {
                             var made = VulkanKernels.Stored(spec, program);

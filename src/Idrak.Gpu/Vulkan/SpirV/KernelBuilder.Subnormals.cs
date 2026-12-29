@@ -135,29 +135,49 @@ internal sealed partial class KernelBuilder
         return (Order(a) < Order(b)) & !IsNanBits(a) & !IsNanBits(b);
     }
 
-    /// <summary>a / b as the device divides, subnormals kept.</summary>
-    public Val DivKept(Val a, Val b)
+    /// <summary>
+    /// a / b rounded to nearest (ties to even), subnormals kept: the same bits on every device. Vulkan lets a division be 2.5
+    /// units in the last place off, so the device's own quotient of the mantissas is only the first guess: its remainder, exact
+    /// in 32 bits because it is small, says how many units to move it and which way to round.
+    /// </summary>
+    public Val DivExact(Val a, Val b)
     {
-        var quotient = Local(DivRounded(a, b));
-        var divisor = (b.AsUInt() & UInt(MagnitudeBits)) >> 23;            // from 253 on its reciprocal is subnormal
-        If((HasNoExponent(a) & NotZero(a)) | (divisor.Eq(UInt(0)) & NotZero(b)) | (divisor >= UInt(253)) | (HasNoExponent(quotient.V) & NotZero(a)), () =>
+        var sign = (a.AsUInt() ^ b.AsUInt()) & UInt(SignBit);
+        var ((ma, ea), (mb, eb)) = (Parts(a), Parts(b));
+        var less = ma < mb;
+        var num = Local(Select(less, ma << 1, ma)).V;                      // num / mb in [1, 2)
+
+        // The quotient's first 24 bits, rounded down: num · 2^23 - q · mb modulo 2^32 is the remainder itself.
+        const int Hidden = (int)HiddenBit, One = 0x3F800000;
+        var q = Local(Max(Min(DivRounded(num.ToFloat(), mb.ToFloat()).AsInt() - One + Hidden, Int(2 * Hidden - 1)), Int(Hidden)));
+        var rest = Local((num << 23) - q.V * mb);
+        for (int i = 0; i < DivisionUnits; i++)
         {
-            var sign = (a.AsUInt() ^ b.AsUInt()) & UInt(SignBit);
-            var ((ma, ea), (mb, eb)) = (Parts(a), Parts(b));
-            var ratio = DivRounded(ma.ToFloat(), mb.ToFloat()).AsInt();     // in (1/2, 2)
-            var exponent = (ratio >> 23) + ea - eb;
-            var mantissa = (ratio & (int)(HiddenBit - 1)) | (int)HiddenBit;
-            var drop = Max(Min(1 - exponent, Int(25)), Int(0));
-            var kept = mantissa.ShiftRight(drop);
-            var rest = mantissa - kept.ShiftLeft(drop);
-            var halfway = Int(1).ShiftLeft(Max(drop - 1, Int(0)));
-            kept += Select(drop.Ne(0) & ((rest > halfway) | (rest.Eq(halfway) & (kept & 1).Ne(0))), Int(1), Int(0));
-            var bits = Select(exponent > 254, Int((int)ExponentBits), Select(exponent < 1, kept, (exponent << 23) | (ratio & (int)(HiddenBit - 1))));
-            Val Edge(Val x) => (x.AsUInt() & UInt(ExponentBits)).Eq(UInt(ExponentBits));
-            var value = Select(!NotZero(a) | Edge(b), Int(0), Select(!NotZero(b) | Edge(a), Int((int)ExponentBits), bits));
-            var undefined = IsNanBits(a) | IsNanBits(b) | (!NotZero(a) & !NotZero(b)) | (Edge(a) & Edge(b));
-            quotient.V = (sign | Select(undefined, Int(0x7FC00000), value).AsUInt()).AsFloat();
-        });
-        return quotient.V;
+            var under = Local(rest.V < 0).V;
+            (q.V, rest.V) = (Select(under, q.V - 1, q.V), Select(under, rest.V + mb, rest.V));
+        }
+
+        for (int i = 0; i < DivisionUnits; i++)
+        {
+            var over = Local(rest.V >= mb).V;
+            (q.V, rest.V) = (Select(over, q.V + 1, q.V), Select(over, rest.V - mb, rest.V));
+        }
+
+        // Rounded once, where the result's last bit is: past the 24 for a normal result (never a tie), higher for a subnormal one.
+        var exponent = 127 + ea - eb - Select(less, Int(1), Int(0));
+        var drop = Max(Min(1 - exponent, Int(25)), Int(0));
+        var kept = q.V.ShiftRight(drop);
+        var dropped = q.V - kept.ShiftLeft(drop);
+        var halfway = Int(1).ShiftLeft(Max(drop - 1, Int(0)));
+        var tied = dropped.Eq(halfway);
+        kept += Select(Select(drop.Eq(0), rest.V * 2 > mb, (dropped > halfway) | (tied & (rest.V.Ne(0) | (kept & 1).Ne(0)))), Int(1), Int(0));
+        var bits = Select(exponent > 254, Int((int)ExponentBits), Select(exponent < 1, kept, (Max(exponent, Int(1)) << 23) + kept - Hidden));   // a carry goes into the exponent
+        Val Edge(Val x) => (x.AsUInt() & UInt(ExponentBits)).Eq(UInt(ExponentBits));
+        var value = Select(!NotZero(a) | Edge(b), Int(0), Select(!NotZero(b) | Edge(a), Int((int)ExponentBits), bits));
+        var undefined = IsNanBits(a) | IsNanBits(b) | (!NotZero(a) & !NotZero(b)) | (Edge(a) & Edge(b));
+        return (sign | Select(undefined, Int(0x7FC00000), value).AsUInt()).AsFloat();
     }
+
+    // How far from the exact quotient, rounded down, a device's may be, in units in the last place: 2.5 allowed, and the rounding.
+    private const int DivisionUnits = 4;
 }

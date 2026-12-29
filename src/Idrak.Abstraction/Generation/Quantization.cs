@@ -1564,7 +1564,7 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(read);
-        if (device.Type != DeviceType.Cpu && rows > 0 && columns > 0)
+        if (device.Type != DeviceType.Cpu && device.Backend.Kind != DeferredTensors.Kind && rows > 0 && columns > 0)
         {
             float[] values = [];
             try
@@ -1598,11 +1598,12 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         }
 
         int block = Math.Min(Math.Max(1, rows), ComputeResources.WeightPieceRows((long)columns * sizeof(float), rows));
-        float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(checked(block * columns));      // returned in finally, as the next
-        ushort[] rounded = System.Buffers.ArrayPool<ushort>.Shared.Rent(transposed ? buffer.Length : 0);
-        try
+        return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
         {
-            return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
+            // Rented by the call that fills them: on the deferred device that is when the weights are placed, after this returned.
+            float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(checked(block * columns));
+            ushort[] rounded = System.Buffers.ArrayPool<ushort>.Shared.Rent(transposed ? buffer.Length : 0);
+            try
             {
                 fixed (ushort* target = bits)
                 {
@@ -1630,13 +1631,13 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
                 }
 
                 return true;
-            });
-        }
-        finally
-        {
-            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
-            System.Buffers.ArrayPool<ushort>.Shared.Return(rounded);
-        }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+                System.Buffers.ArrayPool<ushort>.Shared.Return(rounded);
+            }
+        });
     }
 
     /// <summary>
