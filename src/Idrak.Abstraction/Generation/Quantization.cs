@@ -1298,7 +1298,8 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     /// values copied as they are (through <see cref="CopyStoredBits"/>), which are the weights
     /// <see cref="FromValues(ReadOnlySpan{float}, int, int, Device)"/> makes from their float32 copies, bit for bit, without
     /// those copies. On the CPU the bits are written straight into the weights' memory; on another device into one host
-    /// buffer of 16-bit values (half a float32 copy), uploaded once.
+    /// buffer of 16-bit values (half a float32 copy), uploaded once. On the deferred device (<see cref="DeferredTensors"/>)
+    /// nothing is written now: <paramref name="write"/> is kept, and called when the weights move to a device.
     /// </summary>
     /// <param name="rows">Input features (rows of the weight matrix).</param>
     /// <param name="columns">Output features (columns).</param>
@@ -1318,21 +1319,26 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         var packed = Tensor.Empty([count / 2], device, track: false);   // every value is written below: not zeroed first
         try
         {
+            if (DeferredTensors.IsDeferred(packed))
+            {
+                string name = $"[{rows}, {columns}] weights in bfloat16";
+                DeferredTensors.SetSource(packed, name, words =>
+                {
+                    if (!Written(MemoryMarshal.Cast<float, ushort>(words)))
+                    {
+                        throw new InvalidDataException($"The values of the {name} could not be read.");
+                    }
+                });
+                return new BFloat16Weight(packed, rows, columns);
+            }
+
             var host = packed.Storage as IHostStorage;                       // in host memory: the words are written in place
             ushort[]? staged = host is null ? GC.AllocateUninitializedArray<ushort>(count) : null;
             var bits = host is not null ? MemoryMarshal.Cast<float, ushort>(host.HostMemory) : staged.AsSpan();
-            if (!write(bits, stride))
+            if (!Written(bits))
             {
                 packed.Dispose();
                 return null;
-            }
-
-            if (stride != columns)
-            {
-                for (int r = 0; r < rows; r++)
-                {
-                    bits[r * stride + columns] = 0;
-                }
             }
 
             if (staged is not null)
@@ -1346,6 +1352,25 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         {
             packed.Dispose();
             throw;
+        }
+
+        // The rows written, and the value after each odd one zeroed.
+        bool Written(Span<ushort> bits)
+        {
+            if (!write(bits, stride))
+            {
+                return false;
+            }
+
+            if (stride != columns)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    bits[r * stride + columns] = 0;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -1370,10 +1395,10 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
     {
         ArgumentNullException.ThrowIfNull(read);
         int block = Math.Max(1, Math.Min(rows, (1 << 22) / Math.Max(1, columns)));   // about 16 MB of float32 a block
-        float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
-        try
+        return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
         {
-            return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
+            float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
+            try
             {
                 fixed (ushort* target = bits)
                 {
@@ -1418,12 +1443,12 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
                 }
 
                 return true;
-            });
-        }
-        finally
-        {
-            System.Buffers.ArrayPool<float>.Shared.Return(buffer);
-        }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+            }
+        });
     }
 
     /// <summary>

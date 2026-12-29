@@ -108,7 +108,7 @@ public static class DecoderBuilder
 
             // The policy's type for a weight, over the build's format; null leaves it as the build makes it.
             string? Picked(string name, int inputs, int outputs, string? format) =>
-                options.Types?.TypeFor(new StoredUse(name, TypeRoles.Of(name), [inputs, outputs], device, format));
+                options.Types?.TypeFor(new StoredUse(name, TypeRoles.Of(name), [inputs, outputs], options.PlacedOn ?? device, format));
 
             // A tied head's weights are the embedding table's transpose, [dim, vocabulary]: `tiedTable` gives the table's
             // float values (read once, for a head packed from floats).
@@ -200,6 +200,12 @@ public static class DecoderBuilder
                             ?? throw new InvalidDataException($"The weights have no '{tensor}' [{inputs}, {outputs}].");
                     }
 
+                    if (options.PlacedOn is not null)
+                    {
+                        throw new NotSupportedException($"A deferred load reads '{tensor}' when its layer is placed, a block of rows at a time, and the packed format '{format}' takes the whole matrix at once: "
+                            + $"name an element type instead ({ScaledTypes.Of(ElementType.Int4).Name}, {ScaledTypes.Of(ElementType.Int8).Name}, fp8, bfloat16, one of your own), or load the model whole (PretrainedOptions.Deferred off, IDRAK_CLUSTER_OWN_TENSORS=0).");
+                    }
+
                     return own is not null ? PackedWeightFormats.Pack(own, Values(), inputs, outputs, device)
                         : PackedWeightFormats.Pack(packed!.Value, Values(), inputs, outputs, device);
                 }
@@ -255,7 +261,16 @@ public static class DecoderBuilder
             {
                 var stored = TypeUses.For(ElementTypes.Find(type)
                     ?? throw new NotSupportedException($"The embedding table cannot be stored as '{type}': it is a packed format with no row lookup; name an element type ({string.Join(", ", ElementTypes.Names)})."), Embedding.Use);
-                TypeUses.Check(stored, device, Embedding.Use, written: false, Abstraction.Operations.Ops.StoredGather);
+                TypeUses.Check(stored, options.PlacedOn ?? device, Embedding.Use, written: false, Abstraction.Operations.Ops.StoredGather);
+                if (options.PlacedOn is not null && weights is not null)
+                {
+                    // A deferred load: encoded from the checkpoint's rows when the table is placed.
+                    return (PackedWeightFormats.For(stored) is IStreamedFormat later
+                            ? weights.ReadEncoded(later, "embed.weight", [spec.Vocabulary, spec.Dim], device, transposed: true) as StoredWeight : null)
+                        ?? throw new NotSupportedException($"A deferred load encodes the embedding table in {stored.Name} when it is placed, a block of rows at a time, and the format "
+                            + $"registered as '{stored.Name}' takes the whole table at once: load the model whole (PretrainedOptions.Deferred off, IDRAK_CLUSTER_OWN_TENSORS=0).");
+                }
+
                 return StoredWeight.FromRows(stored, spec.Vocabulary, spec.Dim, device, (first, count, destination) =>
                 {
                     TableRows(first, count, destination);
@@ -290,7 +305,7 @@ public static class DecoderBuilder
             // type itself (else a bfloat16 or float32 table of its own looks rows up faster than the host would).
             bool Shared(Linear packedHead) => packedHead.BFloat16 is not null ? tableType is null || LibraryBFloat16(tableType)
                 : packedHead.PackedWeight is StoredWeight one
-                    && (tableType is null ? WeightStorage.Gathers(device.Backend, one.Type)
+                    && (tableType is null ? WeightStorage.Gathers((options.PlacedOn ?? device).Backend, one.Type)
                         : ElementTypes.Find(tableType) is { } named && !tableFloat && ReferenceEquals(TypeUses.For(named, Embedding.Use), one.Type));
             var embedding = head is not null && Shared(head) ? Embedding.FromHead(head)
                 : tableType is not null && !tableFloat && !LibraryBFloat16(tableType) ? Embedding.FromStored(StoredTable(tableType))
@@ -308,19 +323,9 @@ public static class DecoderBuilder
                 Embedding.FromWeights(Idrak.Abstraction.Tensor.Persistent(EmbeddingValues(), [spec.Vocabulary, spec.Dim], device, requiresGrad: true));
             embedding.Name = "embed";
             created.Add(embedding);
-            if (embedding.BFloat16 is { } table && device.Backend.Offload is { } offload)
+            if (embedding.BFloat16 is not null)
             {
-                // A separate table (beside a head of another format) is only looked up: a few rows a token, which the device
-                // reads in place from system memory, so it is the first thing to leave a full device.
-                switch (options.LookupTables ?? ComputeResources.LookupTables)
-                {
-                    case LookupTablePlacement.Automatic:
-                        offload.MarkLookupTable(table.Packed.Storage);
-                        break;
-                    case LookupTablePlacement.HostMemory:
-                        offload.PlaceOnHost(table.Packed.Storage);
-                        break;
-                }
+                embedding.Placement = options.LookupTables ?? ComputeResources.LookupTables;   // a deferred build's table: when it is placed
             }
 
             embeddingValues = null;

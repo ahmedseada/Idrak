@@ -84,7 +84,8 @@ internal sealed class PretrainCommand : Command
               --max-length N       the window and row length in tokens (2048, at most the model's)
               --batch-tokens N     positions per micro-batch (4096)
               --accumulate N       micro-batches per step (1)
-              --optimizer NAME     adamw, adam, adamw8bit or sgd (adamw); adamw/TYPE holds its moments in an element type (adamw/bf16)
+              --optimizer NAME     adamw, adam, adamw8bit or sgd (adamw); adamw/TYPE holds its moments in an element type
+                                   (adamw/bf16; under 8 bits coarser)
               --weight-decay X     (0.1)
               --clip X             the gradient norm clipped to, 0 for none (1)
               --save-every N       steps between checkpoints (each stage's end only)

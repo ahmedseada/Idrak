@@ -896,8 +896,10 @@ public sealed record FineTuningOptions
     /// that can be read and written ("fp8", "int8", an app's own; <see cref="ActivationMemory.CompressTo"/>), a quarter of the
     /// memory or less where bfloat16 takes half, with the type's rounding in the gradients; it turns
     /// <see cref="BFloat16Activations"/>'s place in the ladder on with that type instead of bfloat16. Null (the default):
-    /// IDRAK_ACTIVATION_TYPE, else bfloat16, where they are compressed. Steps are not recorded as graphs with another type
-    /// than bfloat16.
+    /// IDRAK_ACTIVATION_TYPE, else bfloat16, where they are compressed. Steps are recorded as graphs with any type the device
+    /// writes and reads itself (its stored key/value writes and reads: made from the type's programs, or kernels registered
+    /// for it); where those go through the host, which a recording cannot hold, the steps run as ordinary ones and the trace
+    /// says why.
     /// </summary>
     public string? ActivationType { get; init; }
 
@@ -1941,7 +1943,31 @@ public static class FineTuner
 
         // A recorded step holds activations as float32 or bfloat16, whose kernels every device that records has; another
         // type's may run on the host, which a graph cannot hold.
-        private static bool Recordable(ElementType? held) => held is null || ReferenceEquals(held, ElementType.BFloat16);
+        // Whether the activations' type lets a step be recorded: none, bfloat16 (its own kernels), or a type the device writes
+        // and reads itself; otherwise traced once, with the reason.
+        private bool Recordable(ElementType? held)
+        {
+            if (held is null || ReferenceEquals(held, ElementType.BFloat16)
+                || TypeUses.Runs(held, model.Device.Backend, written: true, Idrak.Abstraction.Operations.Ops.KeyValueWriteStored, Idrak.Abstraction.Operations.Ops.KeyValueExpandStored))
+            {
+                return true;
+            }
+
+            if (!_heldTraced)
+            {
+                _heldTraced = true;
+                trace?.Invoke(HeldNotRecorded(held, model.Device));
+            }
+
+            return false;
+        }
+
+        private bool _heldTraced;
+
+        /// <summary>Why steps holding activations in <paramref name="held"/> are not recorded as graphs on <paramref name="device"/>.</summary>
+        internal static string HeldNotRecorded(ElementType held, Device device) =>
+            $"graph not used (activations held in {held.Name}: {device} writes and reads that type through the host, which a recording cannot hold; "
+            + $"a kernel of its own for {held.Name}, made from its programs or registered with Kernels.RegisterFor, records it); ordinary steps continue";
 
         private (float Loss, long Tokens) RunOnce(IReadOnlyList<Batch> group, CancellationToken cancellationToken, Func<int, string> label, bool graphs)
         {

@@ -64,7 +64,7 @@ internal sealed class TrainCommand : Command
               --lr F, --batch N  learning rate (default 0.001) and batch size (default 32); a batch the device has no room
                                  for is split into micro-batches whose gradients add up
               --optimizer NAME   adamw (default), adam, sgd, adamw8bit, or KIND/TYPE with the moments in an element
-                                 type (adamw/bfloat16, sgd/int4); --weight-decay F
+                                 type (adamw/bfloat16, sgd/int4; under 8 bits coarser); --weight-decay F
               --validation F     the fraction held out for validation (default 0.2, 0: none); --seed N (default 1)
               --no-scale         keep the features (and a regression target) unscaled
           -o, --out FILE         the model package (default: the network's name, or SPEC's, .ikm); a fine-tuned image

@@ -64,7 +64,8 @@ public interface IOptimizerKind : IKind
 /// A kind that stores its state as asked (<see cref="IOptimizerKind.StoresState"/>) is also found with an element type after a
 /// slash, any registered one that can be read and written: "adamw/fp8", "adam/bfloat16", "adamw/int4_x32"
 /// (<see cref="StoredAdam"/>), "sgd/bfloat16" (<see cref="StoredSgd"/>), so whatever names an optimizer can say what its
-/// moments take.
+/// moments take. The moments then have the type's steps: a type of fewer than 8 bits (int4, a 3-bit type of one's own)
+/// rounds a small change of a moment away, so its training is coarser than float32's or bfloat16's.
 /// Register another with <see cref="Register"/>; one under a library name takes the library's place, which
 /// <see cref="Unregister"/> brings back. An optimizer holds its moments from the first step to the last and a checkpoint
 /// saves them under its own names, so another kind cannot take over a run: the registry has no fallback.
@@ -79,12 +80,15 @@ public static class OptimizerKinds
 
     static OptimizerKinds()
     {
-        Table.RegisterDefault(new BuiltInKind("adamw", "AdamW: Adam with decoupled weight decay (beta1, beta2, epsilon); adamw/TYPE stores its moments in that element type",
+        Table.RegisterDefault(new BuiltInKind("adamw", "AdamW: Adam with decoupled weight decay (beta1, beta2, epsilon); adamw/TYPE stores its moments in that element type "
+            + "(one under 8 bits rounds small changes away: coarser)",
             (ps, s) => Stored(ps, s, decoupled: true) ?? new AdamW(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay), storesState: true));
-        Table.RegisterDefault(new BuiltInKind("adam", "Adam: weight decay as an L2 term on the gradients (beta1, beta2, epsilon); adam/TYPE stores its moments in that element type",
+        Table.RegisterDefault(new BuiltInKind("adam", "Adam: weight decay as an L2 term on the gradients (beta1, beta2, epsilon); adam/TYPE stores its moments in that element type "
+            + "(one under 8 bits rounds small changes away: coarser)",
             (ps, s) => Stored(ps, s, decoupled: false) ?? new Adam(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay), storesState: true));
         LibraryDefaults.Ensure(typeof(OptimizerKinds));
-        Table.RegisterDefault(new BuiltInKind("sgd", "SGD with momentum and weight decay as an L2 term; sgd/TYPE stores its momentum in that element type",
+        Table.RegisterDefault(new BuiltInKind("sgd", "SGD with momentum and weight decay as an L2 term; sgd/TYPE stores its momentum in that element type "
+            + "(one under 8 bits rounds small changes away: coarser)",
             (ps, s) => s.StateType is { } type && !ReferenceEquals(type, ElementType.Float32) && s.Momentum != 0f
                 ? new StoredSgd(ps, type, s.LearningRate, s.Momentum, s.WeightDecay) : new Sgd(ps, s.LearningRate, s.Momentum, s.WeightDecay), storesState: true));
     }

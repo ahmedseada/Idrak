@@ -168,7 +168,8 @@ public sealed record PretrainedOptions
     /// "experts=int4_x32; embed=fp8; layers.0.*=float32" (the last that matches decides; <see cref="TypeRules"/>, roles
     /// <see cref="TypeRoles"/>), or the name of a policy an app registered (<see cref="TypePolicies"/>). Any registered packed
     /// format or element type may be named. Null takes <see cref="TypePolicies.EnvironmentVariable"/> (IDRAK_WEIGHT_TYPES),
-    /// else the one format everywhere. A deferred load reads float32 weights and takes none.
+    /// else the one format everywhere. A deferred load encodes such weights when it places their layers (element types and
+    /// bfloat16; the int8 and int4 packings and other formats made from a whole matrix are refused there).
     /// </summary>
     public string? WeightTypes { get; init; }
 
@@ -232,7 +233,9 @@ public sealed record PretrainedOptions
     /// weight checked against the checkpoint's header and given its tensor's place in the file, and a weight's bytes are
     /// read when its module moves to a device (<see cref="Module.To(Device)"/>), one tensor at a time. A pipeline stage
     /// (<c>PipelineStage.Place</c>) or a parameters shard (the pretrainer) so reads only its own tensors, and no process
-    /// builds or holds the whole model. The weights are float32 (no packed format, no merged adapter); a family whose
+    /// builds or holds the whole model. The weights are float32, or in the element types named for them
+    /// (<see cref="PackedFormatName"/>, <see cref="WeightTypes"/>, <see cref="BFloat16"/>), encoded from the checkpoint's rows as
+    /// a layer is placed; not int8 or int4 packings, nor a merged adapter, which need whole matrices. A family whose
     /// weights the checkpoint names do not cover (<see cref="PretrainedModel.StoredTensors"/>) is refused naming the tensor.
     /// Move the network to a device before running it (<see cref="PretrainedModel.Place"/>).
     /// </summary>
@@ -540,16 +543,15 @@ public sealed class PretrainedModel : IDisposable
     {
         long started = Stopwatch.GetTimestamp();
         options ??= new PretrainedOptions();
-        if (options.Deferred && (options.Int8 || options.Int4 || options.BFloat16 || options.PackedFormatName is not null || options.HeadFormatName is not null
-            || options.MergeAdapter is not null || options.WeightTypes is not null))
+        if (options.Deferred && (options.Int8 || options.Int4 || options.MergeAdapter is not null))
         {
-            throw new ArgumentException("A deferred load (PretrainedOptions.Deferred) reads float32 weights where they are placed: load without Int8, Int4, BFloat16, "
-                + "a packed format or a merged adapter.", nameof(options));
+            throw new ArgumentException("A deferred load (PretrainedOptions.Deferred) reads each weight a block of rows at a time when its layer is placed: load without Int8, Int4 "
+                + $"(or name an element type, PackedFormatName \"{ScaledTypes.Of(Abstraction.ElementType.Int8).Name}\" or \"{ScaledTypes.Of(Abstraction.ElementType.Int4).Name}\") and without a merged adapter.", nameof(options));
         }
 
         // The types named, looked up before anything is read: a name nobody registered, or a type that lacks what weights need,
         // fails here with its name.
-        var types = options.Deferred ? null : string.IsNullOrWhiteSpace(options.WeightTypes) ? TypePolicies.Default : TypePolicies.Get(options.WeightTypes, "WeightTypes");
+        var types = string.IsNullOrWhiteSpace(options.WeightTypes) ? TypePolicies.Default : TypePolicies.Get(options.WeightTypes, "WeightTypes");
         _ = options.PackedFormatName is { } namedFormat ? PackedWeightFormats.Get(namedFormat) : null;
         _ = options.HeadFormatName is { } namedHead ? PackedWeightFormats.Get(namedHead) : null;
 
@@ -672,7 +674,8 @@ public sealed class PretrainedModel : IDisposable
         }
 
         using var adapter = options.MergeAdapter is { } adapterFolder ? new AdapterMerge(adapterFolder) : null;
-        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Deferred = options.Deferred, Progress = LoadProgress.Of(reader, options.Progress) };
+        var later = options.Deferred ? new LaterStore() : null;
+        var weights = new CheckpointWeights(reader, architecture) { Adapter = adapter, Later = later, Progress = LoadProgress.Of(reader, options.Progress) };
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         var packedCache = PackedWeightCache.For(options, folder);
@@ -690,7 +693,7 @@ public sealed class PretrainedModel : IDisposable
         var buildWeights = lazyReader is not null ? new CheckpointWeights(lazyReader, architecture) : weights;
         var buildOptions = new DecoderBuildOptions { Device = buildDevice, DeviceLayers = plan is { Split: true } ? plan.DeviceLayers : null,
             LazyLayers = lazy, Experts = expertPlan, LazyExperts = lazy, FollowMemory = follow ? (placement!, placedRequest!) : null, Int8 = options.Int8, BFloat16 = options.BFloat16, Int4 = options.Int4, PackedFormatName = options.PackedFormatName, HeadFormatName = options.HeadFormatName, Types = types, LookupTables = options.LookupTables, MaxPositions = maxPositions, PackedCache = packedCache, KeepPacked = options.KeepPacked ?? WeightStorage.DefaultKeep,
-            WeightMapping = weightMapping };
+            WeightMapping = weightMapping, PlacedOn = options.Deferred ? placementTarget : null };
         long building = Stopwatch.GetTimestamp();
         var fileTime = reader.ReadTime;
         Sequential network;
@@ -818,7 +821,7 @@ public sealed class PretrainedModel : IDisposable
         {
             try
             {
-                model.BindDeferred(format.Open(folder));            // a store of its own, kept while the model lives
+                model.BindDeferred(format.Open(folder), later!);    // a store of its own, kept while the model lives
             }
             catch
             {
@@ -1355,7 +1358,11 @@ public sealed class PretrainedModel : IDisposable
     /// stored shape and the model's tensor (a tied head's table once, under the embedding's name). The names are the
     /// architecture's (<see cref="IPretrainedArchitecture.TensorName"/>), so this holds for any registered family.
     /// </summary>
-    public IReadOnlyList<StoredTensor> StoredTensors()
+    public IReadOnlyList<StoredTensor> StoredTensors() => StoredTensorsOf(packed: true);
+
+    // `packed` off leaves out the matrices of layers holding them in another format than float32 (a save refuses those,
+    // naming the layer and its format).
+    private List<StoredTensor> StoredTensorsOf(bool packed)
     {
         var tensors = new List<StoredTensor>();
         void Add(string name, Tensor tensor)
@@ -1367,7 +1374,14 @@ public sealed class PretrainedModel : IDisposable
 
         foreach (var (path, module) in NamedModules())
         {
-            if (module is INamedWeights named)
+            if (!packed && module is Linear { PackedWeight: not null } layer)
+            {
+                if (layer.Bias is { } bias)
+                {
+                    Add($"{path}.bias", bias);
+                }
+            }
+            else if (module is INamedWeights named && (packed || module is not Embedding { Format: not "float32" }))
             {
                 foreach (var (name, tensor) in named.NamedWeights())
                 {
@@ -1380,10 +1394,11 @@ public sealed class PretrainedModel : IDisposable
     }
 
     // A deferred build's tensors given their places in the checkpoint: every parameter must have one.
-    private void BindDeferred(ITensorStore store)
+    private void BindDeferred(ITensorStore store, LaterStore later)
     {
         _source = store;
-        foreach (var stored in StoredTensors())
+        later.Store = store;                                       // what weights in a type of their own are encoded from
+        foreach (var stored in StoredTensorsOf(packed: false))
         {
             if (!DeferredTensors.IsDeferred(stored.Tensor) || DeferredTensors.SourceOf(stored.Tensor) is not null)
             {

@@ -174,8 +174,24 @@ public abstract class Module : ITensorOwner
     private static Tensor MovedWords(Tensor tensor, Device device)
     {
         var moved = Tensor.Empty(tensor.Shape, device, tensor.ElementType, track: false);
-        tensor.Backend.CopyTo(tensor.Storage, moved.Storage, tensor.Storage.Length);
-        return moved;
+        try
+        {
+            if (tensor.Storage is Idrak.Abstraction.Devices.DeferredStorage deferred)
+            {
+                Idrak.Abstraction.Devices.DeferredTensors.Fill(deferred, moved.Storage);      // read from its source now
+            }
+            else
+            {
+                tensor.Backend.CopyTo(tensor.Storage, moved.Storage, tensor.Storage.Length);
+            }
+
+            return moved;
+        }
+        catch
+        {
+            moved.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Uniform values in [-bound, bound).</summary>

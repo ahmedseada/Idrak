@@ -463,9 +463,9 @@ public sealed partial class Tensor : IDisposable
 
     // A tensor no scope captures whose memory is given back at once, its values made by `recompute` on its first restore
     // (Backend.Restore): a deferred tensor moved inside DeferredTensors.StayDeferred.
-    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, bool requiresGrad, Action<Storage> recompute)
+    internal static Tensor Evicted(ReadOnlySpan<int> shape, Device device, ElementType type, bool requiresGrad, Action<Storage> recompute)
     {
-        var t = Empty(shape, device, track: false);
+        var t = Empty(shape, device, type, track: false);
         device.Backend.Evict(t.Storage, recompute);
         t.RequiresGrad = requiresGrad;
         return t;

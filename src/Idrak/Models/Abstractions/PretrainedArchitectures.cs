@@ -276,6 +276,10 @@ public sealed record DecoderBuildOptions
     /// </summary>
     public LookupTablePlacement? LookupTables { get; init; }
 
+    // The device a deferred build's layers go to once built (PretrainedOptions.Deferred; Device is then the deferred one), or
+    // null: what a type policy is told and what decides whether a tied table can be read from the head's weights.
+    internal Device? PlacedOn { get; init; }
+
     // The packed weights a load keeps between loads (PretrainedOptions.PackedCache), or null: set by PretrainedModel.Load.
     internal PackedWeightCache? PackedCache { get; init; }
 

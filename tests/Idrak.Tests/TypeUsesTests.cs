@@ -9,9 +9,12 @@ using Idrak.Abstraction.Retrieval;
 using Idrak.Abstraction.Training;
 using Idrak.Cluster;
 using Idrak.Generation;
+using Idrak.Gpu.Cuda;
 using Idrak.Layers;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Networking.Abstractions;
+using Idrak.Text;
 using Idrak.Training;
 using DataLoader = Idrak.Datasets.DataLoader;
 
@@ -31,6 +34,10 @@ internal abstract partial class DesktopTests : Tests
         ("type uses: LoRA adapters train over weights kept in an app's type as over the float32 values decoded from it, the base staying in the type, and merging into it is refused", AppTypeLora),
         ("type uses: a cache in an app's type, alone and as values beside fp8 keys, slides with a window bit for bit as the full cache, attends from row starts as each row alone, and generates as the float32 values decoded from its two types", AppTypeCacheFeatures),
         ("type uses: a sharded run sends each owner its piece in an app's type and in int8: every rank ends with the same weights, near the float32 run's", ShardedTypedGradients),
+        ("type uses: a deferred load takes the weight types: each weight read and encoded in its type as its layer is placed gives the whole load's outputs bit for bit, nothing read at the load; packings made from whole matrices are refused naming what to use", DeferredTypedLoad),
+        ("type uses: a pipeline of 2 stages over a deferred model whose one table, in an app's type, serves the lookup and the head: both stages hold it, each reads only its own weights, and the last gives the whole model's outputs bit for bit", TypedPipeline),
+        ("type uses: activations held in an app's type record a training step where the device writes and reads the type itself, else the trace names the type and why; recorded and ordinary steps train alike", TypedActivationGraphs),
+        ("type uses: on the device, a decoding step over a cache in an app's type and int4, a tied head and a lookup in q4_k and the app's type, and Adam's step with moments in them, against float32 (measured)", TypeSpeed),
         ("type uses: the cache, experts, embeddings and optimizer moments in int4, q4_k (kept as read: no encoder, so refused where values are written) and an app's type take their types' share of float32's memory", TypeMemory),
     ];
 
@@ -435,7 +442,28 @@ internal abstract partial class DesktopTests : Tests
             StepOnce(resumed);
             Check(SameBits(coarse[0].ToArray(), copy[0].ToArray()) && SameBits(coarse[1].ToArray(), copy[1].ToArray()) && resumed.StepCount == app.StepCount,
                 "resumed from the saved state, the next step is the same bit for bit");
+
+            // Saved by a run that widened its moments whole, loaded by one that widens them two rows at a time: the same step.
+            var cut = Parameters();
+            for (int i = 0; i < cut.Length; i++)
+            {
+                cut[i].Load(coarse[i].ToArray());
+            }
+
+            using var narrow = new StoredAdam(cut, type, Rate * 5) { ScratchValues = 2 * 256 };
+            narrow.LoadState(app.SaveState());
+            StepOnce(app);
+            StepOnce(narrow);
+            Check(SameBits(coarse[0].ToArray(), cut[0].ToArray()) && SameBits(coarse[1].ToArray(), cut[1].ToArray()),
+                "the state loaded by an optimizer widening its moments in parts of two rows: the next step is the same bit for bit");
         }
+
+        // The adversarial speech trainer gives Adam its own betas also when the moments are in a type.
+        using var voice = Idrak.Audio.AdversarialSynthesisTrainer.Optimizer([.. Parameters()], new Idrak.Audio.SpeechTrainingOptions { Optimizer = "adamw/bfloat16" },
+            new Idrak.Audio.Abstractions.AdversarialSynthesisOptions(), Rate);
+        var adversarial = new Idrak.Audio.Abstractions.AdversarialSynthesisOptions();
+        Check(voice is StoredAdam typedVoice && typedVoice.Beta1 == adversarial.Beta1 && typedVoice.Beta2 == adversarial.Beta2,
+            $"adamw/bfloat16 in the adversarial speech trainer takes its betas: {voice.GetType().Name}");
     }
 
     private static void StoredSgdMomentum(Device device)
@@ -732,8 +760,8 @@ internal abstract partial class DesktopTests : Tests
             float range = plain[0].Weights.Max(MathF.Abs);
             foreach (string compression in new[] { "int8", type.Name })
             {
-                // The sharded run rounds each rank's piece of an owner once, with one scale over the owner's piece (several
-                // parameters); the unsharded one (3 ranks: exchanged) a third of the bucket, and the owner's sum again.
+                // The sharded run rounds each rank's piece of an owner once, a scale for each parameter's part of it; the
+                // unsharded one (3 ranks: exchanged) a third of the bucket under one scale, and the owner's sum again.
                 var options = exact with { Compression = compression };
                 var whole = options with { Shard = ShardMode.None };
                 var results = DpRun(DpTopology(device, 3), options, rank => Fit(rank, options));
@@ -746,11 +774,338 @@ internal abstract partial class DesktopTests : Tests
                     + $"the unsharded {compression} run's {wholeGap} (largest {range})");
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"    {compression} on the wire, 4 epochs: the sharded weights {gap:G3} from the float32 run's, the unsharded {wholeGap:G3} (largest {range:G3})"));
+
+                // One owner's piece holding a parameter of small gradients beside one of large ones (each rank's values times
+                // its rank + 1): each part has its own scale, so the small one's sum keeps its size instead of rounding to zero.
+                float[] small = [.. Enumerable.Range(0, 6).Select(i => (i - 2.5f) * 1e-3f)], large = [.. Enumerable.Range(0, 6).Select(i => (i - 2.5f) * 0.5f)];
+                var sums = DpRun(DpTopology(device, 3), options, rank =>
+                {
+                    using var p0 = Tensor.Persistent(new float[6], [6], rank.Device, requiresGrad: true);
+                    using var p1 = Tensor.Persistent(new float[6], [6], rank.Device, requiresGrad: true);
+                    using var compressor = GradientCompressions.Find(compression)!.Create(rank.Collectives, [p0, p1], options);
+                    float[] values = [.. small.Concat(large).Select(v => v * (rank.Rank + 1))];
+                    ((IScatteringGradientCompressor)compressor).ReduceScatter(values, 1f, [new GradientPiece(0, 0, 6, 0), new GradientPiece(1, 0, 6, 6)], [12, 0, 0]);
+                    return values;
+                });
+                float smallError = Enumerable.Range(0, 6).Max(i => MathF.Abs(sums[0][i] - 6 * small[i])) / (6 * small.Max(MathF.Abs));
+                float largeError = Enumerable.Range(0, 6).Max(i => MathF.Abs(sums[0][6 + i] - 6 * large[i])) / (6 * large.Max(MathF.Abs));
+                float bound = compression == "int8" ? 0.03f : 0.75f;
+                Check(smallError <= bound && largeError <= bound, string.Create(CultureInfo.InvariantCulture,
+                    $"{compression}: a small parameter beside a large one in one owner's piece sums within {smallError:P1} of its size (the large {largeError:P1}; bound {bound:P0})"));
             }
         }
         finally
         {
             ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void DeferredTypedLoad(Device device)
+    {
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        try
+        {
+            var fp8 = ElementTypes.Get("fp8");
+            string rules = $"layers.*={type.Name}; layers.0.*={fp8.Name}; embed={type.Name}";
+            float[] Logits(PretrainedModel model)
+            {
+                using var scope = new TensorScope();
+                using var noGrad = Autograd.NoGrad();
+                using var tokens = Tensor.From([3f, 17f, 5f, 9f, 2f, 11f], [1, 6], device);
+                return model.Network.Forward(tokens).ToArray();
+            }
+
+            float[] whole;
+            using (var loaded = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = rules }))
+            {
+                whole = Logits(loaded);
+            }
+
+            using (var deferred = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = rules, Deferred = true }))
+            {
+                long atLoad = deferred.BytesRead ?? -1;
+                bool wasDeferred = deferred.IsDeferred;
+                deferred.Place();
+                Check(wasDeferred && atLoad == 0 && !deferred.IsDeferred && deferred.BytesRead > 0,
+                    $"the load read nothing ({atLoad} bytes) and left the model deferred ({wasDeferred}); placed, it read {deferred.BytesRead} bytes");
+                var layers = deferred.NamedModules().Where(m => m.Path.StartsWith("layers.", StringComparison.Ordinal) && m.Module is Linear).ToList();
+                var wrong = layers.Where(m => !(((Linear)m.Module).PackedWeight is StoredWeight w
+                    && ReferenceEquals(w.Type, m.Path.StartsWith("layers.0.", StringComparison.Ordinal) ? fp8 : type))).Select(m => m.Path).ToList();
+                var table = deferred.Network.Descendants().OfType<Embedding>().Single();
+                Check(layers.Count > 0 && wrong.Count == 0 && table.Format == type.Name,
+                    $"every projection of the layers in its rule's type ({layers.Count}; not: {string.Join(", ", wrong)}), the table in {table.Format}");
+                float[] placed = Logits(deferred);
+                Check(SameBits(placed, whole), $"the deferred load's outputs are the whole load's, bit for bit (first {placed[0]} and {whole[0]})");
+            }
+
+            // A bfloat16 table of its own beside a head in the type goes where LookupTables says when the model is placed.
+            string beside = $"layers.*={type.Name}; embed=bfloat16; head={type.Name}";
+            using (var loaded = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = beside, LookupTables = LookupTablePlacement.DeviceMemory }))
+            {
+                whole = Logits(loaded);
+            }
+
+            using (var deferred = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = beside, LookupTables = LookupTablePlacement.HostMemory, Deferred = true }))
+            {
+                long before = (device.Backend as CudaBackend)?.PlacedOnHost ?? 0;
+                deferred.Place();
+                long moved = ((device.Backend as CudaBackend)?.PlacedOnHost ?? 0) - before;
+                Check(deferred.Network.Descendants().OfType<Embedding>().Single().BFloat16 is not null, "the table is bfloat16, of its own");
+                Check(moved == (device.Backend is CudaBackend && device.Backend.Offload is not null ? 1 : 0), $"{device}: the placed table went to system memory as asked ({moved} moved)");
+                Check(SameBits(Logits(deferred), whole), "a table in system memory gives the same outputs, bit for bit");
+            }
+
+            // Values encoded for the deferred device are encoded when the weight is placed, from a copy: the caller's may change by then.
+            float[] values = [.. Enumerable.Range(0, 24 * 7).Select(i => MathF.Sin(i * 0.7f))];
+            using (var now = StoredWeight.Encode(type, values, 24, 7, device))
+            using (var table = Embedding.FromStored(StoredWeight.Encode(type, values, 24, 7, DeferredTensors.Device)))
+            {
+                Array.Clear(values);
+                table.To(device);
+                using var expected = now.Dequantize();
+                using var later = table.Stored!.Dequantize();
+                Check(SameBits(later.ToArray(), expected.ToArray()), "values encoded for the deferred device are, once placed, the ones encoded at once");
+            }
+
+            ThrowsNaming<ArgumentException>(() => PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, Int8 = true, Deferred = true }).Dispose(),
+                "int8 packing in a deferred load", "Int8", "PackedFormatName", ScaledTypes.Of(ElementType.Int8).Name);
+            ThrowsNaming<NotSupportedException>(() => PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = "layers.*=int8", Deferred = true }).Dispose(),
+                "a packing made from whole matrices in a deferred load", "int8", "block of rows", "element type");
+        }
+        finally
+        {
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void TypedPipeline(Device device)
+    {
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        try
+        {
+            string rules = $"layers.*={type.Name}; embed={type.Name}; head={type.Name}";
+            float[] ids = [3f, 17f, 5f, 9f, 2f, 11f];
+            float[] whole;
+            long wholeRead;
+            using (var model = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = device, WeightTypes = rules }))
+            {
+                using var scope = new TensorScope();
+                using var noGrad = Autograd.NoGrad();
+                whole = model.Network.Forward(Tensor.From(ids, [1, ids.Length], device)).ToArray();
+                wholeRead = FileTensorBytes(TinyLlama).Values.Sum();
+            }
+
+            var options = PipeOptions();
+            var ranks = DpRun(DpTopology(device, 2), options, rank =>
+            {
+                using var model = PretrainedModel.Load(TinyLlama, new PretrainedOptions { Device = rank.Device, WeightTypes = rules, Deferred = true });
+                var table = model.Network.Descendants().OfType<Embedding>().Single();
+                bool shared = table.Head is not null;
+                long atLoad = model.BytesRead ?? -1;
+                using var pipe = PipelineStage.Place(model.Network, rank.Collectives, options);
+                long read = model.BytesRead ?? -1;
+                bool holdsTable = table.Head?.PackedWeight is StoredWeight stored && ReferenceEquals(stored.Type, type) && stored.Buffers().All(b => !DeferredTensors.IsDeferred(b));
+                float[] outputs = [];
+                pipe.Evaluate(1, _ => Tensor.From(ids, [1, ids.Length], rank.Device), (_, y) =>
+                {
+                    outputs = y.ToArray();
+                    return y.Mean();
+                });
+                return (pipe.Stage, pipe.IsLast, Shared: shared, AtLoad: atLoad, Read: read, HoldsTable: holdsTable, Outputs: outputs);
+            });
+
+            foreach (var r in ranks)
+            {
+                Check(r.Shared && r.AtLoad == 0 && r.HoldsTable, $"stage {r.Stage}: one table for the lookup and the head ({r.Shared}), nothing read at the load ({r.AtLoad:N0} B), the table in {type.Name} on its device ({r.HoldsTable})");
+                Check(r.Read > 0 && r.Read < wholeRead, $"stage {r.Stage}: read {r.Read:N0} B from the checkpoint of its {wholeRead:N0} B");
+            }
+
+            float[] last = ranks.Single(r => r.IsLast).Outputs;
+            Check(last.Length == whole.Length && SameBits(last, whole), $"the last stage's outputs are the whole model's, bit for bit ({last.Length} and {whole.Length} values, first {last.FirstOrDefault()} and {whole[0]})");
+        }
+        finally
+        {
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void TypedActivationGraphs(Device device)
+    {
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        string folder = WriteChatModel(TinyChatSpec());
+        try
+        {
+            var sequences = RandomSequences(24, 71);
+            var options = new FineTuningOptions { Rank = 4, Alpha = 8, LearningRate = 3e-3f, BatchTokens = 160, Epochs = 2, Seed = 3, ActivationType = type.Name, CudaGraphs = true };
+            var graphs = TrainTiny(folder, device, sequences, options);
+            var ordinary = TrainTiny(folder, device, sequences, options with { CudaGraphs = false });
+            bool runs = TypeUses.Runs(type, device.Backend, written: true, Idrak.Abstraction.Operations.Ops.KeyValueWriteStored, Idrak.Abstraction.Operations.Ops.KeyValueExpandStored);
+            bool recorded = graphs.Trace.Contains("recorded one training step as a graph", StringComparison.Ordinal);
+            string reason = $"activations held in {type.Name}";
+            if (!device.Backend.SupportsGraphs)
+            {
+                Check(!recorded, $"{device} records no graphs:\n{graphs.Trace}");
+            }
+            else if (!runs)
+            {
+                Check(!recorded && graphs.Trace.Contains(reason, StringComparison.Ordinal) && graphs.Trace.Contains("through the host", StringComparison.Ordinal),
+                    $"{device} writes {type.Name} through the host: not recorded, and the trace says why:\n{graphs.Trace}");
+            }
+            else
+            {
+                Check(!graphs.Trace.Contains(reason, StringComparison.Ordinal) && (recorded || graphs.Trace.Contains("graph not used (", StringComparison.Ordinal)),
+                    $"{device} writes and reads {type.Name} itself: the step is recorded, or the recording's own reason is traced:\n{graphs.Trace}");
+            }
+
+            Check(graphs.Losses.Count == ordinary.Losses.Count && ordinary.Losses[^1] < ordinary.Losses[0],
+                $"activations in {type.Name} train: {ordinary.Losses[0]} to {ordinary.Losses[^1]} ({graphs.Losses.Count} and {ordinary.Losses.Count} steps)");
+            CloseByNorm([.. ordinary.Losses], [.. graphs.Losses], 2e-4f, "recorded and ordinary steps: losses");
+            CloseByNorm(ordinary.Adapters, graphs.Adapters, 2e-4f, "recorded and ordinary steps: adapters");
+            Console.WriteLine($"    {device}: activations in {type.Name}: {(recorded ? "steps recorded as graphs" : device.Backend.SupportsGraphs ? "ordinary steps (" + (runs ? "the recording's reason" : "written through the host") + ")" : "ordinary steps (no graphs on this device)")}");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void TypeSpeed(Device device)
+    {
+        var app = TinyScaled();
+        ElementTypes.Register(app);
+        try
+        {
+            var random = new Random(17);
+            float[] Floats(int count, float scale) => [.. Enumerable.Range(0, count).Select(_ => (random.NextSingle() - 0.5f) * scale)];
+
+            // The time of one call of `run`, warm: the median of 5 rounds of `reps` calls, each round drained.
+            double Time(Action run, int reps)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    run();
+                }
+
+                device.Synchronize();
+                var rounds = new double[5];
+                for (int r = 0; r < rounds.Length; r++)
+                {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; i < reps; i++)
+                    {
+                        run();
+                    }
+
+                    device.Synchronize();
+                    rounds[r] = clock.Elapsed.TotalMilliseconds / reps;
+                }
+
+                Array.Sort(rounds);
+                return rounds[2];
+            }
+
+            string Line(string what, double plain, IEnumerable<(string Name, double Ms)> typed) =>
+                string.Create(CultureInfo.InvariantCulture, $"    {device}: {what}: float32 {plain:F3} ms; {string.Join("; ", typed.Select(t => $"{t.Name} {t.Ms:F3} ms ({t.Ms / plain:F2}x)"))}");
+
+            // A decoding step of a small model (4 layers of 256, 4 heads of 64) after a prompt of 384 tokens: the cache's
+            // write and attention over the filled positions in each layer.
+            var spec = SmallSpec with { Dim = 256, HeadDim = 64, Heads = 4, KvHeads = 4, Layers = 4, FfDim = 512, Vocabulary = 512, MaxPositions = 448 };
+            using var model = spec.Build(new RandomWeights(5), new DecoderBuildOptions { Device = device });
+            int[] prompt = [.. Enumerable.Range(0, 384).Select(i => (i * 37) % spec.Vocabulary)];
+            double Step(IKeyValueLayout layout)
+            {
+                using var context = new DecodingContext(device, 1, spec.MaxPositions, layout);
+                using var noGrad = Autograd.NoGrad();
+                using (var scope = new TensorScope())
+                {
+                    _ = model.ForwardCached(Tensor.From([.. prompt.Select(i => (float)i)], [1, prompt.Length], device), context).ToArray();
+                }
+
+                using var token = Tensor.From([7f], [1, 1], device);
+                return Time(() =>
+                {
+                    using var scope = new TensorScope();
+                    _ = model.ForwardCached(token, context);
+                }, 6);                                                       // 2 + 5 · 6 = 32 steps: within the 448 positions
+            }
+
+            var int4 = ScaledTypes.Of(ElementType.Int4);
+            double floatStep = Step(KeyValueLayouts.For(KeyValueFormat.Float32));
+            Console.WriteLine(Line("a decoding step at 384 positions (4 layers), by cache type", floatStep,
+                [(int4.Name, Step(KeyValueLayouts.For(int4))), (app.Name, Step(KeyValueLayouts.For(app))), ("bfloat16", Step(KeyValueLayouts.For(KeyValueFormat.BFloat16)))]));
+
+            // What the fused projection kernel not writing a type costs a layer a step: one token's keys and values (8 heads of
+            // 128) written after it, against float32 rows copied in (what a device without that kernel does for float32 too).
+            double Write(IKeyValueLayout layout)
+            {
+                using var cache = new KeyValueCache(8, 1024, 128, device, layout);
+                using var keys = Tensor.From(Floats(8 * 128, 1f), [8, 1, 128], device);
+                using var values = Tensor.From(Floats(8 * 128, 1f), [8, 1, 128], device);
+                using var position = Tensor.From([5f], [1], device);
+                return Time(() => layout.Write(keys, values, cache, position), 20);
+            }
+
+            Console.WriteLine(Line("one token's keys and values written into a layer's cache after the projections", Write(KeyValueLayouts.For(KeyValueFormat.Float32)),
+                [(int4.Name, Write(KeyValueLayouts.For(int4))), (app.Name, Write(KeyValueLayouts.For(app)))]));
+
+            // The tied head (512 -> 32000) for one token, and a lookup of 64 ids from its table.
+            const int Dim = 512, Vocabulary = 32000;
+            var q4k = ElementTypes.Get("q4_k");
+            StoredWeight Stored(ElementType type) => type.FromFloat32 is not null
+                ? StoredWeight.Encode(type, Floats(Dim * Vocabulary, 0.1f), Dim, Vocabulary, device)
+                : StoredWeight.FromStored(type, new byte[checked((int)(Vocabulary * type.ByteCount(Dim)))], Dim, Vocabulary, null, device);
+            using var x = Tensor.From(Floats(Dim, 1f), [1, Dim], device);
+            using var ids = Tensor.From([.. Enumerable.Range(0, 64).Select(_ => (float)random.Next(Vocabulary))], [1, 64], device);
+            using var plainHead = new Linear(Dim, Vocabulary, bias: false, device: device, random: new Random(5));
+            using var plainTable = new Embedding(Vocabulary, Dim, device, new Random(6));
+            double Run(Func<Tensor> make) => Time(() =>
+            {
+                using var noGrad = Autograd.NoGrad();
+                using var scope = new TensorScope();
+                _ = make();
+            }, 10);
+
+            double floatHead = Run(() => plainHead.Forward(x)), floatLookup = Run(() => plainTable.Forward(ids));
+            var heads = new List<(string, double)>();
+            var lookups = new List<(string, double)>();
+            foreach (var type in new[] { q4k, app })
+            {
+                using var head = Linear.FromPacked(Stored(type));
+                using var table = Embedding.FromHead(head);
+                heads.Add((type.Name, Run(() => head.Forward(x))));
+                lookups.Add((type.Name, Run(() => table.Forward(ids))));
+            }
+
+            Console.WriteLine(Line("the tied head 512 -> 32000, one token", floatHead, heads));
+            Console.WriteLine(Line("a lookup of 64 ids from that table", floatLookup, lookups));
+
+            // Adam's step over a parameter of 2^20 values, its gradient set.
+            double AdamStep(Func<Tensor[], Optimizer> make)
+            {
+                using var parameter = Tensor.Persistent(Floats(1 << 20, 1f), [1 << 20], device, requiresGrad: true);
+                using (var scope = new TensorScope())
+                {
+                    (parameter * parameter).Sum().Backward();
+                }
+
+                using var optimizer = make([parameter]);
+                return Time(optimizer.Step, 5);
+            }
+
+            double floatAdam = AdamStep(ps => new AdamW(ps, 1e-3f));
+            Console.WriteLine(Line("an AdamW step over 2^20 values, by moments' type", floatAdam,
+                [("bfloat16", AdamStep(ps => new StoredAdam(ps, ElementType.BFloat16, 1e-3f))), (int4.Name, AdamStep(ps => new StoredAdam(ps, int4, 1e-3f))),
+                 (app.Name, AdamStep(ps => new StoredAdam(ps, app, 1e-3f)))]));
+            using var refused = Tensor.Persistent(new float[1 << 12], [1 << 12], device, requiresGrad: true);
+            ThrowsNaming<NotSupportedException>(() => new StoredAdam([refused], q4k).Dispose(), "q4_k moments", "q4_k", "Encoder");
+        }
+        finally
+        {
+            ElementTypes.Unregister(app.Name);
         }
     }
 

@@ -32,9 +32,21 @@ public sealed partial class StoredWeight
     /// <exception cref="NotSupportedException">The type cannot be read or written: the message names it and the missing part.</exception>
     public static unsafe StoredWeight Encode(ElementType type, ReadOnlySpan<float> values, int rows, int columns, Device device)
     {
+        ArgumentNullException.ThrowIfNull(device);
         if (values.Length != (long)rows * columns)
         {
             throw new ArgumentException($"{values.Length} values do not fill [{rows}, {columns}].", nameof(values));
+        }
+
+        if (device.Backend.Kind == DeferredTensors.Kind)
+        {
+            // Encoded when the weight is placed, from a copy of the values (the span is not there then).
+            float[] kept = values.ToArray();
+            return FromRows(type, rows, columns, device, (first, count, destination) =>
+            {
+                kept.AsSpan(first * columns, count * columns).CopyTo(destination);
+                return true;
+            })!;
         }
 
         fixed (float* source = values)
@@ -53,7 +65,8 @@ public sealed partial class StoredWeight
     /// block of rows at a time (a checkpoint's tensor), so the matrix is never held as float32: the weight
     /// [rows, columns], or its transpose [columns, rows] when <paramref name="transposed"/> (an embedding table
     /// [vocabulary, dim] as a tied head's weight, whose stored rows are the table's). Null when
-    /// <paramref name="read"/> cannot read the first block.
+    /// <paramref name="read"/> cannot read the first block. On the deferred device (<see cref="DeferredTensors"/>) nothing is
+    /// read now: <paramref name="read"/> is kept, and called when the weight moves to a device (it must then read every block).
     /// </summary>
     /// <param name="type">The type.</param>
     /// <param name="rows">The rows of the matrix read.</param>
@@ -123,6 +136,25 @@ public sealed partial class StoredWeight
         try
         {
             values = Tensor.Empty([columns, length], device, type, track: false);
+            if (DeferredTensors.IsDeferred(values))
+            {
+                // Encoded when it moves to a device, straight into the memory it gets there.
+                string name = $"[{rows}, {columns}] weights in {type.Name}";
+                DeferredTensors.SetSource(values, name, words =>
+                {
+                    var stored = MemoryMarshal.AsBytes(words);
+                    stored[bytes..].Clear();
+                    fixed (byte* target = stored)
+                    {
+                        if (!write(type, (nint)target))
+                        {
+                            throw new InvalidDataException($"The values of the {name} could not be read.");
+                        }
+                    }
+                });
+                return new StoredWeight(values, null, null, default, rows, columns, length);
+            }
+
             var host = values.Storage as IHostStorage;
             byte[]? staged = host is null ? GC.AllocateUninitializedArray<byte>(bytes) : null;
             var memory = host is null ? staged.AsSpan() : MemoryMarshal.AsBytes(host.HostMemory);

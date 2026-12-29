@@ -355,9 +355,9 @@ public static partial class Pretrainer
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputFolder);
         Check(options);
-        if (model.Network.Descendants().OfType<Idrak.Layers.Linear>().Any(l => l.PackedWeight is not null || l.Adapter is not null))
+        if (model.Network.Descendants().FirstOrDefault(m => m is Idrak.Layers.Linear { PackedWeight: not null } or Idrak.Layers.Linear { Adapter: not null } or Idrak.Layers.Embedding { Format: not "float32" }) is { } fixedLayer)
         {
-            throw new InvalidOperationException("Pretraining trains every weight: load the model with float32 weights and without adapters (merge them first).");
+            throw new InvalidOperationException($"Pretraining trains every weight, and {fixedLayer} is fixed: load the model with float32 weights ({Idrak.Abstraction.Generation.TypePolicies.EnvironmentVariable} or a weight format may name another type) and without adapters (merge them first).");
         }
 
         // Pipeline placement: each rank trains its stage of the model.

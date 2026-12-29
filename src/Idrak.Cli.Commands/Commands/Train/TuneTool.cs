@@ -67,7 +67,7 @@ internal sealed class TuneTool(ToolConsole console)
                    --adapter DIR (continue training an adapter), --time-steps (time a few steps instead of training),
                    --cpu-optimizer (the optimizer's update on the CPU, its state in system memory),
                    --optimizer adamw|adam|adamw8bit|sgd (adamw/TYPE and adam/TYPE hold their moments in an element type:
-                   adamw/bf16, adamw/fp8), --weight-decay 0, --momentum 0.9 (sgd),
+                   adamw/bf16, adamw/fp8; under 8 bits coarser), --weight-decay 0, --momentum 0.9 (sgd),
                    --schedule cosine|linear|constant|wsd, --warmup 0.03 (fraction of the steps), --min-lr 0, --decay 0.2 (wsd),
                    --loss sft|dpo|orpo|simpo (dpo, orpo, simpo: preference rows with prompt, chosen and rejected), --beta B
                    (dpo 0.1, orpo's lambda 0.1, simpo 2), --margin G (simpo 1), --adapter-type lora|dora

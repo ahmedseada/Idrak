@@ -157,19 +157,69 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
 
     /// <summary>
     /// A sharded run's reduce-scatter: each owner's piece of this rank's values, weighted and with its residual added, as
-    /// codes of the piece's own scale sent to the owner (an all-to-all, blocks of the largest piece); the owner sums every
-    /// rank's in rank order. One rounding, and each rank keeps what its codes did not carry, as <see cref="Reduce"/> does.
+    /// codes sent to the owner (an all-to-all, blocks of the largest piece); the owner sums every rank's in rank order. The
+    /// piece is cut where the parameters meet, each part with a scale of its own, so a parameter of small gradients beside
+    /// one of large ones keeps its own steps (the cuts are the bucket's, the same on every rank). One rounding, and each rank
+    /// keeps what its codes did not carry, as <see cref="Reduce"/> does.
     /// </summary>
     public void ReduceScatter(Span<float> values, float weight, ReadOnlySpan<GradientPiece> pieces, ReadOnlySpan<int> counts)
     {
-        int world = collectives.WorldSize, rank = collectives.Rank, largest = 0, start = 0;
-        for (int r = 0; r < counts.Length; r++)
+        int world = collectives.WorldSize, rank = collectives.Rank;
+        var cuts = ArrayPool<int>.Shared.Rent(2 * pieces.Length + counts.Length + 2);
+        try
         {
-            largest = Math.Max(largest, counts[r]);
-            start += r < rank ? counts[r] : 0;
+            // Every place a part ends: the owners' pieces and the parameters' pieces, in order, once each.
+            int c = 0, at = 0;
+            cuts[c++] = 0;
+            foreach (int count in counts)
+            {
+                cuts[c++] = at += count;
+            }
+
+            foreach (var piece in pieces)
+            {
+                (cuts[c], cuts[c + 1]) = (Math.Clamp(piece.At, 0, at), Math.Clamp(piece.At + piece.Count, 0, at));
+                c += 2;
+            }
+
+            Array.Sort(cuts, 0, c);
+            int distinct = 0;
+            for (int i = 0; i < c; i++)
+            {
+                if (distinct == 0 || cuts[i] != cuts[distinct - 1])
+                {
+                    cuts[distinct++] = cuts[i];
+                }
+            }
+
+            ReduceScatterParts(values, weight, pieces, counts, cuts.AsSpan(0, distinct), world, rank);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(cuts);
+        }
+    }
+
+    // ReduceScatter over the parts `cuts` bound (ascending, from 0 to the bucket's end, the owners' starts among them).
+    private void ReduceScatterParts(Span<float> values, float weight, ReadOnlySpan<GradientPiece> pieces, ReadOnlySpan<int> counts, ReadOnlySpan<int> cuts,
+        int world, int rank)
+    {
+        // Each owner's block: its parts one after another, each its scale and its codes; blocks as long as the longest.
+        int per = 1, largest = 1, start = 0;
+        for (int p = 0, from = 0; p < world; from += counts[p], p++)
+        {
+            int slots = 0;
+            foreach (var (a, b) in Parts(cuts, from, from + counts[p]))
+            {
+                slots += Slots(b - a);
+                largest = Math.Max(largest, b - a);
+            }
+
+            per = Math.Max(per, slots);
+            start += p < rank ? counts[p] : 0;
         }
 
-        int per = Slots(Math.Max(1, largest)), bytes = 4 * (per - 1);
+        int bytes = 4 * (Slots(largest) - 1);
         var send = ArrayPool<float>.Shared.Rent(checked(per * world));
         var receive = ArrayPool<float>.Shared.Rent(per * world);
         var codes = ArrayPool<byte>.Shared.Rent(bytes);
@@ -181,21 +231,32 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             {
                 Prepare(values, weight, pieces);
                 bool finite = true;
-                for (int p = 0, at = 0; p < world; at += counts[p], p++)
+                for (int p = 0, from = 0; p < world; from += counts[p], p++)
                 {
-                    var block = outgoing.Slice(p * per, per);
-                    var own = codes.AsSpan(0, bytes);
-                    own.Clear();
-                    block[0] = Quantize(values.Slice(at, counts[p]), own[..CodeBytes(counts[p])]);
-                    finite &= !float.IsNaN(block[0]);
-                    Pack(own, block[1..]);
+                    int slot = p * per;
+                    foreach (var (a, b) in Parts(cuts, from, from + counts[p]))
+                    {
+                        var block = outgoing.Slice(slot, Slots(b - a));
+                        var own = codes.AsSpan(0, 4 * (block.Length - 1));
+                        own.Clear();
+                        block[0] = Quantize(values[a..b], own[..CodeBytes(b - a)]);
+                        finite &= !float.IsNaN(block[0]);
+                        Pack(own, block[1..]);
+                        slot += block.Length;
+                    }
                 }
 
                 if (!finite)
                 {
-                    for (int p = 0; p < world; p++)
+                    // One NaN makes every owner's piece NaN, as a whole reduction would: every part's scale.
+                    for (int p = 0, from = 0; p < world; from += counts[p], p++)
                     {
-                        outgoing[p * per] = float.NaN;               // one NaN makes every owner's piece NaN, as a whole reduction would
+                        int slot = p * per;
+                        foreach (var (a, b) in Parts(cuts, from, from + counts[p]))
+                        {
+                            outgoing[slot] = float.NaN;
+                            slot += Slots(b - a);
+                        }
                     }
                 }
 
@@ -212,11 +273,16 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
                 _values.AllToAll(outgoing, incoming, per);
             }
 
-            var mine = values.Slice(start, counts[rank]);
-            mine.Clear();
+            values.Slice(start, counts[rank]).Clear();
             for (int r = 0; r < world; r++)                          // rank order: the same sum whoever runs it
             {
-                AddBlock(mine, incoming.Slice(r * per, per), codes.AsSpan(0, bytes));
+                int slot = r * per;
+                foreach (var (a, b) in Parts(cuts, start, start + counts[rank]))
+                {
+                    var block = incoming.Slice(slot, Slots(b - a));
+                    AddBlock(values[a..b], block, codes.AsSpan(0, 4 * (block.Length - 1)));
+                    slot += block.Length;
+                }
             }
         }
         finally
@@ -225,6 +291,21 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
             ArrayPool<float>.Shared.Return(receive);
             ArrayPool<byte>.Shared.Return(codes);
         }
+    }
+
+    // The parts [a, b) of `cuts` within [from, to).
+    private static List<(int, int)> Parts(ReadOnlySpan<int> cuts, int from, int to)
+    {
+        var parts = new List<(int, int)>();
+        for (int k = 0; k + 1 < cuts.Length; k++)
+        {
+            if (cuts[k] >= from && cuts[k + 1] <= to && cuts[k + 1] > cuts[k])
+            {
+                parts.Add((cuts[k], cuts[k + 1]));
+            }
+        }
+
+        return parts;
     }
 
     public void Forget(ReadOnlySpan<GradientPiece> pieces)

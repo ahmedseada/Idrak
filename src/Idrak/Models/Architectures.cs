@@ -398,7 +398,38 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     /// A deferred build: each weight is checked against the checkpoint's header and answered with a placeholder
     /// (<see cref="DeferredTensors.Placeholder"/>), nothing read; the loader gives each tensor its source afterwards.
     /// </summary>
-    public bool Deferred { get; init; }
+    public bool Deferred => Later is not null;
+
+    /// <summary>
+    /// Makes the build a deferred one: the store the loader keeps open for the model, which it sets once the network is built.
+    /// A weight named for an element type is encoded from it a block of rows at a time when its layer moves to a device.
+    /// </summary>
+    public LaterStore? Later { get; init; }
+
+    // Rows of the stored matrix `stored` [rows, columns], read from the store kept open when they are asked for (a store that
+    // reads whole tensors only: read whole once, let go of with its last row).
+    private Func<int, int, Span<float>, bool> RowsLater(string stored, int rows, int columns)
+    {
+        var later = Later!;
+        float[]? whole = null;
+        return (first, count, destination) =>
+        {
+            var store = later.Store ?? throw new InvalidOperationException($"'{stored}' is read when its layer moves to a device, after the load.");
+            if (whole is null && store.ReadRows(stored, first, count, destination))
+            {
+                return true;
+            }
+
+            whole ??= store.Read(stored);
+            whole.AsSpan(first * columns, count * columns).CopyTo(destination);
+            if (first + count == rows)
+            {
+                whole = null;
+            }
+
+            return true;
+        };
+    }
 
     public float[]? Read(string name, IReadOnlyList<int> shape)
     {
@@ -614,7 +645,14 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         // is encoded output by output as it is read. Not when the adapter adds to the tensor: merged whole, then encoded.
         bool storedTransposed = architecture.Transposed(name);
         bool updated = Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal) && Adapter.Updates(stored[..^".weight".Length]);
-        if (!Deferred && !updated && shape.Count == 2)
+        if (Deferred && shape.Count == 2)
+        {
+            // Encoded when the layer moves to a device (StoredWeight.FromRows keeps the reader on the deferred device).
+            int rows = storedTransposed ? shape[1] : shape[0], columns = storedTransposed ? shape[0] : shape[1];
+            return format.FromRows(rows, columns, device, RowsLater(stored, rows, columns), transposed != storedTransposed);
+        }
+
+        if (!updated && shape.Count == 2)
         {
             int rows = storedTransposed ? shape[1] : shape[0], columns = storedTransposed ? shape[0] : shape[1];
             if (format.FromRows(rows, columns, device, (first, count, destination) =>
@@ -645,6 +683,18 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         bool storedTransposed = architecture.Transposed(name);
         bool merged = storedTransposed && Adapter is not null && stored.EndsWith(".weight", StringComparison.Ordinal)
             && Adapter.Updates(stored[..^".weight".Length]);
+        if (Deferred && shape.Count == 2)
+        {
+            // Read when the layer moves to a device: the stored bits where the store holds bfloat16, else rounded from its rows.
+            int rows = storedTransposed ? shape[1] : shape[0], columns = storedTransposed ? shape[0] : shape[1];
+            bool across = storedTransposed != transposed;
+            var later = Later!;
+            return reader is IBFloat16TensorStore && reader.FormatOf(stored) == WeightFormat.BFloat16
+                ? BFloat16Weight.FromBits(across ? columns : rows, across ? rows : columns, device,
+                    (bits, stride) => later.Store is IBFloat16TensorStore store && store.ReadBFloat16(stored, across, bits, stride))
+                : BFloat16Weight.FromRows(rows, columns, device, RowsLater(stored, rows, columns), across);
+        }
+
         if (!merged && shape.Count == 2 && reader is IBFloat16TensorStore bits16 && reader.FormatOf(stored) == WeightFormat.BFloat16)
         {
             int rows = transposed ? shape[1] : shape[0], columns = transposed ? shape[0] : shape[1];
@@ -700,6 +750,12 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
         return stored;
     }
+}
+
+/// <summary>The store a deferred load keeps open for its model (<see cref="CheckpointWeights.Later"/>), null until the network is built.</summary>
+internal sealed class LaterStore
+{
+    public ITensorStore? Store { get; set; }
 }
 
 /// <summary>

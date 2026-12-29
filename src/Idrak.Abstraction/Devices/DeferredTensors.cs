@@ -47,7 +47,8 @@ public static class DeferredTensors
 
     /// <summary>
     /// Where <paramref name="tensor"/>'s values come from (it must be deferred): <paramref name="read"/> fills a span of
-    /// its size, once each time the tensor leaves the deferred device; <paramref name="name"/> names it in messages.
+    /// its size (of its storage's words, for a tensor stored in another element type than float32), once each time the
+    /// tensor leaves the deferred device; <paramref name="name"/> names it in messages.
     /// </summary>
     public static void SetSource(Tensor tensor, string name, Action<Span<float>> read)
     {
@@ -112,19 +113,29 @@ public static class DeferredTensors
             return null;
         }
 
-        return Tensor.Evicted(tensor.Shape, device, tensor.RequiresGrad, storage =>
+        return Tensor.Evicted(tensor.Shape, device, tensor.ElementType, tensor.RequiresGrad, storage => Fill(deferred, storage));
+    }
+
+    // The deferred tensor's words read into `storage` (as many): straight into its memory where the host holds it, else
+    // through one host buffer.
+    internal static void Fill(DeferredStorage deferred, Storage storage)
+    {
+        if (storage is IHostStorage host)
         {
-            var values = ArrayPool<float>.Shared.Rent(Math.Max(1, deferred.Length));
-            try
-            {
-                deferred.Read(values.AsSpan(0, deferred.Length));
-                storage.Backend.Upload(values.AsSpan(0, deferred.Length), storage);
-            }
-            finally
-            {
-                ArrayPool<float>.Shared.Return(values);
-            }
-        });
+            deferred.Read(host.HostMemory[..deferred.Length]);
+            return;
+        }
+
+        var values = ArrayPool<float>.Shared.Rent(Math.Max(1, deferred.Length));
+        try
+        {
+            deferred.Read(values.AsSpan(0, deferred.Length));
+            storage.Backend.Upload(values.AsSpan(0, deferred.Length), storage);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(values);
+        }
     }
 
     private sealed class Restorer(Action restore) : IDisposable

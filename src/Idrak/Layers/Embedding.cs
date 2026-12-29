@@ -10,7 +10,7 @@ namespace Idrak.Layers;
 /// (exact up to 16,777,216) and must lie in [0, vocabulary). On the CPU an invalid id throws; on the GPU
 /// it is clamped to the valid range, so validate ids when loading data.
 /// </summary>
-public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
+public sealed class Embedding : Module, ITiedWeights, INamedWeights, IOffloadableLayer
 {
     /// <summary>Creates a table of <paramref name="vocabulary"/> vectors of size <paramref name="dim"/>, initialized N(0, 1).</summary>
     public Embedding(int vocabulary, int dim, Device? device = null, Random? random = null)
@@ -102,6 +102,10 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
     /// <summary>The output head whose weights this table reads (see <see cref="FromHead"/>), else null.</summary>
     public Linear? Head => _head;
 
+    /// <inheritdoc />
+    /// <remarks>The head (<see cref="Head"/>): a pipeline stage holding this table then holds the head's weights too.</remarks>
+    Module? ITiedWeights.WeightsOf => _head;
+
     private Linear? _head;
 
     /// <summary>
@@ -149,6 +153,41 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
 
     /// <inheritdoc />
     public override IEnumerable<Tensor> Buffers() => Stored is { } table ? table.Buffers() : BFloat16 is { } h ? [h.Packed] : [];
+
+    /// <summary>
+    /// Where a bfloat16 table of the layer's own lives on a device that can keep it in system memory
+    /// (<see cref="LookupTablePlacement"/>): done now, and again when the table moves to a device (a deferred model's when it
+    /// is placed). Null leaves it where it is allocated.
+    /// </summary>
+    internal LookupTablePlacement? Placement
+    {
+        get;
+        set
+        {
+            field = value;
+            PlaceTable();
+        }
+    }
+
+    // A separate table (beside a head of another format) is only looked up: a few rows a token, which the device reads in
+    // place from system memory, so it is the first thing to leave a full device.
+    private void PlaceTable()
+    {
+        if (Placement is not { } placement || BFloat16 is not { } table || table.Packed.Device.Backend.Offload is not { } offload)
+        {
+            return;
+        }
+
+        switch (placement)
+        {
+            case LookupTablePlacement.Automatic:
+                offload.MarkLookupTable(table.Packed.Storage);
+                break;
+            case LookupTablePlacement.HostMemory:
+                offload.PlaceOnHost(table.Packed.Storage);
+                break;
+        }
+    }
 
     internal Device Device => _head?.Device ?? Stored?.Device ?? (_weight ?? BFloat16!.Packed).Device;
 
@@ -290,6 +329,7 @@ public sealed class Embedding : Module, INamedWeights, IOffloadableLayer
         _weight = _weight is null ? null : MoveTensor(_weight, device);
         BFloat16?.MoveWeights(device, MoveTensor);
         Stored?.MoveWeights(device, MoveTensor);
+        PlaceTable();
     }
 
     /// <inheritdoc />
