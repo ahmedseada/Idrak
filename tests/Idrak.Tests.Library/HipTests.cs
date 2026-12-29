@@ -545,6 +545,13 @@ internal abstract partial class Tests
         var cpu = CpuBackend.Instance;
         var random = new Random(11);
         var owned = new List<Storage>();
+
+        // Every check runs, whatever failed before it: these two keep a failure (Tests' own of the same names throw it), an
+        // operation's exception is kept by what runs it, and all are thrown together at the end.
+        var faults = new FaultList();
+        string? skipped = null;
+        void Check(bool condition, string message) => faults.Try(message, () => Tests.Check(condition, message));
+        void AssertClose(float[] expected, float[] actual, float tolerance, string what) => faults.Try(what, () => Tests.AssertClose(expected, actual, tolerance, what));
         Storage Keep(Storage s)
         {
             owned.Add(s);
@@ -604,7 +611,7 @@ internal abstract partial class Tests
             void Wired(string what, Action run)
             {
                 long start = Idrak.Abstraction.Operations.Kernels.HostCalls(hip);
-                run();
+                faults.Try(what, run);
                 long taken = Idrak.Abstraction.Operations.Kernels.HostCalls(hip) - start;
                 wiredFallbacks += taken;
                 if (taken > 0)
@@ -622,7 +629,7 @@ internal abstract partial class Tests
                 var cy = On(cpu, Read(hip, hy, n));
                 Wired(what, () => op(hip, da, db, hy));
                 op(cpu, ca, cb, cy);
-                AssertClose(Read(cpu, cy, n), Read(hip, hy, n), tolerance, what);
+                faults.Try(what, () => Tests.AssertClose(Read(cpu, cy, n), Read(hip, hy, n), tolerance, what));
             }
 
             foreach (var op in new[] { BinaryOp.Add, BinaryOp.Sub, BinaryOp.Mul, BinaryOp.Maximum, BinaryOp.Minimum })
@@ -670,24 +677,39 @@ internal abstract partial class Tests
             AssertClose(Read(cpu, cy8, m * cols8), Read(hip, hy8, m * cols8), 1e-3f, "int8 product");
 
             // Every other kernel against the CPU: the same inputs on both, the outputs starting from the same values (for the
-            // products' beta and the accumulating copies), every output compared.
-            void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false)
+            // products' beta and the accumulating copies; `start`, the one output's own), every output compared: as floats, or
+            // as bits where it holds packed words (`words`, an output's index).
+            void Both(string what, float[][] inputs, int[] outputs, Action<Backend, Storage[]> op, float tolerance = 1e-4f, bool wired = false, int words = -1,
+                float[]? start = null)
             {
-                var hs = inputs.Select(v => On(hip, v)).Concat(outputs.Select(count => On(hip, Values(count)))).ToArray();
+                var hs = inputs.Select(v => On(hip, v)).Concat(outputs.Select(count => On(hip, start ?? Values(count)))).ToArray();
                 var cs = inputs.Select(v => On(cpu, v)).Concat(outputs.Select((count, i) => On(cpu, Read(hip, hs[inputs.Length + i], count)))).ToArray();
+                int before = faults.Count;                                    // an operation that threw has no output to compare
                 if (wired)
                 {
                     Wired(what, () => op(hip, hs));
                 }
                 else
                 {
-                    op(hip, hs);
+                    faults.Try(what, () => op(hip, hs));
                 }
 
-                op(cpu, cs);
-                for (int i = 0; i < outputs.Length; i++)
+                faults.Try($"{what}, on the CPU", () => op(cpu, cs));
+                for (int i = 0; i < outputs.Length && faults.Count == before; i++)
                 {
-                    AssertClose(Read(cpu, cs[inputs.Length + i], outputs[i]), Read(hip, hs[inputs.Length + i], outputs[i]), tolerance, $"{what} (output {i})");
+                    int o = i;
+                    faults.Try(what, () =>
+                    {
+                        float[] expected = Read(cpu, cs[inputs.Length + o], outputs[o]), actual = Read(hip, hs[inputs.Length + o], outputs[o]);
+                        if (o == words)
+                        {
+                            AssertSameWords(expected, actual, $"{what} (output {o})");
+                        }
+                        else
+                        {
+                            Tests.AssertClose(expected, actual, tolerance, $"{what} (output {o})");
+                        }
+                    });
                 }
             }
 
@@ -724,7 +746,7 @@ internal abstract partial class Tests
             cpu.Download(packedStorage, packedRows);
             Both("bfloat16 product", [Values(pr * pdepth), packedRows], [pr * pcols], (k, s) => k.BFloat16MatMul(s[0], s[1], s[2], pr, pcols, pdepth), 1e-3f, wired: true);
             Both("bfloat16 expansion", [packedRows], [pdepth * pcols], (k, s) => k.BFloat16Dequantize(s[0], s[1], pdepth, pcols), 0f, wired: true);
-            Both("bfloat16 packing", [Values(301)], [151], (k, s) => k.PackBFloat16(s[0], s[1], 301), 0f, wired: true);
+            Both("bfloat16 packing", [Values(301)], [151], (k, s) => k.PackBFloat16(s[0], s[1], 301), 0f, wired: true, words: 0);
             Both("float16 product", [Values(pr * pdepth), packedRows], [pr * pcols], (k, s) => k.Float16MatMul(s[0], s[1], s[2], pr, pcols, pdepth), 1e-3f, wired: true);
             Both("float16 expansion", [packedRows], [pdepth * pcols], (k, s) => k.Float16Dequantize(s[0], s[1], pdepth, pcols), 0f, wired: true);
             Both("bfloat16 product of 11 rows (expanded)", [Values(11 * pdepth), packedRows], [11 * pcols], (k, s) => k.BFloat16MatMul(s[0], s[1], s[2], 11, pcols, pdepth), 1e-3f, wired: true);
@@ -829,9 +851,9 @@ internal abstract partial class Tests
             Both("bfloat16 column gather", [bf16Table, ids], [4 * 7], (k, s) => k.GatherBFloat16Columns(s[0], s[1], s[2], 4, 7, 37), 0f, wired: true);
             Both("cache write", [Values(heads * 2 * dimA), [6f]], [heads * 50 * dimA], (k, s) => k.KeyValueWrite(s[0], s[2], s[1], heads, 2, 50, dimA), 0f, wired: true);
             Both("bfloat16 cache write", [Values(heads * 2 * dimP), [6f]], [heads * capP * ((dimP + 1) / 2)],
-                (k, s) => k.KeyValueWriteBFloat16(s[0], s[2], s[1], heads, 2, capP, dimP), 0f, wired: true);
+                (k, s) => k.KeyValueWriteBFloat16(s[0], s[2], s[1], heads, 2, capP, dimP), 0f, wired: true, words: 0);
             Both("int8 cache write", [Values(heads * 2 * dimP), [6f]], [heads * capP * ((dimP + 3) / 4), heads * capP],
-                (k, s) => k.KeyValueWriteInt8(s[0], s[2], s[3], s[1], heads, 2, capP, dimP), 0f, wired: true);
+                (k, s) => k.KeyValueWriteInt8(s[0], s[2], s[3], s[1], heads, 2, capP, dimP), 0f, wired: true, words: 0);
             Both("decoder mask", [[6f]], [3 * 50], (k, s) => k.DecoderMask(s[0], s[1], 3, 50), 0f, wired: true);
             Both("permute", [Values(2 * 3 * 4 * 5)], [120], (k, s) => k.Permute(s[0], s[1], [2, 4, 5, 3], [60, 5, 1, 20], accumulate: false), 0f, wired: true);
             Both("permute, adding", [Values(2 * 3 * 4 * 5)], [120], (k, s) => k.Permute(s[0], s[1], [2, 4, 5, 3], [60, 5, 1, 20], accumulate: true), wired: true);
@@ -864,7 +886,8 @@ internal abstract partial class Tests
             Both("RMS norm and rotary embedding", [ropeX, Values(40), ropeCos, ropeSin, [5f, 7f]], [6 * 40],
                 (k, s) => k.RmsNormRope(s[0], s[1], s[2], s[3], s[4], s[5], 6, 40, 1e-6f, 0f, 3, 2, 16, true), wired: true);
             Both("one-hot", [[0f, 12f, 5f, 3f]], [4 * 13], (k, s) => k.OneHot(s[0], s[1], 4, 13), 0f, wired: true);
-            Both("history push", [[17f, 4f], [12f]], [2 * 5], (k, s) => k.HistoryPush(s[0], s[2], s[1], 2, 5), 0f, wired: true);
+            Both("history push", [[17f, 4f], [12f]], [2 * 5], (k, s) => k.HistoryPush(s[0], s[2], s[1], 2, 5), 0f, wired: true,
+                start: [.. Enumerable.Range(0, 2 * 5).Select(i => (float)(3 * i))]);
             Both("repetition penalties", [Values(2 * 310, -4f, 4f), [12, 40, 299, 12, 350, 7, 40, 12, 3, -1, 3, 3, 250, 0, 9, 3], [11f]], [2 * 300],
                 (k, s) => k.PenalizeRows(s[0], s[3], s[1], s[2], 2, 300, 310, 5, 8, 6, 1.3f, 0.2f, 0.1f), wired: true);
 
@@ -1127,11 +1150,9 @@ internal abstract partial class Tests
                     // bfloat16 halves as floats: a value rounded on either side of a tie may differ by one bfloat16 step.
                     var wh = System.Runtime.InteropServices.MemoryMarshal.Cast<float, ushort>(want.AsSpan()).ToArray();
                     var hh = System.Runtime.InteropServices.MemoryMarshal.Cast<float, ushort>(have.AsSpan()).ToArray();
-                    for (int i = 0; i < wh.Length; i++)
-                    {
-                        float e = BitConverter.UInt32BitsToSingle((uint)wh[i] << 16), g = BitConverter.UInt32BitsToSingle((uint)hh[i] << 16);
-                        Check(wh[i] == hh[i] || MathF.Abs(e - g) <= 1e-2f * MathF.Max(1f, MathF.Abs(e)), $"NormRopeHeads: {tensor} (bfloat16): half {i} is {g}, the CPU's {e}");
-                    }
+                    static float Half(ushort half) => BitConverter.UInt32BitsToSingle((uint)half << 16);
+                    int[] off = [.. Enumerable.Range(0, wh.Length).Where(i => wh[i] != hh[i] && !(MathF.Abs(Half(wh[i]) - Half(hh[i])) <= 1e-2f * MathF.Max(1f, MathF.Abs(Half(wh[i])))))];
+                    Check(off.Length == 0, off.Length == 0 ? "" : $"NormRopeHeads: {tensor} (bfloat16): {off.Length} of {wh.Length} halves differ; half {off[0]} is {Half(hh[off[0]])} (0x{hh[off[0]]:x4}), the CPU's {Half(wh[off[0]])} (0x{wh[off[0]]:x4})");
                 }
             }
 
@@ -1157,13 +1178,17 @@ internal abstract partial class Tests
                 var (cpuIds, cpuStats) = Sample(cpu);
                 (float[] Ids, float[] Stats) onHip = ([], []);
                 Wired(what, () => onHip = Sample(hip));
-                Check(onHip.Ids.SequenceEqual(cpuIds), $"{what}: tokens {string.Join(' ', onHip.Ids)}, the CPU's {string.Join(' ', cpuIds)}");
-                for (int i = 0; i < cpuStats.Length; i++)
+                if (onHip.Ids.Length == 0)
                 {
-                    bool id = i % 13 is 0 or 3 or 5 or 7 or 9 or 11;
-                    Check(id ? onHip.Stats[i] == cpuStats[i] : MathF.Abs(onHip.Stats[i] - cpuStats[i]) <= 1e-3f * MathF.Max(1f, MathF.Abs(cpuStats[i])),
-                        $"{what}: statistic {i % 13} of step {i / 52}, row {i / 13 % 4} is {onHip.Stats[i]}, the CPU's {cpuStats[i]}");
+                    continue;                                                                          // it threw, which is kept
                 }
+
+                Check(onHip.Ids.SequenceEqual(cpuIds), $"{what}: tokens {string.Join(' ', onHip.Ids)}, the CPU's {string.Join(' ', cpuIds)}");
+                bool Same(int i) => i % 13 is 0 or 3 or 5 or 7 or 9 or 11 ? onHip.Stats[i] == cpuStats[i]
+                    : MathF.Abs(onHip.Stats[i] - cpuStats[i]) <= 1e-3f * MathF.Max(1f, MathF.Abs(cpuStats[i]));
+                int[] offStats = [.. Enumerable.Range(0, cpuStats.Length).Where(i => !Same(i))];
+                Check(offStats.Length == 0, offStats.Length == 0 ? "" : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{what}: {offStats.Length} of {cpuStats.Length} statistics differ; statistic {offStats[0] % 13} of step {offStats[0] / 52}, row {offStats[0] / 13 % 4} is {onHip.Stats[offStats[0]]}, the CPU's {cpuStats[offStats[0]]}"));
             }
 
             // Convolution, pooling, resampling, CTC and the recurrent kernels: the composed convolution runs on
@@ -1264,13 +1289,20 @@ internal abstract partial class Tests
                     rows.Release();
                     dStep.Release();
                 }, 1e-3f, wired: true);
-            float[] packedGate = Values(1501), packedUp = Values(1501);
+            float[] PackedHalves(int count)
+            {
+                var halves = Keep(cpu.Allocate((count + 1) / 2, zeroed: true));
+                cpu.PackBFloat16(On(cpu, Values(count)), halves, count);
+                return Read(cpu, halves, (count + 1) / 2);
+            }
+
+            float[] packedGate = PackedHalves(3001), packedUp = PackedHalves(3001);
             Both("packed gated activation gradient", [packedGate, packedUp, Values(3001)], [3001, 3001], (k, s) => k.GatedActivationBackwardPacked(s[0], s[1], s[2], s[3], s[4], 3001, 0, 3),
                 1e-3f, wired: true);
 
             Check(!kernels || wiredFallbacks == 0,
                 $"with kernels, no row, element-wise, product, attention, shape, training, convolution, pooling, resampling, CTC or recurrent operation took the host fallback ({wiredFallbacks} calls did: {string.Join(", ", wiredNames)})");
-            hip.Synchronize();
+            faults.Try("Synchronize", hip.Synchronize);
             if (!kernels)
             {
                 // Unavailable kernels fail the test, unless the setting turned them off or no registered family handles the
@@ -1279,8 +1311,13 @@ internal abstract partial class Tests
                 bool understood = HipBackend.KernelsSettingReason(Environment.GetEnvironmentVariable(HipBackend.KernelsVariable)) is not null
                                 || HipBackend.TargetUnavailable(device.ToString(), hip.DeviceLimits.Architecture, out _, out _) is not null;
                 Check(understood, $"{device}: kernels loaded, expected for its target {hip.DeviceLimits.Architecture}; unavailable: {hip.KernelsUnavailableReason}");
-                Skip($"the kernels are unavailable ({hip.KernelsUnavailableReason}): memory, copies and the host fallback were checked against the CPU, the kernels were not");
+                skipped = $"the kernels are unavailable ({hip.KernelsUnavailableReason}): memory, copies and the host fallback were checked against the CPU, the kernels were not";
             }
+        }
+        catch (Exception e) when (faults.Count > 0)
+        {
+            // What stopped the test joins the failures kept before it.
+            faults.Add("the test stopped here", e);
         }
         finally
         {
@@ -1288,6 +1325,12 @@ internal abstract partial class Tests
             {
                 s.Release();
             }
+        }
+
+        faults.Throw();
+        if (skipped is not null)
+        {
+            Skip(skipped);
         }
     }
 

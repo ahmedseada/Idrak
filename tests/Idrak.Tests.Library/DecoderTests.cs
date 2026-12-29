@@ -1147,9 +1147,11 @@ internal abstract partial class Tests
     }
 
     // PackedMatMulNormAddRmsNorm against the operations it stands for, on the same device: equal bit for bit when the
-    // products split k alike (CUDA: one launch whose last block reduces in the row kernels' order and rounds each step;
-    // elsewhere the default runs those operations). Widths below, at and past the 1,024 columns of a step of the last
-    // block's loop, one to eight rows.
+    // products split k alike (CUDA and HIP: one launch whose last block reduces in the row kernels' order and rounds each
+    // step; elsewhere the default runs those operations). Those two choose the splits of each kernel apart (measured, or
+    // from the shape), and another count adds a product's parts in another order, so both are pinned to one count here.
+    // Widths below, at and past the 1,024 columns of a step of the last block's loop, one to eight rows. Every case runs;
+    // the failures are thrown together.
     internal static void DecoderSandwichNorms(Device device)
     {
         var b = device.Backend;
@@ -1162,7 +1164,9 @@ internal abstract partial class Tests
             return t;
         }
 
-        int?[] splitCounts = device.Type == DeviceType.Cuda ? [1, 4] : [null];
+        int?[] splitCounts = device.Type is DeviceType.Cuda or DeviceType.Hip ? [1, 4] : [null];
+        int? hipSplits = Idrak.Gpu.Hip.HipBackend.ForcedGemvSplits;
+        var faults = new FaultList();
         try
         {
             foreach (var format in new[] { PackedFormat.Int8, PackedFormat.Int4, PackedFormat.BFloat16 })
@@ -1177,7 +1181,15 @@ internal abstract partial class Tests
                         var (x, residual, yGain, gain) = (Make(m * k, 1f), Make(m * n, 2f), Make(n, 1f), Make(n, 1f));
                         foreach (int? splits in splitCounts)
                         {
-                            Idrak.Gpu.Cuda.CudaBackend.GemvSplits = splits;
+                            if (device.Type == DeviceType.Cuda)
+                            {
+                                Idrak.Gpu.Cuda.CudaBackend.GemvSplits = splits;
+                            }
+                            else if (device.Type == DeviceType.Hip)
+                            {
+                                Idrak.Gpu.Hip.HipBackend.ForcedGemvSplits = splits;
+                            }
+
                             try
                             {
                                 var (y, sum, normalized) = (Make(m * n, 0f), Make(m * n, 0f), Make(m * n, 0f));
@@ -1204,17 +1216,20 @@ internal abstract partial class Tests
                                 {
                                     float[] f = fusedOut.ToArray(), c = composedOut.ToArray();
                                     int differ = f.Where((v, i) => BitConverter.SingleToInt32Bits(v) != BitConverter.SingleToInt32Bits(c[i])).Count();
-                                    Check(differ == 0, $"{what}: {differ} of {f.Length} {output} values differ from the separate product, norm and addition with norm (largest difference {f.Zip(c, (p, q) => MathF.Abs(p - q)).Max()})");
+                                    faults.Try(what, () => Check(differ == 0, $"{what}: {differ} of {f.Length} {output} values differ from the separate product, norm and addition with norm (largest difference {f.Zip(c, (p, q) => MathF.Abs(p - q)).Max()})"));
                                 }
                             }
                             finally
                             {
                                 Idrak.Gpu.Cuda.CudaBackend.GemvSplits = null;
+                                Idrak.Gpu.Hip.HipBackend.ForcedGemvSplits = hipSplits;
                             }
                         }
                     }
                 }
             }
+
+            faults.Throw();
         }
         finally
         {

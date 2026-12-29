@@ -29,7 +29,8 @@ namespace Idrak.Gpu.Hip;
 //   start (GcnKernels.Attention.cs's kernel with a table of starts); segment_spans_f32 writes the key range of each row
 //   of packed sequences (causal, from the sequence's start, a window), so attention_spans_f32 runs them.
 // - The rows of decoding: argmax_f32, class_match_f32, add_rms_norm_affine_f32, rms_norm_rope_f32 (a block a row, the
-//   reductions in RowWriter's fixed tree), rope_f32, one_hot_f32 and history_push_f32 (an element a work-item,
+//   maxima in RowWriter's fixed tree, a norm's sum in the row kernels' order, RowWriter.ReduceAdd: every RMS norm here,
+//   fused or not, has rms_norm_affine_f32's bits), rope_f32, one_hot_f32 and history_push_f32 (an element a work-item,
 //   grid-stride), penalize_rows_f32 (a block a row: the row copied, then each distinct id of the window penalized once).
 // - The norm and rotation of the attention layer's heads in one launch (rule 82): rms_norm_rope2_f32 (queries and keys,
 //   Backend.RmsNormRopePair) and norm_rope_heads_f32 (queries, keys and values into the layouts attention reads, the
@@ -618,7 +619,7 @@ internal static partial class GcnKernels
         w.Label(".Lscaled");
         Pass1(scaled: true);
         w.Label(".Lsummed");
-        w.Reduce(RowWriter.Add, acc);
+        w.ReduceAdd(acc);                                                   // the row order: rms_norm_affine_f32's bits
         string ry = w.V();
         w.L($"v_mul_f32_e32 {ry}, {acc}, {rc}");
         w.L($"v_add_f32_e32 {ry}, {a.Scalar("yeps")}, {ry}");
@@ -660,7 +661,7 @@ internal static partial class GcnKernels
         w.Label(".Lplain");
         Pass2(normalize: false);
         w.Label(".Ladded");
-        w.Reduce(RowWriter.Add, acc2);
+        w.ReduceAdd(acc2);                                                  // add_rms_norm_affine_f32's bits
         string r = w.V();
         w.L($"v_mul_f32_e32 {r}, {acc2}, {rc}");
         w.L($"v_add_f32_e32 {r}, {a.Scalar("eps")}, {r}");
@@ -1082,7 +1083,7 @@ internal static partial class GcnKernels
 
         w.L($"v_mov_b32_e32 {acc}, 0");
         w.Columns(cols, e => $"global_load_dword {xs[e.K]}, {e.Off}, {xb}{e.Imm}", e => $"v_fma_f32 {acc}, {xs[e.K]}, {xs[e.K]}, {acc}");
-        w.Reduce(RowWriter.Add, acc);
+        w.ReduceAdd(acc);                                                   // the row order: rms_norm_affine_f32's bits
         w.L($"v_mul_f32_e32 {r}, {acc}, {rc}");
         w.L($"v_add_f32_e32 {r}, {eps}, {r}");
         w.L($"v_rsq_f32_e32 {r}, {r}");
