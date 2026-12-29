@@ -743,6 +743,9 @@ internal abstract partial class DesktopTests : Tests
         Tensor wideCache = Tensor.From(CachedRows(type, heads * capacity, wideDim, random).Words, [heads, capacity, type.RowWords(wideDim)], device);
         Tensor wideQueries = Tensor.From(RandomFloats(random, heads * prompt * wideDim), [heads, prompt, wideDim], device);
         var w = stored.StoredValues.Storage;
+        // The reduced gradients' own input: a product's result would be rounded to 16 or 8 bits again, where two sums added in
+        // another order, a float32 rounding apart, may round to different values.
+        Tensor arriving = Tensor.From(RandomFloats(random, 100 * n), [100, n], device);
         Tensor[] Run(bool recorded)
         {
             Tensor few = Tensor.Zeros([2, n], device), many = Tensor.Zeros([100, n], device), back = Tensor.Zeros([100, k], device), rows = Tensor.Zeros([3, k], device);
@@ -771,7 +774,7 @@ internal abstract partial class DesktopTests : Tests
                     using var mode = MixedPrecision.Use(precision);
                     backend.StoredMatMul(x.Storage, w, null, null, product.Storage, 100, n, k, default);
                     backend.Fill(gradient.Storage, 100 * k, 0f);
-                    backend.StoredMatMulTransposed(product.Storage, w, null, null, gradient.Storage, 100, n, k, default);
+                    backend.StoredMatMulTransposed(arriving.Storage, w, null, null, gradient.Storage, 100, n, k, default);
                 }
             }
 
