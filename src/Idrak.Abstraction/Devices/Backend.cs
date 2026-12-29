@@ -391,6 +391,10 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // A slot is a kernel's delegate, or a KernelsByType where a kernel was registered for some element types only.
     private object?[]? _kernels = Operations.Kernels.UnresolvedSlots();
 
+    // Whether every operation runs the device's own kernel: none registered by an app, none moved to another device. Work the
+    // library does in one pass over several operations is then the same work.
+    internal bool RunsOwnKernels => _kernels is null && _moves is null;
+
     // The trace counting this device's calls (Kernels.Trace), or null.
     private KernelTrace? _trace;
 

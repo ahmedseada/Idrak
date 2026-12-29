@@ -1,7 +1,11 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Training;
@@ -125,7 +129,18 @@ public sealed class StoredAdam : Optimizer, IStatefulOptimizer, IInPlaceOptimize
                 continue;
             }
 
-            (_moments[i] ??= Create(p)).Update(p, (values, gradient, moments, count) =>
+            var stored = _moments[i] ??= Create(p);
+            if (stored.TryUpdateRows(p, (values, gradient, m, v) =>
+                {
+                    Widen(m, v);
+                    CpuBackend.AdamLoop.Apply(values, gradient, m, v, rate, Beta1, Beta2, epsilon);
+                    Roots(v);
+                }))
+            {
+                continue;
+            }
+
+            stored.Update(p, (values, gradient, moments, count) =>
             {
                 var (m, v) = (moments[0], moments[1].Square());
                 if (_least > 0f)
@@ -136,6 +151,39 @@ public sealed class StoredAdam : Optimizer, IStatefulOptimizer, IInPlaceOptimize
                 p.Backend.AdamStep(values, gradient, m.Storage, v.Storage, count, rate, Beta1, Beta2, epsilon);
                 return [m, v.Sqrt()];
             });
+        }
+    }
+
+    // The second moment from its stored root, no less than the first allows.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Widen(ReadOnlySpan<float> m, Span<float> v)
+    {
+        float least = _least > 0f ? _least : 0f;
+        var first = MemoryMarshal.Cast<float, Vector<float>>(m);
+        var second = MemoryMarshal.Cast<float, Vector<float>>(v);
+        for (int i = 0; i < second.Length; i++)
+        {
+            second[i] = Vector.Max(second[i] * second[i], first[i] * first[i] * least);
+        }
+
+        for (int i = second.Length * Vector<float>.Count; i < v.Length; i++)
+        {
+            v[i] = MathF.Max(v[i] * v[i], m[i] * m[i] * least);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Roots(Span<float> v)
+    {
+        var vectors = MemoryMarshal.Cast<float, Vector<float>>(v);
+        for (int i = 0; i < vectors.Length; i++)
+        {
+            vectors[i] = Vector.SquareRoot(vectors[i]);
+        }
+
+        for (int i = vectors.Length * Vector<float>.Count; i < v.Length; i++)
+        {
+            v[i] = MathF.Sqrt(v[i]);
         }
     }
 

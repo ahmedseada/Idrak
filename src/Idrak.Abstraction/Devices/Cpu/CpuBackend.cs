@@ -1077,14 +1077,15 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
         }
     }
 
-    private readonly struct SgdMomentumLoop(float[] p, float[] g, float[] v, float lr, float momentum) : IRangeKernel
+    internal readonly struct SgdMomentumLoop(float[] p, float[] g, float[] v, float lr, float momentum) : IRangeKernel
     {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public void Execute(int start, int end)
+        public void Execute(int start, int end) =>
+            Apply(p.AsSpan(start, end - start), g.AsSpan(start, end - start), v.AsSpan(start, end - start), lr, momentum);
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Apply(Span<float> ps, ReadOnlySpan<float> gs, Span<float> vs, float lr, float momentum)
         {
-            var ps = p.AsSpan(start, end - start);
-            var gs = g.AsSpan(start, end - start);
-            var vs = v.AsSpan(start, end - start);
             var pv = MemoryMarshal.Cast<float, Vector<float>>(ps);
             var gv = MemoryMarshal.Cast<float, Vector<float>>(gs);
             var vv = MemoryMarshal.Cast<float, Vector<float>>(vs);
@@ -1106,15 +1107,15 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
         }
     }
 
-    private readonly struct AdamLoop(float[] p, float[] g, float[] m, float[] v, float lr, float beta1, float beta2, float eps) : IRangeKernel
+    internal readonly struct AdamLoop(float[] p, float[] g, float[] m, float[] v, float lr, float beta1, float beta2, float eps) : IRangeKernel
     {
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public void Execute(int start, int end)
+        public void Execute(int start, int end) =>
+            Apply(p.AsSpan(start, end - start), g.AsSpan(start, end - start), m.AsSpan(start, end - start), v.AsSpan(start, end - start), lr, beta1, beta2, eps);
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public static void Apply(Span<float> ps, ReadOnlySpan<float> gs, Span<float> ms, Span<float> vs, float lr, float beta1, float beta2, float eps)
         {
-            var ps = p.AsSpan(start, end - start);
-            var gs = g.AsSpan(start, end - start);
-            var ms = m.AsSpan(start, end - start);
-            var vs = v.AsSpan(start, end - start);
             var pv = MemoryMarshal.Cast<float, Vector<float>>(ps);
             var gv = MemoryMarshal.Cast<float, Vector<float>>(gs);
             var mv = MemoryMarshal.Cast<float, Vector<float>>(ms);

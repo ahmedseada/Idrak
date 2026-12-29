@@ -1,7 +1,12 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Buffers;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Training;
@@ -62,6 +67,116 @@ internal sealed class StoredMoments : IDisposable
             p.Backend.KeyValueWriteStored(zeros.Storage, stored.Storage, position.Storage, 1, count, count, row, type);
             return stored;
         }
+    }
+
+    /// <summary>One optimizer step over some values, their gradient and their moments as float32 (<paramref name="second"/> empty for an optimizer of one).</summary>
+    public delegate void RowStep(Span<float> values, ReadOnlySpan<float> gradient, Span<float> first, Span<float> second);
+
+    /// <summary>
+    /// <see cref="Update"/> on the CPU in one pass: each thread widens a few rows' moments, steps them and stores them again
+    /// while they are in its cache, with nothing of the parameter's size beside it. False where the device is another one, or
+    /// where an app's kernel must be asked.
+    /// </summary>
+    public bool TryUpdateRows(Tensor p, RowStep step)
+    {
+        if (p.Backend is not CpuBackend { RunsOwnKernels: true } || p.Storage.Typed || p.Grad!.Storage.Typed)
+        {
+            return false;
+        }
+
+        float[] values = CpuBackend.D(p.Storage), gradient = CpuBackend.D(p.Grad.Storage);
+        int words = _type.RowWords(_row), kept = checked((int)_type.ByteCount(_row));
+        int together = kept == words * sizeof(float) ? Math.Max(1, ValuesAtOnce / _row) : 1;   // rows with no bytes between them: one call for all
+        int start = 0;
+        foreach (var (stored, scales) in _parts)
+        {
+            int from = start, rows = stored[0].Shape[0], count = Math.Min(rows * _row, p.Size - from);
+            float[] scale = CpuBackend.D(scales.Storage);
+            float[][] codes = Array.ConvertAll(stored, t => CpuBackend.D(t.Storage));
+            HostParallel.For(rows, Math.Max(1, ValuesAThread / _row), (first, last) =>
+            {
+                int most = together * _row;
+                float[] rented = ArrayPool<float>.Shared.Rent(codes.Length * most);
+                try
+                {
+                    for (int r = first; r < last; r += together)
+                    {
+                        int some = Math.Min(together, last - r), size = some * _row, at = from + r * _row;
+                        for (int k = 0; k < codes.Length; k++)
+                        {
+                            var moment = rented.AsSpan(k * most, size);
+                            _type.Decode(MemoryMarshal.AsBytes(codes[k].AsSpan(r * words, some * words)), moment);
+                            for (int i = 0; i < some; i++)
+                            {
+                                Multiply(moment.Slice(i * _row, _row), scale[k * rows + r + i]);
+                            }
+                        }
+
+                        int stepped = Math.Min(size, from + count - at);   // the last row may be past the parameter's end: zeros
+                        step(values.AsSpan(at, stepped), gradient.AsSpan(at, stepped), rented.AsSpan(0, stepped), codes.Length > 1 ? rented.AsSpan(most, stepped) : default);
+                        for (int k = 0; k < codes.Length; k++)
+                        {
+                            var moment = rented.AsSpan(k * most, size);
+                            for (int i = 0; i < some; i++)
+                            {
+                                var row = moment.Slice(i * _row, _row);
+                                float mean = scale[k * rows + r + i] = MeanMagnitude(row);
+                                Multiply(row, 1f / MathF.Max(mean, SmallestNormal));
+                            }
+
+                            var bytes = MemoryMarshal.AsBytes(codes[k].AsSpan(r * words, some * words));
+                            _type.Encode(moment, bytes);
+                            bytes[(some == 1 ? kept : bytes.Length)..].Clear();
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(rented);
+                }
+            });
+
+            start += count;
+        }
+
+        return true;
+    }
+
+    private const int ValuesAtOnce = 4096;                                  // widened at once by a thread: two moments in half an L1 cache
+    private const int ValuesAThread = 1 << 14;                              // fewer do not pay for another thread
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Multiply(Span<float> row, float by)
+    {
+        var vectors = MemoryMarshal.Cast<float, Vector<float>>(row);
+        for (int i = 0; i < vectors.Length; i++)
+        {
+            vectors[i] *= by;
+        }
+
+        for (int i = vectors.Length * Vector<float>.Count; i < row.Length; i++)
+        {
+            row[i] *= by;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static float MeanMagnitude(ReadOnlySpan<float> row)
+    {
+        var vectors = MemoryMarshal.Cast<float, Vector<float>>(row);
+        var sums = Vector<float>.Zero;
+        foreach (var vector in vectors)
+        {
+            sums += Vector.Abs(vector);
+        }
+
+        float sum = Vector.Sum(sums);
+        for (int i = vectors.Length * Vector<float>.Count; i < row.Length; i++)
+        {
+            sum += MathF.Abs(row[i]);
+        }
+
+        return sum / row.Length;
     }
 
     /// <summary>

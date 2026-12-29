@@ -5,6 +5,7 @@ using System.Globalization;
 using Idrak;
 using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Generation;
+using Idrak.Abstraction.Operations;
 using Idrak.Abstraction.Retrieval;
 using Idrak.Abstraction.Training;
 using Idrak.Cluster;
@@ -29,6 +30,7 @@ internal abstract partial class DesktopTests : Tests
         ("type uses: experts kept in an app's type and placed apart move in that type and give the resident experts' outputs bit for bit", AppTypeExpertCache),
         ("type uses: names take any type (a cache of one or two types, weight rules, optimizer moments, gradient compression, plain integers scaled), and a type without an encoder is refused naming it and the missing part", TypeNames),
         ("type uses: activations held in an app's type give the gradients of their decoded values bit for bit; vectors held in it search as their decoded values, also after saving", TypedActivationsAndVectors),
+        ("type uses: the CPU steps an optimizer's typed state a few rows at a time as the operations one after another do (Adam and SGD, a size that fills no row, state in parts), and an app's own step kernel is still the one that runs", RowSteps),
         ("type uses: Adam's moments in bfloat16 follow float32 AdamW within its rounding, in an app's type they still train, and their state saves and loads unchanged", StoredOptimizerMoments),
         ("type uses: SGD's momentum in bfloat16 follows float32 SGD within its rounding, in an app's type it still trains, and its state saves and loads unchanged", StoredSgdMomentum),
         ("type uses: LoRA adapters train over weights kept in an app's type as over the float32 values decoded from it, the base staying in the type, and merging into it is refused", AppTypeLora),
@@ -464,6 +466,71 @@ internal abstract partial class DesktopTests : Tests
         var adversarial = new Idrak.Audio.Abstractions.AdversarialSynthesisOptions();
         Check(voice is StoredAdam typedVoice && typedVoice.Beta1 == adversarial.Beta1 && typedVoice.Beta2 == adversarial.Beta2,
             $"adamw/bfloat16 in the adversarial speech trainer takes its betas: {voice.GetType().Name}");
+    }
+
+    private static void RowSteps(Device device)
+    {
+        if (device.Type != DeviceType.Cpu)
+        {
+            return;
+        }
+
+        const int Size = 5003, Steps = 12;
+        const float Rate = 0.01f, Bound = Steps * Rate * 0.01f;            // a hundredth of the way a value can go
+        var random = new Random(23);
+        float[] Floats(float size) => [.. Enumerable.Range(0, Size).Select(_ => (random.NextSingle() * 2 - 1) * size)];
+        float[] start = Floats(1f);
+        float[][] gradients = [.. Enumerable.Range(0, Steps).Select(i => Floats(i % 3 == 0 ? 1f : 1e-3f))];
+        int asked = 0;
+        float[] Run(Func<Tensor[], Optimizer> make, bool registered)
+        {
+            using var parameter = Tensor.Persistent(start, [Size], device, requiresGrad: true);
+            using var adam = registered ? Kernels.Register(Ops.AdamStep, device.Backend.Kind, (backend, p, g, m, v, n, rate, beta1, beta2, epsilon) =>
+                {
+                    Interlocked.Increment(ref asked);
+                    backend.AdamStepKernel(p, g, m, v, n, rate, beta1, beta2, epsilon);
+                }) : null;
+            using var sgd = registered ? Kernels.Register(Ops.SgdStep, device.Backend.Kind, (backend, p, g, v, n, rate, momentum) =>
+                {
+                    Interlocked.Increment(ref asked);
+                    backend.SgdStepKernel(p, g, v, n, rate, momentum);
+                }) : null;
+            using var optimizer = make([parameter]);
+            foreach (float[] gradient in gradients)
+            {
+                optimizer.ZeroGrad();
+                using var scope = new TensorScope();
+                using var slope = Tensor.From(gradient, [Size], device);
+                (parameter * slope).Sum().Backward();
+                optimizer.Step();
+            }
+
+            return parameter.ToArray();
+        }
+
+        foreach (var type in new[] { ElementType.BFloat16, ElementTypes.Get("int8_x32"), ElementTypes.Get("int4_x32") })
+        {
+            foreach (int? scratch in new int?[] { null, 2 * 256 })
+            {
+                (string Name, Func<Tensor[], Optimizer> Make)[] optimizers =
+                [
+                    ("Adam", ps => new StoredAdam(ps, type, Rate) { ScratchValues = scratch }),
+                    ("SGD", ps => new StoredSgd(ps, type, Rate) { ScratchValues = scratch }),
+                ];
+                foreach (var (name, make) in optimizers)
+                {
+                    asked = 0;
+                    float[] rows = Run(make, registered: false);
+                    Check(asked == 0, $"{name}: a kernel no one registered ran");
+                    float[] whole = Run(make, registered: true);
+                    Check(asked >= Steps, $"{name} in {type.Name}: the app's step kernel ran {asked} times in {Steps} steps");
+                    int moved = rows.Zip(start).Count(t => t.First != t.Second);
+                    Check(moved > Size * 9 / 10, $"{name} in {type.Name}: {moved} of {Size} values moved");
+                    int apart = rows.Zip(whole).Count(t => MathF.Abs(t.First - t.Second) > Bound);
+                    Check(apart <= Size / 200, $"{name} in {type.Name} (parts of {scratch}): {apart} of {Size} values end more than {Bound} from the operations one after another");
+                }
+            }
+        }
     }
 
     private static void StoredSgdMomentum(Device device)
