@@ -72,6 +72,12 @@ internal enum VulkanTuneOp : byte
     /// width) or the decoding kernel (its splits measured apart, as <see cref="Attention"/>'s).
     /// </summary>
     RowsAttention,
+
+    /// <summary>A product over weights kept as stored (VulkanBackend.Stored.cs): decoded in the invocations that multiply, tiled in workgroup memory, or expanded a panel at a time.</summary>
+    Stored,
+
+    /// <summary>Attention over many query rows of a cache kept in a type's blocks: the tiled kernel (at a width) or the decoding kernel.</summary>
+    StoredAttention,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>

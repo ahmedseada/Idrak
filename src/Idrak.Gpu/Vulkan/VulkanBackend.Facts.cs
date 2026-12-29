@@ -78,6 +78,12 @@ internal sealed record VulkanDeviceFacts
     /// </summary>
     public bool InfNanPreserve { get; init; }
 
+    /// <summary>Whether a shader can declare that its 32-bit floats keep subnormals (shaderDenormPreserveFloat32, Vulkan 1.2).</summary>
+    public bool DenormPreserve { get; init; }
+
+    /// <summary>Whether a shader can declare that its 32-bit floats round to nearest, ties to even (shaderRoundingModeRTEFloat32, Vulkan 1.2).</summary>
+    public bool RoundNearest { get; init; }
+
     /// <summary>Whether compute shaders have subgroup operations of every kind in <paramref name="operations"/>.</summary>
     public bool ComputeSubgroups(uint operations) => (SubgroupStages & ShaderStageCompute) != 0 && (SubgroupOperations & operations) == operations;
 
@@ -97,7 +103,7 @@ internal sealed record VulkanDeviceFacts
         }
 
         string compute = (SubgroupStages & ShaderStageCompute) != 0 ? "" : ", not in compute";
-        return $"subgroup {subgroups} [{string.Join(' ', ops)}{compute}]; {(InfNanPreserve ? "keeps" : "may drop")} ±∞ and NaN; workgroup ≤ {MaxWorkGroupInvocations} " +
+        return $"subgroup {subgroups} [{string.Join(' ', ops)}{compute}]; {(InfNanPreserve ? "keeps" : "may drop")} ±∞ and NaN, {(DenormPreserve ? "keeps" : "says nothing of")} subnormals; workgroup ≤ {MaxWorkGroupInvocations} " +
                $"({MaxWorkGroupSize.X}×{MaxWorkGroupSize.Y}×{MaxWorkGroupSize.Z}); shared {MaxSharedMemoryBytes >> 10} KiB; " +
                $"storage ≤ {MaxStorageBufferRange >> 20} MiB; allocation ≤ {MaxMemoryAllocationSize >> 20} MiB";
     }
@@ -211,6 +217,8 @@ internal sealed unsafe partial class VulkanBackend
             MaxMemoryAllocationSize = maintenance.MaxMemoryAllocationSize,
             MaxPerSetDescriptors = maintenance.MaxPerSetDescriptors,
             InfNanPreserve = hasDriver && floats.SignedZeroInfNanPreserveFloat32 != 0,
+            DenormPreserve = hasDriver && floats.DenormPreserveFloat32 != 0,
+            RoundNearest = hasDriver && floats.RoundingModeRteFloat32 != 0,
         };
         return (facts, driverText);
     }

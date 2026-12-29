@@ -1,0 +1,377 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Runtime.InteropServices;
+using Idrak.Abstraction.Devices;
+using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Generation;
+using Idrak.Gpu.Vulkan;
+
+// The Vulkan kernels made from element types' programs (VulkanBackend.Stored.cs): every way a product can run, forced, whatever
+// the device's measurement picks; values and scales a device that flushes subnormals would lose; lookup tables in the kernel
+// and in storages; attention tiled and decoding; and all of it in a recorded graph. None of it may take the host fallback.
+internal abstract partial class DesktopTests : Tests
+{
+    private static readonly (string Name, Action<Device> Run)[] VulkanStoredGroup =
+    [
+        ("vulkan stored: every way of a stored product and of its transpose (an invocation an output, tiles, panels; every lane count, depth and width) gives the float32 product's bits, for odd blocks, large tables and sub-byte types, with no host fallback", VulkanStoredWays),
+        ("vulkan stored: expanded and gathered values equal the CPU's bit for bit, subnormal values, scales and results included, with tables kept in the kernel and in storages", VulkanStoredValues),
+        ("vulkan stored: attention over a cache kept in a type's blocks, tiled and decoding, with a window and a softcap, equals the float32 cache's", VulkanStoredAttention),
+        ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
+    ];
+
+    // A table far too large for a kernel's constants, and values that are subnormal at every step.
+    private static IEnumerable<ElementType> HardTypes()
+    {
+        var large = new BlockTable(Enumerable.Range(0, 8192).Select(i => (i - 4096) * 0.37f).ToArray());
+        yield return new ElementType
+        {
+            Name = "made_up_large_table", Summary = "13-bit codes into 8,192 floats, 8 in 13 bytes", BlockSize = 8, BlockBits = 104, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(8, 13, (b, i) =>
+            {
+                var bit = i * 13;
+                var at = b.Min(bit >> 3, b.Int(10));
+                return b.Table(large, ((b.Byte(at) | (b.Byte(at + 1) << 8) | (b.Byte(at + 2) << 16)) >> (bit - (at << 3))) & 0x1FFF);
+            }),
+        };
+        yield return new ElementType
+        {
+            Name = "made_up_subnormal", Summary = "8-bit codes times a float16 scale far below the smallest normal float32", BlockSize = 4, BlockBits = 48, IsFloat = true, IsSigned = true,
+            Decoder = BlockProgram.Create(4, 6, (b, i) => b.SByte(i + 2).ToFloat() * (b.Half(0) * MathF.ScaleB(1f, -130)) + b.SByte(i + 2).ToFloat() * MathF.ScaleB(1f, -147)),
+        };
+    }
+
+    private static Storage StoredOn(Backend backend, ElementType type, byte[] bytes, int values)
+    {
+        var storage = backend.Allocate(type, values, zeroed: false);
+        var words = new byte[(bytes.Length + 3) / 4 * 4];
+        bytes.CopyTo(words, 0);
+        backend.Upload(MemoryMarshal.Cast<byte, float>(words), storage);
+        return storage;
+    }
+
+    private static Storage FloatsOn(Backend backend, float[] values)
+    {
+        var storage = backend.Allocate(values.Length, zeroed: false);
+        backend.Upload(values, storage);
+        return storage;
+    }
+
+    private static float[] Read(Backend backend, Storage storage, int count)
+    {
+        var values = new float[count];
+        backend.Download(storage, values);
+        return values;
+    }
+
+    // Rows of whole blocks, at least `least` values.
+    private static int WholeBlocks(ElementType type, int least) => (least + type.BlockSize - 1) / type.BlockSize * type.BlockSize;
+
+    private static void VulkanStoredWays(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        var random = new Random(53);
+        float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        var widths = new[] { 64, 128, 256 }.Where(w => w <= backend.Limits.MaxInvocations).ToArray();
+        var ways = new List<VulkanBackend.StoredChoice?> { null, new(VulkanBackend.StoredWay.Panels, backend.Width) };
+        foreach (int width in widths)
+        {
+            ways.AddRange(new[] { 1, 8, 64 }.Select(lanes => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, 1, 0, lanes)));
+            ways.AddRange(new[] { 16, 64 }.Select(depth => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Tile, width, 1, depth)));
+        }
+
+        var types = new[] { "q4_0", "q4_k", "iq2_xxs", "int4" }.Select(n => ElementTypes.Get(n)).Concat(MadeUpTypes()).Concat(HardTypes().Take(1));
+        long host = backend.HostCalls;
+        long? panel = VulkanBackend.StoredPanelBytes;
+        try
+        {
+            foreach (var type in types)
+            {
+                int n = 70, k = WholeBlocks(type, 150);
+                var (bytes, values) = RandomBlocks(type, n * k, random);
+                Storage weight = StoredOn(backend, type, bytes, n * k), full = FloatsOn(backend, Transposed(values, n, k));
+                foreach (int m in new[] { 1, 40 })
+                {
+                    float[] xs = Floats(m * k), gs = Floats(m * n), start = Floats(m * k);
+                    Storage x = FloatsOn(backend, xs), g = FloatsOn(backend, gs), y = backend.Allocate(m * n, zeroed: false), dx = FloatsOn(backend, start);
+                    backend.MatMul(x, full, y, m, n, k, false, false, 0f);
+                    backend.BatchedMatMul(g, full, dx, 1, m, k, n, false, true, 1f);
+                    float[] forward = Read(backend, y, m * n), back = Read(backend, dx, m * k);
+                    foreach (var way in ways)
+                    {
+                        VulkanBackend.StoredProduct = way;
+                        VulkanBackend.StoredPanelBytes = way is null ? panel : 64 << 10;       // panels of a part of the outputs
+                        backend.StoredMatMul(x, weight, null, null, y, m, n, k, default);
+                        Check(SameFloats(forward, Read(backend, y, m * n), out int at), $"{type} on {device}, {m} rows, {way}: output {at}");
+                        backend.Upload(start, dx);
+                        backend.StoredMatMulTransposed(g, weight, null, null, dx, m, n, k, default);
+                        Check(SameFloats(back, Read(backend, dx, m * k), out at), $"{type} on {device}, {m} rows, {way}: transposed output {at}");
+                    }
+
+                    VulkanBackend.StoredProduct = null;
+                    foreach (var storage in new[] { x, g, y, dx })
+                    {
+                        storage.Release();
+                    }
+                }
+
+                weight.Release();
+                full.Release();
+            }
+        }
+        finally
+        {
+            VulkanBackend.StoredProduct = null;
+            VulkanBackend.StoredPanelBytes = panel;
+        }
+
+        Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    private static void VulkanStoredValues(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        var random = new Random(59);
+        var cpu = CpuBackend.Instance;
+        long host = backend.HostCalls;
+        int? inline = VulkanBackend.StoredTableEntries;
+        ElementType[] scaled = [ElementType.Int8, ElementType.Int4, ElementType.Float8E4M3, ElementType.Float8E5M2];
+        try
+        {
+            foreach (var type in ElementTypes.All.Where(t => t.Decoder is not null).Concat(MadeUpTypes()).Concat(HardTypes()))
+            {
+                int n = 9, k = WholeBlocks(type, 64);
+                var (bytes, _) = RandomBlocks(type, n * k, random);
+                var forms = new List<(StoredScales Layout, float[]? Scales, float[]? Zeros)> { (default, null, null) };
+                if (scaled.Contains(type))
+                {
+                    // Scales from 2^-150 to 2^-120: products that are subnormal, tied or lost.
+                    float[] Scales(int count) => Enumerable.Range(0, count).Select(_ => MathF.ScaleB(1 + random.NextSingle(), random.Next(-150, -120))).ToArray();
+                    forms.Add((new StoredScales(n, k, 1), Scales(1), null));
+                    forms.Add((new StoredScales(1, k, 1), Scales(n), Enumerable.Range(0, n).Select(_ => (float)random.Next(-5, 5)).ToArray()));
+                    forms.Add((new StoredScales(3, k / 4, 4), Scales(12), null));
+                }
+
+                foreach (int? entries in new int?[] { null, 0 })
+                {
+                    VulkanBackend.StoredTableEntries = entries ?? inline;
+                    foreach (var (layout, scales, zeros) in forms)
+                    {
+                        int[] picks = [8, 0, 3, 3, 5];
+                        (float[], float[]) Run(Backend on)
+                        {
+                            var weight = StoredOn(on, type, bytes, n * k);
+                            Storage? s = scales is null ? null : FloatsOn(on, scales), z = zeros is null ? null : FloatsOn(on, zeros);
+                            Storage w = on.Allocate(n * k, zeroed: false), y = on.Allocate(picks.Length * k, zeroed: false);
+                            using var ids = Tensor.Indices(picks, on == cpu ? Device.Cpu : device);
+                            on.ExpandStored(weight, s, z, w, n, k, layout);
+                            on.StoredGather(weight, s, z, ids.Storage, y, picks.Length, k, n, layout);
+                            var results = (Read(on, w, n * k), Read(on, y, picks.Length * k));
+                            foreach (var storage in new[] { weight, s, z, w, y })
+                            {
+                                storage?.Release();
+                            }
+
+                            return results;
+                        }
+
+                        var (expected, given) = (Run(cpu), Run(backend));
+                        Check(SameFloats(expected.Item1, given.Item1, out int at), $"{type} on {device}, {layout}, tables {entries}: expanded value {at} is {given.Item1[Math.Min(at, n * k - 1)]:g9}, not {expected.Item1[Math.Min(at, n * k - 1)]:g9}");
+                        Check(SameFloats(expected.Item2, given.Item2, out at), $"{type} on {device}, {layout}, tables {entries}: gathered value {at}");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            VulkanBackend.StoredTableEntries = inline;
+        }
+
+        Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    private static void VulkanStoredAttention(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        var random = new Random(61);
+        float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        const int Heads = 3, Capacity = 70, Steps = 50;
+        long host = backend.HostCalls;
+        try
+        {
+            var half = new ElementType
+            {
+                Name = "made_up_half", Summary = "a float16 described both ways", BlockBits = 16, IsFloat = true, IsSigned = true,
+                Decoder = BlockProgram.Create(1, 2, (b, i) => b.Half(0)),
+                Encoder = BlockProgram.CreateEncoder(1, 2, b => [b.Value(0).ToHalf()]),
+            };
+            foreach (var type in new[] { TinyScaled(), half })
+            {
+                foreach (int dim in new[] { 16, 20 })
+                {
+                    int words = type.RowWords(dim), rows = Heads * Capacity;
+                    Storage keys = backend.Allocate(rows * words, zeroed: true), values = backend.Allocate(rows * words, zeroed: true);
+                    Storage fk = backend.Allocate(rows * dim, zeroed: false), fv = backend.Allocate(rows * dim, zeroed: false);
+                    Storage start = FloatsOn(backend, [0f]);
+                    foreach (var (cache, floats) in new[] { (keys, fk), (values, fv) })
+                    {
+                        var source = FloatsOn(backend, Floats(Heads * Steps * dim));
+                        backend.KeyValueWriteStored(source, cache, start, Heads, Steps, Capacity, dim, type);
+                        backend.KeyValueExpandStored(cache, floats, rows, dim, type);
+                        source.Release();
+                    }
+
+                    foreach (var variant in new[] { default, new AttentionVariant(9, 0f), new AttentionVariant(0, 2.5f), new AttentionVariant(9, 2.5f) })
+                    {
+                        // The queries' own positions are the cache's last ones: a prompt of Steps rows, all of it cached.
+                        var q = FloatsOn(backend, Floats(Heads * Steps * dim));
+                        Storage a = backend.Allocate(Heads * Steps * dim, zeroed: false), b = backend.Allocate(Heads * Steps * dim, zeroed: false);
+                        VulkanBackend.TiledAttentionKernel = null;
+                        backend.AttentionDecode(q, fk, fv, start, a, Heads, Steps, Steps, Capacity, dim, 0.25f, variant);
+                        float[] expected = Read(backend, a, Heads * Steps * dim);
+                        foreach (bool? tiled in new bool?[] { null, true, false })
+                        {
+                            VulkanBackend.TiledAttentionKernel = tiled;
+                            backend.AttentionStored(q, keys, values, start, b, Heads, Steps, Steps, Capacity, dim, 0.25f, true, type, variant);
+                            float[] given = Read(backend, b, Heads * Steps * dim);
+                            int bad = Enumerable.Range(0, given.Length).FirstOrDefault(i => !(MathF.Abs(given[i] - expected[i]) <= 2e-5f), -1);
+                            Check(bad < 0, $"{type} on {device}, dim {dim}, {variant}, tiled {tiled}: value {bad} is {given[Math.Max(bad, 0)]}, not {expected[Math.Max(bad, 0)]}");
+                        }
+
+                        foreach (var storage in new[] { q, a, b })
+                        {
+                            storage.Release();
+                        }
+                    }
+
+                    foreach (var storage in new[] { keys, values, fk, fv, start })
+                    {
+                        storage.Release();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            VulkanBackend.TiledAttentionKernel = null;
+        }
+
+        Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+
+    private static void VulkanStoredGraph(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend || !backend.SupportsGraphs)
+        {
+            return;
+        }
+
+        var random = new Random(67);
+        float[] Floats(int count) => Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1).ToArray();
+        var capture = (IGraphCaptureBackend)backend;
+        long host = backend.HostCalls;
+        const int M = 3, N = 24, Heads = 2, Capacity = 12, Dim = 16;
+        foreach (var type in new[] { ElementTypes.Get("iq2_xxs"), HardTypes().First() })
+        {
+            var cached = TinyScaled();
+            int k = WholeBlocks(type, 64), words = cached.RowWords(Dim);
+            var (bytes, values) = RandomBlocks(type, N * k, random);
+            Storage weight = StoredOn(backend, type, bytes, N * k), full = FloatsOn(backend, Transposed(values, N, k));
+            Storage x = FloatsOn(backend, Floats(M * k)), source = FloatsOn(backend, Floats(Heads * Dim)), position = FloatsOn(backend, [0f]);
+            Storage[] outputs = [backend.Allocate(M * N, zeroed: false), backend.Allocate(M * k, zeroed: true), backend.Allocate(2 * k, zeroed: false), backend.Allocate(Heads * Dim, zeroed: false),
+                backend.Allocate(M * N, zeroed: false), backend.Allocate(M * k, zeroed: true)];
+            var cache = backend.Allocate(Heads * Capacity * words, zeroed: true);
+            using var ids = Tensor.Indices([N - 1, 2], device);
+            void Step()
+            {
+                // Scratch the recording frees before the first use of a kernel's tables: a table must not be carved from it.
+                var scratch = backend.Allocate(8192, zeroed: true);
+                backend.Affine(scratch, scratch, 8192, 1f, 1f);
+                scratch.Release();
+                backend.StoredMatMul(x, weight, null, null, outputs[0], M, N, k, default);
+                backend.StoredMatMulTransposed(outputs[0], weight, null, null, outputs[1], M, N, k, default);
+                backend.StoredGather(weight, null, null, ids.Storage, outputs[2], 2, k, N, default);
+                backend.KeyValueWriteStored(source, cache, position, Heads, 1, Capacity, Dim, cached);
+                backend.AttentionStored(source, cache, cache, position, outputs[3], Heads, 1, 1, Capacity, Dim, 0.25f, false, cached);
+                backend.MatMul(x, full, outputs[4], M, N, k, false, false, 0f);
+                backend.BatchedMatMul(outputs[4], full, outputs[5], 1, M, k, N, false, true, 1f);
+            }
+
+            IntPtr graph, handle;
+            List<Storage> owned;
+            capture.BeginCapture();
+            try
+            {
+                Step();
+                (graph, handle, owned) = capture.EndCapture();
+            }
+            catch
+            {
+                capture.AbortCapture().ForEach(s => s.Release());
+                throw;
+            }
+
+            for (int round = 0; round < 3; round++)
+            {
+                backend.Upload(Floats(M * k), x);
+                backend.Upload(Floats(Heads * Dim), source);
+                backend.Upload([(float)round], position);
+                var results = new float[2][][];
+                for (int run = 0; run < 2; run++)
+                {
+                    backend.Fill(outputs[1], M * k, 0f);
+                    backend.Fill(outputs[5], M * k, 0f);
+                    if (run == 0)
+                    {
+                        capture.ReplayGraph(graph);
+                    }
+                    else
+                    {
+                        Step();
+                    }
+
+                    results[run] = [.. outputs.Select(o => Read(backend, o, o.Length))];
+                }
+
+                // A product's bits are the float32 product's of the same run. (A recording measures nothing, so a shape it is
+                // the first to see takes the formula's kernel, whose sums a direct run's measured one may round otherwise.)
+                for (int run = 0; run < 2; run++)
+                {
+                    string how = run == 0 ? "replayed" : "directly";
+                    Check(SameFloats(results[run][4], results[run][0], out int at), $"{type} on {device}, round {round}, {how}: output {at}");
+                    Check(SameFloats(results[run][5], results[run][1], out at), $"{type} on {device}, round {round}, {how}: transposed output {at}");
+                }
+
+                for (int o = 0; o < 4; o++)
+                {
+                    float[] replayed = results[0][o], direct = results[1][o];
+                    float most = direct.Max(MathF.Abs);
+                    int bad = Enumerable.Range(0, direct.Length).FirstOrDefault(i => !(MathF.Abs(direct[i] - replayed[i]) <= 1e-5f * most), -1);
+                    Check(bad < 0, $"{type} on {device}, round {round}: output {o} differs at {bad}: {replayed[Math.Max(bad, 0)]}, directly {direct[Math.Max(bad, 0)]}");
+                }
+            }
+
+            backend.Synchronize();
+            capture.DestroyGraph(graph, handle);
+            owned.ForEach(s => s.Release());
+            foreach (var storage in outputs.Concat([weight, full, x, source, position, cache]))
+            {
+                storage.Release();
+            }
+        }
+
+        Check(backend.HostCalls == host, $"{device}: {backend.HostCalls - host} operations took the host fallback");
+    }
+}

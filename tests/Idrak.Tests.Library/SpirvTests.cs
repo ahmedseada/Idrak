@@ -18,7 +18,59 @@ internal abstract partial class Tests
         ("spirv: every Vulkan kernel builds at every workgroup width, with and without subgroup reductions, keeps the contract and passes spirv-val (when installed)", SpirvKernelsValidate),
         ("spirv: the cooperative-matrix products (float32, int8, int4, bfloat16; every matrix shape they take; several widths; emulated too) keep the contract and pass spirv-val (when installed)", SpirvCoopKernelsValidate),
         ("spirv: the reduced-precision cooperative-matrix products (16-bit float and bfloat16 operands; every format and matrix shape; several widths; emulated too) keep the contract, do one product per step and pass spirv-val (when installed; bfloat16 when it knows SPV_KHR_bfloat16)", SpirvMixedCoopKernelsValidate),
+        ("spirv: the kernels made from element types' programs (every form, scales, tables inside and bound, several widths, on a device that keeps subnormals and on one that flushes them) keep the contract and pass spirv-val (when installed)", SpirvStoredKernelsValidate),
     ];
+
+    internal static void SpirvStoredKernelsValidate(Device device)
+    {
+        _ = device;
+        var table = new Idrak.Abstraction.BlockTable(Enumerable.Range(0, 300).Select(i => i * 0.3f).ToArray());
+        var programs = new[]
+        {
+            Idrak.Abstraction.BlockProgram.Create(32, 18, (b, i) => (((b.Byte((i >> 1) + 2) >> ((i & 1) << 2)) & 15) - 8).ToFloat() * b.Half(0)),
+            Idrak.Abstraction.BlockProgram.Create(3, 7, (b, i) => b.UInt16((i << 1) + 1).SignExtend(16).ToFloat() * (((b.Byte(0) & 31) + 100) << 23).AsFloat()),
+            Idrak.Abstraction.BlockProgram.Create(4, 5, (b, i) => b.Table(table, b.Byte(i) + b.Byte(4)) / b.Half(0)),
+        };
+        var encoder = Idrak.Abstraction.BlockProgram.CreateEncoder(1, 2, b => [b.Value(0).ToHalf()]);
+        var kernels = new List<(VulkanKernels.StoredSpec Spec, SpirvKernel Kernel, int Tables)>();
+        foreach (int width in new[] { VulkanKernels.MinWidth, 128, 1024 })
+        {
+            foreach (var (declare, flushes, inline) in new[] { (true, false, 1024), (false, false, 0), (false, true, 64) })
+            {
+                foreach (var form in Enum.GetValues<VulkanKernels.StoredForm>())
+                {
+                    bool tile = form is VulkanKernels.StoredForm.Tile or VulkanKernels.StoredForm.TransposedTile;
+                    bool cache = form is VulkanKernels.StoredForm.CacheExpand or VulkanKernels.StoredForm.CacheWrite;
+                    var scales = cache ? [VulkanKernels.StoredScaleForm.None] : Enum.GetValues<VulkanKernels.StoredScaleForm>();
+                    foreach (var scale in scales)
+                    {
+                        var spec = new VulkanKernels.StoredSpec(form, width, form == VulkanKernels.StoredForm.CacheWrite ? 0 : 1, tile ? 16 : 0, scale,
+                            scale != VulkanKernels.StoredScaleForm.None, inline, declare, flushes);
+                        foreach (var program in form == VulkanKernels.StoredForm.CacheWrite ? [encoder] : programs)
+                        {
+                            var made = VulkanKernels.Stored(spec, program);
+                            kernels.Add((spec, made.Kernel, made.Tables.Length));
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (var (spec, kernel, tables) in kernels)
+        {
+            Check(kernel.Words.Length > 5 && kernel.Words[0] == 0x07230203 && kernel.Words[1] == SpirvModule.Version, $"{kernel.Name}: bad header");
+            Check(kernel.PushBytes is >= 0 and <= 128 && kernel.PushBytes % 4 == 0, $"{kernel.Name}: {kernel.PushBytes} push-constant bytes");
+            Check(kernel.Bindings == kernel.BindingNames.Length && kernel.Bindings is > 0 and <= 8 && kernel.BindingNames.Contains("tables") == tables > 0,
+                $"{kernel.Name}: bindings {string.Join(", ", kernel.BindingNames)}, {tables} table entries");
+            Check(kernel.LocalSize > 0 && kernel.LocalSize <= spec.Width, $"{kernel.Name}: local size {kernel.LocalSize} at width {spec.Width}");
+
+            // DenormPreserve and RoundingModeRTE (capabilities 4464 and 4467) declared together, once, where the spec asks for them.
+            int expected = spec.Declare ? 1 : 0;
+            Check(CountInstructions(kernel.Words, 17, 4464) == expected && CountInstructions(kernel.Words, 17, 4467) == expected, $"{kernel.Name}: float modes");
+        }
+
+        ValidateWithSpirvVal(kernels.Select((e, i) => (e.Kernel, $"{e.Kernel.Name}_{i}.spv")).ToList());
+    }
 
     internal static void SpirvMixedCoopKernelsValidate(Device device)
     {

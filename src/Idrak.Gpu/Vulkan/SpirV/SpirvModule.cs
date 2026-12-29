@@ -29,6 +29,7 @@ internal sealed class SpirvModule
     private readonly List<uint> _interface = [];
     private readonly SortedSet<uint> _capabilities = [];
     private readonly SortedSet<string> _extensions = new(StringComparer.Ordinal);
+    private readonly SortedSet<uint> _floatModes = [];                   // SPV_KHR_float_controls' execution modes, for 32-bit floats
     private uint _next = 1;
     private bool _terminated;
 
@@ -60,6 +61,19 @@ internal sealed class SpirvModule
 
     /// <summary>Declares a SPIR-V extension ("SPV_KHR_cooperative_matrix"), once.</summary>
     public void Extension(string name) => _extensions.Add(name);
+
+    /// <summary>
+    /// Declares a SPV_KHR_float_controls execution mode for 32-bit floats (4459 DenormPreserve, 4462 RoundingModeRTE), with the
+    /// capability it needs, for a device that reports it.
+    /// </summary>
+    public void FloatMode(uint mode, uint capability)
+    {
+        _floatModes.Add(mode);
+        Capability(capability);
+        Extension(FloatControls);
+    }
+
+    private const string FloatControls = "SPV_KHR_float_controls";
 
     // ------------------------------------------------------------------ types
 
@@ -156,6 +170,9 @@ internal sealed class SpirvModule
     public uint ConstantComposite(uint type, uint constituent) =>
         Type($"composite:{type}:{constituent}", () => Emit(_globals, SpirvOp.ConstantComposite, type, Id(), constituent));
 
+    /// <summary>A constant array of <paramref name="type"/> (<see cref="TypeArray"/>) holding these constants (a lookup table).</summary>
+    public uint ConstantArray(uint type, uint[] constituents) => Emit(_globals, SpirvOp.ConstantComposite, [type, Id(), .. constituents]);
+
     public uint ConstantBool(bool value) => Type(value ? "true" : "false",
         () => Emit(_globals, value ? SpirvOp.ConstantTrue : SpirvOp.ConstantFalse, TypeBool(), Id()));
 
@@ -191,6 +208,9 @@ internal sealed class SpirvModule
 
     /// <summary>A Function-storage variable, declared in the first block as SPIR-V requires.</summary>
     public uint LocalVariable(uint pointerType) => Emit(_variables, SpirvOp.Variable, pointerType, Id(), (uint)StorageClass.Function);
+
+    /// <summary>A Function-storage variable that starts as the constant <paramref name="initial"/> and is only read (a lookup table).</summary>
+    public uint LocalConstant(uint pointerType, uint initial) => Emit(_variables, SpirvOp.Variable, pointerType, Id(), (uint)StorageClass.Function, initial);
 
     /// <summary>
     /// An instruction with a result placed at the start of the first block (after the variables), so its value dominates
@@ -272,6 +292,11 @@ internal sealed class SpirvModule
         Emit(words, SpirvOp.MemoryModel, 0, 1);                          // Logical, GLSL450
         Emit(words, SpirvOp.EntryPoint, [5, Function, .. Text("main"), .. _interface]);   // GLCompute
         Emit(words, SpirvOp.ExecutionMode, Function, 17, localX, localY, localZ);         // LocalSize
+        foreach (uint mode in _floatModes)
+        {
+            Emit(words, SpirvOp.ExecutionMode, Function, mode, 32);
+        }
+
         words.AddRange(_debug);
         words.AddRange(_annotations);
         words.AddRange(_globals);
@@ -308,6 +333,8 @@ internal sealed class SpirvModule
     {
         const uint Preserve = 4461, PreserveCapability = 4466;
         int capabilitiesEnd = -1, extensionsEnd = -1, modeEnd = -1;
+        bool declared = false;                                           // the extension, by a module with another of its modes
+        uint[] name = Text(FloatControls);
         uint entry = 0;
         for (int i = 5; i < words.Length;)
         {
@@ -325,6 +352,7 @@ internal sealed class SpirvModule
             else if (op == SpirvOp.Extension)
             {
                 extensionsEnd = i + length;
+                declared |= words.AsSpan(i + 1, length - 1).SequenceEqual(name);
             }
             else if (op == SpirvOp.EntryPoint)
             {
@@ -354,7 +382,11 @@ internal sealed class SpirvModule
 
         var result = new List<uint>(words.Length + 16);
         var extension = new List<uint>();
-        Emit(extension, SpirvOp.Extension, Text("SPV_KHR_float_controls"));
+        if (!declared)
+        {
+            Emit(extension, SpirvOp.Extension, name);
+        }
+
         int extensionAt = Math.Max(extensionsEnd, capabilitiesEnd);
         for (int i = 0; i < words.Length; i++)
         {

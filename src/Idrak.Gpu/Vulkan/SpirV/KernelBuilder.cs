@@ -361,6 +361,52 @@ internal sealed partial class KernelBuilder
         return product;
     }
 
+    /// <summary>a − b rounded on its own (NoContraction), as <see cref="AddRounded"/>.</summary>
+    public Val SubRounded(Val a, Val b)
+    {
+        Expect(a, ScalarKind.Float);
+        var difference = a - b;
+        _m.Decorate(difference.Id, Decoration.NoContraction);
+        return difference;
+    }
+
+    /// <summary>a / b, never turned into a multiplication another operation takes in (NoContraction).</summary>
+    public Val DivRounded(Val a, Val b)
+    {
+        Expect(a, ScalarKind.Float);
+        var quotient = a / b;
+        _m.Decorate(quotient.Id, Decoration.NoContraction);
+        return quotient;
+    }
+
+    /// <summary>
+    /// A lookup table of constants inside the kernel (a function variable the compiler keeps with the code's constants), of
+    /// ints or, <paramref name="floats"/>, of floats given by their bits.
+    /// </summary>
+    public ConstantTable Constants(ReadOnlySpan<int> words, bool floats)
+    {
+        var kind = floats ? ScalarKind.Float : ScalarKind.Int;
+        uint element = TypeOf(kind), array = _m.TypeArray(element, (uint)words.Length);
+        var entries = new uint[words.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            entries[i] = _m.Constant(element, unchecked((uint)words[i]));
+        }
+
+        return new ConstantTable(this, _m.LocalConstant(_m.TypePointer(StorageClass.Function, array), _m.ConstantArray(array, entries)), kind);
+    }
+
+    /// <summary>
+    /// Declares that 32-bit floats keep their subnormals and round to nearest, ties to even, in this kernel: only for a device
+    /// that reports it takes both. One that takes the rounding alone gains nothing by it (what its floats do is asked by a
+    /// kernel instead), and a driver seen to report only that one ended the process on any division in a kernel declaring it.
+    /// </summary>
+    public void KeepFloats()
+    {
+        _m.FloatMode(4459, 4464);                                          // DenormPreserve
+        _m.FloatMode(4462, 4467);                                          // RoundingModeRTE
+    }
+
     /// <summary>The index of the highest set bit of an integer (-1 for 0).</summary>
     public Val FindMsb(Val x) => Ext(Glsl.FindUMsb, x);
 
@@ -941,4 +987,19 @@ internal sealed class SharedArray(KernelBuilder builder, uint variable, int leng
 
     /// <summary>A pointer to element <paramref name="index"/> (where a cooperative matrix is stored).</summary>
     internal uint Pointer(Val index) => builder.SharedElement(variable, index, storage);
+}
+
+/// <summary>A table of constants inside a kernel (<see cref="KernelBuilder.Constants"/>), read at an index known at run time.</summary>
+internal sealed class ConstantTable(KernelBuilder builder, uint variable, ScalarKind kind)
+{
+    /// <summary>The entry at <paramref name="index"/> (within the table).</summary>
+    public Val this[Val index]
+    {
+        get
+        {
+            var m = builder.Module;
+            uint pointer = m.Value(SpirvOp.AccessChain, m.TypePointer(StorageClass.Function, builder.TypeOf(kind)), variable, index.Id);
+            return new Val(builder, m.Value(SpirvOp.Load, builder.TypeOf(kind), pointer), kind);
+        }
+    }
 }

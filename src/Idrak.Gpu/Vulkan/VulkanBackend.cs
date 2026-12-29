@@ -231,7 +231,8 @@ internal sealed unsafe partial class VulkanBackend : Backend
         TuneStorage(decided);
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
         var (native, report) = NativeTypesReported();                      // the types its products compute natively
-        Capabilities = Capabilities with { NativeTypes = native, NativeReport = report };
+        StartStored();                                                     // whether its floats are the CPU's (VulkanBackend.Stored.cs)
+        Capabilities = Capabilities with { NativeTypes = native, NativeReport = report, StoresDecodedFormats = _storesDecoded };
     }
 
     /// <summary>Whether dispatches push their descriptors (VK_KHR_push_descriptor) instead of allocating descriptor sets.</summary>
@@ -328,8 +329,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         DecodeAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.DecodeAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         TiledAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.TiledAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs: larger heads take the host fallback
-        StoresAnyFormat = false,                                           // weights kept as stored: the types it expands itself
-        StoredFormats = StoredTypes,
+        StoresAnyFormat = false,                                           // values kept as stored: every type with a decoder (StartStored)
         // Its own report: every kernel reads and writes float32 values (storage buffers of
         // float words) and sums in float32, the cooperative-matrix products too (bfloat16 or 16-bit float operands,
         // float32 accumulators).
@@ -694,7 +694,12 @@ internal sealed unsafe partial class VulkanBackend : Backend
         return s.Block ?? throw new InvalidOperationException("The storage was evicted (Backend.Evict); restore it first.");
     }
 
-    public override Storage Allocate(int length, bool zeroed)
+    public override Storage Allocate(int length, bool zeroed) => AllocateBlock(length, zeroed, kept: false);
+
+    // A storage the backend keeps: never a block a graph being recorded has freed, which every replay of it writes again.
+    private Storage AllocateKept(int length) => AllocateBlock(length, zeroed: false, kept: true);
+
+    private VulkanStorage AllocateBlock(int length, bool zeroed, bool kept)
     {
         ThrowIfDisposed();
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -704,7 +709,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         lock (_pool)
         {
             // While this thread records a graph, blocks the recording freed come first (VulkanBackend.Graphs.cs).
-            block = _capture is not null ? TakeCaptured(length) : null;
+            block = _capture is not null && !kept ? TakeCaptured(length) : null;
             block ??= TakeCached(length);
             if (block is not null)
             {

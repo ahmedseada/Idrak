@@ -3,80 +3,627 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// Weights kept in their file's format: each kernel widens a stored [n, k] weight (n rows of k values, the
-// file's order) into the float32 [k, n] weights the product reads, value for value as the CPU's ElementType conversions
-// widen them (the same products, each rounded on its own: never fused into another operation). One invocation per
-// output value, written in order. q8_0 and q4_0 blocks (32 values: a half scale d, then 32 signed bytes or 16 bytes of
-// nibbles); one-byte codes (int8, float8 E4M3 or E5M2) through a 256-entry table of their values, then (value − zero) ·
-// scale where the weight has scales.
+// Kernels over values kept as stored, made at run time from a type's block programs (BlockProgram, SpirvBlockEmitter): no
+// kernel here knows a type. Each decodes as it reads: a product decodes in the invocation that multiplies (few rows of x),
+// or a tile at a time into workgroup memory (many rows); nothing writes a whole matrix. A kernel is made for a program (its
+// signature), its lanes, the scales' form and the shape choices of StoredSpec, by the backend that runs it
+// (VulkanBackend.Stored.cs), which keeps it.
+//
+// A program's rows start on a word and hold whole blocks: row r starts at byte skip + r · rowBytes of the bound storage
+// (skip: what a window's aligned start leaves before the first row), so nothing here depends on a block's size. The lanes
+// a program gives are positions one after another from a multiple of its lanes, and every loop below visits such positions.
 internal static partial class VulkanKernels
 {
-    private static IEnumerable<(string, Func<SpirvKernel>)> StoredKernels()
+    /// <summary>The kernels made from block programs.</summary>
+    internal enum StoredForm : byte
     {
-        yield return ("stored_q8_0", () =>
-        {
-            var k = new KernelBuilder("stored_q8_0", Block);
-            var (weight, w) = (k.Buffer("weight"), k.Buffer("w"));
-            var (n, columns) = (k.PushInt("n"), k.PushInt("k"));
-            Grid(k, n * columns, i =>
-            {
-                var (p, j) = (i / n, i % n);
-                var at = j * (columns / 32 * 34) + (p >> 5) * 34;            // the block's first byte
-                var d = HalfAtByte(k, weight, at);
-                var q = SignedByteAt(k, weight, at + 2 + (p & 31));
-                w[i] = k.MulRounded(q.ToFloat(), d);
-            });
-            return k.Build();
-        });
+        /// <summary>y = x · W, an invocation per output column and block of rows of x, decoding as it adds.</summary>
+        Direct,
 
-        yield return ("stored_q4_0", () =>
-        {
-            var k = new KernelBuilder("stored_q4_0", Block);
-            var (weight, w) = (k.Buffer("weight"), k.Buffer("w"));
-            var (n, columns) = (k.PushInt("n"), k.PushInt("k"));
-            Grid(k, n * columns, i =>
-            {
-                var (p, j) = (i / n, i % n);
-                var at = j * (columns / 32 * 18) + (p >> 5) * 18;
-                var d = HalfAtByte(k, weight, at);
-                var e = p & 31;
-                var high = e >= 16;
-                var b = ByteAt(k, weight, at + 2 + k.Select(high, e - 16, e));
-                var q = k.Select(high, b.ShiftRight(k.Int(4)), b & 0xF);
-                w[i] = k.MulRounded((q - 8).ToFloat(), d);
-            });
-            return k.Build();
-        });
+        /// <summary>y = x · W, blocks of outputs, x and W staged a step of k at a time in workgroup memory.</summary>
+        Tile,
 
-        yield return ("stored_codes", () =>
-        {
-            var k = new KernelBuilder("stored_codes", Block);
-            var (weight, table, scales, zeros, w) = (k.Buffer("weight"), k.Buffer("table"), k.Buffer("scales"), k.Buffer("zeros"), k.Buffer("w"));
-            var (n, columns) = (k.PushInt("n"), k.PushInt("k"));
-            var (blockRows, blockColumns, scaleColumns) = (k.PushInt("blockRows"), k.PushInt("blockColumns"), k.PushInt("scaleColumns"));
-            var form = k.PushInt("form");                                       // 0 no scales, 1 scales, 2 scales and zero points
-            Grid(k, n * columns, i =>
-            {
-                var (p, j) = (i / n, i % n);
-                var v = table[ByteAt(k, weight, j * columns + p)];
-                k.If(form.Eq(0), () => w[i] = v);
-                k.If(form.Ne(0), () =>
-                {
-                    var s = j / k.Max(blockRows, k.Int(1)) * scaleColumns + p / k.Max(blockColumns, k.Int(1));
-                    k.If(form.Eq(1), () => w[i] = k.MulRounded(v, scales[s]));
-                    k.If(form.Eq(2), () => w[i] = k.MulRounded(k.AddRounded(v, -zeros[s]), scales[s]));
-                });
-            });
-            return k.Build();
-        });
+        /// <summary>dx += g · Wᵀ, an invocation per lanes of k and block of rows of g.</summary>
+        TransposedDirect,
+
+        /// <summary>dx += g · Wᵀ, tiled as <see cref="Tile"/>.</summary>
+        TransposedTile,
+
+        /// <summary>Rows widened to float32 as they lie, [rows, k].</summary>
+        Expand,
+
+        /// <summary>Rows widened to float32 and transposed, [k, rows].</summary>
+        ExpandTransposed,
+
+        /// <summary>Rows looked up by index.</summary>
+        Gather,
+
+        /// <summary>One expert's product over its rows.</summary>
+        Expert,
+
+        /// <summary>Float32 rows stored with a type's encoder at a cache's positions.</summary>
+        CacheWrite,
+
+        /// <summary>A cache's rows widened, without their padding.</summary>
+        CacheExpand,
     }
 
-    // The byte at byte offset `at` (an int) of a buffer of words (little-endian), 0..255.
-    private static Val ByteAt(KernelBuilder k, Buf buffer, Val at) => buffer.Int(at >> 2).ShiftRight((at & 3) * 8) & 0xFF;
+    /// <summary>How a stored weight's scales apply, as far as a kernel is made for it.</summary>
+    internal enum StoredScaleForm : byte
+    {
+        /// <summary>No scales.</summary>
+        None,
 
-    // The byte at `at` read as a signed byte.
-    private static Val SignedByteAt(KernelBuilder k, Buf buffer, Val at) => ByteAt(k, buffer, at).ShiftLeft(k.Int(24)).ShiftRight(k.Int(24));
+        /// <summary>One scale a row.</summary>
+        Row,
 
-    // The IEEE half at even byte offset `at`, widened exactly (Float16At: its word, the half by the offset's parity of halves).
-    private static Val HalfAtByte(KernelBuilder k, Buf buffer, Val at) => Float16At(k, buffer, at >> 2, at >> 1);
+        /// <summary>One scale for all of a program's lanes, which changes along the row.</summary>
+        Lanes,
+
+        /// <summary>Lanes may cross scales: one read a value.</summary>
+        Value,
+    }
+
+    /// <summary>What a kernel over stored values is made for, its programs apart.</summary>
+    /// <param name="Form">The operation.</param>
+    /// <param name="Width">Invocations a workgroup.</param>
+    /// <param name="Rows">Rows of x an invocation multiplies (<see cref="StoredForm.Direct"/>); the blocks of a cached row after the last whole group (<see cref="StoredForm.CacheWrite"/>).</param>
+    /// <param name="Depth">Rows of k staged a step (<see cref="StoredForm.Tile"/>).</param>
+    /// <param name="Scales">The scales' form.</param>
+    /// <param name="Zeros">Whether there are zero points.</param>
+    /// <param name="Inline">The largest table kept inside the kernel, in entries.</param>
+    /// <param name="Declare">Whether the kernel declares that its floats keep subnormals and round to nearest (KernelBuilder.KeepFloats).</param>
+    /// <param name="Flushes">Whether the device flushes subnormals: operations that could meet one keep it themselves.</param>
+    internal readonly record struct StoredSpec(StoredForm Form, int Width, int Rows = 1, int Depth = 0, StoredScaleForm Scales = StoredScaleForm.None, bool Zeros = false,
+        int Inline = 0, bool Declare = false, bool Flushes = false)
+    {
+        /// <summary>The kernel's name for a program: its form, the program's signature and the shape choices.</summary>
+        public string Name(BlockProgram program) =>
+            $"stored_{Form.ToString().ToLowerInvariant()}_{program.Signature[..12]}_w{Width}_r{Rows}_d{Depth}_{Scales.ToString().ToLowerInvariant()}{(Zeros ? "_zeros" : "")}";
+    }
+
+    /// <summary>A kernel over stored values and what its tables storage holds (empty: it binds none).</summary>
+    internal readonly record struct StoredKernel(SpirvKernel Kernel, int[] Tables);
+
+    /// <summary>
+    /// The kernel of <paramref name="spec"/> decoding with <paramref name="program"/> (a <see cref="StoredForm.CacheWrite"/>:
+    /// a type's encoder for one block). Not kept: the backend that runs it does.
+    /// </summary>
+    public static StoredKernel Stored(StoredSpec spec, BlockProgram program)
+    {
+        var (savedWidth, savedButterfly) = (t_width, KernelBuilder.t_butterfly);
+        (t_width, KernelBuilder.t_butterfly) = (spec.Width, 0);
+        try
+        {
+            string name = spec.Name(program);
+            return spec.Form switch
+            {
+                StoredForm.Direct => StoredDirect(name, spec, program, transposed: false),
+                StoredForm.TransposedDirect => StoredDirect(name, spec, program, transposed: true),
+                StoredForm.Tile => StoredTile(name, spec, program, transposed: false),
+                StoredForm.TransposedTile => StoredTile(name, spec, program, transposed: true),
+                StoredForm.Expand => StoredExpand(name, spec, program, transposed: false),
+                StoredForm.ExpandTransposed => StoredExpand(name, spec, program, transposed: true),
+                StoredForm.Gather => StoredGather(name, spec, program),
+                StoredForm.Expert => StoredExpert(name, spec, program),
+                StoredForm.CacheWrite => StoredCacheWrite(name, spec, program),
+                StoredForm.CacheExpand => StoredCacheExpand(name, spec, program),
+                _ => throw new ArgumentOutOfRangeException(nameof(spec), spec.Form, "No kernel of this form."),
+            };
+        }
+        finally
+        {
+            (t_width, KernelBuilder.t_butterfly) = (savedWidth, savedButterfly);
+        }
+    }
+
+    private static IEnumerable<(string, Func<SpirvKernel>)> StoredKernels()
+    {
+        // Columns first … + n of y [m, outputs] = (columns_put) or += (columns_add) part [m, n]: a product's panel put in its place.
+        foreach (string name in new[] { "columns_put", "columns_add" })
+        {
+            yield return (name, () =>
+            {
+                var k = new KernelBuilder(name, Block);
+                var (part, y) = (k.Buffer("part"), k.Buffer("y"));
+                var (m, n, first, outputs) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("first"), k.PushInt("outputs"));
+                Grid(k, m * n, i =>
+                {
+                    var o = i / n * outputs + first + i % n;
+                    y[o] = name == "columns_put" ? part[i] : k.AddRounded(y[o], part[i]);
+                });
+                return k.Build();
+            });
+        }
+    }
+
+    // Workgroup memory of a tiled stored product: a step of both operands.
+    public static int StoredTileBytes(int width, int depth) => 2 * depth * (MatPer * MatSide(width) + 1) * sizeof(float);
+
+    // Rows of stored values within a kernel: their storage, tables and scales, and the decoding of a position's lanes. Its
+    // bindings are the weight, then tables, scales and zeros where there are any (Declare), its push constants the last
+    // ones: rowBytes, skip, and with scales blockRows, blockColumns, scaleColumns (Push).
+    private sealed class StoredRows
+    {
+        private readonly KernelBuilder _k;
+        private readonly BlockProgram _program;
+        private readonly StoredScaleForm _form;
+        private readonly SpirvBlockEmitter _emitter;
+        private readonly Buf? _scales, _zeros;
+        private Val _rowBytes, _skip, _blockRows, _blockColumns, _scaleColumns;
+
+        public StoredRows(KernelBuilder k, StoredSpec spec, BlockProgram program, string name = "weight")
+        {
+            (_k, _program, _form) = (k, program, spec.Scales);
+            if (spec.Declare)
+            {
+                k.KeepFloats();
+            }
+
+            var weight = k.Buffer(name);
+            Tables = new BlockTables(k, spec.Inline, program);
+            _scales = _form == StoredScaleForm.None ? null : k.Buffer("scales");
+            _zeros = spec.Zeros ? k.Buffer("zeros") : null;
+            _emitter = new SpirvBlockEmitter(k, program, weight, Tables, spec.Flushes);
+        }
+
+        // Over a storage and tables declared by the kernel, without scales (a cache).
+        public StoredRows(KernelBuilder k, BlockProgram program, Buf cache, BlockTables tables, Val rowBytes, bool flushes)
+        {
+            (_k, _program, Tables) = (k, program, tables);
+            _emitter = new SpirvBlockEmitter(k, program, cache, tables, flushes);
+            (_rowBytes, _skip) = (rowBytes, k.UInt(0));
+        }
+
+        public BlockTables Tables { get; }
+
+        public int Lanes => _program.Lanes;
+
+        public void Push()
+        {
+            (_rowBytes, _skip) = (_k.PushUInt("rowBytes"), _k.PushUInt("skip"));
+            if (_form != StoredScaleForm.None)
+            {
+                (_blockRows, _blockColumns, _scaleColumns) = (_k.PushInt("blockRows"), _k.PushInt("blockColumns"), _k.PushInt("scaleColumns"));
+            }
+        }
+
+        // The byte row `row` of the bound storage starts at.
+        private Val Start(Val row) => _skip + row.AsUInt() * _rowBytes;
+
+        // A scale and its zero point (null: none).
+        private (Val Scale, Val? Zero) ScaleAt(Val row, Val column)
+        {
+            var group = row / _blockRows;
+            var at = _form == StoredScaleForm.Row ? group : group * _scaleColumns + column / _blockColumns;
+            return (_scales![at], _zeros is null ? null : _zeros[at]);
+        }
+
+        // Decoded values scaled: (value − zero) · scale, each operation rounded alone.
+        private Val[] Scaled(Val[] values, Val row, Val at, (Val, Val?)? ofRow)
+        {
+            if (_form == StoredScaleForm.None)
+            {
+                return values;
+            }
+
+            var shared = _form switch
+            {
+                StoredScaleForm.Row => ofRow ?? ScaleAt(row, at),
+                StoredScaleForm.Lanes => ScaleAt(row, at),
+                _ => default((Val, Val?)?),
+            };
+            if (shared is { } all)
+            {
+                return _emitter.Scale(all.Item2 is { } z ? [.. values.Select(v => _emitter.Subtract(v, z))] : values, all.Item1);
+            }
+
+            var scaled = new Val[values.Length];
+            for (int i = 0; i < scaled.Length; i++)
+            {
+                var (scale, zero) = ScaleAt(row, at + i);
+                scaled[i] = _emitter.Scale([zero is { } z ? _emitter.Subtract(values[i], z) : values[i]], scale)[0];
+            }
+
+            return scaled;
+        }
+
+        /// <summary>The values from position <paramref name="at"/> (a multiple of the lanes) of row <paramref name="row"/>, whose scales are row <paramref name="scaleRow"/>'s.</summary>
+        public Val[] At(Val row, Val scaleRow, Val at)
+        {
+            var block = at / _program.BlockValues;
+            var shared = _emitter.Block(Start(row) + block.AsUInt() * _k.UInt((uint)_program.BlockBytes));
+            return Scaled(_emitter.Values(shared, _program.Lanes == _program.BlockValues ? _k.Int(0) : at % _program.BlockValues), scaleRow, at, null);
+        }
+
+        /// <summary>
+        /// <paramref name="body"/>(position, values) for each of the first <paramref name="count"/> values of a row in turn, a
+        /// program's lanes at a time; what a block shares (its scale) is worked out once a block. Lanes past
+        /// <paramref name="count"/> in its last step are the row's own padding.
+        /// </summary>
+        public void Each(Val row, Val scaleRow, Val count, bool wholeBlocks, Action<Val, Val[]> body)
+        {
+            var start = Start(row);
+            (Val, Val?)? ofRow = _form == StoredScaleForm.Row ? ScaleAt(scaleRow, _k.Int(0)) : null;
+            int values = _program.BlockValues;
+            _k.For(_k.Int(0), wholeBlocks ? count / values : (count + (values - 1)) / values, block =>
+            {
+                var first = block * values;
+                var shared = _emitter.Block(start + block.AsUInt() * _k.UInt((uint)_program.BlockBytes));
+                if (_program.Lanes == values)
+                {
+                    body(first, Scaled(_emitter.Values(shared, _k.Int(0)), scaleRow, first, ofRow));
+                    return;
+                }
+
+                _k.For(_k.Int(0), wholeBlocks ? _k.Int(values) : _k.Min(_k.Int(values), count - first), _program.Lanes, index =>
+                    body(first + index, Scaled(_emitter.Values(shared, index), scaleRow, first + index, ofRow)));
+            });
+        }
+    }
+
+    // y[m, first + j] = x[m, k] · W's row j, for the `count` rows bound (outputs `first` on, of n): an invocation an output
+    // column, over blocks of Rows rows of x; every output one FMA chain along k from +0, as the float32 kernels'. Transposed:
+    // dx[m, k] += g[m, n] · W: an invocation a program's lanes along k, its chains over the bound rows of W in turn.
+    private static StoredKernel StoredDirect(string name, StoredSpec spec, BlockProgram program, bool transposed)
+    {
+        int rows = spec.Rows;
+        var k = new KernelBuilder(name, spec.Width);
+        var x = k.Buffer(transposed ? "g" : "x");
+        var weight = new StoredRows(k, spec, program);
+        var y = k.Buffer(transposed ? "dx" : "y");
+        var (m, n, depth, first, count) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"), k.PushInt("first"), k.PushInt("count"));
+        weight.Push();
+        int lanes = weight.Lanes, columns = transposed ? lanes : 1;
+        k.For(k.GroupY, (m + (rows - 1)) / rows, block => k.For(k.GlobalX, transposed ? depth / lanes : count, column =>
+        {
+            var sums = Enumerable.Range(0, rows * columns).Select(_ => k.Local(0f)).ToArray();
+
+            // Where each row of x starts (past m: the last row's, computed and not written).
+            var starts = Enumerable.Range(0, rows).Select(r => (rows == 1 ? block : k.Min(block * rows + r, m - 1)) * (transposed ? n : depth)).ToArray();
+            if (transposed)
+            {
+                k.For(k.Int(0), count, j =>
+                {
+                    var values = weight.At(j, first + j, column * lanes);
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var g = x[starts[r] + first + j];
+                        for (int i = 0; i < lanes; i++)
+                        {
+                            sums[r * lanes + i].V = k.Fma(g, values[i], sums[r * lanes + i].V);
+                        }
+                    }
+                });
+            }
+            else
+            {
+                weight.Each(column, first + column, depth, wholeBlocks: true, (at, values) =>
+                {
+                    var inputs = starts.Select(s =>
+                    {
+                        var from = s + at;
+                        return values.Select((_, i) => x[from + i]).ToArray();
+                    }).ToArray();
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var sum = sums[r].V;
+                        for (int i = 0; i < lanes; i++)
+                        {
+                            sum = k.Fma(inputs[r][i], values[i], sum);
+                        }
+
+                        sums[r].V = sum;
+                    }
+                });
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                int at = r;
+                void Write()
+                {
+                    for (int i = 0; i < columns; i++)
+                    {
+                        if (transposed)
+                        {
+                            var o = (block * rows + at) * depth + column * lanes + i;
+                            y[o] = k.AddRounded(y[o], sums[at * columns + i].V);
+                        }
+                        else
+                        {
+                            y[(block * rows + at) * n + first + column] = sums[at].V;
+                        }
+                    }
+                }
+
+                if (rows == 1)
+                {
+                    Write();
+                }
+                else
+                {
+                    k.If(block * rows + at < m, Write);
+                }
+            }
+        }, k.GridStrideX), k.GroupsY);
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    // The products above over blocks of T × T outputs, as batched_matmul computes them (S × S invocations, S =
+    // MatSide(width), T = 4 S, each keeping 4 × 4 outputs): a step of Depth terms at a time the workgroup stages x's T rows
+    // and the weights' T columns, each value of the weights decoded once for all T rows, then every invocation adds the
+    // step's terms in turn. Workgroup memory as batched_matmul's: rows of the step padded by one, written only between the
+    // barrier ending a step's reads and the barrier before the next step's.
+    private static StoredKernel StoredTile(string name, StoredSpec spec, BlockProgram program, bool transposed)
+    {
+        int side = MatSide(spec.Width), threads = side * side, edge = MatPer * side, stride = edge + 1, step = spec.Depth;
+        const int Unrolled = 16;                                          // terms of a step written out in a loop's body
+        var k = new KernelBuilder(name, threads);
+        var x = k.Buffer(transposed ? "g" : "x");
+        var weight = new StoredRows(k, spec, program);
+        var y = k.Buffer(transposed ? "dx" : "y");
+        var (m, n, depth, first, count) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"), k.PushInt("first"), k.PushInt("count"));
+        weight.Push();
+        int lanes = weight.Lanes;
+        var tileA = k.Shared("tileA", step * stride);
+        var tileB = k.Shared("tileB", step * stride);
+        var tid = k.LocalX;
+        var (tx, ty) = (tid % side, tid / side);
+        var (rowBase, colBase) = (k.GroupY * edge, k.GroupX * edge);
+        var (terms, cols) = transposed ? (count, depth) : (depth, count);
+        var sums = Enumerable.Range(0, MatPer * MatPer).Select(_ => k.Local(0f)).ToArray();
+        k.For(k.Int(0), terms, step, t =>
+        {
+            // x[T × step], consecutive invocations along a row.
+            k.For(tid, k.Int(edge * step), threads, l =>
+            {
+                var (r, e) = (l / step, l % step);
+                var value = k.Local(0f);
+                k.If((rowBase + r < m) & (t + e < terms), () => value.V = x[(rowBase + r) * (transposed ? n : depth) + (transposed ? first + t + e : t + e)]);
+                tileA[e * stride + r] = value.V;
+            });
+
+            // The weights [step × T], a program's lanes an invocation: along the step's terms, or (transposed) along the columns.
+            int groups = (transposed ? edge : step) / lanes;
+            k.For(tid, k.Int((transposed ? step : edge) * groups), threads, l =>
+            {
+                var (line, at) = (l / groups, l % groups * lanes);
+                var (row, position) = transposed ? (t + line, colBase + at) : (colBase + line, t + at);
+                var values = Enumerable.Range(0, lanes).Select(_ => k.Local(0f)).ToArray();
+                k.If((row < count) & (position < depth), () =>
+                {
+                    var decoded = weight.At(row, first + row, position);
+                    for (int i = 0; i < lanes; i++)
+                    {
+                        values[i].V = decoded[i];
+                    }
+                });
+                for (int i = 0; i < lanes; i++)
+                {
+                    tileB[transposed ? line * stride + at + i : (at + i) * stride + line] = values[i].V;
+                }
+            });
+
+            k.Barrier();
+            void Add(Val from, int e)
+            {
+                var a = new Val[MatPer];
+                var b = new Val[MatPer];
+                for (int i = 0; i < MatPer; i++)
+                {
+                    a[i] = tileA[from + (e * stride + side * i) + ty];
+                    b[i] = tileB[from + (e * stride + side * i) + tx];
+                }
+
+                for (int i = 0; i < sums.Length; i++)
+                {
+                    sums[i].V = k.Fma(a[i / MatPer], b[i % MatPer], sums[i].V);
+                }
+            }
+
+            k.For(k.Int(0), k.Int(step * stride), Math.Min(step, Unrolled) * stride, from =>
+            {
+                for (int e = 0; e < Math.Min(step, Unrolled); e++)
+                {
+                    Add(from, e);
+                }
+            });
+            k.Barrier();
+        });
+
+        for (int i = 0; i < sums.Length; i++)
+        {
+            var (row, col, sum) = (rowBase + ty + side * (i / MatPer), colBase + tx + side * (i % MatPer), sums[i]);
+            k.If((row < m) & (col < cols), () =>
+            {
+                var o = transposed ? row * depth + col : row * n + first + col;
+                y[o] = transposed ? k.AddRounded(y[o], sum.V) : sum.V;
+            });
+        }
+
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    // The `count` bound rows (`first` on, for their scales), values `from` on of each, widened to float32: rows `to` on of
+    // w [rows, values] as they lie, or its columns transposed (w [values, rows]). An invocation writes a program's lanes;
+    // consecutive ones write consecutive addresses either way.
+    private static StoredKernel StoredExpand(string name, StoredSpec spec, BlockProgram program, bool transposed)
+    {
+        var k = new KernelBuilder(name, spec.Width);
+        var weight = new StoredRows(k, spec, program);
+        var w = k.Buffer("w");
+        var (rows, columns, from) = (k.PushInt("rows"), k.PushInt("values"), k.PushInt("from"));
+        var (first, count, to) = (k.PushInt("first"), k.PushInt("count"), k.PushInt("to"));
+        weight.Push();
+        int lanes = weight.Lanes;
+        var groups = columns / lanes;
+        Grid(k, count * groups, i =>
+        {
+            var (row, group) = transposed ? (i % count, i / count) : (i / groups, i % groups);
+            var at = group * lanes;
+            var values = weight.At(row, first + row, from + at);
+            for (int j = 0; j < lanes; j++)
+            {
+                w[transposed ? (at + j) * rows + to + row : (to + row) * columns + at + j] = values[j];
+            }
+        });
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    // y[i, :] = row indices[i] (clamped to the table, as gather does) of the bound rows, widened; a row outside them is
+    // another window's.
+    private static StoredKernel StoredGather(string name, StoredSpec spec, BlockProgram program)
+    {
+        var k = new KernelBuilder(name, spec.Width);
+        var weight = new StoredRows(k, spec, program);
+        var (indices, y) = (k.Buffer("indices"), k.Buffer("y"));
+        var (rows, dim, vocabulary, first, count) = (k.PushInt("rows"), k.PushInt("dim"), k.PushInt("vocabulary"), k.PushInt("first"), k.PushInt("count"));
+        weight.Push();
+        int lanes = weight.Lanes;
+        var groups = dim / lanes;
+        Grid(k, rows * groups, i =>
+        {
+            var at = i % groups * lanes;
+            var index = k.Clamp(indices.Int(i / groups), k.Int(0), vocabulary - 1);
+            var row = index - first;
+            k.If((row >= 0) & (row < count), () =>
+            {
+                var values = weight.At(row, index, at);
+                for (int j = 0; j < lanes; j++)
+                {
+                    y[i * lanes + j] = values[j];
+                }
+            });
+        });
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    // One expert's product over its rows (expert_matmul over a stored weight): workgroups take blocks of ExpertRows rows from
+    // the expert's first, their invocations the outputs, each decoding its row of the weight once for the block's rows.
+    private static StoredKernel StoredExpert(string name, StoredSpec spec, BlockProgram program)
+    {
+        var k = new KernelBuilder(name, spec.Width);
+        var (x, offsets) = (k.Buffer("x"), k.Buffer("offsets"));
+        var weight = new StoredRows(k, spec, program);
+        var (bias, y) = (k.Buffer("bias"), k.Buffer("y"));
+        var (expert, depth, n, biased) = (k.PushInt("expert"), k.PushInt("k"), k.PushInt("n"), k.PushInt("biased"));
+        weight.Push();
+        var (begin, end) = (offsets.Int(expert), offsets.Int(expert + 1));
+        k.For(k.GroupX, (end - begin + (ExpertRows - 1)) / ExpertRows, block => k.For(k.LocalX, n, spec.Width, j =>
+        {
+            var row = begin + block * ExpertRows;
+            var starts = Enumerable.Range(0, ExpertRows).Select(r => k.Min(row + r, end - 1) * depth).ToArray();
+            var sums = starts.Select(_ => k.Local(0f)).ToArray();
+            weight.Each(j, j, depth, wholeBlocks: true, (at, values) =>
+            {
+                for (int r = 0; r < ExpertRows; r++)
+                {
+                    var from = starts[r] + at;
+                    var sum = sums[r].V;
+                    for (int i = 0; i < values.Length; i++)
+                    {
+                        sum = k.Fma(x[from + i], values[i], sum);
+                    }
+
+                    sums[r].V = sum;
+                }
+            });
+            for (int r = 0; r < ExpertRows; r++)
+            {
+                var (at, sum) = (row + r, sums[r]);
+                k.If(at < end, () =>
+                {
+                    k.If(biased.Ne(0), () => sum.V = k.AddRounded(sum.V, bias[j]));
+                    y[at * n + j] = sum.V;
+                });
+            }
+        }), k.GroupsX);
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
+
+    /// <summary>The fewest blocks of <paramref name="bytes"/> bytes that end on a word: what one invocation of a cache's write stores.</summary>
+    public static int StoredWriteBlocks(int bytes) => (bytes & 3) switch { 0 => 1, 2 => 2, _ => 4 };
+
+    // source [heads · steps, dim] stored with a type's encoder at positions position[0] + step of cache [heads, capacity,
+    // words]: an invocation stores the fewest blocks that end on a word (two write no word together), and one a row the blocks
+    // after the last whole group (spec.Rows, 0: none). Values past dim are zeros.
+    private static StoredKernel StoredCacheWrite(string name, StoredSpec spec, BlockProgram encoder)
+    {
+        int group = StoredWriteBlocks(encoder.BlockBytes);
+        var whole = encoder.Join(group);
+        var rest = spec.Rows > 0 ? encoder.Join(spec.Rows) : null;
+        var k = new KernelBuilder(name, spec.Width);
+        if (spec.Declare)
+        {
+            k.KeepFloats();
+        }
+
+        var source = k.Buffer("source");
+        var tables = rest is null ? new BlockTables(k, spec.Inline, whole) : new BlockTables(k, spec.Inline, whole, rest);
+        var (cache, position) = (k.Buffer("cache"), k.Buffer("position"));
+        var (heads, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
+        var (words, groups) = (k.PushInt("words"), k.PushInt("groups"));   // a cached row's words, and its whole groups
+        var start = position[k.Int(0)].ToInt();
+        var each = rest is null ? groups : groups + 1;
+        Grid(k, heads * steps * each, i =>
+        {
+            var (row, part) = (i / each, i % each);
+            var from = part * whole.BlockValues;
+            var to = (row / steps * capacity + start + row % steps) * words + part * (whole.BlockBytes / 4);
+            void Store(BlockProgram program)
+            {
+                var emitter = new SpirvBlockEmitter(k, program, null, tables, spec.Flushes, index =>
+                {
+                    var at = from + index;
+                    return k.Select(at < dim, source[row * dim + k.Min(at, dim - 1)], k.Float(0f));
+                });
+                var stored = emitter.Values(emitter.Block(k.UInt(0)), k.Int(0));
+                for (int w = 0; w < stored.Length; w++)
+                {
+                    cache[to + w] = stored[w].AsFloat();
+                }
+            }
+
+            if (rest is null)
+            {
+                Store(whole);
+            }
+            else
+            {
+                k.If(part < groups, () => Store(whole), () => Store(rest));
+            }
+        });
+        return new StoredKernel(k.Build(), tables.Words);
+    }
+
+    // y [rows, dim] = the first dim values of the cache's rows.
+    private static StoredKernel StoredCacheExpand(string name, StoredSpec spec, BlockProgram program)
+    {
+        var k = new KernelBuilder(name, spec.Width);
+        var weight = new StoredRows(k, spec, program, "cache");
+        var y = k.Buffer("y");
+        var (rows, dim) = (k.PushInt("rows"), k.PushInt("dim"));
+        weight.Push();
+        int lanes = weight.Lanes;
+        var groups = (dim + (lanes - 1)) / lanes;
+        Grid(k, rows * groups, i =>
+        {
+            var (row, at) = (i / groups, i % groups * lanes);
+            var values = weight.At(row, row, at);
+            for (int j = 0; j < lanes; j++)
+            {
+                int lane = j;
+                if (lane == 0)
+                {
+                    y[row * dim + at] = values[0];
+                }
+                else
+                {
+                    k.If(at + lane < dim, () => y[row * dim + at + lane] = values[lane]);
+                }
+            }
+        });
+        return new StoredKernel(k.Build(), weight.Tables.Words);
+    }
 }
