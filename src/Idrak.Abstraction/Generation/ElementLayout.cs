@@ -11,7 +11,8 @@ namespace Idrak.Abstraction.Generation;
 /// <see cref="KeyValueLayouts"/> gives for a type's name no format is registered under. A cached row is whole blocks of the
 /// type from a whole word (<see cref="ElementType.RowWords"/>, the head's values then zeros), written with the type's encoder
 /// and read by attention with its decoder, both on the device where it makes kernels from them
-/// (<see cref="BackendCapabilities.StoresDecodedFormats"/>); elsewhere the operations run on the host, counted. Only the
+/// (<see cref="BackendCapabilities.StoresDecodedFormats"/>); elsewhere, and for a type only the CPU writes, the operations run
+/// on the host, counted. Only the
 /// filled positions are read. It does what the built-in bfloat16 format does: sliding windows and soft-capped scores, rows
 /// of different lengths, prefixes, and recorded steps where the device runs it itself. Two differences:
 /// <para>
@@ -31,9 +32,13 @@ internal sealed class ElementLayout(ElementType keyType, ElementType valueType) 
     /// <exception cref="NotSupportedException">A type cannot be read or written; the message names it and the missing part.</exception>
     public static ElementLayout Of(ElementType keys, ElementType? values = null)
     {
-        var stored = TypeUses.For(keys, Use);
-        return new(stored, values is null ? stored : TypeUses.For(values, Use));
+        var stored = Stored(keys);
+        return new(stored, values is null ? stored : Stored(values));
     }
+
+    /// <summary>The type a cache named <paramref name="type"/> is kept in: the same, or a plain integer type's scaled form.</summary>
+    /// <exception cref="NotSupportedException">It cannot be read or written; the message names it and the missing part.</exception>
+    public static ElementType Stored(ElementType type) => TypeUses.For(type, Use);
 
     private bool OneType => ReferenceEquals(keyType, valueType);
 

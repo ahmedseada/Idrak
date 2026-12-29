@@ -36,8 +36,9 @@ public sealed record SafeTensorDType(string Name, ElementType Type, SafeTensorUs
 /// <summary>
 /// The dtypes safetensors files are read and written with, by the name in the file's header. Idrak registers the weights'
 /// F32, F16, BF16, F8_E4M3 and F8_E5M2, I8 (a weight with a scale beside it) and the buffers' I64, I32, I16, U64, U32, U16,
-/// U8 and BOOL; add others with <see cref="Register"/>. One registration is enough for a type of one's own: its tensors
-/// then read as float32 through the type's decoder, stay as stored (or are mapped in place) on a device that multiplies
+/// U8 and BOOL; add others with <see cref="Register"/>. Any other element type registered in <see cref="ElementTypes"/> (the
+/// GGUF block formats among them) needs no registration here: its dtype is its own name in upper case (Q4_K). One
+/// registration is enough for a type of one's own: its tensors then read as float32 through the type's decoder, stay as stored (or are mapped in place) on a device that multiplies
 /// them when their rows are whole blocks, and a model is saved in it when the type has an encoder
 /// (<see cref="SafeTensorsWriter"/>, <see cref="PretrainedModel.SaveHuggingFace(string, ElementType, SafeTensorType, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/>).
 /// The header's shape is the tensor's own (values, not bytes or blocks), and its bytes are <see cref="ElementType.ByteCount"/> of it.
@@ -104,16 +105,22 @@ public static class SafeTensorTypes
     /// <summary>The registered dtypes, in the order of <see cref="Names"/>.</summary>
     public static IReadOnlyList<SafeTensorDType> All => Table.Kinds;
 
-    /// <summary>The dtype registered as <paramref name="dtype"/>, or null.</summary>
-    public static SafeTensorDType? Find(ReadOnlySpan<char> dtype) => Table.Find(dtype);
+    /// <summary>The dtype registered as <paramref name="dtype"/>, else the one an element type of that name has (<see cref="ElementTypes"/>), or null.</summary>
+    public static SafeTensorDType? Find(ReadOnlySpan<char> dtype) =>
+        Table.Find(dtype) ?? (ElementTypes.Find(dtype) is { } type && dtype.Equals(type.Name, StringComparison.OrdinalIgnoreCase) ? OfElement(type) : null);
 
-    /// <summary>The dtype registered as <paramref name="dtype"/>.</summary>
+    /// <summary>The dtype <see cref="Find"/> gives for <paramref name="dtype"/>.</summary>
     /// <exception cref="NotRegisteredException">None is: the message names it, the registered ones and how to add one.</exception>
-    public static SafeTensorDType Get(ReadOnlySpan<char> dtype) => Table.Get(dtype);
+    public static SafeTensorDType Get(ReadOnlySpan<char> dtype) => Find(dtype) ?? Table.Get(dtype);
+
+    // The dtype of an element type nobody registered here: its name in upper case, as the format's own are written.
+    private static SafeTensorDType? OfElement(ElementType type) => type.ToFloat32 is null ? null
+        : new SafeTensorDType(type.Name.ToUpperInvariant(), type, type.IsInteger ? SafeTensorUse.ScaledWeight : SafeTensorUse.Weight);
 
     /// <summary>
     /// The dtype tensors of <paramref name="type"/> are written under: the one registered with that very type, else with a
-    /// type of its name and block (a type registered again); null when none is.
+    /// type of its name and block (a type registered again, unless their decoders are known to differ), else its own name
+    /// when it is registered in <see cref="ElementTypes"/>; null when none is.
     /// </summary>
     public static SafeTensorDType? For(ElementType type)
     {
@@ -126,13 +133,13 @@ public static class SafeTensorTypes
                 return dtype;
             }
 
-            if (named is null && dtype.Type.BlockSize == type.BlockSize && dtype.Type.BlockBits == type.BlockBits && dtype.Type.Name.Equals(type.Name, StringComparison.OrdinalIgnoreCase))
+            if (named is null && WeightEncoding.ReadsAs(type, dtype.Type))
             {
                 named = dtype;
             }
         }
 
-        return named;
+        return named ?? (ElementTypes.Find(type.Name) is { } registered && WeightEncoding.ReadsAs(type, registered) ? OfElement(type) : null);
     }
 
     /// <summary>The library's dtype <paramref name="dtype"/>, whatever an app registered over it; null when the library has none.</summary>

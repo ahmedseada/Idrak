@@ -1947,7 +1947,7 @@ public static class FineTuner
         // and reads itself; otherwise traced once, with the reason.
         private bool Recordable(ElementType? held)
         {
-            if (held is null || ReferenceEquals(held, ElementType.BFloat16)
+            if (held is null || ReferenceEquals(held, ElementType.BFloat16) && BlockWriters.For(held) is null
                 || TypeUses.Runs(held, model.Device.Backend, written: true, Idrak.Abstraction.Operations.Ops.KeyValueWriteStored, Idrak.Abstraction.Operations.Ops.KeyValueExpandStored))
             {
                 return true;

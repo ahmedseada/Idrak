@@ -44,8 +44,11 @@ public static class ActivationMemory
         return new Scope(0);
     }
 
-    /// <summary>Whether kept activations are held as bfloat16 until the backward pass on this thread (see <see cref="CompressToBFloat16"/>).</summary>
-    public static bool BFloat16 => ReferenceEquals(t_compress, ElementType.BFloat16);
+    /// <summary>
+    /// Whether kept activations are held as the library's own bfloat16 until the backward pass on this thread, which kernels of
+    /// its own write (see <see cref="CompressToBFloat16"/>); false for an app's version of it.
+    /// </summary>
+    public static bool BFloat16 => ReferenceEquals(t_compress, ElementType.BFloat16) && BlockWriters.For(ElementType.BFloat16) is null;
 
     /// <summary>The element type kept activations are held in until the backward pass on this thread (<see cref="CompressTo"/>), or null for their own values.</summary>
     public static ElementType? StoredType => t_compress;
@@ -66,7 +69,7 @@ public static class ActivationMemory
     {
         if ((type ?? (compress ? DefaultType : null)) is not { } name)
         {
-            return compress ? ElementType.BFloat16 : null;
+            return compress ? TypeUses.For(ElementTypes.Registered(ElementType.BFloat16), "activations") : null;
         }
 
         var found = ElementTypes.Get(name);
@@ -79,7 +82,7 @@ public static class ActivationMemory
     /// tensor-core products and attention (queries, keys, values, the attention output, the normalized inputs of the
     /// projections, the feed-forward gate, up and activation), which those products round to bfloat16 anyway.
     /// </summary>
-    public static Scope CompressToBFloat16() => CompressTo(ElementType.BFloat16);
+    public static Scope CompressToBFloat16() => CompressTo(ElementTypes.Registered(ElementType.BFloat16));
 
     /// <summary>
     /// <see cref="CompressToBFloat16"/> with any element type that can be read and written, on this thread until the returned

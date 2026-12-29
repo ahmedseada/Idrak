@@ -82,11 +82,13 @@ public abstract partial class Backend
     /// <summary>
     /// <see cref="KeyValueWrite"/> into a cache of <paramref name="type"/>'s blocks: source [heads·steps, dim] stored with the
     /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
-    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <paramref name="dim"/> zeros.
+    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <paramref name="dim"/> zeros. A device's kernel runs
+    /// the type's <see cref="ElementType.Encoder"/>; for a type without one it calls this, the host's way, so the bytes are the
+    /// CPU's and the fallback names the type and what writes it.
     /// </summary>
     public virtual void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
     {
-        using var h = new HostCall(this, nameof(KeyValueWriteStored));
+        using var h = new HostCall(this, nameof(KeyValueWriteStored), type);
         CpuBackend.Instance.KeyValueWriteStored(h[source], h[cache], h[position], heads, steps, capacity, dim, type);
     }
 

@@ -337,7 +337,7 @@ public static class KeyValueLayouts
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(values);
         return ReferenceEquals(keys, values) ? For(keys)
-            : ByPair.GetValue(keys, static _ => []).GetValue(values, v => ElementLayout.Of(keys, v));
+            : ByPair.GetValue(ElementLayout.Stored(keys), static _ => []).GetValue(ElementLayout.Stored(values), v => ElementLayout.Of(keys, v));
     }
 
     /// <summary>
@@ -349,14 +349,15 @@ public static class KeyValueLayouts
     public static IKeyValueLayout For(ElementType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return Registered(type) ?? ByType.GetValue(type, static t => ElementLayout.Of(t));
+        return Registered(type) ?? ByType.GetValue(ElementLayout.Stored(type), static t => ElementLayout.Of(t));
     }
 
-    // The format registered for `type`: the library's formats store the library's types, so a type an app registered under
-    // one of their names takes the app's own format of that name, or one made from the type.
+    // The format registered for `type`: the library's formats store the library's types in those types' own bytes, so a type an
+    // app registered under one of their names, or one a method chosen by name writes, takes the app's own format of that name, or
+    // one made from the type.
     private static IKeyValueLayout? Registered(ElementType type) =>
         Registry.Find(type.Name) is { } layout
-        && (Registry.Origin(type.Name) != Overrides.Library || ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) ? layout : null;
+        && (Registry.Origin(type.Name) != Overrides.Library || (ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) && !type.WritingChosen) ? layout : null;
 
     /// <summary>
     /// The format <paramref name="name"/> (any case) names: a registered format, else an element type's
@@ -442,8 +443,8 @@ public static class KeyValueLayouts
 
         if (string.IsNullOrWhiteSpace(value) || value.Trim().Equals(Auto, StringComparison.OrdinalIgnoreCase))
         {
-            return Registry.Find(computeType.Name) is { } kept
-                ? new KeyValueLayoutChoice(kept, Picked: true, Source: null, $"picked by auto: the run computes in {computeType.Name}")
+            return Registry.Find(computeType.Name) is not null
+                ? new KeyValueLayoutChoice(For(ElementTypes.Registered(computeType)), Picked: true, Source: null, $"picked by auto: the run computes in {computeType.Name}")
                 : new KeyValueLayoutChoice(BuiltIn[(int)KeyValueFormat.Float32], Picked: true, Source: null,
                     $"picked by auto: the run computes in {computeType.Name}, which has no cache format registered");
         }

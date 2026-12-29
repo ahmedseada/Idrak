@@ -882,7 +882,7 @@ public sealed partial class Tensor : IDisposable
     /// </summary>
     internal void CompressTo(ElementType type)
     {
-        if (ReferenceEquals(type, ElementType.BFloat16))
+        if (ReferenceEquals(type, ElementType.BFloat16) && BlockWriters.For(type) is null)   // its own kernels write its own bytes
         {
             CompressToBFloat16();
             return;

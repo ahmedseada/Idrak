@@ -24,12 +24,13 @@ internal sealed class HostCall : IDisposable
 
     /// <summary>
     /// Starts a fallback of the operation named <paramref name="operation"/> (its dispatching method on
-    /// <see cref="Backend"/>: <c>nameof(Softmax)</c>, the name it is counted under).
+    /// <see cref="Backend"/>: <c>nameof(Softmax)</c>, the name it is counted under), which stores values in
+    /// <paramref name="written"/> where it writes a type's blocks.
     /// </summary>
-    public HostCall(Backend device, string operation)
+    public HostCall(Backend device, string operation, ElementType? written = null)
     {
         _device = device;
-        device.HostCalled(operation);                                      // Kernels.HostCalls, KernelTrace
+        device.HostCalled(operation, written);                             // Kernels.HostCalls, KernelTrace
     }
 
     /// <summary>The CPU mirror of <paramref name="storage"/>, holding its values.</summary>

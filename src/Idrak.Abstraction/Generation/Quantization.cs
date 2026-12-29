@@ -349,14 +349,34 @@ public static class PackedWeightFormats
     public static IPackedFormat For(ElementType type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return Registered(type) ?? ByType.GetValue(type, static t => new ElementFormat(TypeUses.For(t, StoredWeight.Use)));
+        return Registered(type) ?? ByType.GetValue(TypeUses.For(type, StoredWeight.Use), static t => new ElementFormat(t));
     }
 
-    // The format registered for `type`: the library's formats store the library's types, so a type an app registered under
-    // one of their names takes the app's own format of that name, or one made from the type.
+    // The format registered for `type`: the library's formats store the library's types in those types' own bytes, so a type an
+    // app registered under one of their names, or one a method chosen by name writes, takes the app's own format of that name, or
+    // one made from the type.
     private static IPackedFormat? Registered(ElementType type) =>
         Registry.TryGet(type.Name, out var format)
-        && (Registry.Origin(type.Name) != Overrides.Library || ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) ? format : null;
+        && (Registry.Origin(type.Name) != Overrides.Library || (ElementTypes.Default(type.Name) is not { } known || ReferenceEquals(known, type)) && !type.WritingChosen) ? format : null;
+
+    /// <summary>
+    /// Which built-in format <paramref name="format"/> is, or null for any other: what a caller with a faster way for one of
+    /// them (a checkpoint's own bfloat16 bytes read as they are) asks of the format a name gives (<see cref="Get"/>), as an app's
+    /// format or element type may stand under the same name.
+    /// </summary>
+    public static PackedFormat? BuiltInOf(IPackedFormat format)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        foreach (var (kind, builtIn) in BuiltIn)
+        {
+            if (ReferenceEquals(builtIn, format))
+            {
+                return kind;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// The format <paramref name="format"/> (any case) names: a registered one (an app's, guarded by its

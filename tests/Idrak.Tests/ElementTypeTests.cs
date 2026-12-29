@@ -283,8 +283,8 @@ internal abstract partial class DesktopTests : Tests
         var viaGguf = new float[32];
         q40.Decode(block, viaType);
         GgufTypes.Get(2).Dequantize(block, viaGguf);
-        Check(viaType.SequenceEqual(viaGguf) && ThrowsWith<NotSupportedException>(() => q40.Encode(viaType, block), "no conversion from float32"),
-            "q4_0 decodes as its GGUF type; it has no encoder");
+        Check(viaType.SequenceEqual(viaGguf) && ThrowsWith<NotSupportedException>(() => q4k.Encode(new float[256], new byte[144]), "no conversion from float32"),
+            "q4_0 decodes as its GGUF type; q4_k, which says no way to write it, is refused where values are encoded");
     }
 
     private static void ElementTypeChoosing(Device device)
