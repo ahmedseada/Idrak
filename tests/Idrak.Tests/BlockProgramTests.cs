@@ -454,8 +454,9 @@ internal abstract partial class DesktopTests : Tests
     // tests/Idrak.Tests -- --write-decoders.
     internal static IEnumerable<(string Path, string Text)> ShippedDecoders()
     {
-        var library = new[] { ElementType.Float32, ElementType.BFloat16, ElementType.Float16, ElementType.Float8E4M3, ElementType.Float8E5M2, ElementType.Int8, ElementType.UInt8, ElementType.Int4,
-            ElementType.Int2, ElementType.UInt2, ElementType.Int16, ElementType.UInt16, ElementType.Int32, ElementType.Bool };
+        // Idrak.Abstraction's own types are the ones it names (ElementType's fields); the rest of the registry is Idrak's.
+        ElementType[] library = [.. typeof(ElementType).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static).Where(f => f.FieldType == typeof(ElementType))
+            .OrderBy(f => f.MetadataToken).Select(f => (ElementType)f.GetValue(null)!)];
         yield return ("src/Idrak.Abstraction/Tensors/ElementDecoders.g.cs",
             CompiledBlocks.ToCSharp("Idrak.Abstraction", "ElementDecoders", [.. library.Where(t => t.Decoder is not null).Select(t => (t.Name, t.Decoder!)), .. library.Where(t => t.Encoder is not null).Select(t => (t.Name, t.Encoder!))]));
         yield return ("src/Idrak/Models/GgufDecoders.g.cs", CompiledBlocks.ToCSharp("Idrak.Models", "GgufCompiledDecoders",

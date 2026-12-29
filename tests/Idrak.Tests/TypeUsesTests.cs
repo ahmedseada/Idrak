@@ -1009,7 +1009,9 @@ internal abstract partial class DesktopTests : Tests
     {
         var type = TinyScaled();
         ElementTypes.Register(type);
-        string folder = WriteChatModel(TinyChatSpec() with { Dim = 128, HeadDim = 64 });      // heads every device packs sequences over
+        // CUDA packs sequences, which a recorded step needs, on its tensor cores only: heads of 64, in bfloat16.
+        using var precision = MixedPrecision.Use(device.Type == DeviceType.Cuda ? MatMulPrecision.BFloat16 : MatMulPrecision.Float32);
+        string folder = WriteChatModel(TinyChatSpec() with { Dim = 128, HeadDim = 64 });
         try
         {
             var sequences = RandomSequences(24, 71);

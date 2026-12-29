@@ -174,6 +174,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
     private void Begin(LoadGroup[] loads)
     {
         (_loads, _next) = (loads, 0);
+        _divisors.Clear();
         foreach (var group in loads)
         {
             group.Forget();
@@ -393,6 +394,19 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
         _ => throw new NotSupportedException($"SPIR-V: no operation {op} of two values."),
     };
 
+    // The divisors met since the block or the values were begun: a scale divides every value of its block.
+    private readonly Dictionary<uint, KernelBuilder.Divisor> _divisors = [];
+
+    private KernelBuilder.Divisor DivisorOf(Val b)
+    {
+        if (!_divisors.TryGetValue(b.Id, out var divisor))
+        {
+            _divisors[b.Id] = divisor = k.DivisorOf(b);
+        }
+
+        return divisor;
+    }
+
     // A float operation of two values: the device's own where neither they nor the result can be subnormal, or it keeps them.
     private Val Floats(BlockOp op, Val a, Val b)
     {
@@ -411,7 +425,7 @@ internal sealed class SpirvBlockEmitter(KernelBuilder k, BlockProgram program, B
             BlockOp.FloatAdd => plain ? k.AddRounded(a, b) : k.AddKept(a, b),
             BlockOp.FloatSubtract => plain ? k.SubRounded(a, b) : k.SubKept(a, b),
             BlockOp.FloatMultiply => plain ? k.MulRounded(a, b) : k.MulKept(a, b),
-            _ => k.DivExact(a, b),
+            _ => k.DivExact(a, DivisorOf(b)),
         };
         return op is BlockOp.FloatLess or BlockOp.FloatDivide ? value : Of(value, unit);
     }

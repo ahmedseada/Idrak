@@ -30,6 +30,7 @@ internal abstract partial class DesktopTests : Tests
         ("type writing: an adapter merged into a model saved in every type, as the type's registered version writes it, and with the library's bytes once unregistered", ChangedWritingMerged),
         ("type writing: activations, optimizer moments, vectors, gradient compression, deferred loads and packed weights named after a built-in take an app's version of it", ChangedWritingElsewhere),
         ("type writing: a device writes a type's bytes as the CPU does; one only the CPU writes goes there, counted, and the event names the type and the method", DeviceBytes),
+        ("type writing: a division in a type's encoder gives the CPU's bits on every device that writes the type itself: any two floats, subnormals, infinities and results at both ends of the range", DeviceDivisions),
         ("type writing: a copied type keeps every part, a part given anew drops the copied ones it contradicts, and two ways to write one type are refused", CopiedTypes),
         ("type writing: methods by name: rules for every type, one type and its scaled forms, none, the effort and the values' weights, and what is refused", MethodChoices),
     ];
@@ -832,6 +833,41 @@ internal abstract partial class DesktopTests : Tests
 
         Check(PackedWeightFormats.BuiltInOf(PackedWeightFormats.Get("bfloat16")) == PackedFormat.BFloat16 && KeyValueLayouts.FormatOf(KeyValueLayouts.Get("bfloat16")) == KeyValueFormat.BFloat16
             && GradientCompressions.Find("bfloat16")?.Name == "bf16" && ReferenceEquals(ActivationMemory.Choose(null, compress: true), ElementType.BFloat16), "unregistered, bfloat16 takes its own kernels again");
+    }
+
+    private static void DeviceDivisions(Device device)
+    {
+        // Blocks of two values, stored as the first over the second.
+        With(new ElementType
+        {
+            Name = "made_up_ratio", Summary = "two values' quotient", BlockSize = 2, BlockBits = 32, IsFloat = true, IsSigned = true, Decoder = BlockProgram.Create(2, 4, (b, _) => b.Single(0)),
+            Encoder = BlockProgram.CreateEncoder(2, 4, b => [(b.Value(0) / b.Value(1)).AsInt()]),
+        }, () =>
+        {
+            const int Steps = 64, Dim = 4096;
+            var type = ElementTypes.Get("made_up_ratio");
+            var random = new Random(83);
+            using var scope = new TensorScope();
+            using var none = Autograd.NoGrad();
+            Func<int, float>[] kinds =
+            [
+                _ => BitConverter.Int32BitsToSingle(random.Next(int.MinValue, int.MaxValue)),                                    // any bits
+                _ => BitConverter.Int32BitsToSingle(0x3F800000 | random.Next(1 << 23)),                                          // the hardest to round
+                i => (random.NextSingle() - 0.5f) * MathF.ScaleB(1f, i % 2 == 0 ? -random.Next(100, 140) : random.Next(-20, 20)),    // subnormal results
+            ];
+            foreach (var kind in kinds)
+            {
+                float[] pairs = [.. Enumerable.Range(0, Steps * Dim).Select(kind)];
+                (pairs[0], pairs[1], pairs[2], pairs[3], pairs[4], pairs[5]) = (0f, 0f, 1f, 0f, float.NegativeInfinity, float.PositiveInfinity);
+                Tensor source = Tensor.From(pairs, [1, Steps, Dim], device), cache = Tensor.Zeros([1, Steps, type.RowWords(Dim)], device), position = Tensor.From([0f], [1], device);
+                device.Backend.KeyValueWriteStored(source.Storage, cache.Storage, position.Storage, 1, Steps, Steps, Dim, type);
+                float[] given = cache.ToArray(), expected = [.. Enumerable.Range(0, given.Length).Select(i => pairs[2 * i] / pairs[2 * i + 1])];
+                if (!SameFloats(expected, given, out int at))
+                {
+                    throw new InvalidOperationException($"{device}: {pairs[2 * at]:R} / {pairs[2 * at + 1]:R} is {expected[at]:R}, not {given[at]:R}");
+                }
+            }
+        });
     }
 
     private static void DeviceBytes(Device device)

@@ -38,61 +38,69 @@ internal static unsafe class ElementDecoders
         CompiledBlocks.Register("5af9823fcb993970c60a0a816d2be9d0fa1122ee9f109524bd294bffffd74c5f", 8, Decode4Wide);
         CompiledBlocks.Register("5af9823fcb993970c60a0a816d2be9d0fa1122ee9f109524bd294bffffd74c5f", 4, Decode4);
 
+        // int32: 1 values in 4 bytes
+        CompiledBlocks.Register("0d6eaf31834118fb78b50aa083783cf15c1c481df0a3fcfc0f1d6e2f873501b0", 8, Decode5Wide);
+        CompiledBlocks.Register("0d6eaf31834118fb78b50aa083783cf15c1c481df0a3fcfc0f1d6e2f873501b0", 4, Decode5);
+
         // int8: 1 values in 1 bytes
-        CompiledBlocks.Register("163c5d2d43610c3ec99859830b5b33949c7a17daaa04d93bdfb6c741c5e8a2d6", 8, Decode5Wide);
-        CompiledBlocks.Register("163c5d2d43610c3ec99859830b5b33949c7a17daaa04d93bdfb6c741c5e8a2d6", 4, Decode5);
+        CompiledBlocks.Register("163c5d2d43610c3ec99859830b5b33949c7a17daaa04d93bdfb6c741c5e8a2d6", 8, Decode6Wide);
+        CompiledBlocks.Register("163c5d2d43610c3ec99859830b5b33949c7a17daaa04d93bdfb6c741c5e8a2d6", 4, Decode6);
 
         // uint8: 1 values in 1 bytes
-        CompiledBlocks.Register("992cd2fd4d3db830aadf900ce0a2dad46a03f5c2c474923ace8c5c2a80eb8b7f", 8, Decode6Wide);
-        CompiledBlocks.Register("992cd2fd4d3db830aadf900ce0a2dad46a03f5c2c474923ace8c5c2a80eb8b7f", 4, Decode6);
+        CompiledBlocks.Register("992cd2fd4d3db830aadf900ce0a2dad46a03f5c2c474923ace8c5c2a80eb8b7f", 8, Decode7Wide);
+        CompiledBlocks.Register("992cd2fd4d3db830aadf900ce0a2dad46a03f5c2c474923ace8c5c2a80eb8b7f", 4, Decode7);
 
         // int4: 2 values in 1 bytes
-        CompiledBlocks.Register("b07999306b4864bd8d26af3cd565cc45062f21781020182c9ed1fa934aaf618b", 8, Decode7Wide);
-        CompiledBlocks.Register("b07999306b4864bd8d26af3cd565cc45062f21781020182c9ed1fa934aaf618b", 4, Decode7);
+        CompiledBlocks.Register("b07999306b4864bd8d26af3cd565cc45062f21781020182c9ed1fa934aaf618b", 8, Decode8Wide);
+        CompiledBlocks.Register("b07999306b4864bd8d26af3cd565cc45062f21781020182c9ed1fa934aaf618b", 4, Decode8);
 
         // int2: 4 values in 1 bytes
-        CompiledBlocks.Register("b662b56ee1504ae61b8096217dc0b035d4154739971644bc6127d8b69a8d2852", 8, Decode8Wide);
-        CompiledBlocks.Register("b662b56ee1504ae61b8096217dc0b035d4154739971644bc6127d8b69a8d2852", 4, Decode8);
-
-        // uint2: 4 values in 1 bytes
-        CompiledBlocks.Register("4cfeb1d52d525dfaebac6256d9a9cacdc226437a24a3d63e021c8a4a1e4d553e", 8, Decode9Wide);
-        CompiledBlocks.Register("4cfeb1d52d525dfaebac6256d9a9cacdc226437a24a3d63e021c8a4a1e4d553e", 4, Decode9);
-
-        // int16: 1 values in 2 bytes
-        CompiledBlocks.Register("c56879e69e0d5eeca2b064f900fda2357844b0dc9fccc2bd14af618f515916af", 8, Decode10Wide);
-        CompiledBlocks.Register("c56879e69e0d5eeca2b064f900fda2357844b0dc9fccc2bd14af618f515916af", 4, Decode10);
-
-        // uint16: 1 values in 2 bytes
-        CompiledBlocks.Register("ca27c0265e20170b90d1006680f13cf2ab556146ba940534b7fd49aaf2696c24", 8, Decode11Wide);
-        CompiledBlocks.Register("ca27c0265e20170b90d1006680f13cf2ab556146ba940534b7fd49aaf2696c24", 4, Decode11);
-
-        // int32: 1 values in 4 bytes
-        CompiledBlocks.Register("0d6eaf31834118fb78b50aa083783cf15c1c481df0a3fcfc0f1d6e2f873501b0", 8, Decode12Wide);
-        CompiledBlocks.Register("0d6eaf31834118fb78b50aa083783cf15c1c481df0a3fcfc0f1d6e2f873501b0", 4, Decode12);
+        CompiledBlocks.Register("b662b56ee1504ae61b8096217dc0b035d4154739971644bc6127d8b69a8d2852", 8, Decode9Wide);
+        CompiledBlocks.Register("b662b56ee1504ae61b8096217dc0b035d4154739971644bc6127d8b69a8d2852", 4, Decode9);
 
         // bool: 1 values in 1 bytes
-        CompiledBlocks.Register("c117378318ffb1245d6e4afa685b1f9c6e07919f063258eae30df72ca22b0fd3", 8, Decode13Wide);
-        CompiledBlocks.Register("c117378318ffb1245d6e4afa685b1f9c6e07919f063258eae30df72ca22b0fd3", 4, Decode13);
+        CompiledBlocks.Register("c117378318ffb1245d6e4afa685b1f9c6e07919f063258eae30df72ca22b0fd3", 8, Decode10Wide);
+        CompiledBlocks.Register("c117378318ffb1245d6e4afa685b1f9c6e07919f063258eae30df72ca22b0fd3", 4, Decode10);
+
+        // int16: 1 values in 2 bytes
+        CompiledBlocks.Register("c56879e69e0d5eeca2b064f900fda2357844b0dc9fccc2bd14af618f515916af", 8, Decode11Wide);
+        CompiledBlocks.Register("c56879e69e0d5eeca2b064f900fda2357844b0dc9fccc2bd14af618f515916af", 4, Decode11);
+
+        // uint16: 1 values in 2 bytes
+        CompiledBlocks.Register("ca27c0265e20170b90d1006680f13cf2ab556146ba940534b7fd49aaf2696c24", 8, Decode12Wide);
+        CompiledBlocks.Register("ca27c0265e20170b90d1006680f13cf2ab556146ba940534b7fd49aaf2696c24", 4, Decode12);
+
+        // float64: 1 values in 8 bytes
+        CompiledBlocks.Register("ce9a3d07d103ebc9bcfe4b11e0aa16d2cca8a4ad0ed28fccf4fb6c2202c5b85e", 8, Decode13Wide);
+        CompiledBlocks.Register("ce9a3d07d103ebc9bcfe4b11e0aa16d2cca8a4ad0ed28fccf4fb6c2202c5b85e", 4, Decode13);
+
+        // uint2: 4 values in 1 bytes
+        CompiledBlocks.Register("4cfeb1d52d525dfaebac6256d9a9cacdc226437a24a3d63e021c8a4a1e4d553e", 8, Decode14Wide);
+        CompiledBlocks.Register("4cfeb1d52d525dfaebac6256d9a9cacdc226437a24a3d63e021c8a4a1e4d553e", 4, Decode14);
 
         // float32: 1 values in 4 bytes, stored
-        CompiledBlocks.Register("ea3ff7e8e755de45387e2988f1bbdc900890eea0298744be9e4345915d3eaceb", 8, Encode14Wide);
-        CompiledBlocks.Register("ea3ff7e8e755de45387e2988f1bbdc900890eea0298744be9e4345915d3eaceb", 4, Encode14);
+        CompiledBlocks.Register("ea3ff7e8e755de45387e2988f1bbdc900890eea0298744be9e4345915d3eaceb", 8, Encode15Wide);
+        CompiledBlocks.Register("ea3ff7e8e755de45387e2988f1bbdc900890eea0298744be9e4345915d3eaceb", 4, Encode15);
 
         // bfloat16: 1 values in 2 bytes, stored
-        CompiledBlocks.Register("6f3c520630fef9bd2c4a7c882a399f106fb206eb87b310731bec90e88926686b", 8, Encode15Wide);
-        CompiledBlocks.Register("6f3c520630fef9bd2c4a7c882a399f106fb206eb87b310731bec90e88926686b", 4, Encode15);
+        CompiledBlocks.Register("6f3c520630fef9bd2c4a7c882a399f106fb206eb87b310731bec90e88926686b", 8, Encode16Wide);
+        CompiledBlocks.Register("6f3c520630fef9bd2c4a7c882a399f106fb206eb87b310731bec90e88926686b", 4, Encode16);
 
         // float16: 1 values in 2 bytes, stored
-        CompiledBlocks.Register("60816a91743691c33e6c494df0931ac2ba4580aadf09246eb818b0cb713dbf00", 8, Encode16Wide);
-        CompiledBlocks.Register("60816a91743691c33e6c494df0931ac2ba4580aadf09246eb818b0cb713dbf00", 4, Encode16);
+        CompiledBlocks.Register("60816a91743691c33e6c494df0931ac2ba4580aadf09246eb818b0cb713dbf00", 8, Encode17Wide);
+        CompiledBlocks.Register("60816a91743691c33e6c494df0931ac2ba4580aadf09246eb818b0cb713dbf00", 4, Encode17);
 
         // float8_e4m3: 1 values in 1 bytes, stored
-        CompiledBlocks.Register("b5333d11198d7f18a7f84150bc75d51b88d84f16431030007914d75a82e5f99c", 8, Encode17Wide);
-        CompiledBlocks.Register("b5333d11198d7f18a7f84150bc75d51b88d84f16431030007914d75a82e5f99c", 4, Encode17);
+        CompiledBlocks.Register("b5333d11198d7f18a7f84150bc75d51b88d84f16431030007914d75a82e5f99c", 8, Encode18Wide);
+        CompiledBlocks.Register("b5333d11198d7f18a7f84150bc75d51b88d84f16431030007914d75a82e5f99c", 4, Encode18);
 
         // float8_e5m2: 1 values in 1 bytes, stored
-        CompiledBlocks.Register("cfa1c8d1ddd3daa18c1a6499217969a7b0a948eba93966c38b34a05b27e87e81", 8, Encode18Wide);
-        CompiledBlocks.Register("cfa1c8d1ddd3daa18c1a6499217969a7b0a948eba93966c38b34a05b27e87e81", 4, Encode18);
+        CompiledBlocks.Register("cfa1c8d1ddd3daa18c1a6499217969a7b0a948eba93966c38b34a05b27e87e81", 8, Encode19Wide);
+        CompiledBlocks.Register("cfa1c8d1ddd3daa18c1a6499217969a7b0a948eba93966c38b34a05b27e87e81", 4, Encode19);
+
+        // float64: 1 values in 8 bytes, stored
+        CompiledBlocks.Register("4b8e3a0eb21cebebb32dce1e02295505717ccca4109093d323e3c82d39bbb955", 8, Encode20Wide);
+        CompiledBlocks.Register("4b8e3a0eb21cebebb32dce1e02295505717ccca4109093d323e3c82d39bbb955", 4, Encode20);
     }
 
     // float32, 8 values a vector
@@ -235,9 +243,29 @@ internal static unsafe class ElementDecoders
         }
     }
 
-    // int8, 8 values a vector
+    // int32, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Decode5Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 32, d += 8)
+        {
+            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(Avx.LoadVector256((int*)(s + 0))).AsInt32());
+        }
+    }
+
+    // int32, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode5(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 4)
+        {
+            Vector128.Store(Vector128.ConvertToSingle(Vector128.Load((int*)(s + 0))).AsInt32(), (int*)(d + 0));
+        }
+    }
+
+    // int8, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode6Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 16)
         {
@@ -251,7 +279,7 @@ internal static unsafe class ElementDecoders
 
     // int8, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode5(byte* s, float* d, nint groups, int** t)
+    private static void Decode6(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 16)
         {
@@ -269,7 +297,7 @@ internal static unsafe class ElementDecoders
 
     // uint8, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode6Wide(byte* s, float* d, nint groups, int** t)
+    private static void Decode7Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 16)
         {
@@ -283,7 +311,7 @@ internal static unsafe class ElementDecoders
 
     // uint8, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode6(byte* s, float* d, nint groups, int** t)
+    private static void Decode7(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 16)
         {
@@ -301,7 +329,7 @@ internal static unsafe class ElementDecoders
 
     // int4, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode7Wide(byte* s, float* d, nint groups, int** t)
+    private static void Decode8Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 32)
         {
@@ -323,7 +351,7 @@ internal static unsafe class ElementDecoders
 
     // int4, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode7(byte* s, float* d, nint groups, int** t)
+    private static void Decode8(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 32)
         {
@@ -349,7 +377,7 @@ internal static unsafe class ElementDecoders
 
     // int2, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode8Wide(byte* s, float* d, nint groups, int** t)
+    private static void Decode9Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 64)
         {
@@ -383,7 +411,7 @@ internal static unsafe class ElementDecoders
 
     // int2, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode8(byte* s, float* d, nint groups, int** t)
+    private static void Decode9(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 64)
         {
@@ -422,9 +450,147 @@ internal static unsafe class ElementDecoders
         }
     }
 
+    // bool, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode10Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 16)
+        {
+            var v1 = Avx2.BroadcastVector128ToVector256((int*)(s + 0));
+            var v2 = Avx2.Shuffle(v1.AsByte(), Vector256.Create(0xFFFFFF01FFFFFF00UL, 0xFFFFFF03FFFFFF02UL, 0xFFFFFF05FFFFFF04UL, 0xFFFFFF07FFFFFF06UL).AsByte()).AsInt32();
+            Avx.Store((int*)(d + 0), Avx2.GatherVector256(t[0], v2, 4));
+            var v4 = Avx2.Shuffle(v1.AsByte(), Vector256.Create(0xFFFFFF09FFFFFF08UL, 0xFFFFFF0BFFFFFF0AUL, 0xFFFFFF0DFFFFFF0CUL, 0xFFFFFF0FFFFFFF0EUL).AsByte()).AsInt32();
+            Avx.Store((int*)(d + 8), Avx2.GatherVector256(t[0], v4, 4));
+        }
+    }
+
+    // bool, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode10(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 16)
+        {
+            var v1 = Vector128.Load((int*)(s + 0));
+            var v3 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF01FFFFFF00UL, 0xFFFFFF03FFFFFF02UL).AsByte()).AsInt32());
+            Vector128.Store(v3, (int*)(d + 0));
+            var v5 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF05FFFFFF04UL, 0xFFFFFF07FFFFFF06UL).AsByte()).AsInt32());
+            Vector128.Store(v5, (int*)(d + 4));
+            var v7 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF09FFFFFF08UL, 0xFFFFFF0BFFFFFF0AUL).AsByte()).AsInt32());
+            Vector128.Store(v7, (int*)(d + 8));
+            var v9 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF0DFFFFFF0CUL, 0xFFFFFF0FFFFFFF0EUL).AsByte()).AsInt32());
+            Vector128.Store(v9, (int*)(d + 12));
+        }
+    }
+
+    // int16, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode11Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 8)
+        {
+            var v2 = Avx2.Shuffle(Avx2.BroadcastVector128ToVector256((int*)(s + 0)).AsByte(), Vector256.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL, 0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32();
+            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(Avx2.Add(Avx2.Xor(v2, Vector256.Create(32768)), Vector256.Create(-32768))).AsInt32());
+        }
+    }
+
+    // int16, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode11(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 8)
+        {
+            var v1 = Vector128.Load((int*)(s + 0));
+            var v4 = (Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL).AsByte()).AsInt32() ^ Vector128.Create(32768));
+            Vector128.Store(Vector128.ConvertToSingle((v4 + Vector128.Create(-32768))).AsInt32(), (int*)(d + 0));
+            var v9 = (Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32() ^ Vector128.Create(32768));
+            Vector128.Store(Vector128.ConvertToSingle((v9 + Vector128.Create(-32768))).AsInt32(), (int*)(d + 4));
+        }
+    }
+
+    // uint16, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode12Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 8)
+        {
+            var v2 = Avx2.Shuffle(Avx2.BroadcastVector128ToVector256((int*)(s + 0)).AsByte(), Vector256.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL, 0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32();
+            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(v2).AsInt32());
+        }
+    }
+
+    // uint16, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode12(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 8)
+        {
+            var v1 = Vector128.Load((int*)(s + 0));
+            var v3 = Vector128.ConvertToSingle(Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL).AsByte()).AsInt32()).AsInt32();
+            Vector128.Store(v3, (int*)(d + 0));
+            var v5 = Vector128.ConvertToSingle(Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32()).AsInt32();
+            Vector128.Store(v5, (int*)(d + 4));
+        }
+    }
+
+    // float64, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode13Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 64, d += 8)
+        {
+            var v3 = Vector256.Create((int)*(int*)(s + 4), (int)*(int*)(s + 12), (int)*(int*)(s + 20), (int)*(int*)(s + 28), (int)*(int*)(s + 36), (int)*(int*)(s + 44), (int)*(int*)(s + 52), (int)*(int*)(s + 60));
+            var v16 = Avx2.And(Avx2.ShiftRightLogical(v3, 20), Vector256.Create(2047));
+            var v18 = Avx2.Add(v16, Vector256.Create(-896));
+            var v1 = Vector256.Create((int)*(int*)(s + 0), (int)*(int*)(s + 8), (int)*(int*)(s + 16), (int)*(int*)(s + 24), (int)*(int*)(s + 32), (int)*(int*)(s + 40), (int)*(int*)(s + 48), (int)*(int*)(s + 56));
+            var v10 = Avx2.Or(Avx2.ShiftLeftLogical(Avx2.And(v3, Vector256.Create(1048575)), 3), Avx2.ShiftRightLogical(v1, 29));
+            var v12 = Avx2.And(v1, Vector256.Create(536870911));
+            var v61 = Avx2.BlendVariable(Avx2.Or(v10, Vector256.Create(2143289344)), Vector256.Create(2139095040), Avx2.CompareEqual(Avx2.Or(v10, v12), Vector256.Create(0)));
+            var v20 = Avx2.Or(v10, Vector256.Create(8388608));
+            var v33 = Avx2.Subtract(Vector256.Create(1), v18);
+            var v35 = Avx2.BlendVariable(Vector256.Create(1), v33, Avx2.CompareGreaterThan(v33, Vector256.Create(1)));
+            var v40 = Avx2.And(Avx2.BlendVariable(Vector256.Create(25), v35, Avx2.CompareGreaterThan(Vector256.Create(25), v35)), Vector256.Create(31));
+            var v41 = Avx2.ShiftRightLogicalVariable(v20, v40.AsUInt32());
+            var v42 = Avx2.ShiftLeftLogicalVariable(Vector256.Create(1), v40.AsUInt32());
+            var v49 = Avx2.Add(Avx2.ShiftLeftLogical(Avx2.And(v20, Avx2.Add(v42, Vector256.Create(-1))), 1), Avx2.BlendVariable(Vector256.Create(1), Vector256.Create(0), Avx2.CompareEqual(v12, Vector256.Create(0))));
+            var v53 = Avx2.BlendVariable(Vector256.Create(0), Vector256.Create(1), Avx2.CompareGreaterThan(Avx2.Add(v49, Avx2.And(v41, Vector256.Create(1))), v42));
+            var v31 = Avx2.BlendVariable(Vector256.Create(0), Vector256.Create(1), Avx2.CompareGreaterThan(Avx2.Add(v12, Avx2.And(v10, Vector256.Create(1))), Vector256.Create(268435456)));
+            var v66 = Avx2.BlendVariable(Avx2.Add(Avx2.Add(Avx2.Add(Avx2.ShiftLeftLogical(v16, 23), Vector256.Create(1073741824)), v10), v31), Avx2.Add(v41, v53), Avx2.CompareGreaterThan(Vector256.Create(1), v18));
+            var v67 = Avx2.BlendVariable(v66, Avx2.BlendVariable(Vector256.Create(2139095040), v61, Avx2.CompareEqual(v16, Vector256.Create(2047))), Avx2.CompareGreaterThan(v18, Vector256.Create(254)));
+            Avx.Store((int*)(d + 0), Avx2.Or(v67, Avx2.And(v3, Vector256.Create(int.MinValue))));
+        }
+    }
+
+    // float64, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Decode13(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 32, d += 4)
+        {
+            var v3 = Vector128.Create((int)*(int*)(s + 4), (int)*(int*)(s + 12), (int)*(int*)(s + 20), (int)*(int*)(s + 28));
+            var v16 = (Vector128.ShiftRightLogical(v3, 20) & Vector128.Create(2047));
+            var v18 = (v16 + Vector128.Create(-896));
+            var v1 = Vector128.Create((int)*(int*)(s + 0), (int)*(int*)(s + 8), (int)*(int*)(s + 16), (int)*(int*)(s + 24));
+            var v10 = (Vector128.ShiftLeft((v3 & Vector128.Create(1048575)), 3) | Vector128.ShiftRightLogical(v1, 29));
+            var v12 = (v1 & Vector128.Create(536870911));
+            var v61 = Vector128.ConditionalSelect(Vector128.Equals((v10 | v12), Vector128.Create(0)), Vector128.Create(2139095040), (v10 | Vector128.Create(2143289344)));
+            var v20 = (v10 | Vector128.Create(8388608));
+            var v33 = (Vector128.Create(1) - v18);
+            var v35 = Vector128.ConditionalSelect(Vector128.LessThan(Vector128.Create(1), v33), v33, Vector128.Create(1));
+            var v40 = (Vector128.ConditionalSelect(Vector128.LessThan(v35, Vector128.Create(25)), v35, Vector128.Create(25)) & Vector128.Create(31));
+            var v41 = CompiledBlocks.ShiftRight(v20, v40);
+            var v42 = CompiledBlocks.ShiftLeft(Vector128.Create(1), v40);
+            var v49 = (Vector128.ShiftLeft((v20 & (v42 + Vector128.Create(-1))), 1) + Vector128.ConditionalSelect(Vector128.Equals(v12, Vector128.Create(0)), Vector128.Create(0), Vector128.Create(1)));
+            var v53 = Vector128.ConditionalSelect(Vector128.LessThan(v42, (v49 + (v41 & Vector128.Create(1)))), Vector128.Create(1), Vector128.Create(0));
+            var v31 = Vector128.ConditionalSelect(Vector128.LessThan(Vector128.Create(268435456), (v12 + (v10 & Vector128.Create(1)))), Vector128.Create(1), Vector128.Create(0));
+            var v66 = Vector128.ConditionalSelect(Vector128.LessThan(v18, Vector128.Create(1)), (v41 + v53), (((Vector128.ShiftLeft(v16, 23) + Vector128.Create(1073741824)) + v10) + v31));
+            var v67 = Vector128.ConditionalSelect(Vector128.LessThan(Vector128.Create(254), v18), Vector128.ConditionalSelect(Vector128.Equals(v16, Vector128.Create(2047)), v61, Vector128.Create(2139095040)), v66);
+            Vector128.Store((v67 | (v3 & Vector128.Create(int.MinValue))), (int*)(d + 0));
+        }
+    }
+
     // uint2, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode9Wide(byte* s, float* d, nint groups, int** t)
+    private static void Decode14Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 64)
         {
@@ -458,7 +624,7 @@ internal static unsafe class ElementDecoders
 
     // uint2, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode9(byte* s, float* d, nint groups, int** t)
+    private static void Decode14(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 64)
         {
@@ -497,111 +663,9 @@ internal static unsafe class ElementDecoders
         }
     }
 
-    // int16, 8 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode10Wide(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 8)
-        {
-            var v2 = Avx2.Shuffle(Avx2.BroadcastVector128ToVector256((int*)(s + 0)).AsByte(), Vector256.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL, 0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32();
-            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(Avx2.Add(Avx2.Xor(v2, Vector256.Create(32768)), Vector256.Create(-32768))).AsInt32());
-        }
-    }
-
-    // int16, 4 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode10(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 8)
-        {
-            var v1 = Vector128.Load((int*)(s + 0));
-            var v4 = (Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL).AsByte()).AsInt32() ^ Vector128.Create(32768));
-            Vector128.Store(Vector128.ConvertToSingle((v4 + Vector128.Create(-32768))).AsInt32(), (int*)(d + 0));
-            var v9 = (Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32() ^ Vector128.Create(32768));
-            Vector128.Store(Vector128.ConvertToSingle((v9 + Vector128.Create(-32768))).AsInt32(), (int*)(d + 4));
-        }
-    }
-
-    // uint16, 8 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode11Wide(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 8)
-        {
-            var v2 = Avx2.Shuffle(Avx2.BroadcastVector128ToVector256((int*)(s + 0)).AsByte(), Vector256.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL, 0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32();
-            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(v2).AsInt32());
-        }
-    }
-
-    // uint16, 4 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode11(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 8)
-        {
-            var v1 = Vector128.Load((int*)(s + 0));
-            var v3 = Vector128.ConvertToSingle(Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0302FFFF0100UL, 0xFFFF0706FFFF0504UL).AsByte()).AsInt32()).AsInt32();
-            Vector128.Store(v3, (int*)(d + 0));
-            var v5 = Vector128.ConvertToSingle(Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFF0B0AFFFF0908UL, 0xFFFF0F0EFFFF0D0CUL).AsByte()).AsInt32()).AsInt32();
-            Vector128.Store(v5, (int*)(d + 4));
-        }
-    }
-
-    // int32, 8 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode12Wide(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 32, d += 8)
-        {
-            Avx.Store((int*)(d + 0), Avx.ConvertToVector256Single(Avx.LoadVector256((int*)(s + 0))).AsInt32());
-        }
-    }
-
-    // int32, 4 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode12(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 4)
-        {
-            Vector128.Store(Vector128.ConvertToSingle(Vector128.Load((int*)(s + 0))).AsInt32(), (int*)(d + 0));
-        }
-    }
-
-    // bool, 8 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode13Wide(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 16)
-        {
-            var v1 = Avx2.BroadcastVector128ToVector256((int*)(s + 0));
-            var v2 = Avx2.Shuffle(v1.AsByte(), Vector256.Create(0xFFFFFF01FFFFFF00UL, 0xFFFFFF03FFFFFF02UL, 0xFFFFFF05FFFFFF04UL, 0xFFFFFF07FFFFFF06UL).AsByte()).AsInt32();
-            Avx.Store((int*)(d + 0), Avx2.GatherVector256(t[0], v2, 4));
-            var v4 = Avx2.Shuffle(v1.AsByte(), Vector256.Create(0xFFFFFF09FFFFFF08UL, 0xFFFFFF0BFFFFFF0AUL, 0xFFFFFF0DFFFFFF0CUL, 0xFFFFFF0FFFFFFF0EUL).AsByte()).AsInt32();
-            Avx.Store((int*)(d + 8), Avx2.GatherVector256(t[0], v4, 4));
-        }
-    }
-
-    // bool, 4 values a vector
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Decode13(byte* s, float* d, nint groups, int** t)
-    {
-        for (; groups > 0; groups--, s += 16, d += 16)
-        {
-            var v1 = Vector128.Load((int*)(s + 0));
-            var v3 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF01FFFFFF00UL, 0xFFFFFF03FFFFFF02UL).AsByte()).AsInt32());
-            Vector128.Store(v3, (int*)(d + 0));
-            var v5 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF05FFFFFF04UL, 0xFFFFFF07FFFFFF06UL).AsByte()).AsInt32());
-            Vector128.Store(v5, (int*)(d + 4));
-            var v7 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF09FFFFFF08UL, 0xFFFFFF0BFFFFFF0AUL).AsByte()).AsInt32());
-            Vector128.Store(v7, (int*)(d + 8));
-            var v9 = CompiledBlocks.Find(t[0], Vector128.Shuffle(v1.AsByte(), Vector128.Create(0xFFFFFF0DFFFFFF0CUL, 0xFFFFFF0FFFFFFF0EUL).AsByte()).AsInt32());
-            Vector128.Store(v9, (int*)(d + 12));
-        }
-    }
-
     // float32, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode14Wide(byte* s, float* d, nint groups, int** t)
+    private static void Encode15Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 32, d += 8)
         {
@@ -611,7 +675,7 @@ internal static unsafe class ElementDecoders
 
     // float32, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode14(byte* s, float* d, nint groups, int** t)
+    private static void Encode15(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 4)
         {
@@ -621,7 +685,7 @@ internal static unsafe class ElementDecoders
 
     // bfloat16, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode15Wide(byte* s, float* d, nint groups, int** t)
+    private static void Encode16Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 32, d += 8)
         {
@@ -634,7 +698,7 @@ internal static unsafe class ElementDecoders
 
     // bfloat16, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode15(byte* s, float* d, nint groups, int** t)
+    private static void Encode16(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 4)
         {
@@ -647,7 +711,7 @@ internal static unsafe class ElementDecoders
 
     // float16, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode16Wide(byte* s, float* d, nint groups, int** t)
+    private static void Encode17Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 32, d += 8)
         {
@@ -663,7 +727,7 @@ internal static unsafe class ElementDecoders
 
     // float16, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode16(byte* s, float* d, nint groups, int** t)
+    private static void Encode17(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 4)
         {
@@ -679,7 +743,7 @@ internal static unsafe class ElementDecoders
 
     // float8_e4m3, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode17Wide(byte* s, float* d, nint groups, int** t)
+    private static void Encode18Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 32, d += 8)
         {
@@ -698,7 +762,7 @@ internal static unsafe class ElementDecoders
 
     // float8_e4m3, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode17(byte* s, float* d, nint groups, int** t)
+    private static void Encode18(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 4)
         {
@@ -717,7 +781,7 @@ internal static unsafe class ElementDecoders
 
     // float8_e5m2, 8 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode18Wide(byte* s, float* d, nint groups, int** t)
+    private static void Encode19Wide(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 32, d += 8)
         {
@@ -736,7 +800,7 @@ internal static unsafe class ElementDecoders
 
     // float8_e5m2, 4 values a vector
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Encode18(byte* s, float* d, nint groups, int** t)
+    private static void Encode19(byte* s, float* d, nint groups, int** t)
     {
         for (; groups > 0; groups--, s += 16, d += 4)
         {
@@ -750,6 +814,47 @@ internal static unsafe class ElementDecoders
             var v29 = Vector128.ConditionalSelect(Vector128.LessThan(v3, Vector128.Create(947912704)), v23, Vector128.ConditionalSelect(Vector128.LessThan(v13, Vector128.Create(124)), v13, Vector128.Create(124)));
             var v37 = (Vector128.ConditionalSelect(Vector128.LessThan(Vector128.Create(2139095040), v3), Vector128.Create(127), v29) | (Vector128.ShiftRightLogical(v1, 24) & Vector128.Create(128)));
             Vector128.Store((v37 & Vector128.Create(255)), (int*)(d + 0));
+        }
+    }
+
+    // float64, 8 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Encode20Wide(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 32, d += 16)
+        {
+            var v1 = Avx.LoadVector256((int*)(s + 0));
+            var v7 = Avx2.And(Avx2.ShiftRightLogical(v1, 23), Vector256.Create(255));
+            var v9 = Avx2.CompareEqual(v7, Vector256.Create(0));
+            var v3 = Avx2.And(v1, Vector256.Create(8388607));
+            var v10 = Avx2.CompareEqual(v3, Vector256.Create(0));
+            var v8 = Avx.ConvertToVector256Single(v3).AsInt32();
+            var v15 = Avx2.CompareEqual(v7, Vector256.Create(255));
+            var v27 = Avx2.BlendVariable(Avx2.BlendVariable(v3, Avx2.BlendVariable(Avx2.Or(v3, Vector256.Create(4194304)), v3, v10), v15), Avx2.BlendVariable(Avx2.And(v8, Vector256.Create(8388607)), Vector256.Create(0), v10), v9);
+            Avx.Store((int*)(d + 0), Avx2.ShiftLeftLogical(v27, 29));
+            var v20 = Avx2.BlendVariable(Avx2.BlendVariable(Avx2.Add(v7, Vector256.Create(896)), Vector256.Create(2047), v15), Avx2.BlendVariable(Avx2.Add(Avx2.ShiftRightLogical(v8, 23), Vector256.Create(747)), Vector256.Create(0), v10), v9);
+            var v37 = Avx2.Or(Avx2.Or(Avx2.And(v1, Vector256.Create(int.MinValue)), Avx2.ShiftLeftLogical(v20, 20)), Avx2.ShiftRightLogical(v27, 3));
+            Avx.Store((int*)(d + 8), v37);
+        }
+    }
+
+    // float64, 4 values a vector
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Encode20(byte* s, float* d, nint groups, int** t)
+    {
+        for (; groups > 0; groups--, s += 16, d += 8)
+        {
+            var v1 = Vector128.Load((int*)(s + 0));
+            var v7 = (Vector128.ShiftRightLogical(v1, 23) & Vector128.Create(255));
+            var v9 = Vector128.Equals(v7, Vector128.Create(0));
+            var v3 = (v1 & Vector128.Create(8388607));
+            var v10 = Vector128.Equals(v3, Vector128.Create(0));
+            var v8 = Vector128.ConvertToSingle(v3).AsInt32();
+            var v15 = Vector128.Equals(v7, Vector128.Create(255));
+            var v27 = Vector128.ConditionalSelect(v9, Vector128.ConditionalSelect(v10, Vector128.Create(0), (v8 & Vector128.Create(8388607))), Vector128.ConditionalSelect(v15, Vector128.ConditionalSelect(v10, v3, (v3 | Vector128.Create(4194304))), v3));
+            Vector128.Store(Vector128.ShiftLeft(v27, 29), (int*)(d + 0));
+            var v20 = Vector128.ConditionalSelect(v9, Vector128.ConditionalSelect(v10, Vector128.Create(0), (Vector128.ShiftRightLogical(v8, 23) + Vector128.Create(747))), Vector128.ConditionalSelect(v15, Vector128.Create(2047), (v7 + Vector128.Create(896))));
+            Vector128.Store((((v1 & Vector128.Create(int.MinValue)) | Vector128.ShiftLeft(v20, 20)) | Vector128.ShiftRightLogical(v27, 3)), (int*)(d + 4));
         }
     }
 }

@@ -625,12 +625,12 @@ internal static partial class VulkanKernels
 
     // source [heads · steps, dim] stored with a type's encoder at positions position[0] + step of cache [heads, capacity,
     // words]: an invocation stores the fewest blocks that end on a word (two write no word together), and one a row the blocks
-    // after the last whole group (spec.Rows, 0: none). Values past dim are zeros.
+    // after the last whole group (spec.Rows, 0: none). Values past dim are zeros. Several blocks are written one after another
+    // in a loop, their bytes put together in the invocation's own words: written out side by side they are so long a program
+    // that a driver may take minutes to compile it (four blocks of 32 values in 17 bytes).
     private static StoredKernel StoredCacheWrite(string name, StoredSpec spec, BlockProgram encoder)
     {
-        int group = StoredWriteBlocks(encoder.BlockBytes);
-        var whole = encoder.Join(group);
-        var rest = spec.Rows > 0 ? encoder.Join(spec.Rows) : null;
+        int group = StoredWriteBlocks(encoder.BlockBytes), size = encoder.BlockBytes, words = group * size / 4;
         var k = new KernelBuilder(name, spec.Width);
         if (spec.Declare)
         {
@@ -638,39 +638,59 @@ internal static partial class VulkanKernels
         }
 
         var source = k.Buffer("source");
-        var tables = rest is null ? new BlockTables(k, spec.Inline, whole) : new BlockTables(k, spec.Inline, whole, rest);
+        var tables = new BlockTables(k, spec.Inline, encoder);
         var (cache, position) = (k.Buffer("cache"), k.Buffer("position"));
         var (heads, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
-        var (words, groups) = (k.PushInt("words"), k.PushInt("groups"));   // a cached row's words, and its whole groups
+        var (rowWords, groups) = (k.PushInt("words"), k.PushInt("groups"));   // a cached row's words, and its whole groups
         var start = position[k.Int(0)].ToInt();
-        var each = rest is null ? groups : groups + 1;
+        var each = spec.Rows > 0 ? groups + 1 : groups;
+        var made = group > 1 ? k.LocalArray(words + 1) : null;
         Grid(k, heads * steps * each, i =>
         {
             var (row, part) = (i / each, i % each);
-            var from = part * whole.BlockValues;
-            var to = (row / steps * capacity + start + row % steps) * words + part * (whole.BlockBytes / 4);
-            void Store(BlockProgram program)
+            var to = (row / steps * capacity + start + row % steps) * rowWords + part * words;
+            Val[] Encoded(Val from)
             {
-                var emitter = new SpirvBlockEmitter(k, program, null, tables, spec.Flushes, index =>
+                var emitter = new SpirvBlockEmitter(k, encoder, null, tables, spec.Flushes, index =>
                 {
                     var at = from + index;
                     return k.Select(at < dim, source[row * dim + k.Min(at, dim - 1)], k.Float(0f));
                 });
-                var stored = emitter.Values(emitter.Block(k.UInt(0)), k.Int(0));
+                return emitter.Values(emitter.Block(k.UInt(0)), k.Int(0));
+            }
+
+            if (made is null)
+            {
+                var stored = Encoded(part * encoder.BlockValues);
                 for (int w = 0; w < stored.Length; w++)
                 {
                     cache[to + w] = stored[w].AsFloat();
                 }
+
+                return;
             }
 
-            if (rest is null)
+            for (int w = 0; w <= words; w++)
             {
-                Store(whole);
+                made[k.Int(w)] = k.Float(0f);
             }
-            else
+
+            var whole = part < groups;
+            k.For(k.Int(0), k.Select(whole, k.Int(group), k.Int(spec.Rows)), b =>
             {
-                k.If(part < groups, () => Store(whole), () => Store(rest));
-            }
+                var stored = Encoded((part * group + b) * encoder.BlockValues);
+                var (at, shift) = (b * size >> 2, ((b * size & 3) << 3));
+                Val low = k.Int(0);                                            // what the word before left over
+                for (int w = 0; w < stored.Length; w++)
+                {
+                    var word = stored[w].AsInt();
+                    made[at + w] = (made[at + w].AsInt() | word.ShiftLeft(shift) | low).AsFloat();
+                    low = k.Select(shift.Eq(0), k.Int(0), word.AsUInt().ShiftRight((32 - k.Max(shift, k.Int(1))).AsUInt()).AsInt());
+                }
+
+                made[k.Min(at + stored.Length, k.Int(words))] = low.AsFloat();     // the next block's first word starts from it
+            });
+            k.For(k.Int(0), k.Select(whole, k.Int(words), k.Int((spec.Rows * size + 3) / 4)), w => cache[to + w] = made[w]);
         });
         return new StoredKernel(k.Build(), tables.Words);
     }
