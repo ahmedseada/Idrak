@@ -39,8 +39,8 @@ internal static partial class VulkanKernels
                         return [g, k.MulRounded(g, k.MulRounded(x[o + j] - mean, rstd))];
                     });
                     var count = cols.ToFloat();
-                    var m1 = sums[0] / count;
-                    var m2 = sums[1] / count;
+                    var m1 = k.DivRounded(sums[0], count);
+                    var m2 = k.DivRounded(sums[1], count);
                     w.Columns(cols, j =>
                     {
                         var xhat = k.MulRounded(x[o + j] - mean, rstd);

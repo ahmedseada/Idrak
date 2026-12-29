@@ -134,7 +134,7 @@ internal static partial class VulkanKernels
                         sum[o + j] = s;
                         return s;
                     });
-                    var inverse = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
+                    var inverse = 1f / k.Sqrt(k.DivRounded(squares, cols.ToFloat()) + eps);
                     w.Columns(cols, j => normalized[o + j] = sum[o + j] * inverse * (gain[j] + offset));
                 });
                 return k.Build();
@@ -188,7 +188,7 @@ internal static partial class VulkanKernels
                 var total = k.ReduceSum(scratch, squares.V);                  // its barriers also order the row's stores
                 var norm = normed & (segment < 2);
                 var query = segment.Eq(0);
-                var scale = k.Select(norm, 1f / k.Sqrt(total / cols.ToFloat() + k.Select(query, epsQ, epsK)), k.Float(1f));
+                var scale = k.Select(norm, 1f / k.Sqrt(k.DivRounded(total, cols.ToFloat()) + k.Select(query, epsQ, epsK)), k.Float(1f));
                 var shift = k.Select(query, offsetQ, offsetK);
                 var turned = k.Select(segment < 2, half, k.Int(0));
 
