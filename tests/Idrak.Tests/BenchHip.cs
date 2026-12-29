@@ -678,7 +678,7 @@ internal abstract partial class DesktopTests
             Storage source = On(b.LargeElements), target = On(b.LargeElements / 2);
             BenchOperation(b, $"bf16_pack_f32 {b.LargeText}", b.LargeElements, HipBackend.Cost("bf16_pack_f32"), () => hip.PackBFloat16(source, target, b.LargeElements));
             long fallbacks = Idrak.Abstraction.Operations.Kernels.HostCalls(hip) - before;
-            b.Row("  (measured choices)", $"{hip.Tuning.Count} kept for this device, in {hip.Tuning.File ?? "no file (IDRAK_AUTOTUNE=0 or IDRAK_TUNING_CACHE=0)"}");
+            b.Row("  (measured choices)", $"{hip.Tuning.Count} used so far in this process, kept in {hip.Tuning.File ?? "no file (IDRAK_AUTOTUNE=0 or IDRAK_TUNING_CACHE=0)"}");
             b.Row("  (host fallbacks during the section)", fallbacks == 0 ? "none: every operation ran on its kernel" : $"{fallbacks} (SHOULD BE NONE)");
         }
         finally

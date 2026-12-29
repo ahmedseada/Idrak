@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Generation;
@@ -27,6 +28,7 @@ internal abstract partial class Tests
         ("gcn kernels: stored: every registered type with a decoder and made-up ones (3 values in 7 bytes, 2-bit codes, 256-value blocks, an 8,192-entry table, a codebook) expand and gather to their conversion's values bit for bit on gfx90c, gfx906, gfx1030 and gfx1100, at every number of values at a time", AlsoInexact(GcnStoredValues)),
         ("gcn kernels: stored: with aligned reads alone (IDRAK_HIP_UNALIGNED=0) every type decodes to the same bits and no access is misaligned", GcnStoredAligned),
         ("gcn kernels: stored: a product over stored weights equals gemv_nn_f32's (few rows, sliced sums) and matmul_f32's (one chain; few rows and tiles) over the expanded weights bit for bit, for 1 to 70 rows, every type, with scales and zero points a row, a block of columns and a block of rows", GcnStoredProducts),
+        ("gcn kernels: stored: every way of decoding a few-row product may take (the lanes a device times, each block's bytes read once) gives the float32 product's bits, slices starting within a block included; the choice made without timing reads the weights once", GcnStoredSteps),
         ("gcn kernels: stored: blocks of 3, 5, 6, 7, 12 and 1,021 values, joined to be decoded 1 to 16 at a time: products of 1, 8 and 64 rows, the input's gradient, the expansion and gathered rows equal the float32 kernels' over the types' values bit for bit", GcnStoredBlockSizes),
         ("gcn kernels: stored: a stored product of few rows plus a bias equals gemv_multi_f32's over the expanded weights with that bias bit for bit (what a float32 layer with a bias runs)", GcnStoredBias),
         ("gcn kernels: stored: the input's gradient equals matmul_f32's over the transposed expanded weights bit for bit, added to what dx held", GcnStoredTransposed),
@@ -456,6 +458,52 @@ internal abstract partial class Tests
         }
     }
 
+    // Every way a device may time against the others for a few-row product: its slices start within the blocks a step joins,
+    // and within the type's own where they are long.
+    internal static void GcnStoredSteps(Device device)
+    {
+        _ = device;
+        var random = new Random(71);
+        const int Rows = 64;                                                      // a lane each, so that no byte is read for two
+        foreach (var type in StoredTypes)
+        {
+            int unit = StoredRow(type, 1), k = 256 * unit / (int)BigInteger.GreatestCommonDivisor(256, unit);
+            k *= Math.Max(1, (1280 + k - 1) / k);
+            var (bytes, values) = StoredBlocks(type, Rows * k, random);
+            float[] w = StoredTransposed(values, Rows, k);
+            foreach (var isa in (GcnIsaVersion[])[StoredIsas[0], StoredIsas[^1]])
+            {
+                var host = new StoredInterpreter(isa);
+                var kernels = new GcnStoredKernels(host, new());
+                var matrix = new GcnStoredMatrix(type, StoredMap(host, type, bytes), 0, 0, Rows, k, default);
+                foreach (var (m, sliced) in ((int, bool)[])[(1, true), (8, true), (8, false)])
+                {
+                    // The blocks a slice starts or ends within are read by both slices; a few bytes twice, where words overlap (codes across bytes).
+                    int slice = sliced ? k / 4 : k, slices = k / slice;
+                    double once = Enumerable.Range(0, slices).Sum(s => (double)(Per((s + 1) * slice, unit) - s * slice / unit)) * unit / k;
+                    var (choices, usual) = kernels.ProductLanes(matrix, m, sliced);
+                    Check(choices.Contains(usual), $"{type} ({isa}), {m} rows: {usual} is not one of {string.Join(", ", choices)}");
+                    float[] x = RowsRandom(random, m * k, 1f), expected = FloatProductOf(isa, x, w, m, Rows, k, sliced);
+                    ulong at = host.Memory.Map<float>("x", x), y = host.Memory.Map("y", 4 * m * Rows);
+                    foreach (int choice in choices.OrderBy(c => c != usual))
+                    {
+                        int loads = host.Loads.Count;
+                        string what = $"{type.Name} {m}x{Rows}x{k}{(sliced ? ", sliced" : "")}, choice {choice} ({isa})";
+                        long before = host.Memory.Loaded(matrix.Weight);
+                        Check(kernels.Product(at, matrix, y, m, sliced, choice), $"{what}: no product");
+                        StoredSame(host.Memory.Read<float>(y, m * Rows), expected, what);
+                        double read = (double)(host.Memory.Loaded(matrix.Weight) - before) / bytes.Length;
+                        Check(choice != usual || read <= 1.5 * once, $"{what}: each byte of the weights read {read:F2} times, not {once:F2}");
+                        Check(choice != usual || host.Loads.Count == loads + 1, $"{what}: the first kernel written does not fit: {string.Join(", ", host.Loads.Skip(loads))}");
+                    }
+
+                    host.Memory.Unmap(at);
+                    host.Memory.Unmap(y);
+                }
+            }
+        }
+    }
+
     // Blocks of any number of values: codes of 4 bits and a float16 scale.
     private static ElementType StoredSized(int values) => new()
     {
@@ -489,7 +537,7 @@ internal abstract partial class Tests
                     var kernels = new GcnStoredKernels(host, new() { Lanes = lanes });
                     string what = $"{type.Name}, {(lanes is { } set ? $"{set} at a time" : "the planner's lanes")}";
                     var matrix = new GcnStoredMatrix(type, StoredMap(host, type, bytes), 0, 0, n, k, default);
-                    Check(kernels.ProductLanes(matrix, 1, false).Default is var picked && (lanes is { } forced ? picked == forced : longest || picked > 1), $"{what} ({isa}): {picked} values at a time");
+                    Check(GcnStoredKernels.LanesOf(kernels.ProductLanes(matrix, 1, false).Default) is var picked && (lanes is { } forced ? picked == forced : longest || picked > 1), $"{what} ({isa}): {picked} values at a time");
                     foreach (var (m, sliced) in ((int, bool)[])[(1, true), (1, false), (8, true), (8, false), (64, false)])
                     {
                         StoredProductCase(host, kernels, matrix, w, RowsRandom(random, m * k, 1f), m, sliced, what);
@@ -787,7 +835,7 @@ internal abstract partial class Tests
             float[] ox = RowsRandom(random, values4, 1f);
             var ownMatrix = new GcnStoredMatrix(own, StoredMap(lanesHost, own, ownBytes), 0, 0, 3, values4, default);
             ulong oy = lanesHost.Memory.Map("y", 4 * 3);
-            int picked = lanesKernels.ProductLanes(ownMatrix, 1, false).Default;
+            int picked = GcnStoredKernels.LanesOf(lanesKernels.ProductLanes(ownMatrix, 1, false).Default);
             Check(picked > 1, $"rows of {values4}: {picked} values at a time");
             Check(lanesKernels.Product(lanesHost.Memory.Map<float>("x", ox), ownMatrix, oy, 1, false), $"rows of {values4}: no product");
             Check(lanesKernels.KernelCount == made, $"rows of {values4}: {lanesKernels.KernelCount} kernels, not {made} (one for its lane decoder, one for its decoder widened)");
@@ -808,7 +856,7 @@ internal abstract partial class Tests
         {
             var set = new GcnStoredKernels(new StoredInterpreter(isa), new() { Lanes = lanes });
             var (candidates, usual) = set.ProductLanes(new(type, weight, 0, 0, n, k, default), 1, false);
-            Check(candidates.Length == 1 && usual <= lanes && (lanes > 64 || usual == lanes), $"{lanes} lanes asked: {usual}");
+            Check(candidates.Length == 1 && GcnStoredKernels.LanesOf(usual) is var picked && picked <= lanes && (lanes > 64 || picked == lanes), $"{lanes} lanes asked: {usual}");
         }
 
         var tiles = new StoredInterpreter(isa);

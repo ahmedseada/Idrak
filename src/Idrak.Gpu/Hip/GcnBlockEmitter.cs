@@ -93,6 +93,7 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
     private readonly List<(GcnBlockPlace Place, int Group, int First)> _kept = [];
     private readonly Dictionary<int, string> _tableBases = [];
     private readonly int[] _tableStarts = Starts(programTables);
+    private readonly Dictionary<(GcnBlockPlace Place, int Offset, int Bytes), (Source Word, int Shift, int Bits, Source? Whole)> _block = [];
     private int _ids, _reads;
     private bool _keepAll = true;
 
@@ -157,6 +158,10 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
                 Id = _ids++, Op = op, Kind = kind, A = a, B = b, C = c, Value = value, Bytes = bytes, Alignment = alignment, Place = place, Most = most,
                 Result = index is null ? null : Held(index), Depth = 1 + Math.Max(a?.Depth ?? 0, Math.Max(b?.Depth ?? 0, c?.Depth ?? 0)),
             };
+            if (op == BlockOp.Load && a is null && _block.TryGetValue((place!, value, bytes), out var read))
+            {
+                (node.Word, node.WordShift, node.WordBits, node.Result) = read;
+            }
         }
 
         return node;
@@ -336,6 +341,26 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
     // ---- Writing -----------------------------------------------------------------------------------------------------
 
     /// <summary>
+    /// Reads now, once, the bytes of the block that <paramref name="values"/> take from a constant offset, for every
+    /// <see cref="Write"/> of the loads at this place that follows: a kernel that decodes a block in several parts then
+    /// touches its bytes once. Every path to such a write comes through this one.
+    /// </summary>
+    public void ReadBlock(IReadOnlyList<GcnBlockNode> values)
+    {
+        foreach (var bytes in Unwritten(values).Where(n => n.Op == BlockOp.Load && n.A is null).GroupBy(n => n.Place!))
+        {
+            GcnBlockNode[] loads = [.. bytes.OrderBy(n => n.Value).ThenByDescending(n => n.Bytes)];
+            ReadBytes(bytes.Key, null, [.. loads]);
+            foreach (var n in loads)
+            {
+                _block[(bytes.Key, n.Value, n.Bytes)] = (n.Word!.Value, n.WordShift, n.WordBits, n.Result);
+            }
+        }
+
+        Forget();
+    }
+
+    /// <summary>
     /// Writes <paramref name="values"/> and what they still need: the reads first, then each value in order, given to
     /// <paramref name="use"/> in a vector register it may read (never write) as soon as it is there.
     /// <paramref name="before"/> is called before a value's own arithmetic. With <paramref name="keepAll"/> false an
@@ -354,13 +379,13 @@ internal sealed class GcnBlockEmitter(IGcnText text, string tables, IReadOnlyLis
                 waits = Math.Max(waits, operand is null or { Result: not null } ? 0 : operand.Level);
             }
 
-            n.Level = waits + (n.Memory ? 1 : 0);
+            n.Level = waits + (n.Memory && n.Word is null ? 1 : 0);
             levels = Math.Max(levels, n.Level);
         }
 
         for (int level = 1; level <= levels; level++)
         {
-            Read([.. open.Where(n => n.Memory && n.Level == level && (keepAll || n.Op != BlockOp.Value))]);
+            Read([.. open.Where(n => n.Memory && n.Word is null && n.Level == level && (keepAll || n.Op != BlockOp.Value))]);
         }
 
         for (int i = 0; i < values.Count; i++)

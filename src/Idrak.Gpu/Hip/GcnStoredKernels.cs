@@ -46,15 +46,19 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     // How much more than the best a value may cost before more lanes are taken for it.
     private const double NearlyBest = 1.1;
 
+    // A first-level cache's line on every family, and what reading a byte of one costs beside a lane's instructions: devices
+    // of every size do 10 to 25 of them in the time their memory gives a byte.
+    private const int LineBytes = 64;
+    private const double ByteCost = 16;
+
+    // A product's choice (ProductLanes) for a walk that reads each block of the type once: this and its lanes.
+    private const int OnceChoice = 256;
+
     /// <summary>The rows a few-row block may take.</summary>
     internal const int MostFewRows = GcnKernels.GemvRows;
 
     // Values of an encoder's block above which its inputs are read again rather than held (a quarter and more of the registers).
     private const int MostHeldValues = 96;
-
-    // Values of x a few-row block holds in scalar registers for a step, its rows' together (of the hundred or so a family
-    // has): more lanes than leave room for every row are not tried.
-    private const int HeldInputs = 64;
 
     // The bytes a lane's 32-bit offsets reach.
     private const long MostReach = uint.MaxValue;
@@ -74,8 +78,17 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     }
 
     // What a kernel of one type depends on: the most lanes the shape allows and the kernel's own choices.
-    // (`Exact`: that many, a device timing them against each other; `Whole`: WholeBlocks of its rows).
-    private readonly record struct Shape(Use Use, int MostLanes, int A = 0, int B = 0, bool Scales = false, bool Zeros = false, bool ColumnScales = false, bool Exact = false, int Whole = -1);
+    // (`Exact`: that step, a device timing it against others; `Whole`: WholeBlocks of its rows).
+    private readonly record struct Shape(Use Use, int MostLanes, int A = 0, int B = 0, bool Scales = false, bool Zeros = false, bool ColumnScales = false, Step? Exact = null, int Whole = -1);
+
+    // The values a kernel decodes at a time, and whether its walk along the rows reads a block's bytes once for all its steps
+    // (GcnKernels.ReadOnce) rather than at each of them.
+    private readonly record struct Step(int Lanes, bool Once)
+    {
+        public static Step Of(int choice) => new(choice & ~OnceChoice, (choice & OnceChoice) != 0);
+
+        public int Choice => Lanes | (Once ? OnceChoice : 0);
+    }
 
     /// <summary>A kernel ready to launch: its lanes, the values its program's block holds and its tables' addresses.</summary>
     internal sealed record Ready(object Kernel, int Lanes, int BlockValues, ulong Tables, ulong MoreTables = 0);
@@ -162,13 +175,15 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return program is { } made && made.Lanes == lanes ? made : null;
     }
 
+    // Whether the use walks along the stored rows, a lane a row: its lanes read their blocks' bytes straight from memory.
+    private static bool Walks(Use use) => use is Use.Rows or Use.ExpertRows or Use.Expand or Use.Attention;
+
     // The times a use's kernel writes the program for one place in the block: 0 where each lane decodes at a place of its own.
     private int Copies(Use use, int lanes) => use switch
     {
         Use.Tiles or Use.ExpertTiles => GcnKernels.TileSteps(TileDepth(), lanes),
         Use.Transposed => GcnKernels.TransposedSteps(TileDepth(), lanes),
-        Use.Rows or Use.ExpertRows or Use.Expand or Use.Attention => 1,
-        _ => 0,
+        _ => Walks(use) ? 1 : 0,
     };
 
     // The instructions of a step: those written for each place in the block, on average; or the program's, and where it finds
@@ -193,35 +208,111 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return instructions;
     }
 
-    // Lanes to try, the best first: the fewest whose values cost nearly the least, then half as many each time.
-    private List<int> LanesOf(ElementType type, Chosen chosen, Use use, int most, double perValue, int whole, bool exact = false)
+    // The bytes of cache lines a walk reads for a value, a line counted again at every step that reads it: a wave's lanes are
+    // each in a row of their own, and their lines leave the first level before the next step.
+    private static double LinesOf(BlockProgram program, bool once)
+    {
+        // Blocks start at the multiples of their bytes: the lines of a run of them, over each part of a line it may start at.
+        int apart = Math.Min(LineBytes, program.BlockBytes & -program.BlockBytes);
+        double Lines(int first, int bytes, int apart)
+        {
+            int lines = 0, starts = LineBytes / apart;
+            for (int s = 0; s < starts; s++)
+            {
+                int at = (first + s * apart) % LineBytes;
+                lines += (at + bytes - 1) / LineBytes + 1;
+            }
+
+            return (double)lines / starts;
+        }
+
+        if (once || program.BlockValues == program.Lanes)
+        {
+            return LineBytes * Lines(0, program.BlockBytes, apart) / program.BlockValues;
+        }
+
+        // The lines of a step's loads, those at one address of the program's together: a constant one, or one that follows
+        // from the place in the block (a register, which may be any).
+        double Read(BlockProgram step, bool constant)
+        {
+            var loads = new List<(int Address, int First, int End)>();
+            foreach (var x in step.Instructions)
+            {
+                if (x.Op == BlockOp.Load && step.Instructions[x.A].Op == BlockOp.Constant == constant)
+                {
+                    int at = step.Instructions[x.B].Value + (constant ? step.Instructions[x.A].Value : 0);
+                    loads.Add((constant ? 0 : x.A, at, at + x.Value));
+                }
+            }
+
+            double lines = 0;
+            foreach (var address in loads.GroupBy(l => l.Address))
+            {
+                // Loads less than a line apart are one run.
+                var (first, end) = (int.MinValue, int.MinValue);
+                foreach (var (_, start, last) in address.OrderBy(l => l.First))
+                {
+                    if (first != int.MinValue && start >= end + LineBytes)
+                    {
+                        lines += Lines(first, end - first, constant ? apart : 1);
+                        first = int.MinValue;
+                    }
+
+                    (first, end) = first == int.MinValue ? (start, last) : (first, Math.Max(end, last));
+                }
+
+                lines += Lines(Math.Max(0, first), end - first, constant ? apart : 1);
+            }
+
+            return LineBytes * lines;
+        }
+
+        return GcnKernels.WrittenOut(program, 1) is { } places
+            ? places.Average(p => Read(p, constant: true)) / program.Lanes
+            : Read(program, constant: false) / program.Lanes + Read(program, constant: true) / program.BlockValues;
+    }
+
+    // What a value costs a kernel of the use, in a lane's instructions.
+    private double CostOf(BlockProgram program, Use use, bool once, double perValue)
+    {
+        double steps = once ? GcnKernels.ReadOnce(program)!.Average(p => p.Instructions.Length) : StepsOf(program, Copies(use, program.Lanes));
+        return (steps + StepCost) / program.Lanes + perValue + (Walks(use) ? ByteCost * LinesOf(program, once) : 0);
+    }
+
+    // Steps to try, the best first: the fewest lanes whose values cost nearly the least, then half as many each time. A walk
+    // that reads each block once does so at the most lanes alone: what it writes and reads hardly follows from them.
+    private List<Step> StepsFor(ElementType type, Chosen chosen, Use use, int most, double perValue, int whole, Step? exact = null)
     {
         most = Math.Min(most, settings.Lanes is { } forced ? 1 << BitOperations.Log2((uint)Math.Max(1, forced)) : int.MaxValue);
-        var costs = new List<(int Lanes, double Cost)>();
+        var costs = new List<(Step Step, double Cost)>();
+        BlockProgram? widest = null;
         for (int lanes = 1; lanes <= most; lanes *= 2)
         {
             if (ProgramOf(type, chosen, lanes, whole) is { } program)
             {
-                costs.Add((lanes, (StepsOf(program, Copies(use, lanes)) + StepCost) / lanes + perValue));
+                costs.Add((new(lanes, false), CostOf(program, use, once: false, perValue)));
+                widest = program;
             }
         }
 
-        double best = costs.Min(c => c.Cost);
-        int first = settings.Lanes is null && !exact ? costs.FindIndex(c => c.Cost <= NearlyBest * best) : costs.Count - 1;
-        var order = new List<int>();
-        for (int i = first; i >= 0; i--)
+        if (Walks(use) && GcnKernels.ReadOnce(widest!) is not null)
         {
-            order.Add(costs[i].Lanes);
+            costs.Add((new(widest!.Lanes, true), CostOf(widest, use, once: true, perValue)));
         }
 
-        return order;
+        // The step asked for (else the most lanes), the cheaper of the most lanes' where a setting gives them, or the best.
+        double least = costs.Where(c => settings.Lanes is null || c.Step.Lanes == widest!.Lanes).Min(c => c.Cost);
+        int first = exact is { } asked ? costs.FindIndex(c => c.Step == asked)
+            : settings.Lanes is not null ? costs.FindIndex(c => c.Step.Lanes == widest!.Lanes && c.Cost <= least)
+            : costs.FindIndex(c => c.Cost <= NearlyBest * least);
+        return [.. costs.Take(first < 0 ? costs.Count : first + 1).Reverse().Select(c => c.Step)];
     }
 
     private bool Known(ElementType type, in Shape shape, out Ready? ready) => _types.GetOrCreateValue(type).ByShape.TryGetValue(shape, out ready);
 
     // The kernel of a type for a shape, written with the first lanes whose registers fit; null when not even one value at
     // a time does (the host's fallback takes the operation, and says so).
-    private Ready? Pick(ElementType type, Shape shape, double perValue, Func<BlockProgram, string, IEnumerable<(string Key, Func<GcnKernelSource> Write)>> forms,
+    private Ready? Pick(ElementType type, Shape shape, double perValue, Func<GcnKernels.StoredForm, string, IEnumerable<(string Key, Func<GcnKernelSource> Write)>> forms,
         IReadOnlyList<BlockTable>? more = null)
     {
         lock (_gate)
@@ -232,14 +323,15 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
                 return ready;
             }
 
-            foreach (int lanes in LanesOf(type, chosen, shape.Use, shape.MostLanes, perValue, shape.Whole, shape.Exact))
+            foreach (var step in StepsFor(type, chosen, shape.Use, shape.MostLanes, perValue, shape.Whole, shape.Exact))
             {
-                var program = ProgramOf(type, chosen, lanes, shape.Whole)!;
-                foreach (var (key, write) in forms(program, program.Signature))
+                var program = ProgramOf(type, chosen, step.Lanes, shape.Whole)!;
+                var form = new GcnKernels.StoredForm(program, settings.Unaligned, shape.Scales, shape.Zeros, shape.ColumnScales, step.Once);
+                foreach (var (key, write) in forms(form, FormKey(form)))
                 {
                     if (Kernel(key, write, out char exhausted) is { } kernel)
                     {
-                        return chosen.ByShape[shape] = new(kernel, lanes, program.BlockValues, Tables(program.Tables), more is null ? 0 : Tables(more));
+                        return chosen.ByShape[shape] = new(kernel, step.Lanes, program.BlockValues, Tables(program.Tables), more is null ? 0 : Tables(more));
                     }
 
                     if (exhausted is 'v' or 'c')
@@ -296,10 +388,8 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
     private static string Text(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 
-    private GcnKernels.StoredForm Form(BlockProgram program, in Shape shape) => new(program, settings.Unaligned, shape.Scales, shape.Zeros, shape.ColumnScales);
-
-    private static string FormKey(string signature, in Shape shape) =>
-        Text($"{signature}|{(shape.Scales ? "s" : "")}{(shape.Zeros ? "z" : "")}{(shape.ColumnScales ? "c" : "")}");
+    private static string FormKey(GcnKernels.StoredForm form) =>
+        Text($"{form.Program.Signature}|{(form.Scales ? "s" : "")}{(form.Zeros ? "z" : "")}{(form.ColumnScales ? "c" : "")}{(form.WholeBlocks ? "o" : "")}");
 
     private Shape ShapeOf(Use use, in GcnStoredMatrix w, int lanes, int a = 0, int b = 0) =>
         new(use, lanes, a, b, w.Scales != 0, w.Zeros != 0, HasColumnScales(w), Whole: WholeBlocks(w.Type, w.Values));
@@ -365,14 +455,15 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     internal int FewRows => settings.FewRows ?? 2 * MostFewRows;
 
     /// <summary>
-    /// The lanes a device times against each other for a product of this shape (<see cref="Product"/>'s <c>lanes</c>): the
-    /// choice made without timing, and up to two steps of twice as many or half as many where the shape allows them.
+    /// What a device times against each other for a product of this shape (<see cref="Product"/>'s <c>choice</c>): the choice made
+    /// without timing, up to two steps of twice as many lanes or half as many where the shape allows them, and for few rows the
+    /// walk that reads each block of the type once. <see cref="LanesOf(int)"/> gives a choice's lanes.
     /// </summary>
     internal (int[] Candidates, int Default) ProductLanes(in GcnStoredMatrix w, int m, bool sliced)
     {
         var chosen = _types.GetOrCreateValue(w.Type);
         bool few = sliced || m <= FewRows;
-        int rows = few ? RowsOf(m) : 0, most = few ? RowLanes(w, rows, sliced) : MostLanes(w, TileDepth() / 4), whole = WholeBlocks(w.Type, w.Values);
+        int rows = few ? RowsOf(m) : 0, most = few ? RowLanes(w, sliced) : MostLanes(w, TileDepth() / 4), whole = WholeBlocks(w.Type, w.Values);
         if (chosen.Lanes.TryGetValue((rows, most, whole), out var known))
         {
             return known;
@@ -380,26 +471,37 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
         lock (_gate)
         {
-            int usual = LanesOf(w.Type, chosen, few ? Use.Rows : Use.Tiles, most, rows, whole)[0];
+            var use = few ? Use.Rows : Use.Tiles;
+            var usual = StepsFor(w.Type, chosen, use, most, rows, whole)[0];
             var candidates = new List<int>();
-            for (int lanes = Math.Max(1, usual / 4); lanes <= Math.Min(most, 4 * usual) && settings.Lanes is null; lanes *= 2)
+            BlockProgram? widest = null;
+            for (int lanes = Math.Max(1, usual.Lanes / 4); lanes <= Math.Min(most, 4 * usual.Lanes) && settings.Lanes is null; lanes *= 2)
             {
-                if (ProgramOf(w.Type, chosen, lanes, whole) is not null)
+                if (ProgramOf(w.Type, chosen, lanes, whole) is { } program)
                 {
-                    candidates.Add(lanes);
+                    candidates.Add(new Step(lanes, false).Choice);
+                    widest = program;
                 }
             }
 
-            return chosen.Lanes[(rows, most, whole)] = (candidates.Count == 0 ? [usual] : [.. candidates], usual);
+            if (few && widest is not null && GcnKernels.ReadOnce(widest) is not null)
+            {
+                candidates.Add(new Step(widest.Lanes, true).Choice);
+            }
+
+            return chosen.Lanes[(rows, most, whole)] = (candidates.Count == 0 ? [usual.Choice] : [.. candidates], usual.Choice);
         }
     }
+
+    /// <summary>The values a choice of <see cref="ProductLanes"/> decodes at a time.</summary>
+    internal static int LanesOf(int choice) => Step.Of(choice).Lanes;
 
     // The rows a few-row block takes for m rows.
     private static int RowsOf(int m) => Math.Min(MostFewRows, (int)BitOperations.RoundUpToPowerOf2((uint)m));
 
     private static int Slice(int k) => (int)(((long)k + 15) / 16 * 4);
 
-    private static int RowLanes(in GcnStoredMatrix w, int rows, bool sliced) => MostLanes(w, Math.Min(GcnKernels.StoredWave, HeldInputs / rows), sliced ? Slice(w.Values) : 0);
+    private static int RowLanes(in GcnStoredMatrix w, bool sliced) => MostLanes(w, GcnKernels.StoredWave, sliced ? Slice(w.Values) : 0);
 
     // The depth of a tile: what the setting says, or the most of 32 and 64 whose LDS leaves room for a second block.
     private int TileDepth()
@@ -417,9 +519,9 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     /// <summary>
     /// y [m, rows] = x [m, values] · W: false when it does not fit the kernels' offsets or the device's grid.
     /// <paramref name="sliced"/>: the sums in the order of the few-row float32 product (gemv_nn_f32), else in one chain
-    /// (matmul_f32). <paramref name="lanes"/>: values decoded at a time, one of <see cref="ProductLanes"/> (0: its default).
+    /// (matmul_f32). <paramref name="choice"/>: how its values are decoded, one of <see cref="ProductLanes"/> (0: its default).
     /// </summary>
-    public bool Product(ulong x, in GcnStoredMatrix w, ulong y, int m, bool sliced, int lanes = 0)
+    public bool Product(ulong x, in GcnStoredMatrix w, ulong y, int m, bool sliced, int choice = 0)
     {
         int n = w.Rows, k = w.Values, columns = Blocks(n, GcnKernels.StoredWave);
         if (!Reaches(w, GcnKernels.StoredWave))
@@ -434,9 +536,15 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        int most = few ? RowLanes(w, rows, sliced) : MostLanes(w, TileDepth() / 4);
-        most = lanes > 0 ? Math.Min(lanes, most) : most;
-        if ((few ? RowsKernel(w, most, rows, sliced ? 4 : 1, experts: false, lanes > 0) : TilesKernel(w, most, GcnKernels.StoredTile.Product, lanes > 0)) is not { } ready)
+        int most = few ? RowLanes(w, sliced) : MostLanes(w, TileDepth() / 4);
+        Step? exact = null;
+        if (choice > 0)
+        {
+            most = Math.Min(LanesOf(choice), most);
+            exact = Step.Of(choice) with { Lanes = most };
+        }
+
+        if ((few ? RowsKernel(w, most, rows, sliced ? 4 : 1, experts: false, exact) : TilesKernel(w, most, GcnKernels.StoredTile.Product, exact)) is not { } ready)
         {
             return false;
         }
@@ -474,7 +582,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
     private static ulong ScaleBlock(in GcnStoredMatrix w) => U(Math.Max(1, w.Layout.BlockColumns));
 
-    private Ready? RowsKernel(in GcnStoredMatrix w, int most, int rows, int slices, bool experts, bool exact = false)
+    private Ready? RowsKernel(in GcnStoredMatrix w, int most, int rows, int slices, bool experts, Step? exact = null)
     {
         var shape = ShapeOf(experts ? Use.ExpertRows : Use.Rows, w, most, rows, slices) with { Exact = exact };
         return Known(w.Type, shape, out var ready) ? ready : MakeRows(w.Type, shape, rows, slices, experts);
@@ -482,29 +590,28 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
 
     private Ready? MakeRows(ElementType type, Shape shape, int rows, int slices, bool experts)
     {
-        return Pick(type, shape, rows, (program, signature) => Inputs(program.Lanes, rows).Select(inputs =>
-            (Text($"rows|{FormKey(signature, shape)}|{rows}|{slices}|{inputs}|{experts}"),
-                (Func<GcnKernelSource>)(() => GcnKernels.StoredRowsProduct(Form(program, shape), rows, slices, inputs, experts)))));
+        return Pick(type, shape, rows, (form, key) => Inputs(form.Program.Lanes, rows).Select(inputs =>
+            (Text($"rows|{key}|{rows}|{slices}|{inputs}|{experts}"), (Func<GcnKernelSource>)(() => GcnKernels.StoredRowsProduct(form, rows, slices, inputs, experts)))));
 
-        // Values of x a row reads at a time: two parts of 16 registers at most are held, fewer when they do not fit.
+        // Values of x a row reads at a time: two parts of 32 registers at most are held, fewer when they do not fit.
         static IEnumerable<int> Inputs(int lanes, int rows)
         {
-            for (int inputs = Math.Min(lanes, Math.Max(1, 16 / rows)); inputs >= 1; inputs /= 2)
+            for (int inputs = Math.Min(Math.Min(lanes, 16), Math.Max(1, 32 / rows)); inputs >= 1; inputs /= 2)
             {
                 yield return inputs;
             }
         }
     }
 
-    private Ready? TilesKernel(in GcnStoredMatrix w, int most, GcnKernels.StoredTile kind, bool exact = false)
+    private Ready? TilesKernel(in GcnStoredMatrix w, int most, GcnKernels.StoredTile kind, Step? exact = null)
     {
         int depth = TileDepth();
         var shape = ShapeOf(kind switch { GcnKernels.StoredTile.Product => Use.Tiles, GcnKernels.StoredTile.Experts => Use.ExpertTiles, _ => Use.Transposed }, w, most, depth) with { Exact = exact };
         return Known(w.Type, shape, out var ready) ? ready : MakeTiles(w.Type, shape, depth, kind);
     }
 
-    private Ready? MakeTiles(ElementType type, Shape shape, int depth, GcnKernels.StoredTile kind) => Pick(type, shape, 0, (program, signature) =>
-        [(Text($"tiles|{FormKey(signature, shape)}|{depth}|{kind}"), () => GcnKernels.StoredTiles(Form(program, shape), depth, kind))]);
+    private Ready? MakeTiles(ElementType type, Shape shape, int depth, GcnKernels.StoredTile kind) => Pick(type, shape, 0, (form, key) =>
+        [(Text($"tiles|{key}|{depth}|{kind}"), () => GcnKernels.StoredTiles(form, depth, kind))]);
 
     /// <summary>
     /// Each expert's rows of y [rows, n] = x · its matrix + its bias, the experts' rows read on the device from
@@ -524,7 +631,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
             return false;
         }
 
-        var byRows = few > 0 ? RowsKernel(like, RowLanes(like, tile, sliced: false), tile, 1, experts: true) : null;
+        var byRows = few > 0 ? RowsKernel(like, RowLanes(like, sliced: false), tile, 1, experts: true) : null;
         var byTiles = rows > few ? TilesKernel(like, MostLanes(like, TileDepth() / 4), GcnKernels.StoredTile.Experts) : null;
         if ((few > 0 && byRows is null) || (rows > few && byTiles is null))
         {
@@ -589,8 +696,7 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return true;
     }
 
-    private Ready? MakeExpand(ElementType type, Shape shape) => Pick(type, shape, 1, (program, signature) =>
-        [(Text($"expand|{FormKey(signature, shape)}"), () => GcnKernels.StoredExpand(Form(program, shape)))]);
+    private Ready? MakeExpand(ElementType type, Shape shape) => Pick(type, shape, 1, (form, key) => [(Text($"expand|{key}"), () => GcnKernels.StoredExpand(form))]);
 
     /// <summary>y [count, values] = rows indices[i] of the matrix as floats.</summary>
     public bool Gather(in GcnStoredMatrix w, ulong indices, ulong y, int count) =>
@@ -635,10 +741,10 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
         return true;
     }
 
-    private Ready? MakeGather(ElementType type, Shape shape, bool indexed, int dim) => Pick(type, shape, 0, (program, signature) =>
+    private Ready? MakeGather(ElementType type, Shape shape, bool indexed, int dim) => Pick(type, shape, 0, (form, key) =>
     {
-        bool ragged = dim % program.Lanes != 0;
-        return [(Text($"gather|{FormKey(signature, shape)}|{indexed}|{ragged}"), () => GcnKernels.StoredGather(Form(program, shape), indexed, ragged))];
+        bool ragged = dim % form.Program.Lanes != 0;
+        return [(Text($"gather|{key}|{indexed}|{ragged}"), () => GcnKernels.StoredGather(form, indexed, ragged))];
     });
 
     // ---- A key/value cache -------------------------------------------------------------------------------------------
@@ -716,10 +822,10 @@ internal sealed class GcnStoredKernels(IGcnStoredHost host, GcnStoredSettings se
     private Ready? MakeAttention(ElementType type, Shape shape, int rows)
     {
         var one = type.Decoder!;
-        return Pick(type, shape, rows, (program, signature) =>
+        return Pick(type, shape, rows, (form, key) =>
         {
-            var stored = new GcnKernels.StoredAttention(program, one, settings.Unaligned);
-            return [(Text($"attention|{signature}|{one.Signature}|{rows}"), () => rows == 1 ? GcnKernels.StoredAttentionRows(stored) : GcnKernels.StoredAttentionTiled(rows, stored))];
+            var stored = new GcnKernels.StoredAttention(form.Program, one, settings.Unaligned, form.WholeBlocks);
+            return [(Text($"attention|{key}|{one.Signature}|{rows}"), () => rows == 1 ? GcnKernels.StoredAttentionRows(stored) : GcnKernels.StoredAttentionTiled(rows, stored))];
         }, one.Tables);
     }
 }

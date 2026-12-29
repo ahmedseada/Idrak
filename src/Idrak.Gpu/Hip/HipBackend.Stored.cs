@@ -148,7 +148,7 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
             var matrix = Stored(weight, scales, zeros, n, k, layout);
             bool sliced = FewRowOrder(m, n, k);
             ulong from = P(x), to = P(y);
-            if (k > 0 && kernels.Product(from, matrix, to, m, sliced, StoredLanes(kernels, matrix, m, sliced, lanes => kernels.Product(from, matrix, to, m, sliced, lanes))))
+            if (k > 0 && kernels.Product(from, matrix, to, m, sliced, StoredChoice(kernels, matrix, m, sliced, choice => kernels.Product(from, matrix, to, m, sliced, choice))))
             {
                 return;
             }
@@ -157,9 +157,10 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         base.StoredMatMulKernel(x, weight, scales, zeros, y, m, n, k, layout);
     }
 
-    // The values decoded at a time for a product's shape, timed on the device the first time it is met; 0 (the program's own
-    // choice) while nothing can be timed. The program's signature names it: a type registered again is another.
-    private int StoredLanes(GcnStoredKernels kernels, in GcnStoredMatrix matrix, int m, bool sliced, Action<int> run)
+    // How the values of a product's shape are decoded (GcnStoredKernels.ProductLanes), timed on the device the first time it is
+    // met; 0 (the program's own choice) while nothing can be timed. The program's signature names it: a type registered again
+    // is another.
+    private int StoredChoice(GcnStoredKernels kernels, in GcnStoredMatrix matrix, int m, bool sliced, Action<int> run)
     {
         if (!Autotune || t_timing)
         {

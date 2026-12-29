@@ -36,7 +36,8 @@ internal static partial class GcnKernels
     /// <param name="Scales">Each value times its scale.</param>
     /// <param name="Zeros">Minus its zero point first.</param>
     /// <param name="ColumnScales">Scales that change along k (every multiple of the program's lanes at the most often).</param>
-    internal sealed record StoredForm(BlockProgram Program, bool Unaligned, bool Scales = false, bool Zeros = false, bool ColumnScales = false);
+    /// <param name="WholeBlocks">A walk along the rows reads each block's bytes once (<see cref="ReadOnce"/> says where it can).</param>
+    internal sealed record StoredForm(BlockProgram Program, bool Unaligned, bool Scales = false, bool Zeros = false, bool ColumnScales = false, bool WholeBlocks = false);
 
     /// <summary>What a tiled stored product multiplies.</summary>
     internal enum StoredTile : byte
@@ -184,10 +185,27 @@ internal static partial class GcnKernels
     /// block, 8 at a time), which block a value lies in is then a constant, not worked out a lane at a time. Null where that is
     /// not so, or where it would be too long: the kernel then keeps the place in a register.
     /// </summary>
-    internal static BlockProgram[]? WrittenOut(BlockProgram program, int copies)
+    internal static BlockProgram[]? WrittenOut(BlockProgram program, int copies) =>
+        copies < 1 || program.JoinedBlocks == 1 ? null : AtEachPlace(program, MostWrittenOut / copies);
+
+    // The bytes of a block a walk along the rows holds at most (64 words a lane, a quarter of its registers), and the
+    // instructions of a program it writes out: a walk writes little else, so all but a part of an instruction cache is its own
+    // (a program's instruction is about 6 bytes there).
+    private const int MostHeldBytes = 256, MostWalked = 2 * MostWrittenOut;
+
+    /// <summary>
+    /// The program at each place in its block, for a walk along the rows that reads a block's bytes once, before its first
+    /// step, and holds them until its last: a block that takes several steps is otherwise read again at each of them, a lane's
+    /// cache lines gone in between (a wave of 64 rows fills a first-level cache with one block of each). Null where a block is
+    /// one step, is too long to hold, or is too long a text.
+    /// </summary>
+    internal static BlockProgram[]? ReadOnce(BlockProgram program) =>
+        program.Lanes > 1 && program.BlockBytes <= MostHeldBytes ? AtEachPlace(program, MostWalked) : null;
+
+    private static BlockProgram[]? AtEachPlace(BlockProgram program, int most)
     {
-        long steps = program.BlockValues / program.Lanes, most = MostWrittenOut / Math.Max(1, copies);
-        if (copies < 1 || program.JoinedBlocks == 1 || steps == 1 || steps * program.Lanes > most)
+        long steps = program.BlockValues / program.Lanes;
+        if (steps == 1 || steps * program.Lanes > most)
         {
             return null;
         }
@@ -350,12 +368,15 @@ internal static partial class GcnKernels
     }
 
     // Positions [start, end) of the stored rows at `from` + each lane's `offset`, a wave's lanes together, L values a step
-    // (start, end: scalar registers, multiples of L; start "0" for the row's own start). `whole`: whole blocks of the program.
-    private static void StoredWalk(IGcnText w, BlockProgram program, bool unaligned, string tables, string from, string offset, string start, string end, StoredSteps steps, bool whole = false)
+    // (start, end: scalar registers, multiples of L; start "0" for the row's own start). `once`: each block's bytes read once
+    // (ReadOnce). `whole`: whole blocks of the program.
+    private static void StoredWalk(IGcnText w, BlockProgram program, bool unaligned, bool once, string tables, string from, string offset, string start, string end, StoredSteps steps,
+        bool whole = false)
     {
-        if (WrittenOut(program, 1) is { } places)
+        var held = once ? ReadOnce(program) : null;
+        if ((held ?? WrittenOut(program, 1)) is { } places)
         {
-            StoredWalkWritten(w, program, places, unaligned, tables, from, offset, start, end, steps, whole);
+            StoredWalkWritten(w, program, places, unaligned, held is not null, tables, from, offset, start, end, steps, whole);
             return;
         }
 
@@ -389,11 +410,11 @@ internal static partial class GcnKernels
         emitter.Begin();
         steps.Begin?.Invoke(position);
         w.Label(block);
-        var once = program.EmitBlock(emitter);
-        var values = program.EmitValues(emitter, once);
+        var shared = program.EmitBlock(emitter);
+        var values = program.EmitValues(emitter, shared);
         if (many)
         {
-            emitter.Write(GcnBlockEmitter.ReadPerBlock(once, values));
+            emitter.Write(GcnBlockEmitter.ReadPerBlock(shared, values));
             w.Label(step);
         }
 
@@ -418,11 +439,12 @@ internal static partial class GcnKernels
         w.Label(done);
     }
 
-    // The same walk with each place in the block written out: the loop is over blocks, entered at the place `start` lies at.
-    private static void StoredWalkWritten(IGcnText w, BlockProgram program, BlockProgram[] places, bool unaligned, string tables, string from, string offset, string start, string end,
-        StoredSteps steps, bool whole)
+    // The same walk with each place in the block written out: the loop is over blocks, the first one entered at the place
+    // `start` lies at. `once`: a block's bytes are read as it starts, whichever place that is.
+    private static void StoredWalkWritten(IGcnText w, BlockProgram program, BlockProgram[] places, bool unaligned, bool once, string tables, string from, string offset, string start,
+        string end, StoredSteps steps, bool whole)
     {
-        string position = w.S(), at = w.SPair(), block = w.NewLabel(), done = w.NewLabel(), index = "";
+        string position = w.S(), at = w.SPair(), block = w.NewLabel(), within = w.NewLabel(), done = w.NewLabel(), index = "";
         var enter = Array.ConvertAll(places, _ => w.NewLabel());                // a place's own basic block: its loads take the last one's registers
         w.L($"s_mov_b32 {position}, {start}");
         w.L($"s_cmp_ge_u32 {position}, {end}");
@@ -441,13 +463,20 @@ internal static partial class GcnKernels
         var emitter = new GcnBlockEmitter(w, tables, program.Tables, unaligned) { Place = new(at, offset) };
         emitter.Begin();
         steps.Begin?.Invoke(position);
-        for (int p = 1; p < places.Length && index.Length > 0; p++)
+        GcnBlockNode[] Values(BlockProgram place) => place.EmitValues(emitter, place.EmitBlock(emitter));
+        w.Label(block);
+        if (once)
         {
-            w.L($"s_cmp_eq_u32 {index}, {p * program.Lanes}");
-            w.L($"s_cbranch_scc1 {enter[p]}");
+            emitter.ReadBlock([.. places.SelectMany(Values)]);
         }
 
-        w.Label(block);
+        bool inside = index.Length > 0 && !whole;
+        if (inside)
+        {
+            w.L($"s_cmp_lg_u32 {index}, 0");
+            w.L($"s_cbranch_scc1 {within}                    ; the first block only");
+        }
+
         for (int p = 0; p < places.Length; p++)
         {
             if (p > 0)
@@ -456,7 +485,7 @@ internal static partial class GcnKernels
             }
 
             steps.Step?.Invoke(position);
-            emitter.Write(places[p].EmitValues(emitter, places[p].EmitBlock(emitter)), steps.Use, steps.Before);
+            emitter.Write(Values(places[p]), steps.Use, steps.Before);
             w.L($"s_add_u32 {position}, {position}, {program.Lanes}");
             steps.Next?.Invoke();
             if (!whole && p + 1 < places.Length)
@@ -470,6 +499,22 @@ internal static partial class GcnKernels
         w.L($"s_addc_u32 {PairHi(at)}, {PairHi(at)}, 0");
         w.L($"s_cmp_lt_u32 {position}, {end}");
         w.L($"s_cbranch_scc1 {block}");
+        if (inside)
+        {
+            string first = w.S();
+            w.L($"s_branch {done}");
+            w.Label(within);
+            w.L($"s_mov_b32 {first}, {index}");
+            w.L($"s_mov_b32 {index}, 0");
+            for (int p = 1; p + 1 < places.Length; p++)
+            {
+                w.L($"s_cmp_eq_u32 {first}, {p * program.Lanes}");
+                w.L($"s_cbranch_scc1 {enter[p]}");
+            }
+
+            w.L($"s_branch {enter[^1]}");
+        }
+
         w.Label(done);
     }
 
@@ -537,6 +582,9 @@ internal static partial class GcnKernels
 
     // ---- Few rows ----------------------------------------------------------------------------------------------------
 
+    // Values of x a few-row block reads into scalar registers in one basic block (of the hundred or so a family has).
+    private const int MostInputs = 32;
+
     /// <summary>
     /// y = x · W for up to <paramref name="rows"/> rows of x (the rows past m read the last one and store nothing), decoded as
     /// they multiply. <paramref name="slices"/>: 1 (a block of one wave, one chain over k) or 4 (four waves, gemv_nn_f32's
@@ -601,8 +649,16 @@ internal static partial class GcnKernels
         var reader = new StoredScaleReader(w, form, from.Scales, from.Zeros);
         var scales = new StoredScaleWalk(w, form, reader, form.Scales ? reader.Row(stored) : "");
         var held = new int[lanes / inputs, rows];
+        int loaded = 0;
         void Inputs(int part)
         {
+            // No two loads of a basic block share a register: a new one every so many, or a long step runs out of them.
+            if ((loaded += rows * inputs) > MostInputs)
+            {
+                w.Label(w.NewLabel());
+                loaded = rows * inputs;
+            }
+
             for (int i = 0; i < rows; i++)
             {
                 held[part, i] = w.SRange(inputs);
@@ -610,7 +666,7 @@ internal static partial class GcnKernels
             }
         }
 
-        StoredWalk(w, program, form.Unaligned, w.Pointer("tables"), matrix, offset, start, end, new((e, value) =>
+        StoredWalk(w, program, form.Unaligned, form.WholeBlocks, w.Pointer("tables"), matrix, offset, start, end, new((e, value) =>
         {
             string weight = scales.Apply(value);
             for (int i = 0; i < rows; i++)
@@ -1238,7 +1294,7 @@ internal static partial class GcnKernels
         string output = RowAddress(w, w.Pointer("w"), start, step);
         var reader = new StoredScaleReader(w, form, w.Pointer("scales"), w.Pointer("zeros"));
         var scales = new StoredScaleWalk(w, form, reader, form.Scales ? reader.Row(stored) : "");
-        StoredWalk(w, form.Program, form.Unaligned, w.Pointer("tables"), matrix, offset, start, end, new((_, value) =>
+        StoredWalk(w, form.Program, form.Unaligned, form.WholeBlocks, w.Pointer("tables"), matrix, offset, start, end, new((_, value) =>
         {
             w.L($"global_store_dword {column}, {scales.Apply(value)}, {output}");
             w.Add64(output, step);
