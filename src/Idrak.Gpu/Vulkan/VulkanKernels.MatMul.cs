@@ -451,7 +451,12 @@ internal static partial class VulkanKernels
     private static Val Float16At(KernelBuilder k, Buf packed, Val wordIndex, Val j)
     {
         var word = packed.UInt(wordIndex);
-        var h = k.Select((j & 1).Eq(1), word >> 16, word & k.UInt(0xFFFFu));
+        return Float16Of(k, k.Select((j & 1).Eq(1), word >> 16, word & k.UInt(0xFFFFu)));
+    }
+
+    // The IEEE half with the bits h (in the low half) as float32: see Float16At.
+    private static Val Float16Of(KernelBuilder k, Val h)
+    {
         var e = (h >> 10) & k.UInt(0x1Fu);
         var m = h & k.UInt(0x3FFu);
         var sign = (h & k.UInt(0x8000u)) << 16;

@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using Idrak.Abstraction.Generation;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
+using Idrak.Models.Abstractions;
 using Idrak.Onnx.Abstractions;
 
 namespace Idrak.Onnx;
@@ -51,7 +53,7 @@ internal static class OnnxBuiltIns
         OnnxExportOps.Register<GlobalAveragePool2d>((g, _, x, shape) => g.Node("Flatten", [g.Node("GlobalAveragePool", [x])], shape, OnnxAttribute.Of("axis", 1L)));
         OnnxExportOps.Register<Layers.Flatten>((g, _, x, shape) => g.Node("Flatten", [x], shape, OnnxAttribute.Of("axis", 1L)));
         OnnxExportOps.Register<Embedding>((g, e, x, shape) => g.Node("Gather",
-            [g.Constant("embedding", e.WeightValues(), e.Vocabulary, e.Dim), g.Node("Cast", [x], null, OnnxAttribute.Of("to", 7L))], shape, OnnxAttribute.Of("axis", 0L)));
+            [g.Constant("embedding", new RowsOf("embedding", e.Vocabulary, e.Dim, e.ReadRows)), g.Node("Cast", [x], null, OnnxAttribute.Of("to", 7L))], shape, OnnxAttribute.Of("axis", 0L)));
         OnnxExportOps.Register<PositionalEncoding>((g, pe, x, shape) =>
             g.Node("Add", [x, g.Constant("positions", PositionTable(x.Shape![^2], pe.Dim), x.Shape[^2], pe.Dim)], shape));
         OnnxExportOps.Register<MultiHeadAttention>((g, mha, x, shape) => Attention(g, mha, x, shape));
@@ -95,7 +97,7 @@ internal static class OnnxBuiltIns
 
             if (!values.TryGetValue(name, out var value))
             {
-                value = floats.TryGetValue(name, out var tensor) ? g.Constant(name, tensor.ToArray(), tensor.Shape.ToArray())
+                value = floats.TryGetValue(name, out var tensor) ? Weights(g, name, tensor)
                     : integers.TryGetValue(name, out var ints) ? g.Constant(name, ints.Values, ints.Dims)
                     : throw new InvalidOperationException($"Value '{name}' is not available.");
                 values[name] = value;
@@ -203,21 +205,84 @@ internal static class OnnxBuiltIns
 
     // ------------------------------------------------------------------ layers
 
-    private static OnnxValue Weights(OnnxGraph g, string hint, Tensor tensor) => g.Constant(hint, tensor.ToArray(), tensor.Shape.ToArray());
+    private static OnnxValue Weights(OnnxGraph g, string hint, Tensor tensor) => g.Constant(hint, SavedTensor.From(hint, tensor));
+
+    // Rows of a matrix a piece at a time, from what gives them.
+    private delegate void RowReader(int first, int count, Span<float> destination);
+
+    private sealed class RowsOf(string name, int rows, int columns, RowReader read, IPackedWeight? packed = null) : SavedTensor(name, [rows, columns])
+    {
+        public override void ReadRows(int first, int count, Span<float> destination) => read(first, count, destination);
+
+        internal override bool GatherRows(int first, int count, Storage destination) =>
+            packed is not null && ReferenceEquals(packed.Device.Backend, destination.Backend) && packed.ExpandRows(first, count, destination);
+    }
 
     private static OnnxValue Linear(OnnxGraph g, Layers.Linear linear, OnnxValue x, IReadOnlyList<int>? shape)
     {
-        var weight = linear.WeightValues();                                      // int8 weights are exported dequantized
-        if (linear.Adapter is { } a)
+        var product = g.Node("MatMul", [x, g.Constant("weight", WeightOf(linear))]);
+        return linear.Bias is null ? product with { Shape = shape } : g.Node("Add", [product, Weights(g, "bias", linear.Bias)], shape);
+    }
+
+    // A layer's weight as the file holds it, [inputs, outputs] in float32 (packed ones widened), read a piece at a time, with its
+    // adapter folded in as MergeLora does, on the adapter's device: by inputs, as the file lies, where the adapter has such a
+    // part, else by outputs, turned.
+    private static SavedTensor WeightOf(Layers.Linear linear)
+    {
+        const string Name = "weight";
+        var weight = OwnWeight(Name, linear);
+        if (linear.Adapter is not { } adapter)
         {
-            // The adapter folded in, as MergeLora does.
-            using var noGrad = Autograd.NoGrad();
-            using var scope = new TensorScope();
-            weight = a.Merge(linear, Tensor.From(weight, [linear.InFeatures, linear.OutFeatures], a.Parameters[0].Device)).ToArray();
+            return weight;
         }
 
-        var product = g.Node("MatMul", [x, g.Constant("weight", weight, linear.InFeatures, linear.OutFeatures)]);
-        return linear.Bias is null ? product with { Shape = shape } : g.Node("Add", [product, Weights(g, "bias", linear.Bias)], shape);
+        var device = adapter.Parameters.Count == 0 ? null : adapter.Parameters[0].Device;
+        return adapter.ForInputs(0, linear.InFeatures) is not null ? SavedTensor.MergedByInputs(weight, linear, adapter, device)
+            : SavedTensor.Turned(SavedTensor.Merged(SavedTensor.From(Name, (ILinearLayer)linear), linear, adapter, device));
+    }
+
+    // The same without the adapter: by inputs where the layer has those rows, else by outputs, turned.
+    private static SavedTensor OwnWeight(string name, Layers.Linear linear) =>
+        linear.PackedWeight is { } packed && ReadsInputs(packed)
+            ? new RowsOf(name, linear.InFeatures, linear.OutFeatures, (first, count, destination) => ReadInputs(packed, first, count, destination), packed)
+            : linear.PackedWeight is null && linear.TiedTo is null ? SavedTensor.From(name, linear.Weight)
+            : SavedTensor.Turned(SavedTensor.From(name, (ILinearLayer)linear));
+
+    private static bool ReadsInputs(IPackedWeight packed)
+    {
+        if (packed.Rows == 0 || packed.Columns == 0)
+        {
+            return false;
+        }
+
+        var row = packed.Device.Backend.Allocate(packed.Columns, zeroed: false);
+        try
+        {
+            return packed.ExpandRows(0, 1, row);
+        }
+        finally
+        {
+            row.Release();
+        }
+    }
+
+    private static void ReadInputs(IPackedWeight packed, int first, int count, Span<float> destination)
+    {
+        var backend = packed.Device.Backend;
+        var rows = backend.Allocate(destination.Length, zeroed: false);
+        try
+        {
+            if (!packed.ExpandRows(first, count, rows))
+            {
+                throw new InvalidOperationException($"{packed.Name} weights gave their first row but not rows [{first}, {first + count}).");
+            }
+
+            backend.DownloadRange(rows, 0, destination);
+        }
+        finally
+        {
+            rows.Release();
+        }
     }
 
     // GELU, tanh approximation (as Idrak computes it): 0.5 x (1 + tanh(√(2/π) (x + 0.044715 x³))).
@@ -427,7 +492,7 @@ internal static class OnnxBuiltIns
             attributes.Add(OnnxAttribute.Of("group", (long)conv.Groups));
         }
 
-        return g.Node("Conv", [x, g.Constant("conv_w", conv.Weight.ToArray(), conv.OutChannels, conv.InChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
+        return g.Node("Conv", [x, g.Constant("conv_w", SavedTensor.From("conv_w", conv.Weight, [conv.OutChannels, conv.InChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth])),
             conv.Bias is null ? null : Weights(g, "conv_b", conv.Bias)], shape, [.. attributes]);
     }
 
@@ -459,7 +524,7 @@ internal static class OnnxBuiltIns
             attributes.Add(OnnxAttribute.Of("group", (long)conv.Groups));
         }
 
-        return g.Node("ConvTranspose", [x, g.Constant("convt_w", conv.Weight.ToArray(), conv.InChannels, conv.OutChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth),
+        return g.Node("ConvTranspose", [x, g.Constant("convt_w", SavedTensor.From("convt_w", conv.Weight, [conv.InChannels, conv.OutChannels / conv.Groups, conv.KernelHeight, conv.KernelWidth])),
             conv.Bias is null ? null : Weights(g, "convt_b", conv.Bias)], shape, [.. attributes]);
     }
 

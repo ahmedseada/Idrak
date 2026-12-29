@@ -12547,8 +12547,9 @@ public abstract partial class Backend
     /// <summary>
     /// y[m, n] = x[m, k] · w[k, n] with w stored as IEEE half-precision pairs packed into 32-bit words along each row (as
     /// <see cref="BFloat16MatMul"/> packs bfloat16: word c of row r holds columns 2c in its low half and 2c + 1 in its high
-    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Float16Dequantize"/>)
-    /// and the float32 product runs on them: the values and the sums of a float32 layer holding the same weights.
+    /// half; rows have ⌈n / 2⌉ words). By default the weights are widened exactly into a temporary (<see cref="Float16Dequantize"/>),
+    /// a piece of outputs at a time (<see cref="ComputeResources.WeightPieceBytes"/>), and the float32 product runs on them: the
+    /// values and the sums of a float32 layer holding the same weights.
     /// </summary>
     /// <remarks>Runs <see cref="Ops.Float16MatMul"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>Float16MatMulKernel</c>.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -12642,16 +12643,21 @@ public abstract partial class Backend
     // The composed path of Float16MatMul (the default body of Float16MatMulKernel), for a refused kernel (BuildsKernelsWhenUsed).
     private void Float16MatMulComposed(Storage x, Storage packed, Storage y, int m, int n, int k)
     {
-        var w = Allocate(k * n, zeroed: false);
-        try
+        Generation.PackedProducts.ByOutputWords(this, 2, 1, n, packed, null, y, m, n, k, (part, _, output, columns) =>
         {
-            Float16Dequantize(packed, w, k, n);
-            MatMul(x, w, y, m, n, k, false, false, 0f);
-        }
-        finally
-        {
-            w.Release();
-        }
+            var w = Allocate(checked(k * columns), zeroed: false);
+            try
+            {
+                Float16Dequantize(part, w, k, columns);
+                MatMul(x, w, output, m, columns, k, false, false, 0f);
+            }
+            finally
+            {
+                w.Release();
+            }
+
+            return true;
+        });
     }
 
     /// <summary>

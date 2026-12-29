@@ -130,29 +130,23 @@ public sealed partial class Linear
 
                     float beta = 1f;
                     var dx = flat.RequiresGrad ? flat.GradientTarget(out beta) : null;         // the first gradient written, not added
-                    if (dx is not null && layer.KernelWeight is { } stored && stored.TransposedProduct(g, dx, m, k, n, beta, dt.Storage, a.Storage, rank))
+                    if (dx is null)
                     {
-                        // dx (+)= g·Wᵀ + dt·Aᵀ with W read as the words it is stored in (bfloat16).
+                        return;
                     }
-                    else if (dx is not null)
-                    {
-                        // dx += g·Wᵀ + dt·Aᵀ (W [k, n] as float32; packed weights expanded first).
-                        Tensor? expanded = null;
-                        if (layer.PackedWeight is { } weight)
-                        {
-                            expanded = Tensor.Empty([k, n], flat.Device, track: false);
-                            weight.DequantizeInto(expanded.Storage);
-                        }
 
-                        using (expanded)
+                    // dx (+)= g·Wᵀ + dt·Aᵀ: a packed W as the words it is stored in, or widened a part at a time; a float32 W in place.
+                    if (layer.PackedWeight is { } weight)
+                    {
+                        if (layer.KernelWeight is not { } stored || !stored.TransposedProduct(g, dx, m, k, n, beta, dt.Storage, a.Storage, rank))
                         {
-                            var w = (expanded ?? layer.Weight).Storage;
-                            if (!backend.MatMulLowRank(g.Storage, w, dx, m, k, n, true, beta, dt.Storage, a.Storage, rank))
-                            {
-                                backend.BatchedMatMul(g.Storage, w, dx, 1, m, k, n, false, true, beta);
-                                backend.BatchedMatMul(dt.Storage, a.Storage, dx, 1, m, k, rank, false, true, 1f);
-                            }
+                            PackedProducts.MatMulTransposed(weight, g.Storage, dx, m, beta, dt.Storage, a.Storage, rank);
                         }
+                    }
+                    else if (!backend.MatMulLowRank(g.Storage, layer.Weight.Storage, dx, m, k, n, true, beta, dt.Storage, a.Storage, rank))
+                    {
+                        backend.BatchedMatMul(g.Storage, layer.Weight.Storage, dx, 1, m, k, n, false, true, beta);
+                        backend.BatchedMatMul(dt.Storage, a.Storage, dx, 1, m, k, rank, false, true, 1f);
                     }
                 }, flat, a, b);
             }
@@ -170,7 +164,7 @@ public sealed partial class Linear
 
     /// <summary>
     /// The frozen packed layers' products of one input in one device pass (<see cref="MatMulPackedMany"/>), recorded for
-    /// training: each output's gradient flows to the input (dx += g · Wᵀ with the weight expanded to float32). Null when
+    /// training: each output's gradient flows to the input (dx += g · Wᵀ, the weight never expanded whole). Null when
     /// the device has no such pass.
     /// </summary>
     internal static Tensor[]? MatMulPackedManyRecorded(Tensor input, PackedFormat format, IReadOnlyList<Layers.Linear> layers)
@@ -194,13 +188,10 @@ public sealed partial class Linear
             outputs[j].Record("matmul_packed", g =>
             {
                 var weight = layer.KernelWeight!;
-                if (weight.TransposedProduct(g, input.GradStorage(), m, k, n, 1f, null, null, 0))
+                if (!weight.TransposedProduct(g, input.GradStorage(), m, k, n, 1f, null, null, 0))      // dx += g · Wᵀ
                 {
-                    return;                                                                        // dx += g · Wᵀ, W as stored
+                    PackedProducts.MatMulTransposed(weight, g.Storage, input.GradStorage(), m);
                 }
-
-                using var w = weight.Dequantize();
-                input.Backend.BatchedMatMul(g.Storage, w.Storage, input.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += g · wᵀ
             }, input);
         }
 

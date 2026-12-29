@@ -19,9 +19,14 @@ internal static partial class VulkanKernels
         yield return ("attention_tiled_rows_bf16", () => TiledAttention("attention_tiled_rows_bf16", logSumExp: false, rowStarts: true, bfloat16: true));
         foreach (var format in new[] { PackedFormat.Int8, PackedFormat.Int4, PackedFormat.BFloat16 })
         {
-            string name = PackedGemmName(format);
+            string name = PackedGemmName(format), transposed = name + "_nt";
             yield return (name, () => PackedGemm(name, format));
+            yield return (transposed, () => PackedGemm(transposed, format, transposed: true));
         }
+
+        // Float16 weights lie as bfloat16 ones; only the widening differs.
+        yield return ("f16_gemm", () => PackedGemm("f16_gemm", PackedFormat.BFloat16, float16: true));
+        yield return ("f16_gemm_nt", () => PackedGemm("f16_gemm_nt", PackedFormat.BFloat16, float16: true, transposed: true));
     }
 
     /// <summary>Query rows one workgroup of the tiled attention takes at a width (the side of batched_matmul's square).</summary>
@@ -367,24 +372,29 @@ internal static partial class VulkanKernels
     //
     // Workgroup memory: tileA[kk · (T + 1) + r] and tileB[kk · (T + 1) + col] are written only between the barrier ending
     // the previous step's reads and the barrier before this step's reads, each element by exactly one invocation.
-    private static SpirvKernel PackedGemm(string name, PackedFormat format)
+    //
+    // `transposed`: y[m, n] = beta · y + x[m, k] · Wᵀ (the input's gradient through W), W [n, k] packed along k: the 16 × T
+    // tile takes 16 / (columns per word) consecutive words of T rows of W, each value scaled before its multiply-add (as the
+    // expanded weights are). `float16`: the halves of a bfloat16 layout are IEEE ones.
+    private static SpirvKernel PackedGemm(string name, PackedFormat format, bool float16 = false, bool transposed = false)
     {
         int side = MatSide(Block), threads = side * side, Per = MatPer, tileEdge = Per * side, stride = tileEdge + 1;
         int sideShift = System.Numerics.BitOperations.Log2((uint)side);
-        int perWord = ColumnsPerWord(format), tileWords = tileEdge / perWord, wordLoads = MatDepth * tileWords;
+        int perWord = ColumnsPerWord(format), tileWords = tileEdge / perWord, lineWords = MatDepth / perWord, wordLoads = MatDepth * tileWords;
         var k = new KernelBuilder(name, threads);
         var x = k.Buffer("x");
         var q = k.Buffer(format == PackedFormat.BFloat16 ? "packed" : "q");
         var scales = format == PackedFormat.BFloat16 ? null : k.Buffer("scales");
         var y = k.Buffer("y");
         var (m, n, depth) = (k.PushInt("m"), k.PushInt("n"), k.PushInt("k"));
+        var beta = transposed ? k.PushFloat("beta") : (Val?)null;
         var tileA = k.Shared("tileA", MatDepth * stride);
         var tileB = k.Shared("tileB", MatDepth * stride);
         var tid = k.LocalX;
         var (tx, ty) = (tid & (side - 1), tid >> sideShift);
         var rowBase = k.GroupY * tileEdge;
         var colBase = k.GroupX * tileEdge;
-        var words = (n + (perWord - 1)) / perWord;
+        var words = ((transposed ? depth : n) + (perWord - 1)) / perWord;
         var wordBase = k.GroupX * tileWords;
         var acc = new Var[Per * Per];
         for (int i = 0; i < acc.Length; i++)
@@ -409,6 +419,29 @@ internal static partial class VulkanKernels
             for (int p = 0; p * threads < wordLoads; p++)
             {
                 var l = tid + p * threads;
+                Val Half(Val bits, int ci) => float16 ? Float16Of(k, ci == 0 ? bits & k.UInt(0xFFFFu) : bits >> 16)
+                    : (ci == 0 ? bits << 16 : bits & k.UInt(0xFFFF0000u)).AsFloat();
+
+                // Transposed: word wv of the step's 16 values of row j of W.
+                void LoadLine()
+                {
+                    var (j, wv) = (l / lineWords, l % lineWords);
+                    var (line, word) = (colBase + j, t / perWord + wv);
+                    var bits = k.Local(k.Int(0));
+                    k.If((line < n) & (word < words), () => bits.V = q.Int(line * words + word));
+                    var b = bits.V;
+                    for (int ci = 0; ci < perWord; ci++)
+                    {
+                        var at = wv * perWord + ci;
+                        tileB[at * stride + j] = format switch
+                        {
+                            PackedFormat.Int8 => k.MulRounded(((b << (24 - 8 * ci)) >> 24).ToFloat(), scales![k.Min(t + at, depth - 1)]),
+                            PackedFormat.Int4 => k.MulRounded(((b << (28 - 4 * ci)) >> 28).ToFloat(), scales![k.Min(line, n - 1) / 32 * (words * 8) + k.Min(word, words - 1) * 8 + ci]),
+                            _ => Half(b.AsUInt(), ci),
+                        };
+                    }
+                }
+
                 void Load()
                 {
                     var (kb, wv) = (l / tileWords, l % tileWords);
@@ -423,19 +456,20 @@ internal static partial class VulkanKernels
                             PackedFormat.Int8 => ((b << (24 - 8 * ci)) >> 24).ToFloat(),
                             PackedFormat.Int4 => ((b << (28 - 4 * ci)) >> 28).ToFloat()
                                 * scales![k.Min(kk, depth - 1) / 32 * (words * 8) + k.Min(wordBase + wv, words - 1) * 8 + ci],
-                            _ => ci == 0 ? (b.AsUInt() << 16).AsFloat() : (b.AsUInt() & k.UInt(0xFFFF0000u)).AsFloat(),
+                            _ => Half(b.AsUInt(), ci),
                         };
                         tileB[kb * stride + wv * perWord + ci] = w;
                     }
                 }
 
+                Action load = transposed ? LoadLine : Load;
                 if ((p + 1) * threads <= wordLoads)
                 {
-                    Load();
+                    load();
                 }
                 else
                 {
-                    k.If(l < wordLoads, Load);
+                    k.If(l < wordLoads, load);
                 }
             }
 
@@ -473,6 +507,12 @@ internal static partial class VulkanKernels
             for (int j = 0; j < Per; j++)
             {
                 var (row, col, value) = (rowBase + ty + side * i, colBase + tx + side * j, acc[i * Per + j]);
+                if (beta is { } kept)
+                {
+                    k.If((row < m) & (col < n), () => k.If(kept.Eq(0), () => y[row * n + col] = value.V, () => y[row * n + col] = k.Fma(kept, y[row * n + col], value.V)));
+                    continue;
+                }
+
                 k.If((row < m) & (col < n), () => y[row * n + col] = scales is not null && format == PackedFormat.Int8 ? value.V * scales[col] : value.V);
             }
         }

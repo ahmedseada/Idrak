@@ -1304,6 +1304,9 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // Row groups of GemvRows one few-row launch takes (grid y).
     private const int FewRowGroups = 2;
 
+    // Few rows through a large matrix: the row kernels' products (BatchedMatMulKernel).
+    private static bool RunsAsRows(int m, int n, int k, bool transA) => m <= FewRowGroups * PtxKernels.GemvRows && !transA && (long)n * k >= 1 << 16;
+
     // Products the tensor cores take (MixedPrecision): those large enough to fill 128 × 128 tiles, and skinny ones with a
     // side of 8-63 (a LoRA adapter's rank-16 products: x·A, g·Bᵀ, xᵀ·dt, u·B), which the float kernels ran at 1-3
     // TFLOPS; with k split across blocks they read their wide operand about as fast as memory allows.
@@ -1313,6 +1316,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // tokens, which the 16 × 16 float kernel ran at 0.1 TFLOPS with 8 blocks.)
     private static bool TensorCoreSkinny(int m, int n, int k) => Math.Min(m, n) >= 8 && k >= 16
         && (Math.Max(m, n) >= 256 && (long)m * n * k >= 1 << 24 || Math.Max(m, n) >= 64 && k >= 2048);
+
+    // Whether a product of this shape runs on the tensor cores in a reduced precision: a large one, or a skinny one.
+    private static bool OnTensorCores(int batch, int m, int n, int k, bool transA) => !RunsAsRows(m, n, k, transA)
+        && (TensorCoreLarge(m, n, k) || batch == 1 && TensorCoreSkinny(m, n, k));
 
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
@@ -1349,7 +1356,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         // (grid y; up to FewRowGroups, each reading the weights once more from cache), where the 16 × 16 kernel would give
         // the device n / 16 blocks walking all of k. (Smaller products keep the tiled kernel, whose sums do not depend on
         // the number of rows, so small models predict identically in any batch; neither do the few-row kernels' sums.)
-        bool few = m <= FewRowGroups * PtxKernels.GemvRows && !transA && (long)n * k >= 1 << 16;
+        bool few = RunsAsRows(m, n, k, transA);
 
         // Larger products: register-blocked tiles, 128 × 128 when that still gives every multiprocessor a block, else
         // 64 × 64 (then measured per shape, see below). (Small ones keep the 16 × 16 kernel; all add k terms in the same order, so results are identical.)
@@ -1359,13 +1366,13 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             long tiles128 = (long)((m + 127) / 128) * ((n + 127) / 128) * batch;
             gemmTile = tiles128 >= Math.Max(1, _multiprocessors) ? 128 : 64;
         }
-        bool large = TensorCoreLarge(m, n, k), skinny = batch == 1 && TensorCoreSkinny(m, n, k);
+        bool large = TensorCoreLarge(m, n, k);
         // Each precision on its own kernels: fp8 products on the fp8 kernels (large ones, where they loaded), bfloat16 on
         // the bfloat16 ones, float16 on the float16 ones (each line scaled by a power of two first: HalfShifts); a reduced
         // precision without a kernel here for the call runs float32, counted (ReducedPrecision), never another reduced
         // type in its place.
         var precision = MixedPrecision.Current;
-        bool reduced = !few && (large || skinny) && precision != MatMulPrecision.Float32;
+        bool reduced = OnTensorCores(batch, m, n, k, transA) && precision != MatMulPrecision.Float32;
         var tensorCore = reduced ? TensorCoreKernels() : null;
         if (tensorCore is not null && large && precision == MatMulPrecision.Float8 && EightBitReady(fp8: true) && batch <= 64)
         {

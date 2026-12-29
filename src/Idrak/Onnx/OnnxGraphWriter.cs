@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers.Binary;
+using Idrak.Models.Abstractions;
 using Idrak.Onnx.Abstractions;
 
 namespace Idrak.Onnx;
@@ -13,7 +14,7 @@ namespace Idrak.Onnx;
 internal sealed class OnnxGraphWriter(OnnxExporter exporter) : OnnxGraph
 {
     private readonly List<ProtoWriter> _nodes = [];
-    private readonly List<ProtoWriter> _initializers = [];
+    private readonly List<ProtoParts> _initializers = [];
     private readonly HashSet<string> _names = [];
     private int _counter;
 
@@ -37,7 +38,17 @@ internal sealed class OnnxGraphWriter(OnnxExporter exporter) : OnnxGraph
             BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(i * 4), values[i]);
         }
 
-        _initializers.Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, 1).String(8, name).Bytes(9, raw));
+        _initializers.Add(new ProtoParts().Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, 1).String(8, name).Bytes(9, raw)));
+        return new OnnxValue(name, dims);
+    }
+
+    // Its values are read when the file is written.
+    public override OnnxValue Constant(string hint, SavedTensor values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        int[] dims = [.. values.Shape];
+        string name = Unique(hint);
+        _initializers.Add(new ProtoParts().Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, 1).String(8, name)).Floats(9, values));
         return new OnnxValue(name, dims);
     }
 
@@ -51,7 +62,7 @@ internal sealed class OnnxGraphWriter(OnnxExporter exporter) : OnnxGraph
             BinaryPrimitives.WriteInt64LittleEndian(raw.AsSpan(i * 8), values[i]);
         }
 
-        _initializers.Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, 7).String(8, name).Bytes(9, raw));
+        _initializers.Add(new ProtoParts().Add(new ProtoWriter().PackedInts(1, dims.Select(d => (long)d)).Int(2, 7).String(8, name).Bytes(9, raw)));
         return new OnnxValue(name, dims);
     }
 
@@ -98,32 +109,33 @@ internal sealed class OnnxGraphWriter(OnnxExporter exporter) : OnnxGraph
         return name;
     }
 
-    public byte[] ToModel(OnnxValue input, IReadOnlyList<int> inputShape, OnnxValue output, IReadOnlyList<int> outputShape, string graphName,
+    // The whole file, its weights yet to be read.
+    public ProtoParts ToModel(OnnxValue input, IReadOnlyList<int> inputShape, OnnxValue output, IReadOnlyList<int> outputShape, string graphName,
         string producer, string producerVersion, IReadOnlyDictionary<string, string> metadata)
     {
-        var graph = new ProtoWriter();
+        var nodes = new ProtoWriter();
         foreach (var node in _nodes)
         {
-            graph.Message(1, node);
+            nodes.Message(1, node);
         }
 
-        graph.String(2, graphName);
+        var graph = new ProtoParts().Add(nodes.String(2, graphName));
         foreach (var initializer in _initializers)
         {
             graph.Message(5, initializer);
         }
 
-        graph.Message(11, ValueInfo(input.Name, inputShape));
-        graph.Message(12, ValueInfo(output.Name, outputShape));
+        graph.Add(new ProtoWriter().Message(11, ValueInfo(input.Name, inputShape)).Message(12, ValueInfo(output.Name, outputShape)));
 
-        var model = new ProtoWriter().Int(1, 8).String(2, producer).String(3, producerVersion).Message(7, graph)
-            .Message(8, new ProtoWriter().String(1, "").Int(2, Opset));
+        var rest = new ProtoWriter().Message(8, new ProtoWriter().String(1, "").Int(2, Opset));
         foreach (var (key, value) in metadata)
         {
-            model.Message(14, new ProtoWriter().String(1, key).String(2, value));
+            rest.Message(14, new ProtoWriter().String(1, key).String(2, value));
         }
 
-        return model.ToArray();
+        var model = new ProtoParts().Add(new ProtoWriter().Int(1, 8).String(2, producer).String(3, producerVersion)).Message(7, graph).Add(rest);
+        return model.Length <= int.MaxValue ? model
+            : throw new NotSupportedException($"The model takes {model.Length / 1e9:0.0} GB as one .onnx file, and Protocol Buffers messages hold at most 2 GB.");
     }
 
     // An AttributeProto: the name, the value in the field of its type, and the type.

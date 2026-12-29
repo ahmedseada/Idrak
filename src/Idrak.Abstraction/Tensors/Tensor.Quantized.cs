@@ -13,7 +13,7 @@ public sealed partial class Tensor
 
 
     // Up to this many rows the product reads the int8 weights directly (token-by-token decoding: 4× less weight traffic);
-    // above it the weights are dequantized once and the float matrix product is used.
+    // above it the float matrix product is used, the weights widened a part at a time (PackedProducts).
     private const int Int8DirectRows = 8;
 
 
@@ -51,8 +51,7 @@ public sealed partial class Tensor
         }
         else if (!this.Backend.PackedMatMulLarge(PackedFormat.Int8, flat.Storage, weight.Packed.Storage, weight.Scales.Storage, y.Storage, m, n, k))
         {
-            using var w = Dequantized(weight);
-            this.Backend.MatMul(flat.Storage, w.Storage, y.Storage, m, n, k, false, false, 0f);
+            PackedProducts.MatMul(weight, flat.Storage, y.Storage, m);
         }
 
         if (Tensor.WillRecord(flat))
@@ -68,7 +67,7 @@ public sealed partial class Tensor
 
     /// <summary>
     /// [..., k] × <paramref name="weight"/> ([k, n], bfloat16) → [..., n]. Few rows read the bfloat16 weights directly;
-    /// more expand them to float32 once. Gradients flow to this tensor (the weights are fixed).
+    /// more widen them a part at a time for the float32 product. Gradients flow to this tensor (the weights are fixed).
     /// </summary>
     // input [..., k] · W [k, n] for half-precision weights: widened on the device and the float32 product (Backend.Float16MatMul);
     // the input's gradient through the same widened values.
@@ -93,7 +92,7 @@ public sealed partial class Tensor
         this.Backend.Float16MatMul(flat.Storage, weight.Packed.Storage, y.Storage, m, n, k);
         if (Tensor.WillRecord(flat))
         {
-            RecordFloat16(y, flat, weight, m, k, n);
+            RecordFloat16(y, flat, weight, m);
         }
 
         var result = this.Rank == 2 ? y : y.Reshape([.. this._shape[..^1], n]);
@@ -179,7 +178,7 @@ public sealed partial class Tensor
 
     /// <summary>
     /// [..., k] × <paramref name="weight"/> ([k, n], 4-bit) → [..., n]. Few rows read the nibbles directly; more expand
-    /// them to float32 once. Gradients flow to this tensor (the weights are fixed), so LoRA adapters on it train (QLoRA-style: the library's int4, not NF4 with double quantization).
+    /// them to float32 a part at a time. Gradients flow to this tensor (the weights are fixed), so LoRA adapters on it train (QLoRA-style: the library's int4, not NF4 with double quantization).
     /// </summary>
     internal Tensor MatMulInt4(Int4Weight weight)
     {
@@ -213,7 +212,8 @@ public sealed partial class Tensor
 
     /// <summary>
     /// [..., k] × <paramref name="weight"/> ([k, n], a format without a product of its own) → [..., n]: the weights
-    /// expanded with <see cref="IPackedWeight.Dequantize"/> for the product (and again for the gradient), freed after it.
+    /// expanded for the product (and again for the gradient) by the parts the format gives, else whole with
+    /// <see cref="IPackedWeight.Dequantize"/>, and freed after it (<see cref="PackedProducts"/>).
     /// Gradients flow to this tensor (the weights are fixed). Not recordable into a device graph: the expansion may read
     /// the host, which a replay would not repeat.
     /// </summary>
@@ -235,14 +235,10 @@ public sealed partial class Tensor
         var flat = this.Rank == 2 ? this : this.Reshape(-1, k);
         int m = flat._shape[0];
         var y = Tensor.Empty([m, n], this.Device);
-        using (var w = Expanded(weight, this.Device))
-        {
-            this.Backend.MatMul(flat.Storage, w.Storage, y.Storage, m, n, k, false, false, 0f);
-        }
-
+        PackedProducts.MatMul(weight, flat.Storage, y.Storage, m);
         if (Tensor.WillRecord(flat))
         {
-            RecordExpanded(y, flat, weight, m, k, n);
+            RecordExpanded(y, flat, weight, m);
         }
 
         var result = this.Rank == 2 ? y : y.Reshape([.. this._shape[..^1], n]);
@@ -394,76 +390,23 @@ public sealed partial class Tensor
 
     // The input's gradient of MatMulInt8, recorded apart so a call that records none makes no closure.
     private static void RecordInt8(Tensor y, Tensor flat, Int8Weight weight, int m, int k, int n) =>
-        y.Record("matmul_int8", g =>
-        {
-            using var w = Dequantized(weight);
-            flat.Backend.BatchedMatMul(g.Storage, w.Storage, flat.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += dy · wᵀ
-        }, flat);
+        y.Record("matmul_int8", g => weight.TransposedProduct(g, flat.GradStorage(), m, k, n, 1f, null, null, 0), flat);   // dx += dy · wᵀ
 
     // The input's gradient of MatMulFloat16, recorded apart so a call that records none makes no closure.
-    private static void RecordFloat16(Tensor y, Tensor flat, Float16Weight weight, int m, int k, int n) =>
-        y.Record("matmul_f16", g =>
-        {
-            using var w = Tensor.Empty([k, n], weight.Packed.Device, track: false);
-            weight.Packed.Backend.Float16Dequantize(weight.Packed.Storage, w.Storage, k, n);
-            flat.Backend.BatchedMatMul(g.Storage, w.Storage, flat.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += dy · wᵀ
-        }, flat);
+    private static void RecordFloat16(Tensor y, Tensor flat, Float16Weight weight, int m) =>
+        y.Record("matmul_f16", g => PackedProducts.MatMulTransposed(weight, g.Storage, flat.GradStorage(), m), flat);      // dx += dy · wᵀ
 
     // The input's gradient of MatMulBFloat16, recorded apart so a call that records none makes no closure.
     private static void RecordBFloat16(Tensor y, Tensor flat, BFloat16Weight weight, int m, int k, int n) =>
-        y.Record("matmul_bf16", g =>
-        {
-            if (flat.Backend.BFloat16TransposedMatMul(g.Storage, weight.Packed.Storage, flat.GradStorage(), m, k, n, 1f, null, null, 0))
-            {
-                return;                                                                        // dx += dy · wᵀ, w as stored
-            }
-
-            using var w = Tensor.Empty([k, n], weight.Packed.Device, track: false);
-            weight.Packed.Backend.BFloat16Dequantize(weight.Packed.Storage, w.Storage, k, n);
-            flat.Backend.BatchedMatMul(g.Storage, w.Storage, flat.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += dy · wᵀ
-        }, flat);
+        y.Record("matmul_bf16", g => weight.TransposedProduct(g, flat.GradStorage(), m, k, n, 1f, null, null, 0), flat);   // dx += dy · wᵀ
 
     // The input's gradient of MatMulInt4, recorded apart so a call that records none makes no closure.
     private static void RecordInt4(Tensor y, Tensor flat, Int4Weight weight, int m, int k, int n) =>
-        y.Record("matmul_int4", g =>
-        {
-            using var w = Tensor.Empty([k, n], weight.Packed.Device, track: false);
-            weight.Packed.Backend.Int4Dequantize(weight.Packed.Storage, weight.Scales.Storage, w.Storage, k, n);
-            flat.Backend.BatchedMatMul(g.Storage, w.Storage, flat.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += dy · wᵀ
-        }, flat);
+        y.Record("matmul_int4", g => weight.TransposedProduct(g, flat.GradStorage(), m, k, n, 1f, null, null, 0), flat);   // dx += dy · wᵀ
 
     // The input's gradient of MatMulExpanded, recorded apart so a call that records none makes no closure.
-    private static void RecordExpanded(Tensor y, Tensor flat, IPackedWeight weight, int m, int k, int n) =>
-        y.Record("matmul_packed", g =>
-        {
-            using var w = Expanded(weight, flat.Device);
-            flat.Backend.BatchedMatMul(g.Storage, w.Storage, flat.GradStorage(), 1, m, k, n, false, true, 1f);   // dx += dy · wᵀ
-        }, flat);
-
-
-
-    // The weights as float32 [rows, columns], checked: on `device`, the shape the format reports.
-    private static Tensor Expanded(IPackedWeight weight, Device device)
-    {
-        var w = weight.Dequantize();
-        if (w.Device != device || w.Rank != 2 || w.Shape[0] != weight.Rows || w.Shape[1] != weight.Columns)
-        {
-            w.Dispose();
-            throw new InvalidOperationException(
-                $"{weight.Name}.Dequantize gave {Tensor.FormatShape(w.Shape)} on {w.Device}; a [{weight.Rows}, {weight.Columns}] product on {device} needs that shape there.");
-        }
-
-        return w;
-    }
-
-
-
-    private static Tensor Dequantized(Int8Weight weight)
-    {
-        var w = Tensor.Empty([weight.Rows, weight.Columns], weight.Packed.Device, track: false);
-        weight.Packed.Backend.Int8Dequantize(weight.Packed.Storage, weight.Scales.Storage, w.Storage, weight.Rows, weight.Columns);
-        return w;
-    }
+    private static void RecordExpanded(Tensor y, Tensor flat, IPackedWeight weight, int m) =>
+        y.Record("matmul_packed", g => PackedProducts.MatMulTransposed(weight, g.Storage, flat.GradStorage(), m), flat);   // dx += dy · wᵀ
 
 
 

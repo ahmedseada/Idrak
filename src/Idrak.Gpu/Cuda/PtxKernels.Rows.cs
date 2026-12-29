@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Cuda;
 // such as a softmax over a 150k-token vocabulary), and matrix products with few rows (token-by-token decoding).
 internal static partial class PtxKernels
 {
-    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_decode_int8", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash_int8", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "attention_decode_bf16", "attention_flash_bf16", "attention_rows_bf16", "attention_flash_rows_bf16", "gemm128_int8_f32", "gemm64_int8_f32", "gemm128_int4_f32", "gemm64_int4_f32", "gemm128_bf16_f32", "gemm64_bf16_f32", "adam8_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
+    public static readonly string[] RowNames = ["gemv_nn_f32", "gemv_nt_f32", "attention_decode_f32", "attention_decode_int8", "attention_rows_f32", "gemm128_f32", "gemm64_f32", "gemv_multi_f32", "attention_flash_f32", "attention_flash_int8", "attn_bwd_d_f32", "attn_bwd_kv_f32", "attn_bwd_q_f32", "attention_decode_bf16", "attention_flash_bf16", "attention_rows_bf16", "attention_flash_rows_bf16", "gemm128_int8_f32", "gemm64_int8_f32", "gemm128_int4_f32", "gemm64_int4_f32", "gemm128_bf16_f32", "gemm64_bf16_f32", "gemm128_f16_f32", "gemm64_f16_f32", "gemm128_int8_nt_f32", "gemm64_int8_nt_f32", "gemm128_int4_nt_f32", "gemm64_int4_nt_f32", "gemm128_bf16_nt_f32", "gemm64_bf16_nt_f32", "gemm128_f16_nt_f32", "gemm64_f16_nt_f32", "adam8_f32", "transpose_f32", "sumsq_f32", "sum_cols_strided_f32", "multi_sumsq_f32", "sum_blocks_f32", "fold_chunks_f32", "multi_adamw_f32", SpanAttentionName, SpanBackwardKeysName, SpanBackwardQueriesName];
 
     /// <summary>Threads of a <c>gemm128_f32</c> / <c>gemm64_f32</c> block.</summary>
     public const int GemmThreads = 256;
@@ -686,10 +686,12 @@ internal static partial class PtxKernels
         AttentionSpansBackward(sb);
         Gemm(sb, "gemm128_f32", 128, 8);
         Gemm(sb, "gemm64_f32", 64, 4);
-        foreach (var (format, packed) in new[] { ("int8", 1), ("int4", 2), ("bf16", 3) })
+        foreach (var (format, packed) in new[] { ("int8", 1), ("int4", 2), ("bf16", 3), ("f16", 4) })
         {
             Gemm(sb, $"gemm128_{format}_f32", 128, 8, packed);
             Gemm(sb, $"gemm64_{format}_f32", 64, 4, packed);
+            Gemm(sb, $"gemm128_{format}_nt_f32", 128, 8, packed, transposed: true);
+            Gemm(sb, $"gemm64_{format}_nt_f32", 64, 4, packed, transposed: true);
         }
     }
 
@@ -1763,11 +1765,14 @@ internal static partial class PtxKernels
     // Parameters as matmul_f32: a, b, c, m, n, k, transA, transB, beta, batch strides. Grid: x = ⌈n / tile⌉,
     // y = ⌈m / tile⌉, z = batch.
     //
-    // packed 1 / 2 / 3: B is int8 (per-column scales), 4-bit (a scale per 32 rows and column) or bfloat16 weights [k, n]
-    // packed as for Int8MatMul / Int4MatMul / BFloat16MatMul, expanded as the tile is loaded (prompts through quantized
-    // layers without a float copy of the weights); not transposed. p_scales follows p_sc.
-    private static void Gemm(StringBuilder sb, string name, int tile, int per, int packed = 0)
+    // packed 1 / 2 / 3 / 4: B is int8 (per-column scales), 4-bit (a scale per 32 rows and column), bfloat16 or float16
+    // weights [k, n] packed as for Int8MatMul / Int4MatMul / BFloat16MatMul / Float16MatMul, expanded as the tile is loaded
+    // (prompts through quantized layers without a float copy of the weights). p_scales follows p_sc. `transposed`: op(B) is
+    // the packed matrix's transpose (the input's gradient g · Wᵀ): B is [n, k], k packed along its rows.
+    private static void Gemm(StringBuilder sb, string name, int tile, int per, int packed = 0, bool transposed = false)
     {
+        // The packed matrix's columns (along its words) and its rows: the product's (n, k), or (k, n) transposed.
+        string columns = transposed ? "%r3" : "%r2", column = transposed ? "%r28" : "%r27", line = transposed ? "%r27" : "%r28";
         const int K = 8;
         int log = (int)Math.Log2(tile), loads = tile * K / GemmThreads, threadsPerRow = tile / per;
         var s = new StringBuilder();
@@ -1785,7 +1790,7 @@ internal static partial class PtxKernels
                 .reg .f32 %f<8>;
                 .reg .f32 %beta;
                 .reg .b32 %r<48>;
-                .reg .b64 %rd<32>;
+                .reg .b64 %rd<32>;{{(packed == 4 ? "\n    .reg .b16 %half;" : "")}}
                 .shared .align 16 .f32 {{name}}_as[{{K * tile}}];
                 .shared .align 16 .f32 {{name}}_bs[{{K * tile}}];
                 ld.param.u64 %rd1, [p_a];
@@ -1804,7 +1809,7 @@ internal static partial class PtxKernels
                 ld.param.u64 %rd5, [p_sb];
                 ld.param.u64 %rd6, [p_sc];
                 {{(packed > 0 ? "ld.param.u64 %rd29, [p_scales];\n    cvta.to.global.u64 %rd29, %rd29;" : "")}}
-                {{(packed switch { 1 => "add.u32 %r41, %r2, 3;\n    shr.u32 %r41, %r41, 2;", 2 => "add.u32 %r41, %r2, 7;\n    shr.u32 %r41, %r41, 3;", 3 => "add.u32 %r41, %r2, 1;\n    shr.u32 %r41, %r41, 1;", _ => "" })}}
+                {{(packed switch { 1 => $"add.u32 %r41, {columns}, 3;\n    shr.u32 %r41, %r41, 2;", 2 => $"add.u32 %r41, {columns}, 7;\n    shr.u32 %r41, %r41, 3;", 3 or 4 => $"add.u32 %r41, {columns}, 1;\n    shr.u32 %r41, %r41, 1;", _ => "" })}}
                 mov.u32 %r40, %ctaid.z;
                 cvt.u64.u32 %rd7, %r40;
                 mul.lo.u64 %rd8, %rd7, %rd4;
@@ -1882,35 +1887,54 @@ internal static partial class PtxKernels
 
         for (int r = 0; r < loads && packed > 0; r++)
         {
-            // Packed B (kk = e / tile, j = e % tile): the word holding b[k, j], its byte / nibble / half, times the scale.
+            // Packed B (kk = e / tile, j = e % tile; transposed: j = e / 8, kk = e % 8, a line's columns side by side): the word
+            // holding b[k, j], its byte / nibble / half, times the scale.
             int shift = packed switch { 1 => 2, 2 => 3, _ => 1 };
             string expand = packed switch
             {
-                1 => """
-                    and.b32 %r43, %r27, 3;
+                1 => $"""
+                    and.b32 %r43, {column}, 3;
                     shl.b32 %r43, %r43, 3;
                     bfe.s32 %r42, %r42, %r43, 8;
                     cvt.rn.f32.s32 %f2, %r42;
-                    mul.wide.u32 %rd30, %r27, 4;
+                    mul.wide.u32 %rd30, {column}, 4;
                     add.u64 %rd30, %rd30, %rd29;
                     @%p3 ld.global.f32 %f3, [%rd30];
                     mul.f32 %f2, %f2, %f3;
                     """,
-                2 => """
-                    and.b32 %r43, %r27, 7;
+                2 => $"""
+                    and.b32 %r43, {column}, 7;
                     shl.b32 %r43, %r43, 2;
                     bfe.s32 %r42, %r42, %r43, 4;
                     cvt.rn.f32.s32 %f2, %r42;
-                    shr.u32 %r44, %r28, 5;
+                    shr.u32 %r44, {line}, 5;
                     shl.b32 %r45, %r41, 3;
-                    mad.lo.u32 %r44, %r44, %r45, %r27;
+                    mad.lo.u32 %r44, %r44, %r45, {column};
                     mul.wide.u32 %rd30, %r44, 4;
                     add.u64 %rd30, %rd30, %rd29;
                     @%p3 ld.global.f32 %f3, [%rd30];
                     mul.f32 %f2, %f2, %f3;
                     """,
-                _ => """
-                    and.b32 %r43, %r27, 1;
+                4 => $"""
+                    and.b32 %r43, {column}, 1;
+                    shl.b32 %r43, %r43, 4;
+                    shr.u32 %r42, %r42, %r43;
+                    and.b32 %r42, %r42, 0xFFFF;
+                    cvt.u16.u32 %half, %r42;
+                    cvt.f32.f16 %f2, %half;
+                    and.b32 %r43, %r42, 0x7C00;
+                    and.b32 %r44, %r42, 0x3FF;
+                    setp.eq.u32 %p12, %r43, 0x7C00;
+                    setp.ne.and.u32 %p12, %r44, 0, %p12;
+                    and.b32 %r45, %r42, 0x8000;
+                    shl.b32 %r45, %r45, 16;
+                    shl.b32 %r44, %r44, 13;
+                    or.b32 %r45, %r45, %r44;
+                    or.b32 %r45, %r45, 0x7F800000;
+                    @%p12 mov.b32 %f2, %r45;
+                    """,
+                _ => $"""
+                    and.b32 %r43, {column}, 1;
                     setp.eq.u32 %p12, %r43, 0;
                     shl.b32 %r44, %r42, 16;
                     and.b32 %r45, %r42, 0xFFFF0000;
@@ -1920,15 +1944,15 @@ internal static partial class PtxKernels
             };
             s.AppendLine(CultureInfo.InvariantCulture, $$"""
                     add.u32 %r20, %r6, {{GemmThreads * r}};
-                    shr.u32 %r21, %r20, {{log}};
-                    and.b32 %r22, %r20, {{tile - 1}};
+                    shr.u32 {{(transposed ? "%r22, %r20, 3" : $"%r21, %r20, {log}")}};
+                    and.b32 {{(transposed ? "%r21, %r20, 7" : $"%r22, %r20, {tile - 1}")}};
                     add.u32 %r27, %r10, %r22;
                     add.u32 %r28, %r11, %r21;
                     setp.lt.u32 %p3, %r27, %r2;
                     setp.lt.u32 %p4, %r28, %r3;
                     and.pred %p3, %p3, %p4;
-                    mul.wide.u32 %rd10, %r28, %r41;
-                    shr.u32 %r46, %r27, {{shift}};
+                    mul.wide.u32 %rd10, {{line}}, %r41;
+                    shr.u32 %r46, {{column}}, {{shift}};
                     cvt.u64.u32 %rd11, %r46;
                     add.u64 %rd10, %rd10, %rd11;
                     shl.b64 %rd10, %rd10, 2;
