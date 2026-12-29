@@ -9,7 +9,7 @@ using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 using Idrak.Gpu.Vulkan;
 
-// Plan 34, phase F: what the first runs on a phone and a tablet showed. The CPU's memory is the system's where the
+// What the first runs on a phone and a tablet showed. The CPU's memory is the system's where the
 // runtime's figure is its heap budget (Mono), held to the runtime's heap limit where it has one (CoreCLR); portable
 // 128-bit vectors run where the runtime reports no NEON; the cores are named by their groups; a kernel the driver refuses
 // falls back (the same kernel without its subgroup-size request, its next variant, its operation's fallback), never
@@ -379,7 +379,7 @@ internal abstract partial class Tests
             Check(!refusing.MatMulBias(x, x, x, c, 1, 1, 1), "a refused kernel of an operation with no fallback returns its none");
             Check(refusing.FellBackTo.Contains("MatMulBias|matmul_bias|the caller's path"), "and is listed as the caller's path");
 
-            // Any other device error still reaches the caller (RetryOnHost off: plan 10, decision 13).
+            // Any other device error still reaches the caller (RetryOnHost off:).
             DeviceException? thrown = null;
             try
             {

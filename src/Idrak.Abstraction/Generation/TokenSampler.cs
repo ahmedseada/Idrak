@@ -65,7 +65,7 @@ public sealed class TokenSampler : ITokenSampler
         Vocabulary = vocabulary;
         MaxSteps = maxSteps;
         HistoryCapacity = historyCapacity;
-        // Token ids and the history in the type the device's sampler kernels write (plan 37, T1: int32 on the CPU).
+        // Token ids and the history in the type the device's sampler kernels write (int32 on the CPU).
         var ids = device.Backend.IndexTypeOf(Operations.Ops.SampleRows);
         Ids = Tensor.Empty([rows], device, ids, zeroed: true, track: false);
         _stats = Tensor.Persistent(new float[maxSteps * rows * StatsPerToken], [maxSteps, rows, StatsPerToken], device, requiresGrad: false);

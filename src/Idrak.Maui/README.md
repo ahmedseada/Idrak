@@ -26,7 +26,7 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   live on rotation or split screen (`AppLayout`). All labs is a sheet over Home on a narrow window and a page on a wide
   one (grouped, searchable, filtered by state and needs). Views open places through `IAppNavigator`; an app adds a
   section or replaces one by name. `AppHostPage.CreateWindow(services)` is the app's window.
-- **Splash and start-up** (plan 34, phase S): `StartupRun` is the app's start-up as it runs: the settings read and
+- **Splash and start-up**: `StartupRun` is the app's start-up as it runs: the settings read and
   applied in `UseIdrak` (before any window), then the registered `StartupSteps` (the CPU read, every GPU backend started
   with Home's device summary, the tabs made ahead; an app adds its own) once the window first shows, the worker steps one
   after another alongside the UI ones. Where the app asks (`ShowSplash`, off by default: it is Idrak's own mark and name;
@@ -156,7 +156,7 @@ builder.UseMauiApp<App>().UseIdrak(options =>
   app bundles them). No page sets a colour or a size but through a key; every key may be overridden by the app. Motion
   is light and only on screen: a cross-fade between sections, the record button's pulse, the streaming caret, the
   carousel.
-- **Windows** (plan 34, phase W): `net10.0-windows10.0.19041.0`, added only when the build runs on Windows. The same
+- **Windows**: `net10.0-windows10.0.19041.0`, added only when the build runs on Windows. The same
   contracts as Android's, each implemented under `Platforms/Windows` and registered by `UseIdrak`: the "display" frame
   clock on WinUI's `CompositionTarget.Rendering` (joined only while a view draws live), `IAppRestarter` (the app's own
   `.exe` started again, or the package's restart for MSIX), `IPictureSaver` (the user's Pictures folder, the album its

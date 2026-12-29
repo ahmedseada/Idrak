@@ -5,7 +5,7 @@ using System.Globalization;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Abstraction.Testing;
 
-// Plan 27, phase R1: the reinforcement contracts (Idrak.Abstraction.Reinforcement): spaces, trajectories and rollout
+// The reinforcement contracts (Idrak.Abstraction.Reinforcement): spaces, trajectories and rollout
 // batches; the four registries (environment kinds, rewards, advantage estimators, policy losses) with their "not
 // registered" messages, origins and, for the guarded three, the slot policies; and the contract suites of
 // Idrak.Abstraction.Testing, each passed by a small fake written here (not shipped) and failed by a fake broken on purpose.

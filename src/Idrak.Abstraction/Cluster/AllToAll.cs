@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// Host-value collectives that also exchange a block of values with every rank (an all-to-all, plan 37 N0b): each rank
+/// Host-value collectives that also exchange a block of values with every rank (an all-to-all): each rank
 /// sends a different block to each other rank and receives one from each. A compression that reduces its own encoding
 /// sends each owner its piece this way (each owner sums its piece, then the sums are all-gathered), so every rank sends
 /// about 2·(W−1)/W of its encoded bucket, as a ring all-reduce does, instead of all of it to every rank. Collectives

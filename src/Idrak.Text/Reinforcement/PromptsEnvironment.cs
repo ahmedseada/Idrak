@@ -31,7 +31,7 @@ public sealed record PromptTask(IReadOnlyList<ChatMessage> Prompt, string? Refer
 }
 
 /// <summary>
-/// The <c>prompts</c> environment kind (Plan 27, R3; <see cref="EnvironmentKinds"/>, registered by Idrak.Text): chat
+/// The <c>prompts</c> environment kind (<see cref="EnvironmentKinds"/>, registered by Idrak.Text): chat
 /// prompts with references and optional tools, each episode one prompt drawn from its seed. The agent's reply ends the
 /// episode, rewarded by a reward expression (option <c>reward</c>: a <see cref="RewardFunctions"/> or
 /// <see cref="TuningMetrics"/> name, "exact" by default, or weighted terms "exact:1,length:0.1"; each term's options as

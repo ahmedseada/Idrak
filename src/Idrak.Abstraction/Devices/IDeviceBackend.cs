@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// What every device provides (plan 33): its kind and name, what its kernels can do, its memory, the copies to and from
+/// What every device provides: its kind and name, what its kernels can do, its memory, the copies to and from
 /// it, and a point that waits for its work. <see cref="Backend"/> implements it; a new device derives from
 /// <see cref="Backend"/>, which runs every operation through the host fallback until the device adds kernels of its own,
 /// and adds the capability interfaces it has (<see cref="IGraphCaptureBackend"/>, <see cref="IKernelProfiler"/>,

@@ -6,7 +6,7 @@ using Idrak.Models.Abstractions;
 
 namespace Idrak.Models;
 
-// ggml's block formats as element types (plan 37, T0): each block type of the GGUF types (GgufTypes) registered in
+// ggml's block formats as element types: each block type of the GGUF types (GgufTypes) registered in
 // ElementTypes under its lower-case name (q4_0, q4_k, iq2_xxs, mxfp4, ...), its bits a value from its block, its scales
 // where its layout has a plain description, and its widening to float32 through the GGUF type's own dequantizer (read at
 // each call, so an app's type registered over the library's is the one used). Per-element GGUF types (F32, F16, BF16)

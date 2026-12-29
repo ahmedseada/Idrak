@@ -5,7 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using Idrak;
 
-// The profiler contract (plan 17, H3): a workload of one's own run cold and warm with the probes around it, the intrusive
+// The profiler contract: a workload of one's own run cold and warm with the probes around it, the intrusive
 // probes in runs of their own, the report summed up by the chosen statistic and written by any registered writer.
 internal abstract partial class Tests
 {

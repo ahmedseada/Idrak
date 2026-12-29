@@ -1,6 +1,6 @@
 # Idrak.Audio
 
-Sound for Idrak (plan 21): the general machinery every audio application needs and no model family, with the families
+Sound for Idrak: the general machinery every audio application needs and no model family, with the families
 as plug-ins (`samples/`), as `Idrak.Vision` and `Idrak.Imaging` are built.
 
 Built so far (phase S1):
@@ -17,7 +17,7 @@ Built so far (phase S1):
   checked (a damaged frame refused by number). `FlacOptions`: `KeepCutEnd` (a file cut inside its last frame keeps its
   whole frames, as a WAV cut short does), `CheckCrc`, `FramesPerTask`. MP3 and MP2 decoding (`Mp3Codec`, a port of minimp3) and MP3 encoding (`Mp3Encoder`, written from the ISO specifications; `Mp3EncodeOptions`, the IDRAK_MP3_* variables) are built in too. Ogg and AAC would be plug-ins (`AudioCodecs.Register`).
 
-Live sound (plans 30 and 34): `AudioCaptures`, a registry of `IAudioCapture`s that record from the system's input devices,
+Live sound: `AudioCaptures`, a registry of `IAudioCapture`s that record from the system's input devices,
 "winmm" (Windows' waveIn), "alsa" (Linux's libasound) and "aaudio" (Android's libaaudio, API 26 and later) built in,
 each loading the system's own audio library at run time (`ForThisMachine` picks the first that can run, `Devices` lists
 the inputs); `AudioPlaybacks`, its mirror for sound out: `IAudioPlayback`s ("winmm" through waveOut, "alsa", "aaudio")
@@ -42,7 +42,7 @@ inside a piece, `PadSeconds` of silence kept on both sides, a piece over `MaxSec
 and "seconds" (pieces of a fixed length) built in; `AudioSplitOptions` holds every setting. `SpeechSynthesisOptions` and
 `VoiceConversionOptions` gained `DecoderSeconds` (the decoder's piece for one call; null: the model's own setting).
 
-Speech text (plan 22): the front end a synthesizer's tokenizer runs before it looks symbols up, in `Idrak.Audio.Abstractions`:
+Speech text: the front end a synthesizer's tokenizer runs before it looks symbols up, in `Idrak.Audio.Abstractions`:
 `ITextRomanizer` and `TextRomanizers` (a script's text to the Latin letters a checkpoint was trained on; none built in:
 Idrak.Audio.Plugins' VITS family registers "uroman-arabic"; `For` picks the one covering a text's script),
 `ITextPhonemizer` and `TextPhonemizers` (text to the phonemes a checkpoint reads; none built in, as the library starts no
@@ -53,7 +53,7 @@ gives `SpeechTextNeeds` (phonemes and their language, romanised text), and `Spee
 what of it is not registered here, so an app lists such a model with its reason. `Subtitles` writes a transcription's segments as
 SubRip or WebVTT.
 
-Layers (`Idrak.Audio.Layers`, plan 22): the generative speech layers the VITS and OpenVoice plug-ins used to carry,
+Layers (`Idrak.Audio.Layers`): the generative speech layers the VITS and OpenVoice plug-ins used to carry,
 each built from a checkpoint by a `FromStored` factory over `StoredLayers` (transformers' tensor names, a prefix per
 part) or from the library's layers directly: `WaveNet` (gated residual layers with global conditioning, the tanh ·
 sigmoid gate one kernel), `ResidualCouplingLayer` and `ResidualCouplingBlock` (mean-only affine coupling flows, `Forward`
@@ -77,7 +77,7 @@ floor read from its quietest frames and gated off through the STFT and back, at 
 isolates the voice registers under the same contract). The speech trainers run `SpeechTrainingOptions.Cleaning` over
 every utterance before its features (cached under the cleaning), and `idrak data audio --clean` writes cleaned files.
 
-Processing (plan 31): `AudioProcessors`, a registry of `IAudioProcessor`s, and `AudioPipeline`, a chain of them written
+Processing: `AudioProcessors`, a registry of `IAudioProcessor`s, and `AudioPipeline`, a chain of them written
 as text the way images have `ImageTransformPipeline`: `highpass=80, denoise=1.5 quantile=0.2, trim, normalize=-20 peak=0.9`
 (steps comma-separated, each a name, an optional value and space-separated `key=value` options; JSON as a string or an
 array of strings and `{"name", "value", ...}` objects). A processor declares its inputs (`AudioProcessorParameter`: kind,

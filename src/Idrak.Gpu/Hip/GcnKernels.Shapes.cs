@@ -6,9 +6,9 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's shape kernels in GCN (plan 35, G4b): the key/value cache writes (float32, bfloat16, int8), the decoder mask, the
-// gathers (float32, bfloat16 rows, bfloat16 columns; int32 indices, plan 37 T1b), the permute, the strided copy (adding
-// or not) and the conversions between float32 and int32 (plan 37 T1b), bfloat16 and float16, with CUDA's names
+// HIP's shape kernels in GCN: the key/value cache writes (float32, bfloat16, int8), the decoder mask, the
+// gathers (float32, bfloat16 rows, bfloat16 columns; int32 indices), the permute, the strided copy (adding
+// or not) and the conversions between float32 and int32, bfloat16 and float16, with CUDA's names
 // and arguments in CUDA's order (PtxKernels.Decoding.cs, .Quantized.cs, .Advanced.cs: the buffers, then the 32-bit
 // values, the count n last), each computing what the CPU backend computes (CpuBackend.Decoding.cs, .Quantized.cs,
 // .Advanced.cs), the reference their results are proven against.
@@ -311,7 +311,7 @@ internal static partial class GcnKernels
         return w.End();
     }
 
-    // y[i] = x[i] between float32 and int32 (plan 37, T1b: the dispatcher's index conversions and a decoding context's
+    // y[i] = x[i] between float32 and int32 (the dispatcher's index conversions and a decoding context's
     // positions in the index type), as CUDA's and Vulkan's: a float truncated toward zero (v_cvt_i32_f32 saturates, NaN
     // gives 0), an integer rounded to the nearest float.
     private static GcnKernelSource ShapeConvert(bool toInt32)

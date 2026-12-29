@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 namespace Idrak.Audio.Abstractions;
 
 /// <summary>
-/// How a synthesizer is trained against discriminators (<c>AdversarialSynthesisTrainer</c>, plan 21 S9 route C: a VITS
+/// How a synthesizer is trained against discriminators (<c>AdversarialSynthesisTrainer</c>: a VITS
 /// checkpoint fine-tuned on one person's recordings). Every weight, size and rate is a setting; the defaults are VITS's
 /// (its c_mel 45, c_kl 1, AdamW with betas 0.8 and 0.99, segments of 8192 samples at a hop of 256), a starting point and
 /// not values tied to a device. Carried in <c>SpeechTrainingOptions.Adversarial</c>, so a checkpoint resumes with them.
@@ -230,7 +230,7 @@ public interface IPartFreezingSynthesizer : IAdversarialSpeechSynthesizer
 }
 
 /// <summary>
-/// A synthesizer trained against discriminators (plan 21, S9 route C), whatever its layers: the trainer
+/// A synthesizer trained against discriminators, whatever its layers: the trainer
 /// (<c>AdversarialSynthesisTrainer</c>) reads utterances through <see cref="Features"/>, steps the discriminators and the
 /// generator in turn through <see cref="Begin"/>'s steps, and saves it with <see cref="Save"/> into a folder
 /// <c>SpeechSynthesisModels.Load</c> reads, so the trained model speaks like any other and installs as a voice of kind

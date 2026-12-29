@@ -13,7 +13,7 @@ using Idrak.Diagnostics;
 namespace Idrak.Cli.Commands.Voices;
 
 /// <summary>
-/// <c>idrak voice train NAME --from DATA --base MODEL --consent TEXT</c> (plan 21, S9 route C): fine-tunes a synthesizer
+/// <c>idrak voice train NAME --from DATA --base MODEL --consent TEXT</c>: fine-tunes a synthesizer
 /// its plug-in trains (an <see cref="IAdversarialSpeechSynthesizer"/>: VITS) on one person's transcribed recordings with
 /// <see cref="AdversarialSynthesisTrainer"/>, then installs the last checkpoint as the voice NAME of kind
 /// <see cref="VoiceKinds.Checkpoint"/>. The run folder (run.json, log.jsonl, checkpoint-STEP) continues with

@@ -1,4 +1,4 @@
-"""How far each gfx10/gfx11 hazard reaches (plan 35, G8a-2): case A, then n fillers (a VALU, a transcendental, an SALU,
+"""How far each gfx10/gfx11 hazard reaches: case A, then n fillers (a VALU, a transcendental, an SALU,
 a wait), then case B, for n = 0 to 6; prints where llc 18 inserts its fix (@i: before the i-th given instruction).
     LLC=<llvm-18 llc> python3 -I tools/gcn/measure_hazard_windows.py [cases]
 """

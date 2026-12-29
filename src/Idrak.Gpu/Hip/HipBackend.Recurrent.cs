@@ -215,7 +215,7 @@ internal sealed unsafe partial class HipBackend : IRecurrentKernels
         return true;
     }
 
-    // The sequence kernels (plan 35, G6c): every step in one launch, the blocks meeting at a grid barrier between steps
+    // The sequence kernels: every step in one launch, the blocks meeting at a grid barrier between steps
     // (GcnKernels.RecurrentSequence). The grid takes at most one block a compute unit, as the device reports them: a block
     // of four waves fits any gfx9 compute unit (which holds up to forty waves), so every block of the launch is resident
     // while the others wait at the barrier, without a cooperative launch. The barrier's two words are allocated once and

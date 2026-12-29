@@ -35,7 +35,7 @@ public abstract class Module : ITensorOwner
     /// </summary>
     public Tensor Forward(Tensor input)
     {
-        // A sharded run's layer gathers its weights from the ranks that hold them (plan 23, phase C6; one thread-static read
+        // A sharded run's layer gathers its weights from the ranks that hold them (one thread-static read
         // when nobody listens).
         using var gathered = ForwardHooks.Enter(this);
 
@@ -161,7 +161,7 @@ public abstract class Module : ITensorOwner
             return tensor;
         }
 
-        // A deferred tensor (plan 23, C8b) is read from its source here, or stays unread on the device inside
+        // A deferred tensor is read from its source here, or stays unread on the device inside
         // DeferredTensors.StayDeferred.
         var moved = Idrak.Abstraction.Devices.DeferredTensors.TryMove(tensor, device) ?? Tensor.Persistent(tensor.ToArray(), tensor.Shape, device, tensor.RequiresGrad);
         tensor.Dispose();

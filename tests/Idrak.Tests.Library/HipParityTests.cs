@@ -5,7 +5,7 @@ using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 
-// Plan 35, HIP parity, on HIP devices (the owner's hip:0 run; nothing runs elsewhere): every method CUDA overrides is
+// On HIP devices (the owner's hip:0 run; nothing runs elsewhere): every method CUDA overrides is
 // HIP's own too, and each gives the CPU's results: the partial upload, the pinned host staging, the packed product's
 // epilogue, the token cross-entropy rows, the packed gated activation, the convolution's three paths (the composed one,
 // the 16 × 16 and the 64 × 64 implicit products, these two the same bits), the measured attention path, and no quantized

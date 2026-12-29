@@ -12,7 +12,7 @@ using Idrak.Gpu.Hip;
 
 // The HIP backend (the graphics driver's runtime on Windows, ROCm's on Linux; no part of the HIP SDK): found at run time
 // or absent without harm, its devices named hip:N, its block size from the reported limits, its kernels (Idrak's own GCN
-// code, plan 35) kept on disk per architecture and driver. Most tests here run anywhere (no runtime needed); the last
+// code) kept on disk per architecture and driver. Most tests here run anywhere (no runtime needed); the last
 // runs on HIP devices, which a plain run includes when present.
 internal abstract partial class Tests
 {
@@ -30,7 +30,7 @@ internal abstract partial class Tests
         ("hip: no vendor ids or card names in the code of src/Idrak.Gpu/Hip, and GPU targets (gfx names) only in its instruction-set tables, GcnTargets*.cs (comments may name them)", HipNoVendorNames),
         ("hip profiler and telemetry: HipBackend times its kernels (IKernelProfiler) as CUDA does; a runtime without the event functions times nothing and says why; on HIP devices fill_f32's launches are timed under its name or a label with its floating-point operations, a refused code object reaches the telemetry, and a host fallback carries why the kernels are unavailable", HipProfilerAndTelemetry),
         ("hip device: memory, uploads, downloads, copies and fills on the device, and every operation matches the CPU: the row, element-wise, attention, shape and product operations (float32, few-row, packed int8, int4, bfloat16 and float16, the expansions and bfloat16 packing) and the decoding ones (the fused packed products, attention over rows and packed sequences, penalties, rotary embeddings, the element-wise operations with parameters, the float32 products of one input, the norm and rotation of queries and keys and of the attention heads into a cache with NormRopeHeads true, the sampler's three paths with the CPU's tokens), the training ones, and the convolutions (composed and depthwise), pooling, resampling, CTC and recurrent steps on the GCN kernels (kernels loaded: none of them through the host fallback; on HIP devices)", HipDeviceMatchesCpu),
-        ("hip device: parity with CUDA (plan 35): UploadRange, the pinned host staging (at a slot's start and anywhere in it), the packed product's epilogue (bias, residual, GELU), the token cross-entropy rows, the packed gated activation, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept, no quantized operand to reuse; none of it through the host fallback (on HIP devices)", HipDeviceParity),
+        ("hip device: parity with CUDA: UploadRange, the pinned host staging (at a slot's start and anywhere in it), the packed product's epilogue (bias, residual, GELU), the token cross-entropy rows, the packed gated activation, the convolution's composed path and both implicit products (these two the same bits), the measured attention path kept, no quantized operand to reuse; none of it through the host fallback (on HIP devices)", HipDeviceParity),
     ];
 
     // G7a's logic without a device: the candidates, the choice by CUDA's comparison under a made-up timer, the table and its
@@ -970,7 +970,7 @@ internal abstract partial class Tests
                 }, 1e-3f, wired: true);
                 Check(fused, $"{format}: with kernels, every fused packed product ran on HIP's kernels (none declined)");
             }
-            // Training (plan 35, G5b): the backward passes, the optimizers and the reductions on the GCN kernels.
+            // Training: the backward passes, the optimizers and the reductions on the GCN kernels.
             int tn = 3001;
             float[] tx = Values(tn), tdy = Values(tn), tpos = Values(tn, 0.1f, 3f);
             foreach (var op in new[] { UnaryOp.Sigmoid, UnaryOp.Tanh, UnaryOp.Relu, UnaryOp.Square, UnaryOp.Abs, UnaryOp.Exp, UnaryOp.Gelu, UnaryOp.GeluErf, UnaryOp.Sin, UnaryOp.Cos, UnaryOp.Silu })
@@ -1156,7 +1156,7 @@ internal abstract partial class Tests
                 }
             }
 
-            // Convolution, pooling, resampling, CTC and the recurrent kernels (plan 35, G5c): the composed convolution runs on
+            // Convolution, pooling, resampling, CTC and the recurrent kernels: the composed convolution runs on
             // HIP's patches, products and permutations; the depthwise one on its own kernels.
             var pg = new ConvGeometry(2, 3, 9, 8, 3, 2, 2, 1, 1, 1);
             var dg = pg with { DW = 2 };

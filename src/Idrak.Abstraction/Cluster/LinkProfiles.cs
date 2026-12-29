@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// How a link between two ranks behaves, for the simulator's virtual clock and for planning (plan 23): bandwidth,
+/// How a link between two ranks behaves, for the simulator's virtual clock and for planning: bandwidth,
 /// latency, jitter, loss and failure. A profile is data: an app's profile, or one corrected by a calibration against a
 /// measured run, takes the place of the built-in one of that name.
 /// </summary>
@@ -76,7 +76,7 @@ public sealed record LinkProfile : ILinkProfile
 
     /// <summary>
     /// The rate of one network adapter a machine's ranks share on this link, or 0 when each pair of ranks has the link to
-    /// itself (bytes a second; a calibration from a bench of concurrent pairs finds it, plan 23 C8). A topology gives each
+    /// itself (bytes a second; a calibration from a bench of concurrent pairs finds it). A topology gives each
     /// pair the adapter's rate over the ranks of the larger node it joins, never more than <see cref="BandwidthBytesPerSecond"/>.
     /// </summary>
     public double AdapterBytesPerSecond { get; init; }
@@ -146,7 +146,7 @@ public sealed record LinkProfile : ILinkProfile
 }
 
 /// <summary>
-/// The link profiles, by name (plan 23). Idrak.Cluster registers the built-ins; a name may end in a rate that sets the
+/// The link profiles, by name. Idrak.Cluster registers the built-ins; a name may end in a rate that sets the
 /// bandwidth of the profile before it (<c>direct-link-10g</c>: "direct-link" at 10 Gb/s; <c>wifi-300m</c>: 300 Mb/s),
 /// in bits a second as links are sold, powers of 1,000. A calibration (<c>idrak cluster calibrate</c>, kept by
 /// <see cref="ClusterCache"/>) takes the library's profile's place in <see cref="Resolve"/>; an app's registration stays

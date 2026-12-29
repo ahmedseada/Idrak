@@ -4,11 +4,11 @@
 using System.Globalization;
 using Idrak.Gpu.Hip;
 
-// --bench-hip training (plan 35, G5b): HIP's training operations on their GCN kernels, each timed cold (its first call)
+// --bench-hip training: HIP's training operations on their GCN kernels, each timed cold (its first call)
 // apart from warm (BenchOperation), with GB/s and GFLOP/s from the table of GcnKernels.Training.cs (HipBackend.Cost), the
 // section ending with the host fallbacks it took (none expected). Sizes follow the large buffer (from the memory the device
 // reports), never a card's: element-wise passes over a quarter of it, rows of 4,096 columns, a prompt of up to 512 rows
-// for the attention gradients (their copies transposed once a call included, plan 35 G6b).
+// for the attention gradients (their copies transposed once a call included).
 internal abstract partial class DesktopTests
 {
     private static void BenchHipTraining(HipBench b)
@@ -65,7 +65,7 @@ internal abstract partial class DesktopTests
             BenchOperation(b, string.Create(CultureInfo.InvariantCulture, $"tiled attention gradients, {Heads} heads x {prompt} rows (causal), head {Dim}"), causal,
                 HipBackend.Cost("attn_bwd_kv_f32"), () => hip.AttentionTiledBackward(q, keys, values, output, lse, dout, dq, dk, dv, Heads, prompt, prompt, prompt, Dim, 0.088f));
 
-            // HIP parity (plan 35): the token cross-entropy over a vocabulary, the packed gated activation, the packed
+            // HIP parity: the token cross-entropy over a vocabulary, the packed gated activation, the packed
             // product's epilogue (bias and residual after the product).
             const int CeRows = 64, Vocabulary = 32000;
             Storage ceLogits = on.Random(CeRows * Vocabulary, -4f, 4f), ceTargets = on.Of([.. Enumerable.Range(0, CeRows).Select(r => (float)(r * 131 % Vocabulary))]);

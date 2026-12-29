@@ -39,7 +39,7 @@ public interface IWeightSource
 
     /// <summary>
     /// The matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) kept in its file's format on
-    /// <paramref name="device"/> (plan 37, Q0: a <see cref="Abstraction.Generation.StoredWeight"/>, whose products equal the
+    /// <paramref name="device"/> (a <see cref="Abstraction.Generation.StoredWeight"/>, whose products equal the
     /// float32 weights' bit for bit), when the source stores it so, <paramref name="keep"/> allows it and the device
     /// multiplies that format; null otherwise (the default), and the caller reads float32 values. A source that tallies
     /// what it kept and expanded counts the weight either way.
@@ -52,7 +52,7 @@ public interface IWeightSource
 
     /// <summary>
     /// The matrix <paramref name="name"/> [rows, columns] (<paramref name="shape"/>) read in place from the checkpoint's file
-    /// mapping on <paramref name="device"/> (plan 37, W3: a <see cref="Abstraction.Generation.StoredWeight"/> over the
+    /// mapping on <paramref name="device"/> (a <see cref="Abstraction.Generation.StoredWeight"/> over the
     /// mapped bytes, whose products equal the float32 weights' bit for bit, with no second copy in memory), when the file
     /// holds it as the product reads it (float32, or a format of its own <paramref name="keep"/> allows and the device
     /// multiplies, as <see cref="ReadStored"/>) and the device reads a mapping in place

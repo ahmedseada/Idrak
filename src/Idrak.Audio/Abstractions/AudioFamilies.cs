@@ -119,7 +119,7 @@ public interface IPretrainedAudio
     /// <summary>How sound becomes the encoder's features (from the checkpoint's <c>preprocessor_config.json</c>).</summary>
     IAudioFeatureExtractor Features { get; }
 
-    /// <summary>How the rendered prompt's audio markers expand to the soft tokens, with the family's token ids (<see cref="ImageTokenFormat"/> reused, plan 21 decision 5).</summary>
+    /// <summary>How the rendered prompt's audio markers expand to the soft tokens, with the family's token ids (<see cref="ImageTokenFormat"/> reused).</summary>
     IImagePromptFormat PromptFormat { get; }
 
     /// <summary>How the soft tokens attend in the prompt (a rule of <see cref="ImageAttentionRules"/>, the family's choice).</summary>

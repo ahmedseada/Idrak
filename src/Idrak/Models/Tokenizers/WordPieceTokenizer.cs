@@ -11,7 +11,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// The WordPiece model (BERT and most embedding and classification models; plan 24, T2), as Hugging Face's
+/// The WordPiece model (BERT and most embedding and classification models), as Hugging Face's
 /// <c>tokenizers</c> runs it: added tokens matched first, the tokenizer.json's normalizer and pre-tokenizer on spans
 /// (<see cref="TokenizerPipeline"/>), then each word split greedily into the longest pieces of the vocabulary, the first
 /// from the word's start, the rest continuation pieces (<c>##</c>); a word with no such split, or longer than

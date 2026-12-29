@@ -9,7 +9,7 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Gemma 3's vision-language model (plan 11, phase 4): the tiny reference of tests/Idrak.Tests/data/vlm loads in its three
+// Gemma 3's vision-language model: the tiny reference of tests/Idrak.Tests/data/vlm loads in its three
 // tensor layouts and gives transformers' logits for a text-only prompt; its vision part is read as data by the Gemma 3
 // vision family, a registration from outside the library (Idrak.Vision.Plugins); without it, loading fails.
 internal abstract partial class Tests

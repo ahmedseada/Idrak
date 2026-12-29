@@ -9,7 +9,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// What a weight placement is asked (plan 37, W1): a decoder of <paramref name="Layers"/> layers to place on
+/// What a weight placement is asked: a decoder of <paramref name="Layers"/> layers to place on
 /// <paramref name="Device"/>, each layer's weights taking <paramref name="LayerBytes"/>, the parts that stay on the device
 /// whatever the split (token table, final norm, head) <paramref name="FixedBytes"/>, each device layer's key/value cache for
 /// the run <paramref name="LayerCacheBytes"/>, the run's other working memory <paramref name="WorkingBytes"/>, and what the
@@ -78,7 +78,7 @@ public interface IWeightPlacement : IKind
     WeightPlan Place(WeightPlacementRequest request);
 
     /// <summary>
-    /// At a step boundary of a run (plan 37, W2): the layers to keep on the device now, given <paramref name="current"/> of
+    /// At a step boundary of a run: the layers to keep on the device now, given <paramref name="current"/> of
     /// them there and <paramref name="request"/> measured now (<see cref="WeightPlacementRequest.AvailableBytes"/>: the
     /// device's free memory now; the layer and cache sizes as held). The first layers stay the device's: more of them when
     /// memory freed, fewer under pressure. By default the layers stay where they are.
@@ -88,7 +88,7 @@ public interface IWeightPlacement : IKind
 
 /// <summary>
 /// The weight placements, by name (ignoring case): how a decoder whose weights may not fit its device is shared between
-/// the device and the CPU (plan 37, W1). The library registers <see cref="AllOnDevice"/> (every layer on the device; a model
+/// the device and the CPU. The library registers <see cref="AllOnDevice"/> (every layer on the device; a model
 /// that does not fit fails as before), <see cref="Split"/> (as Ollama and llama.cpp do: the first layers on the device as
 /// far as its measured free memory allows, the rest computed by the CPU from system memory, their key/value caches there
 /// too, so only the activations cross the bus, at each boundary), <see cref="Stream"/> (every layer on the device, what

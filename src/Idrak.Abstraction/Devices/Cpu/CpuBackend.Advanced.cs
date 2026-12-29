@@ -360,7 +360,7 @@ internal sealed partial class CpuBackend
 
         // Short runs: chunks of rows from the numerical contract (about CpuTuning.ReductionElements values each, never a
         // thread count), each chunk's per-element sums in float, then the chunks' sums added into s1 and s2 in chunk order
-        // (plan 37, P0b; they were added under a lock as the threads finished). The chunks run a wave of one per thread at
+        // (they were added under a lock as the threads finished). The chunks run a wave of one per thread at
         // a time, so the scratch is a wave's, not every chunk's; the order of every sum is the same however many threads.
         int row = groups * inner;
         int rowsPerChunk = Math.Max(1, CpuTuning.ReductionElements / Math.Max(1, row));

@@ -10,7 +10,7 @@ using Idrak.Models;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 37, Q0: weights kept in their file's format (StoredWeight), their products equal the float32 weights' bit for bit,
+// Weights kept in their file's format (StoredWeight), their products equal the float32 weights' bit for bit,
 // a GGUF model loaded kept and expanded, and the setting.
 internal abstract partial class DesktopTests : Tests
 {

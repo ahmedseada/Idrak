@@ -8,7 +8,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Training;
 
 /// <summary>
-/// The gradient buckets of a step (plan 23, phase C4): every parameter's values cut into pieces and packed into buckets of
+/// The gradient buckets of a step: every parameter's values cut into pieces and packed into buckets of
 /// a fixed number of values, in reverse parameter order (the order a backward pass finishes them: the last layers' first),
 /// so the first bucket fills first. The layout depends on the parameters' sizes and the bucket size alone, so it is the
 /// same on every rank. Each bucket knows the parameters it holds, so it can be sent as soon as all of them are finished.
@@ -142,7 +142,7 @@ internal sealed class BucketLayout
 }
 
 /// <summary>
-/// The thread that reduces a step's buckets while the backward pass goes on (plan 23, phase C4): buckets are queued in
+/// The thread that reduces a step's buckets while the backward pass goes on: buckets are queued in
 /// bucket order by the training thread and reduced here one at a time, in that order (every rank runs the same collectives
 /// in the same order); each records its network time (the virtual clock's on a simulated transport, else the wall time).
 /// The training thread waits for the queue to empty before it runs any other collective. An error stops the thread's work
@@ -239,7 +239,7 @@ internal sealed class OverlapWorker : IDisposable
 }
 
 /// <summary>
-/// How big a gradient bucket is when <see cref="ClusterOptions.BucketBytes"/> is unset (plan 23, phase C4): measured once,
+/// How big a gradient bucket is when <see cref="ClusterOptions.BucketBytes"/> is unset: measured once,
 /// on the first step, never a fixed size. The first step runs buckets of a first probe size (the C2 default, a probe and
 /// not a constant: <see cref="ProbeBytes"/>) and measures the backward pass's time, one tiny collective's (the link's
 /// latency) and the largest bucket's (its rate); the ranks take the largest of each figure, so every rank chooses alike.

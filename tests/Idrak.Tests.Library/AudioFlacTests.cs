@@ -7,7 +7,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 21, phase S1: the FLAC codec. The files come from tools/audio/make_tiny_audio.py (flac/, written by libFLAC through
+// The FLAC codec. The files come from tools/audio/make_tiny_audio.py (flac/, written by libFLAC through
 // soundfile); the round trips use a small FLAC writer of the test's own (fixed predictors, Rice residuals, every channel
 // pairing), so the decoder is checked against more than one encoder.
 internal abstract partial class Tests

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Makes tests/Idrak.Tests.Library/Gcn/GcnInterpreter.Opcodes.cs: the gfx9 opcode table of the GCN interpreter's decoder
-# (plan 35, G1b), read from what LLVM's disassembler prints for probe words. Development only: the tests never call
+# Makes tests/Idrak.Tests.Library/Gcn/GcnInterpreter.Opcodes.cs: the gfx9 opcode table of the GCN interpreter's decoder,
+# read from what LLVM's disassembler prints for probe words. Development only: the tests never call
 # LLVM, and the table is not the encoder's (the interpreter checks the encoder, so it keeps its own reading of the ISA).
 #
 #   python3 -I tests/Idrak.Tests/data/gcn/interpreter/make_opcode_table.py
@@ -10,7 +10,7 @@
 # probe that LLVM reads with the most fields gives the opcode's operand template: which fields it prints, in what
 # order, of what width and register class. Made with Ubuntu LLVM 18.1.3.
 #
-# The RDNA families (plan 35, G8a) the same way, each into its own file, in wave64 (Idrak's kernels' waves), with each
+# The RDNA families the same way, each into its own file, in wave64 (Idrak's kernels' waves), with each
 # family's own word layouts (ISA 10's and 11's SMEM, VOP3, VOP3P, DS, global and MUBUF); made with LLVM 18.1.8:
 #
 #   python3 -I tests/Idrak.Tests/data/gcn/interpreter/make_opcode_table.py --family gfx10
@@ -377,7 +377,7 @@ def main():
         f.write("// as LLVM prints it, and the operand template in print order (a field, its register class and width; '=' a fixed\n")
         f.write("// operand; K an immediate and its kind; O the offset's kind); after '|', FLAT's template when glc is set.\n")
         if FAMILY:
-            f.write("// The %s family in wave64, in its own word layouts (plan 35, G8a).\n" % FAMILY)
+            f.write("// The %s family in wave64, in its own word layouts.\n" % FAMILY)
         f.write("internal static partial class GcnOpcodeTable\n{\n")
         prefix = FAMILY.capitalize() if FAMILY else ""
         f.write("    internal const string %sCpus = \"%s\";\n\n" % (prefix, " ".join(CPUS)))

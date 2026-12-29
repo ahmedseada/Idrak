@@ -8,7 +8,7 @@ using Idrak.Abstraction.Operations;
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// One sum type measured for an operation on a device (plan 37, decision 7): the time a call took summing in
+/// One sum type measured for an operation on a device: the time a call took summing in
 /// <paramref name="Type"/>, and its error against the widest sum type the device reports, on the run's own data.
 /// </summary>
 /// <param name="Type">The sum type.</param>
@@ -17,7 +17,7 @@ namespace Idrak.Abstraction;
 public sealed record SumTypeMeasurement(ElementType Type, double Seconds, double Error);
 
 /// <summary>
-/// The type an operation sums in on a device (plan 37, decision 7: no fixed sum type). Each backend reports, per
+/// The type an operation sums in on a device (no fixed sum type). Each backend reports, per
 /// operation, the sum types its kernels take (<see cref="Devices.BackendCapabilities.SumTypes"/>, from what the device
 /// reports at run time); <see cref="Auto"/> picks the fastest whose error against the widest is within
 /// <see cref="Tolerance"/>, from measurements on the device (<see cref="Record"/>: at load or by <c>idrak tune</c>); a

@@ -63,7 +63,7 @@ public interface IDeviceProvider : IKind
 
 /// <summary>
 /// A device kind that makes separate backends of one device (<see cref="Device.CreateSeparateBackend"/>): a simulated
-/// cluster carves several devices out of one this way (plan 23). A kind without it cannot.
+/// cluster carves several devices out of one this way. A kind without it cannot.
 /// </summary>
 public interface ISeparableDeviceProvider : IDeviceProvider
 {
@@ -81,14 +81,14 @@ public interface ISeparableDeviceProvider : IDeviceProvider
 /// </summary>
 public static class DeviceProviders
 {
-    // A provider makes devices; a device never falls back to another (plan 10, decision 13).
+    // A provider makes devices; a device never falls back to another.
     private static readonly SlotTable<string, IDeviceProvider> Table = new(nameof(DeviceProviders), comparer: StringComparer.OrdinalIgnoreCase,
         unguarded: "a provider makes devices, which hold memory and state, and a device never falls back to another");
 
     static DeviceProviders()
     {
         LibraryDefaults.Ensure(typeof(DeviceProviders));                  // Idrak.Gpu's devices, first
-        Table.RegisterDefault(DeferredTensors.Kind, new DeferredProvider());   // tensors not read yet (plan 23, C8b): by name only
+        Table.RegisterDefault(DeferredTensors.Kind, new DeferredProvider());   // tensors not read yet: by name only
     }
 
     /// <summary>The registered providers, in registration order.</summary>

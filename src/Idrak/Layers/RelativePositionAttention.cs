@@ -188,7 +188,7 @@ public sealed class RelativePositionAttention : Module
 
     // The relative embeddings [2T - 1, d] for T queries: the host's slices when speaking; when training, the parameters'
     // rows gathered (each offset's row, the zero row beyond the window), so their gradients reach the parameters.
-    // The offsets' rows are integer indices in the device's index type (plan 37, T1b): the gather takes no conversion.
+    // The offsets' rows are integer indices in the device's index type: the gather takes no conversion.
     private Tensor RelativeTable(Tensor? parameter, float[] host, int[] offsets, int t, int d, Device device) =>
         parameter is null
             ? Tensor.From(host, [2 * t - 1, d], device)

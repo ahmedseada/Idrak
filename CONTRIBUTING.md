@@ -11,7 +11,7 @@ Thank you for helping. Bug reports, benchmark runs on new hardware, and pull req
   GPUs); all must pass. `IDRAK_FILTER=<text>` runs the tests whose names contain the text.
 - **Speed:** changes to kernels or hot paths come with before and after numbers from the matching benchmark
   (`-- --bench-cpu`, `--bench-gemv`, `--bench-gemm`, `--bench-text`, `--bench-offload`).
-- **No native dependencies** in the core packages (see `plans/README.md`), and no tuning to one specific card: choices
+- **No native dependencies** in the core packages, and no tuning to one specific card: choices
   that depend on the hardware read the device's own limits or are measured on it.
 - **Style:** match the surrounding code. New C# files start with the license header (the `.editorconfig` offers it):
 

@@ -17,7 +17,7 @@ using Idrak.Optimizers;
 using Idrak.Training;
 using Idrak.Training.Abstractions;
 
-// Plan 23, phase C2: data parallel on the simulator: the gradient synchronisation (Idrak.Network's "all-reduce" through
+// Data parallel on the simulator: the gradient synchronisation (Idrak.Network's "all-reduce" through
 // Idrak.Abstraction's GradientSyncs), the Cluster hook of the Trainer, the fine-tuner and the pretrainer, the HostOptimizer
 // reducing on its host pieces, the split by measured speed, and idrak cluster sim. Every run is an in-process cluster of
 // devices carved from the device under test.
@@ -133,7 +133,7 @@ internal abstract partial class DesktopTests : Tests
             $"check: different values name the rank, the parameter and the setting: {string.Join(" | ", failed.Errors.Select(e => e?.Message))}");
     }
 
-    // The fixture's eight windows (33 ids each, window i at 32·i of the plan 19 token file): 257 ids.
+    // The fixture's eight windows (33 ids each, window i at 32·i of the pretraining token file): 257 ids.
     private static string DdpWindows(string folder)
     {
         string path = Path.Combine(folder, "windows8.bin");

@@ -28,7 +28,7 @@ public sealed record ToySizes(int Vocabulary = 40, int Width = 16, int Heads = 2
 
 /// <summary>
 /// An encoder family and a text encoder-decoder family of their own, registered from outside the library with its public
-/// API alone (plan 26, P8): a toy encoder (token, type and learned position embeddings, pre-norm blocks of
+/// API alone: a toy encoder (token, type and learned position embeddings, pre-norm blocks of
 /// <see cref="MultiHeadAttention"/> with an optional position bias shared by the blocks, a final norm) with a classifier and
 /// a masked-language-model head from <see cref="EncoderHeads"/>, read by <see cref="PretrainedEncoderModel.Load"/>; and a
 /// toy encoder-decoder (that encoder and a decoder of <see cref="DecoderBlock"/>s with <see cref="CrossAttention"/>, the

@@ -12,7 +12,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Generation;
 
-// Gemma 3's pan and scan through the Gemma 3 plug-in (plan 11, "Pan and scan"): one image becomes the whole image and
+// Gemma 3's pan and scan through the Gemma 3 plug-in: one image becomes the whole image and
 // its crops, each a block of image tokens with Gemma3Processor's text between them, matching transformers on the tiny
 // model (tools/vlm/make_pan_scan.py → data/vlm-pan-scan); the settings as vision options, the model's
 // preprocessor_config.json as the defaults.

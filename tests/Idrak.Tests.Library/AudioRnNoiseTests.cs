@@ -9,7 +9,7 @@ using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins;
 using Idrak.Audio.Plugins.RnNoise;
 
-// Plan 31, P5: RNNoise as the plug-in processor "rnnoise" (Idrak.Audio.Plugins.RnNoise) against xiph's RNNoise v0.1.1
+// RNNoise as the plug-in processor "rnnoise" (Idrak.Audio.Plugins.RnNoise) against xiph's RNNoise v0.1.1
 // built from its C sources (tools/audio/make_rnnoise_reference.py writes the fixture and the model file), block by block
 // bit for bit at 48 kHz and through the resampler at 16 kHz, its text, its refusals, its registration and its time.
 internal abstract partial class Tests

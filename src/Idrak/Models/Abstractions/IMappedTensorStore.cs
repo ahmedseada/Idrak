@@ -4,7 +4,7 @@
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// Where a tensor's stored bytes lie in a checkpoint's file (plan 37, W3): <paramref name="Length"/> bytes from
+/// Where a tensor's stored bytes lie in a checkpoint's file: <paramref name="Length"/> bytes from
 /// <paramref name="Offset"/> in <paramref name="File"/>, its rows one after another in the order the store's reads give
 /// them, of <paramref name="Type"/>, whose widening to float32 (with <see cref="IStoredWeightStore.ScalingOf"/> when the
 /// store has scales for it) gives exactly the values the store's reads give.
@@ -16,7 +16,7 @@ namespace Idrak.Models.Abstractions;
 public sealed record StoredLocation(string File, long Offset, long Length, ElementType Type);
 
 /// <summary>
-/// A tensor store whose weights can be read in place from its file (plan 37, W3): it says where a matrix's stored bytes
+/// A tensor store whose weights can be read in place from its file: it says where a matrix's stored bytes
 /// lie (<see cref="Locate"/>), so a device that reads a file's mapping in place (<see cref="IMappedStorageBackend"/>: the
 /// CPU) multiplies them there, with no second copy in memory (<see cref="Abstraction.Generation.StoredWeight.FromMapped"/>).
 /// A safetensors checkpoint and a GGUF file are such stores.

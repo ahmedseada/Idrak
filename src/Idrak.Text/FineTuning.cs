@@ -858,7 +858,7 @@ public sealed record FineTuningOptions
     public int SaveEvery { get; init; }
 
     /// <summary>
-    /// A checkpoint a stopped cluster run wrote to go on from (plan 23, C8b: a run steered from outside, a dashboard's stop,
+    /// A checkpoint a stopped cluster run wrote to go on from (a run steered from outside, a dashboard's stop,
     /// writes <c>checkpoint-STEP</c> in the output folder with the adapters, the optimizer's state and the step before every
     /// rank stops): its adapters and optimizer state are loaded and the steps it finished are skipped, so the run ends as the
     /// uninterrupted one. The run's data, options and seed must be the stopped run's. Null: from the start.
@@ -991,7 +991,7 @@ public sealed record FineTuningOptions
     public TuningAnswerScorer? Answers { get; init; }
 
     /// <summary>
-    /// Data-parallel fine-tuning (plan 23): this rank's collectives, or null (the default) to train in this process alone,
+    /// Data-parallel fine-tuning: this rank's collectives, or null (the default) to train in this process alone,
     /// exactly as without it. Every rank runs <see cref="FineTuner.Train(PretrainedModel, IReadOnlyList{TrainingSequence}, IReadOnlyList{TrainingSequence}?, FineTuningOptions, string?, IProgress{FineTuningProgress}?, CancellationToken, Action{string}?)"/>
     /// with its own model on its rank's device and the same sequences and seed: each step covers
     /// <see cref="GradientAccumulation"/> batches per rank, rank r taking the step's batches k·W + r (or a share by the
@@ -1262,7 +1262,7 @@ public static class FineTuner
         var runner = session.Runner;
         var evaluations = new List<float>();
         int step = 0;
-        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7): the work
+        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary: the work
         // inside a step runs to its end on every rank (its token is cancelled only when this rank gives up waiting).
         var agreement = session.Stop;
         agreement?.Reset();
@@ -1300,8 +1300,8 @@ public static class FineTuner
                     }
                     catch (ClusterRunStoppedException) when (outputFolder is not null && step > resumeStep)
                     {
-                        // Stopped at this step boundary (a dashboard's stop, plan 23 C9; written since C8b; a stop the ranks
-                        // agreed on, Plan 27 R7): the last finished step's adapters, optimizer state (a sharded run's joined) and
+                        // Stopped at this step boundary (a dashboard's stop; a stop the ranks
+                        // agreed on): the last finished step's adapters, optimizer state (a sharded run's joined) and
                         // step, as a saving step writes them.
                         string stop = Path.Combine(outputFolder, $"checkpoint-{step}");
                         session.Checkpoint(stop);
@@ -1336,7 +1336,7 @@ public static class FineTuner
                     bool lastOfEpoch = first + perStep >= batches.Count;
                     bool evaluate = evaluation is { Count: > 0 } && (options.EvaluateEvery > 0 ? step % options.EvaluateEvery == 0 : lastOfEpoch);
                     bool saving = outputFolder is not null && options.SaveEvery > 0 && step % options.SaveEvery == 0;
-                    // A sharded run's weights whole on every rank while they are read (plan 23, C6; nothing to do otherwise).
+                    // A sharded run's weights whole on every rank while they are read (nothing to do otherwise).
                     using var whole = evaluate || saving || options.Answers is { } due && due.IsDue(step, lastOfEpoch) ? sharded?.Gather() : null;
                     if (evaluate && evaluation is not null)
                     {
@@ -1389,7 +1389,7 @@ public static class FineTuner
 
     internal const string StopStateFile = "tune-state.json", StopOptimizerFile = "optimizer.safetensors";
 
-    // A stop's optimizer state and step beside its adapters (plan 23, C8b).
+    // A stop's optimizer state and step beside its adapters.
     // rung: the activation ladder's rung the run settled on, which a resumed run starts at (null: none written).
     internal static void WriteStopState(string folder, IReadOnlyDictionary<string, OptimizerStateValue> state, Optimizer optimizer, int step, ActivationRung? rung = null)
     {
@@ -1489,7 +1489,7 @@ public static class FineTuner
     // custom: a loss of one's own (FineTuningOptions.Loss), or null for the token cross-entropy.
     // largest: the most positions any batch of the run holds (the first step's measured bytes per position say whether it fits).
     // imageTokens: the most image tokens any batch holds (a recorded step with images is made for them).
-    // sync: data parallel (plan 23): the gradients are summed across the ranks after the step's backward passes, before
+    // sync: data parallel: the gradients are summed across the ranks after the step's backward passes, before
     // the update; null in one process.
     internal sealed class StepRunner(PretrainedModel model, IReadOnlyList<TrainingSequence> train, Optimizer optimizer, FineTuningOptions options,
         int lossRows, CustomLoss? custom, Action<string>? trace, long largest, int imageTokens, IGradientSync? sync = null) : IDisposable
@@ -1536,7 +1536,7 @@ public static class FineTuner
             }
 
             // A step with no backward pass here (no rows on this rank, a recorded step) still opens the overlap, so this rank
-            // sends its buckets and the header in the order the ranks that overlapped do (plan 23, C4; found in C9).
+            // sends its buckets and the header in the order the ranks that overlapped do (found in C9).
             bool normalized = Custom is not null && StepTotals is not null;
             sync.Overlap(trained, normalized)?.Dispose();
             if (lost is not null)
@@ -2101,7 +2101,7 @@ public static class FineTuner
 
         if (sharded is not null)
         {
-            sharded.Update(options.MaxGradientNorm);                    // a sharded run: each rank steps its own share (plan 23, C6)
+            sharded.Update(options.MaxGradientNorm);                    // a sharded run: each rank steps its own share
             return;
         }
 

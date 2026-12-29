@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// Tensors whose values are not read yet (plan 23, C8b): a model built on the <see cref="Device"/> "deferred" holds no
+/// Tensors whose values are not read yet: a model built on the <see cref="Device"/> "deferred" holds no
 /// memory for its weights; each tensor knows where its values come from (<see cref="SetSource"/>: a checkpoint's bytes)
 /// and reads them when it moves to a real device (<see cref="Module.To(Device)"/>), one tensor at a time. So a pipeline stage or a
 /// parameter shard reads only its own tensors from a checkpoint and the whole model is never built or held anywhere; any

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Idrak.Maui (plan 34, M3): the library inside a .NET MAUI app. UseIdrak, the options and their settings page, the
+    Idrak.Maui: the library inside a .NET MAUI app. UseIdrak, the options and their settings page, the
     features (IMobileFeature in MobileFeatures), the services (models, the model store, devices, permissions, sharing)
     and the "maui" progress reporter. Plain MAUI with XAML and MVVM.
 
@@ -12,7 +12,7 @@
     Platforms/Windows (MAUI compiles a Platforms/<platform> folder for that platform alone), kept small and behind this
     package's contracts.
 
-    Windows (plan 34, phase W): net10.0-windows10.0.19041.0 is added only when the build runs on Windows (MSBuild's
+    Windows: net10.0-windows10.0.19041.0 is added only when the build runs on Windows (MSBuild's
     IsOSPlatform, MAUI's own template pattern), since its WinUI tools run only there; Linux and the Android builds keep
     their two targets. It runs on Windows 10 1809 (10.0.17763.0) and later, as MAUI's Windows apps do. Its platform code
     calls kernel32 and user32 through source-generated LibraryImport (the memory notifications, the window's screen),
@@ -56,7 +56,7 @@
   </ItemGroup>
 
   <!--
-    The source commit (plan 34, phase R): Home shows the branch and commit the app was built from ("main · 628b6bb"), not
+    The source commit: Home shows the branch and commit the app was built from ("main · 628b6bb"), not
     the version. Read from git at each build into assembly metadata (SourceInfo); "unknown" when git or the repository is
     not there. -p:IdrakSourceCommit=HASH (and -p:IdrakSourceBranch=NAME) set them without git.
   -->

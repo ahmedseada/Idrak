@@ -41,7 +41,7 @@ public sealed record PipelineStepOptions
 public readonly record struct PipelineStepResult(double Loss, TimeSpan Wall, TimeSpan Blocked, double Bubble, double IdealBubble, long BytesSent, long BytesReceived);
 
 /// <summary>
-/// One rank's stage of a pipeline (plan 23, phase C7): the model's top-level modules the plan gives this stage, on this
+/// One rank's stage of a pipeline: the model's top-level modules the plan gives this stage, on this
 /// rank's device, joined to the neighbouring stages by <see cref="PipelineBoundary"/> modules. <see cref="Place"/> cuts any
 /// <see cref="Sequential"/> model the same way on every rank (the modules' tensor bytes, <see cref="PipelinePlan.For"/>):
 /// this rank keeps its stage (and a table its tied head reads) and drops the rest, so it holds only its stage's tensors;
@@ -187,7 +187,7 @@ public sealed class PipelineStage : IDisposable
         options ??= cluster.Context?.Options ?? ClusterOptions.FromEnvironment();
         if (options.Shard != ShardMode.None)
         {
-            // Plan 23, C6 against C7: a stage clips by the norm over every stage and rank 0's checkpoint gathers each stage's whole
+            // A stage clips by the norm over every stage and rank 0's checkpoint gathers each stage's whole
             // weights and optimizer state, where a sharded synchronisation keeps each replica's share and clips over the replicas
             // alone; and the parameters shard's gathers would run between the stage-to-stage sends. Refused before anything moves.
             throw new NotSupportedException($"Pipeline placement (IDRAK_CLUSTER_PLACEMENT=pipeline) does not combine with sharding (IDRAK_CLUSTER_SHARD="
@@ -200,7 +200,7 @@ public sealed class PipelineStage : IDisposable
         var layout = PipelineLayout.For(cluster.WorldSize, options);
         var schedule = PipelineSchedules.Get(options.Schedule);
         var top = network.ToList();
-        // Each rank's memory as the ranks joined (plan 37, N2): the same on every rank, so every rank cuts alike.
+        // Each rank's memory as the ranks joined: the same on every rank, so every rank cuts alike.
         var measured = cluster.Context?.RankMemory is { } memory && memory.Count == layout.WorldSize ? memory : null;
         var plan = PlanFor(network, layout, options, cluster.Context?.Topology, measured);
         int rank = cluster.Rank, stage = layout.StageOf(rank);

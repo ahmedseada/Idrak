@@ -28,7 +28,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(SampleSources)] = Datasets.LibrarySampleSources.RegisterAll,       // csv, tokens, npy (Idrak.Imaging adds images)
         [typeof(SettingAdvisors)] = () => SettingAdvisors.Register(new Models.PretrainedModelAdvisor()),   // a loaded model's weights
         [typeof(OptimizerKinds)] = () => OptimizerKinds.Register(new Optimizers.AdamW8BitKind()),        // after adamw and adam, before sgd
-        [typeof(ElementTypes)] = Models.GgufElementTypes.RegisterAll,             // ggml's block formats (plan 37, T0)
+        [typeof(ElementTypes)] = Models.GgufElementTypes.RegisterAll,             // ggml's block formats
     };
 
     public void RegisterFor(Type registry)

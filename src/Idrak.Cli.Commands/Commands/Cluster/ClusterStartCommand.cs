@@ -61,7 +61,7 @@ internal static class ClusterLaunch
 }
 
 /// <summary>
-/// <c>idrak cluster start --topology FILE [--node NAME] -- COMMAND …</c> (plan 23, phase C5): this machine's part of a real
+/// <c>idrak cluster start --topology FILE [--node NAME] -- COMMAND …</c>: this machine's part of a real
 /// cluster job. It finds this host's node, starts the command once per rank of that node with its rank, world size,
 /// node, device and coordinator in its environment, shows one live line per rank, and ends them all when one fails. The
 /// same command line on every machine.
@@ -124,7 +124,7 @@ internal sealed class ClusterStartCommand : Command
         // The ranks' lines also go to the run folder (when the command names one), so the dashboard follows the run (phase C9).
         using var lines = ClusterSimCommand.RunFolder(context.Positional) is { } folder ? new RankLines(folder, node, ranks, devices, context.Positional) : null;
         // Ctrl+C reaches the ranks' processes too (they share this console): they agree to stop at a step boundary and end as
-        // a stopped run ends (Plan 27, R7), and this launcher waits for them; a second Ctrl+C ends the launcher and its ranks.
+        // a stopped run ends, and this launcher waits for them; a second Ctrl+C ends the launcher and its ranks.
         using var interrupt = new Interrupt();
         using var told = interrupt.Token.Register(() => context.Write("stopping: the ranks agree on a step boundary and end there (Ctrl+C again to end them at once)…"));
         LocalhostRunResult result;
@@ -169,7 +169,7 @@ internal sealed class ClusterStartCommand : Command
 }
 
 /// <summary>
-/// The lines of a node's ranks as JSON lines in the run folder (<c>ranks.jsonl</c>, plan 23 phase C9): the start (node,
+/// The lines of a node's ranks as JSON lines in the run folder (<c>ranks.jsonl</c>): the start (node,
 /// ranks, devices, command), each line a rank wrote, and how each rank ended, so <c>idrak cluster ui --follow RUN</c>
 /// shows a real run as it goes.
 /// </summary>

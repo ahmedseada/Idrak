@@ -1,4 +1,4 @@
-"""The reference for Idrak.Audio (plan 21, phase S0): generated WAV files and their samples, torchaudio's resampling and
+"""The reference for Idrak.Audio: generated WAV files and their samples, torchaudio's resampling and
 features, a tiny random Whisper-style model and transformers' outputs for it, a tiny CTC recognizer's loss, gradients
 and alignments, a tiny encoder-decoder recognizer's loss, gradients and greedy texts, a tiny IdrakAudio synthesizer's
 loss and gradients, a tiny VITS synthesizer's waveform, and transcript records.
@@ -563,7 +563,7 @@ def write_whisper(out, extractor):
 
 
 def write_whisper_train(out):
-    """Plan 29: transformers' training pass of tiny-whisper (as write_whisper saved it) on a batch of two utterances, as
+    """Transformers' training pass of tiny-whisper (as write_whisper saved it) on a batch of two utterances, as
     Idrak's "seq2seq" objective computes it. The features: the fixture's 30 s log-mel and the same reversed in time
     ([2, 3000, 80], the trainer's layout). Each utterance's labels are the prompt after <|startoftranscript|>
     (<|ar|><|transcribe|><|notimestamps|>) then its text's tokens; the decoder reads the start token and the labels
@@ -607,7 +607,7 @@ def write_whisper_train(out):
                                                 "language": "ar", "task": "transcribe"})
 
 
-# The IdrakAudio plug-in's "ctc" task in torch (plan 21, S6): the same layers, names and order as
+# The IdrakAudio plug-in's "ctc" task in torch: the same layers, names and order as
 # src/Idrak.Audio.Plugins/IdrakAudio builds, written here from torch's own modules so the references do not come from
 # Idrak. Features [N, T, mels] padded with zeros; two Conv2d (1, k) stride (1, 2) over time with the mels as channels
 # (each output past an utterance's frames set to zero, so a batch gives each utterance what it gives alone), sinusoidal
@@ -1435,7 +1435,7 @@ def write_vits(out):
     dump_json(os.path.join(folder, "tensors.json"), index)
 
 
-# ------------------------------------------------------------------ vits-speakers: recorded speakers (plan 21, S9 route A)
+# ------------------------------------------------------------------ vits-speakers: recorded speakers
 
 def write_vits_speakers(out):
     """Two tiny multi-speaker VitsModels (VCTK's shape: num_speakers and speaker_embedding_size, the speaker embedding
@@ -1484,7 +1484,7 @@ def write_vits_speakers(out):
         dump_json(os.path.join(folder, "tensors.json"), index)
 
 
-# ------------------------------------------------------------------ vits-train: fine-tuning a VITS checkpoint (plan 21, S9 route C)
+# ------------------------------------------------------------------ vits-train: fine-tuning a VITS checkpoint
 
 # The settings of the tiny run: the decoder's segment in frames, the loss weights (VITS's c_mel 45, c_kl 1, the duration,
 # adversarial and feature-matching terms; feature matching is VITS's feature_loss, twice the sum of the layers' mean

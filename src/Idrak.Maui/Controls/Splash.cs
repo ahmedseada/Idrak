@@ -7,7 +7,7 @@ using Microsoft.Maui.Graphics;
 namespace Idrak.Maui.Controls;
 
 /// <summary>
-/// The splash's motion at one moment of the approved design (plan 34, phase S; its keyframes are a six-second loop, a
+/// The splash's motion at one moment of the approved design (its keyframes are a six-second loop, a
 /// keyframe at p% falling at p × 0.06 s, played once here): the four signals along the edges into the core, the amber
 /// pulse, the core's swell with its bloom and two rings, the signal up and down the axis, the mark's lift (a glide to the
 /// left on a wide window), then the name, the second name and the line under them, and the foot (the status line and the
@@ -444,7 +444,7 @@ public sealed class SplashTimeline
 }
 
 /// <summary>
-/// The animated splash (plan 34, phase S): Idrak's mark drawn from the icon's own geometry (<c>assets/icon.svg</c>, its
+/// The animated splash: Idrak's mark drawn from the icon's own geometry (<c>assets/icon.svg</c>, its
 /// 512-unit drawing), the name block, then the app's real start-up steps over a thin bar (<see cref="StartupRun"/>), timed
 /// by <see cref="SplashTimeline"/> and drawn once a display frame (<see cref="FrameClocks.Current"/>) while on screen. A
 /// narrow window stacks it (the mark lifts, the names under it, the foot at the bottom); a wide one (from

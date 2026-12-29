@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Read text, the OCR lab (plan 34, phase R; the design's visual language for the Vision tab): the photo first and large
+  Read text, the OCR lab (the design's visual language for the Vision tab): the photo first and large
   (the page as the model sees it, after the preprocessing steps), the camera and the gallery, the reader chip, the answer
   streamed with its tokens per second, Stop, copy and share. A wide window: the photo on the left, the answer on the
   right. Theme keys only.

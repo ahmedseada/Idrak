@@ -118,7 +118,7 @@ public sealed class TranscribeSettingEntry : ViewModel
 }
 
 /// <summary>
-/// The Transcribe page (plan 34, M5): live transcription from the microphone through the library's
+/// The Transcribe page: live transcription from the microphone through the library's
 /// <see cref="LiveTranscriber"/>, or a file decoded by the library's own codecs (<see cref="AudioCodecs"/>) through the same
 /// live path or whole. A speech model is picked from the model store's complete models whose architecture a registered
 /// <see cref="SpeechFamilies"/> family reads, and loaded once through the <see cref="IModelService"/> (the host

@@ -2,7 +2,7 @@
 
 A line recognizer made of convolutions (pooling to height 1), a bidirectional LSTM over the columns and a score per
 character and CTC's blank, as an image model family of the library's line-recognition task
-(`ImageTask.LineRecognition`, plan 26 G14). `CrnnPlugin.Register()` (or `VisionPlugins.RegisterAll()`) registers
+(`ImageTask.LineRecognition`). `CrnnPlugin.Register()` (or `VisionPlugins.RegisterAll()`) registers
 `CrnnFamily` in `ImageModelFamilies` under `CrnnForLineRecognition`.
 
 | Type | Holds |

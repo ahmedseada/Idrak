@@ -181,14 +181,14 @@ public sealed record DecoderBuildOptions
     public Device? HostDevice { get; init; }
 
     /// <summary>
-    /// Build each decoder layer on its first use (plan 37, W2): until then it holds no memory and its weights are not read,
+    /// Build each decoder layer on its first use: until then it holds no memory and its weights are not read,
     /// so the build's time does not grow with the layers. Needs weights to read from, which must stay readable until every
     /// layer is built. False (the default): every layer built now.
     /// </summary>
     public bool LazyLayers { get; init; }
 
     /// <summary>
-    /// Where a mixture-of-experts model's experts live (plan 37, R1, <see cref="ExpertPlacements"/>). With
+    /// Where a mixture-of-experts model's experts live (<see cref="ExpertPlacements"/>). With
     /// <see cref="ExpertPlan.Offload"/> and a device other than the host, each mixture-of-experts layer keeps at most
     /// <see cref="ExpertPlan.DeviceExperts"/> experts on the device and makes the others on <see cref="HostDevice"/>
     /// (Idrak's <c>MixtureOfExperts.Cache</c>). Null (the default): every expert where its layer is.
@@ -196,7 +196,7 @@ public sealed record DecoderBuildOptions
     public ExpertPlan? Experts { get; init; }
 
     /// <summary>
-    /// Read each expert of a mixture-of-experts layer the first time the router picks it (plan 37, R1 with W2's lazy
+    /// Read each expert of a mixture-of-experts layer the first time the router picks it (R1 with W2's lazy
     /// loading): until then it is a placeholder holding no memory, so experts never picked are never read. Needs weights
     /// to read from, which must stay readable while the model is used. False (the default): every expert read with its layer.
     /// </summary>
@@ -204,14 +204,14 @@ public sealed record DecoderBuildOptions
 
     /// <summary>
     /// Keep float projections whose weights the source stores in a format of their own (a GGUF block format, F8 or I8 with
-    /// scales) in that format (plan 37, Q0: <see cref="IWeightSource.ReadStored"/>, frozen <c>StoredWeight</c>s whose
+    /// scales) in that format (<see cref="IWeightSource.ReadStored"/>, frozen <c>StoredWeight</c>s whose
     /// products equal the float32 weights' bit for bit), where the device multiplies it; off, they are expanded to float32
     /// as before. Default: <see cref="WeightStorage.DefaultKeep"/> (IDRAK_KEEP_PACKED, on).
     /// </summary>
     public bool KeepPacked { get; init; } = WeightStorage.DefaultKeep;
 
     /// <summary>
-    /// Whether a projection's weights are read in place from the checkpoint's file mapping (plan 37, W3,
+    /// Whether a projection's weights are read in place from the checkpoint's file mapping (
     /// <see cref="WeightMappings"/>: <see cref="IWeightSource.ReadMapped"/>, frozen <c>StoredWeight</c>s whose products
     /// equal the float32 weights' bit for bit, with no second copy in memory) or copied into memory. Null (the default) takes
     /// <see cref="WeightMappings.DefaultName"/> (IDRAK_WEIGHT_MAPPING; map: a split's CPU layers and lazily built layers

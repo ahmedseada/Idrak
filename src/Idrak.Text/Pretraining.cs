@@ -176,7 +176,7 @@ public sealed record PretrainingOptions
     public float DistillationAlpha { get; init; } = 0.5f;
 
     /// <summary>
-    /// Data-parallel pretraining (plan 23): this rank's collectives, or null (the default) to train in this process
+    /// Data-parallel pretraining: this rank's collectives, or null (the default) to train in this process
     /// alone, exactly as without it. Every rank runs <see cref="Pretrainer.Train"/> with its own model on its rank's
     /// device and the same options: each step draws the same sequences on every rank (the step the options describe, the
     /// same at any world size) and rank r trains the step's draws k·W + r (or a share by the ranks' measured speeds,
@@ -318,7 +318,7 @@ public sealed record PretrainingCheckpoint(string Folder, PretrainingOptions Opt
 
 /// <summary>
 /// Trains every parameter of a model (one made with <c>PretrainedModel.Create</c>, or any float32 model) on token files
-/// and conversation records, in stages (plan 19). Each optimizer step draws sequences from the stage's sources by their
+/// and conversation records, in stages. Each optimizer step draws sequences from the stage's sources by their
 /// weights (in a pass order shuffled from the seed), packs them into rows and runs the fine-tuner's step: the same loss
 /// over trained tokens only, out-of-memory ladder, recorded graphs and image handling. Checkpoints hold the weights
 /// (a model folder), the optimizer's state and where every source is, so a run stopped and resumed continues as if it
@@ -355,7 +355,7 @@ public static partial class Pretrainer
             throw new InvalidOperationException("Pretraining trains every weight: load the model with float32 weights and without adapters (merge them first).");
         }
 
-        // Pipeline placement (plan 23, C7): each rank trains its stage of the model.
+        // Pipeline placement: each rank trains its stage of the model.
         var clusterOptions = options.Cluster is null ? null : options.ClusterOptions ?? ClusterOptions.FromEnvironment();
         if (clusterOptions is { Pipelined: true })
         {
@@ -367,7 +367,7 @@ public static partial class Pretrainer
             throw new NotSupportedException($"The checkpoint {resume.Folder} was written by a pipeline (IDRAK_CLUSTER_PLACEMENT=pipeline): its optimizer state is kept per stage; resume it as a pipeline.");
         }
 
-        // A deferred model (plan 23, C8b: PretrainedOptions.Deferred) goes to its device here: whole for a rank that holds it
+        // A deferred model (PretrainedOptions.Deferred) goes to its device here: whole for a rank that holds it
         // whole, unread for a parameters shard (each rank reads its own parameters as its share is made, the others' come from
         // their owners; what no shard trains is read by every rank before its stage).
         bool shardsParameters = options.Cluster is { WorldSize: > 1 } && clusterOptions is { Shard: ShardMode.Parameters };
@@ -395,7 +395,7 @@ public static partial class Pretrainer
         bool startedTelemetry = false;
         bool lead = options.Cluster is not { Rank: > 0 };                  // data parallel: rank 0 writes and publishes
         using var seeds = options.Cluster is { } ranked ? Dropout.SeedsForRank(ranked.Rank) : null;
-        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7): a step's
+        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary: a step's
         // batches run to their end on every rank (their token is cancelled only when this rank gives up waiting).
         var agreement = options.Cluster is { } agreeing ? StopAgreements.For(agreeing, clusterOptions) : null;
         agreement?.Reset();
@@ -449,7 +449,7 @@ public static partial class Pretrainer
                 ReadUntrained(model, parameters);
                 using var optimizer = CreateOptimizer(parameters, options, stage);
 
-                // Data parallel (plan 23): every rank draws each step's sequences alike and trains its share of them.
+                // Data parallel: every rank draws each step's sequences alike and trains its share of them.
                 using var sync = options.Cluster is { } cluster ? GradientSyncs.Create(cluster, optimizer, clusterOptions!) : null;
                 var sharded = sync as IShardedGradientSync;                 // asked once: the update, gathers and state are its
                 if (resume is { } rs && rs.Stage == stageIndex)
@@ -513,15 +513,15 @@ public static partial class Pretrainer
                         {
                             if (agreement is not null && agreement.Agree(step))
                             {
-                                throw agreement.Stopped(step);                 // every rank at this same boundary (Plan 27, R7)
+                                throw agreement.Stopped(step);                 // every rank at this same boundary
                             }
 
                             present = sync is null || sync.BeginStep(step);
                         }
                         catch (ClusterRunStoppedException) when (step > 0 && last != Path.Combine(outputFolder, $"checkpoint-{step}") && (lead || sharded is not null))
                         {
-                            // Stopped at this step boundary (a dashboard's stop, plan 23 C9; a stop the ranks agreed on, Plan 27
-                            // R7): every rank stops here alike, so the
+                            // Stopped at this step boundary (a dashboard's stop; a stop the ranks agreed on):
+                            // every rank stops here alike, so the
                             // checkpoint is the last finished step's, written as a saving step writes it. A sharded run's weights
                             // and optimizer state are every rank's share: every rank joins them, rank 0 writes, all wait (C6).
                             partSources.Keep();
@@ -610,7 +610,7 @@ public static partial class Pretrainer
                         bool stageEnd = stageStep == stage.Steps;
                         bool saving = stageEnd || options.SaveEvery > 0 && step % options.SaveEvery == 0;
                         bool evaluate = evaluation.Count > 0 && (options.EvaluateEvery > 0 ? step % options.EvaluateEvery == 0 : stageEnd);
-                        // A sharded run's weights whole on every rank while they are read (plan 23, C6; nothing to do otherwise),
+                        // A sharded run's weights whole on every rank while they are read (nothing to do otherwise),
                         // and its optimizer state joined for the checkpoint (every rank takes part).
                         // Streamed (C8b): the checkpoint takes each rank's share from it a tensor at a time, gathering nothing whole.
                         var streamTo = saving ? StreamedTransport(sharded, clusterOptions, vision) : null;
@@ -1101,7 +1101,7 @@ public static partial class Pretrainer
         return folder;
     }
 
-    // A sharded run's checkpoint streamed to rank 0 (plan 23, C8b): every rank answers rank 0's requests for its own weights
+    // A sharded run's checkpoint streamed to rank 0: every rank answers rank 0's requests for its own weights
     // (in memory without a collective, IShardedGradientSync.Local) and its own optimizer entries a tensor at a time, while rank 0
     // writes the files one process writes, byte for byte the joined checkpoint (the entries in rank order, as C6 joined them):
     // nothing is gathered whole on any rank. Every rank calls it; rank 0 returns the folder it wrote, every rank waits for it.
@@ -1207,7 +1207,7 @@ public static partial class Pretrainer
             [.. json["evaluations"]!.AsArray().Select(e => ((int)e!["step"]!, (float)e["loss"]!))]);
     }
 
-    // The checkpoint's optimizer entries (those `keep` takes: a pipeline stage reads its own alone, plan 23 C8b).
+    // The checkpoint's optimizer entries (those `keep` takes: a pipeline stage reads its own alone).
     private static Dictionary<string, OptimizerStateValue> ReadOptimizerState(string folder, Func<string, bool>? keep = null)
     {
         string path = Path.Combine(folder, OptimizerFile);

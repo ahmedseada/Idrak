@@ -1,4 +1,4 @@
-; fill_f32: out[i] = value for every i < count. The gate kernel of plan 35 (G0c): Idrak's own code object for it
+; fill_f32: out[i] = value for every i < count. The gate kernel: Idrak's own code object for it
 ; must equal, byte for byte, the one tools/gcn/make_gcn_golden.py makes from this file with llvm-mc and ld.lld.
 ;
 ; Arguments (16 bytes): out, a global float pointer, at 0; value, a float, at 8; count, a uint32, at 12.

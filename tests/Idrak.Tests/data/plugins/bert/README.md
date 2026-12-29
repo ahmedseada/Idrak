@@ -1,4 +1,4 @@
-# BERT fixtures (plan 26, P9)
+# BERT fixtures
 
 The tiny random BERT the `plugins: bert` tests read through `Idrak.Text.Plugins.Bert`, and transformers' outputs for it.
 Made by [tools/bert/make_tiny_bert.py](../../../../../tools/bert/make_tiny_bert.py) with fixed seeds; reruns write the

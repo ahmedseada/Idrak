@@ -5,7 +5,7 @@ using System.Globalization;
 
 namespace Idrak.Gpu.Hip;
 
-// The last block's finish (plan 35, G6b; rule 82: one launch where the splits of a sum, or a fused kernel's tail, took a
+// The last block's finish (rule 82: one launch where the splits of a sum, or a fused kernel's tail, took a
 // second): a block that has stored its part bumps a completion counter, and the block that finds itself last does the
 // rest (adds the parts in split order, normalizes the rows, writes the pair's activation) in the same launch, as CUDA's
 // kernels do with atom.global.add. Rule 86 forbids adding values with atomics, not signalling with them: the counter only

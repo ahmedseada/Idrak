@@ -4,7 +4,7 @@
 using System.Globalization;
 using Idrak.Gpu.Hip;
 
-// --bench-hip decoding (plan 35, G5a): HIP's decoding operations on their GCN kernels, each timed cold (its first call)
+// --bench-hip decoding: HIP's decoding operations on their GCN kernels, each timed cold (its first call)
 // apart from warm (BenchOperation), with GB/s and GFLOP/s from the tables of GcnKernels.Decoding.cs, .Products.cs and
 // .Pointwise.cs (HipBackend.Cost, HipBackend.ProductCost), ending with the host fallbacks the section took (none expected).
 // Sizes follow the large buffer (from the memory the device reports), never a card's: a layer of k ≤ 4,096 inputs and
@@ -14,7 +14,7 @@ using Idrak.Gpu.Hip;
 // products of one input within a third of it.
 internal abstract partial class DesktopTests
 {
-    // Runs `bench` with each finish of the split sums and the fused kernels' tails (IDRAK_HIP_FINISH, plan 35 G6b): the
+    // Runs `bench` with each finish of the split sums and the fused kernels' tails (IDRAK_HIP_FINISH): the
     // launch's last block (one launch), then a second launch, the row named with its form; with `both` false, once as set.
     // The setting is restored after.
     private static void BenchFinishes(Action<string> bench, bool both = true)

@@ -18,7 +18,7 @@ namespace Idrak.Abstraction.Devices;
 public readonly record struct LiveStorage(long Bytes, string Owner, Storage Storage);
 
 /// <summary>
-/// A debug listing of the storages each device holds (plan 23, C8b): while tracking is on (<see cref="Track"/>, or
+/// A debug listing of the storages each device holds: while tracking is on (<see cref="Track"/>, or
 /// <c>IDRAK_TRACK_STORAGES=1</c> for the whole process) every storage made is recorded with the method that allocated it,
 /// so a test or a tool can say what a device's memory in use is made of (<see cref="Backend.LiveStorages"/>). Free when off:
 /// making a storage reads one static field.

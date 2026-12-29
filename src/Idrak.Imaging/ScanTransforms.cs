@@ -6,8 +6,8 @@ using System.Globalization;
 namespace Idrak.Imaging;
 
 /// <summary>
-/// The library's scan degradations as image transforms (<see cref="ImageTransforms"/>), for pages made to look scanned
-/// (plan 18, phase 4): <c>rotate</c>, <c>perspective</c>, <c>noise</c>, <c>speckle</c>, <c>dropout</c>, <c>fade</c>, <c>tint</c>,
+/// The library's scan degradations as image transforms (<see cref="ImageTransforms"/>), for pages made to look scanned:
+/// <c>rotate</c>, <c>perspective</c>, <c>noise</c>, <c>speckle</c>, <c>dropout</c>, <c>fade</c>, <c>tint</c>,
 /// <c>stain</c>, <c>lowres</c> and <c>bleed</c>; with the Pillow ones (<c>blur</c>, <c>jpeg</c>, <c>binarize</c>, ...) they
 /// make the scan profiles (<see cref="ScanProfiles"/>). The random ones take a <c>seed</c> option: the same seed, the
 /// same pixels, on every machine and with any number of threads.

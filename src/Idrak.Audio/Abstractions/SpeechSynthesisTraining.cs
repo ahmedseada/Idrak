@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Audio.Abstractions;
 
 /// <summary>
-/// A text-to-speech model the speech trainer trains (<c>SpeechSynthesisTrainer</c>, plan 21 S6) and saves, whatever its
+/// A text-to-speech model the speech trainer trains (<c>SpeechSynthesisTrainer</c>) and saves, whatever its
 /// layers: a text encoder over the labels of a text, a duration predictor (each label's log frames), length regulation
 /// to the frames and a decoder to a log-mel spectrogram, spoken through a <see cref="Vocoders"/> vocoder. The IdrakAudio
 /// plug-in's "tts" task is one: made by <c>SpeechSynthesisModels.Create</c>, trained, and read back by

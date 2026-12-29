@@ -45,11 +45,11 @@ internal static class ModelChoices
 
     /// <summary>
     /// The option naming where a mixture-of-experts model's experts live (resident, offload, auto or a registered expert
-    /// placement, plan 37's R1); over IDRAK_MOE_EXPERTS (<see cref="Idrak.Models.Abstractions.ExpertPlacements"/>).
+    /// placement); over IDRAK_MOE_EXPERTS (<see cref="Idrak.Models.Abstractions.ExpertPlacements"/>).
     /// </summary>
     public const string MoeExpertsOption = "--moe-experts";
 
-    /// <summary>The option naming the element type a run computes in (auto, float32, bfloat16 or float16, plan 37's T0 and T2); over IDRAK_DEFAULT_DTYPE.</summary>
+    /// <summary>The option naming the element type a run computes in (auto, float32, bfloat16 or float16); over IDRAK_DEFAULT_DTYPE.</summary>
     public const string DtypeOption = "--dtype";
 
     /// <summary>The option giving a vision family's own options, KEY=VALUE (repeatable).</summary>
@@ -332,17 +332,17 @@ internal static class ModelChoices
 
         foreach (var type in model.DeviceElementTypes)
         {
-            context.Error(type.ToString());                             // "element type: bfloat16 on cuda:0 (picked by auto: ...)", always shown (plan 37, T0, T2)
+            context.Error(type.ToString());                             // "element type: bfloat16 on cuda:0 (picked by auto: ...)", always shown
         }
 
         if (model.KeptWeights is { } kept)
         {
-            context.Error(kept.ToString());                             // "weights kept packed: 14 matrices (q8_0), 1.2 MB; ..." (plan 37, Q0)
+            context.Error(kept.ToString());                             // "weights kept packed: 14 matrices (q8_0), 1.2 MB; ..."
         }
 
         if (model.WeightsMapped is { } mapped)
         {
-            context.Error(mapped);                                      // "weights mapped: 12 matrices read in place from the file ..." (plan 37, W3)
+            context.Error(mapped);                                      // "weights mapped: 12 matrices read in place from the file ..."
         }
         if (model.Placement is { } placed)
         {
@@ -397,7 +397,7 @@ internal static class ModelChoices
     /// <summary>
     /// The KV cache layout named by <c>--kv</c> (or the alias's "kv"): auto, float32 (f32), int8, bfloat16 (bf16) or any
     /// registered format; when not given IDRAK_KV_CACHE_TYPE, else auto, which keeps the element type
-    /// <paramref name="model"/>'s run computes in (a bfloat16 cache for a bfloat16 run; plan 37 T2).
+    /// <paramref name="model"/>'s run computes in (a bfloat16 cache for a bfloat16 run).
     /// </summary>
     public static Idrak.Abstraction.Generation.IKeyValueLayout CacheLayout(ModelChoice choice, PretrainedModel model)
     {

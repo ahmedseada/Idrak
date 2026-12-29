@@ -153,7 +153,7 @@ public sealed record SpeechTrainingOptions
     public float DurationLossWeight { get; init; } = 1f;
 
     /// <summary>
-    /// A CTC teacher for a CTC student (plan 21, S6 distillation; null: none): each step's loss becomes
+    /// A CTC teacher for a CTC student (S6 distillation; null: none): each step's loss becomes
     /// (1 − <see cref="DistillationAlpha"/>) · CTC + α · T² · the mean over the batch's steps of KL(teacher ‖ student) at
     /// temperature <see cref="DistillationTemperature"/> (<see cref="CtcDistillation"/>). The teacher reads the same
     /// features (its feature options equal the student's), has the same classes and blank, and gives as many steps per
@@ -343,7 +343,7 @@ public sealed record SpeechTrainingCheckpoint(string Folder, SpeechTrainingOptio
     double MicroBatchSeconds, IReadOnlyList<float> Losses, IReadOnlyList<(int Step, double Score)> Evaluations);
 
 /// <summary>
-/// Trains a speech model (<see cref="ITrainableSpeechModel"/>) on transcribed speech (plan 21, S6) with its objective
+/// Trains a speech model (<see cref="ITrainableSpeechModel"/>) on transcribed speech with its objective
 /// (<see cref="SpeechTrainingObjectives"/>: "ctc", "seq2seq"), the library's optimizers and schedules. Utterances are
 /// batched by length (sorted within windows of the pass's seeded order, cut by <see cref="SpeechTrainingOptions.BatchSeconds"/>);
 /// the next step's features are read, decoded and taken on worker threads while the device trains, and kept in a feature

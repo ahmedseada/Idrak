@@ -7,7 +7,7 @@ namespace Idrak.Benches;
 
 /// <summary>
 /// Mixture-of-experts blocks at inference, the routing read back to the host (MixtureOfExperts.RoutesOnDevice off: the
-/// path before plan 36's L4, and a GPU's until its routing kernels) against the routing where the tensors are (on: the
+/// path before the device routed them, and a GPU's until its routing kernels) against the routing where the tensors are (on: the
 /// RouteTopK, ExpertGatedPair and ExpertMatMul operations): ms a token cold and warm (rule 76), host reads a layer (the
 /// "route_on_host" operations telemetry counts) and launches a layer, one token (decoding) and a prompt. On the CPU the
 /// host is the device: the device routing saves the read-back copy, the per-expert index uploads and gathers and the

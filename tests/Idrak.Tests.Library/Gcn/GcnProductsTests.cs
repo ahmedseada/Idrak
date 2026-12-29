@@ -8,7 +8,7 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 
-// HIP's products in GCN (GcnKernels.Products), each run by the GCN interpreter and proven against the CPU (plan 35, G4a).
+// HIP's products in GCN (GcnKernels.Products), each run by the GCN interpreter and proven against the CPU.
 // Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over shapes that are not tile multiples (1, a tile less one,
 // a few tiles and a remainder), every transposition, beta zero and not, batches, with and without a bias; the packed
 // few-row products for 1 to 8 rows (fewer than their kernel's too), odd n over more than one block of words, k in one

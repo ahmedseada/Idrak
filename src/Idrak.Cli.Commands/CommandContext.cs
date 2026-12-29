@@ -30,7 +30,7 @@ internal sealed class CommandContext : IDisposable
     internal const string SumTypeOption = "--sum-dtype";
     internal static readonly string[] CommonFlags = ["--json", "--quiet", "--verbose", "--help", "--offline", "--plain", "--profile"];
 
-    /// <summary>Short forms every command accepts (plans/done/idrak-cli.md, "Short forms").</summary>
+    /// <summary>Short forms every command accepts.</summary>
     internal static readonly IReadOnlyDictionary<string, string> CommonShortForms = new Dictionary<string, string>
     {
         ["-h"] = "--help", ["-d"] = "--device", ["-j"] = "--json", ["-q"] = "--quiet", ["-v"] = "--verbose",

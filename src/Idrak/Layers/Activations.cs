@@ -91,7 +91,7 @@ public sealed class Dropout : Module
 
     /// <summary>
     /// Mixes the seeds of the masks drawn on this thread with <paramref name="rank"/> until disposed: the ranks of a
-    /// data-parallel run (plan 23) drop different elements of their different rows; rank 0 drops what one process would.
+    /// data-parallel run drop different elements of their different rows; rank 0 drops what one process would.
     /// </summary>
     public static IDisposable SeedsForRank(int rank) => DropoutSeeds.ForRank(rank);
 
@@ -200,7 +200,7 @@ internal static class DropoutSeeds
     [ThreadStatic]
     private static Queue<uint>? t_replay;
 
-    // The rank of a data-parallel run on this thread (plan 23): its seeds are mixed with it, so ranks drop different
+    // The rank of a data-parallel run on this thread: its seeds are mixed with it, so ranks drop different
     // elements of their different rows; 0 (one process, or rank 0) leaves them as they are.
     [ThreadStatic]
     private static int t_rank;

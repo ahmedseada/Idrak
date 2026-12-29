@@ -8,7 +8,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// HIP's rows kernels in GCN (GcnKernels.Rows), each run by the GCN interpreter and proven against the CPU (plan 35, G3b).
+// HIP's rows kernels in GCN (GcnKernels.Rows), each run by the GCN interpreter and proven against the CPU.
 // Every kernel is assembled for gfx90c, gfx908, gfx1030 and gfx1100, run over rows of 1 column, fewer than a wave, between a wave and the
 // block, more than the block and 2,333 (a multiple of nothing), several rows a run, with special values; compared to
 // the CPU backend within the device-against-CPU tolerance (OnBoth's); run again on another grid and another wave order
@@ -81,7 +81,7 @@ internal abstract partial class Tests
 
     private static ulong Bits(float value) => BitConverter.SingleToUInt32Bits(value);
 
-    // Index buffers (plan 37, T1b: indices, token ids and history in the device's index type, int32): their int32 values
+    // Index buffers (indices, token ids and history in the device's index type, int32): their int32 values
     // in a float array's words, as the GCN kernels read them; the CPU's storage of such a buffer is int32 too, so its
     // dispatcher reads them as they are, and its outputs are compared bit for bit.
     private static readonly ConditionalWeakTable<float[], object> s_int32Buffers = new();

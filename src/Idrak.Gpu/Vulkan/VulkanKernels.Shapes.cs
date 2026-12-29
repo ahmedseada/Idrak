@@ -117,7 +117,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // y[i] = x[i] converted between float32 and int32 (plan 37, T1: the dispatcher's index conversions): a float
+        // y[i] = x[i] converted between float32 and int32 (the dispatcher's index conversions): a float
         // truncated toward zero, an integer rounded to the nearest float. One invocation per element.
         yield return ("convert_f32_i32", () =>
         {
@@ -137,7 +137,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Float32 to and from the 16-bit floats (plan 37: ConvertElements), bit for bit the CPU's, NaNs included, with
+        // Float32 to and from the 16-bit floats (ConvertElements), bit for bit the CPU's, NaNs included, with
         // CUDA's and HIP's names (DeviceConversions; PtxKernels.Conversions.cs): two values a word, element 2i in the low
         // half. Narrowing runs an invocation per word, 0 past the last element (RoundBFloat16 with the conversions' NaN,
         // RoundFloat16: integer work only); widening one per element, exactly (BFloat16At, Float16At: NaNs kept as they are).

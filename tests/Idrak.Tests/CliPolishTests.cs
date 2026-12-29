@@ -315,7 +315,7 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // CommandHost (plan 34): an app runs the commands in its own process; what it does not allow is refused by what each
+    // CommandHost: an app runs the commands in its own process; what it does not allow is refused by what each
     // command declares it needs (never by name), and its stop reaches a running command as Ctrl+C would.
     private static void CliHostRefusals(Device device)
     {

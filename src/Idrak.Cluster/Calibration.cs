@@ -34,7 +34,7 @@ public sealed record AdapterShare(string Link, int Pairs, double Alone, double T
 public sealed record LinkCalibrationResult(string Link, double BandwidthBefore, TimeSpan LatencyBefore, CalibratedLink Fitted);
 
 /// <summary>
-/// Calibrates link profiles against measured transfers (plan 23, phase C8; <c>idrak cluster calibrate</c>): the transfers
+/// Calibrates link profiles against measured transfers (<c>idrak cluster calibrate</c>): the transfers
 /// come from a run's telemetry log (its <c>transfer</c> records over real transports) or a bench's JSON (<c>idrak cluster
 /// bench -j</c>: per pair, half the round trip of an empty message and the time of a message with its answer), each mapped
 /// to its link through the topology; per link, bandwidth and latency are fitted by least squares over

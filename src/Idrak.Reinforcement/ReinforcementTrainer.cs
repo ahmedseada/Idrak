@@ -92,9 +92,9 @@ public static class ReinforcementTrainer
 /// or a stop; <see cref="ReinforcementOptions.Resume"/> continues one bit for bit as if it had not stopped.</item>
 /// <item><b>Stopping:</b> a cancelled token stops the run between iterations (an iteration under way when it is cancelled is
 /// dropped, its updates not begun), with a checkpoint when a folder is set. On a cluster the token asks the ranks to stop
-/// (Plan 27, R7: <see cref="IRolloutRanks{TObservation, TAction}.StopAgreement"/>): the iteration under way runs to its end
+/// (<see cref="IRolloutRanks{TObservation, TAction}.StopAgreement"/>): the iteration under way runs to its end
 /// on every rank, and every rank stops at the iteration boundary they agree on, where rank 0 writes the checkpoint.</item>
-/// <item><b>Steered</b> (Plan 27, R11: <see cref="Steering"/>, the dashboard's pause, resume and stop, or a launcher's
+/// <item><b>Steered</b> (<see cref="Steering"/>, the dashboard's pause, resume and stop, or a launcher's
 /// control file): every iteration boundary is a control point. A pause holds every rank there (no rank inside a rollout or
 /// an update), and a resume goes on as if nothing had happened, bit for bit; a stop ends the run there as a cancelled token
 /// does (in one process at once, on a cluster through the ranks' agreement, every rank at the same iteration), with the
@@ -103,7 +103,7 @@ public static class ReinforcementTrainer
 /// the library's telemetry (training start and end, a batch event per update, an epoch event per iteration whose metrics
 /// are the episodes, steps, reward mean and spread, KL, clip share, rollout and update times), built only when a hook
 /// listens; a JSON line per iteration into <see cref="ReinforcementOptions.Log"/>.</item>
-/// <item><b>On a cluster</b> (Plan 27, R3b: a policy that is an <see cref="IRolloutRanks{TObservation, TAction}"/> of several
+/// <item><b>On a cluster</b> (a policy that is an <see cref="IRolloutRanks{TObservation, TAction}"/> of several
 /// ranks): every rank runs a trainer with the same settings; each rollout's episodes are spread over the ranks
 /// (<see cref="ReinforcementOptions.Shards"/>, <see cref="ReinforcementOptions.Spread"/>) and gathered, so every rank
 /// estimates the same advantages and makes the same updates (the policy's data-parallel step); rank 0 alone writes the
@@ -152,7 +152,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
     public Action<int, RolloutBatch<TObservation, TAction>>? OnBatch { get; init; }
 
     /// <summary>
-    /// The run's control point at each iteration boundary (Plan 27, R11), or null for none: the dashboard's pause, resume and
+    /// The run's control point at each iteration boundary, or null for none: the dashboard's pause, resume and
     /// stop, or a launcher's control file, as <see cref="RunSteerings.For"/> gives them for the policy's collectives (on a
     /// cluster every rank's trainer takes its own rank's). The boundary before iteration N is its step N (0 for the first).
     /// </summary>
@@ -245,7 +245,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
                 scheduled?.Optimizer.Parameters.Sum(p => (long)p.Size) ?? 0, scheduled?.Optimizer.LearningRate ?? 0f, ComputeResources.MaxCpuThreads));
         }
 
-        // On a cluster a cancelled token asks the ranks to stop and they agree at an iteration boundary (Plan 27, R7): the
+        // On a cluster a cancelled token asks the ranks to stop and they agree at an iteration boundary: the
         // rollout, its exchange and the updates run to their end on every rank (their token is cancelled only when this rank
         // gives up waiting), so no rank leaves a collective the others are in. In one process the token stops as before.
         var agreement = (_policy as IRolloutRanks<TObservation, TAction>)?.StopAgreement;
@@ -260,7 +260,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
         int iteration = first;
         for (; iteration < o.Iterations; iteration++)
         {
-            // The boundary: the run's control holds a paused run here and turns a stop into the run's own (Plan 27, R11), then
+            // The boundary: the run's control holds a paused run here and turns a stop into the run's own, then
             // the stop is the token's in one process, the ranks' agreement's on a cluster.
             bool steered = Steering.Stops(iteration, agreement, cancellationToken);
             if (agreement is null ? steered || cancellationToken.IsCancellationRequested : agreement.Agree(iteration))

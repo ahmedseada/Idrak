@@ -1,4 +1,4 @@
-"""A tiny random BERT and transformers' outputs for it (plan 26, P9: the BERT plug-in, Idrak.Text.Plugins.Bert).
+"""A tiny random BERT and transformers' outputs for it (the BERT plug-in, Idrak.Text.Plugins.Bert).
 
     python -m venv ref && ref/bin/pip install -r tools/bert/requirements.txt
     ref/bin/python -I tools/bert/make_tiny_bert.py                  # the tiny model and its references (no download)

@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Reinforcement;
 
 /// <summary>
-/// How a rollout's episodes are cut into shards and the shards spread over a cluster's ranks (Plan 27, R3b: Idrak.Reinforcement's
+/// How a rollout's episodes are cut into shards and the shards spread over a cluster's ranks (Idrak.Reinforcement's
 /// rollout collector; R10: Idrak.Text's on-policy distiller, whose prompts are its episodes). A shard is the episodes that act together: one call of the policy
 /// a round for the shard's episodes under way, with a seed of the shard's own. A policy's draws depend on what else is in its
 /// call (a language model samples each row of a batch from the seed, the step and the row), so a shard's episodes replay

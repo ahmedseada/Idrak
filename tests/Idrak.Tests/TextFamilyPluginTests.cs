@@ -14,7 +14,7 @@ using Idrak.Text.Plugins.Mistral;
 using Idrak.Text.Plugins.Qwen;
 using Formats = Idrak.Abstraction.Generation.ToolCallFormats;
 
-// Plan 26, P7: Llama, Mistral and Mixtral, Qwen2 and Qwen3 with their mixtures of experts, and the DeepSeek and harmony
+// Llama, Mistral and Mixtral, Qwen2 and Qwen3 with their mixtures of experts, and the DeepSeek and harmony
 // tool-call formats are Idrak.Text.Plugins' (architectures, GGUF mappings, GGUF pre-tokenizers, tool-call formats, RoPE
 // llama3); the library keeps none of them. The families' outputs are checked by the groups that always checked them
 // (pretrained:, gguf:, decoder:, rope scaling:, chat templates:, mixture of experts:, ...), which the runner runs with the
@@ -116,7 +116,7 @@ internal abstract partial class DesktopTests : Tests
         try
         {
             var (exit, output, error) = IdrakProcess("hello\n/exit\n", cache, "chat", TestData("gguf/tiny-llama-hf"), "--max-tokens", "2", "--seed", "1");
-            // Standard error holds the load's report (its element type, plan 37 T0; the weights kept packed, Q0: always shown)
+            // Standard error holds the load's report (its element type; the weights kept packed: always shown)
             // and nothing else.
             static bool OnlyLoadReport(string error) => error.Split('\n').All(line => line.Trim().Length == 0
                 || line.StartsWith("element type: ", StringComparison.Ordinal) || line.StartsWith("weights kept packed: ", StringComparison.Ordinal)

@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Ahmed Seada
 # Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
-"""Reads a scan with a Gemma 3 vision-language model in transformers and saves the answer (plan 11, image transforms).
+"""Reads a scan with a Gemma 3 vision-language model in transformers and saves the answer (image transforms).
 
 The Python twin of `idrak run MODEL --image SCAN --image-transform ...`: the same image transforms, done in Pillow
 (tools/vlm/image_transforms.py, which Idrak's transforms match byte for byte), then the model's own processor, then

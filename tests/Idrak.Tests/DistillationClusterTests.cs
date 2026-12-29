@@ -13,7 +13,7 @@ using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 using Idrak.Text.Reinforcement;
 
-// Plan 27, R10: on-policy distillation on a cluster. The distiller cuts each step's prompts into R3b's shards, each rank
+// On-policy distillation on a cluster. The distiller cuts each step's prompts into R3b's shards, each rank
 // samples (and encodes the data's answers of) its shards' prompts, the sequences are exchanged and sorted by prompt number,
 // and the step is the session's data-parallel step; a stop is agreed at one step (R7). Every cluster here is an in-process
 // one (a thread per rank on devices carved from the device under test, the "sim" transport); the CLI runs in this process.

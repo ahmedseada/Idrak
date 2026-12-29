@@ -142,7 +142,7 @@ public sealed class DataLoader : IShardableBatchSource, IStepShares
     public IEnumerator<Batch> GetEnumerator() => Enumerate(0, 1);
 
     /// <summary>
-    /// One rank's share of each epoch (plan 23, data parallel): the epoch's order drawn as one process draws it (the same
+    /// One rank's share of each epoch (data parallel): the epoch's order drawn as one process draws it (the same
     /// seed on every rank), and rank <paramref name="rank"/> of <paramref name="world"/> takes the samples at positions
     /// k·world + rank, in batches of <see cref="BatchSize"/>. Batch k of every rank together are batch k of one process
     /// with batches world times as large.
@@ -155,7 +155,7 @@ public sealed class DataLoader : IShardableBatchSource, IStepShares
     }
 
     /// <summary>
-    /// The epoch one step at a time for a data-parallel group whose ranks can change from step to step (plan 23, phase C4):
+    /// The epoch one step at a time for a data-parallel group whose ranks can change from step to step:
     /// drawn as one process with batches of <paramref name="world"/> · <see cref="BatchSize"/> draws it, each step's samples
     /// shared among the ranks that take part in it. <paramref name="place"/> is asked as each step is drawn: this rank's
     /// place among the ranks taking part and their count, or null when it sits the step out. Sample i of a step goes to

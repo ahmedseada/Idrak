@@ -6,7 +6,7 @@ using Idrak.Maui.ViewModels;
 
 namespace Idrak.Maui.Tests;
 
-// The main window on a desktop (plan 34, phase W): its least size and its size and place kept between runs.
+// The main window on a desktop: its least size and its size and place kept between runs.
 internal static partial class MauiTests
 {
     // A store whose first write waits until released, counting the writes, so changes made during a write are seen to

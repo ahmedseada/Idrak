@@ -6,7 +6,7 @@ using System.IO.Compression;
 using System.Text;
 using Idrak.Imaging.Shaping;
 
-// Plan 36, G-1 piece 4 (T7): the Unicode Bidirectional Algorithm against Unicode's own conformance files, BidiTest.txt and
+// The Unicode Bidirectional Algorithm against Unicode's own conformance files, BidiTest.txt and
 // BidiCharacterTest.txt of the Unicode version the tables come from (18.0.0), kept gzipped in tests/Idrak.Tests/data/unicode
 // (from https://github.com/unicode-org/unicodetools, unicodetools/data/ucd/18.0.0; the files carry Unicode's notice).
 internal abstract partial class DesktopTests : Tests

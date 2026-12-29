@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// What crossed the bus between system memory and a device for a model's weights and activations (plan 37, W0), counted
+/// What crossed the bus between system memory and a device for a model's weights and activations, counted
 /// since the process started: the offloaded weights a device copied in before a layer computed (staged, and prefetched in
 /// the background), the offloaded weights its kernels read in place over the bus (mapped: no room to stage them), the
 /// layers that staged or read mapped weights, and the activations that crossed between layers placed on different devices
@@ -57,7 +57,7 @@ public static class OffloadTraffic
     }
 
     /// <summary>
-    /// A layer of a split model moved between the device and the CPU at a step boundary (plan 37, W2: memory freed or
+    /// A layer of a split model moved between the device and the CPU at a step boundary (memory freed or
     /// filled), its weights and its key/value cache taking <paramref name="bytes"/> across the bus.
     /// </summary>
     public static void CountMoved(long bytes)

@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's matrix products in GCN (plan 35, G4a), written for gfx9's wave of 64 as CUDA's are in PTX (Cuda/PtxKernels.cs,
+// HIP's matrix products in GCN, written for gfx9's wave of 64 as CUDA's are in PTX (Cuda/PtxKernels.cs,
 // .Rows.cs, .Quantized.cs): CUDA's names, CUDA's arguments in CUDA's order, the CPU backend's results within the
 // device-against-CPU tolerance. Every output's sum is taken in one order fixed by the shapes (rule 86): over k in
 // increasing order within a thread, then the parts (slices of k inside a block, splits of k across blocks) added in
@@ -40,7 +40,7 @@ namespace Idrak.Gpu.Hip;
 //   adds them in split order (and scales them for int8) in the same launch; with counters 0, int8_gemv_finish_f32 does
 //   in a second launch. Four rows of k a step, the four words in flight, each row's four inputs read by the scalar unit.
 //   int4: a group's eight scales read once for its 32 rows; `chunk` a multiple of 32 (CUDA's splits start on 64).
-// - {int8,int4,bf16,f16}_gemv[_rR]_k8_f32 (plan 35, G6a): the same products taking eight rows of k a step, the eight
+// - {int8,int4,bf16,f16}_gemv[_rR]_k8_f32: the same products taking eight rows of k a step, the eight
 //   words in flight and each row's eight inputs read by one s_load_dwordx8, then a row at a time. Every accumulator takes
 //   the same multiply-adds in the same order (k increasing, then the splits in split order), so the results are the
 //   four-row kernels' bit for bit; which is faster is the device's to say (IDRAK_HIP_GEMV_DEPTH, `--bench-hip products`).

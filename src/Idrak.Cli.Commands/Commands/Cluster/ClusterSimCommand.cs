@@ -11,7 +11,7 @@ namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
 /// The rank of a simulated cluster the current thread runs (<c>idrak cluster sim</c>), or null: the training commands
-/// train on its device with its collectives (plan 23, phase C2).
+/// train on its device with its collectives.
 /// </summary>
 internal static class ClusterSession
 {
@@ -53,8 +53,8 @@ internal static class ClusterSession
 }
 
 /// <summary>
-/// <c>idrak cluster sim --topology FILE -- pretrain|tune|train|resume|reinforce|distill …</c> (plan 23, phases C2 and C8; reinforce
-/// from Plan 27, R3c; distill --on-policy from R10): runs a training
+/// <c>idrak cluster sim --topology FILE -- pretrain|tune|train|resume|reinforce|distill …</c> (reinforce
+/// distill --on-policy): runs a training
 /// command once per rank of a topology file, every rank a thread of this process on a device carved from the physical
 /// device its entry names, joined by the simulated transport; rank 0 writes the run and prints, and each rank's network
 /// time on the virtual clock is reported beside the wall time. The run's event log goes to its run folder, flushed as it
@@ -69,8 +69,8 @@ internal sealed class ClusterSimCommand : Command
         ("tune", ["-o", "--out"], "-o DIR"),
         ("train", ["--run"], "--run DIR"),
         ("resume", [], "RUN"),
-        ("reinforce", ["-o", "--out"], "-o DIR"),                           // Plan 27, R3c: rank 0 writes the adapter, its checkpoints and log
-        ("distill", ["-o", "--out"], "-o DIR"),                             // Plan 27, R10: distill --on-policy; rank 0 writes the adapter
+        ("reinforce", ["-o", "--out"], "-o DIR"),                           // Rank 0 writes the adapter, its checkpoints and log
+        ("distill", ["-o", "--out"], "-o DIR"),                             // Distill --on-policy; rank 0 writes the adapter
     ];
 
     /// <summary>The event log's file name in a run folder.</summary>
@@ -197,7 +197,7 @@ internal sealed class ClusterSimCommand : Command
     {
         if (inner.Count > 0 && inner[0] == "distill" && !inner.Contains("--on-policy"))
         {
-            // Plan 27, R10: on-policy distillation spreads its samples over the ranks; the other ways are not asked to run here
+            // On-policy distillation spreads its samples over the ranks; the other ways are not asked to run here
             // (--generate and --precompute write teacher files every rank would write, the logits way is untried on a cluster).
             throw new UsageException("cluster sim runs distill with --on-policy only (each rank samples its shards' prompts): its other ways write the teacher's "
                                      + "answers or logits (--generate, --precompute) or pass the teacher over fixed data, and do not run on a simulated cluster. "
@@ -218,15 +218,15 @@ internal sealed class ClusterSimCommand : Command
         if (steered && !Steerable(inner))
         {
             // A stop asked from the dashboard ends every rank as it begins the next step; the command answers it with that step's
-            // checkpoint (pretrain since C9; train and tune since C8b; reinforce at an iteration since Plan 27, R11).
+            // checkpoint (pretrain since C9; train and tune since C8b; reinforce at an iteration since).
             throw new UsageException($"The dashboard steers pretrain, tune, train and reinforce runs (and resume of one): a stop ends with a checkpoint; {inner[0]} does not "
                                      + "write one on a stop. Run it with idrak cluster sim without --dashboard.");
         }
     }
 
-    // Whether a run can be steered (paused, resumed, stopped with a checkpoint): pretrain, tune and train (plan 23, C8b:
+    // Whether a run can be steered (paused, resumed, stopped with a checkpoint): pretrain, tune and train (
     // the Trainer and the fine-tuner write the last finished step's checkpoint on a stop), resume of a run of them, and
-    // reinforce (Plan 27, R11: held and stopped at an iteration boundary, its checkpoint written once).
+    // reinforce (held and stopped at an iteration boundary, its checkpoint written once).
     private static bool Steerable(IReadOnlyList<string> inner) => inner[0] is "pretrain" or "tune" or "train" or "resume" or "reinforce";
 
     public override int Run(CommandContext context)
@@ -747,7 +747,7 @@ internal sealed class ClusterSimCommand : Command
         var steer = watched is null ? null : new LocalhostControl(watched.ControlPath);
         watched?.Bind(steer!);
         // Ctrl+C reaches the ranks' processes too (they share this console): they agree to stop at a step boundary and end as
-        // a stopped run ends (Plan 27, R7), and this launcher waits for them; a second Ctrl+C ends the launcher and its ranks.
+        // a stopped run ends, and this launcher waits for them; a second Ctrl+C ends the launcher and its ranks.
         using var interrupt = new Interrupt();
         using var told = interrupt.Token.Register(() => context.Write("stopping: the ranks agree on a step boundary and end there (Ctrl+C again to end them at once)…"));
         LocalhostRunResult result;

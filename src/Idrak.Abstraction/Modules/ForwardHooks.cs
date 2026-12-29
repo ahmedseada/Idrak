@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// A listener told as each layer's forward begins on this thread (plan 23, phase C6): a sharded run whose ranks hold only
+/// A listener told as each layer's forward begins on this thread: a sharded run whose ranks hold only
 /// their share of the weights (<c>ClusterOptions.Shard</c> = parameters) gathers a layer's weights just before its forward
 /// and frees them after. <see cref="Module.Forward"/> enters every module; a layer whose forward reads other layers'
 /// weights in one fused pass (a projection with its normalization) enters those too. With no listener each entry is one

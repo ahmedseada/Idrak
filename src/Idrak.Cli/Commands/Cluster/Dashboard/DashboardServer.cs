@@ -23,7 +23,7 @@ using Microsoft.Extensions.Logging;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// The cluster dashboard (plan 23, phase C9, decision 8): one self-contained page and the API it calls, served by ASP.NET
+/// The cluster dashboard: one self-contained page and the API it calls, served by ASP.NET
 /// Core as <c>idrak serve</c> is. It sets up topologies through the same <see cref="TopologyBuilder"/> as
 /// <c>cluster init</c>, inspects them (<see cref="TopologyInspection"/>), starts simulated runs in this process or as
 /// processes of this machine, steers them through the library (<see cref="ClusterRunControl"/>, the launcher's
@@ -438,7 +438,7 @@ internal sealed class DashboardServer : IClusterDashboard
         var (kept, channel, leave) = Runs.Listen(run);
         using (leave)
         {
-            // A localhost or followed run's folder; a reinforce run's JSON log (its iterations, rewards and pass rate, Plan 27 R11).
+            // A localhost or followed run's folder; a reinforce run's JSON log (its iterations, rewards and pass rate).
             var tails = new List<DashboardTail>(2);
             if (run.Kind != RunKind.InProcess && run.Folder is { } folder)
             {

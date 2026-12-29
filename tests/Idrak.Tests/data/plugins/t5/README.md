@@ -1,4 +1,4 @@
-# T5 fixtures (plan 26, P10)
+# T5 fixtures
 
 The two tiny random T5 models the `plugins: t5` tests read through `Idrak.Text.Plugins.T5`, and transformers' outputs
 for them. Made by [tools/t5/make_tiny_t5.py](../../../../../tools/t5/make_tiny_t5.py) with fixed seeds; reruns write the

@@ -18,7 +18,7 @@ namespace Idrak.Cli;
 internal static class CommandLine
 {
     /// <summary>
-    /// The plug-in packages the tool ships with (plans 26 and 27), in the order they are registered (text first: a vision,
+    /// The plug-in packages the tool ships with, in the order they are registered (text first: a vision,
     /// audio or reinforcement family may build on a text one), each with its short name in <see cref="PluginPackagesVariable"/>. Registered before
     /// every command: before <c>plugins list</c> takes its snapshot (they are the tool's own, not added) and before the
     /// <c>--plugin</c> assemblies load (which can still take a family's place). Registering is idempotent and loads no
@@ -397,7 +397,7 @@ internal static class CommandLine
 internal static class Help
 {
     /// <summary>
-    /// <c>idrak help</c>: the commands by group (plans/done/idrak-cli.md: setup and health, run models, serve, ...), each with
+    /// <c>idrak help</c>: the commands by group (setup and health, run models, serve, ...), each with
     /// its aliases and summary, then the common options.
     /// </summary>
     public static string Overview(IReadOnlyList<Command> commands)

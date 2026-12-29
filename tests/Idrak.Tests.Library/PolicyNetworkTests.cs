@@ -7,7 +7,7 @@ using Idrak.Layers;
 using Idrak.Reinforcement;
 using Idrak.Reinforcement.Plugins.Classic;
 
-// Plan 27, R9: the builders idrak reinforce uses for an environment of numbers (PolicyNetworks: a module policy and a
+// The builders idrak reinforce uses for an environment of numbers (PolicyNetworks: a module policy and a
 // Q-network from ModulePolicyOptions' hidden widths, activation and value head) and the options' variables.
 internal abstract partial class Tests
 {

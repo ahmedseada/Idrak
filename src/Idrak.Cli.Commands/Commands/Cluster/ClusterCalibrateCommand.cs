@@ -11,7 +11,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster calibrate --from RUN|bench.json</c> (plan 23, phase C8): fits each link's bandwidth and latency to the
+/// <c>idrak cluster calibrate --from RUN|bench.json</c>: fits each link's bandwidth and latency to the
 /// transfers a run's log or a bench's JSON measured (<see cref="LinkCalibration"/>), and keeps them in the tuning cache's
 /// cluster folder, one file per link with the residual, where every later topology that names the link finds them;
 /// <c>--dry-run</c> prints the deltas only.

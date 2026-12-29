@@ -8,7 +8,7 @@ using Idrak.Data.Abstractions;
 using Idrak.Imaging;
 using Idrak.Text;
 
-// Plan 11, image transforms: the contract and registry (Idrak.Abstraction.Data), the library's transforms against
+// Image transforms: the contract and registry (Idrak.Abstraction.Data), the library's transforms against
 // Pillow 12.3 byte for byte, and the JPEG encoder against libjpeg-turbo 3.1 (tools/vlm/make_image_transforms.py writes
 // tests/Idrak.Tests/data/image-transforms).
 internal abstract partial class Tests

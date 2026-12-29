@@ -53,7 +53,7 @@ public sealed record LinkBenchConcurrentRow(int RankA, int RankB, int Pairs, str
 public readonly record struct LinkBenchProgress(int Done, int Total, int RankA, int RankB, TimeSpan Elapsed);
 
 /// <summary>
-/// The bandwidth and latency of every pair of a connected group (plan 23, phase C5; <c>idrak cluster bench</c>), the input
+/// The bandwidth and latency of every pair of a connected group (<c>idrak cluster bench</c>), the input
 /// a calibration needs. Pairs are measured one at a time (every rank meets at a barrier before each, so no other pair
 /// shares the links), the lower rank timing: half the round trip of an empty message for the latency; a message of
 /// <see cref="LinkBenchOptions.Bytes"/> and an empty answer for the bandwidth. The first round of each is reported apart
@@ -159,7 +159,7 @@ public static class LinkBench
     /// Measures, for every two nodes of <paramref name="topology"/> with two or more ranks each, as many pairs between them
     /// as the smaller holds at once (the i-th rank of one with the i-th of the other, every pair sending a message of
     /// <see cref="LinkBenchOptions.Bytes"/> and taking an empty answer, its rounds as <see cref="Run"/>'s): what they move
-    /// together against one pair alone shows a network adapter the machines' ranks share (plan 23, phase C8: the input a
+    /// together against one pair alone shows a network adapter the machines' ranks share (the input a
     /// calibration fits it from). Every rank calls it; rank 0 returns the rows. One pooled buffer per rank.
     /// </summary>
     public static IReadOnlyList<LinkBenchConcurrentRow> RunConcurrent(ITransport transport, IClusterTopology topology, LinkBenchOptions? options = null,

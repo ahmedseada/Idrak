@@ -31,7 +31,7 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
     private readonly int _workers;                                            // batch threads (TokenizerOptions.Workers)
     private TokenizerEncodings.RawEncoder? _raw;                             // Raw, as Finish takes it (made once)
 
-    // The detailed encode's span pipeline and post-processor (plan 24, T3), made when first used.
+    // The detailed encode's span pipeline and post-processor, made when first used.
     private TokenizerPipeline? _offsetPipeline;
     private ITokenizerPostProcessor? _postProcessor;
     private bool _postProcessorRead;
@@ -486,8 +486,8 @@ public sealed class BpeTokenizer : IPretrainedTokenizer
         }
     }
 
-    // A text's ids with their offsets in it, into the scratch's lists: the span pipeline (equal to this tokenizer's own,
-    // plan 24 L1), each piece's ids and its tokens' ranges through the piece cache of pieces in the vocabulary's alphabet
+    // A text's ids with their offsets in it, into the scratch's lists: the span pipeline (equal to this tokenizer's own),
+    // each piece's ids and its tokens' ranges through the piece cache of pieces in the vocabulary's alphabet
     // (Bpe of the piece, as the merges give them, aligned to the characters they came from once, when cached). The ids are
     // the ones Encode gives. Returns how many tokens a left limit drops.
     private int Raw(string text, int limit, bool left, TokenizerEncodings.RawScratch scratch)

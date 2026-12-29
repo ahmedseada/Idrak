@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Idrak cluster</title>
-<!-- The cluster dashboard (plan 23, phase C9): one self-contained page, no address outside this server, works offline.
+<!-- The cluster dashboard: one self-contained page, no address outside this server, works offline.
      The cluster drawn as it is: each machine a rack, each card cut into its ranks, each link drawn as what it is (a switch,
      a Wi-Fi router, an InfiniBand fabric, a cable, an NVLink bridge, a wire inside a machine) with its speed. Every figure
      comes from the dashboard's server (the topology builder, the inspection, the runs' records); nothing is fixed here. -->
@@ -1275,7 +1275,7 @@ function ingest(e) {
     case 'run': R.state = e.state; R.detail = e.detail; note(e.state === 'failed' ? 'err' : 'info', `${t(e.state)}${e.detail ? ': ' + e.detail : ''}`); break;
     case 'training_started': if (R.unit !== 'iteration') R.total = (e.epochs || 1) * (e.batches_per_epoch || 0) || R.total; note('info', `${t('training started')}: ${e.model} · ${(e.parameters || 0).toLocaleString('en-US')} ${t('parameters')}`); break;
     case 'iteration':
-      // A reinforce run's line of its JSON log (Plan 27, R11): its iterations, rewards and pass rate in place of steps and loss.
+      // A reinforce run's line of its JSON log: its iterations, rewards and pass rate in place of steps and loss.
       R.unit = 'iteration';
       if (e.iteration > R.step || !R.rewards.length) {
         R.step = Math.max(R.step, e.iteration);

@@ -9,7 +9,7 @@ using Idrak.Text.Abstractions;
 
 namespace Idrak.Text.Reinforcement;
 
-// What the ranks of a cluster exchange for a language-model policy's rollouts (Plan 27, R3b): every rank's values or
+// What the ranks of a cluster exchange for a language-model policy's rollouts: every rank's values or
 // bytes gathered on every rank in rank order (an all-gather of each rank's count, then of the values padded to the longest
 // rank's), and the codec of text episodes sent as bytes. Gathered values arrive as sent: an all-gather copies them (no
 // sum, no wire narrowing), and bytes travel three to a value as an integer below 2^24, which every float holds exactly.
@@ -336,7 +336,7 @@ internal static class RolloutExchange
         return trajectories;
     }
 
-    // Numbered training sequences as bytes (Plan 27, R10): each one's number, its token ids and which of them train, eight
+    // Numbered training sequences as bytes: each one's number, its token ids and which of them train, eight
     // flags to a byte. Text only: a sequence with images or parts of other kinds is not sent between ranks.
     public static byte[] WriteSequences(IReadOnlyList<(int Number, TrainingSequence Sequence)> sequences)
     {

@@ -221,12 +221,12 @@ public abstract class Storage
     /// <summary>The number of floats.</summary>
     public int Length { get; }
 
-    // The element type when it is not float32 (plan 37, T0: Backend.Allocate(ElementType, ...)), and its element count.
+    // The element type when it is not float32 (Backend.Allocate(ElementType, ...)), and its element count.
     private ElementType? _type;
     private long _elements = -1;
 
     /// <summary>
-    /// What the storage's elements are (plan 37, T0): float32 for every storage but those allocated with a type
+    /// What the storage's elements are: float32 for every storage but those allocated with a type
     /// (<see cref="Backend.Allocate(ElementType, int, bool)"/>: int32 indices, ...), whose <see cref="Length"/> 4-byte words
     /// hold <see cref="ElementCount"/> elements of that type.
     /// </summary>
@@ -303,19 +303,19 @@ public abstract class Storage
     /// <summary>Whether a tensor still holds the storage (it has not been released for good).</summary>
     public bool Alive => Volatile.Read(ref _refs) > 0;
 
-    // The views reading this storage through their layouts that were not copied yet (plan 37, V1), or null: a tensor that
+    // The views reading this storage through their layouts that were not copied yet, or null: a tensor that
     // hands this storage out for a direct access (Tensor.Storage, which may write it) copies them first, so they keep the
     // values they were made with, as the copies before views did.
     internal List<WeakReference<Tensor>>? PendingViews;
 
-    // Its values were released while views still read them (ActivationMemory.Release, plan 37, V1b): evicted once the
+    // Its values were released while views still read them (ActivationMemory.Release): evicted once the
     // last of those views is copied to its own or gone.
     internal bool DropWhenUnviewed;
 }
 
 /// <summary>
 /// A device: its memory, copies and synchronization, what its kernels can do, and a kernel for each operation of the
-/// device contract (plan 9). Every operation is a virtual method <c>NameKernel</c> whose default body is the host
+/// device contract. Every operation is a virtual method <c>NameKernel</c> whose default body is the host
 /// fallback (the CPU runs it on copies of the operands), a composition of other operations, or "no such kernel" (it
 /// returns false and the caller takes another path); a device overrides the ones it runs itself, the most used first.
 /// Callers run an operation through <c>Name(...)</c> (<see cref="Fill"/>, <see cref="Softmax"/>, ...), which runs the
@@ -477,7 +477,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// Whether an operation whose kernel on this device fails (throws a <see cref="DeviceException"/>) runs again on the
-    /// CPU, through the host fallback, instead of throwing. Off by default (plan 10, decision 13: a silent retry would hide
+    /// CPU, through the host fallback, instead of throwing. Off by default (a silent retry would hide
     /// driver bugs and change speed by orders of magnitude); its first value comes from the environment variable
     /// <c>IDRAK_RETRY_ON_HOST</c>: <c>1</c> or <c>all</c> turns it on for every device but the CPU, a list of kinds
     /// (<c>cuda,vulkan</c>) for those kinds.
@@ -844,7 +844,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     /// <summary>
     /// Copies the first <paramref name="count"/> values of <paramref name="source"/> (on this backend) into
-    /// <paramref name="destination"/>, on this backend or any other (plan 23: a copy between the devices of two ranks). The
+    /// <paramref name="destination"/>, on this backend or any other (a copy between the devices of two ranks). The
     /// default copies inside the device when both are this backend, else through host memory (a download, then an upload
     /// to the destination's device: the path every machine has); a backend that reaches another device's memory
     /// directly (peer copies, <see cref="IPeerCopyBackend"/>) copies there itself. The copy has finished when the call

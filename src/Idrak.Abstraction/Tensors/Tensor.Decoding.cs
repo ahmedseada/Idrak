@@ -20,7 +20,7 @@ public sealed partial class Tensor
 
         if (!IsFloat32)
         {
-            Widened(offset, destination.Length).CopyTo(destination);       // another type's values as floats (plan 37, T0)
+            Widened(offset, destination.Length).CopyTo(destination);       // another type's values as floats
             return;
         }
 
@@ -140,7 +140,7 @@ public sealed partial class Tensor
         bool strided = StridedAttention(q, keys, values, dim);
         if (strided)
         {
-            // Heads split from a projection and permuted (views) read where they are (plan 37, V1b).
+            // Heads split from a projection and permuted (views) read where they are.
             q.Backend.AttentionTiledStrided(q._storage, q.ElementOrder, keys._storage, keys.ElementOrder, values._storage, values.ElementOrder, zero.Storage,
                 y.Storage, lse?.Storage, heads, rowsPerHead, steps, capacity, dim, scale, variant);
         }

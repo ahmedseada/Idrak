@@ -211,7 +211,7 @@ internal abstract partial class Tests
         Check(correct == pairs.Count, $"{correct}/{pairs.Count} queries find their passage");
     }
 
-    // TextEncoder over a pretrained tokenizer (one EncodeBatch per batch, plan 24 T3) against the same tokenizer seen as a plain
+    // TextEncoder over a pretrained tokenizer (one EncodeBatch per batch) against the same tokenizer seen as a plain
     // ITokenizer (Encode per text, cut to MaxLength): the same ids and weights, so bit-for-bit the same vectors.
     internal static void TextEncoderPretrainedBatch(Device device)
     {

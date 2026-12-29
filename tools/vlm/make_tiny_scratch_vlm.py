@@ -1,4 +1,4 @@
-"""The reference for vision-language models made from scratch: a tiny IdrakVision model (plan 19, phase B0).
+"""The reference for vision-language models made from scratch: a tiny IdrakVision model.
 
     vlm/bin/python tools/vlm/make_tiny_scratch_vlm.py tests/Idrak.Tests/data/vlm-scratch
 

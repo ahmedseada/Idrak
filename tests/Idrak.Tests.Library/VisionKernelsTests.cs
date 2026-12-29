@@ -9,7 +9,7 @@ using Idrak.Gpu.Vulkan;
 using Idrak.Imaging;
 using Idrak.Layers;
 
-// Plan 13, step 1: convolution, pooling, resampling and CTC as device operations. On the CPU: the inference fusion of a
+// Convolution, pooling, resampling and CTC as device operations. On the CPU: the inference fusion of a
 // convolution with its batch norm and activation equals the layers run one by one, and ImagePreprocessor's device
 // operation gives the host path's pixels bit for bit. On a GPU (CUDA, Vulkan): every convolution path (composed, the
 // implicit products on both tiles and split counts, depthwise) and every new kernel matches the CPU with no host fallback.

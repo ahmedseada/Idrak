@@ -7,7 +7,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// A tokenizer.json's normalizer and pre-tokenizer on spans (plan 24, L1): text in, the pieces a tokenizer model encodes
+/// A tokenizer.json's normalizer and pre-tokenizer on spans: text in, the pieces a tokenizer model encodes
 /// out, as ranges of one normalized text that knows where each character came from. Built once per tokenizer; safe to run
 /// from several threads at once, each with its own <see cref="PreTokenizedText"/> (which keeps its buffers between runs, so
 /// a warm run allocates nothing). A BERT pipeline (BertNormalizer, BertPreTokenizer) runs in one pass over text whose

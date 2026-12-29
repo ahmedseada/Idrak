@@ -10,7 +10,7 @@ using Idrak.Cli.Shared;
 using Idrak.Cluster;
 using Idrak.Cluster.Abstractions;
 
-// Plan 23, phase C1: Idrak.Cluster (carved devices, the sim transport, the virtual clock, the in-process cluster, the
+// Idrak.Cluster (carved devices, the sim transport, the virtual clock, the in-process cluster, the
 // built-in links, the builder, the cluster probe) and Idrak.Network (naive and ring, the fastest selector, the network
 // probe), and the cluster init and inspect commands.
 internal abstract partial class DesktopTests : Tests
@@ -68,7 +68,7 @@ internal abstract partial class DesktopTests : Tests
         foreach (var assembly in new[] { typeof(SimulatedDevices).Assembly, Collectives.Get("ring").GetType().Assembly })
         {
             var idrak = assembly.GetReferencedAssemblies().Select(a => a.Name!).Where(n => n.StartsWith("Idrak", StringComparison.Ordinal)).ToArray();
-            Check(idrak is ["Idrak.Abstraction"], $"{assembly.GetName().Name} references {string.Join(", ", idrak)}; plan 23 allows Idrak.Abstraction only");
+            Check(idrak is ["Idrak.Abstraction"], $"{assembly.GetName().Name} references {string.Join(", ", idrak)}; only Idrak.Abstraction is allowed");
         }
 
         foreach (string name in new[] { "ethernet-1g", "ethernet-2.5g", "ethernet-10g", "ethernet-100g", "infiniband", "roce", "nvlink", "wifi", "direct-link", "same-device", "shared-memory", "pcie" })

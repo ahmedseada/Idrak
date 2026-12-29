@@ -3,7 +3,7 @@
 
 using Idrak.Tests.Runner;
 
-// Plan 34, M2: the runner the console program and an app share (TestRunner.Run): its filter and listing, its lines, the
+// The runner the console program and an app share (TestRunner.Run): its filter and listing, its lines, the
 // failures writer, the per-test events and the summary, and a test that needs the repository where there is none
 // reported as not run here (counted apart, never a failure).
 internal abstract partial class Tests

@@ -7,7 +7,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's row kernels in GCN: norms, softmax and their kin (plan 35, G3b), written for gfx9's wave of 64 as CUDA's are
+// HIP's row kernels in GCN: norms, softmax and their kin, written for gfx9's wave of 64 as CUDA's are
 // in PTX (Cuda/PtxKernels.Decoder.cs, .Decoding.cs, .Advanced.cs, .Rows.cs): the same names, arguments and operations,
 // the CPU backend's results within the device-against-CPU tolerance.
 //
@@ -18,7 +18,7 @@ namespace Idrak.Gpu.Hip;
 // partial is over its columns in column order. The block's partials are combined by one tree of a fixed shape in LDS
 // (256 -> 128 between two s_barriers, -> 64 between two more, then 64 -> 1 within the first wave, whose LDS accesses
 // are in order), so a row's sum is the same on every device, every grid and every run (rule 86; no atomics). The sums of
-// the norms and softmaxes (ReduceAdd; plan 35's row order) are grouped as CUDA's BlockReduce groups them instead: each 32
+// the norms and softmaxes (ReduceAdd) are grouped as CUDA's BlockReduce groups them instead: each 32
 // threads' butterfly over offsets 16 … 1, then the 8 warps' sums in order, so they equal CUDA's grouping bit for bit; their
 // maxima and arg-maxima (exact in any grouping) keep the tree.
 // Consecutive reductions use two LDS areas in turn, so no barrier is needed after a result is read. Per-call work (the
@@ -577,7 +577,7 @@ internal static partial class GcnKernels
             v_cndmask_b32_e32 {bestColumn}, {bestColumn}, {e.Column}, vcc
             """, columns: true);
         w.Reduce(RowWriter.ArgMax, best, bestColumn);
-        w.StoreFirstLane((vb, best, at), (ib, bestColumn, at));     // an int32 column, -1 for none (plan 37 T1b)
+        w.StoreFirstLane((vb, best, at), (ib, bestColumn, at));     // an int32 column, -1 for none
         w.L($"v_mov_b32_e32 {previous}, {best}");
         w.L($"v_mov_b32_e32 {previousColumn}, {bestColumn}");
         w.L($"v_add_u32_e32 {at}, 4, {at}");

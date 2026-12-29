@@ -1,4 +1,4 @@
-"""The gfx10 and gfx11 hazards as LLVM 18 fixes them (plan 35, G8a-2): which cases its post-RA hazard recognizer
+"""The gfx10 and gfx11 hazards as LLVM 18 fixes them: which cases its post-RA hazard recognizer
 fixes on gfx1010, gfx1030, gfx1100 and gfx1102 in wave64, and what it inserts. Development only, as make_gcn_golden.py:
     LLC=<llvm-18 llc> python3 -I tools/gcn/measure_hazards.py [cpus] [cases]
 """

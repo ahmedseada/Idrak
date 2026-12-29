@@ -16,7 +16,7 @@ internal sealed partial class CpuBackend
         bool normalize)
     {
         float[] pv = D(probabilities), wv = D(weights);
-        Span<int> ov = I(offsets), tv = I(tokenOfRow), sv = I(slotRow);               // int32 (plan 37, T1)
+        Span<int> ov = I(offsets), tv = I(tokenOfRow), sv = I(slotRow);               // int32
         int slots = tokens * k;
         int[] choices = ArrayPool<int>.Shared.Rent(Math.Max(1, slots));
         int[] cursor = ArrayPool<int>.Shared.Rent(experts);

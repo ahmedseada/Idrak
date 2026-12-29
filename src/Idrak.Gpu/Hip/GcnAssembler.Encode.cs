@@ -268,7 +268,7 @@ internal sealed class GcnSyntaxException(int line, int column, string reason)
 }
 
 /// <summary>
-/// Idrak's GCN assembler (plan 35), what <c>ptxas</c> is to PTX: GCN instructions to the machine code a code object
+/// Idrak's GCN assembler, what <c>ptxas</c> is to PTX: GCN instructions to the machine code a code object
 /// holds. This part encodes: each format's words from an instruction (<see cref="GcnInstruction"/>, the family's) and its
 /// operands and modifiers, given as text (<see cref="Assemble"/>, in <c>GcnAssembler.Parse.cs</c>) or through the typed
 /// methods, branches to labels resolved at the end. The words are written into one pooled buffer (returned by

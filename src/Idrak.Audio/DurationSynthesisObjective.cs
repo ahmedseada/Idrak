@@ -6,7 +6,7 @@ using Idrak.Audio.Abstractions;
 namespace Idrak.Audio;
 
 /// <summary>
-/// The "durations" synthesis objective (<see cref="SpeechSynthesisObjectives"/>, plan 21 S6): an
+/// The "durations" synthesis objective (<see cref="SpeechSynthesisObjectives"/>): an
 /// <see cref="ITrainableSpeechSynthesizer"/>'s log-mel with each label repeated for its given frames (from a CTC
 /// alignment, <see cref="SpeechAlignments"/>), each utterance's mean absolute error over its frames and mels, plus
 /// <see cref="SpeechTrainingOptions.DurationLossWeight"/> times its mean squared error of the predicted log(frames +

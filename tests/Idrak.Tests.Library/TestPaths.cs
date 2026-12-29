@@ -4,7 +4,7 @@
 using System.Runtime.CompilerServices;
 using Idrak.Tests.Runner;
 
-// Where the tests find the repository's files (plan 34, M2): one root (the folder holding Idrak.slnx) and one data
+// Where the tests find the repository's files: one root (the folder holding Idrak.slnx) and one data
 // folder (tests/Idrak.Tests/data, or a copy a phone carries), set by the runner's options and else found above the
 // program's folder. Where there is no repository (an app on a phone), a lookup throws TestNeedsRepositoryException and
 // the runner reports the test as not run here, naming what it needed.

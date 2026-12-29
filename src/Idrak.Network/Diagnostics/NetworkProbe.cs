@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Idrak.Networking.Diagnostics;
 
 /// <summary>
-/// The "network" profiler probe (plan 23): over a run, the collectives each rank made (their wall time, the bytes and the
+/// The "network" profiler probe: over a run, the collectives each rank made (their wall time, the bytes and the
 /// time blocked on peers, and the rank waited on most), the transfers per transport and pair, each rank's gradient
 /// synchronisations (the buckets of a step, how many went during the backward pass, the network and exposed time) and
 /// each pipeline stage's steps (its wall, blocked time and bubble), so a profile shows network time next to kernel time.

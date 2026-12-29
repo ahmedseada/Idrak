@@ -5,7 +5,7 @@ namespace Idrak.Gpu.Vulkan;
 
 // Kernels for language models: rotary positions, embedding gathers, the key/value cache, the decoder mask, and attention
 // over the cache for decoding. Positions are float values in device memory, read and truncated as the CPU; the gathers'
-// indices are int32 (the device's index type, plan 37, T1).
+// indices are int32 (the device's index type).
 internal static partial class VulkanKernels
 {
     private static IEnumerable<(string, Func<SpirvKernel>)> DecodingKernels()

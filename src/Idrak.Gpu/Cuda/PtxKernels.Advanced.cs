@@ -1036,7 +1036,7 @@ internal static partial class PtxKernels
     // ------------------------------------------------------------------ embeddings
 
     /// <summary>
-    /// Row index of element i, an int32 (the device's index type, plan 37, T1b) clamped to [0, maxindex]: %r8 = table
+    /// Row index of element i, an int32 (the device's index type) clamped to [0, maxindex]: %r8 = table
     /// offset, element address in %rd3.
     /// </summary>
     private const string TableIndex = """
@@ -1124,7 +1124,7 @@ internal static partial class PtxKernels
             st.global.f32 [%a_y], %f2;
             """);
 
-        // y[i] = x[i] between float32 and int32 (plan 37, T1b: the dispatcher's index conversions and a decoding context's
+        // y[i] = x[i] between float32 and int32 (the dispatcher's index conversions and a decoding context's
         // positions in the index type), as Vulkan's: a float truncated toward zero (saturating, NaN to 0), an integer rounded
         // to the nearest float. One thread per element.
         Elementwise(sb, "convert_f32_i32", ["x", "y"], [], """

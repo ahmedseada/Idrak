@@ -16,14 +16,14 @@ using Idrak.Text.Reinforcement.Abstractions;
 namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
-/// <c>idrak reinforce MODEL</c> (Plan 27, R5): reinforcement learning of a language model's adapters in a registered
+/// <c>idrak reinforce MODEL</c>: reinforcement learning of a language model's adapters in a registered
 /// environment (<c>EnvironmentKinds</c>: <c>prompts</c>, the coding plug-in's <c>coding</c>, a plug-in's), by the library's
 /// trainer (<see cref="ReinforcementTrainer{TObservation, TAction}"/>) over Idrak.Text's language-model policy
 /// (<see cref="LanguageModelPolicy"/>), with a teacher term beside the reward when asked; <c>--algorithm distill</c> is
 /// on-policy distillation alone (Idrak.Text's <see cref="OnPolicyDistiller"/>, as <c>idrak distill --on-policy</c>). The
 /// model, the adapters, the optimizer and the device are idrak tune's (its options, parsed by <see cref="TuneTool"/>).
 /// Every run setting reads its <c>IDRAK_RL_*</c> variable (<see cref="ReinforcementOptions.FromEnvironment"/>); the
-/// command line wins. On a cluster (a rank of <c>idrak cluster sim</c>, or <c>--cluster FILE</c>; Plan 27, R3c) every rank
+/// command line wins. On a cluster (a rank of <c>idrak cluster sim</c>, or <c>--cluster FILE</c>) every rank
 /// runs the command: the session trains on the rank's device with its collectives (as idrak tune's), each rank plays its
 /// shards' episodes (R3b), and rank 0 alone writes the adapter, its manifest, the checkpoints and the log and shows the
 /// progress.
@@ -449,7 +449,7 @@ internal sealed class ReinforceCommand : Command
     public const string LogFile = "log.jsonl";
 
     /// <summary>
-    /// The run's control point at its boundaries (Plan 27, R11): the dashboard's in-process control of this cluster rank, or
+    /// The run's control point at its boundaries: the dashboard's in-process control of this cluster rank, or
     /// the control file a launcher set (IDRAK_CLUSTER_CONTROL; in one process too); null when nothing steers the run.
     /// </summary>
     internal static global::Idrak.Abstraction.Cluster.IRunSteering? Steering()

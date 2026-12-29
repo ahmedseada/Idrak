@@ -164,7 +164,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     /// <inheritdoc />
     protected override Tensor ForwardCore(Tensor input)
     {
-        using var tied = _tiedTo is { } table ? ForwardHooks.Enter(table) : null;   // a sharded run gathers the table it reads (plan 23, C6)
+        using var tied = _tiedTo is { } table ? ForwardHooks.Enter(table) : null;   // a sharded run gathers the table it reads
         var y = Project(input);
         return _softcap is { } cap ? (y * (1f / cap)).Tanh() * cap : y;
     }
@@ -200,7 +200,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
     /// </summary>
     internal static Tensor[] ForwardMany(Tensor input, params Linear[] layers)
     {
-        using var gathered = ForwardHooks.Listening ? Offloading.Gather(layers) : null;   // a sharded run's weights of every layer (plan 23, C6)
+        using var gathered = ForwardHooks.Listening ? Offloading.Gather(layers) : null;   // a sharded run's weights of every layer
         using var offload = Offloading.EnterMany(layers, input);       // offloaded weights of all the layers staged together
         int k = input.Shape[^1], rows = input.Size / Math.Max(1, k);
         var capabilities = input.Backend.Capabilities;
@@ -733,7 +733,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
         if (_packed is StoredWeight { Mapping: not null } mapped && ReferenceEquals(mapped.Type, ElementType.Float32) && device != mapped.Device
             && !WeightStorage.Multiplies(device.Backend, mapped.Type))
         {
-            // A float32 weight read in place from the file (plan 37, W3) going to a device that does not multiply stored
+            // A float32 weight read in place from the file going to a device that does not multiply stored
             // float32 (a CPU layer moving to the GPU, W2): the layer's own float weights there, expanded once (counted in
             // MappedWeights), so the device runs its float product; the mapping is closed.
             using (var expanded = mapped.Dequantize())

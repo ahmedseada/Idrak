@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Ahmed Seada
 # Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
-"""transformers' side of a real-model comparison for a Gemma 3 vision-language model (plan 11, phase 7).
+"""transformers' side of a real-model comparison for a Gemma 3 vision-language model.
 
 Runs a `Gemma3ForConditionalGeneration` (a local folder or a Hugging Face id) on one image and one prompt and saves
 what `idrak vlm check MODEL --reference DIR` compares against:

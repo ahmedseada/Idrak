@@ -1,4 +1,4 @@
-# IdrakVision: Idrak's own vision-language family (plan 19, track B)
+# IdrakVision: Idrak's own vision-language family (track B)
 
 A family made to be created, not only loaded: a model of it is made from a description (`idrak create` with
 `"vision"`), pretrained (`idrak pretrain`), tuned (`idrak tune`) and read back like any checkpoint. Every shape is a

@@ -8,8 +8,8 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// HIP's training kernels in GCN (GcnKernels.Training), each run by the GCN interpreter and proven against the CPU (plan 35,
-// G5b). Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over sizes that are multiples of nothing (element-wise:
+// HIP's training kernels in GCN (GcnKernels.Training), each run by the GCN interpreter and proven against the CPU.
+// Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over sizes that are multiples of nothing (element-wise:
 // 1, 255, 1,000 and 4,099 elements, and 1,003 with every buffer 4 bytes off 16-byte alignment; rows of 1 to 2,333
 // columns; groups split into chunks; key and query tiles past 256 for the attention gradients; head sizes of 37, 64 and
 // 300), with the flags, kinds and variants the operations take; compared to the CPU backend within the device-against-CPU
@@ -624,7 +624,7 @@ internal abstract partial class Tests
         const int Count = 300, Dim = 13, Vocabulary = 37;
         int[] values = [.. Enumerable.Range(0, Count).Select(_ => random.Next(Vocabulary))];
         values[5] = Vocabulary - 1;
-        float[] ids = Int32Words(values);                                        // int32, the device's index type (plan 37, T1b)
+        float[] ids = Int32Words(values);                                        // int32, the device's index type
         foreach (var isa in TrainingIsas)
         {
             TrainingCase($"scatter_chain_u32 + scatter_walk_f32 ({isa}), {Count} rows of {Dim} into {Vocabulary} ids",

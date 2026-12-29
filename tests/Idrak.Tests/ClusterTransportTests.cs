@@ -16,7 +16,7 @@ using Idrak.Networking.Bench;
 using Idrak.Networking.Transports;
 using Idrak.Text;
 
-// Plan 23, phase C5: the real transports (shared-memory, tcp with its rendezvous and keyed hello, direct-link, pcie-host,
+// The real transports (shared-memory, tcp with its rendezvous and keyed hello, direct-link, pcie-host,
 // nvlink), one group over several transports, Backend.CopyTo, the localhost cluster of child processes with its throttle,
 // the link bench, and idrak cluster start, bench and sim --mode localhost. Child processes are this test program again
 // (--cluster-child) or the CLI; every one is ended by the launcher's finally, and each watches its launcher's process.

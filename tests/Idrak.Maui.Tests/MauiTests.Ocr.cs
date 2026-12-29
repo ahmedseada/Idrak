@@ -18,7 +18,7 @@ using Device = Idrak.Abstraction.Device;
 
 namespace Idrak.Maui.Tests;
 
-// The OCR lab (plan 34, M6) on the CPU: a scripted vision reader streaming from a fake vision family's model, pages made
+// The OCR lab on the CPU: a scripted vision reader streaming from a fake vision family's model, pages made
 // here with the library's encoders; the repository's tiny Gemma 3 measured, refused under a memory limit and read end
 // to end through the Gemma 3 vision plug-in (registered as the app registers it).
 internal static partial class MauiTests

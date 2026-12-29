@@ -11,7 +11,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Run;
 
 /// <summary>
-/// <c>idrak speak MODEL TEXT -o out.wav</c> (plan 21, S7): text to speech through the model's registered family
+/// <c>idrak speak MODEL TEXT -o out.wav</c>: text to speech through the model's registered family
 /// (<see cref="SpeechSynthesisModels"/>), in a checkpoint's speaker or an installed voice (<see cref="VoicedSynthesizer"/>:
 /// the checkpoint's speakers first, then the voice store), written by the encoder of the output's extension.
 /// </summary>

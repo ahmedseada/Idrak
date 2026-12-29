@@ -4,7 +4,7 @@
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Operations;
 
-// Plan 37, V0 and V1: every tensor's layout (shape, strides, offset), and views on the CPU (permute, transpose, narrow,
+// Every tensor's layout (shape, strides, offset), and views on the CPU (permute, transpose, narrow,
 // select, expand share their input's storage), with results and gradients unchanged against today's copies.
 internal abstract partial class DesktopTests : Tests
 {

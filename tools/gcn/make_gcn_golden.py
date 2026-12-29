@@ -1,4 +1,4 @@
-"""The goldens for Idrak's GCN assembler and code object writer (plan 35, phase G0b): LLVM's bytes for every gfx9
+"""The goldens for Idrak's GCN assembler and code object writer: LLVM's bytes for every gfx9
 instruction form Idrak's GCN kernels use, and LLVM's code objects for the gate kernel, fill_f32. The tests compare
 Idrak's bytes with these files in C#, without LLVM; LLVM is a development tool here, never a dependency of the library
 or the tests.
@@ -9,7 +9,7 @@ or the tests.
 
 --families picks the families to make (default all: gfx9, gfx10, gfx11). gfx10/forms.s and gfx11/forms.s (made by
 make_family_forms.py) give <family>/forms.golden in gfx9's format, each CPU (gfx1010 and gfx1030; gfx1100 and gfx1102)
-in both wave sizes, a record's CPU field "<mcpu>-w32" or "<mcpu>-w64" (plan 35, G8a).
+in both wave sizes, a record's CPU field "<mcpu>-w32" or "<mcpu>-w64".
 
 Needs Python 3 and LLVM with the AMDGPU target (made with LLVM 18.1): llvm-mc, ld.lld, llvm-readelf and llvm-objdump,
 named by LLVM_MC, LLD, LLVM_READELF and LLVM_OBJDUMP (defaults: those plain names on PATH). Nothing is downloaded.
@@ -42,7 +42,7 @@ import tempfile
 
 TRIPLE = "amdgcn-amd-amdhsa"
 GFX9_CPUS = ["gfx900", "gfx906", "gfx908", "gfx90a", "gfx90c", "gfx940", "gfx942"]
-# The newer families (plan 35, G8a): each CPU in both wave sizes, a record's CPU field "<mcpu>-w32" or "<mcpu>-w64".
+# The newer families: each CPU in both wave sizes, a record's CPU field "<mcpu>-w32" or "<mcpu>-w64".
 FAMILY_CPUS = {
     "gfx10": [("gfx1010", 32), ("gfx1010", 64), ("gfx1030", 32), ("gfx1030", 64)],
     "gfx11": [("gfx1100", 32), ("gfx1100", 64), ("gfx1102", 32), ("gfx1102", 64)],
@@ -262,7 +262,7 @@ def make_forms(folder, version, workdir):
 
 
 def make_family_forms(folder, family, version, workdir):
-    """A newer family's forms.golden (plan 35, G8a): <family>/forms.s for each of its CPUs in wave32 and wave64."""
+    """A newer family's forms.golden: <family>/forms.s for each of its CPUs in wave32 and wave64."""
     cpus = FAMILY_CPUS[family]
     source = read_text(os.path.join(folder, family, "forms.s"))
     instructions = sum(1 for _, kind, _ in source_items(source) if kind == "instruction")
@@ -274,7 +274,7 @@ def make_family_forms(folder, family, version, workdir):
 
     out = [
         f"# The {family} instruction forms of {family}/forms.s as LLVM assembles them: the goldens Idrak's GCN assembler is",
-        "# checked against for the family (plan 35, G8a). Made by tools/gcn/make_gcn_golden.py with " + version + ";",
+        "# checked against for the family. Made by tools/gcn/make_gcn_golden.py with " + version + ";",
         "# do not edit, rerun the script.",
         "#",
         "# The format is gfx9/forms.golden's (see it), with each CPU in both wave sizes: a record's CPU field is",

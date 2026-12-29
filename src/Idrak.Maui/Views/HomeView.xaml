@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Home (plan 34, phase R; apps/Idrak.Mobile/Design/landing.html and t-landing.html): the header with the source commit and
+  Home (apps/Idrak.Mobile/Design/landing.html and t-landing.html): the header with the source commit and
   the device's status, the carousel on the library and the app, this device measured, the labs to try with live
   previews; on a wide window two columns, the measured device and the models on the right. Theme keys only.
 -->

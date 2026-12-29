@@ -14,7 +14,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 
-// Plan 21, phase S3: the "audio" chat part, the soft-part contract in generation and tuning, audio in the tuning data
+// The "audio" chat part, the soft-part contract in generation and tuning, audio in the tuning data
 // formats, and the audio-language contracts. The files come from tools/audio/make_tiny_audio.py (wav/, transcripts/).
 internal abstract partial class Tests
 {

@@ -6,7 +6,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// HIP's mixture-of-experts kernels in GCN (GcnKernels.Routing.cs, plan 37 R0b), each run by the GCN interpreter and proven
+// HIP's mixture-of-experts kernels in GCN (GcnKernels.Routing.cs), each run by the GCN interpreter and proven
 // against the CPU backend's RouteTopK, ExpertGatedPair and ExpertMatMul. Every kernel is assembled for gfx90c, gfx906,
 // gfx1030 and gfx1100; the routing (int32 choices, offsets, tokens and rows, as T1b's index buffers) and the experts'
 // products equal the CPU's bit for bit, as does the ReLU gated pair (its activation exact); the other gated activations

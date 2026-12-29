@@ -28,7 +28,7 @@ using Idrak.Vision.Plugins.Gemma;
 using Idrak.Vision;
 using Idrak;
 
-// Helpers that groups of both sides use (plan 34, M2): they were written beside a group of the console runner (a CLI,
+// Helpers that groups of both sides use: they were written beside a group of the console runner (a CLI,
 // cluster or ONNX group) and are used by groups of this library too, so they live here, where both see them.
 internal abstract partial class Tests
 {

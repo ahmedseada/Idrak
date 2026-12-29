@@ -12,7 +12,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Vision.Abstractions;
 
-// Plan 33, C5: the domain packages' contracts as interfaces. An episode's info typed by its keys (no flag or count through
+// The domain packages' contracts as interfaces. An episode's info typed by its keys (no flag or count through
 // text), options declared once and parsed once from spans, capabilities by interface (a live audio processor, a sound or
 // feature augmentation, a fine-tuning loss's needs, a binary part's record keys, a data format's kind), advisors typed
 // by their subject, and a teacher that must say what its vocabulary is.

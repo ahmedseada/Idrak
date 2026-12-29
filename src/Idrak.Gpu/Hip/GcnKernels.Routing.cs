@@ -6,15 +6,15 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's mixture-of-experts kernels in GCN (plan 37, R0b; Backend.Routing.cs), the same operations, order and arithmetic
+// HIP's mixture-of-experts kernels in GCN (Backend.Routing.cs), the same operations, order and arithmetic
 // as Vulkan's (VulkanKernels.Routing.cs) and the CPU's (CpuBackend.Routing.cs), whose results they equal bit for bit:
 // - route_choose_f32: one work-item per token: its k most probable experts (ties to the lowest index) walked in as the
 //   CPU walks a row, the list kept in the token's own slots of `choices` (int32), sorted into increasing expert order;
 //   the weights' sum added in that order and each weight divided by it (LLVM's correctly rounded division) when asked.
 // - route_counts_f32 (one work-item per expert), route_offsets_f32 (one work-item: the counts added in expert order),
 //   route_place_f32 (one work-item per expert: its rows in slot order): offsets, tokenOfRow and slotRow (int32).
-// - expert_gated_{silu,gelu,relu,tanh}_f32 and expert_matmul_f32: one launch for up to ExpertsPerLaunch experts (plan 37,
-//   R0d). HIP has no launch sized by the device, so the launch walks its experts one after another. Each expert's
+// - expert_gated_{silu,gelu,relu,tanh}_f32 and expert_matmul_f32: one launch for up to ExpertsPerLaunch experts.
+//   HIP has no launch sized by the device, so the launch walks its experts one after another. Each expert's
 //   addresses are read from the arguments' table, its rows from the offsets on the device, and the whole grid runs over
 //   its rows × n outputs grid-stride. So an expert without rows costs two reads, not a launch, and a mixture of up to 32
 //   experts takes one launch.
@@ -59,7 +59,7 @@ internal static partial class GcnKernels
     ];
 
     /// <summary>
-    /// The experts one expert launch takes (plan 37, R0d): their weights' addresses are read from the arguments as the
+    /// The experts one expert launch takes: their weights' addresses are read from the arguments as the
     /// launch walks them, an expert at a time. A mixture with more experts takes a launch for each such group.
     /// </summary>
     internal const int ExpertsPerLaunch = 32;

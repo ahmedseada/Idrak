@@ -8,7 +8,7 @@ using Idrak.Abstraction.Devices;
 namespace Idrak.Abstraction.Operations;
 
 /// <summary>
-/// The kernel table and dispatcher (plan 9): kernels registered for an operation on a kind of device ("cpu", "cuda",
+/// The kernel table and dispatcher: kernels registered for an operation on a kind of device ("cpu", "cuda",
 /// "vulkan", …), each with an optional requirement on the device. A call to an operation (<c>Backend.Name(...)</c>) runs
 /// the kernel registered last whose requirement holds, else the device's own (<c>Backend.NameKernel</c>, whose default
 /// body is the host fallback, a composition of other operations, or none). <see cref="Chain"/> tells which one each

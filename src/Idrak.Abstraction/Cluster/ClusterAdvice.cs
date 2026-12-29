@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// What a data-parallel run measured over its first warm steps (plan 23, decision 4): the subject an
+/// What a data-parallel run measured over its first warm steps: the subject an
 /// <see cref="Diagnostics.ISettingAdvisor"/> is asked about (<see cref="Diagnostics.AdviceSituation.Subject"/>) when a
 /// gradient synchronisation has timed its steps; the library's "cluster" advisor (Idrak.Network) suggests from it how to
 /// send less (a bfloat16 wire, local SGD, gradient accumulation, the bucket size, top-k, the hierarchical collective).

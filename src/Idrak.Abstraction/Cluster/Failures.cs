@@ -49,7 +49,7 @@ public enum FaultKind
 public readonly record struct Fault(FaultKind Kind, long Step, IReadOnlyList<int> Ranks, TimeSpan Duration, double Factor);
 
 /// <summary>
-/// Draws the faults of a simulated run, step by step, from a seeded generator (plan 23), so a failure is replayed bit for
+/// Draws the faults of a simulated run, step by step, from a seeded generator, so a failure is replayed bit for
 /// bit from its seed and step (<c>idrak cluster replay</c>).
 /// </summary>
 public interface IFailureModel

@@ -6,7 +6,7 @@ using System.Numerics;
 
 namespace Idrak.Audio;
 
-// The filters (plan 31, P1), all live: each opens a stage that keeps its memory between blocks, so a recording read in
+// The filters, all live: each opens a stage that keeps its memory between blocks, so a recording read in
 // blocks of any size gives the samples the whole recording gives, bit for bit. The linear filters are cascades of
 // second-order sections (Biquad) run by one stage (BiquadStage): double state, float samples written in place, each
 // channel in its memory order, nothing allocated per block. Every filter starts settled on the first sample's level
@@ -42,7 +42,7 @@ internal static class FilterProcessors
 // the first sample's level without a rounding off the formula's value.
 internal readonly record struct Biquad(double B0, double B1, double B2, double A1, double A2, double DcGain)
 {
-    // The RBJ cookbook's high-pass, twoQ = 2·Q; at twoQ = √2 the arithmetic of the high-pass before plan 31, bit for bit.
+    // The RBJ cookbook's high-pass, twoQ = 2·Q; at twoQ = √2 the arithmetic of the first high-pass, bit for bit.
     public static Biquad HighPass(double hertz, int rate, double twoQ)
     {
         double w0 = 2 * Math.PI * hertz / rate, cos = PortableMath.Cos(w0), alpha = PortableMath.Sin(w0) / twoQ;
@@ -245,7 +245,7 @@ internal sealed class BiquadStage : IAudioStage
         }
     }
 
-    // One section, its memory in locals (the high-pass before plan 31's loop, the same arithmetic in the same order).
+    // One section, its memory in locals (the high-pass's first loop, the same arithmetic in the same order).
     private static void One(Span<float> x, in Biquad q, Span<double> s)
     {
         double b0 = q.B0, b1 = q.B1, b2 = q.B2, a1 = q.A1, a2 = q.A2;

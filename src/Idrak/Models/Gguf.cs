@@ -142,7 +142,7 @@ public sealed partial class GgufFile : IDisposable
 
     /// <summary>
     /// The stored bytes of rows [<paramref name="firstRow"/>, + n) of the 2-D tensor <paramref name="name"/> into
-    /// <paramref name="destination"/> (n whole rows of <see cref="RowBytes"/>), as the file holds them (plan 37, Q0).
+    /// <paramref name="destination"/> (n whole rows of <see cref="RowBytes"/>), as the file holds them.
     /// </summary>
     internal void ReadStoredRows(string name, long firstRow, Span<byte> destination)
     {

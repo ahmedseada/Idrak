@@ -8,7 +8,7 @@ using System.IO.MemoryMappedFiles;
 namespace Idrak.Abstraction.Devices;
 
 /// <summary>
-/// A range of a file mapped into the process copy-on-write (plan 37, W3): the operating system's page cache holds the
+/// A range of a file mapped into the process copy-on-write: the operating system's page cache holds the
 /// file's pages once and the process reads them in place, so weights read from a checkpoint this way are not copied a
 /// second time into memory. A write to the range (nothing in the library writes a mapped weight) makes a private copy of
 /// the pages it touches and never reaches the file. Each file is mapped once per process (by its full path, size and time
@@ -191,8 +191,8 @@ public sealed unsafe class FileMapping : IDisposable
 }
 
 /// <summary>
-/// A device whose kernels read system memory in place (the CPU), so it can hold a storage over a file's mapping (plan 37,
-/// W3): the storage's values are the mapped bytes, read where they lie, never copied into the device's memory nor counted
+/// A device whose kernels read system memory in place (the CPU), so it can hold a storage over a file's mapping:
+/// the storage's values are the mapped bytes, read where they lie, never copied into the device's memory nor counted
 /// in its use (<see cref="Backend.GetMemoryUsage"/>). The kernels that read stored weights (<see cref="Backend.StoredMatMul"/>,
 /// <see cref="Backend.ExpandStored"/>) read it in place; a copy out of it (a download, a move to another device, an
 /// expansion to float32) is counted in <see cref="MappedWeights"/>.
@@ -209,7 +209,7 @@ public interface IMappedStorageBackend
 }
 
 /// <summary>
-/// What the file mappings of weights did (plan 37, W3), counted since the process started: the weights read in place from
+/// What the file mappings of weights did, counted since the process started: the weights read in place from
 /// a checkpoint's file mapping (each matrix once, when its storage is made) and those released, and every copy taken of
 /// such a weight or instead of it: at load, where the file does not hold the weight as the product reads it (rows put back
 /// in another order, a format the run does not compute in or keep), and after, where a layout must be materialized (a

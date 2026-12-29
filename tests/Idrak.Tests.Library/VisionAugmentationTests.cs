@@ -9,7 +9,7 @@ using Idrak.Data.Abstractions;
 using Idrak.Imaging;
 using Idrak.Vision;
 
-// Plan 13, step 5: augmentations that move boxes and masks with the pixels (registered by name, deterministic with a
+// Augmentations that move boxes and masks with the pixels (registered by name, deterministic with a
 // seed, run off the training thread by AugmentedImageLoader), and the COCO, YOLO and Pascal VOC dataset formats
 // (registered in AnnotationFormats, each round-tripping through the testing kit's suite).
 internal abstract partial class Tests

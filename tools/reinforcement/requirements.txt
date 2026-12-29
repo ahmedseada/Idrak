@@ -1,4 +1,4 @@
-# The reference for plan 27's classic environments (tools/reinforcement/make_fixtures.py), pinned. Each version was
+# The reference for the classic environments (tools/reinforcement/make_fixtures.py), pinned. Each version was
 # released at least two weeks before the fixtures were made (2026-10-22); manifest.json records what ran.
 gymnasium==1.2.1
 numpy==2.3.4

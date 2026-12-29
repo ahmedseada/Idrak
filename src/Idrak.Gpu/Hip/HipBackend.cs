@@ -18,7 +18,7 @@ internal sealed class HipStorage(HipBackend backend, ulong pointer, int length, 
 /// A GPU driven through the HIP runtime (the graphics driver's on Windows, ROCm's runtime library on Linux; no part of
 /// the HIP SDK): the third backend family after CUDA and Vulkan, started from the minimum backend. Memory, uploads,
 /// downloads, copies and fills run on the device, and so do the row and element-wise operations, on Idrak's own GCN
-/// kernels (plan 35: HipBackend.Kernels.cs, .Rows.cs, .Pointwise.cs); every other operation takes the host fallback
+/// kernels (HipBackend.Kernels.cs, .Rows.cs, .Pointwise.cs); every other operation takes the host fallback
 /// (<see cref="HostCall"/>) until its kernel lands, so every model runs from the start. All work goes on one stream; uploads and downloads wait for it, so their host memory is never read or
 /// written after they return. The device reports its memory (<see cref="IMemoryReport"/>), so paths that need much at
 /// once (the composed attention's scores, a prompt's pieces) are sized by it.
@@ -51,7 +51,7 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     /// <summary>A device the probe found: its runtime ordinal and what it reports.</summary>
     internal sealed record HipDevice(int RuntimeOrdinal, HipDeviceLimits Limits, int RuntimeVersion, int DriverVersion);
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own stream, pool
+    // A separate backend of the device (a simulated cluster's devices carved from one GPU): its own stream, pool
     // and cap. HIP has no host offloading, so the cap is hard.
     internal static HipBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(Probe.Value.Devices[ordinal], options);
 
@@ -121,15 +121,15 @@ internal sealed unsafe partial class HipBackend : Backend, IMemoryReport, IKerne
     private int Ordinal => Array.IndexOf(Probe.Value.Devices, _device);
 
     // Every operation without a kernel of its own takes the host fallback, which runs the CPU's code: the layers follow
-    // the CPU's limits so the two agree. Its kernels read indices, token ids and offsets as int32, as the CPU's (plan 37,
-    // T1b: the gathers, one-hot, scatter-add, top-k and the sampler's ids and history in GCN).
-    // Weights kept in their file's format (plan 37, Q0) have no product of its own yet: a load expands them for it. Its
-    // kernels compute float32 alone (plan 37, T2: no 16-bit product is built in GCN yet), so auto picks float32 here.
+    // the CPU's limits so the two agree. Its kernels read indices, token ids and offsets as int32, as the CPU's (
+    // the gathers, one-hot, scatter-add, top-k and the sampler's ids and history in GCN).
+    // Weights kept in their file's format have no product of its own yet: a load expands them for it. Its
+    // kernels compute float32 alone (no 16-bit product is built in GCN yet), so auto picks float32 here.
     public override BackendCapabilities Capabilities { get; } = Device.Cpu.Backend.Capabilities with
     {
         IndexType = ElementType.Int32, StoresAnyFormat = false,
         NativeTypes = [ElementType.Float32], NativeReport = "the HIP kernels compute float32 (no 16-bit products are built in GCN yet)",
-        // Decisions 7 and 8 (plan 37), its own report: the GCN kernels read and write float32 values and sum in float32,
+        // Decisions 7 and 8, its own report: the GCN kernels read and write float32 values and sum in float32,
         // as the host fallback (the CPU's code) does.
         DefaultValueTypes = [ElementType.Float32],
         DefaultSumTypes = [ElementType.Float32],

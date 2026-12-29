@@ -11,7 +11,7 @@ using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Onnx.Abstractions;
 
-// Plan 10, phase 6b (the override loop): an app overrides a sampler, a tokenizer part and a RoPE scaling. Each keeps the
+// An app overrides a sampler, a tokenizer part and a RoPE scaling. Each keeps the
 // library default behind it: a failure falls back to it (FallBack, the default) and is reported to telemetry, Shadow
 // lets the default answer and compares, Throw lets the failure through, and Unregister brings the default back.
 internal abstract partial class DesktopTests : Tests

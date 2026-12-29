@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Formats;
 
 /// <summary>
-/// The scales a weight is stored with (plan 37, Q0): <see cref="Scales"/> (and <see cref="Zeros"/>, or null) laid out as
+/// The scales a weight is stored with: <see cref="Scales"/> (and <see cref="Zeros"/>, or null) laid out as
 /// <see cref="Layout"/> says, so value(r, c) = (decoded − zero) · scale over the stored [rows, columns] matrix, as the store
 /// computes it when it reads float32 values.
 /// </summary>

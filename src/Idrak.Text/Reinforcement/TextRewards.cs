@@ -11,7 +11,7 @@ using Idrak.Text.Abstractions;
 namespace Idrak.Text.Reinforcement;
 
 /// <summary>
-/// The text rewards Idrak.Text registers in <see cref="RewardFunctions"/> (Plan 27, R3, contract R-C4), each scoring an
+/// The text rewards Idrak.Text registers in <see cref="RewardFunctions"/> (contract R-C4), each scoring an
 /// answer alone:
 /// <list type="bullet">
 /// <item><see cref="Metric"/> ("metric"): a <see cref="TuningMetrics"/> metric against the reference (option

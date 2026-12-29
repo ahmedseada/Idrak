@@ -9,7 +9,7 @@ using Idrak.Abstraction;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// The low-bit GGUF types and the safetensors float8 / int8 dtypes (plan 36, C14), against their references: the fixtures
+// The low-bit GGUF types and the safetensors float8 / int8 dtypes, against their references: the fixtures
 // were written by gguf-py 0.19.0's numpy dequantizers (ggml's reference) and by ml_dtypes 0.6.0 and numpy float32 (see
 // the commit that added them): data/gguf/quants-lowbit.gguf.gz, data/safetensors/f8-i8.safetensors.gz and
 // data/safetensors/tiny-llama-f8-i8.safetensors.gz.

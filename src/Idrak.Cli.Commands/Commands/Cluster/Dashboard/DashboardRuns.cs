@@ -26,7 +26,7 @@ internal enum RunKind
 }
 
 /// <summary>
-/// One run the dashboard shows (plan 23, phase C9): its kind, command and folder, its state, the controls it takes, and its
+/// One run the dashboard shows: its kind, command and folder, its state, the controls it takes, and its
 /// records: the run's own changes (started, paused, a live fault queued and drawn, stopped), the library's telemetry while
 /// a page listens (an in-process run's), and the lines its processes write (a localhost run's). Records are JSON objects
 /// with an "event" key, the telemetry ones as <see cref="TelemetryJson"/> writes them in a run's log.jsonl, so the page
@@ -59,7 +59,7 @@ internal sealed class DashboardRun
         State = kind == RunKind.Followed ? "following" : "starting";
         if (Command.Count > 0 && Command[0] == "reinforce" && OptionOf(Command, "-o", "--out") is { } output)
         {
-            // A reinforce run (Plan 27, R11): its -o is the adapter's folder; its iterations come from its JSON log there (or
+            // A reinforce run: its -o is the adapter's folder; its iterations come from its JSON log there (or
             // where IDRAK_RL_LOG puts it), from this run's first line on.
             OutputFolder = Path.GetFullPath(output);
             Figures = new ReinforceFigures(Environment.GetEnvironmentVariable("IDRAK_RL_LOG") is { Length: > 0 } log ? Path.GetFullPath(log.Trim())
@@ -546,7 +546,7 @@ internal sealed class DashboardRun
 }
 
 /// <summary>
-/// The dashboard's runs (plan 23, phase C9) and the telemetry they take: one hook, subscribed only while a page listens
+/// The dashboard's runs and the telemetry they take: one hook, subscribed only while a page listens
 /// to a run's events (rule 78: nothing measured for nobody), whose records go to the in-process run that is going (one at a
 /// time: the library's telemetry is the process's).
 /// </summary>
@@ -725,7 +725,7 @@ internal sealed class DashboardRuns : IDisposable
 
         public void OnTrainingStarted(in TrainingStarted e) => Pass(e);
 
-        // A setting the library suggested from the run's first warm steps (plan 23, decision 4): an event on the timeline.
+        // A setting the library suggested from the run's first warm steps: an event on the timeline.
         public void OnSuggestion(in SettingSuggestion e) => Pass(e);
 
         public void OnTrainingCompleted(in TrainingCompleted e) => Pass(e);
@@ -837,7 +837,7 @@ internal sealed class DashboardTail
 }
 
 /// <summary>
-/// A reinforce run's figures for the dashboard (Plan 27, R11), from its JSON log (a line per iteration, the trainer's): the
+/// A reinforce run's figures for the dashboard, from its JSON log (a line per iteration, the trainer's): the
 /// iterations done of the run's, the mean reward (and the first one's), its spread, the pass rate, the loss and the last
 /// evaluation. The log is read as bytes from where the last read stopped (rule 74), from this run's first line on (lines
 /// already there when the run was attached were another run's, or the run it resumes).

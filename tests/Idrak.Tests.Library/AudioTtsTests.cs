@@ -7,7 +7,7 @@ using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.EspeakNg;
 using Idrak.Audio.Plugins.Vits;
 
-// Plan 21, phase S5: the inverse STFT, the Griffin-Lim vocoder, the synthesis contracts and the VITS plug-in. The
+// The inverse STFT, the Griffin-Lim vocoder, the synthesis contracts and the VITS plug-in. The
 // fixture comes from tools/audio/make_tiny_audio.py (tiny-vits/).
 internal abstract partial class Tests
 {

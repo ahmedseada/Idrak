@@ -92,8 +92,8 @@ internal sealed class VitsTrainingFeatures : IAudioFeatureExtractor
 internal sealed record VitsDraws(float[] Posterior, float[] Duration, int Start);
 
 /// <summary>
-/// The training of a <see cref="VitsSynthesizer"/> loaded with <see cref="SpeechSynthesisLoadOptions.Training"/> (plan 21, S9
-/// route C), VITS's step on a micro-batch padded and masked as VITS trains it: the text encoder's prior, the posterior
+/// The training of a <see cref="VitsSynthesizer"/> loaded with <see cref="SpeechSynthesisLoadOptions.Training"/>,
+/// VITS's step on a micro-batch padded and masked as VITS trains it: the text encoder's prior, the posterior
 /// encoder on the linear spectrograms, their latents drawn and taken through the flow, the monotonic alignment search on
 /// the host for each utterance's durations, the KL of the posterior from the prior expanded to the frames, the stochastic
 /// duration predictor's loss, and the decoder on a random segment of each utterance's latents, whose sound is scored by

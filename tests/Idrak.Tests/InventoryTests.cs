@@ -11,7 +11,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Idrak;
 
-// Plan 10, phase 0: the inventory of every abstraction in the library packages (interfaces, abstract classes,
+// The inventory of every abstraction in the library packages (interfaces, abstract classes,
 // registries, the device contract and the internals other assemblies reach), generated from the built assemblies so it
 // cannot drift; the rule that every abstraction is declared under Idrak.Abstraction.* or a package's own *.Abstractions
 // namespace (its allow list is empty and may only shrink); and, from phase 8c, decision 10: a contract lives in
@@ -20,7 +20,7 @@ internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] InventoryGroup =
     [
-        ("abstraction inventory: plans/10-abstraction-inventory.md matches the library (IDRAK_UPDATE_INVENTORY=1 rewrites it)", InventoryCurrent),
+        ("abstraction inventory: docs/abstraction-inventory.md matches the library (IDRAK_UPDATE_INVENTORY=1 rewrites it)", InventoryCurrent),
         ("abstraction inventory: every interface, abstract class and registry outside Idrak.Abstraction.* and the packages' own *.Abstractions is on the allow list, and the list names nothing that moved or is gone", AbstractionNamespaces),
         ("abstraction inventory: every contract lives with its users (decision 10): in Idrak.Abstraction when Abstraction or several library packages use it, else in the one package that does", ContractsWithTheirUsers),
         ("abstraction inventory: Idrak.Abstraction grants its internals to the tests only; every internal of Idrak or Idrak.Gpu another assembly uses is justified in the list, and the list names nothing no longer used", InternalsJustified),
@@ -41,7 +41,7 @@ internal abstract partial class DesktopTests : Tests
         ("Idrak.Gpu", ["Idrak.Cli.Commands"]),
     ];
 
-    private const string InventoryPath = "plans/10-abstraction-inventory.md", AllowListPath = "tests/Idrak.Tests/data/abstraction-allow-list.txt",
+    private const string InventoryPath = "docs/abstraction-inventory.md", AllowListPath = "tests/Idrak.Tests/data/abstraction-allow-list.txt",
         JustifiedPath = "tests/Idrak.Tests/data/internals-justified.txt", SharedContractsPath = "tests/Idrak.Tests/data/shared-contracts.txt";
 
     private const BindingFlags AllDeclared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -95,7 +95,7 @@ internal abstract partial class DesktopTests : Tests
         if (UpdateInventory && (!exists || gone.Count > 0))
         {
             var kept = exists ? allowed.Except(gone) : outside;
-            File.WriteAllText(path, "# Plan 10: abstractions declared outside Idrak.Abstraction.* and the packages' own *.Abstractions namespaces. This\n"
+            File.WriteAllText(path, "# Abstractions declared outside Idrak.Abstraction.* and the packages' own *.Abstractions namespaces. This\n"
                                     + "# list may only shrink: declare new interfaces, abstract classes and registries there (tests/Idrak.Tests/InventoryTests.cs).\n"
                                     + string.Concat(kept.Order(StringComparer.Ordinal).Select(l => l + "\n")));
             gone = [];
@@ -105,11 +105,11 @@ internal abstract partial class DesktopTests : Tests
             }
         }
 
-        Check(added.Count == 0, $"declared outside Idrak.Abstraction.* (in Idrak.Abstraction) or the package's own *.Abstractions namespace (plan 10): {string.Join(", ", added)}");
+        Check(added.Count == 0, $"declared outside Idrak.Abstraction.* (in Idrak.Abstraction) or the package's own *.Abstractions namespace: {string.Join(", ", added)}");
         Check(gone.Count == 0, $"{AllowListPath} names abstractions that moved or are gone; remove them: {string.Join(", ", gone)}");
     }
 
-    // Plan 10, phase 2's bar: every internal another library assembly uses is listed with why (Idrak's use of
+    // Every internal another library assembly uses is listed with why (Idrak's use of
     // Idrak.Abstraction is phase 4's); the list only shrinks.
     private static void InternalsJustified(Device device)
     {
@@ -119,7 +119,7 @@ internal abstract partial class DesktopTests : Tests
             return;
         }
 
-        // Plan 10, phase 4: the GPU devices in Idrak, and every other library assembly, see Idrak.Abstraction's public surface only.
+        // The GPU devices in Idrak, and every other library assembly, see Idrak.Abstraction's public surface only.
         var friends = typeof(Device).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>().Select(a => a.AssemblyName).Order(StringComparer.Ordinal).ToList();
         Check(friends.SequenceEqual(["Idrak.Tests", "Idrak.Tests.Library"]), $"Idrak.Abstraction grants its internals to {string.Join(", ", friends)}; only the tests (Idrak.Tests and Idrak.Tests.Library) may see them");
 
@@ -200,7 +200,7 @@ internal abstract partial class DesktopTests : Tests
         };
     }
 
-    // The plug-in packages (plan 26): model families written on the library's public API, as an application is. They
+    // The plug-in packages: model families written on the library's public API, as an application is. They
     // register into the library's contracts and call them, so their use places no contract: a contract only they use stays
     // where the library keeps it, and theirs with another package's is not "several packages".
     private static readonly string[] PluginPackageNames = ["Idrak.Text.Plugins", "Idrak.Vision.Plugins", "Idrak.Audio.Plugins", "Idrak.Reinforcement.Plugins"];
@@ -813,11 +813,11 @@ internal abstract partial class DesktopTests : Tests
         void Line(string line = "") => text.Append(line).Append('\n');
         static string Cell(string s) => s.Replace("|", "\\|");
 
-        Line("# Plan 10, phase 0: inventory of the library's abstractions");
+        Line("# Inventory of the library's abstractions");
         Line();
         Line("Generated by `tests/Idrak.Tests/InventoryTests.cs` from the built assemblies; do not edit by hand. The test fails when");
         Line("this file and the library disagree; `IDRAK_UPDATE_INVENTORY=1 IDRAK_DEVICES=cpu IDRAK_FILTER=inventory dotnet run");
-        Line("--project tests/Idrak.Tests` rewrites it. See [10-abstraction.md](done/10-abstraction.md).");
+        Line("--project tests/Idrak.Tests` rewrites it.");
         Line();
         Line($"Scanned: {string.Join(", ", LibraryAssemblyNames.Select(n => $"`{n}`"))}. The CLI (`Idrak.Cli`) is an application and is");
         Line("scanned only as a user of the internals of `Idrak` and `Idrak.Gpu`.");
@@ -938,7 +938,7 @@ internal abstract partial class DesktopTests : Tests
         line($"`Idrak.Abstraction.Devices.Backend` ({Visibility(backend)}): {operations.Count(m => m.IsAbstract)} abstract and {operations.Count(m => !m.IsAbstract)} virtual "
              + $"methods, {properties.Count} abstract or virtual properties. Devices: {string.Join(", ", devices.Select(d => $"`{d.Name}`"))}. Each");
         line($"operation ({Idrak.Abstraction.Operations.OperationIndex.Count}, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered");
-        line("for the device in `Kernels` instead, where there is one (plan 9). The rest is device plumbing: memory, copies, graphs, profiling.");
+        line("for the device in `Kernels` instead, where there is one. The rest is device plumbing: memory, copies, graphs, profiling.");
         line("");
         line("| Device | Methods overridden |");
         line("|---|---|");

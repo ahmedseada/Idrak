@@ -55,7 +55,7 @@ public interface IStatefulOptimizer : IOptimizer
 
     /// <summary>
     /// The index in <see cref="IOptimizer.Parameters"/> of the parameter a saved state entry (<see cref="SaveState"/>)
-    /// belongs to, or null for an entry of the whole optimizer (its step count): a sharded run (plan 23, phase C6) keeps
+    /// belongs to, or null for an entry of the whole optimizer (its step count): a sharded run keeps
     /// each parameter's entries on the rank that owns it. By default the convention the library's optimizers follow: the
     /// parameter's index after the last dot ("m.3"), parsed from the name without making a string; an optimizer that names
     /// its entries otherwise implements its own.

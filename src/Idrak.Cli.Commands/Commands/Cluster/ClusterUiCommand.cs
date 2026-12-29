@@ -6,7 +6,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster ui [--topology FILE] [--port N] [--host H] [--no-browser]</c> (plan 23, phase C9): the cluster dashboard
+/// <c>idrak cluster ui [--topology FILE] [--port N] [--host H] [--no-browser]</c>: the cluster dashboard
 /// in a browser, as <c>idrak ui</c> opens the chat page. It sets up a topology (the builder's questions, or a form), shows
 /// its drawings and predictions, starts simulated runs and steers them, and follows a real run's folder read-only.
 /// </summary>

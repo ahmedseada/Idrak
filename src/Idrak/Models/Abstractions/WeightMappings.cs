@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// What a weight mapping is asked for one of a decoder's projections as a build makes it (plan 37, W3): the device it is
+/// What a weight mapping is asked for one of a decoder's projections as a build makes it: the device it is
 /// made on, whether its layer is one a split computes on the CPU (<paramref name="CpuLayer"/>: a weight placement's layers
 /// past the device's, W1) and whether the layer is built on its first use (<paramref name="Lazy"/>, W2).
 /// </summary>
@@ -28,7 +28,7 @@ public interface IWeightMapping : IKind
 
 /// <summary>
 /// The weight mappings, by name (ignoring case): whether a decoder's weights are read in place from the checkpoint's file
-/// mapping or copied into memory (plan 37, W3). The library registers <see cref="Map"/> (the default: a split model's CPU
+/// mapping or copied into memory. The library registers <see cref="Map"/> (the default: a split model's CPU
 /// layers and lazily built layers read their weights where the file's pages lie, on a device that reads a mapping in place
 /// (the CPU), where the file stores them as they are computed, float32, or as the load keeps them, IDRAK_KEEP_PACKED; the
 /// operating system's page cache holds them once, with the same products bit for bit) and <see cref="Copy"/> (every weight
@@ -41,7 +41,7 @@ public static class WeightMappings
     /// <summary>A split's CPU layers and lazily built layers read in place from the file's mapping.</summary>
     public const string Map = "map";
 
-    /// <summary>Every weight copied into memory, as before plan 37's W3.</summary>
+    /// <summary>Every weight copied into memory.</summary>
     public const string Copy = "copy";
 
     /// <summary>The variable naming the mapping when an option does not: "IDRAK_WEIGHT_MAPPING".</summary>

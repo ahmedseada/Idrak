@@ -51,7 +51,7 @@ internal sealed class HostCall : IDisposable
             }
 
             var mirror = CpuBackend.Instance.Allocate(storage.Length, zeroed: false);
-            mirror.SetType(storage.ElementType, storage.ElementCount);    // the same words, read as the same type (plan 37, T0)
+            mirror.SetType(storage.ElementType, storage.ElementCount);    // the same words, read as the same type
             try
             {
                 var values = CpuBackend.D(mirror).AsSpan(0, storage.Length);

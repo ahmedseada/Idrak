@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Idrak's icons (plan 34, phase R): the approved design's stroke icons (apps/Idrak.Mobile/Design/icons.js, a 24-unit
+  Idrak's icons: the approved design's stroke icons (apps/Idrak.Mobile/Design/icons.js, a 24-unit
   view box, drawn with round caps and joins and no fill), as path geometries. Rectangles, circles and ellipses are written
   as paths. Each key is IdrakIcon and the icon's name ("IdrakIconHome"); IdrakIcons.Get("home") gives the same geometry
   to code. An IconView draws one at any size in the theme's colour.

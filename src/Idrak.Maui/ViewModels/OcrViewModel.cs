@@ -43,7 +43,7 @@ public sealed class VisionModelEntry
 }
 
 /// <summary>
-/// The OCR lab (plan 34, M6): a photo from the camera (its permission asked first) or the gallery, decoded once by the
+/// The OCR lab: a photo from the camera (its permission asked first) or the gallery, decoded once by the
 /// library's own codecs and turned upright; the optional preprocessing pipeline run on it once and the page shown as the
 /// model will see it; read by a vision-language model of the store (a complete model whose architecture a registered
 /// vision family reads), loaded once through the <see cref="IVisionReaderService"/> after the same measured check as Chat

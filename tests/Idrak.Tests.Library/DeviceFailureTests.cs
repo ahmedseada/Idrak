@@ -7,7 +7,7 @@ using System.Text.Json;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 
-// Plan 10, decision 13: a GPU kernel that fails throws (a DeviceException, reported to telemetry with a hint naming the
+// A GPU kernel that fails throws (a DeviceException, reported to telemetry with a hint naming the
 // switch); with Backend.RetryOnHost the dispatcher runs the operation again on the CPU and reports that instead.
 internal abstract partial class Tests
 {

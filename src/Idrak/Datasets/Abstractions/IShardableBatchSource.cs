@@ -4,7 +4,7 @@
 namespace Idrak.Datasets.Abstractions;
 
 /// <summary>
-/// A batch source that a data-parallel run (<c>Trainer.Cluster</c>, plan 23) splits by sample among its ranks instead of
+/// A batch source that a data-parallel run (<c>Trainer.Cluster</c>) splits by sample among its ranks instead of
 /// by batch: every rank draws an epoch's order as one process draws it and takes its own positions, so batch k of every
 /// rank together is batch k of one process with batches W times as large. <c>DataLoader</c> is one. Any other
 /// <see cref="IBatchSource"/> is split by batch (rank r takes batches k·W + r).

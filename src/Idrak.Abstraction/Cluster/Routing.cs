@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// One group over several transports (plan 23, phase C5): each carrier the plan uses is connected once, for the ranks its
+/// One group over several transports: each carrier the plan uses is connected once, for the ranks its
 /// pairs join (a carrier over a part of the group sees those ranks as a group of their own, numbered from 0 in rank
 /// order), and every message goes to the carrier of its pair. A barrier is made of messages to rank 0 and back over the
 /// pairs' own carriers.

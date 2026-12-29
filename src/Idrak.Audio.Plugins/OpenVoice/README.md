@@ -1,6 +1,6 @@
-# OpenVoice: a voice converter as a plug-in (plan 21, S9 route B)
+# OpenVoice: a voice converter as a plug-in
 
-`Idrak.Audio.Plugins.OpenVoice` (plan 26 moved it here from `samples/OpenVoice`); `OpenVoicePlugin.Register()`
+`Idrak.Audio.Plugins.OpenVoice` (moved here from `samples/OpenVoice`); `OpenVoicePlugin.Register()`
 registers it alone, `AudioPlugins.RegisterAll()` with the package's other families, and the `idrak` tool registers it at
 startup.
 

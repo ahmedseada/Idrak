@@ -467,7 +467,7 @@ internal sealed class TuneTool(ToolConsole console)
             tuning = tuning with { Cluster = rank.Collectives, ClusterOptions = rank.Context.Options };
         }
 
-        // The products in the run's element type (plan 37, T2: --dtype, IDRAK_DEFAULT_DTYPE, else auto: bfloat16 tensor cores
+        // The products in the run's element type (--dtype, IDRAK_DEFAULT_DTYPE, else auto: bfloat16 tensor cores
         // where the device computes them, float32 sums), forward and backward, unless --matmul names a precision.
         MixedPrecision.Default = matmul ?? MixedPrecision.For(ElementTypes.Choose(dtype, "--dtype", device).Type);
         if (Cluster.ClusterSession.Current is null)
@@ -770,7 +770,7 @@ internal sealed class TuneTool(ToolConsole console)
             }
             catch (Idrak.Abstraction.Cluster.ClusterRunStoppedException stopped) when (stopped.Agreed)
             {
-                // Ctrl+C on a cluster (Plan 27, R7): the ranks agreed to stop at this step boundary, the tuner wrote the last
+                // Ctrl+C on a cluster: the ranks agreed to stop at this step boundary, the tuner wrote the last
                 // finished step's checkpoint, and rank 0 writes the adapter so far, as Ctrl+C does in one process.
                 if (writes)
                 {
@@ -788,7 +788,7 @@ internal sealed class TuneTool(ToolConsole console)
             }
             catch (Idrak.Abstraction.Cluster.ClusterRunStoppedException stopped)
             {
-                // Stopped as asked (a dashboard's stop, plan 23 C8b): every rank stops at this step boundary; the tuner wrote the
+                // Stopped as asked (a dashboard's stop): every rank stops at this step boundary; the tuner wrote the
                 // last finished step's checkpoint in the output folder.
                 console.Clear();
                 if (writes)
@@ -1479,7 +1479,7 @@ internal sealed class TuneTool(ToolConsole console)
             Device = device, Int8 = int8, BFloat16 = bf16, Int4 = int4, MaxPositions = context, MergeAdapter = merge ? adapterFolder : null,
             WeightPlacement = training ? offload ? Idrak.Models.Abstractions.WeightPlacements.Stream : Idrak.Models.Abstractions.WeightPlacements.AllOnDevice : null,
             DeviceLayers = training ? null : Idrak.Models.Abstractions.WeightPlacements.ParseDeviceLayers(deviceLayers, "--device-layers"),
-            // Training moves no expert between memories: every expert stays resident (plan 37, R1).
+            // Training moves no expert between memories: every expert stays resident.
             ExpertPlacement = training ? Idrak.Models.Abstractions.ExpertPlacements.Resident : moeExperts,
             ElementType = dtype,
             ElementTypeSource = "--dtype",
@@ -1489,7 +1489,7 @@ internal sealed class TuneTool(ToolConsole console)
                        + $"vocabulary {model.Spec.Vocabulary}, context {model.MaxPositions}");
         foreach (var type in model.DeviceElementTypes)
         {
-            _out.WriteLine($"  {type}");                              // the type per device and how it was chosen (plan 37, T2)
+            _out.WriteLine($"  {type}");                              // the type per device and how it was chosen
         }
 
         foreach (var note in model.Notes)

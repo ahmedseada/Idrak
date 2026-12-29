@@ -17,7 +17,7 @@ using Device = Idrak.Abstraction.Device;
 
 namespace Idrak.Maui.Tests;
 
-// The Speak lab and the app's speaker (plan 34, M6) on the CPU: a playback registered in AudioPlaybacks recording what it
+// The Speak lab and the app's speaker on the CPU: a playback registered in AudioPlaybacks recording what it
 // is given, a scripted synthesizer kept in the model service's "synthesis" host, a store of model folders written here;
 // the espeak-ng reason through the library's TextNeeds; and the repository's tiny-vits end to end through the VITS family.
 internal static partial class MauiTests

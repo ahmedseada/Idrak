@@ -9,7 +9,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// What the dashboard's set-up endpoints answer (plan 23, phase C9), as JSON: this machine's facts, the topology builder's
+/// What the dashboard's set-up endpoints answer, as JSON: this machine's facts, the topology builder's
 /// questions (the same <see cref="TopologyBuilder"/> <c>idrak cluster init</c> asks), a topology from the builder's answers,
 /// and a topology's inspection (<see cref="TopologyInspection"/>: links, every pair, the predicted all-reduce per algorithm
 /// and per phase). Pure functions of their inputs, so the tests call them as the endpoints do.

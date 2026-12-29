@@ -10,7 +10,7 @@ using Idrak.Gpu.Hip;
 using Idrak.PluginTests;
 using Idrak.Tests.Gcn;
 
-// A plug-in's own GCN kernels (GcnKernel, plan 35 G7b), as CudaKernel runs a plug-in's PTX: the arguments read from the
+// A plug-in's own GCN kernels (GcnKernel), as CudaKernel runs a plug-in's PTX: the arguments read from the
 // text's .arg lines and every launch checked against them (count, kinds, names in the refusals), the declared block,
 // text refused with its line and column, assembled for every gfx9 processor, cached under a key of its own; run in the
 // GCN interpreter against the CPU (the documentation's example and the outside plug-in's two kernels), and on HIP

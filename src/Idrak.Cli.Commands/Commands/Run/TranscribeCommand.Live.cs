@@ -11,7 +11,7 @@ using Idrak.Cli.Shared;
 
 namespace Idrak.Cli.Commands.Run;
 
-// idrak transcribe --live (plan 30): the library's LiveTranscriber over a microphone (AudioCaptures), standard input
+// idrak transcribe --live: the library's LiveTranscriber over a microphone (AudioCaptures), standard input
 // (PcmStreamInput) or a file streamed in blocks; the live line shows the open segment, each finished one is printed.
 internal sealed partial class TranscribeCommand
 {

@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// Which scale each value of a weight stored with scales takes (plan 37, Q0): over the stored [rows, columns] matrix (rows
+/// Which scale each value of a weight stored with scales takes: over the stored [rows, columns] matrix (rows
 /// the outputs), value (r, c) takes scale (r / <see cref="BlockRows"/>) · <see cref="ScaleColumns"/> + c /
 /// <see cref="BlockColumns"/>. One scale for the tensor is one block of every row and column; one per row a block of one
 /// row and every column. The default (all 0) is a weight with no scales.

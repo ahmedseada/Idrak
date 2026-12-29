@@ -6,7 +6,7 @@ using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
 
-// IHostStaging on HIP, as CUDA's (plan 35, HIP parity): page-locked buffers (hipHostMalloc) copied with hipMemcpyAsync on
+// IHostStaging on HIP, as CUDA's: page-locked buffers (hipHostMalloc) copied with hipMemcpyAsync on
 // the work stream, so each copy runs after the work queued before it (a gradient's download after the backward pass that
 // wrote it, a weight's upload before the next forward pass reads it) while the host carries on. One event per slot marks
 // its last copy. A runtime without pinned memory or events gives no staging (null), and the callers copy as they do
@@ -21,7 +21,7 @@ internal sealed unsafe partial class HipBackend
             ? new HostStaging(this, slots, slotFloats)
             : null;
 
-    // Straight to the offset (a gradient piece of a parameter cut across buckets, plan 23 C8b, as CUDA's).
+    // Straight to the offset (a gradient piece of a parameter cut across buckets, as CUDA's).
     public override void UploadRange(ReadOnlySpan<float> source, Storage destination, int offset)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -85,7 +85,7 @@ internal sealed unsafe partial class HipBackend
 
         public void Download(Storage source, int offset, int slot, int floats) => Download(source, offset, slot, 0, floats);
 
-        // Any place in the slot: a gradient bucket's pieces queued into one slot (plan 23, phase C6).
+        // Any place in the slot: a gradient bucket's pieces queued into one slot.
         public void Download(Storage source, int offset, int slot, int slotOffset, int floats)
         {
             if ((uint)slotOffset > (uint)SlotFloats || floats > SlotFloats - slotOffset)

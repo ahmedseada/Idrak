@@ -22,7 +22,7 @@ The package depends on `Idrak.Abstraction` only and is built on its public devic
 |--------|--------------|-------|
 | CUDA (`cuda:N`) | The NVIDIA driver API directly; PTX kernels generated in C#; bfloat16 and FP8 tensor cores, flash attention, CUDA graphs, memory offloading | An NVIDIA display driver (`nvcuda.dll`, `libcuda.so.1`) |
 | Vulkan (`vulkan:N`) | SPIR-V kernels generated in C# for NVIDIA, AMD, Intel and phone GPUs; fused decoding, recorded graphs, cooperative matrices; widths and splits measured on the device | A Vulkan 1.1+ driver |
-| HIP (`hip:N`) | The HIP runtime's memory and copies; Idrak's own GCN kernels as they land (plan 35), the rest through host fallbacks | The AMD graphics driver (Windows) or ROCm's runtime (Linux); no SDK |
+| HIP (`hip:N`) | The HIP runtime's memory and copies; Idrak's own GCN kernels as they land, the rest through host fallbacks | The AMD graphics driver (Windows) or ROCm's runtime (Linux); no SDK |
 
 Every operation a device has no kernel for falls back to the CPU device of `Idrak.Abstraction`, so a model runs on any
 of them unchanged. Kernel choices come from what each device reports or from measurements on it, stored per device and

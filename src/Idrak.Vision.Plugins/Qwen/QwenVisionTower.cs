@@ -144,7 +144,7 @@ public sealed class QwenVisionTower : Module
         return x;
     }
 
-    // A row order as the library's integer indices (Tensor.Indices: the device's index type, plan 37 T1b), so the gather
+    // A row order as the library's integer indices (Tensor.Indices: the device's index type), so the gather
     // takes no conversion.
     private static Tensor RowIndices(float[] rows, Device device)
     {

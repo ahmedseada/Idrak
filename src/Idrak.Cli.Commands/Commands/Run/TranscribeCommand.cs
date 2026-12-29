@@ -12,7 +12,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Run;
 
 /// <summary>
-/// <c>idrak transcribe MODEL AUDIO...</c> (plan 21, S7): speech to text through the model's registered family
+/// <c>idrak transcribe MODEL AUDIO...</c>: speech to text through the model's registered family
 /// (<see cref="SpeechModels"/>), one <see cref="ISpeechRecognizer.Transcribe"/> per file in the order given, as text,
 /// JSON, SRT or WebVTT.
 /// </summary>

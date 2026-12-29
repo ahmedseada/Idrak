@@ -9,7 +9,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster init</c> (plan 23): builds a topology file one question at a time, each with what it means and a
+/// <c>idrak cluster init</c>: builds a topology file one question at a time, each with what it means and a
 /// suggestion from the device or adapter it concerns on this machine; with <c>--yes</c> the options and the suggestions
 /// answer instead.
 /// </summary>

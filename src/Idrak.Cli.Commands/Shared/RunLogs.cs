@@ -11,7 +11,7 @@ using Idrak.Training.Abstractions;
 
 namespace Idrak.Cli.Shared;
 
-/// <summary>One step's network share in a cluster run's log (plan 23, C8).</summary>
+/// <summary>One step's network share in a cluster run's log.</summary>
 /// <param name="Step">The step.</param>
 /// <param name="Share">The share of the step spent waiting on the network (0 to 1), or null when the step's time is not known.</param>
 /// <param name="NetworkMs">The network time the step's synchronisation took.</param>
@@ -51,7 +51,7 @@ internal sealed class RunLog
     public DateTimeOffset? Time { get; init; }
 
     /// <summary>
-    /// The share of each step spent on the network, in step order, from a cluster run's log (plan 23, C8): rank 0's
+    /// The share of each step spent on the network, in step order, from a cluster run's log: rank 0's
     /// gradient synchronisation (the network time the step waited for after its backward pass, over the step's time) or a
     /// pipeline's first stage (its time blocked on the other stages over its step); empty for a run of one process.
     /// </summary>

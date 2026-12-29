@@ -5,7 +5,7 @@ using System.Diagnostics;
 
 namespace Idrak.Networking.Training;
 
-/// <summary>The "control-file" run steering (Plan 27, R11), registered in <see cref="RunSteerings"/>.</summary>
+/// <summary>The "control-file" run steering, registered in <see cref="RunSteerings"/>.</summary>
 internal sealed class ControlFileSteeringProvider : IRunSteeringProvider
 {
     public string Name => "control-file";
@@ -17,8 +17,8 @@ internal sealed class ControlFileSteeringProvider : IRunSteeringProvider
 }
 
 /// <summary>
-/// A run steered through a launcher's control file (<see cref="ClusterControlFile"/>, plan 23 C9) at its trainer's boundaries
-/// (Plan 27, R11). On a cluster rank 0 reads the file at each boundary and broadcasts what it says (one value), so every rank
+/// A run steered through a launcher's control file (<see cref="ClusterControlFile"/>) at its trainer's boundaries.
+/// On a cluster rank 0 reads the file at each boundary and broadcasts what it says (one value), so every rank
 /// goes on, waits (rank 0 reading again every <see cref="SimulationOptions.ControlPoll"/> and broadcasting again, so no wait
 /// reaches the collectives' timeout) or stops at this same boundary; rank 0 reports in the state file beside it ("paused N",
 /// "running N", "stopped N"). The loop is the one a group of processes' gradient synchronisation runs as it begins a step

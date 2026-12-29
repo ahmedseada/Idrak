@@ -11,7 +11,7 @@ using Idrak.Gpu.Hip;
 using Idrak.Gpu.Vulkan;
 using Idrak.Models;
 
-// The library inside an app (plan 34, M0): one cache folder every cache reads when it first needs a path (an app sets
+// The library inside an app: one cache folder every cache reads when it first needs a path (an app sets
 // its own storage at start-up), never a relative path; progress drawn without a console window; Vulkan's available
 // memory within the driver's memory budget where the device reports one; a lost device that names its work.
 internal abstract partial class Tests

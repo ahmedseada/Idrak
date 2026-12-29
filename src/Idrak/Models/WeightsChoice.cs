@@ -172,7 +172,7 @@ public static class AutoWeights
 
     /// <summary>
     /// What an expert placement is asked for <paramref name="spec"/>'s experts loaded as <paramref name="format"/> on
-    /// <paramref name="device"/> (<see cref="ExpertPlacementRequest"/>, plan 37 R1), counted from the spec before any weight
+    /// <paramref name="device"/> (<see cref="ExpertPlacementRequest"/>), counted from the spec before any weight
     /// is read:
     /// - one expert's projections in the format's bytes a weight (as <see cref="PlacementRequest"/> counts them);
     /// - everything else the run holds on the device: the other weights, every layer's float32 key/value cache for

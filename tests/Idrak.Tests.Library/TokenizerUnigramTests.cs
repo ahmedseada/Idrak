@@ -10,7 +10,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 24, phase T1: the Unigram model, against the fixtures' references (data/tokenizers/README.md): tokenizers for each
+// The Unigram model, against the fixtures' references (data/tokenizers/README.md): tokenizers for each
 // tokenizer.json, sentencepiece for each tokenizer.model.
 internal abstract partial class Tests
 {

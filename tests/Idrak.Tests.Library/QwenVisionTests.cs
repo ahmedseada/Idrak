@@ -10,7 +10,7 @@ using Idrak.Text;
 using Idrak.Text.Generation;
 using Idrak.Vision.Plugins.Qwen;
 
-// Plan 16: Qwen-VL as a plug-in (Idrak.Vision.Plugins.Qwen) on the library's multi-axis rotary positions, checked against
+// Qwen-VL as a plug-in (Idrak.Vision.Plugins.Qwen) on the library's multi-axis rotary positions, checked against
 // transformers 5.19's outputs for tiny random Qwen2.5-VL and Qwen2-VL checkpoints (tools/vlm/make_tiny_qwen_vl.py,
 // tests/Idrak.Tests/data/vlm-qwen).
 internal abstract partial class Tests

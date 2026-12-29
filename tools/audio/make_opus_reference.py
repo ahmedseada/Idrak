@@ -1,4 +1,4 @@
-"""The reference for the Opus plug-in (plan 32, phase O0): xiph's libopus built from its C source, a C harness
+"""The reference for the Opus plug-in: xiph's libopus built from its C source, a C harness
 (tools/audio/opus_reference.c) that encodes generated signals into Ogg Opus files with libopus' own encoder and decodes
 them with libopus' decoder, and the fixtures, their decoded samples and a manifest of what a decoder must give.
 
@@ -15,7 +15,7 @@ compare), each with -O2 -ffp-contract=off (no fused multiply-adds) and OPUS_DISA
 paths and no run-time CPU detection: plain C, the same arithmetic in the same order on every machine); DRED, OSCE,
 deep PLC, QEXT and custom modes stay off (their defaults), so the decoder is RFC 6716's with RFC 8251's fixes.
 
-The plug-in decodes SILK only (speech; plan 32's scope), so the fixtures are SILK in every bandwidth, frame size,
+The plug-in decodes SILK only (speech), so the fixtures are SILK in every bandwidth, frame size,
 packet code and channel layout, with one short CELT-only and one short hybrid file for its refusal.
 
 Writes, into the folder (see the README's opus/ row and opus.json's "conventions"):
@@ -245,7 +245,7 @@ def F(name, seconds, source, seed, decode=(48000,), extra=(), **settings):
 
 # settings: the harness' config keys (rate, channels, family, application, frame, bitrate, vbr, cvbr, complexity, dtx,
 # fec, loss, gain, bandwidth, mode, signal, max_page, page_ms, force_channels); "changes": [(seconds, key, value)].
-# The decoder reads SILK only (plan 32's scope): every SILK variant at length, and one short CELT-only and one short
+# The decoder reads SILK only: every SILK variant at length, and one short CELT-only and one short
 # hybrid file for its refusal.
 FIXTURES = [
     F("silk-nb-10ms-mono", 1.0, "speech", 1, (48000, 8000), rate=8000, application="voip", mode="silk", bandwidth="nb", frame=10, bitrate=8000),

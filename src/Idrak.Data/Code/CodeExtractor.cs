@@ -37,7 +37,7 @@ public sealed record CodeExtraction(string Output, string ManifestPath, JsonObje
 }
 
 /// <summary>
-/// Turns a repository or project into data (plan 36, <c>idrak data code</c>): it walks the source once (rule 72; files are
+/// Turns a repository or project into data (<c>idrak data code</c>): it walks the source once (rule 72; files are
 /// told apart by their bytes, rule 74), runs the chosen task families (<see cref="TaskFamilies"/>) whose languages match the
 /// files', writes their rows through the row filters (<see cref="RowFilters"/>) and their drafts as task folders, and writes
 /// <c>manifest.json</c>: the families, the counts asked, kept and rejected with the reasons, and the time.
@@ -290,7 +290,7 @@ public sealed class CodeExtractor(CodeExtractorOptions? options = null)
                 ["unproven"] = Sum(reports, "drafts", "unproven"),
                 ["rejected"] = reports.Sum(r => ((JsonObject?)r!["drafts"]!["rejected"])?.Sum(p => (long?)p.Value ?? 0) ?? 0),
             },
-            ["splits"] = "not made in this run: group splits and the leakage check are plan 36's G2 (the split settings are recorded above)",
+            ["splits"] = "not made in this run: group splits and the leakage check are not built yet (the split settings are recorded above)",
         };
         string manifestPath = Path.Combine(output, "manifest.json");
         await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n", cancellationToken).ConfigureAwait(false);

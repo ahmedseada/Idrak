@@ -18,7 +18,7 @@ namespace Idrak.Cli.Commands.Measure;
 /// <summary>
 /// <c>idrak profile MODEL</c>: where one decoding step's time goes: each top-level layer timed with the device drained
 /// around it, the operations and inner layers from telemetry, and on devices that time kernels, each kernel's time. With
-/// <c>--cluster FILE</c> (plan 23, phase C8) the model runs as a pipeline over a simulated cluster of the topology, one
+/// <c>--cluster FILE</c> the model runs as a pipeline over a simulated cluster of the topology, one
 /// stage a rank, and a token's hops between the stages are the rows: each hop's bytes, wall time here and time on the
 /// virtual clock.
 /// </summary>

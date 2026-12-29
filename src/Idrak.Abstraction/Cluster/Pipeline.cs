@@ -49,7 +49,7 @@ public readonly record struct PipelineStageRange(int Stage, int Start, int End, 
 public sealed record PipelineModule(string Name, IReadOnlyList<int> Tensors);
 
 /// <summary>
-/// Which ranks are which stage (plan 23, phase C7): <see cref="Stages"/> stages of <see cref="Replicas"/> ranks each, stage
+/// Which ranks are which stage: <see cref="Stages"/> stages of <see cref="Replicas"/> ranks each, stage
 /// by stage in rank order (ranks 0 to R-1 stage 0, and so on), so a stage's replicas sit together (on one node where the
 /// topology lists its ranks so) and reduce their gradients there, while only activations cross between stages. Replica r of
 /// every stage is one pipeline; with one replica the pipeline is the whole group.
@@ -101,10 +101,10 @@ public readonly record struct PipelineLayout(int WorldSize, int Stages)
 }
 
 /// <summary>
-/// How a model is cut into pipeline stages (plan 23, phase C7): its top-level modules (embeddings first, the output head
+/// How a model is cut into pipeline stages: its top-level modules (embeddings first, the output head
 /// last) in contiguous ranges, every module in exactly one stage, each stage at least one module. The cut balances the
 /// bytes of the tensors each stage holds (a tied head's table counted in the stage that reads it), equal by default or in
-/// proportion to each stage's memory (measured as the ranks joined, plan 37 N2, or declared by the topology), or follows
+/// proportion to each stage's memory (measured as the ranks joined, or declared by the topology), or follows
 /// what the user set (<see cref="ClusterOptions.PipelineCuts"/>, <see cref="ClusterOptions.PipelineStageLayers"/>). The
 /// same sizes give the same plan on every rank.
 /// </summary>
@@ -464,8 +464,8 @@ public enum PipelineWorkKind
 public readonly record struct PipelineWork(PipelineWorkKind Kind, int MicroBatch);
 
 /// <summary>
-/// The order in which a pipeline stage runs its micro-batches' forward and backward passes in a training step (plan 23,
-/// phase C7): every stage of a pipeline runs the same schedule, so the order is fixed by the stage, the stage count and the
+/// The order in which a pipeline stage runs its micro-batches' forward and backward passes in a training step:
+/// every stage of a pipeline runs the same schedule, so the order is fixed by the stage, the stage count and the
 /// micro-batches alone, and the messages between stages always meet. Registered by name in <see cref="PipelineSchedules"/>.
 /// </summary>
 public interface IPipelineSchedule
@@ -493,7 +493,7 @@ public interface IPipelineSchedule
 }
 
 /// <summary>
-/// The pipeline schedules, by name (plan 23, phase C7). Idrak.Network registers "gpipe" (every micro-batch's forward, then
+/// The pipeline schedules, by name. Idrak.Network registers "gpipe" (every micro-batch's forward, then
 /// every backward in reverse); none is built into Idrak.Abstraction. <see cref="ClusterOptions.Schedule"/> names the one a run uses.
 /// </summary>
 public static class PipelineSchedules
@@ -541,7 +541,7 @@ public static class PipelineSchedules
 }
 
 /// <summary>
-/// Groups of some of a cluster's ranks (plan 23, phase C7): a pipeline stage's data-parallel replicas reduce their
+/// Groups of some of a cluster's ranks: a pipeline stage's data-parallel replicas reduce their
 /// gradients over a group of their own, through the transport the whole cluster connected.
 /// </summary>
 public static class ClusterGroups

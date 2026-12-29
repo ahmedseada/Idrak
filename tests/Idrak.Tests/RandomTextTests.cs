@@ -7,7 +7,7 @@ using Idrak.Abstraction.Data;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 18: random text in a language for drawing training pages when there is no text to draw (idrak data text).
+// Random text in a language for drawing training pages when there is no text to draw (idrak data text).
 internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] RandomTextGroup =

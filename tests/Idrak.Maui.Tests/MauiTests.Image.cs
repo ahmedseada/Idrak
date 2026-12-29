@@ -10,7 +10,7 @@ using Microsoft.Maui.Media;
 
 namespace Idrak.Maui.Tests;
 
-// The Image lab (plan 34, M6) on the CPU: photos made here with the library's encoders (and the repository's EXIF
+// The Image lab on the CPU: photos made here with the library's encoders (and the repository's EXIF
 // fixture), a codec and a transform registered over the library's to count what runs, a media picker standing in for
 // the camera and the gallery.
 internal static partial class MauiTests

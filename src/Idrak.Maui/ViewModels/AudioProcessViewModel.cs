@@ -99,7 +99,7 @@ public sealed class ProcessorChip
 }
 
 /// <summary>
-/// The Audio process page (plan 34, M6): a recording from the microphone (the permission asked first; the capture
+/// The Audio process page: a recording from the microphone (the permission asked first; the capture
 /// <see cref="AudioCaptures.ForThisMachine"/> picks, aaudio on Android) or a file decoded by the library's own codecs
 /// (<see cref="AudioCodecs"/>), run through a pipeline written as the library's text (<see cref="AudioPipeline"/>, the
 /// registered processors as chips that append a step, checked as it is written), played before and after on the speaker

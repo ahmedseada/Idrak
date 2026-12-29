@@ -94,7 +94,7 @@ public sealed record OnPolicyDistillationProgress(int Step, int Steps, float Los
 /// the data's own answers instead. Only the assistant's tokens train. Beside a reward, the same term is a
 /// <see cref="LanguageModelPolicy"/>'s <see cref="LanguageModelPolicyOptions.TeacherWeight"/>.
 /// <para>
-/// <b>On a cluster</b> (Plan 27, R10: a session opened with <see cref="FineTuningOptions.Cluster"/>, one distiller per rank
+/// <b>On a cluster</b> (a session opened with <see cref="FineTuningOptions.Cluster"/>, one distiller per rank
 /// with the same data and settings): each step's prompts are cut into shards by R3b's rule
 /// (<see cref="OnPolicyDistillationOptions.Shards"/>, <see cref="OnPolicyDistillationOptions.Spread"/>), each rank samples
 /// (and encodes the data's answers of) its shards' prompts only, the sequences are exchanged so every rank holds the

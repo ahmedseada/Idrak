@@ -7,7 +7,7 @@ using Idrak.Abstraction.Operations;
 namespace Idrak.Generation;
 
 /// <summary>
-/// Token ids as a model's input (plan 37, T1b): the generators' prompt, window and step tensors and the training batches'
+/// Token ids as a model's input: the generators' prompt, window and step tensors and the training batches'
 /// inputs, made by the ids factory (<see cref="Tensor.Ids(ReadOnlySpan{int}, ReadOnlySpan{int}, ElementType?, Device?)"/>).
 /// Their type is the run's id setting when one is given (--id-dtype, <see cref="ElementTypes.IdEnvironmentVariable"/>:
 /// <see cref="ElementTypes.ChooseIds"/>, auto the smallest that holds them), else the type the device's embedding gather

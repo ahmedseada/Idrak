@@ -32,7 +32,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
-  <!-- idrak cluster ui: the dashboard's page, one self-contained file served as it is (plan 23, phase C9). -->
+  <!-- idrak cluster ui: the dashboard's page, one self-contained file served as it is. -->
   <ItemGroup>
     <EmbeddedResource Include="Commands\Cluster\Dashboard\dashboard.html" LogicalName="Dashboard/dashboard.html" WithCulture="false" />
   </ItemGroup>

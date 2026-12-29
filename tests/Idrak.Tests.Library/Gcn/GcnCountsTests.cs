@@ -8,7 +8,7 @@ using Idrak.Tests.Gcn;
 using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 using Variant = Idrak.Gpu.Hip.GcnKernels.PackedGemvVariant;
 
-// The interpreter's counts of the kernels plan 35's G6b made faster (rules 80-83): the instructions the waves executed,
+// The interpreter's counts of the kernels made faster (rules 80-83): the instructions the waves executed,
 // and of them the vector and scalar memory instructions, the LDS instructions, the waits and the barriers, per element of
 // the work, and the launches, printed so a change's evidence can be read where no device is (the device's own timing is
 // --bench-hip's). The work is the same for both forms of a change, so the lines compare directly.
@@ -104,7 +104,7 @@ internal abstract partial class Tests
     // The causal attention forward pass the backward passes above start from (row r of a head over positions 0..r): the
     // output and each row's log-sum-exp, in one order, from IEEE float arithmetic and the interpreter's own 2^x and log2
     // (GcnFloat), so the inputs, and the outputs pinned below, are the same bits on every machine (rule 70). The CPU
-    // backend's forward pass (its own exp, log and fixed lanes since plan 37, P0: one result on every CPU too) is not used
+    // backend's forward pass (its own exp, log and fixed lanes: one result on every CPU too) is not used
     // here, so these pinned bits follow the interpreter's arithmetic alone.
     private static float[][] CausalForward(float[] q, float[] k, float[] v, int heads, int steps, int dim, float scale)
     {

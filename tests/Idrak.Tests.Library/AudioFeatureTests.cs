@@ -8,7 +8,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 21, phase S2: resampling, the short-time Fourier transform and log-mel features against torchaudio's and
+// Resampling, the short-time Fourier transform and log-mel features against torchaudio's and
 // transformers' (tests/Idrak.Tests/data/audio: resample/, features/).
 internal abstract partial class Tests
 {

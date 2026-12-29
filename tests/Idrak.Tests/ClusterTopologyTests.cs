@@ -7,7 +7,7 @@ using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Testing;
 using Idrak.Cluster;
 
-// Plan 23, phase C3: the hierarchical collective and its predicted win on a two-level topology, the transport selector
+// The hierarchical collective and its predicted win on a two-level topology, the transport selector
 // across mixed pipes, the seeded faults (slow worker, dropped worker, link loss, partition, late join) with their
 // telemetry, the event log and replay.
 internal abstract partial class DesktopTests : Tests

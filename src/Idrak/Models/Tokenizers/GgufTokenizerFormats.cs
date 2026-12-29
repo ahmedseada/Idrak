@@ -8,7 +8,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// The built-in GGUF tokenizer converters (<see cref="GgufTokenizers"/>; plan 24, T3), by <c>tokenizer.ggml.model</c>:
+/// The built-in GGUF tokenizer converters (<see cref="GgufTokenizers"/>), by <c>tokenizer.ggml.model</c>:
 /// "gpt2" (byte-level BPE), "llama" and "t5" (a SentencePiece BPE or Unigram model: the GGUF's fields are written back as
 /// the SentencePiece ModelProto they came from and read as a tokenizer.model is, so both files of a model give the same
 /// tokenizer), and "bert" (WordPiece: llama.cpp stores word-initial pieces with ▁ and continuations bare, turned back here).

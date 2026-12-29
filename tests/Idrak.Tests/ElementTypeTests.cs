@@ -9,7 +9,7 @@ using Idrak.Generation;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 
-// Plan 37, T0 and T1: element and block types as registered data, their conversions, the dispatcher's counted conversion
+// Element and block types as registered data, their conversions, the dispatcher's counted conversion
 // for an operation whose kernel takes another index type, the run's element type choice, and integer indices exact past
 // 2^24 (embeddings, one-hot, scatter, top-k).
 internal abstract partial class DesktopTests : Tests
@@ -348,7 +348,7 @@ internal abstract partial class DesktopTests : Tests
             "the CPU reads int32 indices; a device that says nothing float32");
     }
 
-    // Plan 37, T1b: a decoder that reads a position table by each step's positions (GPT-2's learned positions, and the
+    // A decoder that reads a position table by each step's positions (GPT-2's learned positions, and the
     // tiny model's position encoding), generating on `device`: no conversion counted, the same tokens with and without
     // the cache, and the cached lookup (the context's positions in the index type) equal to the float positions' through
     // the dispatcher's conversion, bit for bit: a prompt of several positions, then single steps.

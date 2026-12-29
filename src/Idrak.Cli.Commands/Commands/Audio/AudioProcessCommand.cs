@@ -11,7 +11,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands;
 
 /// <summary>
-/// <c>idrak audio process IN -o OUT --pipeline P</c> (plan 31, P4): a sound file decoded by the registered codecs, run
+/// <c>idrak audio process IN -o OUT --pipeline P</c>: a sound file decoded by the registered codecs, run
 /// through an audio pipeline (<see cref="AudioPipeline"/>) and written by the encoder of the output's extension, to hear
 /// what a pipeline does; it prints the steps that ran, the sound's length and the real-time factor. With
 /// <c>--block-seconds</c> the sound goes through the pipeline's stage block by block, as live sound does.

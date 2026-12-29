@@ -4,7 +4,7 @@
 using System.Text.Json.Nodes;
 using Idrak.Abstraction.Data;
 
-// Plan 18, phase 2: text shaping, checked glyph for glyph against HarfBuzz 14 (uharfbuzz) on fixed strings in Arabic,
+// Text shaping, checked glyph for glyph against HarfBuzz 14 (uharfbuzz) on fixed strings in Arabic,
 // Persian, Hebrew, Latin, Greek and Cyrillic (tools/fonts/make_font_references.py, tests/Idrak.Tests/data/fonts/shaping.json).
 internal abstract partial class Tests
 {

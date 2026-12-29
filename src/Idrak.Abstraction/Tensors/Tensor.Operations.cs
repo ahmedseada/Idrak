@@ -145,7 +145,7 @@ public sealed partial class Tensor
         if (_pending)
         {
             // A reshape keeps the row-major order, so the reshape of a view is a view too: of strides where they express the
-            // new shape, else of the view's own layout, read in its order (plan 37, V1b; nothing is copied either way).
+            // new shape, else of the view's own layout, read in its order (nothing is copied either way).
             var layout = _layout!;
             y = View(layout.Reshape(resolved) ?? layout, resolved);
         }
@@ -175,7 +175,7 @@ public sealed partial class Tensor
         ThrowIfDisposed();
         long start = Telemetry.Start(TelemetryLevel.Operations);
         var y = Empty(_shape, Device);
-        var xs = ReadStorage(out var scratch);                         // a view read as it is (plan 37, V1)
+        var xs = ReadStorage(out var scratch);                         // a view read as it is
         try
         {
             Backend.Unary(op, xs, y.Storage, Size);

@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Text.Abstractions;
 
 /// <summary>
-/// Random text in one language, a line at a time, for drawing training pages when there is no text to draw (plan 18):
+/// Random text in one language, a line at a time, for drawing training pages when there is no text to draw:
 /// the words, word shapes, numbers and punctuation a reader of that language meets, not meaningful sentences. Register
 /// one with <see cref="RandomTextSources.Register"/>; <see cref="PooledTextSource"/> is one made from word pools.
 /// </summary>

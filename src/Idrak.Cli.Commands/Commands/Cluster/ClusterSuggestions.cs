@@ -9,7 +9,7 @@ using Idrak.Diagnostics;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// Shows each setting the library suggests while a command runs (plan 23, decision 4: the "cluster" advisor's, and any
+/// Shows each setting the library suggests while a command runs (the "cluster" advisor's, and any
 /// other advisor's), once, as a line above the progress line: the progress lines drawn on <paramref name="progress"/> are
 /// taken off the screen first and drawn again by their next report. Subscribing it is also what turns the cluster
 /// advisor's measurement on (unset <c>IDRAK_CLUSTER_SUGGEST</c> measures while someone listens).

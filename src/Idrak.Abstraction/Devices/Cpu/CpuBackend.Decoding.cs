@@ -311,7 +311,7 @@ internal sealed partial class CpuBackend
         int rowStride, int rowOffset, float temperature, int topK, float topP, float minP, uint seed)
     {
         float[] lv = D(logits), sv = D(stats);
-        var iv = I(ids);                                                    // int32 token ids (plan 37, T1)
+        var iv = I(ids);                                                    // int32 token ids
         uint stepNumber = (uint)D(step)[0];
         float[] e = ArrayPool<float>.Shared.Rent(vocabulary);
         float[] top = ArrayPool<float>.Shared.Rent(Math.Max(1, Math.Min(topK, vocabulary)));

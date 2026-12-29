@@ -11,7 +11,7 @@ using Idrak.Reinforcement;
 using Idrak.Text;
 using Idrak.Text.Reinforcement;
 
-// Plan 27, R3b: rollouts on a cluster. The language-model policy on a fine-tuning session opened with a cluster spreads a
+// Rollouts on a cluster. The language-model policy on a fine-tuning session opened with a cluster spreads a
 // rollout's episodes over the ranks (R2's collector cuts it into shards, each rank plays its shards' episodes and the policy
 // gathers every rank's in rank order), so a seeded run replays on 1, 2 and 4 ranks. Every cluster here is an in-process one
 // (Idrak.Cluster, a thread per rank on devices carved from the device under test, the "sim" transport): no child process.

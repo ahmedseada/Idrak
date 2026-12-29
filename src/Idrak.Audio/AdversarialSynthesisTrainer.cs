@@ -8,7 +8,7 @@ using Idrak.Optimizers;
 namespace Idrak.Audio;
 
 /// <summary>
-/// Trains a synthesizer against discriminators (<see cref="IAdversarialSpeechSynthesizer"/>, plan 21 S9 route C: a VITS
+/// Trains a synthesizer against discriminators (<see cref="IAdversarialSpeechSynthesizer"/>: a VITS
 /// checkpoint fine-tuned on 30 to 60 minutes of one person) on transcribed speech, in the speech trainer's loop
 /// (<see cref="SpeechTrainer"/>: the same batches by length, the training rows read ahead and cached, micro-batches halved
 /// when the device runs out of memory, <c>checkpoint-STEP</c> folders resumed bit for bit on the CPU). Each step is

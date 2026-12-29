@@ -5,7 +5,7 @@ using Idrak.Abstraction.Devices.Cpu;
 
 namespace Idrak.Abstraction.Devices;
 
-// Weights kept in their file's format (plan 37, Q0): the product of a weight stored as a registered element type (a GGUF
+// Weights kept in their file's format: the product of a weight stored as a registered element type (a GGUF
 // block format, float8 or int8 codes with scales) expanded a tile at a time inside the kernel, and the whole matrix
 // expanded to float32. A device that runs them with kernels of its own says which types in its capabilities
 // (BackendCapabilities.StoresAnyFormat, StoredFormats); a load expands weights of other types at load for it, so the host

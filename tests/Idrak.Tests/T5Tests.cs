@@ -15,7 +15,7 @@ using Idrak.Text.Inference;
 using Idrak.Text.Plugins;
 using Idrak.Text.Plugins.T5;
 
-// Plan 26, phase P10: the generic pieces T5 needed (the "bucketed" position bias, RMS norms and a feed-forward block in
+// The generic pieces T5 needed (the "bucketed" position bias, RMS norms and a feed-forward block in
 // TransformerEncoderLayer, the beam setting of encoder-decoder generation, run and the engine's "seq2seq" kind) and the T5
 // plug-in (Idrak.Text.Plugins.T5) against transformers' outputs for two tiny random T5 models (tools/t5/make_tiny_t5.py,
 // tests/Idrak.Tests/data/plugins/t5): v1.0 (ReLU, tied head, the output scaled) and v1.1 (gated GELU, its own head).

@@ -9,7 +9,7 @@ using Idrak.Cli;
 using Idrak.Cli.Commands.Run;
 using Idrak.Cli.Shared;
 
-// Plan 31, P4: the audio pipeline on the command line, run in-process on the fixture's sound as the audio CLI tests do:
+// The audio pipeline on the command line, run in-process on the fixture's sound as the audio CLI tests do:
 // idrak audio processors and audio process, transcribe --audio-clean (files and --live), --clean taking a pipeline in
 // data audio (the old stage names keeping their files), and SpeechTrainingOptions.Processing through JSON, checkpoints
 // and the feature cache.

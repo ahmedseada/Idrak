@@ -14,7 +14,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Generation;
 
-// Images on the command line (plan 11, phase 7): run --image and chat --image / /image with the tiny Gemma 3 of phase 0
+// Images on the command line: run --image and chat --image / /image with the tiny Gemma 3 of phase 0
 // give transformers' greedy tokens through the CLI's own path (the real encoder, and phase 0's features fed in);
 // --grayscale reads the pixels Pillow's convert("L") gives; EXIF orientations turn images as exif_transpose does; the
 // chat template's image parts expand to the processor's ids; a text-only model refuses images.

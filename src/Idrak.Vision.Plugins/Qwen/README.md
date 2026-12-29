@@ -1,7 +1,7 @@
 # Idrak.Vision.Plugins.Qwen: the Qwen-VL families as a plug-in
 
 Qwen2.5-VL (`Qwen2_5_VLForConditionalGeneration`) and Qwen2-VL (`Qwen2VLForConditionalGeneration`) as one registration
-each of Idrak's vision-language contracts, outside the library ([plans/done/16-qwen-vl.md](../../../plans/done/16-qwen-vl.md)), in
+each of Idrak's vision-language contracts, outside the library, in
 the package Idrak.Vision.Plugins. `QwenVisionPlugin.Register()` (or `VisionPlugins.RegisterAll()`) adds, for both, the
 vision part (`VisionFamilies`) and the text decoder (`PretrainedArchitectures`); without it a Qwen-VL checkpoint is not
 registered.
@@ -46,5 +46,5 @@ rotary offsets after the prompt (recorded decode steps stay valid), the same in 
 through `TrainingImage`), and fixed rotary buffers for recorded training passes. Vulkan and HIP run all of it through
 the same operations.
 
-Left: the speed and memory of a real page on the owner's card (plan 16, step 7) and the CER comparison against
+Left: the speed and memory of a real page on the owner's card and the CER comparison against
 bakrianoo's model (step 9).

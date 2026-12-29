@@ -48,7 +48,7 @@ internal sealed unsafe partial class CudaBackend
 
         public void Download(Storage source, int offset, int slot, int floats) => Download(source, offset, slot, 0, floats);
 
-        // Any place in the slot: a gradient bucket's pieces queued into one slot (plan 23, phase C6).
+        // Any place in the slot: a gradient bucket's pieces queued into one slot.
         public void Download(Storage source, int offset, int slot, int slotOffset, int floats)
         {
             if ((uint)slotOffset > (uint)SlotFloats || floats > SlotFloats - slotOffset)

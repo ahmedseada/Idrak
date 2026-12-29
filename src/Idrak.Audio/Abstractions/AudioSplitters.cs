@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 namespace Idrak.Audio.Abstractions;
 
 /// <summary>
-/// How a recording is cut into pieces (<see cref="IAudioSplitter"/>, plan 21, S7: <c>idrak data audio --split</c>).
+/// How a recording is cut into pieces (<see cref="IAudioSplitter"/>: <c>idrak data audio --split</c>).
 /// Every value is a setting; a splitter reads the ones it uses.
 /// </summary>
 public sealed record AudioSplitOptions

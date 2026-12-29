@@ -7,7 +7,7 @@ namespace Idrak.Audio;
 // cascaded sections, FilterDesign.Butterworth) run over each channel in order, in double, its memory kept between blocks
 // (BiquadStage); the DC offset and the rumble below the cutoff go, the voice above it is untouched in level. The filter
 // starts settled on the first sample's level (no step at the start). A cutoff of 0 leaves the sound as it is. Order 2
-// gives the samples of the high-pass before plan 31 bit for bit.
+// gives the samples of the first high-pass bit for bit.
 internal sealed class HighPassProcessor : ILiveAudioProcessor
 {
     public const double DefaultHertz = 60;

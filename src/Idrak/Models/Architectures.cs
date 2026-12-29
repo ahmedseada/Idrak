@@ -395,7 +395,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
     public TimeSpan UploadTime => Stopwatch.GetElapsedTime(0, _uploadTicks);
 
     /// <summary>
-    /// A deferred build (plan 23, C8b): each weight is checked against the checkpoint's header and answered with a placeholder
+    /// A deferred build: each weight is checked against the checkpoint's header and answered with a placeholder
     /// (<see cref="DeferredTensors.Placeholder"/>), nothing read; the loader gives each tensor its source afterwards.
     /// </summary>
     public bool Deferred { get; init; }
@@ -451,7 +451,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
             ? $"{identity}|{(architecture.Transposed(name) ? "transposed" : "as stored")}"
             : null;
 
-    // What the stored matrices became (plan 37, Q0): kept as stored, or expanded to float32 and why.
+    // What the stored matrices became: kept as stored, or expanded to float32 and why.
     private int _kept, _expanded;
     private long _keptBytes, _expandedBytes;
     private readonly SortedSet<string> _storedFormats = new(StringComparer.Ordinal);
@@ -507,7 +507,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         return weight;
     }
 
-    // What the build read in place from the file's mapping and what it copied instead (plan 37, W3).
+    // What the build read in place from the file's mapping and what it copied instead.
     private int _mapped, _copied;
     private long _mappedBytes, _copiedBytes;
     private string? _copiedWhy;
@@ -580,7 +580,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         _mappedBytes += at.Length;
         if (!ReferenceEquals(at.Type, ElementType.Float32))
         {
-            _storedFormats.Add(at.Type.Name);                               // kept as stored (plan 37, Q0), in place
+            _storedFormats.Add(at.Type.Name);                               // kept as stored, in place
             _kept++;
             _keptBytes += weight.Bytes;
         }

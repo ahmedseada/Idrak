@@ -11,7 +11,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// BERT's tokenizer.json components, as Hugging Face's <c>tokenizers</c> defines them (plan 24, T2): the
+/// BERT's tokenizer.json components, as Hugging Face's <c>tokenizers</c> defines them: the
 /// <c>BertNormalizer</c> (control characters out, whitespace to spaces, spaces around Chinese characters, accents stripped,
 /// lowercase), the <c>BertPreTokenizer</c> (whitespace, then each punctuation character), and the <c>WordPiece</c> decoder.
 /// Each has one implementation on spans; the string forms run it.

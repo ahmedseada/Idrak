@@ -8,7 +8,7 @@ using static Idrak.Gpu.Hip.HipRuntime;
 
 namespace Idrak.Gpu.Hip;
 
-// GCN code objects Idrak wrote, loaded and launched on this device (plan 35's gate): the code object is written for the
+// GCN code objects Idrak wrote, loaded and launched on this device: the code object is written for the
 // target the device reports, in the formats IDRAK_HIP_CODE_OBJECT gives (5, then 4), each tried until the runtime takes
 // one; a launch passes the kernel arguments as one buffer laid out as the code object's metadata says. The operations'
 // kernels are one code object of every kernel (HipBackend.Kernels.cs), launched through the same LaunchGcn.

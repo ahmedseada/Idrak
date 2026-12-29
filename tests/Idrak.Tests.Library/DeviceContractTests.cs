@@ -9,7 +9,7 @@ using Idrak.Gpu.Cuda;
 using Idrak.Gpu.Hip;
 using Idrak.Gpu.Vulkan;
 
-// Plan 33, C1: the device contract as interfaces. What every device provides (IDeviceBackend), each optional capability
+// The device contract as interfaces. What every device provides (IDeviceBackend), each optional capability
 // an interface read once when the backend starts, a device's own kernels found without names, storages in host memory,
 // peer copies, providers registered by name, the offloading hooks and the plug-in kernels' launchers.
 internal abstract partial class Tests

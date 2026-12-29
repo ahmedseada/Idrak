@@ -9,7 +9,7 @@ using System.Threading.Channels;
 namespace Idrak.Networking.Abstractions;
 
 /// <summary>
-/// The ranks of one group inside one process (plan 23, phase C5: devices of one machine driven by one process): they meet
+/// The ranks of one group inside one process (devices of one machine driven by one process): they meet
 /// by name (<see cref="ClusterOptions.RunId"/>, else the coordinator), each frame is handed to the receiving rank's queue
 /// by a call (a copy into a pooled buffer), and device memory is handed over for the receiver to copy
 /// (<see cref="IDeviceTransport"/>).

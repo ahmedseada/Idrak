@@ -12,7 +12,7 @@ namespace Idrak.Networking.Abstractions;
 public readonly record struct GradientPiece(int Parameter, int Offset, int Count, int At);
 
 /// <summary>
-/// One rank's compression of gradient buckets on their way across the ranks (plan 23, phase C4): it sums a bucket of this
+/// One rank's compression of gradient buckets on their way across the ranks: it sums a bucket of this
 /// rank's gradient values over every rank, sending less than the values where it can. Made once per run by its
 /// <see cref="IGradientCompression"/>; any state it keeps (the error-feedback residual of top-k, int8 and fp8) is allocated
 /// once and lives with it. <see cref="Reduce"/> is called one bucket at a time, in bucket order, the same buckets on every
@@ -55,9 +55,9 @@ public interface IGradientCompression
 }
 
 /// <summary>
-/// The gradient compressions, by name (plan 23, phase C4): "none" (float32), "bf16" (bfloat16 on the wire, sums in
+/// The gradient compressions, by name: "none" (float32), "bf16" (bfloat16 on the wire, sums in
 /// float32), "top-k" (the largest share of each bucket's values, by magnitude, with the rest kept for the next step:
-/// error feedback), and "int8" and "fp8" (plan 37, N0 and N0b: every value as one byte times a scale a piece, each rank's
+/// error feedback), and "int8" and "fp8" (every value as one byte times a scale a piece, each rank's
 /// rounding error kept for its next step). A run names one with <see cref="ClusterOptions.Compression"/>
 /// (<c>IDRAK_CLUSTER_COMPRESSION</c>).
 /// </summary>

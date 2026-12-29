@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Policies over modules train with core's layers, autograd and optimizers; no reference to Idrak.Text (plan 27, decision 6). -->
+    <!-- Policies over modules train with core's layers, autograd and optimizers; no reference to Idrak.Text. -->
     <ProjectReference Include="..\Idrak\Idrak.csproj" />
   </ItemGroup>
 

@@ -9,7 +9,7 @@ using Idrak.Optimizers;
 using Idrak.Training;
 using Idrak.Training.Abstractions;
 
-// Plan 36, G-1b (C8): the generic Trainer's out-of-memory recovery (OutOfMemoryPolicies) and its resumable checkpoints.
+// The generic Trainer's out-of-memory recovery (OutOfMemoryPolicies) and its resumable checkpoints.
 internal abstract partial class DesktopTests : Tests
 {
     private static readonly (string Name, Action<Device> Run)[] TrainerRecoveryGroup =

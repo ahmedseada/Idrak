@@ -1,9 +1,9 @@
-"""Generates the operation table (plan 9) from the device contract.
+"""Generates the operation table from the device contract.
 
 Every operation of the device contract is a method `NameKernel` on `Backend`
 (src/Idrak.Abstraction/Devices/Backend.cs, then the partial files in SOURCES): the device's own kernel. Most are
 virtual, with a default body that is the host fallback, a composition of other operations, or none (it returns
-false). The operations of a capability interface (plan 33: IFloat8Backend, IRecurrentKernels, ...) are not virtual: their body starts by forwarding to the interface,
+false). The operations of a capability interface (IFloat8Backend, IRecurrentKernels, ...) are not virtual: their body starts by forwarding to the interface,
 `=> _field is { } own && own.Name(...);` (no kernel otherwise) or `if (_field is { } own) { return own.Name(...); }`
 followed by the default. From those declarations and their documentation this script writes
 
@@ -36,7 +36,7 @@ BACKEND = ROOT / "src/Idrak.Abstraction/Devices/Backend.cs"
 # (a new group of operations goes in a file of its own, appended here, so the slots of the earlier ones do not move).
 SOURCES = [BACKEND, ROOT / "src/Idrak.Abstraction/Devices/Backend.Routing.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Layout.cs",
            ROOT / "src/Idrak.Abstraction/Devices/Backend.Elements.cs", ROOT / "src/Idrak.Abstraction/Devices/Backend.Stored.cs"]
-# The parameters holding indices, token ids or offsets (plan 37, T1), by operation: "in" read by the kernel, "out" written
+# The parameters holding indices, token ids or offsets, by operation: "in" read by the kernel, "out" written
 # by it, "inout" both. Each is a storage of the device's index type (BackendCapabilities.IndexType); `Name(...)` converts
 # one of another type for the call (Backend.IndicesAs / IndicesBack, counted) before the kernel runs.
 INDICES = {
@@ -360,7 +360,7 @@ def generate():
     o.append("}")
     o.append("")
     o.append("/// <summary>")
-    o.append("/// The operations of the device contract (plan 9), one descriptor each, in slot order. A device runs each through")
+    o.append("/// The operations of the device contract, one descriptor each, in slot order. A device runs each through")
     o.append("/// <c>Backend.Name(...)</c>; <see cref=\"Kernels.Register\"/> adds kernels for them.")
     o.append("/// </summary>")
     o.append("public static partial class Ops")
@@ -436,7 +436,7 @@ def generate():
         uses = INDICES.get(op)
         values = value_storages(op, parameters)
         if uses:
-            # An index storage of another type than this device's kernel takes: converted once for the call (plan 37, T1).
+            # An index storage of another type than this device's kernel takes: converted once for the call.
             check = " || ".join(f"!ReferenceEquals({n}.ElementType, indexType)" for n in uses)
             d.append(f"        var indexType = IndexTypeAt(OperationIndex.{op});")
             d.append(f"        if ({check})")

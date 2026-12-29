@@ -11,7 +11,7 @@ using Idrak.Vision;
 namespace Idrak.Vision.Plugins.Gemma;
 
 /// <summary>
-/// The Gemma 3 vision family as a registration of Idrak's vision contracts (plan 11, "Vision contracts"): the library
+/// The Gemma 3 vision family as a registration of Idrak's vision contracts: the library
 /// knows no family; this package brings one. <see cref="Register"/> adds Gemma 3's vision part
 /// (<see cref="Gemma3VisionFamily"/>, under <c>Gemma3ForConditionalGeneration</c> in <see cref="VisionFamilies"/>) and,
 /// when it is missing, the text decoder of <c>Gemma3ForConditionalGeneration</c> through Idrak.Text.Plugins'
@@ -60,7 +60,7 @@ public sealed class Gemma3VisionFamily : IVisionFamily
     /// <summary>The architecture name: <c>Gemma3ForConditionalGeneration</c>.</summary>
     public const string Architecture = "Gemma3ForConditionalGeneration";
 
-    // The three namings of the vision part (plan 11): transformers 4.52 to 4.57 rename the modules in memory but save under
+    // The three namings of the vision part: transformers 4.52 to 4.57 rename the modules in memory but save under
     // the old names; version 5 drops the vision model's own level.
     private static readonly (string Name, string Vision, string Projector)[] Layouts =
     [

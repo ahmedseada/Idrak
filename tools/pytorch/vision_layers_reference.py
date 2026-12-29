@@ -1,5 +1,5 @@
 """Writes tests/Idrak.Tests/data/vision-layers: PyTorch's results for the layers modern image backbones and decoders use
-(plan 13, step 2: transposed convolution, upsampling, adaptive pooling, group norm, ceil-mode pooling), so Idrak can check
+(transposed convolution, upsampling, adaptive pooling, group norm, ceil-mode pooling), so Idrak can check
 its own against them.
 
 Run: python tools/pytorch/vision_layers_reference.py   (torch 2.14.1 CPU; onnx 1.23.2 for the .onnx files).

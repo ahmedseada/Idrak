@@ -30,7 +30,7 @@ public readonly record struct EpisodeStart(int Index, int Seed, int Group);
 /// (a step's time sequential against in parallel) and keeps the faster.
 /// </para>
 /// <para>
-/// <b>On a cluster</b> (Plan 27, R3b: a policy that is an <see cref="IRolloutRanks{TObservation, TAction}"/> of several
+/// <b>On a cluster</b> (a policy that is an <see cref="IRolloutRanks{TObservation, TAction}"/> of several
 /// ranks, every rank running its own trainer and collector with the same settings): the rollout is cut into
 /// <see cref="Shards"/> shards (<see cref="RolloutSpread"/>; one per rank by default), each rank plays the episodes of its
 /// shards only, in environments of its own made for those slots alone, then the policy gathers every rank's episodes in rank

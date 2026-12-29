@@ -11,7 +11,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
-/// <c>idrak data audio FILE|DIR... -o DIR</c> (plan 21, S7): sound files converted (channels mixed, resampled, written as
+/// <c>idrak data audio FILE|DIR... -o DIR</c>: sound files converted (channels mixed, resampled, written as
 /// WAV or any registered encoder's format), optionally cut into pieces by a registered splitter
 /// (<see cref="AudioSplitters"/>: at pauses or fixed lengths), with a manifest.jsonl a speech data source reads, and
 /// statistics of the lengths, rates and channels.

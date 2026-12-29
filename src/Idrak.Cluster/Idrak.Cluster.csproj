@@ -7,7 +7,7 @@
     <Optimize>true</Optimize>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>Idrak.Cluster</PackageId>
-    <Description>A cluster of GPUs and machines simulated on one machine (plan 23): devices carved from a physical one with hard memory caps, the "sim" transport charged on a virtual clock from link profiles, the built-in link profiles, the topology builder and the "cluster" profiler probe. Built on Idrak.Abstraction's cluster contracts; Idrak.Network holds the real transports and the collectives.</Description>
+    <Description>A cluster of GPUs and machines simulated on one machine: devices carved from a physical one with hard memory caps, the "sim" transport charged on a virtual clock from link profiles, the built-in link profiles, the topology builder and the "cluster" profiler probe. Built on Idrak.Abstraction's cluster contracts; Idrak.Network holds the real transports and the collectives.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -4,7 +4,7 @@
 using System.Globalization;
 using Idrak.Gpu.Hip;
 
-// --bench-hip attention and shapes (plan 35, G4b): HIP's attention and shape operations on their GCN kernels, each timed
+// --bench-hip attention and shapes: HIP's attention and shape operations on their GCN kernels, each timed
 // cold (its first call) apart from warm (BenchOperation), with GB/s and GFLOP/s from the tables of
 // GcnKernels.Attention.cs and GcnKernels.Shapes.cs (HipBackend.Cost), each section ending with the host fallbacks it took
 // (none expected). Sizes follow the large buffer (from the memory the device reports), never a card's: a cache of up to

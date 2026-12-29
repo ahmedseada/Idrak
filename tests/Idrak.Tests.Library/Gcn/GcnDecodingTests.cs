@@ -10,7 +10,7 @@ using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 using Variant = Idrak.Gpu.Hip.GcnKernels.PackedGemvVariant;
 
 // HIP's decoding kernels in GCN (GcnKernels.Decoding, and the element-wise kernels G5a added to GcnKernels.Pointwise),
-// each run by the GCN interpreter and proven against the CPU (plan 35, G5a; its rest: the sampler, the heads' norm and
+// each run by the GCN interpreter and proven against the CPU (its rest: the sampler, the heads' norm and
 // rotation, gemv_multi_f32). Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 (its printed text
 // reading back to its bytes; with IDRAK_GCN_PRINTED naming a folder, written there for the development check against
 // llvm-mc), run over shapes that are not multiples of anything (fewer rows than a kernel's,
@@ -191,7 +191,7 @@ internal abstract partial class Tests
         _ => (131, 70, 32),
     };
 
-    // Both finishes of a split sum or a fused kernel's tail (plan 35, G6b): a second launch (lastBlock false) and the
+    // Both finishes of a split sum or a fused kernel's tail: a second launch (lastBlock false) and the
     // launch's last block (true, its completion counters at inputs[counters]), each within the tolerance of the CPU and
     // the same bits on two grids and block orders (ProductsCase); then the last block's form in three more orders of the
     // blocks (so a different block finishes), each equal to the second launch's form bit for bit on every output and
@@ -794,7 +794,7 @@ internal abstract partial class Tests
 
         {
             const int HRows = 3, Capacity = 5;
-            // The ids and the history are int32 token ids (the device's index type, plan 37's T1 and T1b).
+            // The ids and the history are int32 token ids (the device's index type).
             float[] ids = Int32Words(17, 4, 99), history = Int32Words([.. RowsRandom(random, HRows * Capacity, 9f).Select(x => (int)MathF.Abs(MathF.Round(x)))]);
             float[] expected = RowsOnCpu([ids, Int32Copy(history), [12f]], (cpu, s) => cpu.HistoryPush(s[0], s[1], s[2], HRows, Capacity))[1];
             foreach (var isa in ProductIsas)
@@ -1005,7 +1005,7 @@ internal abstract partial class Tests
     // equal, the probabilities and entropy within the tolerance; the largest error.
     private static float SamplerCompare(float[] expectedIds, float[] ids, float[] expected, float[] actual, string what)
     {
-        int[] want = Int32Values(expectedIds), have = Int32Values(ids);                // int32 token ids (plan 37, T1b)
+        int[] want = Int32Values(expectedIds), have = Int32Values(ids);                // int32 token ids
         Check(want.SequenceEqual(have), $"{what}: tokens {string.Join(' ', have)}, the CPU's {string.Join(' ', want)}");
         float worst = 0f;
         for (int i = 0; i < expected.Length; i++)

@@ -6,7 +6,7 @@ using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Devices;
 
-// Element types (plan 37, T0 and T1): storages allocated with a type, the conversion between types, and the dispatcher's
+// Element types: storages allocated with a type, the conversion between types, and the dispatcher's
 // conversion steps: an operation's index storages (Operation.IndexParameters) in another type than the device's kernel
 // takes (BackendCapabilities.IndexType), and its value storages in a type the kernel does not take
 // (BackendCapabilities.ValueTypes; decision 8: ValueConversions), are converted once for the call, by the device's own
@@ -29,7 +29,7 @@ public abstract partial class Backend
     }
 
     /// <summary>
-    /// A storage of <paramref name="count"/> elements of <paramref name="type"/> (plan 37, T0): the 4-byte words that hold
+    /// A storage of <paramref name="count"/> elements of <paramref name="type"/>: the 4-byte words that hold
     /// them (<see cref="ElementType.StorageWords"/>), zeroed when <paramref name="zeroed"/>, marked with the type
     /// (<see cref="Storage.ElementType"/>). Float32 is <see cref="Allocate(int, bool)"/>'s.
     /// </summary>

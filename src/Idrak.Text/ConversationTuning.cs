@@ -335,7 +335,7 @@ public sealed class ConversationTuning : IDisposable
         }
         catch (OperationCanceledException e) when (cancellationToken.IsCancellationRequested || e is Idrak.Abstraction.Cluster.ClusterRunStoppedException { Agreed: true })
         {
-            // Stopped (on a cluster: at the step the ranks agreed on, Plan 27 R7, where rank 0 alone writes what was trained).
+            // Stopped (on a cluster: at the step the ranks agreed on, where rank 0 alone writes what was trained).
             stopped = true;
             if (Tuning.Cluster is not { Rank: > 0 })
             {

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The test groups that run in any process (plan 34, M2): the console runner in tests/Idrak.Tests and an app (the phone's
+  <!-- The test groups that run in any process: the console runner in tests/Idrak.Tests and an app (the phone's
        Self-test lab) both run them through TestRunner. Nothing here needs what an Android app cannot have: no ASP.NET
        Core, no Idrak.Cli, no native ONNX Runtime, no child process or outside program; those groups stay in
        tests/Idrak.Tests. -->

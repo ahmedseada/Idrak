@@ -36,7 +36,7 @@ internal sealed unsafe partial class HipBackend
     /// </summary>
     internal static int? ForcedGemvSplits { get; set; } = GemvSplitsSetting(Environment.GetEnvironmentVariable(GemvSplitsVariable));
 
-    /// <summary>The setting that picks the rows of k a step of the packed few-row products (plan 35, G6a): 4 (default) or 8.</summary>
+    /// <summary>The setting that picks the rows of k a step of the packed few-row products: 4 (default) or 8.</summary>
     internal const string GemvDepthVariable = "IDRAK_HIP_GEMV_DEPTH";
 
     /// <summary>The rows of k a step <c>IDRAK_HIP_GEMV_DEPTH</c> (<paramref name="setting"/>) asks for: 8 when it says 8, else 4 (G4a's kernels).</summary>

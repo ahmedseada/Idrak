@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Hip;
 /// HIP's kernels in GCN, AMD's own instruction set, written in C# as <c>Cuda/PtxKernels.cs</c> writes CUDA's in PTX:
 /// with virtual registers, which Idrak's assembler (<see cref="GcnAssembler.AssembleKernel"/>) allocates, adding the
 /// waits and wait states, for the family of the target a device reports, then into the code object the HIP runtime
-/// loads (<see cref="GcnCodeObject"/>). No SDK, no compiler: the driver's runtime alone loads them (plan 35). The gate
+/// loads (<see cref="GcnCodeObject"/>). No SDK, no compiler: the driver's runtime alone loads them. The gate
 /// kernel, <c>fill_f32</c>, then the element-wise, row, attention and shape kernels, all in one code object per device
 /// (<see cref="AssembleAll"/>, loaded by <c>HipBackend.Kernels.cs</c> through the kernel cache).
 /// </summary>

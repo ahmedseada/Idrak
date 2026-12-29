@@ -1,4 +1,4 @@
-"""The gfx10 and gfx11 forms.s sources (plan 35, G8a-1): the instruction forms Idrak's GCN kernels use, in each family's
+"""The gfx10 and gfx11 forms.s sources: the instruction forms Idrak's GCN kernels use, in each family's
 own syntax, from which make_gcn_golden.py makes the goldens. Development only, as make_gcn_golden.py.
 
     python3 -I tools/gcn/make_family_forms.py tests/Idrak.Tests/data/gcn <folder of the kernels' printed text>
@@ -139,7 +139,7 @@ def main():
         if missing:
             sys.exit(f"{family}: forms neither wave size accepts (a rule is missing):\n  " + "\n  ".join(missing))
         header = [
-            f"; The {family} instruction forms Idrak's GCN kernels use (plan 35, G8a), in {family}'s own syntax as llvm-mc prints",
+            f"; The {family} instruction forms Idrak's GCN kernels use, in {family}'s own syntax as llvm-mc prints",
             f"; it for {cpu}: made by tools/gcn/make_family_forms.py from gfx9/forms.s and the kernels' mnemonics; rerun it,",
             "; do not edit. Wave64 forms first, each followed by its wave32 spelling where that differs; make_gcn_golden.py",
             "; assembles the file for each CPU and wave size and lists the lines each refuses.",

@@ -85,7 +85,7 @@ public sealed class VoiceEntry
 }
 
 /// <summary>
-/// The Speak page (plan 34, M6): text read aloud on the speaker. A synthesis model is picked from the model store's complete
+/// The Speak page: text read aloud on the speaker. A synthesis model is picked from the model store's complete
 /// models whose architecture a registered <see cref="SpeechSynthesisFamilies"/> family reads; one whose text front end needs
 /// what is not registered here (a phonemizer: espeak-ng is an outside program an app does not run) is listed with that
 /// reason (<see cref="SpeechSynthesisModels.TextNeeds"/>, <see cref="SpeechTextNeeds.Missing"/>), not hidden. The model is

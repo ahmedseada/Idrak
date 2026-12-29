@@ -20,7 +20,7 @@ public static partial class Pretrainer
     private const string PipelineKey = "pipeline";
     private const int GatherTag = 7 << 20;
 
-    // Pipeline placement (plan 23, phase C7): each rank trains its stage of the model; the step's micro-batches run through
+    // Pipeline placement: each rank trains its stage of the model; the step's micro-batches run through
     // the stages in the schedule's order (Idrak's PipelineStage), each pipeline's ranks take their share of the step's draws
     // as data-parallel replicas when the stages are fewer than the ranks, and rank 0 writes whole checkpoints, every stage's
     // weights and optimizer state gathered to it. Token sources train the decoder; what single placement adds beside it
@@ -50,7 +50,7 @@ public static partial class Pretrainer
         bool lead = collectives.Rank == 0;
 
         // A resumed run keeps its checkpoint's cut (each stage's optimizer state belongs to it), unless the user sets one: the
-        // ranks' free memory, measured anew as they joined (plan 37, N2), would otherwise move it.
+        // ranks' free memory, measured anew as they joined, would otherwise move it.
         if (resume is not null && cluster.PipelineCuts is null && cluster.PipelineStageLayers is null && ReadPipeline(resume.Folder) is { Length: > 1 } kept
             && kept.Length == PipelineLayout.For(collectives.WorldSize, cluster).Stages)
         {
@@ -82,7 +82,7 @@ public static partial class Pretrainer
         int timedSteps = 0;
         bool startedTelemetry = false;
         using var seeds = Dropout.SeedsForRank(collectives.Rank);
-        // A cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7): no stage leaves a step
+        // A cancelled token asks the ranks to stop and they agree at a step boundary: no stage leaves a step
         // the others are in. No collective of every rank carries the flag here (the replicas' reductions are a stage's), so
         // the agreement sums it in a one-value all-reduce at the boundary (every ClusterOptions.StopEvery boundaries).
         var agreement = StopAgreements.For(collectives, cluster);
@@ -120,7 +120,7 @@ public static partial class Pretrainer
                 using var optimizer = CreateOptimizer(parameters, options, stage);
                 if (resume is { } rs && rs.Stage == stageIndex)
                 {
-                    // This stage's entries alone are read from the checkpoint (plan 23, C8b).
+                    // This stage's entries alone are read from the checkpoint.
                     string prefix = $"{PipelineKey}.{pipe.Stage}.";
                     optimizer.RequireState().LoadState(ReadOptimizerState(rs.Folder, name => name.StartsWith(prefix, StringComparison.Ordinal))
                         .ToDictionary(e => e.Key[prefix.Length..], e => e.Value, StringComparer.Ordinal));
@@ -154,15 +154,15 @@ public static partial class Pretrainer
                     {
                         if (agreement.Agree(step))
                         {
-                            throw agreement.Stopped(step);                     // every rank at this same boundary (Plan 27, R7)
+                            throw agreement.Stopped(step);                     // every rank at this same boundary
                         }
 
                         present = collectives is not IStepGroup group || group.BeginStep(step);
                     }
                     catch (ClusterRunStoppedException) when (step > 0 && last != Path.Combine(outputFolder, $"checkpoint-{step}"))
                     {
-                        // Stopped at this step boundary (a dashboard's stop, plan 23 C9; written since C8b; a stop the ranks
-                        // agreed on, Plan 27 R7): every rank stops here alike, so every stage gives its part of the last finished
+                        // Stopped at this step boundary (a dashboard's stop; a stop the ranks
+                        // agreed on): every rank stops here alike, so every stage gives its part of the last finished
                         // step's checkpoint as a saving step does.
                         last = SavePipelined(model, pipe, collectives, optimizer, options, cluster, outputFolder, stageIndex, stageStep, step, finished, losses, evaluations);
                         trace?.Invoke($"stopped: checkpoint {last}");
@@ -467,7 +467,7 @@ public static partial class Pretrainer
         return folder;
     }
 
-    // The checkpoint streamed to rank 0 (plan 23, C8b): replica 0 of every other stage answers rank 0's requests a tensor at a
+    // The checkpoint streamed to rank 0: replica 0 of every other stage answers rank 0's requests a tensor at a
     // time (its weights, its optimizer entries) while rank 0 writes the files one process writes (the stage's entries under
     // "pipeline.<stage>.", in stage order), so no rank holds another stage's state, and rank 0 never more than one tensor of it.
     private static string SavePipelinedStreamed(PretrainedModel model, PipelineStage pipe, ICollectives collectives, Optimizer optimizer, PretrainingOptions options,

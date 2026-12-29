@@ -10,7 +10,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak transports</c> (plan 23, phase C8): every registered transport, who registered it, its capabilities, and
+/// <c>idrak transports</c>: every registered transport, who registered it, its capabilities, and
 /// whether it can join two ranks on this machine in each setting a cluster runs in (two ranks of one process, two
 /// processes here, two machines), with the reason it gives.
 /// </summary>

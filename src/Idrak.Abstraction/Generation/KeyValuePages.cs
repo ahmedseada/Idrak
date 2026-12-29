@@ -17,7 +17,7 @@ namespace Idrak.Abstraction.Generation;
 public readonly record struct KeyValuePageStats(int PageTokens, int Pages, int InUse, int Shared, int Idle, long Bytes, long SavedBytes);
 
 /// <summary>
-/// A paged key/value cache with shared prompt prefixes (plan 37, K0), as vLLM's: the keys and values of every attention
+/// A paged key/value cache with shared prompt prefixes, as vLLM's: the keys and values of every attention
 /// layer are kept in pages of <see cref="PageTokens"/> positions, and contexts opened from the pool
 /// (<see cref="Open"/>) read the pages of a prompt that starts as theirs instead of computing and holding them again. A
 /// page holds every layer's rows for its positions; once a context has computed it whole it is published under its

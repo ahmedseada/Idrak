@@ -10,7 +10,7 @@ using Idrak.Data;
 using Idrak.Data.Abstractions;
 using Idrak.Imaging;
 
-// The CPU side of reading a page (plan 17, lane C): a scan-sized page (1,654 x 2,339, an A4 page at 200 dpi, made here from
+// The CPU side of reading a page (lane C): a scan-sized page (1,654 x 2,339, an A4 page at 200 dpi, made here from
 // a seeded generator: a light background with grain and dark strokes) through every stage a read runs: the JPEG and PNG
 // decoders, the size from the header, the model card's pipeline and each transform on its own, the preprocessor's resize
 // to the encoder's 896 x 896, and the PNG of the page as the model sees it (an image stage times its own work: 8-bit images

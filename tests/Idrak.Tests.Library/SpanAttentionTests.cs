@@ -134,7 +134,7 @@ internal abstract partial class Tests
             }
         }
 
-        // The tiny model's prompt with an image (plan 11, phase 0): transformers' masks as each row's first and last key,
+        // The tiny model's prompt with an image: transformers' masks as each row's first and last key,
         // for the global and the sliding-window layers, against the rule built from the prompt's image tokens.
         string manifest = Path.Combine(DataFolder(), "vlm", "manifest.json");
         var facts = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(manifest))!["facts"]!;

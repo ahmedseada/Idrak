@@ -1,5 +1,5 @@
 # The gfx10 instruction forms of gfx10/forms.s as LLVM assembles them: the goldens Idrak's GCN assembler is
-# checked against for the family (plan 35, G8a). Made by tools/gcn/make_gcn_golden.py with Ubuntu LLVM version 18.1.8;
+# checked against for the family. Made by tools/gcn/make_gcn_golden.py with Ubuntu LLVM version 18.1.8;
 # do not edit, rerun the script.
 #
 # The format is gfx9/forms.golden's (see it), with each CPU in both wave sizes: a record's CPU field is

@@ -12,7 +12,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// The built-in normalizers and pre-tokenizers on spans (plan 24, L1): each gives the pieces its string form in
+/// The built-in normalizers and pre-tokenizers on spans: each gives the pieces its string form in
 /// <see cref="BpeTokenizer"/> gives, without a string per call, and keeps where every character came from. A type an app
 /// registered runs through its own component's span form (<see cref="ITokenizerNormalizer.Normalize(NormalizedText)"/>).
 /// </summary>

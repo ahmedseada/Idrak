@@ -9,7 +9,7 @@ using Idrak.Abstraction.Devices;
 using Idrak.Cluster;
 using Idrak.Gpu.Vulkan;
 
-// A separate backend is disposable (plan 36, G-1b, item G6): its memory, kernels and streams go back to the device, a
+// A separate backend is disposable: its memory, kernels and streams go back to the device, a
 // call after that fails naming it, the device's own backend lives for the process, and a simulated cluster gives its
 // ranks' carved devices back. On a GPU, creating and disposing a separate backend again and again leaves the device's
 // free memory where it started (rule 77).

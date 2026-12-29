@@ -11,7 +11,7 @@ using Idrak.Vision.Abstractions;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// This assembly as a command-line plug-in for image models (<c>idrak predict -P</c>, <c>idrak train -P</c>, plan 13 step 7):
+/// This assembly as a command-line plug-in for image models (<c>idrak predict -P</c>, <c>idrak train -P</c>):
 /// <see cref="Plugin"/> ("outside-image", in this assembly's <see cref="PluginTestsPackage"/>) registers the two families
 /// of <see cref="ImageFamilyPluginTests"/>, an ONNX segmenter family, an ONNX backbone family (features), the grid
 /// detector's decoder and its training head. The library registers none of them.

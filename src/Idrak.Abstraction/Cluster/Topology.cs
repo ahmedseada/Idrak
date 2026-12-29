@@ -24,7 +24,7 @@ public sealed record ClusterNodeSpec(string Name, string? Address, IReadOnlyList
 /// <param name="Link">The link profile's name (a rate suffix allowed).</param>
 /// <param name="AddressA">
 /// <paramref name="A"/>'s address on this link ("10.0.0.1", or "host:port" whose port is ignored), or null for its node's
-/// address: a cable on a subnet of its own reaches each end at an address the LAN does not use (plan 23, phase C8).
+/// address: a cable on a subnet of its own reaches each end at an address the LAN does not use.
 /// </param>
 /// <param name="AddressB"><paramref name="B"/>'s address on this link, or null for its node's.</param>
 public sealed record ClusterLinkOverride(string A, string B, string Link, string? AddressA = null, string? AddressB = null);
@@ -35,7 +35,7 @@ public sealed record ClusterLinkOverride(string A, string B, string Link, string
 public sealed record ClusterSimulationSpec(int Seed, string Failures);
 
 /// <summary>
-/// A cluster: its nodes (machines), each with its devices (one rank each), and the links between them (plan 23). Ranks are
+/// A cluster: its nodes (machines), each with its devices (one rank each), and the links between them. Ranks are
 /// numbered from 0 in file order: the first node's devices, then the next node's. The world size is the device count,
 /// never typed again.
 /// </summary>
@@ -313,7 +313,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
         return node != peer && _cableAddresses.TryGetValue((node, peer), out var cable) ? cable : Nodes[node].Address;
     }
 
-    // A link whose machines share one network adapter among their ranks (a calibration found it, plan 23 C8): each pair
+    // A link whose machines share one network adapter among their ranks (a calibration found it): each pair
     // gets the adapter's rate over the ranks of the larger of the two nodes, never more than the pair's own link. A static
     // share (every rank of a machine crossing at once, as the hierarchical collective's columns do), so the virtual clock
     // stays the same bit for bit whatever order the rank threads charge it in.

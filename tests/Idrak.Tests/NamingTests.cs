@@ -110,7 +110,7 @@ internal abstract partial class DesktopTests : Tests
         Check(found.Count == 0, $"former names left: {string.Join(", ", found.Take(10))}");
     }
 
-    // Packages renamed (plan 26, P0): their old names stay only in history (the plans, the changelog and other Markdown).
+    // Packages renamed: their old names stay only in history (the plans, the changelog and other Markdown).
     private static void RenamedPackagesGone(Device device)
     {
         _ = device;

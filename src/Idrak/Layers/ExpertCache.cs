@@ -7,7 +7,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Layers;
 
 /// <summary>
-/// The experts of one <see cref="MixtureOfExperts"/> layer placed apart (plan 37, R1, <see cref="ExpertPlacements"/>). At
+/// The experts of one <see cref="MixtureOfExperts"/> layer placed apart (<see cref="ExpertPlacements"/>). At
 /// most <see cref="Capacity"/> of them live on <see cref="Device"/> (resident); the others live on <see cref="Host"/>
 /// (system memory) or, with a lazy load, are not read yet.
 /// <para>
@@ -285,7 +285,7 @@ public sealed class ExpertCache
 }
 
 /// <summary>
-/// What the experts placed apart did in this process (plan 37, R1; <see cref="ExpertCache"/>): picks of resident experts
+/// What the experts placed apart did in this process (<see cref="ExpertCache"/>): picks of resident experts
 /// (hits) and of cold ones copied in (misses), the bytes copied in and moved back, steps routed on the host because a
 /// layer's experts were not all resident, rows the CPU computed for cold experts, and the experts resident and cold now.
 /// </summary>

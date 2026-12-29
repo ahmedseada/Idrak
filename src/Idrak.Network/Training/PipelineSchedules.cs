@@ -4,7 +4,7 @@
 namespace Idrak.Networking.Training;
 
 /// <summary>
-/// GPipe (plan 23, phase C7): every micro-batch's forward pass, then every backward pass in reverse. Each stage holds the
+/// GPipe: every micro-batch's forward pass, then every backward pass in reverse. Each stage holds the
 /// activations of every micro-batch at once and stands idle (stages - 1) / (micro-batches + stages - 1) of a step on stages
 /// of equal cost: more micro-batches shrink the bubble, at the price of their activations. 1F1B (one forward, one backward)
 /// leaves the same bubble and only bounds the activations held to the stages; it is not built (the measured bubble is

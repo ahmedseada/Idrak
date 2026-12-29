@@ -1,4 +1,4 @@
-"""The references for plan 24's tokenizers (phase T0): small trained tokenizers and what the reference libraries make of a
+"""The references for the tokenizers: small trained tokenizers and what the reference libraries make of a
 corpus written to break tokenizers.
 
     python -m venv tok && tok/bin/pip install -r tools/tokenizers/requirements.txt

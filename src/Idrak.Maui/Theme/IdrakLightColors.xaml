@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  The light theme (plan 34, phase R): the dark design's palette turned over, keeping its hues: a cool white ground, white
+  The light theme: the dark design's palette turned over, keeping its hues: a cool white ground, white
   surfaces, the icon's sky and the design's indigo, amber, green, red and violet deepened until text in them reads at
   4.5:1 or more on the grounds they sit on (the tests measure it). Every key may be overridden by the app (a key in its own
   App.xaml resources wins over the merged dictionaries).
@@ -14,7 +14,7 @@
     <Color x:Key="IdrakAmber">#F59E0B</Color>
     <Color x:Key="IdrakWhite">#FFFFFF</Color>
 
-    <!-- The animated splash (plan 34, phase S): the icon's tile (the dark rounded square and its stroke, a soft shadow) on the
+    <!-- The animated splash: the icon's tile (the dark rounded square and its stroke, a soft shadow) on the
          light page ground, the signal's light, the tip's flash, the rings in the light accent (at 0.8: the design's rings
          peak at .6 and .4 here, .75 and .5 in dark), the bar's track. -->
     <Color x:Key="IdrakSplashGround">#F4F6FB</Color>

@@ -31,7 +31,7 @@ public enum TopologyPairKind
     Override,
 }
 
-/// <summary>One pair of ranks of a topology and its link as this machine resolves it (plan 23, phase C9: the dashboard's link matrix).</summary>
+/// <summary>One pair of ranks of a topology and its link as this machine resolves it (the dashboard's link matrix).</summary>
 /// <param name="A">The lower rank.</param>
 /// <param name="B">The higher rank.</param>
 /// <param name="Link">The profile's name.</param>
@@ -48,7 +48,7 @@ public sealed record TopologyPair(int A, int B, string Link, double BandwidthByt
 public sealed record AllReducePhase(string Name, string Where, IReadOnlyList<string> Links, TimeSpan Time);
 
 /// <summary>
-/// What <c>idrak cluster inspect</c> shows of a topology (plan 23): each kind of link it uses with its figures as this
+/// What <c>idrak cluster inspect</c> shows of a topology: each kind of link it uses with its figures as this
 /// machine resolves them (measured links measured here), and the network time an all-reduce would take on it, played on
 /// the <see cref="VirtualClock"/> without moving any data.
 /// </summary>

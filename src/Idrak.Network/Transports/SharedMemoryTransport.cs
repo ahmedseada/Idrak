@@ -256,7 +256,7 @@ internal sealed unsafe class SharedRing : IDisposable
 }
 
 /// <summary>
-/// A wake-up between processes of one machine (plan 23, phase C6): a datagram socket on loopback, which every system .NET
+/// A wake-up between processes of one machine: a datagram socket on loopback, which every system .NET
 /// runs on has (rule 70). A side that has nothing to do blocks on its own doorbell (<see cref="Wait"/>, with a timeout so
 /// a peer that vanished is still noticed); the other side rings it by port (<see cref="Ring"/>) only when the waiting
 /// side's flag says it waits. A wake costs a datagram on loopback, microseconds, where sleeping waited a timer tick.
@@ -361,7 +361,7 @@ internal sealed class Doorbell : IDisposable
 }
 
 /// <summary>
-/// "shared-memory" (plan 23): the ranks of one machine, each pair joined by two <see cref="SharedRing"/>s under a folder of
+/// "shared-memory": the ranks of one machine, each pair joined by two <see cref="SharedRing"/>s under a folder of
 /// the run's own (named after <see cref="ClusterOptions.RunId"/>, else the coordinator, in
 /// <see cref="ClusterOptions.SharedMemoryFolder"/>). Each rank makes the rings it reads, opens the ones it writes, and
 /// sends a hello first: the HMAC of a nonce under the cluster key, refused when it does not prove it. One reader thread per
@@ -831,7 +831,7 @@ internal sealed class SharedMemoryTransport : FramedTransport
     }
 }
 
-/// <summary>"shared-memory" (plan 23): the ranks of one machine, as separate processes or not, through mapped rings.</summary>
+/// <summary>"shared-memory": the ranks of one machine, as separate processes or not, through mapped rings.</summary>
 internal sealed class SharedMemoryProvider : ITransportProvider
 {
     public static readonly TransportCapabilities Estimate = new(0, TimeSpan.Zero, ZeroCopy: false, GpuDirect: false, Reliable: true, CrossProcess: true, CrossMachine: false);

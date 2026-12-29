@@ -19,7 +19,7 @@ internal sealed class LocalSgdProvider : IGradientSyncProvider
 }
 
 /// <summary>
-/// Local SGD (plan 23, phase C4): every rank updates with the gradient of its own rows, and every
+/// Local SGD: every rank updates with the gradient of its own rows, and every
 /// <see cref="ClusterOptions.LocalSgdEvery"/> steps (k) the ranks' weights are averaged, each weighted by the rows it
 /// trained since the last average, so the weights travel once in k steps instead of the gradients every step. A step
 /// still sums one small header (each rank's rows and loss), so every rank reports the step's loss over every rank's rows

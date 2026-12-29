@@ -10,7 +10,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
-/// <c>idrak data mel FILE... -o DIR</c> (plan 21, S7): a model's input features of sound files, written as NumPy .npy
+/// <c>idrak data mel FILE... -o DIR</c>: a model's input features of sound files, written as NumPy .npy
 /// files with the options they were taken with (features.json), for inspection and comparison with another
 /// implementation. The features are a registered extractor's (<see cref="AudioFeatureExtractors"/>, "log-mel" built in).
 /// </summary>

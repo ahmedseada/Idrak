@@ -6,7 +6,7 @@ using Idrak.Maui.Views;
 
 namespace Idrak.Maui.Tests;
 
-// The soft keyboard (plan 34, the owner's phone runs): what is typed into sits right above it, the bottom bar steps aside.
+// The soft keyboard (the owner's phone runs): what is typed into sits right above it, the bottom bar steps aside.
 internal static partial class MauiTests
 {
     // The host's bottom bar steps aside while the soft keyboard is up, and every page's bottom edge follows the keyboard.

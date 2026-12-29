@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  All labs (plan 34, phase R; apps/Idrak.Mobile/Design/shell.html and t-shell.html): every lab grouped by Language, Voice,
+  All labs (apps/Idrak.Mobile/Design/shell.html and t-shell.html): every lab grouped by Language, Voice,
   Vision and this device's own, the planned ones with the amber "● Planned" and a dashed edge; a search; on a wide window a
   column a group with each lab's summary, and filters by state and by what a lab needs. Theme keys only.
 -->

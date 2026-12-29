@@ -1,4 +1,4 @@
-"""A tiny random Gemma 3 vision-language model and transformers' outputs for it (plan 11, phase 0).
+"""A tiny random Gemma 3 vision-language model and transformers' outputs for it.
 
     python -m venv vlm && vlm/bin/pip install torch transformers tokenizers safetensors pillow numpy jinja2
     for v in 4.51.3 4.52.4 4.57.6; do      # older transformers, sharing vlm's torch through a .pth file

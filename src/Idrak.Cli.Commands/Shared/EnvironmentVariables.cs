@@ -6,7 +6,7 @@ using System.Text;
 namespace Idrak.Cli.Shared;
 
 /// <summary>
-/// Every environment variable the Idrak libraries and the tool read (plans/done/idrak-cli.md, "Environment variables"): the
+/// Every environment variable the Idrak libraries and the tool read: the
 /// one table <c>idrak env</c>, <c>idrak help env</c> and the end of each command's help are made from. A test scans the
 /// sources for variable names read and fails when one is missing here. Each meaning is taken from the code that reads
 /// the variable.
@@ -79,37 +79,37 @@ internal static class EnvironmentVariables
     // Read by FontMaps and FontMapDrawing (Idrak.Abstraction): the legacy font support, wherever fonts are read.
     private static readonly string[] FontCommands = ["data synth", "data fonts"];
 
-    // Plan 36: read by CodeExtractorOptions.FromEnvironment (Idrak.Data); idrak data code names them in its help, its flags win.
+    // Read by CodeExtractorOptions.FromEnvironment (Idrak.Data); idrak data code names them in its help, its flags win.
     private static readonly string[] CodeData = ["data code"];
 
-    // Plan 27, phase R2: read by ReinforcementOptions.FromEnvironment and ModulePolicyOptions.FromEnvironment in
+    // Read by ReinforcementOptions.FromEnvironment and ModulePolicyOptions.FromEnvironment in
     // Idrak.Reinforcement (the library and its tests), and by idrak reinforce (R5), whose command line wins.
     private const string Reinforcement = "Reinforcement learning";
 
     private static readonly string[] ReinforcementRun = ["reinforce"];
 
-    // Plan 27, phases R3 and R5: the language-model policy's and on-policy distillation's settings (idrak reinforce, and
+    // The language-model policy's and on-policy distillation's settings (idrak reinforce, and
     // idrak distill --on-policy).
     private static readonly string[] OnPolicyRun = ["reinforce", "distill"];
-    // Plan 27, phase R6: read by OffPolicyOptions.FromEnvironment in Idrak.Reinforcement (the off-policy trainer, DQN: the
+    // Read by OffPolicyOptions.FromEnvironment in Idrak.Reinforcement (the off-policy trainer, DQN: the
     // library and its tests); idrak reinforce --algorithm dqn reads them from R9, its command line winning.
     private static readonly string[] OffPolicyRun = ["reinforce"];
 
-    // Plan 27, phase R4: the command sandboxes (CommandSandboxes; the coding tools' commands, the coding environment's
+    // The command sandboxes (CommandSandboxes; the coding tools' commands, the coding environment's
     // builds and tests): idrak agent and the tests; idrak reinforce (R5) joins them.
     private const string Sandbox = "Command sandbox";
 
     private static readonly string[] SandboxRun = ["agent", "reinforce", "test"];
 
-    // Plan 23: read by ClusterOptions.FromEnvironment (the library and its tests) and by the commands that start ranks
-    // (cluster sim from phase C2; cluster start and --cluster on the training commands from C5 and C8; reinforce from Plan 27, R3c).
+    // Read by ClusterOptions.FromEnvironment (the library and its tests) and by the commands that start ranks
+    // (cluster sim from phase C2; cluster start and --cluster on the training commands from C5 and C8; reinforce from).
     private static readonly string[] ClusterRun =
     [
         "cluster sim", "cluster start", "cluster bench", "cluster ui", "cluster replay", "cluster calibrate", "cluster inspect", "transports", "pretrain", "train", "tune",
         "resume", "distill", "reinforce", "profile", "tuning show", "test",
     ];
 
-    // Plan 23, phase C9: the dashboard (cluster ui, and cluster sim --dashboard).
+    // The dashboard (cluster ui, and cluster sim --dashboard).
     private static readonly string[] ClusterUi = ["cluster ui", "cluster sim"];
 
     /// <summary>The table, in listing order.</summary>
@@ -463,7 +463,7 @@ internal static class EnvironmentVariables
         new("IDRAK_CLUSTER_UI_HISTORY", Cluster, "20000", "Records the dashboard keeps per run for a page that connects late", ClusterUi),
         new("IDRAK_CLUSTER_UI_POLL", Cluster, "0.5", "Seconds between the dashboard's reads of a followed run folder while a page listens", ClusterUi),
         new("IDRAK_CLUSTER_PROBE_BYTES", Cluster, "32 MiB (at most an eighth of the free memory)", "The bytes a link measurement copies (same-device, shared-memory, pcie)", ["cluster init", "cluster inspect", "cluster ui", "test"]),
-        // Plan 27, R3: read by Idrak.Text's language-model policy (LanguageModelPolicyOptions) and on-policy distillation
+        // Read by Idrak.Text's language-model policy (LanguageModelPolicyOptions) and on-policy distillation
         // (OnPolicyDistillationOptions); idrak reinforce (R5) carries them.
         new("IDRAK_RL_TURNS", Reinforcement, "auto", "How a multi-turn episode of a language model trains: auto (one sequence when its ids are prefix-stable, else a sequence per turn), episode or turn", OnPolicyRun),
         new("IDRAK_RL_BEHAVIOR", Reinforcement, "recompute", "Where a language-model policy's behaviour log-probabilities come from: recompute (the training forward, once per rollout batch) or sampler (as sampled)", OnPolicyRun),

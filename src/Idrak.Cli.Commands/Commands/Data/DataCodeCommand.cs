@@ -11,7 +11,7 @@ using Idrak.Text.Abstractions;
 namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
-/// <c>idrak data code REPO -o OUT</c> (plan 36, G1): a repository or project turned into pretraining rows and proven task
+/// <c>idrak data code REPO -o OUT</c>: a repository or project turned into pretraining rows and proven task
 /// folders (<see cref="CodeExtractor"/>) by the registered task families, with a manifest of what was kept and rejected. No
 /// model is used. Every <see cref="CodeExtractorOptions"/> setting is a flag over its <c>IDRAK_CODE_*</c> variable.
 /// </summary>
@@ -49,7 +49,7 @@ internal sealed class DataCodeCommand : Command
               --verifier NAME       the verifier that proves drafts, or none (IDRAK_CODE_VERIFIER; the first registered)
               --list                the registered task families and verifiers (nothing is run)
 
-        The split settings are recorded in the manifest; the group splits and the leakage check come with plan 36's G2.
+        The split settings are recorded in the manifest; the group splits and the leakage check are not built yet.
 
         Examples:
           idrak data code . -o test-output/code-data --max-tasks 50

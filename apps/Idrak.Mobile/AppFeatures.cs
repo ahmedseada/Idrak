@@ -8,7 +8,7 @@ namespace Idrak.Mobile;
 
 /// <summary>
 /// The app's own features, registered in <see cref="MobileFeatures"/> beside the library's. Self-test is the app's: it will
-/// run the test library's groups (plan 34, M7b), which a MAUI library does not reference; until then it is a planned
+/// run the test library's groups, which a MAUI library does not reference; until then it is a planned
 /// feature with its real name and place, so its phase replaces only this registration's page and view model.
 /// </summary>
 public static class AppFeatures

@@ -1430,7 +1430,7 @@ public static class OperationKernels
 
     /// <summary>
     /// A kernel for <see cref="Ops.BatchedMatMulStrided"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
-    /// <see cref="Backend.BatchedMatMul"/> with each operand read through its layout (plan 37, V1b): the elements of
+    /// <see cref="Backend.BatchedMatMul"/> with each operand read through its layout: the elements of
     /// <paramref name="a"/> [batch, m, k] (stored [batch, k, m] when <paramref name="transA"/>) are those of
     /// <paramref name="aLayout"/> over <paramref name="a"/> in its row-major order, and the same for b; a view is read as it
     /// is, with no contiguous copy made first. The results are <see cref="Backend.BatchedMatMul"/>'s on the operands' elements, bit
@@ -1441,7 +1441,7 @@ public static class OperationKernels
 
     /// <summary>
     /// A kernel for <see cref="Ops.AttentionTiledStrided"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
-    /// <see cref="Backend.AttentionTiled"/> with q, keys and values read through their layouts (plan 37, V1b): row r of q
+    /// <see cref="Backend.AttentionTiled"/> with q, keys and values read through their layouts: row r of q
     /// [heads, rowsPerHead, dim] is the r-th run of dim elements of <paramref name="qLayout"/> over <paramref name="q"/> in
     /// its row-major order (heads split from a projection and permuted, read where they are), and the same for keys and
     /// values [heads, capacity, dim]; y is contiguous. Each layout holds its rows one after another
@@ -1489,7 +1489,7 @@ public static class OperationKernels
 }
 
 /// <summary>
-/// The operations of the device contract (plan 9), one descriptor each, in slot order. A device runs each through
+/// The operations of the device contract, one descriptor each, in slot order. A device runs each through
 /// <c>Backend.Name(...)</c>; <see cref="Kernels.Register"/> adds kernels for them.
 /// </summary>
 public static partial class Ops
@@ -2577,7 +2577,7 @@ public static partial class Ops
     public static readonly Operation<OperationKernels.StridedCopy> StridedCopy = new("StridedCopy", OperationIndex.StridedCopy, KernelSource.Host);
 
     /// <summary>
-    /// <see cref="Backend.BatchedMatMul"/> with each operand read through its layout (plan 37, V1b): the elements of
+    /// <see cref="Backend.BatchedMatMul"/> with each operand read through its layout: the elements of
     /// <c>a</c> [batch, m, k] (stored [batch, k, m] when <c>transA</c>) are those of
     /// <c>aLayout</c> over <c>a</c> in its row-major order, and the same for b; a view is read as it
     /// is, with no contiguous copy made first. The results are <see cref="Backend.BatchedMatMul"/>'s on the operands' elements, bit
@@ -2587,7 +2587,7 @@ public static partial class Ops
     public static readonly Operation<OperationKernels.BatchedMatMulStrided> BatchedMatMulStrided = new("BatchedMatMulStrided", OperationIndex.BatchedMatMulStrided, KernelSource.Host);
 
     /// <summary>
-    /// <see cref="Backend.AttentionTiled"/> with q, keys and values read through their layouts (plan 37, V1b): row r of q
+    /// <see cref="Backend.AttentionTiled"/> with q, keys and values read through their layouts: row r of q
     /// [heads, rowsPerHead, dim] is the r-th run of dim elements of <c>qLayout</c> over <c>q</c> in
     /// its row-major order (heads split from a projection and permuted, read where they are), and the same for keys and
     /// values [heads, capacity, dim]; y is contiguous. Each layout holds its rows one after another

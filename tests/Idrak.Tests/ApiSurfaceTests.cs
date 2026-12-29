@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 
-// Plan 10, phase 7 (W4.4): the public surface of every library package, written to api/<package>.txt from the built
+// The public surface of every library package, written to api/<package>.txt from the built
 // assemblies' metadata (types, members, signatures with nullability, the attributes that change what callers may do), and
 // compared on every run. An intended change rewrites the files (IDRAK_UPDATE_API=1) in the same commit, with a changelog
 // line; an accidental one fails here.
@@ -48,7 +48,7 @@ internal abstract partial class DesktopTests : Tests
 
     // The packages whose surface is guarded: the library's packable ones, the testing kit included (apps build on it), the
     // CLI not (an app). The reserved packages (Idrak.Diffusion, Idrak.Video, Idrak.HarfBuzz, … nothing implemented) are
-    // not packable (plan 36, P7) and join this list, with their dumps, when they are built and packed.
+    // not packable and join this list, with their dumps, when they are built and packed.
     private static readonly string[] ApiAssemblyNames =
         ["Idrak.Abstraction", "Idrak.Abstraction.Testing", "Idrak.Gpu", "Idrak", "Idrak.Imaging", "Idrak.Data", "Idrak.Text", "Idrak.Vision", "Idrak.Audio", "Idrak.Reinforcement", "Idrak.Text.Plugins", "Idrak.Vision.Plugins", "Idrak.Audio.Plugins", "Idrak.Reinforcement.Plugins", "Idrak.Cluster", "Idrak.Network", "Idrak.Mcp", "Idrak.AspNetCore", "Idrak.Onnx.Runtime"];
 

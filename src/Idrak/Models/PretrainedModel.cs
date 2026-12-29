@@ -210,7 +210,7 @@ public sealed record PretrainedOptions
     public string? MergeAdapter { get; init; }
 
     /// <summary>
-    /// Read no weight now (plan 23, C8b): the network is built on the deferred device (<see cref="DeferredTensors"/>), each
+    /// Read no weight now: the network is built on the deferred device (<see cref="DeferredTensors"/>), each
     /// weight checked against the checkpoint's header and given its tensor's place in the file, and a weight's bytes are
     /// read when its module moves to a device (<see cref="Module.To(Device)"/>), one tensor at a time. A pipeline stage
     /// (<c>PipelineStage.Place</c>) or a parameters shard (the pretrainer) so reads only its own tensors, and no process
@@ -249,7 +249,7 @@ public sealed record PretrainedOptions
     public IReadOnlyList<string>? AutoWeightsFormats { get; init; }
 
     /// <summary>
-    /// Where a decoder's layers go on a device other than the CPU (<see cref="WeightPlacements"/>, plan 37 W1): "device"
+    /// Where a decoder's layers go on a device other than the CPU (<see cref="WeightPlacements"/>): "device"
     /// (every layer there), "split" (the first layers there as its free memory allows, the rest computed by the CPU from
     /// system memory, as Ollama does), "stream" (every layer there, what does not fit staged from system memory each pass:
     /// offload) or "auto" (the device when the model fits, else split or stream by what the bus and the CPU measure), or a
@@ -266,7 +266,7 @@ public sealed record PretrainedOptions
     public int? DeviceLayers { get; init; }
 
     /// <summary>
-    /// Where a mixture-of-experts model's experts live (<see cref="ExpertPlacements"/>, plan 37 R1):
+    /// Where a mixture-of-experts model's experts live (<see cref="ExpertPlacements"/>):
     /// - "resident": every expert on the device, as before.
     /// - "offload": the most used experts of each layer in a cache on the device, the rest in system memory, copied in
     ///   when the router picks them (or computed by the CPU, <see cref="ColdExpertsOnCpu"/>).
@@ -292,7 +292,7 @@ public sealed record PretrainedOptions
     public bool? ColdExpertsOnCpu { get; init; }
 
     /// <summary>
-    /// The element type the run computes in (plan 37, T0 and T2): "auto" (what the device computes natively: bfloat16,
+    /// The element type the run computes in: "auto" (what the device computes natively: bfloat16,
     /// float16, else float32), "float32" (every result as before T2), "bfloat16" or "float16" (bf16, f16 for short); null
     /// takes <see cref="ElementTypes.EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else auto. A 16-bit run multiplies in its
     /// type where the device computes it (float32 sums); with <see cref="AutoWeights"/> its weights' format is chosen among
@@ -307,7 +307,7 @@ public sealed record PretrainedOptions
 
     /// <summary>
     /// Keep weights stored in a format of their own (a GGUF block format such as q4_k, F8 or I8 with scales) in that format
-    /// in memory (plan 37, Q0), where the device multiplies it: about the file's size instead of float32's, the same
+    /// in memory, where the device multiplies it: about the file's size instead of float32's, the same
     /// products bit for bit. False expands them to float32 at load, as before; null takes
     /// <see cref="WeightStorage.EnvironmentVariable"/> (IDRAK_KEEP_PACKED), on unless it says off.
     /// <see cref="PretrainedModel.KeptWeights"/> says what the load did.
@@ -315,7 +315,7 @@ public sealed record PretrainedOptions
     public bool? KeepPacked { get; init; }
 
     /// <summary>
-    /// Whether a decoder's weights are read in place from the checkpoint's file mapping (plan 37, W3,
+    /// Whether a decoder's weights are read in place from the checkpoint's file mapping (
     /// <see cref="WeightMappings"/>): "map" (a split model's CPU layers and lazily built layers read their weights where the
     /// file's pages lie, on the CPU, where the file stores them as they are computed, float32, or as the load keeps them,
     /// <see cref="KeepPacked"/>: the operating system's page cache holds them once, the same products bit for bit), "copy"
@@ -327,13 +327,13 @@ public sealed record PretrainedOptions
 
     /// <summary>
     /// Whether a split or auto placement moves layers between the device and the CPU at a run's step boundaries as the
-    /// device's measured free memory changes (more on the device when memory frees, fewer under pressure; plan 37 W2):
+    /// device's measured free memory changes (more on the device when memory frees, fewer under pressure):
     /// null takes <see cref="WeightPlacements.DefaultGrow"/> (IDRAK_WEIGHT_GROW; on).
     /// </summary>
     public bool? FollowMemory { get; init; }
 
     /// <summary>
-    /// Build each decoder layer on its first use (plan 37 W2): the load reads the token table, the final norm, the head and
+    /// Build each decoder layer on its first use: the load reads the token table, the final norm, the head and
     /// each layer's attention norm, and each layer's weights are read when it first computes, so a model of any size starts
     /// at once; the checkpoint stays open until the model is disposed. Not with <see cref="Deferred"/>, a merged adapter,
     /// or a family that builds its own network (those load whole). Null takes <see cref="WeightPlacements.DefaultLazy"/>
@@ -496,13 +496,13 @@ public sealed class PretrainedModel : IDisposable
         int maxPositions = Math.Min(options.MaxPositions ?? spec.MaxPositions, spec.MaxPositions);
         WeightsChoice? weightsChoice = null;
 
-        // The weight placement (plan 37, W1): on a device other than the CPU, where the layers go when the model may not fit.
+        // The weight placement: on a device other than the CPU, where the layers go when the model may not fit.
         var placementTarget = options.Device ?? Idrak.Abstraction.Device.Default;
         string placementName = options.WeightPlacement ?? WeightPlacements.DefaultName;
         var placement = !options.Deferred && placementTarget.Type != DeviceType.Cpu ? WeightPlacements.Get(placementName) : null;
         bool mayLeaveDevice = placement is not null && !placement.Name.Equals(WeightPlacements.AllOnDevice, StringComparison.OrdinalIgnoreCase);
 
-        // The run's element type (plan 37, T0 and T2): chosen before any weight is read, so a value nobody accepts fails at
+        // The run's element type: chosen before any weight is read, so a value nobody accepts fails at
         // once, and the weights' format follows it. Auto picks what the device computes natively (bfloat16, float16, else
         // float32); the user's --dtype or IDRAK_DEFAULT_DTYPE wins.
         var elementType = ElementTypes.Choose(options.ElementType, options.ElementTypeSource, placementTarget);
@@ -515,7 +515,7 @@ public sealed class PretrainedModel : IDisposable
             int context = Math.Min(options.AutoWeightsContext ?? options.MaxPositions ?? AutoWeights.DefaultContext, spec.MaxPositions);
             // A bfloat16 checkpoint's values are bfloat16 already: float32 would hold the same values in twice the memory.
             // A run computing in 16 bits rounds its products' operands to 16 bits anyway: float32 weights would be the same
-            // products in twice the memory (plan 37, T2).
+            // products in twice the memory.
             IReadOnlyList<string> formats = options.AutoWeightsFormats
                 ?? (sixteenBits || reader.Names.Select(reader.FormatOf).OfType<WeightFormat>().GroupBy(f => f).MaxBy(g => g.Count())?.Key == WeightFormat.BFloat16
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
@@ -533,10 +533,10 @@ public sealed class PretrainedModel : IDisposable
 
         ElementTypes.Report(elementType, placementTarget);
 
-        // Whether layers read their weights from the file's mapping (plan 37, W3): looked up before any weight is read.
+        // Whether layers read their weights from the file's mapping: looked up before any weight is read.
         var weightMapping = WeightMappings.Get(options.WeightMapping ?? WeightMappings.DefaultName);
 
-        // The experts' placement (plan 37, R1): where a mixture-of-experts model's experts live, decided before the layers'
+        // The experts' placement: where a mixture-of-experts model's experts live, decided before the layers'
         // placement, which then counts only the experts kept on the device.
         ExpertPlan? expertPlan = null;
         string loadFormat = options.PackedFormatName ?? (options.Int8 ? "int8" : options.Int4 ? "int4" : options.BFloat16 ? "bfloat16" : "float32");
@@ -717,9 +717,9 @@ public sealed class PretrainedModel : IDisposable
         }
 
         // The products in the run's type, unless the caller chooses (a MixedPrecision scope, IDRAK_MATMUL): bfloat16 or
-        // float16 operands where the device computes them, float32 sums; a float32 run as before (plan 37, T2).
+        // float16 operands where the device computes them, float32 sums; a float32 run as before.
         network.Precision = ReferenceEquals(elementType.Type, Abstraction.ElementType.Float32) ? null : MixedPrecision.For(elementType.Type);
-        model.KeptWeights = buildWeights.StoredSummary;                      // weights kept as stored or expanded (plan 37, Q0)
+        model.KeptWeights = buildWeights.StoredSummary;                      // weights kept as stored or expanded
         model.WeightsMapped = buildWeights.MappedSummary;                    // read in place from the file, or copied and why (W3)
         if (model.KeptWeights is { } keptWeights)
         {
@@ -776,7 +776,7 @@ public sealed class PretrainedModel : IDisposable
     /// <paramref name="architecture"/> (config.json in the family's keys, through its
     /// <see cref="IConfigWritingArchitecture.Config"/>, with the spec kept as "idrak_spec"; model.safetensors; the tokenizer,
     /// template and special-token files of <paramref name="files"/>), then loaded from there, so it is a model like any
-    /// other: it runs, chats, serves, tunes and trains (plan 19).
+    /// other: it runs, chats, serves, tunes and trains.
     /// </summary>
     /// <exception cref="NotSupportedException">The architecture is not registered, cannot be written from a spec, or cannot hold this spec.</exception>
     /// <exception cref="ArgumentException">The tokenizer is larger than the vocabulary, or a named token is not in it.</exception>
@@ -953,16 +953,16 @@ public sealed class PretrainedModel : IDisposable
     public WeightPlan? Placement { get; private set; }
 
     /// <summary>
-    /// Where the load placed a mixture-of-experts model's experts (<see cref="PretrainedOptions.ExpertPlacement"/>, plan 37
-    /// R1): every one on the device, or the most used in a device cache and the rest in system memory, with what was
+    /// Where the load placed a mixture-of-experts model's experts (<see cref="PretrainedOptions.ExpertPlacement"/>):
+    /// every one on the device, or the most used in a device cache and the rest in system memory, with what was
     /// measured; null for a model without experts. Each layer's cache is its <c>MixtureOfExperts.Cache</c>, and what they
     /// did is <see cref="Layers.ExpertTraffic"/>.
     /// </summary>
     public ExpertPlan? ExpertPlacement { get; private set; }
 
     /// <summary>
-    /// The element type the load chose for the run on its device and how (<see cref="PretrainedOptions.ElementType"/>, plan
-    /// 37 T0 and T2): "element type: bfloat16 on cuda:0 (picked by auto: cuda:0 computes bfloat16, float32 natively (...))",
+    /// The element type the load chose for the run on its device and how (<see cref="PretrainedOptions.ElementType"/>):
+    /// "element type: bfloat16 on cuda:0 (picked by auto: cuda:0 computes bfloat16, float32 natively (...))",
     /// or "(selected by the user (IDRAK_DEFAULT_DTYPE))". The network's products run in it (<see cref="Sequential.Precision"/>),
     /// and a format chosen by memory (<see cref="PretrainedOptions.AutoWeights"/>) is a 16-bit or smaller one for a 16-bit
     /// run. Published to telemetry when chosen.
@@ -970,13 +970,13 @@ public sealed class PretrainedModel : IDisposable
     public ElementTypeChoice ElementType { get; private set; } = new(Abstraction.ElementType.Float32, Picked: true, Source: null);
 
     /// <summary>
-    /// The element type of each device the run computes on (plan 37, T2): the model's device first, then the CPU when the
+    /// The element type of each device the run computes on: the model's device first, then the CPU when the
     /// load split the layers with it (<see cref="Placement"/>), each chosen and said on its own.
     /// </summary>
     public IReadOnlyList<ElementTypeChoice> DeviceElementTypes { get; private set; } = [];
 
     /// <summary>
-    /// The key/value cache format generation with the model uses unless one is named (plan 37, T2): IDRAK_KV_CACHE_TYPE,
+    /// The key/value cache format generation with the model uses unless one is named: IDRAK_KV_CACHE_TYPE,
     /// else auto, which keeps the run's compute type (<see cref="KeyValueLayouts.Choose"/>: a bfloat16 cache for a
     /// bfloat16 run, float32 for a float32 one). Pass its <see cref="KeyValueLayoutChoice.Layout"/> to <c>CreateGenerator</c>.
     /// </summary>
@@ -985,14 +985,14 @@ public sealed class PretrainedModel : IDisposable
     private KeyValueLayoutChoice? _cacheChoice;
 
     /// <summary>
-    /// What the load did with the weights stored in a format of their own (plan 37, Q0, <see cref="PretrainedOptions.KeepPacked"/>):
+    /// What the load did with the weights stored in a format of their own (<see cref="PretrainedOptions.KeepPacked"/>):
     /// "weights kept packed: 14 matrices (q8_0), 1.2 MB; 0 expanded to float32 (0 MB)"; null when the checkpoint has none.
     /// Published to telemetry when the load ends.
     /// </summary>
     public StoredWeightsSummary? KeptWeights { get; private set; }
 
     /// <summary>
-    /// What the load read in place from the checkpoint's file mapping and what it copied instead (plan 37, W3,
+    /// What the load read in place from the checkpoint's file mapping and what it copied instead (
     /// <see cref="PretrainedOptions.WeightMapping"/>): "weights mapped: 12 matrices read in place from the file (1.2 MB); 0
     /// copied into memory (0 MB)"; null when no layer built at load asked for the mapping (a model on one device; a lazy
     /// load, whose layers count in <see cref="MappedWeights"/> as they are built).
@@ -1222,7 +1222,7 @@ public sealed class PretrainedModel : IDisposable
         return Network.Children().SelectMany(child => Walk(child, child.Name ?? ""));
     }
 
-    // The store a deferred model's tensors are read from (plan 23, C8b), and the bytes the load itself read.
+    // The store a deferred model's tensors are read from, and the bytes the load itself read.
     private ITensorStore? _source;
     private long? _loadBytes;
 
@@ -1513,7 +1513,7 @@ public sealed class PretrainedModel : IDisposable
     /// <see cref="SaveHuggingFace(string, SafeTensorType, IReadOnlyDictionary{string, Tensor})"/> with each weight's values
     /// from <paramref name="values"/> (in the model's layout, asked for one tensor at a time as it is written, in the order
     /// of <see cref="StoredTensors"/>), or from the tensor itself when null: a checkpoint streamed from the ranks holding a
-    /// model's parts (plan 23, C8b) writes the file one process writes, holding one tensor at a time.
+    /// model's parts writes the file one process writes, holding one tensor at a time.
     /// </summary>
     public void SaveHuggingFace(string folder, SafeTensorType type, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values)
     {

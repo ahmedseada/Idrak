@@ -23,7 +23,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(ImageTransforms)] = () =>
         {
             LibraryImageTransforms.RegisterDefaults();   // Pillow's operations, byte for byte
-            ScanTransforms.RegisterDefaults();           // scan degradations (plan 18)
+            ScanTransforms.RegisterDefaults();           // scan degradations
         },
         [typeof(ScanProfiles)] = ScanTransforms.RegisterProfiles,
         [typeof(Augmentations)] = LibraryAugmentations.RegisterDefaults,       // flip and shift (Idrak.Vision adds the others)

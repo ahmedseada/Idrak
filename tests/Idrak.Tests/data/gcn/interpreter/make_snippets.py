@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Makes tests/Idrak.Tests/data/gcn/interpreter/snippets.golden: the hand-written GCN snippets of this folder (*.s) as
-# LLVM assembles them for gfx900 (the same encodings as gfx90c), for the GCN interpreter's tests (plan 35, G1b).
+# LLVM assembles them for gfx900 (the same encodings as gfx90c), for the GCN interpreter's tests.
 # Development only: the tests read the golden, never LLVM.
 #
 #   python3 -I tests/Idrak.Tests/data/gcn/interpreter/make_snippets.py

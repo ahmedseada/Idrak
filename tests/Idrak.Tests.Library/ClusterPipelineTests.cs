@@ -13,10 +13,10 @@ using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 using Idrak.Training;
 
-// Plan 23, phase C7: pipeline parallelism. The plan cutting a model into stages, the boundary module (its forward sends
+// Pipeline parallelism. The plan cutting a model into stages, the boundary module (its forward sends
 // the activation, its backward receives the gradient), GPipe's micro-batches, a rank holding only its stage, the pretrainer
 // through a pipeline (with data-parallel replicas of each stage), and generation through the stages, each with its own
-// cache. Every model is plan 19's tiny one, loaded on the host and placed on devices carved from the device under test.
+// cache. Every model is the tiny pretraining one, loaded on the host and placed on devices carved from the device under test.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] ClusterPipelineGroup =
@@ -102,7 +102,7 @@ internal abstract partial class Tests
         ThrowsNaming<ArgumentException>(() => PipelineStage.PlanFor(model.Network, new PipelineLayout(2, 2), PipeOptions() with { PipelineBalance = PipelineBalance.Memory }, undeclared),
             "a memory cut without a rank's memory", "rank 0", "memory");
 
-        // By measured memory (plan 37, N2): the ranks' memory as they joined, before the topology's declared memory.
+        // By measured memory: the ranks' memory as they joined, before the topology's declared memory.
         var measured = PipelineStage.PlanFor(model.Network, new PipelineLayout(2, 2), PipeOptions(), null, [1L << 20, 3L << 20]);
         Check(measured.Basis == "measured" && measured.Stages.Select(s => s.Start).SequenceEqual(memory.Stages.Select(s => s.Start))
               && measured.StageMemory is [1L << 20, 3L << 20] && measured.Reason.Contains("sized by measured memory", StringComparison.Ordinal),
@@ -178,7 +178,7 @@ internal abstract partial class Tests
         }
     }
 
-    // Four windows of the plan 19 token file: ids [4, 32] and their next tokens.
+    // Four windows of the pretraining token file: ids [4, 32] and their next tokens.
     internal static (float[] Ids, float[] Targets) PipeWindows()
     {
         var tokens = File.ReadAllBytes(PretrainData("tokens.bin"));
@@ -330,7 +330,7 @@ internal abstract partial class Tests
         }
 
         // Earlier tests' tensors dropped without a release go back to their devices when the finalizers run: before the measure
-        // (plan 23, C8b: CUDA's stage 0 once showed 252 B less than its own tensors, a release inside the measured window, or a
+        // (CUDA's stage 0 once showed 252 B less than its own tensors, a release inside the measured window, or a
         // tensor of the stage not on its device; the message below names which). Storages are tracked from here on.
         GC.Collect();
         GC.WaitForPendingFinalizers();
@@ -383,7 +383,7 @@ internal abstract partial class Tests
             $"    measured: in use per rank {string.Join(", ", ranks.Select(r => $"stage {r.Stage} {r.InUse:N0} B ({r.InUse * 100.0 / whole:F0}%)"))} of the whole model's {whole:N0} B"));
     }
 
-    // Plan 37, N2: two ranks of unequal memory, simulated by their carved devices' caps (the topology's "memory"), each
+    // Two ranks of unequal memory, simulated by their carved devices' caps (the topology's "memory"), each
     // measured as the ranks join. The stages are sized so each fits its rank; a step gives the even split's losses and
     // gradients; each rank reads only its stage's tensors from the checkpoint and holds them at its stage's size; the
     // user's layers override the measurement; each rank's telemetry names its memory, its layers and why.

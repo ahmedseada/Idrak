@@ -11,7 +11,7 @@ namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
 /// <c>idrak data tokenizer FILE... --vocab N -o tokenizer.json</c>: a tokenizer learned from text (<see cref="TokenizerTrainers"/>)
-/// for a model made from scratch (plan 19).
+/// for a model made from scratch.
 /// </summary>
 internal sealed class DataTokenizerCommand : Command
 {

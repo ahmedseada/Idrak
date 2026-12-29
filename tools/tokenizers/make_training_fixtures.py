@@ -1,4 +1,4 @@
-"""The references for plan 24's trainers (phase T4): what sentencepiece and tokenizers learn from the test corpus, for the
+"""The references for the tokenizer trainers: what sentencepiece and tokenizers learn from the test corpus, for the
 C# trainers to be held to.
 
     tok/bin/python -I tools/tokenizers/make_training_fixtures.py            # writes tests/Idrak.Tests/data/tokenizer-training/
@@ -13,7 +13,7 @@ README.md kept):
   (one thread, no shuffling, the identity normalization unless the configuration names a built-in rule, the Arabic marks
   removed by a user rule where the configuration says so, no line skipped for length unless it gives
   max_sentence_length). The C# trainer is held to these by overlap of the learned (normal) pieces, above a threshold
-  measured here and recorded in plans/done/24-tokenizers.md: the two sum in different orders, so equal is not expected. Some
+  measured here: the two sum in different orders, so equal is not expected. Some
   configurations also hold the ids sentencepiece's own model gives each line of data/tokenizers/corpus.txt
   ("encodings"), for the C# reader to give from the same pieces and switches.
 - whitespace-corpus.txt: made here (a fixed seed): lines of code whose indentation is runs of the literal ▁, the text
@@ -65,7 +65,7 @@ UNIGRAM = {
     "unigram": dict(vocab_size=1000),
     "unigram-bytes": dict(vocab_size=1000, byte_fallback=True, split_digits=True),
     "unigram-arabic": dict(vocab_size=800, arabic=True, max_sentencepiece_length=8, shrinking_factor=0.8, num_sub_iterations=3),
-    # SentencePiece's switches, each against its default (plan 24, what is left, item 3); the whitespace and script
+    # SentencePiece's switches, each against its default (what is left, item 3); the whitespace and script
     # switches at 2000, where they change the pieces of this text (at 800 they barely do; split_by_number changes none).
     "unigram-no-whitespace-split": dict(vocab_size=2000, split_by_whitespace=False),
     "unigram-no-script-split": dict(vocab_size=2000, split_by_unicode_script=False),

@@ -10,7 +10,7 @@ using Idrak.Models;
 using Idrak.Models.Abstractions;
 using Idrak.Text;
 
-// Plan 12, phase 0: the tiny vision fine-tune of tools/vlm/make_tiny_tuning.py (tests/Idrak.Tests/data/vlm-tuning)
+// The tiny vision fine-tune of tools/vlm/make_tiny_tuning.py (tests/Idrak.Tests/data/vlm-tuning)
 // checked with what the library has today, before the tuner takes images: the records' rendering, image expansion, token
 // ids and trained mask through ChatTranscriptEncoder and the family's IImagePromptFormat; then three SGD steps by hand
 // (ImagePrefill.Forward with autograd, the fixture's LoRA values, a masked mean cross-entropy written out here): the
@@ -153,7 +153,7 @@ internal abstract partial class Tests
                     Check(cut is null, $"{what}: a sequence cut inside an image keeps no trainable token");
                 }
 
-                // LlamaFactory's gemma3 template: the same ids; it trains the "\n" after <end_of_turn> too (plan 12's decision: not trained).
+                // LlamaFactory's gemma3 template: the same ids; it trains the "\n" after <end_of_turn> too (not trained here).
                 if (record["llamafactory"] is { } lf)
                 {
                     bool[] lfTrained = [.. lf["trained"]!.AsArray().Select(n => (bool)n!)];

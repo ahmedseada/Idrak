@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Settings (plan 34, phase R): every option of IdrakMauiOptions by group, each with the control its value takes: segments
+  Settings: every option of IdrakMauiOptions by group, each with the control its value takes: segments
   for a choice of a few, a picker for many and for the device, a slider for a number with a range (and a reset to the
   default), a field for the rest (the token hidden); the labs shown as switches; storage; the app's restart; save and
   forget. An empty value is the library's own (what it measures). A setting is made with its own control only (a template

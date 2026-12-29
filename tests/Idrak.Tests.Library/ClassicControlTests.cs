@@ -11,7 +11,7 @@ using Idrak.Reinforcement;
 using Idrak.Reinforcement.Plugins;
 using Idrak.Reinforcement.Plugins.Classic;
 
-// Plan 27, phase R6: Idrak.Reinforcement.Plugins.Classic, the classic control environments: registration, Gymnasium's
+// Idrak.Reinforcement.Plugins.Classic, the classic control environments: registration, Gymnasium's
 // trajectories (tests/Idrak.Tests/data/reinforcement, written by tools/reinforcement/make_fixtures.py), R1's environment
 // suite, the reset distributions and the bandit's statistics, then PPO (R2's trainer) and DQN (the off-policy trainer)
 // solving them within seeded budgets.

@@ -9,7 +9,7 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 37, W0 and W1: what crosses the bus per token (OffloadTraffic, printed by idrak run), and a decoder split between the
+// What crosses the bus per token (OffloadTraffic, printed by idrak run), and a decoder split between the
 // device and the CPU (WeightPlacements), whose results are the all-device run's. W3: a split's CPU layers and lazily built
 // layers read their weights in place from the checkpoint's file mapping (WeightMappings, MappedWeights).
 internal abstract partial class DesktopTests : Tests

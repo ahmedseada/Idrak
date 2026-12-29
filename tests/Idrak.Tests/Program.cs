@@ -34,7 +34,7 @@
 //                                                   happen (its folder made; test-output/ is where runs write, CLAUDE.md):
 //                                                   … -- --progress --failures-only --failures-file test-output/fails.txt
 //   IDRAK_TEST_REPOSITORY=folder (default: the checkout above this program)  where the tests read the repository's files (api/,
-//                                                   plans/, src/); IDRAK_TEST_DATA=folder (default: its tests/Idrak.Tests/data) the test data.
+//                                                   docs/, src/); IDRAK_TEST_DATA=folder (default: its tests/Idrak.Tests/data) the test data.
 //                                                   Where there is no repository, a test that needs it is a NOT RUN line ("not run here: needs the
 //                                                   repository (what)"), counted apart ("…, 3 not run here") and written to the failures file
 //   The groups any process can run (an app's too) are tests/Idrak.Tests.Library's, run by its TestRunner; this program adds
@@ -45,12 +45,12 @@ using Idrak.Tests.Runner;
 
 if (args is ["--sandbox-child", var sandboxScenario])
 {
-    return DesktopTests.SandboxChild(sandboxScenario);                                  // a child of the interactive sandbox test (plan 1 of Craft, X part 6b)
+    return DesktopTests.SandboxChild(sandboxScenario);                                  // a child of the interactive sandbox test
 }
 
 Idrak.Abstraction.Devices.DeviceProviders.Register(new Tests.MinimalProvider());   // only by name: IDRAK_DEVICES=cpu,minimal
 
-// The text model families (Llama, Qwen, Mistral, Gemma, BERT, T5, …) are Idrak.Text.Plugins' (plan 26, P7); the
+// The text model families (Llama, Qwen, Mistral, Gemma, BERT, T5, …) are Idrak.Text.Plugins'; the
 // library registers none. The runner registers them at startup, as an app (and the idrak tool) does, so every test and
 // child process (the cluster ranks) finds them; a test of a family's registration takes it away and puts it back.
 TestSuite.Prepare();
@@ -59,7 +59,7 @@ TestSuite.Prepare();
 // run its commands in this process (CommandLine.Run).
 Idrak.Cli.Commands.Serve.CommandServers.Register(new Idrak.Cli.AspNetCoreServers());
 
-// The tests never read this machine's calibrated link profiles (plan 23, C8: idrak cluster calibrate keeps them in the
+// The tests never read this machine's calibrated link profiles (idrak cluster calibrate keeps them in the
 // tuning cache, where every topology would pick them up): a file nobody writes, unless a run names one. Child processes inherit it.
 if (Environment.GetEnvironmentVariable("IDRAK_CLUSTER_PROFILES_FILE") is null)
 {
@@ -67,12 +67,12 @@ if (Environment.GetEnvironmentVariable("IDRAK_CLUSTER_PROFILES_FILE") is null)
 }
 
 // The run's element type is the one the run asks for (IDRAK_DEFAULT_DTYPE), else auto, picked on each device from what it
-// reports (plan 37: no type fixed). The groups whose tests compare a model's results with a float32 reference select
+// reports (no type fixed). The groups whose tests compare a model's results with a float32 reference select
 // float32 themselves, as a user would (DesktopTests.Float32Reference), and a failure there says so.
 
 if (args is ["--cluster-child", var clusterScenario, .. var clusterArguments])
 {
-    return DesktopTests.ClusterChild(clusterScenario, clusterArguments);                   // a rank process of the cluster tests (plan 23, C5)
+    return DesktopTests.ClusterChild(clusterScenario, clusterArguments);                   // a rank process of the cluster tests
 }
 
 if (args is ["--list-devices"])

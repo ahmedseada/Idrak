@@ -1,4 +1,4 @@
-# Tiny Qwen-VL reference (plan 16, step 0)
+# Tiny Qwen-VL reference
 
 Written by `tools/vlm/make_tiny_qwen_vl.py` (transformers 5.19, CPU; the versions and every file's SHA-256 are in
 `manifest.json`). Tiny random Qwen2.5-VL and Qwen2-VL checkpoints, each as transformers 5 saves it and with the hub

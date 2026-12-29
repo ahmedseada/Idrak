@@ -9,7 +9,7 @@ namespace Idrak.Cli.Commands.Measure;
 /// <summary>
 /// <c>idrak tuning show</c>: the kernel choices the backends measured on this machine and keep in their tuning caches
 /// (the CPU's parallel cut-overs, the CUDA and Vulkan kernel and runtime choices), per device, and what a cluster keeps
-/// beside them (plan 23, phase C8: the calibrated link profiles and the measured chunk and bucket sizes); <c>--reset</c>
+/// beside them (the calibrated link profiles and the measured chunk and bucket sizes); <c>--reset</c>
 /// deletes them so they are measured again on next use.
 /// </summary>
 internal sealed class TuningShowCommand : Command
@@ -138,7 +138,7 @@ internal sealed class TuningShowCommand : Command
             : System.IO.Path.Combine(cacheFolder, "vulkan", "tuning.tsv");
         yield return new Cache("vulkan", vulkan, vulkan is not null && File.Exists(vulkan) ? [vulkan] : [], ReadVulkan);
 
-        // A cluster's (plan 23, C8): the calibrated profiles (a file per link, or IDRAK_CLUSTER_PROFILES_FILE) and the
+        // A cluster's: the calibrated profiles (a file per link, or IDRAK_CLUSTER_PROFILES_FILE) and the
         // measured chunk and bucket sizes (tuning.txt, or IDRAK_CLUSTER_TUNING_FILE).
         string? folder = Off(tuning) ? null : System.IO.Path.Combine(cacheFolder, "cluster");
         string? profiles = Environment.GetEnvironmentVariable("IDRAK_CLUSTER_PROFILES_FILE");

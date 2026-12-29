@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's decoding kernels in GCN (plan 35, G5a), with CUDA's names and arguments where CUDA has the kernel
+// HIP's decoding kernels in GCN, with CUDA's names and arguments where CUDA has the kernel
 // (Cuda/PtxKernels.Decoding.cs, .Decoder.cs, .Quantized.cs, .Advanced.cs), computing what the CPU backend computes
 // (CpuBackend.Decoding.cs, .Quantized.cs, .Advanced.cs, CpuMath.cs) within the device-against-CPU tolerance.
 //
@@ -828,7 +828,7 @@ internal static partial class GcnKernels
                 global_store_dword {e.Off}, {ss[e.K]}, {sb}{e.Imm}
                 v_fma_f32 {acc}, {ss[e.K]}, {ss[e.K]}, {acc}
                 """);
-        w.ReduceAdd(acc);                                                   // CUDA's BlockReduce order (plan 35's row order)
+        w.ReduceAdd(acc);                                                   // CUDA's BlockReduce order (the row order)
         string r = w.V();
         w.L($"v_mul_f32_e32 {r}, {acc}, {rc}");
         w.L($"v_add_f32_e32 {r}, {a.Scalar("eps")}, {r}");
@@ -1304,7 +1304,7 @@ internal static partial class GcnKernels
             var (item, column) = w.DivMod(index, classes, byClasses);
             string at = w.V(), id = w.V(), value = w.V();
             w.L($"v_lshlrev_b32_e32 {at}, 2, {item}");
-            w.L($"global_load_dword {id}, {at}, {indices}");             // an int32 (the device's index type, plan 37 T1b)
+            w.L($"global_load_dword {id}, {at}, {indices}");             // an int32 (the device's index type)
             w.L($"v_min_i32_e32 {id}, {last}, {id}");
             w.L($"v_max_i32_e32 {id}, 0, {id}");
             w.L($"v_cmp_eq_u32_e32 vcc, {id}, {column}");

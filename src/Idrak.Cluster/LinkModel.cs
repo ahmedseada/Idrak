@@ -9,7 +9,7 @@ using Idrak.Cluster.Abstractions;
 namespace Idrak.Cluster;
 
 /// <summary>
-/// A token bucket that paces one direction of a real pipe to a link's bandwidth (plan 23, the localhost throttle): bytes
+/// A token bucket that paces one direction of a real pipe to a link's bandwidth (the localhost throttle): bytes
 /// earn the right to leave at the link's rate, and a message leaves once the bytes before it have; the bucket holds no
 /// more than one message's worth, so nothing bursts past the link. Positions are <see cref="Stopwatch"/> timestamps, which
 /// every process of one machine reads from one clock.
@@ -58,7 +58,7 @@ internal sealed class TokenBucket(double bytesPerSecond)
 }
 
 /// <summary>
-/// A real transport paced to the topology's links (plan 23: localhost mode with <see cref="SimulationOptions.Throttle"/>),
+/// A real transport paced to the topology's links (localhost mode with <see cref="SimulationOptions.Throttle"/>),
 /// so sockets and shared memory on one machine imitate the slower links of a cluster that is not there: each send to a
 /// peer whose link declares a bandwidth waits for that pair's <see cref="TokenBucket"/>, and carries the time it would
 /// arrive (its departure plus the link's latency) in 8 bytes ahead of its payload; the receiver holds it until then. A

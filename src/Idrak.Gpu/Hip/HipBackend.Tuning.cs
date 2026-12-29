@@ -8,7 +8,7 @@ using Weights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's measured choices (plan 35, G7a), as CUDA's (CudaBackend.Tuning.cs, TuningCache.cs, CudaBackend.SharedTuning.cs):
+// HIP's measured choices, as CUDA's (CudaBackend.Tuning.cs, TuningCache.cs, CudaBackend.SharedTuning.cs):
 // a choice that depends on the device is measured on the device in use the first time a shape needs it, never set from one
 // card's benchmarks. Measured now: the packed few-row products' rows of k a step (G6a: 4 or 8) and k splits (1, 2, 4, …
 // up to min(64, k / 64), and the formula's), one choice per format, kernel variant, rows, n and k (TuneOp.HipPackedProduct).

@@ -7,7 +7,7 @@ using Idrak.Layers;
 using Idrak.Layers.Abstractions;
 using Idrak.Onnx;
 
-// Plan 13, step 2 (the rest): the layers image backbones and decoders use beyond the recognizer's: transposed convolution,
+// The layers image backbones and decoders use beyond the recognizer's: transposed convolution,
 // upsampling (nearest, bilinear), adaptive pooling, group norm, ceil-mode pooling and padding below and right. Checked
 // against PyTorch (tests/Idrak.Tests/data/vision-layers, written by tools/pytorch/vision_layers_reference.py), onnx's
 // reference evaluator, ONNX Runtime and finite differences.

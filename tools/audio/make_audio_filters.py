@@ -1,4 +1,4 @@
-"""The reference for Idrak.Audio's filters (plan 31, phase P1): short generated signals and what scipy makes of them
+"""The reference for Idrak.Audio's filters: short generated signals and what scipy makes of them
 through each filter, read by the C# tests "audio processing: filters:".
 
     python -m venv audio && audio/bin/pip install numpy scipy

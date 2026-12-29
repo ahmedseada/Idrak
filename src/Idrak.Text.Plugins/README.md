@@ -201,7 +201,7 @@ moved out; `detected` keeps those the workspace shows. A workspace no chosen lan
 
 ### C# task families (`idrak data code`)
 
-`CSharpLanguagePlugin.Register()` also registers the C# task families of plan 36 into `TaskFamilies` (Idrak.Data), both
+`CSharpLanguagePlugin.Register()` also registers the C# task families into `TaskFamilies` (Idrak.Data), both
 declaring `csharp` (`CSharpTaskFamilies`):
 
 | Family | Draft | Check |

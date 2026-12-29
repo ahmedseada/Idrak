@@ -11,7 +11,7 @@ using Idrak.Layers.Abstractions;
 namespace Idrak.Layers;
 
 /// <summary>
-/// The edge between two stages of a pipeline (plan 23, phase C7), as a module of the stage on one side of it. At the end
+/// The edge between two stages of a pipeline, as a module of the stage on one side of it. At the end
 /// of a stage (<see cref="Sends"/>) its forward pass sends the activation to the next stage and its backward pass receives
 /// that activation's gradient back; at the start of a stage it receives the activation and its backward pass sends the
 /// gradient. Both are an <see cref="Autograd.Function"/>, so a stage's backward pass reaches the boundary like any other
@@ -19,7 +19,7 @@ namespace Idrak.Layers;
 /// autograd, the first stage's boundary runs generation: its cached forward sends the hidden state and the decoding
 /// context's position down the stages (each keeping its own key/value cache) and returns the last stage's logits. Values
 /// travel as float32 through host memory over any <see cref="ITransport"/>, tags 0 and up (the collectives use negative ones),
-/// or device to device over a transport that hands device memory over (<see cref="IDeviceTransport"/>, plan 23 C8b: the
+/// or device to device over a transport that hands device memory over (<see cref="IDeviceTransport"/>: the
 /// shape still travels as bytes, the values are copied by the receiver straight from the sender's storage).
 /// </summary>
 public sealed class PipelineBoundary : Module, ICachedModule, IHostRoundTrip

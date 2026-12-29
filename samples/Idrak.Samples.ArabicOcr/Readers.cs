@@ -169,7 +169,7 @@ internal sealed class LinesReader : IPageReader
 
 /// <summary>
 /// The vision-language reader: a Gemma 3 vision checkpoint (through the Gemma 3 plug-in the app registers), with an
-/// adapter tuned on images (plan 12) merged as it loads and its saved image preparation (<see cref="TuningImages"/>)
+/// adapter tuned on images merged as it loads and its saved image preparation (<see cref="TuningImages"/>)
 /// applied; the page and a prompt in one user turn, the answer generated greedily.
 /// </summary>
 internal sealed class VlmReader : IPageReader

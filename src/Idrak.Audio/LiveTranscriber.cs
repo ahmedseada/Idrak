@@ -8,7 +8,7 @@ using System.Threading.Channels;
 namespace Idrak.Audio;
 
 /// <summary>
-/// Live transcription over any speech recognizer (plan 30): the sound since the last finished segment is kept, and every
+/// Live transcription over any speech recognizer: the sound since the last finished segment is kept, and every
 /// <see cref="LiveTranscriptionOptions.StepSeconds"/> of new sound it is transcribed again whole; the commit policy
 /// (<see cref="LiveCommitPolicies"/>) says which leading words are final. A segment ends at
 /// <see cref="LiveTranscriptionOptions.SilenceSeconds"/> of quiet after speech, at

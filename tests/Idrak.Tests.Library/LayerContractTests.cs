@@ -9,7 +9,7 @@ using Idrak.Datasets.Abstractions;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
 
-// Plan 33, C6: the contracts that replace type checks on the library's layers, adapters, scalers and cluster parts. The
+// The contracts that replace type checks on the library's layers, adapters, scalers and cluster parts. The
 // library's own types declare them (so the layers packed, offloaded, checkpointed, adapted, saved and measured are the
 // same as before), and a layer or cell of one's own opts in through them.
 internal abstract partial class Tests

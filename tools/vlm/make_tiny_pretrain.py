@@ -1,4 +1,4 @@
-"""The reference for training language models from scratch (plan 19, phase A0).
+"""The reference for training language models from scratch.
 
     python -m venv vlm && vlm/bin/pip install torch transformers tokenizers safetensors numpy jinja2
     vlm/bin/python tools/vlm/make_tiny_pretrain.py tests/Idrak.Tests/data/pretrain
@@ -12,7 +12,7 @@ Nothing is downloaded. The script writes, from fixed word lists and seeded gener
 - metaspace/: the same with the Metaspace pre-tokenizer;
 - tokenizer-full/: byte level again, merging until no pair is left (minimum frequency 1), which meets many count ties;
 - tiny-llama/: a LlamaForCausalLM with every weight drawn from one seeded generator, the tokenizer and a ChatML chat
-  template that walks content parts (the template plan 19 gives created models);
+  template that walks content parts (the template created models get);
 - tokens.bin: every document of corpus.txt encoded and followed by </s>, as uint16 (what `idrak data tokens` writes),
   and tokens.bin.json beside it (the record that says so);
 - step/: training on the first four 32-token windows of tokens.bin with every parameter trained, the mean token cross
@@ -49,7 +49,7 @@ SGD_RATE = 0.2
 ADAMW = dict(lr=1e-3, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
 INIT_SEED = 2026
 
-# The template plan 19 gives created models (src/Idrak.Text/Resources/chatml-parts.jinja): ChatML turns, content as a
+# The template created models get (src/Idrak.Text/Resources/chatml-parts.jinja): ChatML turns, content as a
 # string or a list of parts, an image part written as the family's marker (<image> here) and an audio part as <audio>.
 CHAT_TEMPLATE = (
     "{%- for message in messages -%}\n"

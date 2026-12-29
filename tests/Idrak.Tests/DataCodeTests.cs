@@ -10,7 +10,7 @@ using Idrak.Data.Code;
 using Idrak.Reinforcement.Plugins.Coding;
 using Idrak.Text.Plugins.CSharp;
 
-// Plan 36, G1: idrak data code on the fixture repository (data/code-repo: a library and a test program whose two named
+// idrak data code on the fixture repository (data/code-repo: a library and a test program whose two named
 // tests reach Area.Rectangle and Words.CountWords): file-text rows, method-body and test-subject drafts, proven by a
 // scripted verifier or written unproven, the manifest, and the command.
 internal abstract partial class DesktopTests : Tests

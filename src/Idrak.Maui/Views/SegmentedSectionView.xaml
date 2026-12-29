@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  A section of several labs (plan 34, phase R): its heading, the segmented control (Voice: Transcribe | Speak | Studio;
+  A section of several labs: its heading, the segmented control (Voice: Transcribe | Speak | Studio;
   Vision: Read text | Image) beside it on a wide window and under it on a narrow one, the tune button, and the chosen
   lab's own view below. Theme keys only.
 -->

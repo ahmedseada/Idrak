@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// One rank's part in the ranks' agreement on a stop (Plan 27, R7). A rank that wants the run to stop (its token cancelled
+/// One rank's part in the ranks' agreement on a stop. A rank that wants the run to stop (its token cancelled
 /// by Ctrl+C or a timeout, a stop request) does not leave on its own: it asks (<see cref="Request"/>), and the ranks agree,
 /// at the same step boundary, that the run stops there (<see cref="Agree"/>, which every rank calls at every boundary and
 /// which gives every rank the same answer); every rank then leaves at that boundary, with no collective left half-done,
@@ -110,7 +110,7 @@ public interface IStopAgreementProvider
 }
 
 /// <summary>
-/// What every agreement shares (Plan 27, R7): the request and its reason, the agreed state, the give-up timer
+/// What every agreement shares: the request and its reason, the agreed state, the give-up timer
 /// (<see cref="ClusterOptions.StopWait"/>) and the messages. An agreement says, at each boundary, how many ranks asked by
 /// then (<see cref="Decide"/>), the same count on every rank.
 /// </summary>
@@ -301,7 +301,7 @@ public abstract class StopAgreement : IStopAgreement
 }
 
 /// <summary>
-/// The stop agreements, by name (Plan 27, R7). Idrak.Network registers "all-reduce" (the flag carried in the gradient
+/// The stop agreements, by name. Idrak.Network registers "all-reduce" (the flag carried in the gradient
 /// reduction's header, else a one-value all-reduce at the boundary: for ranks that are processes of their own, on one
 /// machine or many); Idrak.Cluster registers "shared" (an in-process simulated cluster's ranks agree through the run's
 /// memory, no message, whatever ranks take part in a step). <see cref="ClusterOptions.StopAgreement"/> names the one a run

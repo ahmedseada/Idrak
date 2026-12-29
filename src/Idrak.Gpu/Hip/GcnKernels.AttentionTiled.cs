@@ -5,7 +5,7 @@ using System.Globalization;
 
 namespace Idrak.Gpu.Hip;
 
-// The tiled attention over a float32 cache (plan 35, G6b): attention_tiled_r{R}_f32, R = 2, 4 or 8 query rows of one
+// The tiled attention over a float32 cache: attention_tiled_r{R}_f32, R = 2, 4 or 8 query rows of one
 // head a block, sharing each tile of 256 keys (rule 83's sharing: a key and a value row is read once for R rows, where
 // attention_decode_f32 takes a block a row and reads them once a row). Each row's work is attention_decode_f32's, step
 // for step: thread t scores key c0 + t against every row of the block (its dot products over the head in dimension

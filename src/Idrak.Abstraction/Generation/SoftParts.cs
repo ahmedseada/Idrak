@@ -12,7 +12,7 @@ namespace Idrak.Abstraction.Generation;
 /// width, on its device), whose rows replace the soft tokens' embeddings in the prefill, and <see cref="Attention"/> says
 /// how the soft rows attend. The audio part (Idrak.Audio's <c>ChatAudioParts</c>) is the first source; a chat generator
 /// and the tuning encoder read any number of sources (<c>ChatGenerator.Parts</c>, <c>ChatTranscriptEncoder.Parts</c>),
-/// one per kind. The soft-token types keep their image names for now (plan 21, decision 5: <see cref="ImageTokenLayout"/>,
+/// one per kind. The soft-token types keep their image names for now (<see cref="ImageTokenLayout"/>,
 /// <see cref="ImageFeatures"/>, <see cref="ImageTokenFormat"/>): the prefill replaces runs of a token id by features and
 /// knows nothing of what the part is.
 /// </summary>

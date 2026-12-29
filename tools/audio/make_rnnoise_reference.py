@@ -1,4 +1,4 @@
-"""The reference for the RNNoise plug-in processor (plan 31, phase P5): xiph's RNNoise, its last classic release (tag
+"""The reference for the RNNoise plug-in processor: xiph's RNNoise, its last classic release (tag
 v0.1.1, BSD-3-Clause, https://github.com/xiph/rnnoise), built with the system C compiler and run on a speech-like
 signal; and RNNoise's classic weights written as a model file the plug-in reads.
 

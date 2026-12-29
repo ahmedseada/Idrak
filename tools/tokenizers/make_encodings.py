@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Ahmed Seada
 # Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
-"""Plan 24, T3: Hugging Face tokenizers' detailed encodings, as references for Idrak's TokenizerEncoding.
+"""Hugging Face tokenizers' detailed encodings, as references for Idrak's TokenizerEncoding.
 
 Writes tests/Idrak.Tests/data/tokenizers/encodings.json from the pinned tokenizers (tools/tokenizers/requirements.txt):
 

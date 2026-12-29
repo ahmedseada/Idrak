@@ -7,7 +7,7 @@ using System.Reflection;
 using Idrak.Abstraction.Devices.Cpu;
 using Idrak.Abstraction.Operations;
 
-// Plan 9 / plan 10 phase 1b: operations as data. Every operation of the device contract goes through one dispatcher:
+// Operations as data. Every operation of the device contract goes through one dispatcher:
 // the kernel registered for the device kind (Kernels.Register) where its requirement holds, else the device's own.
 internal abstract partial class Tests
 {
@@ -141,8 +141,8 @@ internal abstract partial class Tests
     }
 
     // Backend's public virtual members that are not operations: memory, copies and the questions a caller asks before
-    // choosing a path (plan 9: Backend keeps these). Graph capture, profiling, FP8, peer copies and the memory report are
-    // capability interfaces (plan 33), not virtual members.
+    // choosing a path (Backend keeps these). Graph capture, profiling, FP8, peer copies and the memory report are
+    // capability interfaces, not virtual members.
     internal static readonly string[] DevicePlumbing =
     [
         "CreateHostStaging", "TensorCoresUnavailable", "ReuseQuantizedOperands", "PrefersComposedAttention", "Copy", "Copy2D",

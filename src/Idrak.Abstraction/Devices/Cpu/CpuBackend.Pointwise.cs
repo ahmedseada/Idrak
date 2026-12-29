@@ -42,7 +42,7 @@ internal sealed partial class CpuBackend
     private readonly struct MathLoop(UnaryOp op, float[] x, float[] y) : IRangeKernel
     {
         // A vector main loop per operation (Vector.SquareRoot, exact; CpuMath's sin, cos, sigmoid and erf), then the tail, which
-        // rounds as the lanes (plan 37, P0b: no runtime's or C runtime's sin and cos, whose bits differ between platforms).
+        // rounds as the lanes (no runtime's or C runtime's sin and cos, whose bits differ between platforms).
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         public void Execute(int start, int end)
         {

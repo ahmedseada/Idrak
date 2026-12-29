@@ -14,7 +14,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Transports;
 
 /// <summary>
-/// How TCP ranks find each other (plan 23, phase C5). Rank 0 listens at the coordinator (<see cref="ClusterOptions.Coordinator"/>,
+/// How TCP ranks find each other. Rank 0 listens at the coordinator (<see cref="ClusterOptions.Coordinator"/>,
 /// else the topology's first node's address); every other rank listens on a port of its own
 /// (<see cref="ClusterOptions.ListenPort"/>, 0: the system picks), connects to rank 0 (retrying
 /// <see cref="ClusterOptions.Retries"/> times, the wait doubling from <see cref="ClusterOptions.RetryDelay"/>) and proves

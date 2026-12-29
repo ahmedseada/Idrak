@@ -79,7 +79,7 @@ public interface ITensorStore : IDisposable
 
     /// <summary>
     /// The bytes of tensor values read from storage so far, or null when the store does not count them (the default): a
-    /// rank that loads only its own tensors (plan 23, C8b) shows what it read against the whole checkpoint.
+    /// rank that loads only its own tensors shows what it read against the whole checkpoint.
     /// </summary>
     long? BytesRead => null;
 }

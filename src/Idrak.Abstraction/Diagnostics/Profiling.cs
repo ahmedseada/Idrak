@@ -958,7 +958,7 @@ public static class ProfileProbes
         }
     }
 
-    // The element types of a run (plan 37, T0 and T1): the type a load chose and how (ElementTypeChosen), and the conversions
+    // The element types of a run: the type a load chose and how (ElementTypeChosen), and the conversions
     // the dispatcher made for kernels that take another type (ElementsConverted), by device, operation and types. Not
     // intrusive: both are published where they happen.
     private sealed class TypesProbe : IProfileProbe

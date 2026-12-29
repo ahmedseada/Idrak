@@ -39,7 +39,7 @@ public sealed class SyntheticRecord : ISyntheticRecord
 }
 
 /// <summary>
-/// A kind of file that synthetic pages are made from (plan 18): its records' answers in, records with new answers and
+/// A kind of file that synthetic pages are made from: its records' answers in, records with new answers and
 /// images out, in the same shape. Register one with <see cref="SyntheticRecordFormats.Register"/>.
 /// </summary>
 public interface ISyntheticRecordFormat

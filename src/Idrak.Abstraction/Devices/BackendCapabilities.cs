@@ -34,21 +34,21 @@ public sealed record BackendCapabilities
     public int SpanAttentionHeadDim { get; init; } = int.MaxValue;
 
     /// <summary>
-    /// The operations whose kernels on this device read strided input (plan 37, V0): a view's storage through its layout
+    /// The operations whose kernels on this device read strided input: a view's storage through its layout
     /// rather than a contiguous copy. A device that lists <see cref="Operations.Ops.StridedCopy"/> keeps views
     /// (<see cref="TensorViews"/>): permutes, narrows, selects and expands share their input's storage, and an operation
     /// not listed here reads a view through one contiguous copy made by that device's own strided copy (counted:
     /// <see cref="TensorViews.Scratch"/>, <see cref="TensorViews.Materialized"/>). <see cref="Operations.Ops.BatchedMatMul"/>
     /// listed: a product reads a transposed view in place (its transpose flags). <see cref="Operations.Ops.BatchedMatMulStrided"/>,
     /// <see cref="Operations.Ops.AttentionTiledStrided"/> and <see cref="Operations.Ops.AttentionTiledStridedBackward"/>
-    /// listed (plan 37, V1b): products, forward and backward, read both operands through their layouts, and the tiled
+    /// listed: products, forward and backward, read both operands through their layouts, and the tiled
     /// attention reads q, keys and values (heads split and permuted) where they are, forward and backward. Default: none
     /// (every tensor a copy, as before views).
     /// </summary>
     public IReadOnlySet<Operations.Operation> StridedInputs { get; init; } = new HashSet<Operations.Operation>();
 
     /// <summary>
-    /// The element type this device's kernels read and write indices, token ids and offsets in (plan 37, T1): the storages an
+    /// The element type this device's kernels read and write indices, token ids and offsets in: the storages an
     /// operation lists in <see cref="Operations.Operation.IndexParameters"/>. A storage of another type is converted for the
     /// call by the dispatcher, once, and counted (<see cref="ElementTypes.Conversions"/>); index tensors the library makes
     /// (<see cref="Tensor.Indices(ReadOnlySpan{int}, Device)"/>, a top-k's indices, a sampler's ids, the routing of a mixture
@@ -63,7 +63,7 @@ public sealed record BackendCapabilities
     public IReadOnlyDictionary<Operations.Operation, ElementType> IndexTypes { get; init; } = new Dictionary<Operations.Operation, ElementType>();
 
     /// <summary>
-    /// Whether this device multiplies weights kept in their file's format (plan 37, Q0: <c>StoredWeight</c>) of every
+    /// Whether this device multiplies weights kept in their file's format (<c>StoredWeight</c>) of every
     /// registered element type that widens to float32, with kernels of its own (<c>Backend.StoredMatMul</c>,
     /// <c>Backend.ExpandStored</c>). Default: false.
     /// </summary>
@@ -76,7 +76,7 @@ public sealed record BackendCapabilities
     public IReadOnlySet<string> StoredFormats { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The element types this device computes natively (plan 37, T2), read by each backend at run time from what the device
+    /// The element types this device computes natively, read by each backend at run time from what the device
     /// and its driver report (a compute capability, cooperative matrix types), never from a list of cards, and only where
     /// the backend has kernels that compute in them: <see cref="ElementTypes.Choose"/>'s auto picks bfloat16 where it is
     /// listed, float16 where only it is, float32 otherwise. float32 is always computed. Default: float32 alone.
@@ -90,7 +90,7 @@ public sealed record BackendCapabilities
     public string NativeReport { get; init; } = "the device reports no 16-bit arithmetic the backend computes in";
 
     /// <summary>
-    /// Per operation, the value types its kernel on this device reads and writes without a conversion (plan 37, decision 8:
+    /// Per operation, the value types its kernel on this device reads and writes without a conversion (
     /// activations in the run's type), each backend's own report from its kernels and what the device reports at run time;
     /// an operation not listed takes <see cref="DefaultValueTypes"/>. The dispatcher converts a storage of another type for
     /// the call once, counts it and says so in the telemetry (<see cref="ElementTypes.Conversions"/>); an operation with no
@@ -102,7 +102,7 @@ public sealed record BackendCapabilities
     public IReadOnlyList<ElementType> DefaultValueTypes { get; init; } = [];
 
     /// <summary>
-    /// Per operation, the types its kernel on this device can sum in (plan 37, decision 7: no fixed sum type), the
+    /// Per operation, the types its kernel on this device can sum in (no fixed sum type), the
     /// device's preferred first, each backend's own report from what the device reports at run time; an operation not
     /// listed takes <see cref="DefaultSumTypes"/>. <see cref="Abstraction.SumTypes"/>' choice picks among them. Default: none listed.
     /// </summary>

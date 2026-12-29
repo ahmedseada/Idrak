@@ -121,7 +121,7 @@ public sealed record LanguageModelPolicyOptions
 }
 
 /// <summary>
-/// A language model as a reinforcement-learning policy (Plan 27, R3, contract R-C3): observations are conversations
+/// A language model as a reinforcement-learning policy (contract R-C3): observations are conversations
 /// (<see cref="ChatObservation"/>), actions the assistant's replies. It acts through <see cref="ChatGenerator.ChatBatch"/>
 /// on the session's live adapters with the token ids recorded (<see cref="GenerationOptions.ReturnTokens"/>), and updates
 /// through <see cref="FineTuningSession.Step"/> with the policy loss (<see cref="FineTuningLosses.Policy"/>) on exactly the
@@ -132,7 +132,7 @@ public sealed record LanguageModelPolicyOptions
 /// term beside the policy loss when asked (<see cref="LanguageModelPolicyOptions.TeacherWeight"/>). Idrak.Text does not
 /// reference Idrak.Reinforcement: the policy meets its trainer and losses through Idrak.Abstraction's contracts.
 /// <para>
-/// <b>On a cluster</b> (Plan 27, R3b: a session opened with <see cref="FineTuningOptions.Cluster"/>, one policy per rank,
+/// <b>On a cluster</b> (a session opened with <see cref="FineTuningOptions.Cluster"/>, one policy per rank,
 /// each on its rank's device with the same weights): the policy is an <see cref="IRolloutRanks{TObservation, TAction}"/>,
 /// so a rollout collector gives each rank its share of a rollout's episodes to generate and step, and
 /// <see cref="Gather"/> brings every rank's episodes to every rank in rank order; each rank then lays out the whole batch

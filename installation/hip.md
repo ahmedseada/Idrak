@@ -1,8 +1,8 @@
 # HIP (AMD GPUs: the graphics driver on Windows, ROCm's runtime on Linux)
 
-The HIP backend (`hip:0`, `hip:1`, …; [plan 8](../plans/done/8-hip.md)) needs no SDK, as CUDA needs no CUDA Toolkit:
+The HIP backend (`hip:0`, `hip:1`, …) needs no SDK, as CUDA needs no CUDA Toolkit:
 only the HIP runtime the graphics driver installs (Windows) or ROCm's runtime library (Linux). Its kernels are Idrak's
-own GCN code, written in C# and assembled by Idrak ([plan 35](../plans/opened/35-gcn.md)). Memory, uploads, downloads,
+own GCN code, written in C# and assembled by Idrak. Memory, uploads, downloads,
 copies and fills run on the GPU, and so do the row operations (RMS norm with and without gain, layer norm fused, its
 training forward and gradients, softmax, log-softmax, the scaled masked softmax, log-softmax top-k) and the element-wise
 ones (the activations, add, sub, mul, max, min, affine, axpy, multiply-add, the row-vector add), the matrix products
@@ -32,7 +32,7 @@ assembly apart from the warm load.
 
 The kernels are unavailable, and every operation takes the host fallback, when `IDRAK_HIP_KERNELS=0` turns them off,
 when the GPU reports a target no registered GCN family handles (the reason names it: "not registered"; gfx9 is built
-in, later families come with plan 35's phase G8), or when the runtime refuses the code object in every format. The
+in, later families come later), or when the runtime refuses the code object in every format. The
 reason shows in `idrak kernels -d hip:0`, `idrak devices`, the host fallbacks' `--verbose` lines and the HIP device test.
 
 What the backend needs at run time (nothing at build time):

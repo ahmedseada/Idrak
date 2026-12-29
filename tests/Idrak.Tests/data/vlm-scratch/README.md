@@ -1,4 +1,4 @@
-# The reference for vision-language models made from scratch (plan 19, phase B0)
+# The reference for vision-language models made from scratch
 
 Written by `tools/vlm/make_tiny_scratch_vlm.py` (nothing downloaded); the versions are in `manifest.json`. Two runs
 write the same bytes on the same machine and library versions; this README (by hand) is kept across them.

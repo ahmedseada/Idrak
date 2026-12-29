@@ -8,7 +8,7 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's attention and shape kernels in GCN (GcnKernels.Attention, GcnKernels.Shapes), each run by the GCN interpreter and
-// proven against the CPU (plan 35, G4b). Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over shapes that are
+// proven against the CPU. Every kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over shapes that are
 // multiples of nothing: head sizes of 37 and 64 (and 300, past one slot of the block), caches of 1 position to a few
 // tiles of 256, grouped heads, tables of ranges with an empty one, windows and soft-caps, one split and several merged,
 // each cache format; compared to the CPU backend within OnBoth's tolerance (the attention, which sums in another order)
@@ -78,7 +78,7 @@ internal abstract partial class Tests
         });
     }
 
-    // A split attention launch merged both ways (plan 35, G6b): by attention_merge_f32 in a second launch, and by each
+    // A split attention launch merged both ways: by attention_merge_f32 in a second launch, and by each
     // row's last split block (its completion counters mapped here, `rows` of them): run on every row's block with the
     // blocks in three orders (another block last each time), the outputs equal the second launch's bit for bit, and
     // every counter is left at zero (a second run, the replay, finds them so and gives the same bits).
@@ -496,7 +496,7 @@ internal abstract partial class Tests
         _ = device;
         const int Vocabulary = 37, Dim = 13, Count = 5;
         var random = new Random(46);
-        float[] ids = Int32Words(0, 5, 36, 2, 36);                              // int32, the device's index type (plan 37, T1b)
+        float[] ids = Int32Words(0, 5, 36, 2, 36);                              // int32, the device's index type
         float[] table = RowsRandom(random, Vocabulary * Dim, 2f);
         float[] rowsTable = PackHalves(RowsRandom(random, Vocabulary * Dim, 2f), Vocabulary, Dim);
         float[] columnsTable = PackHalves(RowsRandom(random, Dim * Vocabulary, 2f), Dim, Vocabulary);
@@ -515,7 +515,7 @@ internal abstract partial class Tests
                     (ulong)n));
         }
 
-        // The conversions between float32 and int32 (plan 37, T1b), against the CPU's ConvertElements: whole numbers either
+        // The conversions between float32 and int32, against the CPU's ConvertElements: whole numbers either
         // way, signs, zero and the largest float32 holds exactly (2^24), over more than a block.
         const int Converted = 300;
         int[] whole = [.. Enumerable.Range(0, Converted).Select(i => i switch { 0 => 0, 1 => -1, 2 => 1 << 24, 3 => -(1 << 24), _ => random.Next(-100_000, 100_000) })];
@@ -530,7 +530,7 @@ internal abstract partial class Tests
                 (m, a, grid, seed) => AttentionDispatch("convert_i32_f32", isa, m, (grid.X, 1), seed, a[0], a[1], (ulong)Converted));
         }
 
-        // Float32 to and from bfloat16 and float16 (plan 37: no fixed type), against the CPU's conversions
+        // Float32 to and from bfloat16 and float16 (no fixed type), against the CPU's conversions
         // (ElementConversions) bit for bit: the float32 patterns of SixteenBitPatterns narrowed (an odd count: the last
         // word's high half 0), and 16-bit codes widened (every exponent with mantissas at the edges, both signs, an odd count).
         uint[] patterns = SixteenBitPatterns(random, 300);

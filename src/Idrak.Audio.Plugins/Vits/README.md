@@ -1,6 +1,6 @@
-# VITS: a VITS text-to-speech family as a plug-in (plan 21, S5)
+# VITS: a VITS text-to-speech family as a plug-in
 
-`Idrak.Audio.Plugins.Vits` (plan 26 moved it here from `samples/VitsSpeech`, with uroman's Arabic romanizer from
+`Idrak.Audio.Plugins.Vits` (moved here from `samples/VitsSpeech`, with uroman's Arabic romanizer from
 Idrak.Audio); `VitsPlugin.Register()` registers it alone, `AudioPlugins.RegisterAll()` with the package's other families,
 and the `idrak` tool registers it at startup.
 
@@ -45,7 +45,7 @@ Every size, rate and scale is read from `config.json` (`VitsConfig`); `SpeechSyn
 noise scales (null: the checkpoint's), the seed, the voice (multi-speaker checkpoints: the speaker), the output
 rate (resampled) and the sentence split (`MaxCharacters`: the pieces of `SpeakStream`).
 
-## Recorded speakers (plan 21, S9 route A)
+## Recorded speakers
 
 A multi-speaker checkpoint (`num_speakers` and `speaker_embedding_size` in config.json, VCTK's shape) speaks each of
 its recorded speakers: the speaker's row of `embed_speaker` conditions the duration predictor, every WaveNet layer of
@@ -78,7 +78,7 @@ samples) within 1e-4 (`IDRAK_FILTER="audio tts"`). The owner runs a real MMS-TTS
 deterministic duration predictor) give transformers' waveform of each speaker within 1e-3 of its largest sample
 (`IDRAK_FILTER="audio voices: recorded speakers"`).
 
-## Romanisation (decision 3 of plan 21)
+## Romanisation (decision 3 of)
 
 MMS-TTS checkpoints for languages written in non-Latin scripts (Arabic among them: `facebook/mms-tts-ara`) set
 `is_uroman` in `tokenizer_config.json`: they were trained on text romanised by uroman, and expect the same at
@@ -95,13 +95,13 @@ inference. `VitsTokenizer` romanises such text first, with the romanizer the lib
 - A script no registered romanizer covers is refused, naming `TextRomanizers.Register`: an app registers an
   `ITextRomanizer` for it (asked before the earlier ones), or gives Latin text.
 
-## Shared with the OpenVoice converter (plan 21, S9)
+## Shared with the OpenVoice converter
 
 `Idrak.Audio.Plugins.OpenVoice` (a voice converter plug-in) reads OpenVoice's tensors under the same transformers names and builds
 the same library layers (`PosteriorEncoder`, `ResidualCouplingBlock.Forward` and `Reverse`, `HifiGanGenerator`); the
 two plug-ins share nothing but the library.
 
-## Fine-tuning a voice (plan 21, S9 route C)
+## Fine-tuning a voice
 
 Loaded with `SpeechSynthesisLoadOptions.Training`, the synthesizer is an `IAdversarialSpeechSynthesizer` that
 `AdversarialSynthesisTrainer` (Idrak.Audio) fine-tunes on one person's transcribed recordings, VITS's way:

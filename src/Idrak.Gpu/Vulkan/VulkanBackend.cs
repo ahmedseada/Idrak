@@ -230,7 +230,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         TuneRuntime(pushDescriptors);
         TuneStorage(decided);
         ChooseWidth();                                                     // on the storage memory kept (VulkanBackend.WidthProbe.cs)
-        var (native, report) = NativeTypesReported();                      // the types its products compute natively (plan 37, T2)
+        var (native, report) = NativeTypesReported();                      // the types its products compute natively
         Capabilities = Capabilities with { NativeTypes = native, NativeReport = report };
     }
 
@@ -328,9 +328,9 @@ internal sealed unsafe partial class VulkanBackend : Backend
         DecodeAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.DecodeAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         TiledAttentionHeadDim = Math.Min(Device.Cpu.Backend.Capabilities.TiledAttentionHeadDim, VulkanKernels.AttentionMaxDim),
         SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs: larger heads take the host fallback
-        StoresAnyFormat = false,                                           // weights kept as stored: the types it expands itself (plan 37, Q0)
+        StoresAnyFormat = false,                                           // weights kept as stored: the types it expands itself
         StoredFormats = StoredTypes,
-        // Decisions 7 and 8 (plan 37), its own report: every kernel reads and writes float32 values (storage buffers of
+        // Decisions 7 and 8, its own report: every kernel reads and writes float32 values (storage buffers of
         // float words) and sums in float32, the cooperative-matrix products too (bfloat16 or 16-bit float operands,
         // float32 accumulators).
         DefaultValueTypes = [ElementType.Float32],
@@ -374,7 +374,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         long? stagingBytes = null, long? pageBytes = null) =>
         new(Probe.Value.Devices[ordinal], preferMapped, pushDescriptors, maxAllocations, stagingBytes, pageBytes);
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own logical
+    // A separate backend of the device (a simulated cluster's devices carved from one GPU): its own logical
     // device, queue, pool and cap, with the staging choice every backend of the process makes. Vulkan has no host
     // offloading, so the cap is hard.
     internal static VulkanBackend CreateSeparate(int ordinal, SeparateBackendOptions options) =>
@@ -878,7 +878,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         OutsideCapture(capture, () => UploadThroughStaging(values, block));
     }
 
-    // Straight to the offset (plan 23, C8b): mapped memory written in place, else through the staging buffer.
+    // Straight to the offset: mapped memory written in place, else through the staging buffer.
     public override void UploadRange(ReadOnlySpan<float> source, Storage destination, int offset)
     {
         var block = BlockOf(destination);

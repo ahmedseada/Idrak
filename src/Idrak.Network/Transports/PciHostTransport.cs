@@ -6,7 +6,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Transports;
 
 /// <summary>
-/// "pcie-host" (plan 23): ranks of one process on devices of one machine; device memory goes down to host memory and up to
+/// "pcie-host": ranks of one process on devices of one machine; device memory goes down to host memory and up to
 /// the other device (the path consumer boards have), bytes are handed over in the process.
 /// </summary>
 internal sealed class PciHostTransport(LocalHub hub, int rank) : LocalTransport("pcie-host", hub, rank)

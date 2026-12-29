@@ -11,8 +11,8 @@ namespace Idrak.Abstraction.Devices;
 /// device error is seen wherever it surfaces, including an asynchronous GPU error found at a later synchronize.
 /// </summary>
 /// <remarks>
-/// A failing kernel is not retried on the CPU unless its device's <see cref="Backend.RetryOnHost"/> is on (plan 10,
-/// decision 13): the error reaches the caller, and the event's <see cref="DeviceFailed.Hint"/> says how to turn the retry
+/// A failing kernel is not retried on the CPU unless its device's <see cref="Backend.RetryOnHost"/> is on:
+/// the error reaches the caller, and the event's <see cref="DeviceFailed.Hint"/> says how to turn the retry
 /// on. Code that expects a device error and handles it (a probe, a capability check) opens <see cref="Handled"/> around
 /// it, so nothing is reported.
 /// </remarks>

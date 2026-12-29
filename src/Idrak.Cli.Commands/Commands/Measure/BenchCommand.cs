@@ -293,7 +293,7 @@ internal sealed class BenchCommand : Command
         }
 
         string prompt = Prompt(tokenizer, promptTokens);
-        var layout = ModelChoices.CacheLayout(choice, model);           // --kv, IDRAK_KV_CACHE_TYPE, else the run's element type (plan 37, T2)
+        var layout = ModelChoices.CacheLayout(choice, model);           // --kv, IDRAK_KV_CACHE_TYPE, else the run's element type
         string kv = layout.Name;
         int window = Math.Min(Math.Max(context.IntOption("--num-ctx", promptTokens + tokens + 1), promptTokens + tokens + 1), model.MaxPositions);
         var generator = model.CreateGenerator(layout, window);

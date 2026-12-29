@@ -11,7 +11,7 @@ namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
 /// <c>idrak create SPEC.json -o FOLDER</c>: a model that did not exist, its weights drawn from a seed, written as a checkpoint
-/// of its family (<see cref="PretrainedModel.Create"/>), ready for <c>idrak pretrain</c> (plan 19).
+/// of its family (<see cref="PretrainedModel.Create"/>), ready for <c>idrak pretrain</c>.
 /// </summary>
 internal sealed class CreateCommand : Command
 {
@@ -336,7 +336,7 @@ internal sealed class CreateInitCommand : Command
     // create init --audio ctc|seq2seq's file: a recognizer made from the IdrakAudio speech family's spec.
     private const string SpeechFile = """
         {
-          // idrak create's spec of a speech recognizer (plan 21, S6). Paths are read from this file's folder.
+          // idrak create's spec of a speech recognizer. Paths are read from this file's folder.
           "format": "idrak-create/1",
           // The speech family (Idrak.Audio.Plugins' IdrakAudio, which the tool registers).
           "architecture": "IdrakAudio",
@@ -432,7 +432,7 @@ internal sealed class CreateInitCommand : Command
 
         File.WriteAllText(output, """
             {
-              // idrak create's spec (plan 19). Paths are read from this file's folder.
+              // idrak create's spec. Paths are read from this file's folder.
               "format": "idrak-create/1",
               // The family: one that writes a spec as config.json (LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM,
               // Qwen3ForCausalLM, GemmaForCausalLM, or one from a plug-in).

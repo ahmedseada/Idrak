@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Audio;
 
-// The dynamics processors (plan 31, P2): the level of the sound shaped as it comes (gate, compress, limit, agc,
+// The dynamics processors: the level of the sound shaped as it comes (gate, compress, limit, agc,
 // loudness-live) or over the whole recording (loudness, peak). Each is checked against tools/audio/make_audio_dynamics.py,
 // which writes the same equations sample by sample (and BS.1770's integrated loudness also from pyloudnorm).
 // No option key is a processor's name (a gate's threshold is not "gate", peak normalization is not "peak"): an item

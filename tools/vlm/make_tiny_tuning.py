@@ -1,10 +1,10 @@
-"""A tiny vision fine-tune in transformers: the reference for tuning vision-language models (plan 12, phase 0).
+"""A tiny vision fine-tune in transformers: the reference for tuning vision-language models.
 
     python -m venv vlm && vlm/bin/pip install torch transformers tokenizers safetensors pillow numpy jinja2
     pip download llamafactory==0.9.5 --no-deps -d lf      # read only (never installed): its gemma3 template is checked
     vlm/bin/python tools/vlm/make_tiny_tuning.py tests/Idrak.Tests/data/vlm-tuning --llamafactory-wheel lf/llamafactory-0.9.5-py3-none-any.whl
 
-Starts from plan 11's tiny models (tests/Idrak.Tests/data/vlm/tiny-gemma3 and vlm-llava/tiny-llava; nothing is
+Starts from the tiny vision-language models (tests/Idrak.Tests/data/vlm/tiny-gemma3 and vlm-llava/tiny-llava; nothing is
 downloaded) and fine-tunes each on three image-answer records with a hand-written LoRA (no peft) on q, k, v and o of the
 text decoder, the vision tower frozen: one run with the projector frozen ("lora") and one with it trained too
 ("projector"). One step is all records in one batch, the loss the mean token cross-entropy over the trained tokens of the
@@ -13,7 +13,7 @@ and expanded text, token ids, the trained mask, image positions, LlamaFactory's 
 adapters' initial values (a PEFT folder Idrak's LoadAdapter reads), the frozen image features, the loss of every step,
 the gradients of step 1 (adapters, and the projector in the projector run) and the adapters (and projector) after step 3.
 
-The masking (plan 12's decision): every prompt token untrained (the system and user text, the image tokens, the image's
+The masking: every prompt token untrained (the system and user text, the image tokens, the image's
 begin and end tokens and the "\n\n" around them, the turn headers); the answer and the token that ends the assistant's
 turn trained (Gemma 3: <end_of_turn>); the "\n" the template writes after <end_of_turn> untrained. That is the rule of
 Idrak's ChatTranscriptEncoder (the assistant's span runs from the template's generation prompt to the end-of-turn text,

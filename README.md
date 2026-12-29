@@ -74,13 +74,13 @@ dependency.
 
 | Package | Reserved for |
 |---|---|
-| `Idrak.Diffusion` | Image and audio generation by denoising: denoisers, schedules and samplers, latent codecs, conditioning ([plan 20](plans/opened/20-diffusion.md)). |
+| `Idrak.Diffusion` | Image and audio generation by denoising: denoisers, schedules and samplers, latent codecs, conditioning ([plan 20]). |
 | `Idrak.Diffusion.Plugins` | The diffusion model families as plug-ins. |
 | `Idrak.Video` | Video in and out: frame decoding and encoding, frame sampling, video datasets. |
 | `Idrak.Video.Plugins` | The video model families as plug-ins. |
-| `Idrak.Data.Plugins` | Document formats as plug-ins on `Idrak.Data`, Office first ([plan 28](plans/opened/28-documents.md)). |
-| `Idrak.HarfBuzz` | HarfBuzz as a second text shaper ([plug-in plan 1](plans/opened/plugins/1-harfbuzz.md)). |
-| `Idrak.CoreML` | Apple's Neural Engine through Core ML ([Apple plan](plans/opened/5-apple.md), step 5). |
+| `Idrak.Data.Plugins` | Document formats as plug-ins on `Idrak.Data`, Office first ([plan 28]). |
+| `Idrak.HarfBuzz` | HarfBuzz as a second text shaper ([plug-in plan 1]). |
+| `Idrak.CoreML` | Apple's Neural Engine through Core ML ([Apple plan], step 5). |
 | `Idrak.Extensions` | Extensions and helpers over the library's contracts that apps share. |
 
 ---
@@ -102,7 +102,7 @@ dependency.
 - **Vulkan:** SPIR-V generated in C# for any Vulkan 1.1 device (discrete, integrated or software), subgroup or
   workgroup-memory reductions chosen per device, the same tuning.
 - **HIP:** AMD GPUs through the graphics driver's runtime (ROCm's on Linux), with no SDK; Idrak's own GCN kernels,
-  written in C# and assembled by Idrak, are being built (plan 35); until then memory and copies run on the GPU and the
+  written in C# and assembled by Idrak, are being built; until then memory and copies run on the GPU and the
   rest through the host fallback.
 - Nothing is tuned for a card: devices report their limits and the library measures what it uses. Limits, when a user
   wants them, are `ComputeResources` options, each with an environment variable (`idrak env` lists them all).
@@ -185,8 +185,8 @@ dependency.
   training.
 - Recognition: the Whisper plug-in (`Idrak.Audio.Plugins.Whisper`) matching transformers' encoder output and logits within
   1e-4 and its greedy, beam and timestamp ids exactly, and fine-tuned on your own speech with its loss and gradients
-  matching transformers' (`idrak pretrain WHISPER --language ar`, plan 29); CTC models trained from scratch;
-  `idrak transcribe`, also live from the microphone or a pipe (`--live`, plan 30: Windows and Linux capture built in).
+  matching transformers' (`idrak pretrain WHISPER --language ar`); CTC models trained from scratch;
+  `idrak transcribe`, also live from the microphone or a pipe (`--live`: Windows and Linux capture built in).
 - Synthesis: the VITS plug-in (`Idrak.Audio.Plugins.Vits`; MMS voices, Arabic romanisation matching uroman exactly),
   the OpenVoice tone-colour converter (`Idrak.Audio.Plugins.OpenVoice`), voices installed by name (`idrak voice
   add|pull|import|export|list|show|remove`), `idrak speak`.

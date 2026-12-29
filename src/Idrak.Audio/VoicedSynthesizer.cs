@@ -8,7 +8,7 @@ using Idrak.Audio.Abstractions;
 namespace Idrak.Audio;
 
 /// <summary>
-/// A synthesizer that also speaks in installed voices (plan 21, S9). <see cref="SpeechSynthesisOptions.Voice"/> resolves
+/// A synthesizer that also speaks in installed voices. <see cref="SpeechSynthesisOptions.Voice"/> resolves
 /// in this order: a speaker of the synthesizer's checkpoint; else a voice of the store, by kind:
 /// <see cref="VoiceKinds.Speaker"/> speaks the checkpoint speaker voice.json names, <see cref="VoiceKinds.Checkpoint"/>
 /// loads the voice's own model folder and speaks with it, <see cref="VoiceKinds.Embedding"/> speaks in the synthesizer's

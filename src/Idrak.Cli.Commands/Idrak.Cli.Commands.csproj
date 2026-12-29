@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The idrak commands as a library (plan 34): the command line, its parser and help, and every command, so a host other
+    The idrak commands as a library: the command line, its parser and help, and every command, so a host other
     than the idrak tool runs them in its own process (the Idrak app's terminal, through IdrakCommands). The tool
     (src/Idrak.Cli) is this library, its Program and the servers that need ASP.NET Core (serve, ui, the cluster
     dashboard), which it registers in CommandServers; a host without them refuses the commands that need one, by what
@@ -31,13 +31,13 @@
     <ProjectReference Include="..\Idrak.Data\Idrak.Data.csproj" />
     <!-- predict and train for image models: detectors, segmenters, augmentations, losses, matchers and metrics. -->
     <ProjectReference Include="..\Idrak.Vision\Idrak.Vision.csproj" />
-    <!-- transcribe, speak, voice, data audio, data mel and the audio option of run and chat: sound files, features, speech and voices (plan 21). -->
+    <!-- transcribe, speak, voice, data audio, data mel and the audio option of run and chat: sound files, features, speech and voices. -->
     <ProjectReference Include="..\Idrak.Audio\Idrak.Audio.csproj" />
-    <!-- The model families as plug-ins (plan 26), registered at startup before the -P plug-ins load. -->
+    <!-- The model families as plug-ins, registered at startup before the -P plug-ins load. -->
     <ProjectReference Include="..\Idrak.Text.Plugins\Idrak.Text.Plugins.csproj" />
     <ProjectReference Include="..\Idrak.Vision.Plugins\Idrak.Vision.Plugins.csproj" />
     <ProjectReference Include="..\Idrak.Audio.Plugins\Idrak.Audio.Plugins.csproj" />
-    <!-- Reinforcement learning (plan 27): the general algorithms, and the environment families as plug-ins, registered at startup with the others. -->
+    <!-- Reinforcement learning: the general algorithms, and the environment families as plug-ins, registered at startup with the others. -->
     <ProjectReference Include="..\Idrak.Reinforcement\Idrak.Reinforcement.csproj" />
     <ProjectReference Include="..\Idrak.Reinforcement.Plugins\Idrak.Reinforcement.Plugins.csproj" />
     <ProjectReference Include="..\Idrak.Cluster\Idrak.Cluster.csproj" />

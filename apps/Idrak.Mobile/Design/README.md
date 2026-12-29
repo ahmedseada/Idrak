@@ -1,4 +1,4 @@
-# The approved design (plan 34, phase R)
+# The approved design
 
 The mockups the owner approved for the app's redesign (October 2026), kept as drawn: HTML and CSS at a phone's size
 (390 x 844) and a landscape tablet's (1280 x 800). They are the reference the app's pages follow; the app itself is plain

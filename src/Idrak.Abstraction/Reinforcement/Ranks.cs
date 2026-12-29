@@ -5,7 +5,7 @@ namespace Idrak.Abstraction.Reinforcement;
 
 /// <summary>
 /// A policy that runs on every rank of a cluster (data parallel: each rank holds the same weights on a device of its own and
-/// takes part in every update), so a rollout's episodes can be spread over the ranks (Plan 27, R3b): each rank plays its
+/// takes part in every update), so a rollout's episodes can be spread over the ranks: each rank plays its
 /// share of them in environments of its own, then <see cref="Gather"/> gives every rank every rank's episodes, and the
 /// batch, sorted by episode number, is the same on each, so every rank estimates the same advantages and takes the same
 /// data-parallel update. A rollout collector that finds it on its policy spreads the episodes; a policy that is not one
@@ -30,7 +30,7 @@ public interface IRolloutRanks<TObservation, TAction>
     IReadOnlyList<Trajectory<TObservation, TAction>> Gather(IReadOnlyList<Trajectory<TObservation, TAction>> mine, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The ranks' agreement on a stop (Plan 27, R7): the trainer asks through it when its token is cancelled and stops the
+    /// The ranks' agreement on a stop: the trainer asks through it when its token is cancelled and stops the
     /// run at the iteration boundary the ranks agree on, so no rank leaves a rollout or an update the others are in; null
     /// (the default) when the policy runs in one process, whose token stops it as before.
     /// </summary>

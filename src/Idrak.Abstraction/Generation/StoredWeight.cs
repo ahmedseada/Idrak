@@ -9,14 +9,14 @@ using Idrak.Abstraction.Formats;
 namespace Idrak.Abstraction.Generation;
 
 /// <summary>
-/// A weight kept in its file's format (plan 37, Q0): the stored bytes of a registered element type
+/// A weight kept in its file's format: the stored bytes of a registered element type
 /// (<see cref="ElementTypes"/>: a GGUF block format such as q4_k, or float8 / int8 codes with their scales) as one typed
 /// storage, [columns, rows] as stored (each output's row of inputs), so a low-bit model takes about its file's size in
 /// memory. The product (<see cref="Backend.StoredMatMul"/>) expands the weights a tile of outputs at a time inside the
 /// kernel and multiplies them as the float32 weights would be: the same values and the same arithmetic as the weights
 /// expanded at load, bit for bit. A product that records gradients expands the whole matrix for it
 /// (<see cref="Dequantize"/>), as the float path computes them. Frozen. Its stored bytes are in the device's memory
-/// (<see cref="FromStored"/>), or read in place from a checkpoint's file mapping (plan 37, W3: <see cref="FromMapped"/>),
+/// (<see cref="FromStored"/>), or read in place from a checkpoint's file mapping (<see cref="FromMapped"/>),
 /// the file's own float32 rows among them.
 /// </summary>
 public sealed class StoredWeight : PackedWeight, IRecordable
@@ -63,7 +63,7 @@ public sealed class StoredWeight : PackedWeight, IRecordable
 
     /// <summary>
     /// The weight [<paramref name="rows"/>, <paramref name="columns"/>] (inputs, outputs) read in place from
-    /// <paramref name="mapping"/> (plan 37, W3): its stored bytes as <see cref="FromStored"/> takes them (the file's
+    /// <paramref name="mapping"/>: its stored bytes as <see cref="FromStored"/> takes them (the file's
     /// [outputs, inputs] rows of <paramref name="type"/>; float32 among the types), with their <paramref name="scaling"/> or
     /// none, on <paramref name="device"/>, whose kernels read the mapping where the file's pages lie
     /// (<see cref="IMappedStorageBackend"/>: the CPU), so the weights are not copied a second time into memory: the
@@ -172,7 +172,7 @@ public sealed class StoredWeight : PackedWeight, IRecordable
     public StoredScales Layout { get; }
 
     /// <summary>
-    /// The file mapping the stored values are read from in place (plan 37, W3: <see cref="FromMapped"/>), or null when
+    /// The file mapping the stored values are read from in place (<see cref="FromMapped"/>), or null when
     /// they are in the device's memory.
     /// </summary>
     public FileMapping? Mapping => (_values.Storage as Devices.Cpu.MappedStorage)?.Mapping;
@@ -271,7 +271,7 @@ public sealed class StoredWeight : PackedWeight, IRecordable
 }
 
 /// <summary>
-/// What a load did with the weights stored in a format of their own (plan 37, Q0): how many matrices it kept as stored
+/// What a load did with the weights stored in a format of their own: how many matrices it kept as stored
 /// (<see cref="StoredWeight"/>) and their bytes, how many it expanded to float32 and their bytes, the formats, and why it
 /// expanded (the setting, a device without the format's product), for the load's report.
 /// </summary>
@@ -296,7 +296,7 @@ public sealed record StoredWeightsSummary(int Kept, long KeptBytes, int Expanded
 }
 
 /// <summary>
-/// The setting that keeps weights in their file's format (plan 37, Q0): <see cref="EnvironmentVariable"/>
+/// The setting that keeps weights in their file's format: <see cref="EnvironmentVariable"/>
 /// (IDRAK_KEEP_PACKED), on unless "0", "false", "off" or "no"; a load's option (<c>PretrainedOptions.KeepPacked</c>) wins.
 /// Off, every weight is expanded to float32 at load, as before Q0 (the same results, to check against).
 /// </summary>

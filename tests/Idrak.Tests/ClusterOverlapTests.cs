@@ -16,13 +16,13 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Training;
 
-// Plan 23, phase C4: gradient buckets reduced while the backward pass continues (a hook per parameter), the bucket size
+// Gradient buckets reduced while the backward pass continues (a hook per parameter), the bucket size
 // measured on the first step, compression by name (bf16, top-k with error feedback), local SGD beside all-reduce; and the
 // open item of C2 and C3: the trainers' step loop takes part in ClusterRank.BeginStep, so a simulated training run gets
 // its faults (a slow worker, a late joiner, a replay's end) with the right group and token weighting.
 internal abstract partial class DesktopTests : Tests
 {
-    // Measured on the CPU (2026-10-18, see plans/done/23-cluster.md "C4 as built"): top-k 10% with error feedback against the
+    // Measured on the CPU (2026-10-18): top-k 10% with error feedback against the
     // full gradient on the Spirals sample, the last epoch's training loss.
     private const float TopKLossGap = 0.02f;                           // measured 0.0167
 

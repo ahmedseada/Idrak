@@ -8,7 +8,7 @@ using System.Runtime.Intrinsics;
 namespace Idrak.Networking.Collectives;
 
 /// <summary>
-/// Values as they travel (plan 23's wire format): float32 little-endian, or bfloat16 (the top half of the float32,
+/// Values as they travel (the wire format): float32 little-endian, or bfloat16 (the top half of the float32,
 /// rounded to nearest even) little-endian. Sums are always made in float32 by the receiver.
 /// </summary>
 internal static class WireValues

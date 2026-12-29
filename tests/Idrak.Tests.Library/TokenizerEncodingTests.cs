@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 24, phase T3: detailed encodings (offsets, type ids, masks, pairs, truncation, padding, batches) against tokenizers.
+// Detailed encodings (offsets, type ids, masks, pairs, truncation, padding, batches) against tokenizers.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TokenizerEncodingGroup =
@@ -56,7 +56,7 @@ internal abstract partial class Tests
             foreach (var entry in lines!.AsArray())
             {
                 // A tokenizer without an unknown token: tokenizers drops a character its vocabulary lacks, Idrak refuses it
-                // (by design, as Encode does since before plan 24); such lines are counted, not compared.
+                // (by design, as Encode does since before); such lines are counted, not compared.
                 TokenizerEncoding encoding;
                 try
                 {

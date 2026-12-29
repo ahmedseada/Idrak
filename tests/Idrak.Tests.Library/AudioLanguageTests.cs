@@ -9,7 +9,7 @@ using Idrak.Models;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 21, phase S6: the audio-language task's plumbing. A model part stored beside the decoder (ModelParts: made with
+// The audio-language task's plumbing. A model part stored beside the decoder (ModelParts: made with
 // the model, claimed when it loads, carried by every save, opened as a trainable soft-part source) and the pretraining
 // step reading it: here with a fake "audio" part (a projector of fixed per-sound inputs), so the library's wiring is
 // checked apart from any family.

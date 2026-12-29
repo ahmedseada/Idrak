@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 24, phase L1: the span pipeline (normalizers and pre-tokenizers on spans, with each character's origin).
+// The span pipeline (normalizers and pre-tokenizers on spans, with each character's origin).
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TokenizerPipelineGroup =

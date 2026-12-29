@@ -7,7 +7,7 @@ using Idrak.Abstraction.Generation;
 
 namespace Idrak.Abstraction.Devices.Cpu;
 
-// Weights kept in their file's format (plan 37, Q0) on the CPU. A tile of outputs at a time: the tile's stored rows widened
+// Weights kept in their file's format on the CPU. A tile of outputs at a time: the tile's stored rows widened
 // by their element type (and scaled) into a pooled [columns, k] buffer, laid out as the [k, columns] panel the float32
 // weights would be, and multiplied by CpuMatMul, whose every path computes each element as one FMA chain over k from zero:
 // so each output is the float32 product's over the weights expanded at load, bit for bit, while only a tile is ever
@@ -15,7 +15,7 @@ namespace Idrak.Abstraction.Devices.Cpu;
 // where the whole product splits over k (CpuMatMul.SplitsK on its m, n and k, as the float32 product decides) they run one
 // after another, each tile's product split over k in the same chunks. The widening goes through a source of rows
 // (StoredRows), the one place a tile's float values come from: stored bytes in the CPU's memory, or a checkpoint's file
-// mapping read in place (plan 37, W3: MappedStorage), whose float32 rows are laid into the panel straight from the file's
+// mapping read in place (MappedStorage), whose float32 rows are laid into the panel straight from the file's
 // pages, with no copy of their own.
 internal sealed partial class CpuBackend
 {
@@ -70,7 +70,7 @@ internal sealed partial class CpuBackend
 
         if (weight is MappedStorage)
         {
-            MappedWeights.CountCopied((long)n * k * sizeof(float), "expanded to float32");   // a layout materialized (plan 37, W3)
+            MappedWeights.CountCopied((long)n * k * sizeof(float), "expanded to float32");   // a layout materialized
         }
 
         int tile = StoredTile(n, k), tiles = (n + tile - 1) / tile;
@@ -177,9 +177,9 @@ internal sealed partial class CpuBackend
 }
 
 /// <summary>
-/// Where a stored weight's tiles get their float values (plan 37, Q0): rows [first, first + count) of the stored
+/// Where a stored weight's tiles get their float values: rows [first, first + count) of the stored
 /// [n, k] matrix widened to float32 into [count, k]. Stored bytes of a registered element type with their scales in the
-/// CPU's memory are one source; a checkpoint's file mapping read in place (plan 37, W3) is another, plugged in here
+/// CPU's memory are one source; a checkpoint's file mapping read in place is another, plugged in here
 /// without changing the tiled product.
 /// </summary>
 internal abstract class StoredRows(ElementType elementType, float[]? scaleValues, float[]? zeroValues, StoredScales scaleLayout, int rowValues)
@@ -253,7 +253,7 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
         private protected override bool InPlace => false;
     }
 
-    // Stored bytes in a checkpoint's file mapping (plan 37, W3): read where the file's pages lie, widened as Bytes widens
+    // Stored bytes in a checkpoint's file mapping: read where the file's pages lie, widened as Bytes widens
     // them (the same values, so the same products bit for bit).
     private sealed class Mapped(ElementType type, FileMapping mapping, float[]? scales, float[]? zeros, StoredScales layout, int k)
         : StoredRows(type, scales, zeros, layout, k)

@@ -6,7 +6,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// Plan 35, row order: the row kernels' sums grouped as CUDA's BlockReduce groups them (RowWriter.ReduceAdd), checked bit
+// Row order: the row kernels' sums grouped as CUDA's BlockReduce groups them (RowWriter.ReduceAdd), checked bit
 // for bit against a C# model of CUDA's order that takes the interpreter's own v_rcp_f32, v_rsq_f32, v_exp_f32 and
 // v_log_f32 (GcnFloat), so only the grouping is under test.
 internal abstract partial class Tests

@@ -54,7 +54,7 @@ using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 //            maximum, average and adaptive pooling with their gradients, interpolation and its gradient, CTC's loss and
 //            gradient and the recurrent steps (BenchHip.Convolution.cs): cold apart from warm, GB/s and GFLOP/s from
 //            GcnKernels.Convolution.cs's, .Ctc.cs's and .Recurrent.cs's tables, ending with the host fallbacks it took
-// Each later phase of plan 35 adds the sections of its kernels to HipBenchSections (rule 78).
+// New kernels add their sections to HipBenchSections (rule 78).
 // Settings (environment variables):
 //   IDRAK_BENCH_HIP_MB        the large buffer in MB (default: a sixteenth of the memory the device has free, at most
 //                             256 MB)

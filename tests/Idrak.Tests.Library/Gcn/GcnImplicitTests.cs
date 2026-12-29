@@ -6,7 +6,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// Plan 35, G6c, in the GCN interpreter: CUDA's tiled implicit convolution products (and the split reduce) against the
+// In the GCN interpreter: CUDA's tiled implicit convolution products (and the split reduce) against the
 // CPU's convolution and its gradients; the count-only maximum-pool gradient (chained and walked, no atomics) bit for bit
 // against the CPU's; the recurrent sequence kernels against their step kernels run a step at a time (the same bits: each
 // item is the step kernel's block), with the grid barrier's words back at zero arrivals after the launch.

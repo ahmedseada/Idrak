@@ -117,7 +117,7 @@ public sealed record StepTime(string Step, TimeSpan Time, bool Cold)
 }
 
 /// <summary>
-/// The Image lab (plan 34, M6): a photo from the camera (its permission asked first) or the gallery, its bytes decoded once
+/// The Image lab: a photo from the camera (its permission asked first) or the gallery, its bytes decoded once
 /// by the library's own codecs and turned upright by its EXIF orientation; the registered image transforms as chips
 /// (name, summary, inputs) that add a step to the pipeline's box, and the scan profiles to draw steps from; the pipeline
 /// applied to the decoded photo on a worker thread, step by step with each step's time, the first run of a transform in

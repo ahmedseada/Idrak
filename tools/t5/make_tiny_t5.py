@@ -1,4 +1,4 @@
-"""Two tiny random T5 models and transformers' outputs for them (plan 26, P10: the T5 plug-in, Idrak.Text.Plugins.T5).
+"""Two tiny random T5 models and transformers' outputs for them (the T5 plug-in, Idrak.Text.Plugins.T5).
 
     python -m venv ref && ref/bin/pip install -r tools/t5/requirements.txt
     ref/bin/python -I tools/t5/make_tiny_t5.py                  # the tiny models and their references (no download)

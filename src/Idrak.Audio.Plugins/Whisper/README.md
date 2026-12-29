@@ -1,6 +1,6 @@
-# Whisper: a Whisper-style speech recognition family as a plug-in (plan 21, phase S4)
+# Whisper: a Whisper-style speech recognition family as a plug-in
 
-`Idrak.Audio.Plugins.Whisper` (plan 26 moved it here from `samples/WhisperSpeech`); `WhisperPlugin.Register()` registers
+`Idrak.Audio.Plugins.Whisper` (moved here from `samples/WhisperSpeech`); `WhisperPlugin.Register()` registers
 it alone, `AudioPlugins.RegisterAll()` with the package's other families, and the `idrak` tool registers it at startup.
 
 Reads a checkpoint saved by transformers (`WhisperForConditionalGeneration`) into the library's speech contracts
@@ -22,7 +22,7 @@ registered".
   opens and closes each phrase, never back in time) and segments read from the timestamp tokens.
 - **Language**: given (`TranscriptionOptions.Language`) or detected (one decoder step over the language tokens).
 
-## Fine-tuning (plan 29)
+## Fine-tuning
 
 `WhisperRecognizer` is also an `ISequenceSpeechModel`, so `SpeechTrainer` fine-tunes it with the "seq2seq" objective
 (and `idrak pretrain WHISPER --data transcripts.jsonl --audio clips --language ar` does from the command line), as

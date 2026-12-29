@@ -11,7 +11,7 @@ using Idrak.Networking.Training;
 namespace Idrak.Networking.Compression;
 
 /// <summary>
-/// "int8" in <see cref="GradientCompressions"/> (plan 37, N0): every gradient value travels as one byte, a whole number
+/// "int8" in <see cref="GradientCompressions"/>: every gradient value travels as one byte, a whole number
 /// from -127 to 127 times its piece's scale; with error feedback (<see cref="ClusterOptions.ErrorFeedback"/>) each rank
 /// adds the rounding error it did not send to its next step's values, so nothing drifts.
 /// </summary>
@@ -29,7 +29,7 @@ internal sealed class Int8Compression : IGradientCompression
 }
 
 /// <summary>
-/// "fp8" in <see cref="GradientCompressions"/> (plan 37, N0): every gradient value travels as one byte, an 8-bit float
+/// "fp8" in <see cref="GradientCompressions"/>: every gradient value travels as one byte, an 8-bit float
 /// (E4M3: 4 exponent bits, 3 mantissa bits, no infinities, largest 448) times its piece's scale; with error feedback each
 /// rank adds the rounding error it did not send to its next step's values. Against int8, small values keep more of their
 /// size and large ones less (3 bits of mantissa at every size, against int8's even steps).
@@ -58,7 +58,7 @@ internal enum QuantizedFormat
 }
 
 /// <summary>
-/// A rank's int8 or fp8 compressor (plan 37, N0 and N0b). This rank's values are weighted and its error-feedback residual
+/// A rank's int8 or fp8 compressor. This rank's values are weighted and its error-feedback residual
 /// added; each value is then rounded to the nearest code of its scale (largest magnitude / 127 for int8, / 448 for fp8;
 /// ties to even), one byte a value. Every sum is made in rank order (rule 86: an order fixed by the ranks), and every rank
 /// ends with the same decoded values, bit for bit.

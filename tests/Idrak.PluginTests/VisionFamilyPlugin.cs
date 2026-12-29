@@ -13,7 +13,7 @@ using Idrak.Vision.Plugins.Llava;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// A vision family of its own, registered from outside the library (plan 11, "Vision contracts"): a trivial encoder (each
+/// A vision family of its own, registered from outside the library: a trivial encoder (each
 /// image's mean colour per band of rows, through a fixed matrix: one token per band, the bands one per 16 rows, so the
 /// count depends on the image: dynamic resolution), its own prompt format and its own attention rule (its image tokens
 /// see each other). Its text decoder is LLaVA's tiny one (Idrak.Vision.Plugins' <see cref="LlavaPlugin"/>), under its own

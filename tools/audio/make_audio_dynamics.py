@@ -1,4 +1,4 @@
-"""The reference for Idrak.Audio's dynamics processors (plan 31, phase P2): gate, compress, limit, agc, loudness,
+"""The reference for Idrak.Audio's dynamics processors: gate, compress, limit, agc, loudness,
 loudness-live and peaknorm, each written here sample by sample from its equations (the ones the C# comments state), and
 the integrated loudness of ITU-R BS.1770-4 / EBU R128 also from pyloudnorm.
 

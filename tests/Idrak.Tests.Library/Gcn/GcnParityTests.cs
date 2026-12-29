@@ -5,7 +5,7 @@ using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// Plan 35, HIP parity, in the GCN interpreter: the kernels CUDA had and HIP lacked (GcnKernels.Parity.cs) against the CPU.
+// In the GCN interpreter: the kernels CUDA had and HIP lacked (GcnKernels.Parity.cs) against the CPU.
 internal abstract partial class Tests
 {
     internal static void GcnParityCrossEntropy(Device device)

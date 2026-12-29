@@ -6,7 +6,7 @@ using Idrak;
 using Idrak.Abstraction.Reinforcement;
 using Idrak.Reinforcement.Abstractions;
 
-// Plan 27, R9: idrak reinforce in an environment of numbers (the classic plug-in's kinds), with no model: PPO on a module
+// idrak reinforce in an environment of numbers (the classic plug-in's kinds), with no model: PPO on a module
 // policy built from options (R2's trainer) and DQN on a Q-network built the same way (R6's off-policy trainer), run in-process.
 internal abstract partial class DesktopTests : Tests
 {

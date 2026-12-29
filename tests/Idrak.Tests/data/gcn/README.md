@@ -1,6 +1,6 @@
 # GCN goldens
 
-LLVM's bytes for the AMD GCN code Idrak assembles itself (plan 35). The tests compare Idrak's GCN assembler and code
+LLVM's bytes for the AMD GCN code Idrak assembles itself. The tests compare Idrak's GCN assembler and code
 object writer with these files in C#, without LLVM: LLVM is a development tool, never a dependency of the library or
 the tests.
 
@@ -11,7 +11,7 @@ Made by `tools/gcn/make_gcn_golden.py` with **LLVM 18.1.3** (Ubuntu's build: `ll
 python3 -I tools/gcn/make_gcn_golden.py tests/Idrak.Tests/data/gcn
 ```
 
-The gfx10 and gfx11 goldens (plan 35, G8a) were made with **LLVM 18.1.8** (Ubuntu's packages `llvm-18`,
+The gfx10 and gfx11 goldens were made with **LLVM 18.1.8** (Ubuntu's packages `llvm-18`,
 `llvm-18-linker-tools`, `lld-18`, `libllvm18`, `liblld-18`, unpacked with `dpkg -x` into a user folder: LLVM alone, no
 SDK or ROCm), each family's `forms.s` first from the kernels' printed text (what `idrak kernels dump gcn` writes for a
 gfx9 processor), then its goldens, without touching gfx9's:

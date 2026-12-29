@@ -830,7 +830,7 @@ internal sealed partial class GcnAssembler
     internal static readonly string[] DelaySkips = ["SAME", "NEXT", "SKIP_1", "SKIP_2", "SKIP_3", "SKIP_4"];
 
     // vmcnt(n) expcnt(n) lgkmcnt(n) vscnt(n), split by spaces, '&' or ','; a counter not named is not waited on. Or the
-    // 16 bits. vscnt is the stores' counter, written in one text for every family (plan 35, G8a): where the family counts
+    // 16 bits. vscnt is the stores' counter, written in one text for every family: where the family counts
     // its stores on vmcnt (gfx9) it waits vmcnt(min(vm, n)), the same bits as vmcnt alone; where it counts them apart
     // (ISA 10, 11) the line adds s_waitcnt_vscnt null, n (the s_waitcnt itself left out when it names vscnt alone), as
     // LLVM's memory model waits "vmcnt(0) & vscnt(0)" before a release.

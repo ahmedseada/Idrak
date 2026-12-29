@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  The dark theme (plan 34, phase R): the approved design's palette (apps/Idrak.Mobile/Design/base.css) on the ground, sky
+  The dark theme: the approved design's palette (apps/Idrak.Mobile/Design/base.css) on the ground, sky
   and amber of the library's icon (assets/icon.svg). Text colours read at 4.5:1 or more on the grounds they sit on (the
   tests measure it): the design's faint grey is lifted to #7A87A5 for that, and the gradient that carries white text
   (buttons, the user's bubbles) runs from a deeper sky to a deeper indigo than the glow behind it. Every key may be
@@ -15,7 +15,7 @@
     <Color x:Key="IdrakAmber">#F59E0B</Color>
     <Color x:Key="IdrakWhite">#FFFFFF</Color>
 
-    <!-- The animated splash (plan 34, phase S): the bare mark on the system splash's ground (no tile in dark: its keys are
+    <!-- The animated splash: the bare mark on the system splash's ground (no tile in dark: its keys are
          clear), the signal's light, the tip's flash, the rings, the bar's track. -->
     <Color x:Key="IdrakSplashGround">#0B1020</Color>
     <Color x:Key="IdrakSplashTile">#000B1020</Color>

@@ -15,7 +15,7 @@ namespace Idrak.Maui.Tests;
 
 // The chat page's header from one state, its tune sheet (each model's generation settings, kept per model and taken by the
 // next reply), and the text families the app registers loaded from their own configs and answering through the model
-// service (plan 34, the owner's phone runs).
+// service (the owner's phone runs).
 internal static partial class MauiTests
 {
     // The header's title, avatar and status line never disagree: a refresh whose picker drops its choice while its list is

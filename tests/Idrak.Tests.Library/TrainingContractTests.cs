@@ -9,7 +9,7 @@ using Idrak.Optimizers;
 using Idrak.Training;
 using Idrak.Training.Abstractions;
 
-// Plan 33, C3: training and serving contracts as interfaces. An optimizer's saved state its own interface (no exception
+// Training and serving contracts as interfaces. An optimizer's saved state its own interface (no exception
 // caught to learn an optimizer keeps none), Adam's fused path held by a sealed update instead of a type comparison,
 // schedulers that set their first rate themselves, schedule kinds that make the scheduler, the trainer's loss, metrics
 // and shardable batch sources, the engine's model kinds and the module's tensors.

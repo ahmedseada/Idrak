@@ -4,7 +4,7 @@
 namespace Idrak.Cluster;
 
 /// <summary>
-/// Replays a simulated run (plan 23, phase C3): a fault's telemetry record and the event log name its seed and step, and a
+/// Replays a simulated run: a fault's telemetry record and the event log name its seed and step, and a
 /// rerun of the same work with that seed through that step draws the same faults and charges the same virtual clock, bit
 /// for bit, because every draw comes from (seed, step) and every charge from the message's identity, never from thread
 /// timing. Every rank sits out the steps after the one asked (<see cref="SimulationOptions.ReplayStep"/>).
@@ -38,7 +38,7 @@ public static class ClusterReplay
     }
 
     /// <summary>
-    /// Replays a run steered while it went (plan 23, phase C9: faults injected from the dashboard): as the run above, with the live faults
+    /// Replays a run steered while it went (faults injected from the dashboard): as the run above, with the live faults
     /// <paramref name="steered"/>'s event log recorded injected again at their steps, so the replay's faults, clocks and
     /// training equal the steered run's through <paramref name="step"/>, bit for bit. (A pause changes no result, so it needs
     /// no replaying; a stop ends the run where a replay's step would.) The cluster advisor's setting is the log's

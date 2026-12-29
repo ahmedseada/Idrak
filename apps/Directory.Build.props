@@ -1,5 +1,5 @@
 <Project>
-  <!-- The apps (plan 34): built against this clone's library from source, never packed. Their own copy of the samples'
+  <!-- The apps: built against this clone's library from source, never packed. Their own copy of the samples'
        arrangement (samples/Directory.Build.props), so nothing here depends on samples/. -->
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
 

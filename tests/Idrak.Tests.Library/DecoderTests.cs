@@ -497,7 +497,7 @@ internal abstract partial class Tests
 
         return results;
 
-        // Σ a[j] · q[j] in the CPU's fixed lanes, plainly (plan 37, P0): product j rounded and added onto lane j mod 16 in
+        // Σ a[j] · q[j] in the CPU's fixed lanes, plainly: product j rounded and added onto lane j mod 16 in
         // order, then lane i += lane i + 8, + 4, + 2, + 1.
         static float DotBytes(ReadOnlySpan<float> a, ReadOnlySpan<sbyte> q)
         {

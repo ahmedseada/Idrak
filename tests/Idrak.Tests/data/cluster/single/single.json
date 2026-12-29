@@ -27,7 +27,7 @@
    10.197715759277344,
    9.825185775756836
   ],
-  "what": "AdamW with the bias corrections folded into the step size, as Idrak computes it (plan 19)"
+  "what": "AdamW with the bias corrections folded into the step size, as Idrak computes it"
  },
  "batch": 8,
  "loss": "mean cross entropy over every position of every window (targets: the next token)",

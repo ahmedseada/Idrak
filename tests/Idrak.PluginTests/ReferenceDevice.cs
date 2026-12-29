@@ -7,7 +7,7 @@ using Idrak.Abstraction.Testing;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// A device written outside the library on the public device API alone (plan 10, phase 5): memory is a plain array per
+/// A device written outside the library on the public device API alone: memory is a plain array per
 /// storage, a few operations are plain loops, and every other operation takes the host fallback the device contract
 /// gives (<see cref="Backend"/>'s default kernels). It is found by name only ("reference:0"), and it passes the
 /// conformance kit (<see cref="Conformance.Check(Device, DeviceCheckOptions?)"/>).

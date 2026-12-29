@@ -1,4 +1,4 @@
-; The gfx11 instruction forms Idrak's GCN kernels use (plan 35, G8a), in gfx11's own syntax as llvm-mc prints
+; The gfx11 instruction forms Idrak's GCN kernels use, in gfx11's own syntax as llvm-mc prints
 ; it for gfx1100: made by tools/gcn/make_family_forms.py from gfx9/forms.s and the kernels' mnemonics; rerun it,
 ; do not edit. Wave64 forms first, each followed by its wave32 spelling where that differs; make_gcn_golden.py
 ; assembles the file for each CPU and wave size and lists the lines each refuses.

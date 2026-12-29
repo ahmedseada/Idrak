@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's training kernels in GCN (plan 35, G5b), with CUDA's names and arguments where CUDA has the kernel
+// HIP's training kernels in GCN, with CUDA's names and arguments where CUDA has the kernel
 // (PtxKernels.cs, .Advanced.cs, .Pointwise.cs, .Decoder.cs, .Rows.cs, .SpansBackward.cs) and the CPU backend's results
 // (CpuBackend*.cs) within the device-against-CPU tolerance: the backward passes (unary, softmax, RMS norm, grouped norms,
 // gated activations, extremes, selection, clamps, powers, leaky ReLU), the optimizers (SGD with momentum, Adam, 8-bit Adam,
@@ -26,7 +26,7 @@ namespace Idrak.Gpu.Hip;
 // - Rows (RowWriter, GcnKernels.Rows.cs): one block of 256 a row, grid-stride, the block's sums in RowWriter's fixed LDS
 //   tree; the whole sum, the sums of squares and the chunks of the split group reductions write one value a block that a
 //   second launch adds in block (chunk) order: never atomics, the same bits on every grid and device (rule 86). Every sum
-//   is grouped as CUDA's kernel of the same name groups it (plan 35's training order): CUDA's halving tree where CUDA's
+//   is grouped as CUDA's kernel of the same name groups it (the training order): CUDA's halving tree where CUDA's
 //   kernel has one (sum_f32, the group statistics and sums: RowWriter.Reduce), CUDA's BlockReduce (each 32 threads'
 //   butterfly, then the 8 warps in order: RowWriter.ReduceAdd) where CUDA's has that (the sums of squares, sum_blocks_f32,
 //   softmax_bwd_f32, rms_norm_backward_f32, the weight norms), each thread's own sum over its elements in CUDA's order.
@@ -824,7 +824,7 @@ internal static partial class GcnKernels
     }
 
     // The gated activation's values at gate g and up u for `kind`: act(g) and its slope, the up side (u, or sigmoid(u) for
-    // kind 3) and its slope; shared by the gradient and the packed forward (gated_act_bf16_f32, plan 35's HIP parity).
+    // kind 3) and its slope; shared by the gradient and the packed forward (gated_act_bf16_f32).
     private static (string Value, string Slope, string UpValue, string UpSlope) GatedValues(PointwiseWriter w, string label, string g, string u, string kind)
     {
         const float K = 0.7978845608f, C = 0.044715f;
@@ -1187,8 +1187,8 @@ internal static partial class GcnKernels
 
     // The second pass of scatter-add (n = count · dim): the work-item of each chain's head adds the id's rows of dy, in
     // position order, to the table's row (clamped to maxindex, as CUDA's), and stores it once. With `rawIds` the ids are
-    // integers as they lie (a maximum pool's argmax, plan 35 G6c's maxpool_bwd_walk_f32), else an embedding's int32 ids
-    // (the device's index type, plan 37 T1b), a negative one clamped to 0 as CUDA's.
+    // integers as they lie (a maximum pool's argmax, maxpool_bwd_walk_f32), else an embedding's int32 ids
+    // (the device's index type), a negative one clamped to 0 as CUDA's.
     private static GcnKernelSource ScatterWalk(string name = "scatter_walk_f32", bool rawIds = false) =>
         TrainingElementwise(name, new(["dy", "chain", "indices", "dtable"], ["dim", "maxindex", "count"], [], [])
         {
@@ -1391,7 +1391,7 @@ internal static partial class GcnKernels
     // ---- Row backward passes ------------------------------------------------------------------------------------------
 
     // Softmax: dx += y · (dy - Σ dy · y); log-softmax: dx += dy - e^y · Σ dy, one block a row. The sum in CUDA's order
-    // (plan 35's training order): each thread's dy · y rounded, then added, over its columns in order; CUDA's BlockReduce.
+    // (the training order): each thread's dy · y rounded, then added, over its columns in order; CUDA's BlockReduce.
     private static GcnKernelSource SoftmaxBackward()
     {
         var w = new RowWriter("softmax_bwd_f32", arrays: 1);
@@ -1414,7 +1414,7 @@ internal static partial class GcnKernels
         w.Label(".Lsum_log");
         w.Columns(cols, e => $"global_load_dword {gs[e.K]}, {e.Off}, {gb}{e.Imm}", e => $"v_add_f32_e32 {sum}, {sum}, {gs[e.K]}");
         w.Label(".Lsummed");
-        w.ReduceAdd(sum);                                                    // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(sum);                                                    // CUDA's BlockReduce order (the training order)
         string Loads(RowWriter.Element e) => $"""
             global_load_dword {ys[e.K]}, {e.Off}, {yb}{e.Imm}
             global_load_dword {gs[e.K]}, {e.Off}, {gb}{e.Imm}
@@ -1465,7 +1465,7 @@ internal static partial class GcnKernels
         w.L($"global_load_dword {inv}, {w.Zero}, {invAt}");
         w.Columns(cols, e => $"global_load_dword {gs[e.K]}, {e.Off}, {gb}{e.Imm}\nglobal_load_dword {ys[e.K]}, {e.Off}, {yb}{e.Imm}",
             e => $"v_fma_f32 {sum}, {gs[e.K]}, {ys[e.K]}, {sum}");
-        w.ReduceAdd(sum);                                                    // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(sum);                                                    // CUDA's BlockReduce order (the training order)
         RowMath(w, pw => pw.Div(dot, sum, colsF));
         w.Columns(cols,
             e => $"""
@@ -1669,7 +1669,7 @@ internal static partial class GcnKernels
                 v_fma_f32 {acc}, {x}, {x}, {acc}
                 """);
         });
-        w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (the training order)
         w.StoreFirstLane((w.ElementAddress(a.Pointer("partials"), w.Row), acc));
         w.EndRows();
         return w.Source();
@@ -1798,7 +1798,7 @@ internal static partial class GcnKernels
     }
 
     // y[j] += Σ_r x[r, j] (few rows): a thread a column, the rows summed in order from 0, then added to y (CUDA's
-    // sum_rows_f32, plan 35's training order).
+    // sum_rows_f32).
     private static GcnKernelSource SumRows()
     {
         var w = new RowWriter("sum_rows_f32", arrays: 0);
@@ -1973,7 +1973,7 @@ internal static partial class GcnKernels
         {
             string total = a.Pointer("total"), before = w.V();
             w.L($"global_load_dword {before}, {w.Zero}, {total}");
-            w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (plan 35's training order)
+            w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (the training order)
             w.L($"s_cmp_eq_u32 {a.Scalar("direct")}, 0");
             w.L($"s_cbranch_scc1 .Lpart");
             w.L($"v_add_f32_e32 {before}, {before}, {acc}");
@@ -2020,7 +2020,7 @@ internal static partial class GcnKernels
                 v_add_f32_e32 {acc}, {acc}, {value}
                 """);
         });
-        w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(acc);                                                    // CUDA's BlockReduce order (the training order)
         w.L($"""
             v_mul_f32_e32 {scaled}, {a.Scalar("scale")}, {acc}
             v_add_f32_e32 {sum}, {before}, {scaled}
@@ -2034,7 +2034,7 @@ internal static partial class GcnKernels
         return w.Source();
     }
 
-    // y[o] (+)= scale · Σ_d x[o, d] (a sum along the last axis) in CUDA's frame (plan 35's training order): n = outer · 32
+    // y[o] (+)= scale · Σ_d x[o, d] (a sum along the last axis) in CUDA's frame (the training order): n = outer · 32
     // work-items, 32 a row (CUDA's warp; a wave holds two rows), grid-stride. Lane l adds the row's columns l, l + 32, …
     // in order from 0 (four loads in flight a step, rule 80), then the 32 lanes' butterfly over offsets 16, 8, 4, 2, 1
     // (lane l with lane l + offset in LDS; a row's lanes are one wave's, whose LDS accesses are in order, so no barrier);
@@ -2147,7 +2147,7 @@ internal static partial class GcnKernels
     // none), its top bit set when no earlier position has the id (the chain's head). A block takes 256 positions (n = the
     // blocks, grid-stride); the ids come a tile of 256 at a time through LDS, every thread of the block at every barrier.
     // With `rawIds` the ids are integers as they lie (a maximum pool's argmax: maxpool_bwd_chain_u32), else an embedding's
-    // int32 ids (the device's index type, plan 37 T1b), a negative one clamped to 0 as CUDA's.
+    // int32 ids (the device's index type), a negative one clamped to 0 as CUDA's.
     private static GcnKernelSource ScatterChain(string name = "scatter_chain_u32", bool rawIds = false)
     {
         var w = new RowWriter(name, arrays: 0, extraLds: 4 * RowThreads);
@@ -2514,7 +2514,7 @@ internal static partial class GcnKernels
         w.L($"v_mov_b32_e32 {ss}, 0");
         w.L($"global_load_dword {gain}, {w.Zero}, {gainAt}");
         w.Columns(cols, e => $"global_load_dword {vs[e.K]}, {e.Off}, {vb}{e.Imm}", e => $"v_fma_f32 {ss}, {vs[e.K]}, {vs[e.K]}, {ss}");
-        w.ReduceAdd(ss);                                                     // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(ss);                                                     // CUDA's BlockReduce order (the training order)
         RowMath(w, pw =>
         {
             pw.Sqrt(root, ss);
@@ -2554,7 +2554,7 @@ internal static partial class GcnKernels
             v_fma_f32 {ss}, {vs[e.K]}, {vs[e.K]}, {ss}
             v_fma_f32 {dot}, {gs[e.K]}, {vs[e.K]}, {dot}
             """);
-        w.ReduceAdd(ss, dot);                                                // CUDA's BlockReduce order (plan 35's training order)
+        w.ReduceAdd(ss, dot);                                                // CUDA's BlockReduce order (the training order)
         RowMath(w, pw =>
         {
             pw.Sqrt(root, ss);
@@ -2593,7 +2593,7 @@ internal static partial class GcnKernels
     }
 }
 
-// The attention backward passes in GCN (plan 35, G5b; moved from G4b), the gradients of HIP's attention_decode_f32 used
+// The attention backward passes in GCN (moved from G4b), the gradients of HIP's attention_decode_f32 used
 // as the tiled form (a key/value cache [heads, cap, dim], row i of head h seeing positions [begin, end) with end =
 // min(i mod steps, cap - 1) + 1, begin = end - window) and of attention_spans_f32 (keys and values [kv heads, keyrows,
 // dim], query head h reading key/value head h / group, row i its range from starts and ends[(h / hpt) · rows + i]). The
@@ -2645,7 +2645,7 @@ internal static partial class GcnKernels
         yield return AttentionBackwardKeys(spans: true);
     }
 
-    // Δ[row] = dout[row] · o[row] over dim in CUDA's frame (plan 35's training order): a work-item a row (n = rows,
+    // Δ[row] = dout[row] · o[row] over dim in CUDA's frame (the training order): a work-item a row (n = rows,
     // grid-stride), the dimensions fused in order from 0 (four loads of each in flight a step, rule 80), as CUDA's
     // attn_bwd_d_f32.
     private static GcnKernelSource AttentionDelta()

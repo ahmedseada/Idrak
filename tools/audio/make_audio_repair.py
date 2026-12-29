@@ -1,4 +1,4 @@
-"""The reference for Idrak.Audio's noise and repair processors (plan 31, phase P3): denoise-live, spectral-gate,
+"""The reference for Idrak.Audio's noise and repair processors: denoise-live, spectral-gate,
 declick, declip, deess and dereverb, each written here from its equations (the ones the C# comments in
 src/Idrak.Audio/Processing/Repair.cs state), frame by frame or sample by sample, in float64 with the samples kept in
 float32 where the C# keeps them so.

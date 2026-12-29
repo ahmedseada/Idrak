@@ -4,7 +4,7 @@
 using System.Globalization;
 using Idrak.Gpu.Hip;
 
-// --bench-hip convolution (plan 35, G5c): HIP's convolution, pooling, resampling, CTC and recurrent operations on their
+// --bench-hip convolution: HIP's convolution, pooling, resampling, CTC and recurrent operations on their
 // GCN kernels, each timed cold (its first call) apart from warm (BenchOperation), with GB/s and GFLOP/s from the tables of
 // GcnKernels.Convolution.cs, .Ctc.cs and .Recurrent.cs (HipBackend.Cost), the section ending with the host fallbacks it
 // took (none expected). Sizes follow the large buffer (from the memory the device reports), never a card's: a batch of

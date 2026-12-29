@@ -3,10 +3,10 @@
 
 namespace Idrak.Gpu.Hip;
 
-// The mixture-of-experts operations (plan 37, R0b; GcnKernels.Routing.cs) on the device, as Vulkan's (VulkanBackend.Routing.cs):
+// The mixture-of-experts operations (GcnKernels.Routing.cs) on the device, as Vulkan's (VulkanBackend.Routing.cs):
 // - the routing in four launches: each token's choices and weights, each expert's count, the offsets, then the rows
 //   grouped by expert;
-// - the experts' gated pairs and products in one launch per GcnKernels.ExpertsPerLaunch experts (plan 37, R0d). Each
+// - the experts' gated pairs and products in one launch per GcnKernels.ExpertsPerLaunch experts. Each
 //   launch walks its experts on the device, each expert's rows read from the offsets where they are.
 // HIP has no launch whose size the device writes, so an expert without rows costs a few reads in a launch shared with
 // the others, not a launch of its own. Its grid is an element-wise launch's for every row: the host never learns the

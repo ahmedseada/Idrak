@@ -15,7 +15,7 @@ namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
 /// <c>idrak pretrain MODEL -o RUN</c>: every parameter of a model trained on token files and records, in stages
-/// (<see cref="Pretrainer"/>, plan 19), with checkpoints that <c>idrak resume</c> continues.
+/// (<see cref="Pretrainer"/>), with checkpoints that <c>idrak resume</c> continues.
 /// </summary>
 internal sealed class PretrainCommand : Command
 {
@@ -238,12 +238,12 @@ internal sealed class PretrainCommand : Command
         PretrainedModel model;
         try
         {
-            // A rank holding part of the model (a pipeline stage, a parameters shard) reads only its own tensors (plan 23, C8b).
+            // A rank holding part of the model (a pipeline stage, a parameters shard) reads only its own tensors.
             bool part = rank?.Context.Options is { OwnTensorsOnly: true } cluster && (cluster.Pipelined || cluster.Shard == ShardMode.Parameters);
             model = PretrainedModel.Load(modelFolder, new PretrainedOptions { Device = device, Deferred = part, ElementType = context.Option(ModelChoices.DtypeOption), ElementTypeSource = ModelChoices.DtypeOption });
             foreach (var type in model.DeviceElementTypes)
             {
-                context.Error(type.ToString());                         // the type per device and how it was chosen (plan 37, T2)
+                context.Error(type.ToString());                         // the type per device and how it was chosen
             }
         }
         catch (NotRegisteredException e)
@@ -288,13 +288,13 @@ internal sealed class PretrainCommand : Command
                 line.Report(resume?.Step ?? 0);
                 try
                 {
-                    // The run's element type for the backward products too (the forward's come from the network; plan 37, T2).
+                    // The run's element type for the backward products too (the forward's come from the network).
                     using var precision = MixedPrecision.Prefer(model.Network.Precision);
                     result = Pretrainer.Train(model, options, run, resume, reports, interrupt.Token, context.Verbose ? context.Detail : null);
                 }
                 catch (ClusterRunStoppedException stopped) when (!stopped.Agreed)
                 {
-                    // Stopped as asked (a dashboard's stop, plan 23 C9): every rank stops at this step boundary, rank 0 wrote the checkpoint.
+                    // Stopped as asked (a dashboard's stop): every rank stops at this step boundary, rank 0 wrote the checkpoint.
                     line.Erase();
                     string? last = Pretrainer.LatestCheckpoint(run);
                     if (rank is not { Rank: > 0 })
@@ -308,7 +308,7 @@ internal sealed class PretrainCommand : Command
                 }
                 catch (OperationCanceledException e) when (interrupt.Requested || e is ClusterRunStoppedException { Agreed: true })
                 {
-                    // Ctrl+C or --timeout; on a cluster the ranks agreed to stop at one step boundary (Plan 27, R7) and rank 0
+                    // Ctrl+C or --timeout; on a cluster the ranks agreed to stop at one step boundary and rank 0
                     // wrote the checkpoint, so every rank ends as one process does.
                     line.Erase();
                     string? last = Pretrainer.LatestCheckpoint(run);
@@ -549,16 +549,16 @@ internal sealed class TelemetryAppender(string path) : ITelemetryHook, IDisposab
         }
     }
 
-    // Each rank's gradient synchronisation per step and each pipeline stage's step (plan 23, C8: idrak runs show charts the
+    // Each rank's gradient synchronisation per step and each pipeline stage's step (idrak runs show charts the
     // network share of the steps from them).
     public void OnGradientSync(in GradientsSynced e) => Write(e);
 
     public void OnPipelineStep(in PipelineStepped e) => Write(e);
 
-    // Each pipeline rank's stage: its measured memory, its layers and why (plan 37, N2).
+    // Each pipeline rank's stage: its measured memory, its layers and why.
     public void OnPipelinePlaced(in PipelineStagePlaced e) => Write(e);
 
-    // The settings the library suggested while the run trained (a cluster run's "cluster" advisor, plan 23 decision 4):
+    // The settings the library suggested while the run trained (a cluster run's "cluster" advisor):
     // idrak suggest RUN lists them.
     public void OnSuggestion(in SettingSuggestion e) => Write(e);
 
@@ -644,7 +644,7 @@ internal sealed class PretrainInitCommand : Command
 
         File.WriteAllText(output, """
             {
-              // idrak pretrain's run (plan 19). Paths are read from this file's folder.
+              // idrak pretrain's run. Paths are read from this file's folder.
               "format": "idrak-pretrain/1",
               "stages": [
                 {

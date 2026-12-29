@@ -3,7 +3,7 @@
 
 namespace Idrak.Networking.Training;
 
-/// <summary>The "all-reduce" stop agreement (Plan 27, R7), registered in <see cref="StopAgreements"/>.</summary>
+/// <summary>The "all-reduce" stop agreement, registered in <see cref="StopAgreements"/>.</summary>
 internal sealed class AllReduceStopAgreementProvider : IStopAgreementProvider
 {
     public string Name => "all-reduce";
@@ -14,7 +14,7 @@ internal sealed class AllReduceStopAgreementProvider : IStopAgreementProvider
 }
 
 /// <summary>
-/// The ranks agree on a stop by summing their flags (Plan 27, R7): a gradient reduction adds this rank's flag to its header
+/// The ranks agree on a stop by summing their flags: a gradient reduction adds this rank's flag to its header
 /// every step (<see cref="Carried"/>), so a boundary after such a step decides from that sum with no message of its own;
 /// a boundary that follows no such collective (a trainer whose step reduces nothing every rank shares: a pipeline's stages,
 /// local SGD's steps between averages) sums the flags in one all-reduce of one value, every

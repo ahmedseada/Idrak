@@ -243,8 +243,8 @@ internal static class Offloading
     }
 
     /// <summary>
-    /// Enters every layer of a fused pass through <see cref="ForwardHooks"/> (a sharded run gathers each one's weights,
-    /// plan 23 phase C6); the result ends them all, last first. Null when none had anything to do.
+    /// Enters every layer of a fused pass through <see cref="ForwardHooks"/> (a sharded run gathers each one's weights);
+    /// the result ends them all, last first. Null when none had anything to do.
     /// </summary>
     public static IDisposable? Gather(IReadOnlyList<Module> layers)
     {

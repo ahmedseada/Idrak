@@ -18,7 +18,7 @@ using Idrak.Text.Reinforcement;
 namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
-/// <c>idrak distill --teacher A --student B --data FILE</c>: knowledge distillation (plans/done/plug-in.md, "Teacher pattern").
+/// <c>idrak distill --teacher A --student B --data FILE</c>: knowledge distillation.
 /// The student's adapter trains on the teacher's token distributions (computed on the fly, or read from a file written
 /// with <c>--precompute</c>), or, with <c>--generate</c>, on answers the teacher writes. The training itself is
 /// idrak tune's (the same data reading, options and adapter folder).
@@ -181,7 +181,7 @@ internal sealed class DistillCommand : Command
                 : "--generate and --precompute are two different ways: give one.");
         }
 
-        // On a cluster (ClusterSession.Current) --on-policy spreads each step's prompts over the ranks by shards (Plan 27, R10).
+        // On a cluster (ClusterSession.Current) --on-policy spreads each step's prompts over the ranks by shards.
         var onPolicyOptions = onPolicy ? OnPolicyOptions(context) : null;
 
         if (precompute is null && output is null)

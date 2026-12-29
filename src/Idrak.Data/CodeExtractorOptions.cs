@@ -7,7 +7,7 @@ using Idrak.Data.Abstractions;
 namespace Idrak.Data;
 
 /// <summary>
-/// The settings of a code extractor run (plan 36: <c>idrak data code</c>, which turns a repository into pretraining rows
+/// The settings of a code extractor run (<c>idrak data code</c>, which turns a repository into pretraining rows
 /// and proven task folders). Every one has an <c>IDRAK_CODE_*</c> variable (<see cref="FromEnvironment"/>), and every
 /// default is the documented rule named beside it, never the only way. Nothing here names a language, a model family or a
 /// provider: the languages come from the registered coding languages, the families from <see cref="TaskFamilies"/>.

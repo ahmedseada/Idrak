@@ -179,8 +179,8 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         DecodeAttentionHeadDim = PtxKernels.DecodeMaxDim,
         TiledAttentionHeadDim = PtxKernels.FlashMaxDim,
         SpanAttentionHeadDim = PtxKernels.FlashMaxDim,                     // set from the device's limits (SpanHeadDim) once they are read
-        IndexType = ElementType.Int32,                                      // indices, token ids and offsets (plan 37, T1b: the int32 kernels)
-        // Decisions 7 and 8 (plan 37), from the kernels: every kernel reads and writes float32 values (a reduced precision
+        IndexType = ElementType.Int32,                                      // indices, token ids and offsets (the int32 kernels)
+        // Decisions 7 and 8, from the kernels: every kernel reads and writes float32 values (a reduced precision
         // rounds operands inside the product's tiles, its storage stays float32), and sums in float32: the products,
         // on tensor cores too (bfloat16 or fp8 operands, float32 accumulators), the reductions, norms and attention (the
         // CTC loss keeps its rows in float32 and only their running offsets in float64).
@@ -339,7 +339,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // The driver's handle of this device (cuDeviceGet).
     private readonly int _deviceHandle;
 
-    // A separate backend of the device (plan 23: a simulated cluster's devices carved from one GPU): its own stream, pool
+    // A separate backend of the device (a simulated cluster's devices carved from one GPU): its own stream, pool
     // and cap on the device's primary context.
     internal static CudaBackend CreateSeparate(int ordinal, SeparateBackendOptions options) => new(ordinal, options);
 
@@ -389,7 +389,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         // Kernel shapes from what the device reports (KernelShapes); the main module is generated for them.
         _limits = CudaDeviceLimits.Read(device, (long)memory);
         Capabilities = Capabilities with { SpanAttentionHeadDim = SpanHeadDim(_limits) };   // the span kernels this device holds
-        Capabilities = Capabilities with                                    // the types its kernels compute natively here (plan 37, T2)
+        Capabilities = Capabilities with                                    // the types its kernels compute natively here
         {
             NativeTypes = CudaNativeTypes.Of(BelowTarget(PtxKernels.TensorCoreTarget) is null, BelowTarget(PtxKernels.Float8Target) is null),
             NativeReport = CudaNativeTypes.Report(_computeMajor, _computeMinor, BelowTarget(PtxKernels.TensorCoreTarget) is null, BelowTarget(PtxKernels.Float8Target) is null),
@@ -1067,7 +1067,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         }
     }
 
-    // Straight to the offset (plan 23, C8b: a gradient piece of a parameter cut across buckets, which went through a kept
+    // Straight to the offset (a gradient piece of a parameter cut across buckets, which went through a kept
     // bucket-sized scratch on the device before).
     public override void UploadRange(ReadOnlySpan<float> source, Storage destination, int offset)
     {

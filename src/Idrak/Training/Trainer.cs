@@ -190,7 +190,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     public float? MaxGradientNorm { get; init; }
 
     /// <summary>
-    /// Data-parallel training (plan 23): this rank's collectives (a simulated cluster's rank, or a real one's), or null (the
+    /// Data-parallel training: this rank's collectives (a simulated cluster's rank, or a real one's), or null (the
     /// default) to train in this process alone, exactly as without it. With a cluster every rank runs <see cref="Fit"/>
     /// with a model of its own on its rank's device: a <see cref="DataLoader"/>'s (any <see cref="IShardableBatchSource"/>'s)
     /// samples are sharded by position (rank r takes the epoch's samples k·W + r, so batch k of every rank together is batch
@@ -205,7 +205,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     public ICollectives? Cluster { get; init; }
 
     /// <summary>
-    /// Where a stopped cluster run writes the checkpoint of its last finished step (plan 23, C8b): a run steered through
+    /// Where a stopped cluster run writes the checkpoint of its last finished step: a run steered through
     /// <c>ClusterRunControl</c> or a launcher's control file (a dashboard's stop) stops every rank at one step boundary with
     /// <see cref="ClusterRunStoppedException"/>, and first writes <c>checkpoint-STEP</c> here (the weights, the optimizer's
     /// state, every rank's share joined in a sharded run, and the step), which <see cref="ResumeFrom"/> goes on from. Null:
@@ -261,7 +261,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
     /// stopping triggers or a callback calls <see cref="TrainerContext.Stop"/> (the history is returned as usual), or when
     /// <paramref name="cancellationToken"/> is cancelled: the loop ends after the current batch, callbacks see
     /// <see cref="ITrainerCallback.OnTrainEnd"/>, and <see cref="OperationCanceledException"/> is thrown. On a cluster
-    /// (<see cref="Cluster"/>) a cancelled token asks the ranks to stop instead (Plan 27, R7): they agree at a step boundary,
+    /// (<see cref="Cluster"/>) a cancelled token asks the ranks to stop instead: they agree at a step boundary,
     /// every rank leaves there with <see cref="ClusterRunStoppedException"/> (<see cref="ClusterRunStoppedException.Agreed"/>),
     /// and rank 0 first writes the stop's checkpoint in <see cref="StopFolder"/> when it is set.
     /// </summary>
@@ -331,7 +331,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
             sync.Broadcast(buffers);
         }
 
-        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (Plan 27, R7), so no rank
+        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary, so no rank
         // leaves a step the others are in; in one process the token stops the loop after the current batch, as before.
         var agreement = Cluster is { } ranks ? StopAgreements.For(ranks, clusterOptions) : null;
         agreement?.Reset();
@@ -339,7 +339,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
         bool Cancelled() => agreement is null && cancellationToken.IsCancellationRequested;
 
         // The run steered from outside stops at a step boundary (ClusterRunStoppedException): the last finished step's
-        // checkpoint first (plan 23, C8b), every rank taking part as a saving step does; so does a stop the ranks agreed on.
+        // checkpoint first, every rank taking part as a saving step does; so does a stop the ranks agreed on.
         bool Begin(long at)
         {
             try
@@ -481,7 +481,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
                 {
                     Optimizer.ZeroGrad();
                     // No rows here this step: the overlap opened all the same, so this rank's buckets and header go in the
-                    // order of the ranks that ran a backward pass (plan 23, C4; found in C9).
+                    // order of the ranks that ran a backward pass (found in C9).
                     sync?.Overlap(0)?.Dispose();
                 }
 
@@ -501,7 +501,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
                 double? gradientNorm = null;
                 if (sharded is not null)
                 {
-                    // A sharded run (plan 23, C6): each rank clips by the global norm and steps the parameters it owns; the
+                    // A sharded run: each rank clips by the global norm and steps the parameters it owns; the
                     // weights come back from their owners.
                     gradientNorm = sharded.Update(MaxGradientNorm ?? 0f, readNorm: Telemetry.IsEnabled(TelemetryLevel.Gradients));
                 }

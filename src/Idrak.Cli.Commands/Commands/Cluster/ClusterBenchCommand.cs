@@ -11,7 +11,7 @@ using Idrak.Networking.Bench;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster bench --topology FILE [--bytes N] [--rounds N]</c> (plan 23, phase C5): the bandwidth and latency of every
+/// <c>idrak cluster bench --topology FILE [--bytes N] [--rounds N]</c>: the bandwidth and latency of every
 /// pair of ranks over the transports the cluster would use, the first round apart from the warm ones. On each machine it
 /// starts that node's ranks (as <c>cluster start</c> does), or with <c>--localhost</c> every rank of the file here, through
 /// the throttle; each rank then runs <see cref="LinkBench"/>, and rank 0's machine prints the table.

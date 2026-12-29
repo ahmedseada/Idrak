@@ -18,7 +18,7 @@ public sealed record CtcPath(int[] Frames, int[] Starts, int[] Lengths, float Lo
 /// <summary>
 /// Forced alignment of a sequence's CTC log-probabilities to its labels (the Viterbi path through the same states
 /// <c>Losses.Ctc</c> sums over), on the host, one pass over the steps: where each label is spoken, the durations a
-/// synthesizer trains on (plan 21, S6). The recursion and its ties are torchaudio's <c>forced_align</c>'s: a step stays in
+/// synthesizer trains on. The recursion and its ties are torchaudio's <c>forced_align</c>'s: a step stays in
 /// its state unless the state before it (or, between two different labels, the one before that) scores strictly more.
 /// </summary>
 public static class CtcAlignment

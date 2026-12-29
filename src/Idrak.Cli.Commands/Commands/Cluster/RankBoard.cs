@@ -9,7 +9,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// The live view of a run of rank processes (plan 23, phase C5; CLAUDE.md: long work shows what it does, how far, how fast
+/// The live view of a run of rank processes (CLAUDE.md: long work shows what it does, how far, how fast
 /// and the time left): in a terminal, one line per rank redrawn in place on the error output (its device, whether it runs,
 /// its time, how many lines it wrote and how fast, and its last line, which carries the command's own progress and time
 /// left) under a heading with the ranks running and the time so far; lines the command passes on (rank 0's output) print

@@ -70,7 +70,7 @@ public static class SpeechModels
     /// <paramref name="spec"/> (<see cref="ICreatableSpeechFamily.Create"/>: its tensors drawn from the seed, its config.json and
     /// other files), which is written into <paramref name="folder"/> (config.json with "architectures", model.safetensors
     /// in float32, the tokenizer as tokenizer.json when it is an <see cref="IPretrainedTokenizer"/> and the family wrote none, the
-    /// family's files) and loaded from there, so it is a model like any other: it transcribes, trains and saves (plan 21, S6).
+    /// family's files) and loaded from there, so it is a model like any other: it transcribes, trains and saves.
     /// </summary>
     /// <exception cref="NotSupportedException">No family is registered under the architecture, or it makes no models from a description.</exception>
     /// <exception cref="InvalidDataException">The spec names no architecture.</exception>

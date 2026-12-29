@@ -16,7 +16,7 @@ using Device = Idrak.Abstraction.Device;
 
 namespace Idrak.Maui.Tests;
 
-// The Transcribe lab (plan 34, M5) on the CPU: a capture registered in AudioCaptures feeding a generated tone, a scripted
+// The Transcribe lab on the CPU: a capture registered in AudioCaptures feeding a generated tone, a scripted
 // recognizer kept in the model service's "speech" host, a store of model folders written here, a WAV made here; and the
 // repository's tiny-whisper end to end through the Whisper plug-in.
 internal static partial class MauiTests

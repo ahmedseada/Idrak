@@ -103,7 +103,7 @@ public sealed class PlannedFeature : IMobileFeature
 }
 
 /// <summary>
-/// The library's planned features (plan 34's labs, in its menu order), registered as defaults in <see cref="MobileFeatures"/>.
+/// The library's planned features (in the menu's order), registered as defaults in <see cref="MobileFeatures"/>.
 /// Orders leave room: Devices is 0, the Models lab 10, Chat 20, Transcribe 30, Speak 40, Audio process 50, OCR 60 and Image 70 (built, so no longer here); the Bench (held) and an app's own come after.
 /// </summary>
 internal static class PlannedFeatures

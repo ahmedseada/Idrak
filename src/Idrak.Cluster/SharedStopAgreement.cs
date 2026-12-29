@@ -3,7 +3,7 @@
 
 namespace Idrak.Cluster;
 
-/// <summary>The "shared" stop agreement (Plan 27, R7), registered in <see cref="StopAgreements"/>.</summary>
+/// <summary>The "shared" stop agreement, registered in <see cref="StopAgreements"/>.</summary>
 internal sealed class SharedStopAgreementProvider : IStopAgreementProvider
 {
     public string Name => "shared";
@@ -17,7 +17,7 @@ internal sealed class SharedStopAgreementProvider : IStopAgreementProvider
 }
 
 /// <summary>
-/// The ranks of one in-process simulated run agree on a stop through memory they share (Plan 27, R7), as the dashboard's
+/// The ranks of one in-process simulated run agree on a stop through memory they share, as the dashboard's
 /// stop does (<see cref="ClusterRunControl.Stop"/>): a rank that asks sets the stop after the last boundary any rank has
 /// passed, so every rank finishes the steps begun and leaves at the boundary after it. No message travels (the virtual
 /// clock and the event log are those of a run without the agreement), and a rank that sits a step out (a late joiner, a

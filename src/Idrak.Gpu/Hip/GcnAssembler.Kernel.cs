@@ -29,7 +29,7 @@ internal sealed class GcnAllocationException(string kernel, char file, int neede
 }
 
 /// <summary>
-/// Idrak's GCN assembler, the <c>ptxas</c> part (plan 35, G2a): a kernel written with virtual registers, as PTX is,
+/// Idrak's GCN assembler, the <c>ptxas</c> part: a kernel written with virtual registers, as PTX is,
 /// turned into machine code. Its text is <see cref="Assemble"/>'s syntax, plus:
 /// <list type="bullet">
 /// <item>Virtual registers: <c>%v12</c> a vector register (a value per lane), <c>%s3</c> a scalar one (a value per wave),

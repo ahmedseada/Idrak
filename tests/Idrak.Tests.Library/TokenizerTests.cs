@@ -8,7 +8,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 24, phase L0: the tokenizer model registry, the file readers and the one loader.
+// The tokenizer model registry, the file readers and the one loader.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TokenizerGroup =
@@ -143,7 +143,7 @@ internal abstract partial class Tests
         Check(small.CachedPieces == 10, $"two caches under a limit of 10 pieces hold {small.CachedPieces}");
     }
 
-    // Plan 24's rule: after warm-up, encoding into a caller's list allocates nothing, cache hit or miss (a miss merges in the
+    // After warm-up, encoding into a caller's list allocates nothing, cache hit or miss (a miss merges in the
     // caller's list; long pieces, which are never cached, merge in the thread's scratch).
     internal static void TokenizersBpeAllocatesNothing(Device device)
     {

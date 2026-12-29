@@ -4,7 +4,7 @@
 namespace Idrak.Imaging;
 
 /// <summary>
-/// More of what happens to a paper (plan 18): age and damage (water, burn, foxing, staple, dogear, clip, residue,
+/// More of what happens to a paper: age and damage (water, burn, foxing, staple, dogear, clip, residue,
 /// wormholes, sunfade, piece, whiteout, sticky, burnhole, cutoff), copiers and printers (photocopy, carbon, lowtoner,
 /// banding, ghost, feather, misregister), cameras (desk, glare, vignette, motion, moire, handshadow, fingerprint) and
 /// the paper itself (lined, grid, guilloche, recycled). None takes away text a page's answer holds: what removes paper

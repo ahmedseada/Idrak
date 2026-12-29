@@ -7,7 +7,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Generation;
 using Idrak.Text.Plugins.Llama;
 
-// Plan 10, phases 5 and 6c: the testing kit (Idrak.Abstraction.Testing) is the one source of the per-device operation
+// The testing kit (Idrak.Abstraction.Testing) is the one source of the per-device operation
 // checks. The device check runs on every device of the run; the contract checks, stress runs and saved cases once.
 internal abstract partial class Tests
 {
@@ -22,7 +22,7 @@ internal abstract partial class Tests
         ("conformance kit: the token sampler keeps its contract on the device, logits that are not finite included (NaN never sampled, +∞ wins, nothing finite reported); the Override sample's saved case passes; version 1 of the default still refuses them", SamplerOnDevice),
     ];
 
-    // Plan 10, W4.1: the non-finite rule of Backend.SampleRowsKernel on every device, through the kit's sampler suite.
+    // The non-finite rule of Backend.SampleRowsKernel on every device, through the kit's sampler suite.
     internal static void SamplerOnDevice(Device device)
     {
         var library = TokenSamplers.Default(TokenSamplers.DefaultName)!;

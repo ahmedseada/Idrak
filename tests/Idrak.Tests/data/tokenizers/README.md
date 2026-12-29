@@ -1,4 +1,4 @@
-# The references for Unigram, SentencePiece and WordPiece tokenizers (plan 24, phase T0)
+# The references for Unigram, SentencePiece and WordPiece tokenizers
 
 Written by `tools/tokenizers/make_fixtures.py` from `tools/tokenizers/requirements.txt` (tokenizers 0.23.2,
 sentencepiece 0.2.2, transformers 5.18.0, protobuf 7.36.2; Python's Unicode data 15.1.0); `manifest.json` records the

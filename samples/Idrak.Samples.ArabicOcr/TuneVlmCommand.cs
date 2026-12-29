@@ -4,15 +4,15 @@
 namespace Idrak.Samples.ArabicOcr;
 
 /// <summary>
-/// <c>tune-vlm</c>: a pointer, not a tuner. Fine-tuning the vision-language model is the library's (<c>idrak tune</c>,
-/// plan 12); this prints the exact commands for the given data, so the adapter it writes is the one <c>read --reader vlm
+/// <c>tune-vlm</c>: a pointer, not a tuner. Fine-tuning the vision-language model is the library's (<c>idrak tune</c>);
+/// this prints the exact commands for the given data, so the adapter it writes is the one <c>read --reader vlm
 /// --adapter</c> loads.
 /// </summary>
 internal static class TuneVlmCommand
 {
     private const string Help = """
         tune-vlm --model DIR --data train.json [--eval val.json] [--images DIR|ZIP] [-o ADAPTER] [--epochs N] [--grayscale]
-          Prints the PowerShell commands that fine-tune the model with idrak tune (plan 12: LoRA, the Gemma 3 plug-in the tool
+          Prints the PowerShell commands that fine-tune the model with idrak tune (LoRA, the Gemma 3 plug-in the tool
           registers itself, CER on the evaluation set) and score it before and after; nothing is run.
         """;
 
@@ -36,7 +36,7 @@ internal static class TuneVlmCommand
         string cli = $"dotnet run -c Release --project \"{Path.Combine(root, "src", "Idrak.Cli")}\" --";
         var lines = new List<string>
         {
-            "# Fine-tuning is idrak tune's (plan 12); these are its commands for this data. From PowerShell:",
+            "# Fine-tuning is idrak tune's; these are its commands for this data. From PowerShell:",
             $"cd \"{root}\"",
         };
         if (eval is not null)

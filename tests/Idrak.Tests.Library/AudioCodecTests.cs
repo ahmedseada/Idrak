@@ -8,7 +8,7 @@ using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.PluginTests;
 
-// Plan 21, phase S1: AudioData and the sound codecs. The files come from tools/audio/make_tiny_audio.py (wav/).
+// AudioData and the sound codecs. The files come from tools/audio/make_tiny_audio.py (wav/).
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] AudioCodecGroup =

@@ -28,8 +28,8 @@ public interface IHostStaging : IDisposable
 }
 
 /// <summary>
-/// Pinned slots that take a copy anywhere in a slot, not only at its start, so several pieces (a gradient bucket's, plan
-/// 23 phase C6) share one slot. A staging without it copies to the start of a slot only.
+/// Pinned slots that take a copy anywhere in a slot, not only at its start, so several pieces (a gradient bucket's)
+/// share one slot. A staging without it copies to the start of a slot only.
 /// </summary>
 public interface ISlotStaging : IHostStaging
 {

@@ -14,7 +14,7 @@ using Idrak.Models;
 namespace Idrak.Audio.Plugins.IdrakAudio;
 
 /// <summary>
-/// An IdrakAudio "tts" model: a synthesizer trained from scratch (plan 21, S6). The text's labels (the tokenizer's ids)
+/// An IdrakAudio "tts" model: a synthesizer trained from scratch. The text's labels (the tokenizer's ids)
 /// through the token embedding and sinusoidal positions, <see cref="IdrakAudioConfig.Layers"/> pre-norm blocks over each
 /// text's own labels and a layer norm (the text's states); a duration predictor (two (1, k) convolutions over the labels,
 /// each with a ReLU and a layer norm, the padding zeroed before each, and a linear to log(frames + offset)); the states

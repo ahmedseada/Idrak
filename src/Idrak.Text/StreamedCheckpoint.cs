@@ -9,7 +9,7 @@ using Idrak.Abstraction.Cluster;
 namespace Idrak.Text;
 
 /// <summary>
-/// A checkpoint streamed to rank 0 (plan 23, C8b): the ranks holding a model's parts (pipeline stages, parameter shards)
+/// A checkpoint streamed to rank 0: the ranks holding a model's parts (pipeline stages, parameter shards)
 /// answer rank 0's requests one tensor at a time while it writes the one-process files, so no rank ever holds more than
 /// one tensor of another's and no rank gathers the whole weights or optimizer state. Rank 0 asks, in the order it writes:
 /// an owner's optimizer entries (names and shapes, for the header), then each weight and each entry's values; then it says

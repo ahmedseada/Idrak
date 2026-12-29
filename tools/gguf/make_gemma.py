@@ -1,5 +1,5 @@
 """Tiny Gemma, Gemma 2 and Gemma 3 text models as GGUF files written by llama.cpp's own converter, beside the Hugging
-Face folders they were converted from (plan 26, leftover round L1: GGUF loading for the Gemma plug-in).
+Face folders they were converted from (leftover round L1: GGUF loading for the Gemma plug-in).
 
     python -m venv ref && ref/bin/pip install -r tools/gguf/requirements.txt
     git clone --depth 1 --branch b11756 --filter=blob:none --sparse https://github.com/ggml-org/llama.cpp llama.cpp

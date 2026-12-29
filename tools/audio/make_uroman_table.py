@@ -1,4 +1,4 @@
-"""uroman's romanisation of Arabic script, for the VITS plug-in (plan 21, decision 3): MMS-TTS checkpoints whose
+"""uroman's romanisation of Arabic script, for the VITS plug-in: MMS-TTS checkpoints whose
 tokenizer_config.json sets is_uroman (facebook/mms-tts-ara among them) were trained on text romanised by uroman, so
 the plug-in romanises Arabic the same way before tokenizing.
 

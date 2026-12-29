@@ -1,5 +1,5 @@
 """Writes tests/Idrak.Tests/data/image-families: two tiny image model checkpoints and PyTorch's results for them, so the
-image model families registered by tests/Idrak.PluginTests (plan 13, step 6) can be checked against a reference.
+image model families registered by tests/Idrak.PluginTests can be checked against a reference.
 
 Run: python tools/pytorch/image_families_reference.py   (torch 2.14.1 CPU, Pillow 12.3, safetensors 0.8, onnx 1.23.2).
 Reruns write the same bytes. Checked by `IDRAK_FILTER="outside plug-in"` (the image family tests).

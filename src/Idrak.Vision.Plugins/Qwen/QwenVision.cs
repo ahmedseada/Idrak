@@ -10,7 +10,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Vision.Plugins.Qwen;
 
 /// <summary>
-/// The Qwen-VL vision-language families as a plug-in of Idrak's contracts (plan 16): the library knows no family; this
+/// The Qwen-VL vision-language families as a plug-in of Idrak's contracts: the library knows no family; this
 /// plug-in brings Qwen2.5-VL (<c>Qwen2_5_VLForConditionalGeneration</c>) and Qwen2-VL
 /// (<c>Qwen2VLForConditionalGeneration</c>). <see cref="Register"/> adds, for each, its vision part
 /// (<see cref="QwenVisionFamily"/> in <see cref="VisionFamilies"/>) and its text decoder

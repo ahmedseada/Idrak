@@ -1,9 +1,9 @@
-# A tiny vision fine-tune reference (plan 12, phase 0)
+# A tiny vision fine-tune reference
 
-Written by `tools/vlm/make_tiny_tuning.py`. The reference that plan 12's tuner (images in `FineTuner` and `idrak tune`)
-is checked against: transformers fine-tunes plan 11's tiny models, `../vlm/tiny-gemma3` and `../vlm-llava/tiny-llava`,
+Written by `tools/vlm/make_tiny_tuning.py`. The reference that the tuner (images in `FineTuner` and `idrak tune`)
+is checked against: transformers fine-tunes the tiny vision-language models, `../vlm/tiny-gemma3` and `../vlm-llava/tiny-llava`,
 on three image-answer records with a hand-written LoRA (no peft), and these files hold what it did. Nothing is
-downloaded; the images are plan 11's `../vlm/image.png` and `../vlm/image-palette.png`.
+downloaded; the images are `../vlm/image.png` and `../vlm/image-palette.png`.
 
 ## The setup (the same for both models)
 
@@ -22,7 +22,7 @@ downloaded; the images are plan 11's `../vlm/image.png` and `../vlm/image-palett
 - **Optimizer:** plain SGD, learning rate 0.2, no momentum, no weight decay, no clipping, no schedule; 3 steps. The loss
   of step k is computed before step k's update.
 
-## The masking (plan 12's decision)
+## The masking
 
 Every prompt token is untrained: the system and user text, the turn headers, the image tokens, `<start_of_image>` and
 `<end_of_image>` and the `"\n\n"` around them. The answer is trained, with the token that ends the assistant's turn

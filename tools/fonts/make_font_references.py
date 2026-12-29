@@ -1,4 +1,4 @@
-"""Makes the font fixtures of the "fonts:" and "shaping:" tests (plan 18).
+"""Makes the font fixtures of the "fonts:" and "shaping:" tests.
 
     python -I tools/fonts/make_font_references.py [path to DejaVuSans.ttf]
 

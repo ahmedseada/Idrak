@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// A rule for the type an operation's result takes from its inputs' types (plan 37, T4; decision 6: types are data),
+/// A rule for the type an operation's result takes from its inputs' types (decision 6: types are data),
 /// registered in <see cref="TypePromotions"/>: asked in turn, the app's before the library's, until one decides.
 /// </summary>
 public interface ITypePromotion : IKind
@@ -23,7 +23,7 @@ public interface ITypePromotion : IKind
 }
 
 /// <summary>
-/// The rules that give an operation's result type from its inputs' types (plan 37, T4), by name: the library's
+/// The rules that give an operation's result type from its inputs' types, by name: the library's
 /// <see cref="Standard"/>, and any an app registers (asked first, newest first). No type is fixed here: the result
 /// follows from the inputs' types alone, as data (bits, float or integer, signed or not, block format or not), so a type
 /// an app registers takes part without a rule of its own. A pair no rule decides is refused, naming it.

@@ -8,7 +8,7 @@ using Idrak.Audio.Abstractions;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// This assembly as a plug-in for sound formats (plan 21, S1): <see cref="Plugin"/> ("outside-audio", in this assembly's
+/// This assembly as a plug-in for sound formats: <see cref="Plugin"/> ("outside-audio", in this assembly's
 /// <see cref="PluginTestsPackage"/>) registers the "outside-raw" codec (<see cref="OutsideRawCodec"/>), a format of this
 /// assembly's own that the library does not read, so the tests see an app's codec asked before the library's and
 /// removed again.

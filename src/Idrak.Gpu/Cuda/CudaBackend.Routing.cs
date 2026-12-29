@@ -3,10 +3,10 @@
 
 namespace Idrak.Gpu.Cuda;
 
-// The mixture-of-experts operations (plan 37, R0c; PtxKernels.Routing.cs) on the device, as Vulkan's and HIP's:
+// The mixture-of-experts operations (PtxKernels.Routing.cs) on the device, as Vulkan's and HIP's:
 // - the routing in four launches: each token's choices and weights, each expert's count, the offsets, then the rows
 //   grouped by expert;
-// - the experts' gated pairs and products in one launch per PtxKernels.ExpertsPerLaunch experts (plan 37, R0d). Each
+// - the experts' gated pairs and products in one launch per PtxKernels.ExpertsPerLaunch experts. Each
 //   launch walks its experts on the device, each expert's rows read from the offsets where they are.
 // An empty expert therefore costs a few reads, not a launch. The grid is the device's resident threads at most (its
 // multiprocessors × the threads each holds, as reported), fewer for few outputs; the host never learns the counts, and

@@ -10,7 +10,7 @@ namespace Idrak.Audio;
 
 /// <summary>
 /// Where each label of an utterance is spoken, from a CTC model's best path (<see cref="CtcAlignment.Viterbi(Tensor, ReadOnlySpan{int}, int)"/>):
-/// the durations a synthesizer trains on (plan 21, S6). One row of an alignments file (<see cref="SpeechAlignments"/>).
+/// the durations a synthesizer trains on. One row of an alignments file (<see cref="SpeechAlignments"/>).
 /// </summary>
 /// <param name="Audio">The utterance's audio, as its source gives it (<see cref="SpeechUtterance.Audio"/>).</param>
 /// <param name="Text">What is said.</param>

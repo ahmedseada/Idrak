@@ -5,7 +5,7 @@ using System.Collections.Frozen;
 
 namespace Idrak.Tests.Gcn;
 
-// The RDNA families' words (plan 35, G8a), read from the RDNA 1, RDNA 2 and RDNA 3 ISA references' layouts and checked
+// The RDNA families' words, read from the RDNA 1, RDNA 2 and RDNA 3 ISA references' layouts and checked
 // against what llvm-mc 18 wrote for every wave64 form of tests/Idrak.Tests/data/gcn/gfx10 and gfx11: the scalar and
 // VOP1, VOP2, VOPC words are gfx9's; SMEM, VOP3, VOP3P, DS, FLAT and MUBUF have their own prefixes and fields. The
 // registers are held in gfx9's numbering, so the machine and the semantics are shared: M0 124 and null 125 (ISA 11

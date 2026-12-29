@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 
 namespace Idrak.Audio;
 
-// The noise and repair processors (plan 31, P3): denoise-live, declick, declip, deess and dereverb (live) and
+// The noise and repair processors: denoise-live, declick, declip, deess and dereverb (live) and
 // spectral-gate (whole recording). Each is checked against tools/audio/make_audio_repair.py, which writes the same
 // equations frame by frame or sample by sample in float64 (numpy's FFT for the spectra), and asserts each one's effect
 // on made signals. The live stages allocate when opened and nothing per block, give the block back in place, report

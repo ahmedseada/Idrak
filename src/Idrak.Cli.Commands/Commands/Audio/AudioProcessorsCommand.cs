@@ -8,7 +8,7 @@ using Idrak.Audio.Abstractions;
 namespace Idrak.Cli.Commands;
 
 /// <summary>
-/// <c>idrak audio processors [NAME...]</c> (plan 31, P4): every processor an audio pipeline can name
+/// <c>idrak audio processors [NAME...]</c>: every processor an audio pipeline can name
 /// (<see cref="AudioProcessors"/>, the library's and the plug-ins'), whether it runs on live sound or needs the whole
 /// recording (with its live alternative), its summary, and each of its inputs (<see cref="IAudioProcessor.Parameters"/>):
 /// key, kind, range and unit, default and help.

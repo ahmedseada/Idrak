@@ -17,7 +17,7 @@ using IImage = Microsoft.Maui.Graphics.IImage;
 
 namespace Idrak.Maui.Tests;
 
-// Plan 34, phase S: the animated splash. The start-up run and its steps, the design's motion by its time, the three
+// The animated splash. The start-up run and its steps, the design's motion by its time, the three
 // lengths with a clock driven by hand, the host's hand-over, both themes and both layouts drawn into a canvas that keeps
 // count, no allocation a frame, the settings.
 internal static partial class MauiTests

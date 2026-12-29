@@ -1,6 +1,6 @@
 """Writes src/Idrak/Models/Tokenizers/UnicodeScripts.cs: the Unicode script of every code point, as sentencepiece 0.2.2's
 trainer sees it (its unicode_script_map.h), so the unigram trainer refuses a piece that mixes scripts where SentencePiece
-does (plan 24, T4).
+does.
 
     pip download sentencepiece==0.2.2 --no-binary :all: --no-deps -d sp && tar xzf sp/sentencepiece-0.2.2.tar.gz -C sp
     python -I tools/tokenizers/make_scripts.py sp/sentencepiece-0.2.2/sentencepiece/src/unicode_script_map.h

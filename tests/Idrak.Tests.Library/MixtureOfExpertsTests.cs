@@ -176,7 +176,7 @@ internal abstract partial class Tests
         };
         bool own = backend.RoutesExperts;
         bool expected = device.Type == DeviceType.Cpu || device.Kind is "vulkan" or "hip" or "cuda";
-        Check(own == expected, $"{backend.Name}: RoutesExperts {own}, expected {expected} (the CPU, Vulkan, HIP and CUDA have the kernels, plan 37 R0a, R0b and R0c)");
+        Check(own == expected, $"{backend.Name}: RoutesExperts {own}, expected {expected} (the CPU, Vulkan, HIP and CUDA have the kernels)");
         bool before = MixtureOfExperts.RoutesOnDevice;
         try
         {
@@ -209,7 +209,7 @@ internal abstract partial class Tests
                 var onDevice = Run(true, out long deviceCalls, out long deviceFallbacks);
                 var onHost = Run(false, out long hostCalls, out long hostFallbacks);
                 // Where the device has the kernels, the host routing runs its experts through the same ExpertGatedPair and
-                // ExpertMatMul (plan 37, R0, option B): on a GPU the outputs move in the last bits against the old per-expert
+                // ExpertMatMul (option B): on a GPU the outputs move in the last bits against the old per-expert
                 // Linear products, within the tolerance of "mixture of experts: Mixtral-, Qwen2-MoE- and Qwen3-MoE-shaped
                 // decoders match the loop reference" and "pretrained: Mixtral, Qwen2-MoE and Qwen3-MoE configs and checkpoints".
                 Check(Bits(onDevice).SequenceEqual(Bits(onHost)), $"{c.Name}: the device routing gives the host routing's values bit for bit (largest difference {onDevice.Zip(onHost, (a, b) => MathF.Abs(a - b)).Max()}; "
@@ -496,7 +496,7 @@ internal abstract partial class Tests
             }
         }
 
-        // Recording a decoding step through the experts: where the device routes them itself (plan 37, R0) the step is
+        // Recording a decoding step through the experts: where the device routes them itself the step is
         // recorded; elsewhere it fails cleanly (the routing is read back). Either way replays sample what direct steps do.
         using var recorded = ExpertSpecs[0].Spec.Build(new RandomWeights(93), new DecoderBuildOptions { Device = device });
         int[][] Run(bool useGraph, out ComputeGraph? kept)

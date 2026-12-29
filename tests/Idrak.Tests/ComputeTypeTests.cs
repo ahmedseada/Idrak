@@ -5,7 +5,7 @@ using Idrak.Abstraction.Diagnostics;
 using Idrak.Layers;
 using Idrak.Models;
 
-// Plan 37, T2: a tensor's elements converted to the 16-bit, int16, uint16 and float64 types on its device and back; the
+// A tensor's elements converted to the 16-bit, int16, uint16 and float64 types on its device and back; the
 // precision a model's run brings to its products (a caller's choice over it); the key/value cache that keeps the run's
 // compute type; and a load that chooses its element type per device, says how, and applies it.
 internal abstract partial class DesktopTests : Tests

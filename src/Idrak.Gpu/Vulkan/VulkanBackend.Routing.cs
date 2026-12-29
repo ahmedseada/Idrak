@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// The mixture-of-experts operations (plan 37, R0; VulkanKernels.Routing.cs) on the device:
+// The mixture-of-experts operations (VulkanKernels.Routing.cs) on the device:
 // - the routing in four dispatches: each token's choices and weights, each expert's count, the offsets, then the rows
 //   grouped by expert;
 // - each expert's gated pair and product in one indirect dispatch per expert (R0d). Its rows are read from the offsets

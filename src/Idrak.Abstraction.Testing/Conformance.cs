@@ -458,7 +458,7 @@ public static class Conformance
     }
 
     /// <summary>
-    /// Checks a cluster transport (plan 23) on groups of 2 to 8 ranks (<see cref="TransportSuite"/>): every message whole
+    /// Checks a cluster transport on groups of 2 to 8 ranks (<see cref="TransportSuite"/>): every message whole
     /// and in order under its tag, barriers, refusals and a timeout naming the silent rank. Four random cases unless
     /// <paramref name="options"/> says otherwise.
     /// </summary>
@@ -471,7 +471,7 @@ public static class Conformance
     }
 
     /// <summary>
-    /// Checks a collective algorithm (plan 23) on groups of 2 to 8 ranks (<see cref="CollectivesSuite"/>): every operation
+    /// Checks a collective algorithm on groups of 2 to 8 ranks (<see cref="CollectivesSuite"/>): every operation
     /// against the sum, largest and smallest in rank order, identical bytes on every rank and on a rerun. Four random cases
     /// unless <paramref name="options"/> says otherwise.
     /// </summary>
@@ -483,7 +483,7 @@ public static class Conformance
         return Check(collectives, new CollectivesSuite(), options ?? new ContractCheckOptions { RandomCases = 4 });
     }
 
-    /// <summary>Checks a link profile (plan 23, <see cref="LinkProfileSuite"/>).</summary>
+    /// <summary>Checks a link profile (<see cref="LinkProfileSuite"/>).</summary>
     /// <param name="profile">The profile.</param>
     /// <param name="options">The cases to run.</param>
     public static ConformanceReport CheckLinkProfile(Cluster.ILinkProfile profile, ContractCheckOptions? options = null)
@@ -519,7 +519,7 @@ public static class Conformance
         return Check(checkedSchedule, new LearningRateScheduleSuite(ReferenceEquals(checkedSchedule, library) ? null : library), options);
     }
 
-    /// <summary>Checks a cluster topology (plan 23, <see cref="TopologySuite"/>).</summary>
+    /// <summary>Checks a cluster topology (<see cref="TopologySuite"/>).</summary>
     /// <param name="topology">The topology.</param>
     /// <param name="options">The cases to run.</param>
     public static ConformanceReport CheckTopology(Cluster.IClusterTopology topology, ContractCheckOptions? options = null)

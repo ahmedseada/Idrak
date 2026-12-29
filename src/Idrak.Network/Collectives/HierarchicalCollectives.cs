@@ -6,7 +6,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Collectives;
 
 /// <summary>
-/// "hierarchical" (plan 23, phase C3): the topology's two levels used apart. An all-reduce reduce-scatters inside each
+/// "hierarchical": the topology's two levels used apart. An all-reduce reduce-scatters inside each
 /// node over its own link (a ring of the node's ranks), so each rank holds its node's sum of one slice; then the ranks
 /// that hold the same values in every node, one rank per node, run a ring across the nodes on those shards only; then
 /// each node all-gathers inside. The slow links between machines carry 2(N−1)/N of a node's share instead of every rank's

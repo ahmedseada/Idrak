@@ -7,7 +7,7 @@ using System.Globalization;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// Each rank's memory as the ranks join a cluster (plan 37, N2): measured on the rank's own device at run time
+/// Each rank's memory as the ranks join a cluster: measured on the rank's own device at run time
 /// (<see cref="Measure"/>) and reported to every other rank (<see cref="Exchange"/>), so a pipeline's stages are cut by the
 /// memory each machine has (<see cref="ClusterContext.RankMemory"/>, <see cref="PipelinePlan.For"/>). Nothing here names a
 /// card or a memory size: a simulated rank's memory is its carved device's cap (the topology file's "memory").

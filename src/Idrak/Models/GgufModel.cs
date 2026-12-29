@@ -501,7 +501,7 @@ public static class GgufModel
             return values;
         }
 
-        // A matrix in one of ggml's block formats, read with nothing added to its values, is kept as stored (plan 37, Q0):
+        // A matrix in one of ggml's block formats, read with nothing added to its values, is kept as stored:
         // its registered block format (GgufElementTypes registers each GGUF block type under its lower-case name).
         public ElementType? StoredTypeOf(string name)
         {
@@ -553,7 +553,7 @@ public static class GgufModel
             return true;
         }
 
-        // A matrix's bytes in the file (plan 37, W3): float32 as stored (on a little-endian machine) or a block format kept as
+        // A matrix's bytes in the file: float32 as stored (on a little-endian machine) or a block format kept as
         // stored (StoredTypeOf), its rows (an expert's of a tensor of all the experts) in the order Read gives them.
         public StoredLocation? Locate(string name, out string? why)
         {

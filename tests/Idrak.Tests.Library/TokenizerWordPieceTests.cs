@@ -6,7 +6,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 24, phase T2: WordPiece (BERT) against Hugging Face tokenizers.
+// WordPiece (BERT) against Hugging Face tokenizers.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] TokenizerWordPieceGroup =

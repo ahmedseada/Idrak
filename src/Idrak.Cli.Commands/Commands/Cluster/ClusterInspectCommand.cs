@@ -10,7 +10,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster inspect FILE</c> (plan 23): reads a topology file and shows which node this machine is, every rank with
+/// <c>idrak cluster inspect FILE</c>: reads a topology file and shows which node this machine is, every rank with
 /// its device and cap, each kind of link with its figures as this machine resolves them (measured links measured here),
 /// and the network time an all-reduce would take on it with each algorithm.
 /// </summary>

@@ -1,4 +1,4 @@
-"""Gemma 3's pan and scan on the tiny model: transformers' crops, prompts, logits and greedy tokens (plan 11, "Pan and scan").
+"""Gemma 3's pan and scan on the tiny model: transformers' crops, prompts, logits and greedy tokens.
 
     vlm/bin/python tools/vlm/make_pan_scan.py tests/Idrak.Tests/data/vlm-pan-scan [--data tests/Idrak.Tests/data/vlm]
     vlm-4.57.6/bin/python tools/vlm/make_pan_scan.py --check tests/Idrak.Tests/data/vlm-pan-scan   # optional, 4.5x

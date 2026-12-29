@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's recurrent kernels in GCN (plan 35, G5c): one step of an LSTM or GRU cell and its gradient (IRecurrentKernels),
+// HIP's recurrent kernels in GCN: one step of an LSTM or GRU cell and its gradient (IRecurrentKernels),
 // with CUDA's names and arguments (PtxKernels.Recurrent.cs) and the CPU backend's arithmetic (CpuBackend.Recurrent.cs):
 // every product and sum rounded alone in the CPU's order, sigmoid and tanh as HIP's element-wise kernels compute them.
 // Sequences are [batch, steps, width] row-major, the step's row of sequence n at n·steps + step; states [batch, H].
@@ -22,7 +22,7 @@ namespace Idrak.Gpu.Hip;
 //   hidden state from the output sequence (another row: no work-item writes what another reads) against U [H, G·H]; the
 //   gradient reads the later step's gate gradient against Uᵀ [G·H, H]. Grid x = batch · ⌈H / 64⌉ (block b: row b / ⌈H /
 //   64⌉, units 64 · (b mod ⌈H / 64⌉) on), within the device's grid (else the backend declines and the layers compose).
-// - The sequence kernels (lstm_seq_f32, gru_seq_f32 and their gradients; plan 35, G6c) run the step kernels' item for
+// - The sequence kernels (lstm_seq_f32, gru_seq_f32 and their gradients) run the step kernels' item for
 //   every step in one launch, the blocks meeting at a grid barrier between steps (RecurrentSequence below), so a layer
 //   no longer steps one launch at a time.
 //

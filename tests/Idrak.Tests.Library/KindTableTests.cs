@@ -4,7 +4,7 @@
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Training;
 
-// Plan 33, C0: the shared kind contract (IKind, IConfigurableKind, IKind<TRequest, T>, OptionKeys), KindTable, and
+// The shared kind contract (IKind, IConfigurableKind, IKind<TRequest, T>, OptionKeys), KindTable, and
 // SlotTable's lookup of string names by span.
 internal abstract partial class Tests
 {

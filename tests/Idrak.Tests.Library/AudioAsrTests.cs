@@ -11,7 +11,7 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Audio.Plugins.Whisper;
 
-// Plan 21, phase S4: speech recognition. The Whisper plug-in on the fixture tests/Idrak.Tests/data/audio/tiny-whisper (a
+// Speech recognition. The Whisper plug-in on the fixture tests/Idrak.Tests/data/audio/tiny-whisper (a
 // seeded tiny model whose references came from transformers: tools/audio/make_tiny_audio.py), the core's CrossAttention
 // and BeamSearch, and the testing kit's speech recognizer suite.
 internal abstract partial class Tests

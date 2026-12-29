@@ -74,7 +74,7 @@ public sealed record ClusterRunResult(IReadOnlyList<Exception?> Errors, IReadOnl
 }
 
 /// <summary>
-/// Runs a cluster inside this process (plan 23, the in-process mode): every rank a thread of its own on a device carved
+/// Runs a cluster inside this process (the in-process mode): every rank a thread of its own on a device carved
 /// from the physical device its topology entry names (<see cref="SimulatedDevices.Carve"/>, the entry's memory as its cap;
 /// <see cref="SimulationOptions.CarveFrom"/> carves every one from one device), joined by the transport the plan chooses
 /// per pair (<see cref="TransportPlan"/>: "sim" here unless one is forced; each choice published once as
@@ -92,8 +92,8 @@ public static class InProcessCluster
     public static ClusterRunResult Run(IClusterTopology topology, ClusterOptions? options, Action<ClusterRank> work) => Run(topology, options, work, null);
 
     /// <summary>
-    /// Runs <paramref name="work"/> on every rank of <paramref name="topology"/>, steered by <paramref name="control"/> (plan
-    /// 23, phase C9): paused and resumed at step boundaries, stopped after a step, faults injected live. Steering needs the
+    /// Runs <paramref name="work"/> on every rank of <paramref name="topology"/>, steered by <paramref name="control"/>:
+    /// paused and resumed at step boundaries, stopped after a step, faults injected live. Steering needs the
     /// "sim" transport (its steps are where the ranks wait and its faults are the ones injected).
     /// </summary>
     /// <exception cref="NotSupportedException">A control given while the plan joins the ranks by another transport, or as above.</exception>
@@ -108,7 +108,7 @@ public static class InProcessCluster
             Simulation = (options?.Simulation ?? new SimulationOptions()) with { Mode = SimulationMode.InProcess },
         };
 
-        // The cluster advisor's measurement, decided once for the run before any rank starts (plan 23, C8c): set, or on while
+        // The cluster advisor's measurement, decided once for the run before any rank starts: set, or on while
         // someone listens for suggestions now. Every rank takes it from its context, and the event log keeps it for a replay.
         options = options with { Suggest = options.Suggest ?? Telemetry.IsEnabled(TelemetryLevel.Suggestions) };
         if (control is null)
@@ -166,7 +166,7 @@ public static class InProcessCluster
             // Every rank runs rank 0's measured kernel choices, followed before any rank's thread makes one (ShareTuning).
             shared = ChoiceSharing.Follow(devices, options);
 
-            // Each rank's memory, measured on its carved device as the ranks join (plan 37, N2): every rank's context holds them all.
+            // Each rank's memory, measured on its carved device as the ranks join: every rank's context holds them all.
             var memory = Measure(devices);
             return RunRanks(topology, options, work, plan, transports, collectives, devices, shared, memory);
         }
@@ -383,14 +383,14 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
 
     public Device Device { get; }
 
-    // The current group's transport and context, for messages of one's own (a pipeline's activations, plan 23 C7).
+    // The current group's transport and context, for messages of one's own (a pipeline's activations).
     public ITransport? Transport => _current.Transport;
 
     public ClusterContext? Context => ReferenceEquals(_current.Transport, _root) ? _context : null;
 
     private int Real => _root.Real;
 
-    // The run's shared state and this rank in it (the "shared" stop agreement, Plan 27 R7).
+    // The run's shared state and this rank in it (the "shared" stop agreement).
     internal SimWorld World => _world;
 
     internal int RealRank => Real;
@@ -409,7 +409,7 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
         }
 
         // A steered run waits here while paused, and stops here (phase C9), unless its trainer holds and stops it at its own
-        // boundaries (Plan 27, R11: an iteration of a reinforcement run, RunSteerings).
+        // boundaries (an iteration of a reinforcement run, RunSteerings).
         if (_world.Control is { } control && !RunSteerings.Steered(this))
         {
             control.Gate(Real, step, Device);

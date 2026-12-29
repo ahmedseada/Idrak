@@ -4,7 +4,7 @@
 namespace Idrak.Networking.Training;
 
 /// <summary>
-/// Collectives over values held on the host, for the gradient synchronisations and compressions (plan 23): straight from
+/// Collectives over values held on the host, for the gradient synchronisations and compressions: straight from
 /// the host buffer when the collectives take host values (<see cref="IHostValueCollectives"/>: the library's, and a
 /// simulated rank over them), else through one device buffer made on first need and kept (a plug-in's collectives work on
 /// device storage). Only the first kind may run off the training thread, so a synchronisation overlaps with the backward

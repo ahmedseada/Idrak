@@ -8,7 +8,7 @@ using Idrak.Networking.Collectives;
 namespace Idrak.Networking.Abstractions;
 
 /// <summary>
-/// What every collective algorithm here shares (plan 23, phase C1): the buffer's values come down to one pooled host
+/// What every collective algorithm here shares: the buffer's values come down to one pooled host
 /// buffer per call (returned in <c>finally</c>; device memory does not grow, rule 77), the algorithm works on it, and the
 /// result goes back up once; messages are cut into chunks of <see cref="ClusterOptions.ChunkBytes"/> (unset: measured at
 /// the first collective over a real transport and kept in the tuning cache, one message a piece on a virtual clock); each call is published as <see cref="CollectiveCompleted"/> with its bytes, wall and simulated
@@ -85,7 +85,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
 
     protected ITransport Transport { get; }
 
-    // The transport for messages of one's own (tags 0 and up), and the context the collectives were made for (plan 23, C7).
+    // The transport for messages of one's own (tags 0 and up), and the context the collectives were made for.
     ITransport? ICollectives.Transport => Transport;
 
     public ClusterContext? Context { get; }
@@ -309,7 +309,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     public void Barrier() => Time("barrier", Transport.Barrier);
 
     /// <summary>
-    /// An all-reduce of values the caller already holds on the host (a gradient synchronisation's bucket, plan 23 C2), with
+    /// An all-reduce of values the caller already holds on the host (a gradient synchronisation's bucket), with
     /// no device copy: the same algorithm, chunks, sum order and telemetry as <see cref="AllReduce"/>.
     /// </summary>
     internal void AllReduceHostValues(Span<float> values, ReduceOp op, WireType wire)

@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 30: live transcription. The stream input, the library's LiveTranscriber on a scripted recognizer and on
+// Live transcription. The stream input, the library's LiveTranscriber on a scripted recognizer and on
 // tiny-whisper, the audio captures (ALSA's null device where libasound is installed) and idrak transcribe --live.
 internal abstract partial class DesktopTests : Tests
 {

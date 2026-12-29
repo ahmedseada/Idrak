@@ -11,7 +11,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
-/// <c>idrak pretrain</c> and <c>idrak resume</c> for a speech model (plan 21, S7): a folder whose config.json names an
+/// <c>idrak pretrain</c> and <c>idrak resume</c> for a speech model: a folder whose config.json names an
 /// architecture a speech registry holds (<see cref="SpeechFamilies"/>, <see cref="SpeechSynthesisFamilies"/>; a plug-in
 /// given with <c>-P</c> registers it) trains on transcribed speech through <see cref="SpeechTrainer"/> (a recognizer: its
 /// objective, "ctc" or "seq2seq", is the model's) or <see cref="SpeechSynthesisTrainer"/> (a synthesizer, on the label

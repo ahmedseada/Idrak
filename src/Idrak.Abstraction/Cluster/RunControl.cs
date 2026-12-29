@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// Thrown on every rank of a cluster run as it begins the step after the one a stop was asked at (plan 23, phase C9: the
+/// Thrown on every rank of a cluster run as it begins the step after the one a stop was asked at (the
 /// dashboard's "stop and checkpoint", or a launcher's control file): every rank stops at the same step boundary, and the
 /// trainer writes the checkpoint of the last finished step before it lets this go on. A cancellation, so code that ends
 /// on a cancelled token ends on it alike.
@@ -39,7 +39,7 @@ public sealed class ClusterRunStoppedException : OperationCanceledException
     public long Step { get; }
 
     /// <summary>
-    /// Whether the ranks agreed on the stop one of them asked for (Plan 27, R7: a cancelled token, a timeout, a stop request;
+    /// Whether the ranks agreed on the stop one of them asked for (a cancelled token, a timeout, a stop request;
     /// <see cref="IStopAgreement"/>), rather than a launcher's control or the dashboard. A command ends such a run as it ends
     /// one stopped by Ctrl+C in one process.
     /// </summary>
@@ -60,7 +60,7 @@ public enum ClusterControlCommand
 }
 
 /// <summary>
-/// The control channel between a launcher and the ranks it started as processes of their own (plan 23, phase C9): a small
+/// The control channel between a launcher and the ranks it started as processes of their own: a small
 /// text file the launcher writes (one word: run, pause or stop; replaced whole, so a reader never sees half of it) and the
 /// ranks' rank 0 reads as it begins each step (<see cref="SimulationOptions.Control"/>, <c>IDRAK_CLUSTER_CONTROL</c>), then
 /// tells every rank in one small broadcast, so every rank pauses or stops at the same step boundary. Rank 0 reports what
@@ -185,7 +185,7 @@ public static class ClusterControlFile
 }
 
 /// <summary>
-/// A trainer's control point at its own boundaries (Plan 27, R11): the dashboard's pause, resume and stop (or a launcher's
+/// A trainer's control point at its own boundaries: the dashboard's pause, resume and stop (or a launcher's
 /// control file) taken where the trainer's unit of work ends, an iteration of a reinforcement run, a round of an off-policy
 /// one, instead of at each gradient step its synchronisation begins (<see cref="IStepGroup.BeginStep"/>, the control file
 /// read as <c>IGradientSync.BeginStep</c> begins a step), where a stop would cut an iteration's updates in two. Every rank
@@ -223,7 +223,7 @@ public interface IRunSteeringProvider
 }
 
 /// <summary>
-/// The ways a run is steered at its trainer's boundaries (Plan 27, R11), by name, asked in registration order:
+/// The ways a run is steered at its trainer's boundaries, by name, asked in registration order:
 /// Idrak.Cluster registers "in-process" (a simulated run's ranks, held and stopped through the run's
 /// <c>ClusterRunControl</c>, the dashboard's in-process control), Idrak.Network "control-file" (a launcher's control file,
 /// <see cref="SimulationOptions.Control"/>: read by rank 0 at each boundary and told to every rank in one broadcast of one

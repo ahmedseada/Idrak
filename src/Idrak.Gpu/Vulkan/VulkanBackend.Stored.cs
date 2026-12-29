@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// Weights kept in their file's format (plan 37, Q0) on Vulkan: the types it has an expansion kernel for (StoredFormats)
+// Weights kept in their file's format on Vulkan: the types it has an expansion kernel for (StoredFormats)
 // widen on the device into the float32 [k, n] weights, then the float32 product runs over them, the same call the weights
 // expanded at load make, so every output is theirs bit for bit. The expansion is one matrix for one product, freed after
 // it (the model stays stored); a type without a kernel takes the host fallback, which a load never asks for (it expands

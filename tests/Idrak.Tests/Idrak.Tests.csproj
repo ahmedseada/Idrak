@@ -15,12 +15,12 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
-  <!-- The test data holds source repositories the tests read (data/code-repo: plan 36's fixture), not this program's code. -->
+  <!-- The test data holds source repositories the tests read (data/code-repo), not this program's code. -->
   <ItemGroup>
     <Compile Remove="data/**" />
   </ItemGroup>
 
-  <!-- The groups any process can run, and the runner (plan 34, M2); this program adds the groups that need the desktop:
+  <!-- The groups any process can run, and the runner; this program adds the groups that need the desktop:
        Idrak.Cli, ASP.NET Core, the native ONNX Runtime, a child process or an outside program. -->
   <ItemGroup>
     <ProjectReference Include="..\Idrak.Tests.Library\Idrak.Tests.Library.csproj" />
@@ -37,7 +37,7 @@
     <ProjectReference Include="..\..\src\Idrak.Vision\Idrak.Vision.csproj" />
     <ProjectReference Include="..\..\src\Idrak.Text\Idrak.Text.csproj" />
     <ProjectReference Include="..\..\src\Idrak.Audio\Idrak.Audio.csproj" />
-    <!-- The plug-in packages (plan 26): their tests live here, one filter group per family (plugins: ...). -->
+    <!-- The plug-in packages: their tests live here, one filter group per family (plugins: ...). -->
     <ProjectReference Include="..\..\src\Idrak.Text.Plugins\Idrak.Text.Plugins.csproj" />
     <ProjectReference Include="..\..\src\Idrak.Vision.Plugins\Idrak.Vision.Plugins.csproj" />
     <ProjectReference Include="..\..\src\Idrak.Audio.Plugins\Idrak.Audio.Plugins.csproj" />

@@ -5,7 +5,7 @@ namespace Idrak.Audio;
 
 /// <summary>
 /// Trains a text-to-speech model (<see cref="ITrainableSpeechSynthesizer"/>) on transcribed speech with its objective
-/// (<see cref="SpeechSynthesisObjectives"/>: "durations"), plan 21 S6: the speech trainer's loop
+/// (<see cref="SpeechSynthesisObjectives"/>: "durations"): the speech trainer's loop
 /// (<see cref="SpeechTrainer"/>: the same batches by length, features read ahead and cached, augmentations, micro-batches
 /// halved when the device runs out of memory, <c>checkpoint-STEP</c> folders resumed bit for bit on the CPU) with the
 /// synthesis loss: each utterance's log-mel features are the target, its text the input, and its label durations come

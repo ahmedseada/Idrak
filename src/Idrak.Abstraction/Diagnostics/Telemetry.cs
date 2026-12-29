@@ -66,7 +66,7 @@ public enum TelemetryLevel
     Suggestions = 1 << 10,
 
     /// <summary>
-    /// A cluster's traffic (plan 23): every transfer and collective with its wall and simulated time and the time blocked
+    /// A cluster's traffic: every transfer and collective with its wall and simulated time and the time blocked
     /// on the slowest rank, the transport chosen for each pair, ranks joining, slowing, dropping and finishing, each fault
     /// a simulation injected (with its seed and step, to replay it), and each link profile a calibration corrected.
     /// </summary>

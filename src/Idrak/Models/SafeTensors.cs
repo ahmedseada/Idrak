@@ -66,7 +66,7 @@ public sealed record SafeTensorInfo(string Name, SafeTensorType Type, int[] Shap
 /// </remarks>
 public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStoredWeightStore, IMappedTensorStore
 {
-    // A matrix's bytes in its file (plan 37, W3): float32 as stored (on a little-endian machine), or a type kept as stored
+    // A matrix's bytes in its file: float32 as stored (on a little-endian machine), or a type kept as stored
     // (F8, I8 with its scale: StoredTypeOf), each a contiguous range of whole rows.
     StoredLocation? IMappedTensorStore.Locate(string name, out string? why)
     {
@@ -90,7 +90,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
 
     IEnumerable<string> ITensorStore.Names => _tensors.Keys;
 
-    // An F8 matrix, or an I8 one with its scale, is kept as stored (plan 37, Q0): its codes as one byte each, read with the
+    // An F8 matrix, or an I8 one with its scale, is kept as stored: its codes as one byte each, read with the
     // same table and the same (value − zero point) · scale as Read. A stacked weight's matrices take their own grids: read.
     ElementType? IStoredWeightStore.StoredTypeOf(string name)
     {
@@ -679,7 +679,7 @@ public sealed class SafeTensorsReader : IDisposable, IBFloat16TensorStore, IStor
     // matrix of `rows` × `columns` (perMatrix: the scale has a grid per matrix of a stacked weight). Values read on first use.
     private sealed class Scaling(Entry scale, Entry? zero, int rows, int columns, int a, int b, int blockRows, int blockColumns, bool perMatrix)
     {
-        // Which scale each value of one matrix takes, as Apply finds it (plan 37, Q0); a stacked weight's are per matrix.
+        // Which scale each value of one matrix takes, as Apply finds it; a stacked weight's are per matrix.
         public StoredScales Layout => new(blockRows, blockColumns, b);
 
         public bool PerMatrix => perMatrix;

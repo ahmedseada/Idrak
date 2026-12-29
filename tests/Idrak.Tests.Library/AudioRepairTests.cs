@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 31, P3: the noise and repair processors (denoise-live, declick, declip, deess, dereverb live; spectral-gate over
+// The noise and repair processors (denoise-live, declick, declip, deess, dereverb live; spectral-gate over
 // the whole recording) against tools/audio/make_audio_repair.py's reference (the same equations frame by frame or sample
 // by sample), their effects on made signals, block by block bit for bit, their text and refusals, and their time.
 internal abstract partial class Tests

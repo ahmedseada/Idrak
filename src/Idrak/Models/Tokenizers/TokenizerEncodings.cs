@@ -8,7 +8,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// What every model's detailed encode shares (plan 24, T3), as Hugging Face's <c>tokenizers</c> does it: truncation (before
+/// What every model's detailed encode shares, as Hugging Face's <c>tokenizers</c> does it: truncation (before
 /// the post-processor, leaving room for its special tokens), the post-processor, padding, batches spread over the
 /// tokenizer's workers, and the alignment of a piece's tokens to the characters they came from.
 /// </summary>

@@ -12,7 +12,7 @@ using Idrak.Text.Abstractions;
 namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
-/// <c>idrak data fonts DIR [--harfbuzz REFS.json]</c>: whether fonts can draw a language's pages (plan 18): each font
+/// <c>idrak data fonts DIR [--harfbuzz REFS.json]</c>: whether fonts can draw a language's pages: each font
 /// read, the sample's characters it lacks, its layout features for the script, and, given HarfBuzz's shaping of the same
 /// lines (tools/fonts/harfbuzz_reference.py), whether idrak shapes every line as HarfBuzz does.
 /// </summary>

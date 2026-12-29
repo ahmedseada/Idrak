@@ -1,6 +1,6 @@
 # Idrak.Cluster
 
-A cluster of GPUs and machines simulated on one machine (plan 23), so distributed training is proven locally before any
+A cluster of GPUs and machines simulated on one machine, so distributed training is proven locally before any
 real link is used, and a run predicts the network time of a cluster you do not own.
 
 ```bash

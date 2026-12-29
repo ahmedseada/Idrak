@@ -7,7 +7,7 @@ namespace Idrak.Tests.Gcn;
 // script. One opcode a line: the encoding, the opcode (hex), the CPUs that have it (gfx1100, gfx1102, 1 or 0 each), the mnemonic
 // as LLVM prints it, and the operand template in print order (a field, its register class and width; '=' a fixed
 // operand; K an immediate and its kind; O the offset's kind); after '|', FLAT's template when glc is set.
-// The gfx11 family in wave64, in its own word layouts (plan 35, G8a).
+// The gfx11 family in wave64, in its own word layouts.
 internal static partial class GcnOpcodeTable
 {
     internal const string Gfx11Cpus = "gfx1100 gfx1102";

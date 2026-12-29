@@ -5,7 +5,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Cuda;
 
-// The conversions between float32 and the 16-bit floats on the device (plan 37: no fixed type; ConvertElements), bit for
+// The conversions between float32 and the 16-bit floats on the device (no fixed type; ConvertElements), bit for
 // bit the CPU's (ElementConversions: BFloat16Bits.Round, (Half) for float16, HalfFloats' widening), NaNs included, as
 // Vulkan's and HIP's kernels compute them:
 //   - to bfloat16 (convert_f32_bf16): round to nearest, ties to even, in integer arithmetic (bits + 0x7FFF + the kept

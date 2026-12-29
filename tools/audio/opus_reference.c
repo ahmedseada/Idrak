@@ -1,4 +1,4 @@
-/* The C harness behind tools/audio/make_opus_reference.py (plan 32, phase O0): libopus' own encoder and decoder around
+/* The C harness behind tools/audio/make_opus_reference.py: libopus' own encoder and decoder around
    an Ogg page writer and reader written here (RFC 3533; Ogg Opus as RFC 7845 maps it), so the fixtures and their
    decoded samples come from xiph's code alone. Built by the script against a libopus checkout and its static library;
    not part of Idrak.

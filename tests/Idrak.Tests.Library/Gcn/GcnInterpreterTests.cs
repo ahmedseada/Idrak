@@ -9,7 +9,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// The GCN interpreter (plan 35, G1b): gfx9 machine code decoded and run on the CPU, apart from Idrak's encoder, so the
+// The GCN interpreter: gfx9 machine code decoded and run on the CPU, apart from Idrak's encoder, so the
 // GCN kernels Idrak writes are checked here, where no AMD GPU is. The decoder against LLVM 18's text for every golden
 // form; fill_f32's code objects over a million floats; hand-written snippets (tests/Idrak.Tests/data/gcn/interpreter,
 // assembled by llvm-mc into snippets.golden) for EXEC masking, LDS and barriers, a reduction, lane movement and float

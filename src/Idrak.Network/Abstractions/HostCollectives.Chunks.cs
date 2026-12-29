@@ -8,7 +8,7 @@ using System.Numerics;
 
 namespace Idrak.Networking.Abstractions;
 
-// The measured chunk size (plan 23, phase C8): with ClusterOptions.ChunkBytes unset, the first collective over a real
+// The measured chunk size: with ClusterOptions.ChunkBytes unset, the first collective over a real
 // transport first agrees with the other ranks on the size this machine kept for the transport (the tuning cache,
 // ClusterCache, "chunk" by transport name), and when they do not all hold the same one, measures it: an all-reduce of
 // ClusterOptions.ChunkProbeBytes timed with each candidate chunk (powers of 4 from 64 KiB, then the whole probe in one

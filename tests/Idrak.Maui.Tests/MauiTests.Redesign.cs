@@ -20,7 +20,7 @@ using Path = System.IO.Path;
 
 namespace Idrak.Maui.Tests;
 
-// Plan 34, phase R: the approved redesign. The navigation host (bottom bar or rail by the window's width), the sections,
+// The approved redesign. The navigation host (bottom bar or rail by the window's width), the sections,
 // All labs, Home, the Markdown renderer, the kept conversations, the theme (both palettes, contrast, no literals), the icons,
 // the source commit, the settings' controls and the devices' summary cards.
 internal static partial class MauiTests

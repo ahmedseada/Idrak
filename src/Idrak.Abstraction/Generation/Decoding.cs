@@ -900,7 +900,7 @@ public sealed partial class DecodingContext : IDisposable
     public Tensor? TokenStarts { get; private set; }
 
     /// <summary>
-    /// <see cref="Positions"/> in the element type the device's gathers read indices in (plan 37, T1b): what a learned
+    /// <see cref="Positions"/> in the element type the device's gathers read indices in: what a learned
     /// position table is read by (<see cref="Tensor.EmbeddingLookup(Tensor)"/>), so the lookup takes no conversion. Made
     /// on first use in a step: a one-token step's on the device from <see cref="Position"/> into a buffer the context keeps
     /// (a recorded step converts the position it is replayed at); a step of several positions' from the host. The
@@ -938,7 +938,7 @@ public sealed partial class DecodingContext : IDisposable
     }
 
     /// <summary>
-    /// <see cref="TokenPositions"/> in the element type the device's gathers read indices in (plan 37, T1b), as
+    /// <see cref="TokenPositions"/> in the element type the device's gathers read indices in, as
     /// <see cref="PositionIndices"/>: converted on the device, into a buffer the context keeps for a one-token step (so it
     /// records) and into the step's own otherwise. Null without <see cref="RowStarts"/> or outside a step.
     /// </summary>
@@ -1415,7 +1415,7 @@ public sealed partial class DecodingContext : IDisposable
     }
 
     /// <summary>
-    /// Moves the key/value cache of <paramref name="layer"/> (a layer of a split model moved between devices, plan 37 W2)
+    /// Moves the key/value cache of <paramref name="layer"/> (a layer of a split model moved between devices)
     /// to this context's counterpart on <paramref name="device"/> (this context on its own device; a counterpart made at
     /// the current position when there is none yet), between steps, every slot as it is. Returns the bytes moved: 0 when no
     /// context of this run holds a cache for it, or it is there already.

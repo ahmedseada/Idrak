@@ -12,7 +12,7 @@ namespace Idrak.Text.Reinforcement;
 public sealed record EpisodeLayout(string Mode, IReadOnlyList<TrainingSequence> Sequences);
 
 /// <summary>
-/// How a multi-turn episode of a language model trains (Plan 27, R3). Each assistant turn records the prompt ids it was
+/// How a multi-turn episode of a language model trains. Each assistant turn records the prompt ids it was
 /// generated from and the reply ids it sampled (<see cref="ActionRecord.Context"/>, <see cref="ActionRecord.Tokens"/>,
 /// from <see cref="ChatTokens"/>). When the chat template renders turn n + 1's prompt as turn n's prompt followed by its
 /// reply (checked at run time on the episode's own ids: <see cref="PrefixStable"/>), the episode trains as one sequence,

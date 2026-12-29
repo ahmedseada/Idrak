@@ -16,7 +16,7 @@ using Idrak.Text;
 using Idrak.Training;
 using Idrak.Training.Abstractions;
 
-// Plan 23, phase C6: sharding (ZeRO-style: the optimizer's state, the gradients, the weights), and the items handed to it:
+// Sharding (ZeRO-style: the optimizer's state, the gradients, the weights), and the items handed to it:
 // background staging of a finished bucket (C4's open item), receive flow control on the real transports and device
 // collectives over transports that move device memory (C5's), and the shared-memory doorbell (the owner's measurements).
 // Every run is an in-process cluster of devices carved from the device under test, or real transports in one process, or
@@ -223,7 +223,7 @@ internal abstract partial class DesktopTests : Tests
 
         var capped = ClusterTopology.Create([new ClusterNodeSpec("box", null, [.. Enumerable.Repeat(new ClusterDeviceSpec(device.ToString(), cap), 4)])], null, null);
         var options = DpOptions() with { Collective = "naive", Shard = ShardMode.Parameters, BucketBytes = 256L << 10 };
-        // Every storage tracked (plan 23, C8b): a bound that fails names what each rank's device held at each epoch's end.
+        // Every storage tracked: a bound that fails names what each rank's device held at each epoch's end.
         (float[] Weights, List<long> InUse, long Peak, long Owned, List<string> Held)[] sharded;
         using (StorageTracking.Track())
         {

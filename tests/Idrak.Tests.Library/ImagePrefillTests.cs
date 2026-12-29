@@ -7,7 +7,7 @@ using Idrak.Vision.Plugins.Gemma;
 using Idrak.Layers;
 using Idrak.Models;
 
-// Image tokens in Gemma 3's decoder (plan 11, phase 5): phase 0's projected image features put into the prompt give
+// Image tokens in Gemma 3's decoder: phase 0's projected image features put into the prompt give
 // transformers' logits and greedy tokens, with and without the KV cache; several images, batches and rows of different
 // lengths agree with single runs.
 internal abstract partial class Tests

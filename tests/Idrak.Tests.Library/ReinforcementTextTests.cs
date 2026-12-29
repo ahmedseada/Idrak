@@ -15,7 +15,7 @@ using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 using Idrak.Text.Reinforcement;
 
-// Plan 27, R3: the language-model policy in Idrak.Text, on tiny decoders made by the tests (no download). Idrak.Text does
+// The language-model policy in Idrak.Text, on tiny decoders made by the tests (no download). Idrak.Text does
 // not reference Idrak.Reinforcement; since R4 the policy is trained here by R2's trainer, estimators and losses (grpo,
 // ppo) through Idrak.Abstraction's registries, with a test-only wrapper of a library loss that records what it was given.
 internal abstract partial class Tests

@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// Where a tensor's elements sit in its storage (plan 37, V0): its shape, the step in elements between neighbours along
+/// Where a tensor's elements sit in its storage: its shape, the step in elements between neighbours along
 /// each dimension (its strides, 0 along a broadcast dimension), and the element its first one is at (its offset). A tensor
 /// made by an operation is contiguous (row-major from element 0); a view (<see cref="Tensor.Permute"/>,
 /// <see cref="Tensor.Narrow"/>, <see cref="Tensor.Select"/>, <see cref="Tensor.Expand"/>) reads another tensor's storage
@@ -270,7 +270,7 @@ public sealed class TensorLayout
 }
 
 /// <summary>
-/// The views' setting and counts (plan 37, V1): whether tensors on a device that reads strided storage
+/// The views' setting and counts: whether tensors on a device that reads strided storage
 /// (<see cref="Devices.BackendCapabilities.StridedInputs"/>: the CPU) make views instead of copies, and how many views
 /// were made, read in place, or copied once to a contiguous block because what read them did not take strides.
 /// </summary>

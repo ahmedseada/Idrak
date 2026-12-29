@@ -13,7 +13,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 
-// Plan 19, phases B1 and B2: vision-language models made from scratch, IdrakVision as the plug-in that makes and reads them.
+// Vision-language models made from scratch, IdrakVision as the plug-in that makes and reads them.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] VlmScratchGroup =

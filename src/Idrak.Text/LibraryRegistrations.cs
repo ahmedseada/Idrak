@@ -15,7 +15,7 @@ namespace Idrak.Text;
 /// chat template ("jinja" in <see cref="ChatTemplates"/>), which loading a pretrained model asks, and the image reader's
 /// advisor ("image reader" in <see cref="SettingAdvisors"/>), and the feature caches ("memory" and "disk" in
 /// <see cref="FeatureCaches"/>), the chat-prompt environment ("prompts" in <see cref="EnvironmentKinds"/>) and the text
-/// rewards ("metric", "regex", "json", "length", "judge", "sum" in <see cref="RewardFunctions"/>, Plan 27 R3) and the plain-process
+/// rewards ("metric", "regex", "json", "length", "judge", "sum" in <see cref="RewardFunctions"/>) and the plain-process
 /// command sandbox ("process" in <see cref="CommandSandboxes"/>, R4), which the coding tools run commands in, and the
 /// handwriting habits shipped as data ("arabic-handwriting" in <see cref="Idrak.Abstraction.Text.TextHabits"/>). The engine's text and
 /// chat model kinds need no registry: <c>GenerativeModels</c> adds them to an engine. <c>LibraryDefaults.Ensure</c> (in

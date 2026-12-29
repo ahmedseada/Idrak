@@ -146,7 +146,7 @@ public sealed class VitsSynthesizer : IPartFreezingSynthesizer
     public int SampleRate => Config.SamplingRate;
 
     /// <summary>
-    /// The checkpoint's recorded speakers (route A of plan 21's S9), by name: those of <see cref="SpeakersFile"/> beside
+    /// The checkpoint's recorded speakers , by name: those of <see cref="SpeakersFile"/> beside
     /// config.json (VCTK's p225, ... as an app writes them; the hub's config.json holds only their count), else their
     /// indices. <see cref="SpeechSynthesisOptions.Voice"/> takes a name (any case) or an index; without a voice the
     /// first speaker speaks (the contract's default). Empty for a single-speaker checkpoint.

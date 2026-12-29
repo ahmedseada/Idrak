@@ -14,7 +14,7 @@ using Idrak.Text.Plugins;
 using Idrak.Text.Plugins.Bert;
 using Idrak.Text.Retrieval;
 
-// Plan 26, phase P9: the post-norm encoder block (generic, in the library) and the BERT plug-in (Idrak.Text.Plugins.Bert)
+// The post-norm encoder block (generic, in the library) and the BERT plug-in (Idrak.Text.Plugins.Bert)
 // against transformers' outputs for a tiny random BERT (tools/bert/make_tiny_bert.py, tests/Idrak.Tests/data/plugins/bert).
 //
 // The tolerance against transformers is 1e-4, absolute up to 1 and relative above (AssertClose): both sides compute in

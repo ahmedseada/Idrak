@@ -4,7 +4,7 @@
 using System.Reflection;
 using Idrak.Tests.Runner;
 
-// Plan 34, M2: this program's list is the test library's (TestSuite.All, what an app runs) with this program's own
+// This program's list is the test library's (TestSuite.All, what an app runs) with this program's own
 // groups (those that need the desktop) between, so both run the library's tests in the same order.
 internal abstract partial class DesktopTests : Tests
 {

@@ -321,7 +321,7 @@ internal sealed unsafe partial class VulkanBackend
         ? base.TensorCoresUnavailable()
         : "the device computes matrix products in float32, or with MixedPrecision on cooperative matrices where measured faster";
 
-    // The element types the products compute natively here (plan 37, T2): a 16-bit type where the device reported
+    // The element types the products compute natively here: a 16-bit type where the device reported
     // cooperative matrices of it when it was created and its driver accepted the product kernel of it (built here once
     // and kept for the products, so a 16-bit run builds nothing again); float32 always. A type whose kernel the driver
     // rejects is not listed, so a run selecting it is said to compute in float32, which is what its products then do.

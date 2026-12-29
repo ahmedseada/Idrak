@@ -7,7 +7,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Models;
 
 /// <summary>
-/// The built-in tokenizer.json post-processors (plan 24, T2), as Hugging Face's <c>tokenizers</c> defines them:
+/// The built-in tokenizer.json post-processors, as Hugging Face's <c>tokenizers</c> defines them:
 /// <c>TemplateProcessing</c> (special tokens and type ids by a template), <c>BertProcessing</c> (<c>[CLS] A [SEP] B [SEP]</c>),
 /// <c>RobertaProcessing</c> (<c>&lt;s&gt; A &lt;/s&gt;&lt;/s&gt; B &lt;/s&gt;</c>), <c>ByteLevel</c> (no tokens; it trims
 /// offsets) and <c>Sequence</c>. Registered in <see cref="TokenizerComponents"/>, so an app's type overrides one.

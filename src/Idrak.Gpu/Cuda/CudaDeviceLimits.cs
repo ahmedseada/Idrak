@@ -82,7 +82,7 @@ internal sealed record CudaDeviceLimits
 
 /// <summary>
 /// The kernel shapes generated into the PTX for one device, derived from what it reports (<see cref="CudaDeviceLimits"/>).
-/// Two kinds (plans/README.md, "Kernel shapes"):
+/// Two kinds:
 /// <list type="bullet">
 /// <item>Shapes the kernels are written to take any value of: block sizes of the one-dimensional and block-reduction
 /// kernels and of the sampler, and the per-warp scratch arrays, all relative to the reported threads per block.</item>

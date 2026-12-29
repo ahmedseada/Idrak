@@ -332,7 +332,7 @@ public enum InferenceStageKind
 public readonly record struct InferenceStage(InferenceStageKind Stage, string Device, TimeSpan Duration, long Count, long Bytes, int Rows = 1, int Pieces = 1, int PieceSize = 0);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Inference</c> when a context opens from a paged key/value cache (plan 37, K0,
+/// Published at <c>TelemetryLevel.Inference</c> when a context opens from a paged key/value cache (
 /// <c>KeyValuePages</c>): the pool's pages in use, those shared by several contexts and the bytes sharing saves.
 /// </summary>
 /// <param name="Device">The pool's device.</param>
@@ -399,7 +399,7 @@ public readonly record struct HostFallback(string Device, string Operation, stri
 
 /// <summary>
 /// Published each time the dispatcher converts an operation's storage to the element type the device's kernel for it
-/// takes (plan 37, T0 and T1: float32 indices for an int32 index kernel, int32 ones for a device that still reads them as
+/// takes (float32 indices for an int32 index kernel, int32 ones for a device that still reads them as
 /// float32), to the hooks listening at <c>TelemetryLevel.Devices</c>. <c>ElementTypes.Conversions</c> counts them all.
 /// </summary>
 /// <param name="Device">The kind of device ("cpu", "vulkan", …).</param>
@@ -410,7 +410,7 @@ public readonly record struct HostFallback(string Device, string Operation, stri
 public readonly record struct ElementsConverted(string Device, string Operation, string From, string To, long Elements);
 
 /// <summary>
-/// Published when a load chooses a type on a device (plan 37, T0 and T2): the element type its run computes in, the type
+/// Published when a load chooses a type on a device: the element type its run computes in, the type
 /// its ids are stored in, or an operation's sum type, and how it was chosen, "picked by auto" (with what the device
 /// reported or what was measured) or "selected by the user" (naming the option or variable), at
 /// <c>TelemetryLevel.Devices</c>; one for each device and role.
@@ -418,12 +418,12 @@ public readonly record struct ElementsConverted(string Device, string Operation,
 /// <param name="Device">The device the run computes on.</param>
 /// <param name="ElementType">The type's name.</param>
 /// <param name="How">"picked by auto: …" (with what the device reported or what was measured) or "selected by the user (…)".</param>
-/// <param name="Native">What the device reported (plan 37, T2): the types it computes natively and why ("bfloat16, float32 natively (…)").</param>
+/// <param name="Native">What the device reported: the types it computes natively and why ("bfloat16, float32 natively (…)").</param>
 /// <param name="Role">What the type is for: "element type", "id type" or "sum type for MatMul" (<c>ElementTypeChoice.Role</c>).</param>
 public readonly record struct ElementTypeChosen(string Device, string ElementType, string How, string Native = "", string Role = "element type");
 
 /// <summary>
-/// Published when a load has placed weights stored in a format of their own (plan 37, Q0): how many matrices it kept as
+/// Published when a load has placed weights stored in a format of their own: how many matrices it kept as
 /// stored and their bytes, how many it expanded to float32 and their bytes, the formats and why it expanded, at
 /// <c>TelemetryLevel.Devices</c>.
 /// </summary>
@@ -522,7 +522,7 @@ public readonly record struct OverrideCompared(string Registry, string Slot, str
     Exception? Exception, TimeSpan LibraryTime, TimeSpan OverrideTime, long LibraryBytes, long OverrideBytes);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Network</c> when a transfer between two ranks completed (plan 23): its bytes, the time it
+/// Published at <c>TelemetryLevel.Network</c> when a transfer between two ranks completed: its bytes, the time it
 /// took here, and the time the simulator's virtual clock charged for it (zero on a real transport).
 /// </summary>
 /// <param name="Transport">The transport that carried it ("sim", "tcp", …).</param>
@@ -555,7 +555,7 @@ public readonly record struct TransferCompleted(string Transport, int From, int 
 /// rank's virtual clock back (<see cref="Cluster.ITransport.SimulatedCriticalRank"/>), which names a slow worker on every rank.
 /// </param>
 /// <param name="Staging">
-/// Where a call on device buffers moved its values (plan 23, phase C6): "device" when they stayed on the device and were
+/// Where a call on device buffers moved its values: "device" when they stayed on the device and were
 /// summed there (a transport that moves device memory, "pcie-host" or "nvlink" in one process), "host" when they were
 /// staged through host memory; null for values the caller held on the host already.
 /// </param>
@@ -563,8 +563,8 @@ public readonly record struct CollectiveCompleted(string Collective, string Oper
     TimeSpan Wall, TimeSpan Simulated, TimeSpan Blocked, int SlowestRank, string? Staging = null);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Network</c> by a gradient synchronisation once per training step on each rank (plan 23,
-/// phase C4): how the step's gradients (or, with local SGD, weights) went across the ranks, how much of it ran while the
+/// Published at <c>TelemetryLevel.Network</c> by a gradient synchronisation once per training step on each rank:
+/// how the step's gradients (or, with local SGD, weights) went across the ranks, how much of it ran while the
 /// backward pass went on, and how much of the network time the step still waited for after it.
 /// </summary>
 /// <param name="Sync">The synchronisation ("all-reduce", "local-sgd", …).</param>
@@ -587,7 +587,7 @@ public readonly record struct GradientsSynced(string Sync, string Compression, i
     long Bytes, TimeSpan Backward, TimeSpan Network, TimeSpan Exposed, string? Lost);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Network</c> by each rank of a pipeline (plan 23, phase C7) once per training step: its
+/// Published at <c>TelemetryLevel.Network</c> by each rank of a pipeline once per training step: its
 /// stage, the micro-batches, how long the step took and how long the stage waited for its neighbours (the bubble).
 /// </summary>
 /// <param name="Schedule">The schedule ("gpipe").</param>
@@ -604,14 +604,14 @@ public readonly record struct GradientsSynced(string Sync, string Compression, i
 /// <param name="BytesSent">The activation and gradient bytes this stage sent.</param>
 /// <param name="BytesReceived">The bytes it received.</param>
 /// <param name="Staging">
-/// How the activations crossed: "device" (handed device to device over a transport that moves device memory, plan 23
-/// C8b), "host" (through host memory), or null when this stage sent and received none.
+/// How the activations crossed: "device" (handed device to device over a transport that moves device memory),
+/// "host" (through host memory), or null when this stage sent and received none.
 /// </param>
 public readonly record struct PipelineStepped(string Schedule, int Rank, int Stage, int Stages, int Replica, int MicroBatches, long Step, TimeSpan Wall,
     TimeSpan Blocked, double Bubble, double IdealBubble, long BytesSent, long BytesReceived, string? Staging = null);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Network</c> by each rank of a pipeline as it takes its stage (plan 37, N2): the rank's
+/// Published at <c>TelemetryLevel.Network</c> by each rank of a pipeline as it takes its stage: the rank's
 /// memory as the ranks joined, its stage's top-level modules (layers) and bytes, the memory the stage was sized by, and why
 /// the stages are cut so ("sized by measured memory", "set by the user", "equal bytes").
 /// </summary>

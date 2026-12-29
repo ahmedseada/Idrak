@@ -340,7 +340,7 @@ public sealed record SyntheticPagesProgress(int Pages, int Total, int Skipped, T
 public sealed record SyntheticPagesResult(int Records, int Pages, IReadOnlyList<string> Skips, string Data, string Images, string Manifest, TimeSpan Elapsed);
 
 /// <summary>
-/// Tuning data from text (plan 18): each record's answer text drawn as pages (a layout from <see cref="PageLayouts"/>,
+/// Tuning data from text: each record's answer text drawn as pages (a layout from <see cref="PageLayouts"/>,
 /// header, subject, signature and footer parts around it), made to look scanned (a profile from
 /// <see cref="ScanProfiles"/>), the record written again with the page as its image and the drawn text, in reading order,
 /// as its answer's text. Every choice comes from the data set's seed, the record and the variant: the same inputs give

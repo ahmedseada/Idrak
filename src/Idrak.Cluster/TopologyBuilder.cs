@@ -104,7 +104,7 @@ public sealed record MachineFacts(string HostName, string? Address, string? Adap
 public sealed record TopologyQuestion(string Key, string Prompt, string Description, string? Default, string? Suggestion);
 
 /// <summary>
-/// Builds a topology file one question at a time (plan 23, <c>idrak cluster init</c>): how many machines and their names,
+/// Builds a topology file one question at a time (<c>idrak cluster init</c>): how many machines and their names,
 /// the first one's address (where rank 0 listens), each machine's devices and each device's memory cap, the links, the
 /// simulation's seed and failure model. Every question carries a description and a default or suggestion derived from
 /// the device or adapter it concerns on this machine, never from a table; any question can be answered in advance by
@@ -212,7 +212,7 @@ public sealed class TopologyBuilder
         var topology = Build();
         var w = new StringBuilder();
         w.Append("{\n");
-        w.Append($"  // idrak cluster topology (plan 23). Written by idrak cluster init on {DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; edit freely.\n");
+        w.Append($"  // idrak cluster topology. Written by idrak cluster init on {DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}; edit freely.\n");
         w.Append("  // Comments and trailing commas are allowed. Sizes take B, KB, MB, GB, TB (KiB, MiB, GiB, TiB the same): powers of 1,024.\n");
         w.Append($"  \"format\": {Q(ClusterTopology.Format)},\n");
         w.Append("  \"nodes\": [\n");

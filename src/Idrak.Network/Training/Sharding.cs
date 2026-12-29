@@ -8,7 +8,7 @@ using Idrak.Networking.Compression;
 
 namespace Idrak.Networking.Training;
 
-/// <summary>"sharded" in <see cref="GradientSyncs"/>: ZeRO-style data parallel, each rank owning its share of the trained parameters (plan 23, phase C6).</summary>
+/// <summary>"sharded" in <see cref="GradientSyncs"/>: ZeRO-style data parallel, each rank owning its share of the trained parameters.</summary>
 internal sealed class ShardedSyncProvider : IGradientSyncProvider
 {
     public string Name => "sharded";
@@ -27,7 +27,7 @@ internal sealed class ShardedGradientReduction(ICollectives collectives, Optimiz
     : GradientReduction(collectives, optimizer, options, sharded: true), IShardedGradientSync;
 
 /// <summary>
-/// Which rank owns each trained parameter in a sharded run (plan 23, phase C6): the largest first, each to the rank that
+/// Which rank owns each trained parameter in a sharded run: the largest first, each to the rank that
 /// owns the fewest values so far (the lowest rank on a tie), so the shares are as even as whole parameters allow. It
 /// depends on the parameters' sizes and the world size alone, so every rank computes the same owners.
 /// </summary>
@@ -58,7 +58,7 @@ internal static class ShardOwners
 }
 
 /// <summary>
-/// The sharded part of <see cref="GradientReduction"/> (plan 23, phase C6), ZeRO-style. Each trained parameter has one
+/// The sharded part of <see cref="GradientReduction"/>, ZeRO-style. Each trained parameter has one
 /// owner (<see cref="ShardOwners"/>, over the ranks of the step's group). The gradient buckets are the all-reduce's (the
 /// same sizes, overlap and measured size), each grouped by owner and reduce-scattered, so each rank receives the
 /// token-weighted sum of its own parameters' gradients only; it clips them by the global norm (the ranks' squares summed),
@@ -622,7 +622,7 @@ internal partial class GradientReduction
                 var p = parameters[i];
                 if (owners[i] == _rank)
                 {
-                    // A deferred load (plan 23, C8b) left every parameter unread on the device: this rank reads its own now;
+                    // A deferred load left every parameter unread on the device: this rank reads its own now;
                     // the others' stay unread, and from now on come from their owners.
                     if (p.Storage.Evicted)
                     {

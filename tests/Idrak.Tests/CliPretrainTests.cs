@@ -4,7 +4,7 @@
 using System.Text.Json.Nodes;
 using Idrak.Models;
 
-// Plan 19, phase A4: models made from scratch on the command line (data tokenizer, data tokens, create, pretrain, resume).
+// Models made from scratch on the command line (data tokenizer, data tokens, create, pretrain, resume).
 internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] CliPretrainGroup =

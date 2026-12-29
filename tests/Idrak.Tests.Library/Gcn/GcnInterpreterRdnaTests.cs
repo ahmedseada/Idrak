@@ -7,7 +7,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// The GCN interpreter on the RDNA families (plan 35, G8a): the decoder against llvm-mc 18's text for every wave64 golden
+// The GCN interpreter on the RDNA families: the decoder against llvm-mc 18's text for every wave64 golden
 // form of gfx1010, gfx1030, gfx1100 and gfx1102, and a kernel of Idrak's own gfx10 and gfx11 encoders run in the
 // interpreter (its stores on vscnt, its LDS across a barrier), apart from the encoders as the gfx9 tests are.
 internal abstract partial class Tests

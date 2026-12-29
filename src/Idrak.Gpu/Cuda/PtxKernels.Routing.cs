@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Cuda;
 
-// PTX for the mixture-of-experts operations (plan 37, R0c; Backend.Routing.cs). Their order and arithmetic are those of
+// PTX for the mixture-of-experts operations (Backend.Routing.cs). Their order and arithmetic are those of
 // Vulkan's (VulkanKernels.Routing.cs), HIP's (GcnKernels.Routing.cs) and the CPU's (CpuBackend.Routing.cs), whose routing
 // and products they equal bit for bit. Indices, offsets, choices and counts are int32 (T1b). One thread a unit (Elementwise):
 // - route_choose_f32: a thread per token. Its k most probable experts are found as the CPU walks a row: each expert is
@@ -16,7 +16,7 @@ namespace Idrak.Gpu.Cuda;
 // - route_counts_f32: a thread per expert.
 // - route_offsets_f32: one thread; the counts are added in expert order.
 // - route_place_f32: a thread per expert; its rows are placed in slot order.
-// - expert_gated_f32 and expert_matmul_f32: one launch for up to ExpertsPerLaunch experts (plan 37, R0d). The driver
+// - expert_gated_f32 and expert_matmul_f32: one launch for up to ExpertsPerLaunch experts. The driver
 //   API has no launch whose size the device writes: dynamic parallelism needs the device runtime linked, and graph
 //   conditional nodes need a newer driver. So the launch walks its experts one after another. Each expert's addresses
 //   come from its slot of the parameters, its rows from the offsets on the device, and the whole grid runs over its

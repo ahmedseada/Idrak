@@ -8,7 +8,7 @@ using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.IdrakAudio;
 using Idrak.Models;
 
-// Plan 21, phase S6: the IdrakAudio plug-in's "tts" task, the "durations" synthesis objective, length regulation, the
+// The IdrakAudio plug-in's "tts" task, the "durations" synthesis objective, length regulation, the
 // alignments file and SpeechSynthesisTrainer. The fixture comes from tools/audio/make_tiny_audio.py --sections tts (tts/:
 // the IdrakAudio synthesizer in torch, padded labels with their durations and target log-mels, the step-1 loss and its
 // gradients, three SGD steps).

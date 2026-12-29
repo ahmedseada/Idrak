@@ -7,7 +7,7 @@ using Idrak.Cluster.Abstractions;
 namespace Idrak.Cluster;
 
 /// <summary>
-/// The seeded fault injector of a simulated run (plan 23, phase C3). The faults of step s are drawn once, when the first
+/// The seeded fault injector of a simulated run. The faults of step s are drawn once, when the first
 /// rank begins it, from a generator seeded with (seed, s) alone, so they are the same on every run and on a replay that
 /// starts nowhere near step 0; each is written to the event log and published as <see cref="FaultInjected"/> with its seed
 /// and step. A rank applies the faults that concern it as it begins the step (its state changes logged and published as

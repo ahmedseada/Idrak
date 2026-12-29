@@ -9,7 +9,7 @@ using System.Threading.Channels;
 namespace Idrak.Cluster;
 
 /// <summary>
-/// The "sim" transport (plan 23): ranks that are threads of one process, joined by bounded queues (one per sender,
+/// The "sim" transport: ranks that are threads of one process, joined by bounded queues (one per sender,
 /// receiver and tag, holding <see cref="ClusterOptions.InFlight"/> messages, so a rank that races ahead waits as it would
 /// on a socket), every transfer charged on a <see cref="VirtualClock"/> from the topology's link profiles, with the faults
 /// of the run's failure model injected (phase C3). Ranks rendezvous by <see cref="ClusterOptions.Coordinator"/> as a name
@@ -101,7 +101,7 @@ internal sealed class SimWorld
     // The control steering this run (pause, resume, stop, live faults), or null.
     public ClusterRunControl? Control { get; }
 
-    // Where the ranks agree on a stop one of them asks for (Plan 27, R7: the "shared" stop agreement).
+    // Where the ranks agree on a stop one of them asks for (the "shared" stop agreement).
     public SharedStops Stops { get; } = new();
 
     public EventLogWriter Log { get; }

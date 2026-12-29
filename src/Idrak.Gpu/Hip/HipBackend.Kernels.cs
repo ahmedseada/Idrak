@@ -11,7 +11,7 @@ using static Idrak.Gpu.Hip.HipRuntime;
 namespace Idrak.Gpu.Hip;
 
 // HIP's kernels. The library depends on no part of the HIP SDK, as it depends on no CUDA Toolkit, so HIP has no
-// compiler: its kernels are Idrak's own GCN code (plan 35), written in C# (GcnKernels.All) and assembled by Idrak, as
+// compiler: its kernels are Idrak's own GCN code, written in C# (GcnKernels.All) and assembled by Idrak, as
 // CUDA's are PTX. On first need, every kernel is assembled for the target the device reports into one code object, in
 // the formats IDRAK_HIP_CODE_OBJECT allows, kept in the kernel cache (HipKernelCache: the key hashes every kernel's text,
 // the target, the device and the runtime and library versions) and loaded once; each function is looked up by name with

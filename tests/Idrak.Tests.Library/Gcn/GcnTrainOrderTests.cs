@@ -5,7 +5,7 @@ using Idrak.Abstraction.Devices;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// Plan 35, training order: the training sums grouped as CUDA's kernels of the same names group them (CUDA's BlockReduce,
+// Training order: the training sums grouped as CUDA's kernels of the same names group them (CUDA's BlockReduce,
 // RowWriter.ReduceAdd; CUDA's halving tree, RowWriter.Reduce; a warp a row; a thread a row), each checked bit for bit
 // against a C# model of CUDA's order (CudaBlockSum, GcnRowOrderTests.cs; CudaTreeSum below) whose divisions and square
 // roots are correctly rounded, as the kernels' are (LLVM's expansions).

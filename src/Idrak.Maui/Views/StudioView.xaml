@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Studio, the audio process lab (plan 34, phase R; the design's visual language for the Voice tab): a recording or a file
+  Studio, the audio process lab (the design's visual language for the Voice tab): a recording or a file
   as the sound; the pipeline as a flow of steps (tap a processor to add it, a step to take it out) and as text; the A and B
   players with their levels as meters (the root mean square, the peak after it), the latency and delay, cold apart from warm; monitoring; save and share. A wide
   window: the sound and the pipeline on the left, the result on the right. Theme keys only.

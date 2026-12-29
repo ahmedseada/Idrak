@@ -106,7 +106,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     public bool KeepCache { get; set; } = true;
 
     /// <summary>
-    /// Keep the KV cache in pages shared by this generator's generations (plan 37, K0, <see cref="KeyValuePages"/>): a
+    /// Keep the KV cache in pages shared by this generator's generations (<see cref="KeyValuePages"/>): a
     /// prompt that starts as another's, earlier or running now (a system prompt, a tool list, an earlier turn), reads that
     /// prompt's pages instead of computing and holding its own copy, and only computes what follows; a page several
     /// generations read is copied before one of them writes to it. The replies are the same, bit for bit, as with an unpaged
@@ -347,8 +347,8 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     }
 
     // Whether a decoding step can be recorded: not through a layer that goes beyond the device here (IHostRoundTrip.RoundTrips):
-    // experts whose routing is read back to the host (a device that routes them itself, plan 37 R0, records them), or a
-    // pipeline's boundary, which sends each step to the other stages (plan 23, C7): a recorded step would replay without them.
+    // experts whose routing is read back to the host (a device that routes them itself records them), or a
+    // pipeline's boundary, which sends each step to the other stages: a recorded step would replay without them.
     private bool StepsRecordable => _stepsRecordable ??= !Model.Descendants().Any(m => m is IHostRoundTrip trip && trip.RoundTrips(Device.Backend));
 
     private bool? _stepsRecordable;

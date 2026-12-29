@@ -9,7 +9,7 @@ using Idrak.Layers;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 37, R1: a mixture-of-experts model's experts placed apart (ExpertPlacements, MixtureOfExperts.Cache).
+// A mixture-of-experts model's experts placed apart (ExpertPlacements, MixtureOfExperts.Cache).
 // - On the CPU, the tests run on a test device: plain arrays with a memory limit (ComputeResources.GpuMemoryLimit), its
 //   operations through the host fallback, the routing operations as kernels of its own. The CPU is the host.
 // - On a GPU (Vulkan's software driver here), the device itself under the same limit.

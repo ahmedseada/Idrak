@@ -9,7 +9,7 @@ using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.IdrakAudio;
 using Idrak.Models;
 
-// Plan 21, phase S6: the "seq2seq" objective and the IdrakAudio plug-in's "seq2seq" task. The fixture comes from
+// The "seq2seq" objective and the IdrakAudio plug-in's "seq2seq" task. The fixture comes from
 // tools/audio/make_tiny_audio.py --sections seq2seq (seq2seq/: the IdrakAudio encoder and a text decoder in torch with
 // two weight sets, padded log-mel inputs, each utterance's mean next-token cross-entropy and its gradients, greedy texts
 // and three SGD steps).

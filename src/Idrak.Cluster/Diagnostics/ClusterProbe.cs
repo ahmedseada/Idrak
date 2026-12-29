@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Idrak.Cluster.Diagnostics;
 
 /// <summary>
-/// The "cluster" profiler probe (plan 23): over a run of a simulated cluster, the network time the virtual clock charged,
+/// The "cluster" profiler probe: over a run of a simulated cluster, the network time the virtual clock charged,
 /// per rank across its collectives (the slowest rank's is the step's predicted network time) and per link, and with the
 /// training steps the run made (rank 0's gradient synchronisations or pipeline steps) the step as measured here beside
 /// the step predicted for the topology's links: the measured step with rank 0's network wall time replaced by the

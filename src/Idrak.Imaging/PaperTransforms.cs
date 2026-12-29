@@ -7,7 +7,7 @@ using static Idrak.Imaging.ScanTransforms;
 namespace Idrak.Imaging;
 
 /// <summary>
-/// What happens to a paper between the printer and the scanner, as image transforms (plan 18): it is handled
+/// What happens to a paper between the printer and the scanner, as image transforms: it is handled
 /// (<c>wrinkle</c>, <c>fold</c>, <c>smudge</c>, <c>blot</c>), marked with a pen (<c>strike</c>, <c>underline</c>,
 /// <c>cross</c>, <c>highlight</c>, <c>scribble</c>), damaged (<c>tear</c>, <c>holes</c>, <c>scratch</c>, <c>taped</c>)
 /// and scanned (<c>shadow</c>, <c>streak</c>, <c>light</c>, <c>curl</c>); PaperEffects.cs adds age, damage, copiers,

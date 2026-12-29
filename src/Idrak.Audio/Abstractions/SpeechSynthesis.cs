@@ -9,7 +9,7 @@ using Idrak.Abstraction.Formats;
 namespace Idrak.Audio.Abstractions;
 
 /// <summary>
-/// How text is spoken (plan 21, S5). Every value is a setting; a null one means "the family's configured value" (a
+/// How text is spoken. Every value is a setting; a null one means "the family's configured value" (a
 /// VITS checkpoint's <c>noise_scale</c>, say), so a family's defaults are never the only way.
 /// </summary>
 public sealed record SpeechSynthesisOptions
@@ -375,7 +375,7 @@ public static class SpeechSynthesisModels
     /// <paramref name="spec"/> (<see cref="ICreatableSynthesisFamily.Create"/>: its tensors drawn from the seed, its config.json
     /// and other files), which is written into <paramref name="folder"/> (config.json with "architectures",
     /// model.safetensors in float32, the tokenizer as tokenizer.json when it is an <c>IPretrainedTokenizer</c> and the family wrote
-    /// none, the family's files) and loaded from there, so it is a model like any other: it speaks, trains and saves (plan 21, S6).
+    /// none, the family's files) and loaded from there, so it is a model like any other: it speaks, trains and saves.
     /// </summary>
     /// <exception cref="NotSupportedException">No family is registered under the architecture, or it makes no models from a description.</exception>
     /// <exception cref="InvalidDataException">The spec names no architecture.</exception>

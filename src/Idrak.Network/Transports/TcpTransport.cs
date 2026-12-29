@@ -9,7 +9,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Transports;
 
 /// <summary>
-/// "tcp" (plan 23): one socket per pair of ranks, made at the rendezvous (<see cref="TcpRendezvous"/>: every rank meets rank
+/// "tcp": one socket per pair of ranks, made at the rendezvous (<see cref="TcpRendezvous"/>: every rank meets rank
 /// 0 at the coordinator and proves the cluster key, then the ranks connect to each other), Nagle off, the socket buffers
 /// as <see cref="ClusterOptions.SocketBufferBytes"/> sets them. A reader thread per socket reads whole frames into pooled
 /// buffers (rules 7-14: the header parsed from the bytes with <see cref="WireFormat.TryReadHeader"/>), so every rank keeps
@@ -202,7 +202,7 @@ internal sealed class TcpTransport : FramedTransport
     }
 }
 
-/// <summary>"tcp" (plan 23): any machines; rendezvous at the coordinator, the keyed hello, a socket per pair.</summary>
+/// <summary>"tcp": any machines; rendezvous at the coordinator, the keyed hello, a socket per pair.</summary>
 internal sealed class TcpProvider : ITransportProvider
 {
     public static readonly TransportCapabilities Estimate = new(0, TimeSpan.Zero, ZeroCopy: false, GpuDirect: false, Reliable: true, CrossProcess: true, CrossMachine: true);
@@ -231,7 +231,7 @@ internal sealed class TcpProvider : ITransportProvider
 }
 
 /// <summary>
-/// "direct-link" (plan 23): two machines joined by a cable (crossover Ethernet, Thunderbolt or USB4 networking), the pair's
+/// "direct-link": two machines joined by a cable (crossover Ethernet, Thunderbolt or USB4 networking), the pair's
 /// link an override in the topology file; the socket goes straight to the peer's address on the cable (the override's
 /// "address" for that end when the cable has a subnet of its own, else the peer node's address in the file). It rides on
 /// the "tcp" carrier: a group mixing the two connects one mesh of sockets.

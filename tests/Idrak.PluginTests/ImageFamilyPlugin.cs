@@ -16,7 +16,7 @@ using Idrak.Vision.Abstractions;
 namespace Idrak.PluginTests;
 
 /// <summary>
-/// Two image model families registered from outside the library (plan 13, step 6), checked against PyTorch
+/// Two image model families registered from outside the library, checked against PyTorch
 /// (tests/Idrak.Tests/data/image-families, written by tools/pytorch/image_families_reference.py):
 /// <list type="bullet">
 /// <item><see cref="TinyResNetFamily"/>: a ResNet-style classifier read from safetensors and config.json with torchvision's

@@ -53,7 +53,7 @@ internal static class OcrApp
           train --data DIR [--eval DIR] [-o MODEL] [--epochs N] [--batch N] [--height N] [--include-drafts] [--augment PIPELINE]
           eval <image|folder|data.json>... --reader lines|vlm [--truth DIR|FILE] [--truth-text raw|values] [-j]
           tune-vlm --model DIR --data train.json [--eval val.json] [--images DIR|ZIP] [-o ADAPTER]
-               prints the idrak tune command (plan 12) for that data
+               prints the idrak tune command for that data
 
         Common: --device auto|cpu|cuda|vulkan|cuda:N|vulkan:N, -j/--json, -v/--verbose, -h/--help.
         Data files (.json, .jsonl: ShareGPT or chat messages) take --images DIR|ZIP for their images.

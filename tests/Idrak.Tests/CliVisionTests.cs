@@ -14,7 +14,7 @@ using Idrak.PluginTests;
 using Idrak.Vision;
 using Idrak.Vision.Abstractions;
 
-// Plan 13, step 7: the command line for image models. idrak predict and idrak train with the families of the outside
+// The command line for image models. idrak predict and idrak train with the families of the outside
 // plug-in (tests/Idrak.PluginTests, loaded with -P as an app's plug-in is): classes, boxes and masks against the reference
 // and the library; a classifier and a segmenter trained from builder JSON (augmentations, metrics, packages predicted
 // again), the plug-in's classifier and grid detector fine-tuned (COCO training data, YOLO evaluation data, COCO's mAP);
@@ -78,7 +78,7 @@ internal abstract partial class DesktopTests : Tests
             var explained = TrainCliJson("explain", network);
             Check(explained["unknownSteps"]!.AsArray().Count == 0, $"explain knows every step: {explained["unknownSteps"]}");
 
-            // kernels: the convolution, resampling, CTC and detection loss operations of plan 13 are listed.
+            // kernels: the convolution, resampling, CTC and detection loss operations are listed.
             var kernels = TrainCliJson("kernels", "-d", "cpu");
             var names = kernels["operations"]!.AsArray().Select(o => (string)o!["name"]!).ToHashSet(StringComparer.Ordinal);
             string[] expected = ["Convolution", "ConvolutionBackwardInput", "ConvolutionBackwardWeight", "AvgPool", "AvgPoolBackward", "Interpolate2d", "ResizeNormalize",

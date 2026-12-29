@@ -182,7 +182,7 @@ public sealed partial class Tensor
     // Whether this device's products read their operands through their layouts (BackendCapabilities.StridedInputs).
     private static bool StridedProducts(Backend backend) => backend.Capabilities.StridedInputs.Contains(Operations.Ops.BatchedMatMulStrided);
 
-    // c (+)= op(x)·op(y) over the elements of x and y as they are (plan 37, V1b). A view goes to the device's strided
+    // c (+)= op(x)·op(y) over the elements of x and y as they are. A view goes to the device's strided
     // product, which reads it in place or packs it itself (the right operand too: never by turning its transpose flag over,
     // which could take a few-row product through the kernel that sums in vector lanes, whose last bits differ: CpuMatMul);
     // otherwise the contiguous product, the left operand a transposed view read in place by its flag where the device reads
@@ -271,7 +271,7 @@ public sealed partial class Tensor
         int cols = _shape[^1], rows = cols == 0 ? 0 : Size / cols;
         int[] shape = [.. _shape[..^1], k];
         var values = Empty(shape, Device);
-        var indices = Empty(shape, Device, Backend.IndexTypeOf(Operations.Ops.LogSoftmaxTopK));   // the type its kernel writes (plan 37, T1)
+        var indices = Empty(shape, Device, Backend.IndexTypeOf(Operations.Ops.LogSoftmaxTopK));   // the type its kernel writes
         long start = Telemetry.Start(TelemetryLevel.Operations);
         Backend.LogSoftmaxTopK(Storage, values.Storage, indices.Storage, rows, cols, k);
         return (Traced("log_softmax_topk", values, start), indices);
@@ -388,7 +388,7 @@ public sealed partial class Tensor
         Tensor y;
         if (MakesViews)
         {
-            y = View(SourceLayout.Permute(perm));                     // no element moves (plan 37, V1)
+            y = View(SourceLayout.Permute(perm));                     // no element moves
         }
         else
         {
@@ -457,7 +457,7 @@ public sealed partial class Tensor
         Tensor y;
         if (MakesViews)
         {
-            y = View(SourceLayout.Narrow(dim, start, length));          // no element moves (plan 37, V1)
+            y = View(SourceLayout.Narrow(dim, start, length));          // no element moves
         }
         else
         {
@@ -605,7 +605,7 @@ public sealed partial class Tensor
             var t = tensors[i];
             offsets[i] = offset;
             int width = t._shape[dim] * inner;
-            var source = t.ReadStorage(out var scratch);                  // a view read as it is (plan 37, V1)
+            var source = t.ReadStorage(out var scratch);                  // a view read as it is
             try
             {
                 first.Backend.Copy2D(source, 0, width, y.Storage, offset * inner, total * inner, outer, width, accumulate: false);

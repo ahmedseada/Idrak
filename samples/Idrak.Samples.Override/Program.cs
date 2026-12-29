@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
-// An app at the end of the override loop (plan 10, "Promotion"). It once shipped its own token sampler, because the
+// An app at the end of the override loop. It once shipped its own token sampler, because the
 // library's failed on logits that were not finite (a model that overflows now and then). The app's sampler proved the
 // fix with the testing kit; the library then made the fix general (one rule for NaN and ±∞ on every device) and shipped
 // it as version 2 of its default sampler. The app deleted its override: it runs on the library's default, and its tests

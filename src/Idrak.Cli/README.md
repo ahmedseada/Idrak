@@ -4,7 +4,7 @@
 the model cache, benchmark, fine-tune and train, prepare data, build retrieval indexes and design networks. It needs
 nothing beyond the Idrak packages, reports what the devices report (nothing is chosen by a card's or vendor's name),
 prints text by default and one JSON document with `--json`, and exits with 0 on success, 1 when the operation fails
-and 2 on a usage error. The design and the full command list are in [plans/done/idrak-cli.md](https://github.com/ahmedseada/Idrak/blob/main/plans/idrak-cli.md).
+and 2 on a usage error. `idrak help` lists every command.
 
 ## Install
 
@@ -339,7 +339,7 @@ idrak voice export ahmed -o ahmed-voice.zip              # idrak voice import ah
 
 ### Audio
 
-Sound through an audio pipeline (plan 31): the registered processors (`AudioProcessors`: filters, dynamics, noise and
+Sound through an audio pipeline: the registered processors (`AudioProcessors`: filters, dynamics, noise and
 repair, and a plug-in's) named in order, comma-separated, each with its value and `KEY=VALUE` options after a space:
 `highpass=80, dehum=50, denoise=1.5 quantile=0.2, normalize=-20 peak=0.9` (after a comma a registered name starts a new
 step, so an option goes after a space). A pipeline is also a JSON array of steps (`["highpass=80", {"name":

@@ -62,7 +62,7 @@ public readonly record struct WireHeader(WireMessageKind Kind, int Rank, int Tag
     WireElement Element, ReduceOp Op, ushort Flags, uint PayloadBytes);
 
 /// <summary>
-/// The bytes every cluster transport speaks (plan 23), public so a plug-in transport speaks them too: a 36-byte
+/// The bytes every cluster transport speaks, public so a plug-in transport speaks them too: a 36-byte
 /// little-endian header, then the payload. Layout: magic "IDRK" (4), version (u16), kind (u16), rank (i32), tag (i32),
 /// sequence (u32), chunk index (u32), chunk count (u32), element (u8), op (u8), flags (u16), payload bytes (u32). A peer
 /// proves it holds the cluster's key in its hello: an HMAC-SHA256 of (nonce, rank, world size) under the key.

@@ -6,7 +6,7 @@ using Idrak.Gpu.Cuda;
 
 namespace Idrak.Gpu.Hip;
 
-// The choices CUDA makes for its callers, made on HIP (plan 35, HIP parity):
+// The choices CUDA makes for its callers, made on HIP:
 // - PrefersComposedAttention: CUDA's rule, measured on this device. Attention over key ranges runs AttentionSpans (HIP's
 //   GCN attention kernels, G4b and G6b) or the composed full scores (HIP's products and softmax); which is faster for a
 //   shape and precision, inference or training (with the gradients), is timed once on the device into scratch memory and

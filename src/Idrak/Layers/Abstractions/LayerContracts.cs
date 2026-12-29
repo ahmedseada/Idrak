@@ -70,7 +70,7 @@ public interface IHostRoundTrip
 {
     /// <summary>
     /// Whether an inference pass through the layer on <paramref name="backend"/> goes beyond the device (true by default):
-    /// a mixture of experts that routes where its tensors are (plan 37, R0) does not.
+    /// a mixture of experts that routes where its tensors are does not.
     /// </summary>
     bool RoundTrips(Backend backend) => true;
 }

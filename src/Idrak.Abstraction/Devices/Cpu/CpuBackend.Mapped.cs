@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Idrak.Abstraction.Devices.Cpu;
 
-// A storage over a file's mapping (plan 37, W3): a weight's stored bytes read where the file's pages lie, so the CPU's own
+// A storage over a file's mapping: a weight's stored bytes read where the file's pages lie, so the CPU's own
 // memory holds no copy of them (the system's page cache holds them once, shared with every reader of the file). Not
 // pooled and not counted in the CPU's memory use; released, it closes its mapping. The stored-weight kernels read it in
 // place (StoredRows); a download or a copy out of it is counted (MappedWeights), and a write into it makes the pages it

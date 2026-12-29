@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// The mixture-of-experts operations (plan 37, R0; Backend.Routing.cs) as kernels: the routing on the device, as the CPU's
+// The mixture-of-experts operations (Backend.Routing.cs) as kernels: the routing on the device, as the CPU's
 // RouteTopK computes it (the same comparisons and the same sum, each weight's division correctly rounded in integer
 // arithmetic, so the weights are the host routing's bit for bit), and every expert's gated pair and product over the rows
 // its offsets give, read where they are: nothing goes back to the host, and a recorded step replays them. Each output
@@ -141,7 +141,7 @@ internal static partial class VulkanKernels
             return k.Build();
         });
 
-        // Each expert's workgroups for its gated pair and product, from the offsets where they are (plan 37, R0d): counts
+        // Each expert's workgroups for its gated pair and product, from the offsets where they are: counts
         // [3 · experts] (int32) holds expert e's dispatch at 3e (x = its row blocks of ExpertRows, at most `most`; y = z =
         // 1), read by vkCmdDispatchIndirect, so an expert without rows dispatches no workgroup.
         yield return ("expert_sizes", () =>

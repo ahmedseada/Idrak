@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// What a transport says about itself, so the selector and the collectives can plan around it (plan 23). The figures are
+/// What a transport says about itself, so the selector and the collectives can plan around it. The figures are
 /// the transport's own estimate until a bench or a calibration measured the link; nothing here is a card's figure.
 /// </summary>
 /// <param name="BandwidthBytesPerSecond">Bytes a second one direction carries, as estimated or measured; 0 when unknown.</param>
@@ -20,7 +20,7 @@ public readonly record struct TransportCapabilities(double BandwidthBytesPerSeco
     bool Reliable, bool CrossProcess, bool CrossMachine);
 
 /// <summary>
-/// Bytes between the ranks of a cluster, point to point (plan 23): one rank's end of a connected group. Messages from one
+/// Bytes between the ranks of a cluster, point to point: one rank's end of a connected group. Messages from one
 /// rank with one tag arrive in the order they were sent. The core is synchronous over spans (rules 7-8 of
 /// docs/optimization.md); the async methods only await the carrier.
 /// </summary>
@@ -138,7 +138,7 @@ public interface ITransportProvider
 }
 
 /// <summary>
-/// The transports, by name (plan 23). None is built into Idrak.Abstraction: Idrak.Cluster registers "sim" (ranks inside
+/// The transports, by name. None is built into Idrak.Abstraction: Idrak.Cluster registers "sim" (ranks inside
 /// one process, charged on a virtual clock) and Idrak.Network the real ones ("shared-memory", "pcie-host", "nvlink",
 /// "direct-link", "tcp"); "udp" and "rdma" are names a plug-in may fill.
 /// </summary>

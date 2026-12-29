@@ -195,7 +195,7 @@ internal static class DecoderBench
     }
 
     /// <summary>
-    /// The views (plan 37, TensorViews) a span of work made, copied to a block of their own, and read through short-lived
+    /// The views (TensorViews) a span of work made, copied to a block of their own, and read through short-lived
     /// copies: what views save (none copied) or cost, next to the copies views off makes instead.
     /// </summary>
     private readonly record struct Views(long Made, long Materialized, long MaterializedBytes, long Scratch, long ScratchBytes)

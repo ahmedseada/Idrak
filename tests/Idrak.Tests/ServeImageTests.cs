@@ -27,7 +27,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-// Images in chat over HTTP (plan 11, phase 8) with the tiny Gemma 3 of phase 0, in-process on a loopback port: the
+// Images in chat over HTTP with the tiny Gemma 3 of phase 0, in-process on a loopback port: the
 // engine hosting a vision-language chat model (GenerativeModelBuilder.Images), /v1/chat/completions with image_url data
 // URLs (and http URLs when allowed), the multipart /v1/chat/upload, /api/chat's image parts, streamed and not, the
 // greedy answer equal to transformers' 20 tokens; and `idrak serve` with the same answers as `idrak run --image`,

@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Testing;
 
-// Plan 23, phase C0: the cluster contracts in Idrak.Abstraction (transports, collectives, link profiles, topology,
+// The cluster contracts in Idrak.Abstraction (transports, collectives, link profiles, topology,
 // selectors, failure models), their options, the wire format, the network telemetry, the kit's four suites (checked on
 // the test's reference implementations and on broken twins), and the PyTorch DDP reference fixture.
 internal abstract partial class Tests
@@ -123,17 +123,17 @@ internal abstract partial class Tests
             ["IDRAK_CLUSTER_GATHER_BYTES"] = "64MB", ["IDRAK_CLUSTER_SHM_SPIN"] = "0.0001", ["IDRAK_CLUSTER_SHM_CHECK"] = "2",
             // C7: a pipeline's stages and how they are cut.
             ["IDRAK_CLUSTER_STAGES"] = "2", ["IDRAK_CLUSTER_PIPELINE_BALANCE"] = "memory", ["IDRAK_CLUSTER_PIPELINE_CUTS"] = "3,6",
-            // Plan 37, N2: how far apart the measured memory may be and still cut equal bytes; each stage's layers set by the user.
+            // How far apart the measured memory may be and still cut equal bytes; each stage's layers set by the user.
             ["IDRAK_CLUSTER_PIPELINE_MEMORY_TOLERANCE"] = "0.25", ["IDRAK_CLUSTER_STAGE_LAYERS"] = "3, 5,2",
             // C8: the chunk measurement's probe, the measured sizes' file, the event log's flush interval.
             ["IDRAK_CLUSTER_CHUNK_PROBE"] = "1MB", ["IDRAK_CLUSTER_TUNING_FILE"] = "sizes.txt", ["IDRAK_CLUSTER_EVENT_LOG_FLUSH"] = "4",
             // C8c: the cluster advisor's measurement on or off, the warm steps it measures and its bf16 slice.
             ["IDRAK_CLUSTER_SUGGEST"] = "0", ["IDRAK_CLUSTER_SUGGEST_STEPS"] = "5", ["IDRAK_CLUSTER_SUGGEST_SLICE"] = "1024",
-            // Plan 27, R7: how the ranks agree on a stop, how often the boundary's own exchange runs, how long an asker waits.
+            // How the ranks agree on a stop, how often the boundary's own exchange runs, how long an asker waits.
             ["IDRAK_CLUSTER_STOP"] = "all-reduce", ["IDRAK_CLUSTER_STOP_EVERY"] = "4", ["IDRAK_CLUSTER_STOP_WAIT"] = "30",
             // Phase 3: whether the ranks run rank 0's measured kernel choices.
             ["IDRAK_CLUSTER_SHARE_TUNING"] = "0",
-            // Plan 36, G6: whether an in-process run gives its carved devices back when it ends.
+            // Whether an in-process run gives its carved devices back when it ends.
             ["IDRAK_CLUSTER_RELEASE_DEVICES"] = "0",
         };
         Check(good.Keys.Order().SequenceEqual(ClusterOptions.Variables.Order()), $"every variable has a test value: {string.Join(", ", ClusterOptions.Variables.Except(good.Keys))}");

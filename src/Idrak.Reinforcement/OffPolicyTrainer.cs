@@ -64,7 +64,7 @@ public sealed record OffPolicyResult(IReadOnlyList<OffPolicySummary> History, lo
 /// library's telemetry (training start and end, a batch event per update, an epoch event per report with the steps,
 /// episodes, return, ε, Q and loss), built only when a hook listens (rule 78); a JSON line per report into
 /// <see cref="OffPolicyOptions.Log"/>.</item>
-/// <item><b>Steered</b> (Plan 27, R11: <see cref="Steering"/>, a launcher's control file): every round's boundary is a control
+/// <item><b>Steered</b> (<see cref="Steering"/>, a launcher's control file): every round's boundary is a control
 /// point, so a pause holds the run between rounds and a resume goes on bit for bit, and a stop ends it there as a cancelled
 /// token does, with its checkpoint.</item>
 /// </list>
@@ -181,7 +181,7 @@ public sealed class OffPolicyTrainer : IDisposable
     public Action<OffPolicySummary>? OnReport { get; init; }
 
     /// <summary>
-    /// The run's control point at each round's boundary (Plan 27, R11), or null for none: a launcher's control file, as
+    /// The run's control point at each round's boundary, or null for none: a launcher's control file, as
     /// <see cref="RunSteerings.For"/> gives it for a run in one process. The boundary before a round is its step: the
     /// environment steps done before it.
     /// </summary>

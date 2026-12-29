@@ -1,16 +1,16 @@
-"""The outside reference for data-parallel training (plan 23, phase C0).
+"""The outside reference for data-parallel training.
 
     python -m venv ddp && ddp/bin/pip install torch transformers tokenizers safetensors numpy jinja2
     ddp/bin/python tools/cluster/make_tiny_ddp.py tests/Idrak.Tests/data/cluster
 
-Nothing is downloaded and nothing under tests/Idrak.Tests/data/pretrain/ is written: the script reads plan 19's tiny model
+Nothing is downloaded and nothing under tests/Idrak.Tests/data/pretrain/ is written: the script reads the tiny pretraining model
 (pretrain/tiny-llama/) and token file (pretrain/tokens.bin) and trains on the first eight 32-token windows (window i is
 ids [32i, 32i + 33)), every parameter trained, the loss the mean token cross entropy over every position. It writes:
 
 - ddp/: PyTorch DistributedDataParallel, gloo backend, two CPU processes on 127.0.0.1, rank r taking windows r, r+2, r+4,
   r+6; per rank per step the rank's own loss and the two ranks' mean; three steps of plain SGD at 0.2 (the averaged
   gradients every rank holds after step 1's backward, before the update, and the weights after step 3), of AdamW and of
-  plan 19's AdamW with the bias corrections folded into the step size (the weights and the moments after step 3);
+  the pretraining fixture's AdamW with the bias corrections folded into the step size (the weights and the moments after step 3);
 - single/: the same three steps in one process on all eight windows at once (batch 8); the script asserts single/ and
   ddp/ agree within 1e-5 (losses, gradients, weights, moments) and prints the largest differences;
 - bf16/: the SGD run of ddp/ again with each rank's gradients rounded to bfloat16 before the all-reduce and the sum done
@@ -206,7 +206,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out")
     parser.add_argument("--pretrain", default=os.path.join(HERE, "..", "..", "tests", "Idrak.Tests", "data", "pretrain"),
-                        help="plan 19's fixture folder (read only): tiny-llama/ and tokens.bin")
+                        help="the pretraining fixture folder (read only): tiny-llama/ and tokens.bin")
     args = parser.parse_args()
     import torch
     import torch.multiprocessing as mp
@@ -218,7 +218,7 @@ def main():
     model_dir = os.path.join(pretrain, "tiny-llama")
     tokens_path = os.path.join(pretrain, "tokens.bin")
     out = os.path.abspath(args.out)
-    assert os.path.commonpath([out, pretrain]) != pretrain, "the output must not be inside plan 19's fixture"
+    assert os.path.commonpath([out, pretrain]) != pretrain, "the output must not be inside the pretraining fixture"
     readme = os.path.join(out, "README.md")
     kept = open(readme, encoding="utf-8").read() if os.path.exists(readme) else None   # written by hand, kept
     if os.path.exists(out):
@@ -277,7 +277,7 @@ def main():
         "loss": "mean cross entropy over every position of every window (targets: the next token)",
         "sgd": {"learning_rate": SGD_RATE, "momentum": 0.0, "weight_decay": 0.0, "max_gradient_norm": 0.0},
         "adamw": {**{k: (list(v) if isinstance(v, tuple) else v) for k, v in ADAMW.items()}, "max_gradient_norm": 0.0},
-        "adamw_folded": "AdamW with the bias corrections folded into the step size, as Idrak computes it (plan 19)",
+        "adamw_folded": "AdamW with the bias corrections folded into the step size, as Idrak computes it",
     }
     files = {"sgd": {"grads_step1": "grads-step1.safetensors", "weights_after": f"weights-step{STEPS}.safetensors"},
              "adamw": {"weights_after": f"adamw/weights-step{STEPS}.safetensors",

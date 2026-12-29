@@ -17,7 +17,7 @@ using Idrak.Text.Abstractions;
 using Idrak.Text.Retrieval;
 using Idrak.Text.Retrieval.Abstractions;
 
-// Plan 26, phase P2: the generic components moved into the library (G1-G7), each with what it replaced proven unchanged:
+// The generic components moved into the library (G1-G7), each with what it replaced proven unchanged:
 // the renaming store (the vision and voice plug-ins' copies), the timings probe (the chat sample's recorder), whole code
 // points in CharTokenizer (GPT training's rune tokenizer), the progress reporters (the tool's line, the OCR samples'),
 // the keyword indexes (the re-ranker's BM25), the network recipes (the GPT samples' network) and finite JSON numbers.

@@ -7,7 +7,7 @@ using Idrak.Abstraction.Reinforcement;
 using Idrak.Abstraction.Testing;
 using Idrak.Reinforcement;
 
-// Plan 27, phase R2: Idrak.Reinforcement, the general part: the advantage estimators and policy losses (their contract
+// Idrak.Reinforcement, the general part: the advantage estimators and policy losses (their contract
 // suites and direct computations on fixed inputs), the module policy, the rollout collector and the trainer, on fakes
 // written here (not shipped): a two-armed bandit, a short corridor and a box with a rewarded point.
 internal abstract partial class DesktopTests : Tests

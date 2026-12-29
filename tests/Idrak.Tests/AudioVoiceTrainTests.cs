@@ -9,7 +9,7 @@ using Idrak.Cli;
 using Idrak.Models;
 using Idrak.Audio.Plugins.Vits;
 
-// Plan 21, phase S9 route C: a voice trained on a person's recordings by fine-tuning a VITS checkpoint against
+// A voice trained on a person's recordings by fine-tuning a VITS checkpoint against
 // discriminators (AdversarialSynthesisTrainer, the VITS plug-in's training, the "checkpoint" voice kind and idrak voice
 // train). The fixture comes from tools/audio/make_tiny_audio.py --sections vits-train (vits-train/: a tiny VitsModel with
 // a weight-normed decoder and tiny weight-normed discriminators in torch, VITS's step on two utterances with its draws

@@ -107,7 +107,7 @@ internal sealed class TrainCommand : Command
 
     public override int Run(CommandContext context)
     {
-        using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster (plan 23, C8)
+        using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster
         string specPath = context.Argument(0, "SPEC.json (the network, as the builder's JSON) or MODEL (an image model to fine-tune)");
         bool checkpoint = ImageModelFiles.IsCheckpoint(specPath);
         if (!checkpoint && !File.Exists(specPath))
@@ -295,7 +295,7 @@ internal sealed class ResumeCommand : Command
 
     public override int Run(CommandContext context)
     {
-        using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster (plan 23, C8)
+        using var cluster = ClusterJoin.Join(context, ownsRank: false);   // --cluster FILE: one rank of a real cluster
         var run = RunLog.Find(context, context.Argument(0, "RUN (a run folder or a name from idrak runs list)"));
         if (run.Folder is null || run.Settings is null)
         {
@@ -320,7 +320,7 @@ internal sealed class ResumeCommand : Command
 
         string checkpoint = Path.Combine(run.Folder, "last.ikw");
 
-        // A cluster run a dashboard stopped (plan 23, C8b): its last stop's checkpoint, newer than the last epoch's weights, goes
+        // A cluster run a dashboard stopped: its last stop's checkpoint, newer than the last epoch's weights, goes
         // on from the step it stopped at, the run's own epochs and seed.
         var stop = Directory.GetDirectories(run.Folder, "checkpoint-*").Select(d => Path.Combine(d, "train-state.json")).Where(File.Exists)
             .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
@@ -497,7 +497,7 @@ internal sealed class RunsShowCommand : Command
             }
         }
 
-        // A cluster run (plan 23, C8): the share of each step spent waiting on the network.
+        // A cluster run: the share of each step spent waiting on the network.
         var shares = run.Network.Where(n => n.Share is not null).ToList();
         if (shares.Count > 0)
         {

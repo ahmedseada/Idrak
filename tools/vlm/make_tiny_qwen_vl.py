@@ -1,4 +1,4 @@
-"""Tiny random Qwen2.5-VL and Qwen2-VL checkpoints and transformers' outputs for them (plan 16, step 0).
+"""Tiny random Qwen2.5-VL and Qwen2-VL checkpoints and transformers' outputs for them.
 
     python -m venv vlm && vlm/bin/pip install torch torchvision transformers tokenizers safetensors pillow numpy jinja2
     vlm/bin/python tools/vlm/make_tiny_qwen_vl.py tests/Idrak.Tests/data/vlm-qwen

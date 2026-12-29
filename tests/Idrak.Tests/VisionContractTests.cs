@@ -10,7 +10,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Generation;
 
-// Plan 11, "Vision contracts (families are applications)": the library registers no vision family. Gemma 3's is a
+// Families are applications: the library registers no vision family. Gemma 3's is a
 // registration from outside it (Idrak.Vision.Plugins), registered by the tests that use it; without it a Gemma 3
 // vision checkpoint is refused, naming the registry.
 internal abstract partial class DesktopTests : Tests

@@ -5,7 +5,7 @@ using Idrak.Abstraction.Devices.Cpu;
 
 namespace Idrak.Abstraction.Devices;
 
-// Tensor layouts (plan 37, V0, V1 and V1b): the copy that makes a strided view contiguous, and the operations that read
+// Tensor layouts: the copy that makes a strided view contiguous, and the operations that read
 // views where they are (the matrix product and the tiled attention, forward and backward). A device that reads strided
 // storage says so in its capabilities (BackendCapabilities.StridedInputs); tensors on it are views, the operations it lists
 // read them through their layouts, and the copy runs once where something else reads a view's storage directly.
@@ -25,7 +25,7 @@ public abstract partial class Backend
     }
 
     /// <summary>
-    /// <see cref="BatchedMatMul"/> with each operand read through its layout (plan 37, V1b): the elements of
+    /// <see cref="BatchedMatMul"/> with each operand read through its layout: the elements of
     /// <paramref name="a"/> [batch, m, k] (stored [batch, k, m] when <paramref name="transA"/>) are those of
     /// <paramref name="aLayout"/> over <paramref name="a"/> in its row-major order, and the same for b; a view is read as it
     /// is, with no contiguous copy made first. The results are <see cref="BatchedMatMul"/>'s on the operands' elements, bit
@@ -40,7 +40,7 @@ public abstract partial class Backend
     }
 
     /// <summary>
-    /// <see cref="AttentionTiled"/> with q, keys and values read through their layouts (plan 37, V1b): row r of q
+    /// <see cref="AttentionTiled"/> with q, keys and values read through their layouts: row r of q
     /// [heads, rowsPerHead, dim] is the r-th run of dim elements of <paramref name="qLayout"/> over <paramref name="q"/> in
     /// its row-major order (heads split from a projection and permuted, read where they are), and the same for keys and
     /// values [heads, capacity, dim]; y is contiguous. Each layout holds its rows one after another

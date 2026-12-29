@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Idrak.Maui.Tests;
 
-// The planned features (plan 34's labs not built yet): registered by their real names and places, opened on the one
+// The planned features: registered by their real names and places, opened on the one
 // placeholder page, replaced by a ready feature in the same place, and the "planned" mark in both themes.
 internal static partial class MauiTests
 {

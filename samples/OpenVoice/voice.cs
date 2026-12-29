@@ -5,7 +5,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 //
-// voice.cs: install a person's voice and speak with it (plan 21, S9 route B). The command line does the same now and is
+// voice.cs: install a person's voice and speak with it. The command line does the same now and is
 // the way to use it: `idrak voice add|list|show|remove|export|import` and `idrak speak MODEL TEXT --voice NAME` (the
 // OpenVoice and VITS families of Idrak.Audio.Plugins are built in; idrak help audio). This script stays as the prototype
 // they match, an app on the plug-in package.

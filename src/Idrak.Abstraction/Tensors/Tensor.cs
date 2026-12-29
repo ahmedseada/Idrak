@@ -37,14 +37,14 @@ public sealed partial class Tensor : IDisposable
         _shape = shape;
         _storage = storage;
         Device = device;
-        Size = checked((int)storage.ElementCount);                         // elements of its type (plan 37, T0)
+        Size = checked((int)storage.ElementCount);                         // elements of its type
         if (track)
         {
             TensorScope.Track(this);
         }
     }
 
-    // A view (plan 37, V1): `layout` over `storage` (another tensor's, referenced once more by the caller), its values read
+    // A view: `layout` over `storage` (another tensor's, referenced once more by the caller), its values read
     // through the layout until something takes its storage directly (Materialize). `shape` is the layout's own, or (a
     // reshape strides cannot express) another of as many elements, read in the layout's row-major order.
     private Tensor(TensorLayout layout, int[] shape, Storage storage, Device device)
@@ -74,7 +74,7 @@ public sealed partial class Tensor : IDisposable
     private int _versionOffset;
 
     /// <summary>
-    /// Where the elements sit in <see cref="Storage"/> (plan 37, V0): contiguous from element 0 for every tensor but a view
+    /// Where the elements sit in <see cref="Storage"/>: contiguous from element 0 for every tensor but a view
     /// not copied yet, whose elements sit in another tensor's storage along its strides (see <see cref="IsView"/>). The
     /// elements in row-major order of <see cref="Shape"/> are those of the layout in its row-major order; its shape is
     /// <see cref="Shape"/> but for a reshape of a view that strides do not express (<see cref="TensorLayout.Reshape"/>),
@@ -284,7 +284,7 @@ public sealed partial class Tensor : IDisposable
     public int Size { get; }
 
     /// <summary>
-    /// What the elements are (plan 37, T0): float32 for every tensor an operation makes; int32 or int64 for index tensors
+    /// What the elements are: float32 for every tensor an operation makes; int32 or int64 for index tensors
     /// (<see cref="Indices(ReadOnlySpan{int}, Device)"/>, a top-k's indices, a sampler's ids), which the operations that
     /// take indices read. Float operations read float32 tensors; <see cref="ToArray"/> gives any type's values as floats.
     /// </summary>
@@ -490,7 +490,7 @@ public sealed partial class Tensor : IDisposable
     }
 
     /// <summary>
-    /// <see cref="Empty(ReadOnlySpan{int}, Device, bool, bool)"/> of elements of <paramref name="type"/> (plan 37, T0): the
+    /// <see cref="Empty(ReadOnlySpan{int}, Device, bool, bool)"/> of elements of <paramref name="type"/>: the
     /// storage holds them in its words (<see cref="Backend.Allocate(ElementType, int, bool)"/>).
     /// </summary>
     public static Tensor Empty(ReadOnlySpan<int> shape, Device device, ElementType type, bool zeroed = false, bool track = true)
@@ -502,7 +502,7 @@ public sealed partial class Tensor : IDisposable
     }
 
     // A tensor of `shape` over `storage`, which it takes (its one reference), made by the device outside Allocate (a file's
-    // mapping, plan 37 W3: IMappedStorageBackend.MapStorage); not tracked by a scope.
+    // mapping: IMappedStorageBackend.MapStorage); not tracked by a scope.
     internal static Tensor OverStorage(Storage storage, ReadOnlySpan<int> shape, Device device)
     {
         if (storage.ElementCount != ElementCount(shape))
@@ -534,7 +534,7 @@ public sealed partial class Tensor : IDisposable
         ThrowIfDisposed();
         if (!IsFloat32)
         {
-            return Widened(0, Size);                                       // another type's values as floats (plan 37, T0)
+            return Widened(0, Size);                                       // another type's values as floats
         }
 
         var result = GC.AllocateUninitializedArray<float>(Size);
@@ -768,7 +768,7 @@ public sealed partial class Tensor : IDisposable
         var storage = _storage;
         if (!_pending && HasLiveViews(storage, null))
         {
-            storage.DropWhenUnviewed = true;                             // views read them still: dropped after the last (plan 37, V1b)
+            storage.DropWhenUnviewed = true;                             // views read them still: dropped after the last
             return;
         }
 

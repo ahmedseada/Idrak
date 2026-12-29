@@ -11,7 +11,7 @@ namespace Idrak.Networking.Abstractions;
 internal readonly record struct Inbound(byte[] Buffer, int Length);
 
 /// <summary>
-/// What every real transport here shares (plan 23, phase C5): messages travel as <see cref="WireFormat"/> frames (a
+/// What every real transport here shares: messages travel as <see cref="WireFormat"/> frames (a
 /// 36-byte header, then the payload) over a carrier of the transport's own (a socket, a shared-memory ring, a call inside
 /// the process); a reader per carrier drains what arrives into one queue per sending rank and tag, so a send never waits
 /// on a peer that is itself sending (every rank's reader keeps taking), and a receive takes the oldest message of its
@@ -468,7 +468,7 @@ internal abstract class FramedTransport : ITransport
     }
 
     /// <summary>
-    /// One peer's and tag's received messages, oldest first (plan 23, C8b). A receive that waits blocks on the queue's own
+    /// One peer's and tag's received messages, oldest first. A receive that waits blocks on the queue's own
     /// monitor and the reader that queues a message wakes it directly (<see cref="ClusterOptions.DirectWake"/>); turned off,
     /// the waiter is woken as a channel wakes it, through a continuation the thread pool runs (C5's path, kept to measure
     /// against). An awaited receive awaits a task either way. Completed (the peer gone, the transport closed), it still

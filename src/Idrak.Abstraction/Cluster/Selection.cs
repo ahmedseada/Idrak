@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// Picks the transport for each pair of ranks from those available between them (plan 23). The choice is published as
+/// Picks the transport for each pair of ranks from those available between them. The choice is published as
 /// <c>TransportChosen</c> once per pair; <see cref="ClusterOptions.Transport"/> forces one.
 /// </summary>
 public interface ITransportSelector
@@ -68,7 +68,7 @@ public static class TransportSelectors
 }
 
 /// <summary>
-/// The transport joining each pair of ranks of a group (plan 23, phase C3), made once when the group starts: every
+/// The transport joining each pair of ranks of a group, made once when the group starts: every
 /// registered transport says whether it can join the pair here (<see cref="ITransportProvider.Availability"/>), and the
 /// selector <see cref="ClusterOptions.Selector"/> names picks among them, so different pairs may use different pipes (peer
 /// copies inside a machine, TCP between machines). A transport <see cref="ClusterOptions.Transport"/> forces wins over the

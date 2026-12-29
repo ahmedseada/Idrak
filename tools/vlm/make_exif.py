@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Ahmed Seada
 # Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
-"""EXIF orientation fixtures for plan 11, phase 7 (the command line turns images upright as transformers' load_image does).
+"""EXIF orientation fixtures (the command line turns images upright as transformers' load_image does).
 
 Writes into the given folder (tests/Idrak.Tests/data/vlm/exif):
   exif-N.jpg       a 7 x 5 colour image as a JPEG whose EXIF orientation (tag 0x0112) is N, for N = 1 to 8

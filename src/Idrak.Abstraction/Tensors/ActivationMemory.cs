@@ -113,7 +113,7 @@ public static class ActivationMemory
             }
 
             // The memory each holds as it is (comparing through Storage would copy a view to its own first). A kept view
-            // (plan 37) of these values defers their release until it no longer reads them (DropValue); a kept reshape
+            //  of these values defers their release until it no longer reads them (DropValue); a kept reshape
             // shares them for good.
             bool shared = false;
             foreach (var needed in kept)

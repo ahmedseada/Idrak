@@ -1,4 +1,4 @@
-"""Makes the Arabic font fixtures of the "shaping:" tests (plan 18): real fonts with large layout tables.
+"""Makes the Arabic font fixtures of the "shaping:" tests: real fonts with large layout tables.
 
     python -I tools/fonts/make_arabic_font_references.py FOLDER
 

@@ -8,7 +8,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text.Plugins.Gemma;
 using Idrak.Vision.Plugins.Gemma;
 
-// Plan 26, P6: the Gemma family is Idrak.Text.Plugins' (Gemma, Gemma 2, Gemma 3 and the text decoder of Gemma 3 with
+// The Gemma family is Idrak.Text.Plugins' (Gemma, Gemma 2, Gemma 3 and the text decoder of Gemma 3 with
 // images) and its vision part Idrak.Vision.Plugins'; the library keeps none of it. The family's outputs are checked by
 // the groups that always checked them (pretrained:, decoder:, vision contracts, ...), which register the plug-ins.
 internal abstract partial class Tests

@@ -11,7 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Idrak.Maui.Tests;
 
-// A desktop's keyboard and mouse (plan 34, phase W): what the keys and the wheel do, through the shared paths the Windows
+// A desktop's keyboard and mouse: what the keys and the wheel do, through the shared paths the Windows
 // handlers call (DesktopKeys.Press, ZoomView.ZoomByWheel, AppHostPage.CloseTopSheet), and the hover states of the styles.
 // The WinUI handlers themselves (Platforms/Windows) build and run only on Windows.
 internal static partial class MauiTests

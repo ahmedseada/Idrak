@@ -6,7 +6,7 @@ using Idrak.Abstraction.Devices;
 namespace Idrak.Abstraction.Operations;
 
 /// <summary>
-/// An operation of the device contract (plan 9): its name, its index in each device's kernel slots, the delegate type its
+/// An operation of the device contract: its name, its index in each device's kernel slots, the delegate type its
 /// kernels have and what runs when a device has no kernel for it. The library's operations are in <see cref="Ops"/>,
 /// generated from <see cref="Backend"/> by tools/operations/generate.py, with their delegates in
 /// <see cref="OperationKernels"/>; a plug-in declares its own with <see cref="PluginOperations.Register"/> (a
@@ -51,7 +51,7 @@ public class Operation
     public KernelSource Fallback { get; }
 
     /// <summary>
-    /// The parameters holding indices, token ids or offsets (plan 37, T1), by name: storages of the device's index type
+    /// The parameters holding indices, token ids or offsets, by name: storages of the device's index type
     /// (<see cref="Devices.BackendCapabilities.IndexType"/>), converted by the dispatcher when they are another. Empty for
     /// an operation that takes none.
     /// </summary>

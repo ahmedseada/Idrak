@@ -17,7 +17,7 @@ using Idrak.Text.Reinforcement;
 using Idrak.Training;
 using Idrak.Training.Abstractions;
 
-// Plan 27, R7: the ranks agree on a stop. A cancellation raised on one rank (between steps, inside a step, during a rollout,
+// The ranks agree on a stop. A cancellation raised on one rank (between steps, inside a step, during a rollout,
 // on a slow rank) ends every rank at the same step boundary, with no rank left in a collective; rank 0 writes one checkpoint
 // and a run resumed from it ends as the uninterrupted one. Every run is an in-process cluster carved from the device under
 // test (the "shared" agreement by default, "all-reduce" forced where it is the one under test), each awaited far within the

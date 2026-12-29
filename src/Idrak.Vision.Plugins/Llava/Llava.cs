@@ -11,7 +11,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Vision.Plugins.Llava;
 
 /// <summary>
-/// LLaVA (<c>LlavaForConditionalGeneration</c>) as a plug-in on the library's public API only (plan 11, "Vision
+/// LLaVA (<c>LlavaForConditionalGeneration</c>) as a plug-in on the library's public API only ("Vision
 /// contracts": the second family, proving the contracts general): a CLIP vision tower with a class token and quick-GELU
 /// layers, the hidden states of <c>vision_feature_layer</c> (one layer or several, concatenated) with
 /// <c>vision_feature_select_strategy</c> ("default" drops the class token), a two-layer MLP projector, a Llama-style text

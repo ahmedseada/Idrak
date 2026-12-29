@@ -16,7 +16,7 @@ namespace Idrak.Layers;
 /// is added, scaled by sigmoid of a gate ("shared_gate", [dim, 1]) when there is one (Qwen2-MoE).
 /// <para>
 /// At inference (no gradients recorded), on a device that runs the routing operations itself (<see cref="Backend.RoutesExperts"/>:
-/// the CPU and Vulkan, plan 37 R0), with float32 gated experts and no forward hooks, the routing stays where it is:
+/// the CPU and Vulkan), with float32 gated experts and no forward hooks, the routing stays where it is:
 /// <see cref="Backend.RouteTopK"/> writes each token's weights and the rows grouped by expert, and
 /// <see cref="Backend.ExpertGatedPair"/> and <see cref="Backend.ExpertMatMul"/> run every expert over its rows as their
 /// offsets say (nothing is read back to the host, so a decoding step through it is recorded and replayed). With
@@ -28,7 +28,7 @@ namespace Idrak.Layers;
 /// step through the host routing fails cleanly and the step runs as it is on every replay.
 /// </para>
 /// <para>
-/// The indices the routing writes are in the device's index type (int32 on the CPU and Vulkan, plan 37 T1).
+/// The indices the routing writes are in the device's index type (int32 on the CPU and Vulkan).
 /// </para>
 /// </summary>
 public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
@@ -117,14 +117,14 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     private readonly FeedForward[] _experts;
 
     /// <summary>
-    /// The experts' placement apart (plan 37, R1, <see cref="ExpertPlacements"/>): at most <see cref="ExpertCache.Capacity"/>
+    /// The experts' placement apart (<see cref="ExpertPlacements"/>): at most <see cref="ExpertCache.Capacity"/>
     /// of them on the device, the rest in system memory (or not read yet); null while every expert stays where it was
     /// made (resident).
     /// </summary>
     public ExpertCache? Cache { get; private set; }
 
     /// <summary>
-    /// Places the experts apart (plan 37, R1): at most <paramref name="deviceExperts"/> of them on
+    /// Places the experts apart: at most <paramref name="deviceExperts"/> of them on
     /// <paramref name="device"/>, the rest on <paramref name="host"/> (system memory, the CPU when null).
     /// <para>
     /// Every expert moves to the host now. During inference the router's picks copy the experts in (the least picked one
@@ -283,7 +283,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
 
         if (expertKernels)
         {
-            // The host's routing, uploaded and run through the same expert operations as the device's (plan 37, R0).
+            // The host's routing, uploaded and run through the same expert operations as the device's.
             return RouteThroughKernels(input, x, probabilities, (choices, weights));
         }
 
@@ -303,7 +303,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         }
 
         var cursor = (int[])starts.Clone();
-        var tokenOfRow = new int[tokens * k];                                         // indices as integers (plan 37, T1)
+        var tokenOfRow = new int[tokens * k];                                         // indices as integers
         var slotRow = new int[tokens * k];
         bool inOrder = true;
         for (int slot = 0; slot < choices.Length; slot++)
@@ -427,7 +427,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         else
         {
             weights = Tensor.Empty([tokens, 1, k], device, track: false);
-            var indexType = backend.IndexTypeOf(Ops.RouteTopK);                   // what the routing writes (plan 37, T1)
+            var indexType = backend.IndexTypeOf(Ops.RouteTopK);                   // what the routing writes
             offsets = Tensor.Empty([experts + 1], device, indexType, track: false);
             tokenOfRow = Tensor.Empty([slots], device, indexType, track: false);
             slotRow = Tensor.Empty([slots], device, indexType, track: false);
@@ -636,7 +636,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     /// <summary>
     /// Whether an inference pass on <paramref name="backend"/> reads the routing back to the host: not where the device
     /// runs the routing operations (<see cref="Backend.RoutesExperts"/>) on these experts and <see cref="RoutesOnDevice"/>
-    /// is on (plan 37, R0), so a decoding step through it is recorded and replayed there.
+    /// is on, so a decoding step through it is recorded and replayed there.
     /// </summary>
     public bool RoundTrips(Backend backend)
     {

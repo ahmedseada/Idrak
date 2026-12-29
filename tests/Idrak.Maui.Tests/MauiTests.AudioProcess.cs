@@ -11,7 +11,7 @@ using Microsoft.Maui.Dispatching;
 
 namespace Idrak.Maui.Tests;
 
-// The Audio process lab (plan 34, M6) on the CPU: a capture registered in AudioCaptures feeding a generated tone, a
+// The Audio process lab on the CPU: a capture registered in AudioCaptures feeding a generated tone, a
 // playback registered in AudioPlaybacks recording what it is given, a WAV made here; the results against the library's own
 // pipeline on the same sound (rule 71).
 internal static partial class MauiTests

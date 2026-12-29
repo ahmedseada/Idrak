@@ -13,7 +13,7 @@ using Idrak.Reinforcement.Abstractions;
 namespace Idrak.Cli.Commands.Train;
 
 /// <summary>
-/// <c>idrak reinforce --env cartpole</c> (Plan 27, R9): reinforcement learning in an environment whose observations are
+/// <c>idrak reinforce --env cartpole</c>: reinforcement learning in an environment whose observations are
 /// numbers (the classic plug-in's bandit, cartpole, pendulum, mountain-car, or any registered kind of float observations),
 /// with no model to load. On-policy (<c>--algorithm reinforce|ppo|grpo</c>, a <c>PolicyLosses</c> name) the library's
 /// <see cref="ReinforcementTrainer{TObservation, TAction}"/> trains a <see cref="ModulePolicy{TAction}"/> that

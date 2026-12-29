@@ -6,7 +6,7 @@ using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.Vits;
 
-// Plan 21, S9 route A: a multi-speaker VITS checkpoint (VCTK's shape) speaks each recorded speaker by its embedding,
+// A multi-speaker VITS checkpoint (VCTK's shape) speaks each recorded speaker by its embedding,
 // against transformers' VitsModel on tiny-vits-speakers/ (the stochastic duration predictor) and tiny-vits-speakers-det/
 // (the deterministic one), from tools/audio/make_tiny_audio.py --sections vits-speakers.
 internal abstract partial class DesktopTests : Tests

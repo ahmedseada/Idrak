@@ -4,7 +4,7 @@
 namespace Idrak.Cluster;
 
 /// <summary>
-/// The simulated network time of each rank (plan 23): a transfer from rank A to rank B over link L starts when A sends it
+/// The simulated network time of each rank: a transfer from rank A to rank B over link L starts when A sends it
 /// or when the A-to-B direction of L is free, whichever is later, holds that direction for bytes / bandwidth, and arrives
 /// after the profile's latency and jitter; B's clock moves to the arrival when B receives it. A lost message is sent
 /// again after another latency. The clock counts network time only, so it is the same on every run of a seed: jitter and

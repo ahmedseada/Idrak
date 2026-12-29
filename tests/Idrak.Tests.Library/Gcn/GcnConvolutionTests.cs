@@ -8,7 +8,7 @@ using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
 // HIP's convolution, pooling, resampling, CTC and recurrent kernels in GCN (GcnKernels.Convolution, .Ctc, .Recurrent) and
-// the packed gated activation's gradient, each run by the GCN interpreter and proven against the CPU (plan 35, G5c). Every
+// the packed gated activation's gradient, each run by the GCN interpreter and proven against the CPU. Every
 // kernel is assembled for gfx90c, gfx906, gfx1030 and gfx1100 and run over small shapes that are multiples of nothing (strides, padding
 // above and below, dilation, 1-D images, upsampling and downsampling, odd hidden sizes, a hidden size past one block of
 // units), compared to the CPU backend within the device-against-CPU tolerance (OnBoth's, 1e-3 of max(1, |expected|)) or

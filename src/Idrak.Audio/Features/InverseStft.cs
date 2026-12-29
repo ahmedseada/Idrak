@@ -6,7 +6,7 @@ using System.Buffers;
 namespace Idrak.Audio;
 
 /// <summary>
-/// The complex transform and its inverse on the host (plan 21, S5: what Griffin-Lim iterates). <see cref="Inverse"/>
+/// The complex transform and its inverse on the host (what Griffin-Lim iterates). <see cref="Inverse"/>
 /// is <c>torch.istft</c>: each frame's one-sided spectrum back to its windowed samples, the frames overlap-added at
 /// their hops, the window-square envelope divided out, the centre padding trimmed. Frames run in parallel over blocks;
 /// the overlap-add runs in parallel over stretches of the output, each sample's sums through the frames in order, so

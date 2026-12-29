@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using Idrak.Abstraction.Operations;
 using Idrak.Abstraction.Testing;
 
-// Plan 10, W4.5: the kit's references for the operations the CPU has no kernel for (only devices with matrix units run
+// The kit's references for the operations the CPU has no kernel for (only devices with matrix units run
 // them), proved without such a device: kernels written here from the contracts, independently of the kit, registered
 // on the minimal device pass the check, and each made slightly wrong fails it under its own name.
 internal abstract partial class Tests

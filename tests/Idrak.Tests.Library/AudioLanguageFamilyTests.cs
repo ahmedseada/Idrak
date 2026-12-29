@@ -14,7 +14,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 
-// Plan 21, phase S6: the IdrakAudio plug-in's audio-language model, against tools/audio/make_tiny_audio.py --sections
+// The IdrakAudio plug-in's audio-language model, against tools/audio/make_tiny_audio.py --sections
 // audio-language (audio-language/: a Llama decoder with the IdrakAudio encoder and projector in torch, three
 // conversations with sounds, the features, ids and soft-token blocks, joint and align steps' losses, gradients and weights).
 internal abstract partial class Tests

@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Idrak.Cluster;
 
 /// <summary>
-/// Devices carved from a physical one (plan 23): <c>sim:N</c>, each a separate backend of the physical device
+/// Devices carved from a physical one: <c>sim:N</c>, each a separate backend of the physical device
 /// (<see cref="Device.CreateSeparateBackend"/>) with its own memory pool and a hard cap, so out-of-memory, sharding and
 /// offloading are tested for real on one card. Several carved devices on one card share its compute, as ranks on one
 /// GPU would. A carved device is the type of its physical one (a CUDA card's are CUDA devices) and runs its kernels.

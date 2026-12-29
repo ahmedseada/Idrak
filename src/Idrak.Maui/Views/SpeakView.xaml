@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Speak (plan 34, phase R; the design's visual language for the Voice tab): the model and voice chips, the text box, the
+  Speak (the design's visual language for the Voice tab): the model and voice chips, the text box, the
   play button (stop while it speaks), the time to the first sound and the real-time factor, the pieces as they are made,
   the speech kept to play again, save and share. A wide window: the text and controls on the left, the measures and the
   pieces on the right. Theme keys only.

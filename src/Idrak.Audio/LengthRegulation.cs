@@ -4,8 +4,8 @@
 namespace Idrak.Audio;
 
 /// <summary>
-/// Length regulation: a text's per-label states repeated for each label's frames, so a decoder reads one row per frame
-/// (plan 21, S6). One gather of rows by indices made once on the host per batch (no per-frame work on the device); the
+/// Length regulation: a text's per-label states repeated for each label's frames, so a decoder reads one row per frame.
+/// One gather of rows by indices made once on the host per batch (no per-frame work on the device); the
 /// gather's gradient adds each frame's gradient back to its label's row, in frame order.
 /// </summary>
 public static class LengthRegulation

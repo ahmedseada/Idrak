@@ -1,4 +1,4 @@
-# Tokenizer training references (plan 24, phase T4)
+# Tokenizer training references
 
 Written by `tools/tokenizers/make_training_fixtures.py` (with the versions pinned in `tools/tokenizers/requirements.txt`;
 `manifest.json` records what ran), from `../tokenizers/corpus.txt` and `../pretrain/corpus.txt`, each line read as the

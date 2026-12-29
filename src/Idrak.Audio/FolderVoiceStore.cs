@@ -12,7 +12,7 @@ using Idrak.Models;
 namespace Idrak.Audio;
 
 /// <summary>
-/// The built-in voice store (plan 21, S9): one folder per voice under <see cref="Root"/>, named as the voice, holding
+/// The built-in voice store: one folder per voice under <see cref="Root"/>, named as the voice, holding
 /// voice.json, embedding.safetensors (an embedding voice), model/ (a checkpoint voice: the fine-tuned synthesizer) and
 /// clips/ (only when the clips were kept). A voice is
 /// written to a hidden folder first and moved into place, so a half-written voice is never listed.

@@ -13,7 +13,7 @@ using Idrak.Text.Abstractions;
 using Idrak.Vision;
 using Idrak.Vision.Abstractions;
 
-// Plan 26, phase P3: the generic components of the vision samples moved into the library (G8-G14), each proven against
+// The generic components of the vision samples moved into the library (G8-G14), each proven against
 // what it replaced: the image-block attention rule (IdrakVision's and Gemma 3's copies), pixel noise (the Arabic OCR
 // app's), line segmentation, text matching and the reading order (the Arabic OCR app's), and the line-recognition task of
 // the image model families (its predictor, its suite, idrak predict and idrak train).

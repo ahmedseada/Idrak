@@ -100,7 +100,7 @@ public sealed class LocalhostRank : IDisposable
 }
 
 /// <summary>
-/// Runs a cluster as one process per rank on this machine (plan 23, phase C5): the real transports between processes
+/// Runs a cluster as one process per rank on this machine: the real transports between processes
 /// (shared memory inside a node, TCP between nodes, chosen per pair), the throttle optionally pacing them to the topology's
 /// links (<see cref="SimulationOptions.Throttle"/>), so the code that runs is the code a real cluster runs. <see cref="Run"/>
 /// starts the processes (every rank of a topology: a localhost simulation; one node's ranks: that machine's part of a
@@ -375,7 +375,7 @@ public static class LocalhostCluster
 
     /// <summary>
     /// Joins this process to a cluster of <paramref name="topology"/> as one rank (<see cref="Join(ClusterOptions)"/> for a
-    /// topology given as an object: a hand-started process with a bare coordinator and world size, plan 23 C8, every rank on
+    /// topology given as an object: a hand-started process with a bare coordinator and world size, every rank on
     /// a node of its own); <paramref name="source"/> names it in messages.
     /// </summary>
     /// <exception cref="InvalidOperationException">No rank, or a rank, world size or node that contradicts the topology (the message names both).</exception>
@@ -421,7 +421,7 @@ public static class LocalhostCluster
                 transport = ThrottledTransport.Wrap(transport, context);
             }
 
-            // Each rank's memory, measured on its device and reported to every rank as the ranks join (plan 37, N2); a device
+            // Each rank's memory, measured on its device and reported to every rank as the ranks join; a device
             // that cannot say reports none, so no peer waits for it (its own work meets the error again).
             long? measured;
             try

@@ -15,7 +15,7 @@ using Idrak.Vision.Plugins.IdrakVision;
 using Idrak.Vision.Plugins.Llava;
 using Idrak.Vision.Plugins.Qwen;
 
-// Plan 26, phase P5: the vision families in Idrak.Vision.Plugins (Qwen-VL, LLaVA, IdrakVision, the CRNN line recognizer).
+// The vision families in Idrak.Vision.Plugins (Qwen-VL, LLaVA, IdrakVision, the CRNN line recognizer).
 // Each family's behaviour keeps its own groups (qwen vl:, vision contracts, vlm scratch:, ...); these check the plug-ins
 // and the CRNN family, which became an image model family of the line-recognition task here.
 internal abstract partial class Tests

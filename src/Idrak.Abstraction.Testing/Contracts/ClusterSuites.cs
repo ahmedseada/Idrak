@@ -86,7 +86,7 @@ internal static class RankThreads
 }
 
 /// <summary>
-/// The checks of a transport (<see cref="ITransport"/>, plan 23), on groups of 2 to 8 ranks connected afresh for each case:
+/// The checks of a transport (<see cref="ITransport"/>), on groups of 2 to 8 ranks connected afresh for each case:
 /// <list type="bullet">
 /// <item>each end reports its own rank and the world size;</item>
 /// <item>every message arrives whole, of every size from 0 bytes up, from every rank to every other, and messages from one
@@ -333,7 +333,7 @@ public sealed class TransportSuite : ContractSuite<TransportUnderTest>
 }
 
 /// <summary>
-/// The checks of a collective algorithm (<see cref="ICollectives"/>, plan 23), on groups of 2 to 8 ranks connected afresh
+/// The checks of a collective algorithm (<see cref="ICollectives"/>), on groups of 2 to 8 ranks connected afresh
 /// for each case, every operation in turn on buffers with guard values past the count:
 /// <list type="bullet">
 /// <item>each rank reports its rank and the world size;</item>
@@ -585,7 +585,7 @@ public sealed class CollectivesSuite : ContractSuite<CollectivesUnderTest>
 }
 
 /// <summary>
-/// The checks of a link profile (<see cref="ILinkProfile"/>, plan 23) on transfers of many sizes:
+/// The checks of a link profile (<see cref="ILinkProfile"/>) on transfers of many sizes:
 /// <list type="bullet">
 /// <item>its figures are in range;</item>
 /// <item>a transfer of no bytes takes the latency, plus at most the jitter;</item>
@@ -666,7 +666,7 @@ public sealed class LinkProfileSuite : ContractSuite<ILinkProfile>
 }
 
 /// <summary>
-/// The checks of a topology (<see cref="IClusterTopology"/>, plan 23):
+/// The checks of a topology (<see cref="IClusterTopology"/>):
 /// <list type="bullet">
 /// <item>the world size is the device count, and every rank is placed once, in file order;</item>
 /// <item>every pair of different ranks has a link, the same both ways, with figures in range; two ranks on one device of

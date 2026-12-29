@@ -13,7 +13,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 12, phase 6: speed and packing. Sequences with images packed into rows (each sequence its own key ranges by the
+// Speed and packing. Sequences with images packed into rows (each sequence its own key ranges by the
 // family's rule), the recordable image inputs of a graphed step (checked on the CPU without recording: the same pass from
 // fixed buffers), the tower trained in the step (gradients, checkpointing, saved and read back), a trained projector over
 // a bfloat16 tower (the tower keeps its precision), and a batch's images through the vision side in one pass.

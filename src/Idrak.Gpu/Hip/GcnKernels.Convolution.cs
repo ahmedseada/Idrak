@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's convolution, pooling and resampling kernels in GCN (plan 35, G5c), with CUDA's names and arguments
+// HIP's convolution, pooling and resampling kernels in GCN, with CUDA's names and arguments
 // (PtxKernels.Advanced.cs, .Convolution.cs, .Resampling.cs) and the CPU backend's results (CpuBackend.Advanced.cs,
 // .Vision.cs, .Resampling.cs) within the device-against-CPU tolerance, most of them bit for bit:
 // - the unfolded patches (im2col_f32) and their adjoint (col2im_f32), which the convolution's composed path runs with the
@@ -24,10 +24,10 @@ namespace Idrak.Gpu.Hip;
 // are the geometry's (each lane's element masked in or out), else lane by lane, a lane leaving as its range ends.
 // conv_dw_bwd_weight_f32 is RowWriter's: a block a weight (grid-stride), its threads over the positions, then the block's
 // fixed LDS tree. CUDA's atomic maxpool_bwd_f32 (dx[argmax[i]] += dy[i] without the windows) is chained and walked
-// instead (GcnKernels.Training.cs's maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32, plan 35 G6c): no atomics.
+// instead (GcnKernels.Training.cs's maxpool_bwd_chain_u32 and maxpool_bwd_walk_f32): no atomics.
 // - CUDA's tiled implicit products (conv_fwd_tile_f32, conv_bwd_input_tile_f32, conv_bwd_weight_tile_f32 and
-//   conv_split_reduce_f32; plan 35 G6c, ConvProduct below): a convolution that is not depthwise no longer unfolds its patches.
-//   CUDA's 64 × 64 blocked forms (conv_fwd_f32, conv_bwd_input_f32, conv_bwd_weight_f32; plan 35's HIP parity) too.
+//   conv_split_reduce_f32; ConvProduct below): a convolution that is not depthwise no longer unfolds its patches.
+//   CUDA's 64 × 64 blocked forms (conv_fwd_f32, conv_bwd_input_f32, conv_bwd_weight_f32) too.
 //
 // For --profile's labels and --bench-hip's rates (HipBackend.ConvolutionCost): each kernel, its arguments (pointers, then
 // 32-bit values, the float ones as their bits; PackArguments packs them), its unit, and its floating-point operations and
@@ -96,7 +96,7 @@ internal static partial class GcnKernels
         ConvSplitReduce(),
     ];
 
-    // ---- The implicit products (plan 35, G6c) ---------------------------------------------------------------------------
+    // ---- The implicit products ---------------------------------------------------------------------------
 
     /// <summary>The edge of an implicit product's tile (CUDA's ConvTileEdge): 16 × 16 outputs a block of 256, one a work-item.</summary>
     internal const int ConvTileEdge = 16;
@@ -121,7 +121,7 @@ internal static partial class GcnKernels
     //   "_tile" (16 × 16 tiles): work-item (tx, ty) owns output (row ty, column tx); A staged [row][term], B [term][column]
     //            (rows of 17 for the weight gradient, whose columns run along ty so consecutive work-items read consecutive
     //            positions).
-    //   blocked (64 × 64 tiles, plan 35's HIP parity): work-item (tx, ty) owns the 4 × 4 outputs (rows ty + 16i, columns
+    //   blocked (64 × 64 tiles): work-item (tx, ty) owns the 4 × 4 outputs (rows ty + 16i, columns
     //            tx + 16j); it stages four elements of each operand (rows ty + 16j of A at term tx, columns tx + 16j of B at
     //            term ty; the weight gradient's columns ty + 16j at term tx), A and B both [term][row or column] in rows of
     //            65 floats, so the stores along the sum and the reads along rows and columns fall in different banks.

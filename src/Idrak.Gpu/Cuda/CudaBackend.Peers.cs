@@ -6,7 +6,7 @@ using static Idrak.Gpu.Cuda.CudaDriver;
 
 namespace Idrak.Gpu.Cuda;
 
-// Copies between the devices of two ranks (plan 23, phase C5: the "nvlink" transport): device to device inside one card
+// Copies between the devices of two ranks (the "nvlink" transport): device to device inside one card
 // (two backends carved from it share its memory), a peer copy between two cards the driver lets reach each other (peer
 // access enabled once per pair, remembered), and through host memory otherwise (Backend.CopyTo's own path).
 internal sealed unsafe partial class CudaBackend : IPeerCopyBackend

@@ -6,7 +6,7 @@ using Idrak.Cli.Commands.Voices;
 namespace Idrak.Cli.Commands;
 
 /// <summary>
-/// The voice commands (plan 21, S9's command line): a person's voice installed by name from a few clips, with their
+/// The voice commands (S9's command line): a person's voice installed by name from a few clips, with their
 /// consent, and listed, shown, removed, exported and imported; <c>idrak speak --voice NAME</c> speaks with it.
 /// </summary>
 internal static class VoiceCommands

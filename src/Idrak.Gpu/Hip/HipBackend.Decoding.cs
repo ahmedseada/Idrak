@@ -30,7 +30,7 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
     /// <summary>
     /// The setting for how a split sum, and a fused decoding kernel's tail, are finished: <c>block</c> (the default, CUDA's
     /// form): the last block of the launch, counted by a completion counter, in the same launch (GcnKernels.Finish.cs);
-    /// <c>launch</c>: a second kernel, as before plan 35's G6b. Both add in the same order (rule 86); which is faster may
+    /// <c>launch</c>: a second kernel, as it was at first. Both add in the same order (rule 86); which is faster may
     /// depend on the device and the shape (a launch's cost against one block doing the tail), so both stay.
     /// </summary>
     internal const string FinishVariable = "IDRAK_HIP_FINISH";

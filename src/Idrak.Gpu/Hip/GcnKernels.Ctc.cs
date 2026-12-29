@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's connectionist temporal classification kernels in GCN (plan 35, G5c), CUDA's (PtxKernels.Ctc.cs) with its names,
+// HIP's connectionist temporal classification kernels in GCN, CUDA's (PtxKernels.Ctc.cs) with its names,
 // arguments and arithmetic: a block per sequence (grid-stride over the batch) runs α (and for the gradient β) over the
 // S = 2L + 1 extended states in log space, in float, the block's threads over the states in order (tid, tid + 256, …),
 // the block's fixed LDS tree (RowWriter.Reduce) between steps. The rows (stride `states`: the forward's 2 rows of α; the

@@ -6,7 +6,7 @@ using Idrak.Abstraction.Operations;
 namespace Idrak.Gpu;
 
 // Products and attention a run asks for in a reduced precision (MixedPrecision: bfloat16, float16, fp8) where the device
-// has no kernel of that type for the call run in float32: never in another reduced type in its place (plan 37: no fixed
+// has no kernel of that type for the call run in float32: never in another reduced type in its place (no fixed
 // fallback type; an fp8 run never takes the bfloat16 kernels), and never silently: each such call counts its operands as
 // converted from the asked type to float32 (ElementTypes.CountConversion: ElementTypes.Conversions, by operation, and the
 // ElementsConverted telemetry). A shape the reduced kernels do not serve in any precision (too few rows, say) is not

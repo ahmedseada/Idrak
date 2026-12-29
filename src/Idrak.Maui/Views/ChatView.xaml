@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Chat (plan 34, phase R; apps/Idrak.Mobile/Design/chat.html and t-chat.html): the model card (its state, format, device
+  Chat (apps/Idrak.Mobile/Design/chat.html and t-chat.html): the model card (its state, format, device
   and load time); the user's messages in the gradient; the answers full width with "Thought for", their Markdown (lists,
   bold, code with Copy), the meta row (tokens per second, tokens, first token, copy, ask again); the streaming answer with
   its caret, its live rate and Stop; suggestions while the chat is empty; the composer (+ opens Models, the microphone

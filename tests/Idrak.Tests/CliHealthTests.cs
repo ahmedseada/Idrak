@@ -166,7 +166,7 @@ internal abstract partial class DesktopTests : Tests
         var meanings = CommandTable.All.SelectMany(c => c.ShortForms.Select(p => (c.Name, p.Key, p.Value))).GroupBy(x => x.Key);
         foreach (var letter in meanings)
         {
-            // -n is "how many" (plans/done/idrak-cli.md: --search N, --repeat N, --rows N): one meaning, several option names.
+            // -n is "how many" (--search N, --repeat N, --rows N): one meaning, several option names.
             var longs = letter.Select(x => x.Value).Distinct().ToList();
             Check(longs.Count == 1 || letter.Key == "-n", $"{letter.Key} means {string.Join(" and ", longs)} ({string.Join(", ", letter.Select(x => x.Name))}).");
         }
@@ -555,7 +555,7 @@ internal abstract partial class DesktopTests : Tests
         var plugins = CliJson("plugins", "list", "-j");
         Check(plugins["weights"]!["names"]!.AsArray().Any(n => (string?)n == "int8") && plugins["devices"]!["names"]!.AsArray().Any(n => (string?)n == "cpu"), $"plugins list: {plugins}");
         Check(plugins["weights"]!["added"]!.AsArray().Count == 0, "plugins list: something added without --plugin");
-        // The generic components' registries (plan 26, P2 and P3) are listed with their built-ins.
+        // The generic components' registries are listed with their built-ins.
         foreach (var (key, name) in new[] { ("progress", "console"), ("keywordindexes", "bm25"), ("recipes", "gpt"), ("linesegmenters", "projection"),
                      ("textmatchers", "semi-global"), ("readingorders", "bidi"), ("readingorders", "runs") })
         {

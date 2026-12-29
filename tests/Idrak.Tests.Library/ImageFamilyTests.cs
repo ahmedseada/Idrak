@@ -13,7 +13,7 @@ using Idrak.Onnx;
 using Idrak.Vision;
 using Idrak.Vision.Abstractions;
 
-// Plan 13, step 6: image model families as plug-ins. The library registers no family and no decoder for an architecture;
+// Image model families as plug-ins. The library registers no family and no decoder for an architecture;
 // these tests register small families of their own (the outside plug-in tests register two checked against PyTorch).
 internal abstract partial class Tests
 {

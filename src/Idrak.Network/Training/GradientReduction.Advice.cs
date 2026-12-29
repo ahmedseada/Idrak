@@ -8,7 +8,7 @@ using Idrak.Networking.Compression;
 namespace Idrak.Networking.Training;
 
 /// <summary>
-/// The measurement behind the "cluster" setting advisor (plan 23, decision 4; <see cref="ClusterSettingAdvisor"/>). While
+/// The measurement behind the "cluster" setting advisor (<see cref="ClusterSettingAdvisor"/>). While
 /// it is on (<see cref="ClusterOptions.Suggest"/>, unset: while someone listens at <see cref="TelemetryLevel.Suggestions"/>)
 /// the reduction times its first warm steps (the first, cold step aside, rule 76; <see cref="ClusterOptions.SuggestSteps"/>
 /// of them): each step's time from one step's end to the next, with the wall time of its reduction replaced by the network

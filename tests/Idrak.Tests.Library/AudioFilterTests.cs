@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 31, P1: the filters as live audio processors (gain, dc, highpass and lowpass of any order, bandpass, notch, dehum,
+// The filters as live audio processors (gain, dc, highpass and lowpass of any order, bandpass, notch, dehum,
 // eq, lowshelf, highshelf, presence, preemphasis, mono, resample), each against scipy's samples (data/audio/filters,
 // written by tools/audio/make_audio_filters.py) and block by block against its whole-recording output.
 internal abstract partial class Tests

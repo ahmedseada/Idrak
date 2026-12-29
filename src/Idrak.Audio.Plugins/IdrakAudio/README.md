@@ -1,8 +1,8 @@
-# IdrakAudio: speech models made from scratch, as a plug-in (plan 21, S6)
+# IdrakAudio: speech models made from scratch, as a plug-in
 
-`Idrak.Audio.Plugins.IdrakAudio` (plan 26 moved it here from `samples/IdrakAudio`).
+`Idrak.Audio.Plugins.IdrakAudio` (moved here from `samples/IdrakAudio`).
 
-Idrak's own audio family (decision 1 of plan 21), registered in `SpeechFamilies` and `SpeechSynthesisFamilies` by
+Idrak's own audio family (decision 1 of), registered in `SpeechFamilies` and `SpeechSynthesisFamilies` by
 `IdrakAudioPlugin.Register()` (or `AudioPlugins.RegisterAll()`; the `idrak` tool registers it at startup). Built so far: the **"ctc"** and
 **"seq2seq"** tasks, speech recognizers trained from scratch with `SpeechTrainer` (src/Idrak.Audio) and the matching
 objective (`SpeechTrainingObjectives`: "ctc", "seq2seq"), the **"audio-language"** model (below), and the **"tts"**

@@ -28,7 +28,7 @@ public enum MatMulPrecision
 
     /// <summary>
     /// Operands rounded to IEEE 16-bit floats (scaled per row and column by powers of two, so their range is kept) and
-    /// multiplied on matrix units, sums kept in float32 (plan 37, T2: a run computing in float16): on Vulkan devices with
+    /// multiplied on matrix units, sums kept in float32 (a run computing in float16): on Vulkan devices with
     /// float16 cooperative matrices, where measured faster. Devices without float16 products (CUDA, whose tensor-core
     /// kernels take bfloat16, and the CPU) compute in float32.
     /// </summary>
@@ -38,7 +38,7 @@ public enum MatMulPrecision
 /// <summary>
 /// Chooses <see cref="MatMulPrecision"/> for matrix products: a scope on the current thread (a training step, a prompt's
 /// pass), else <see cref="Chosen"/> for the whole process (IDRAK_MATMUL, or an app), else a model's own: the precision of
-/// the element type its run computes in (plan 37, T2: <see cref="For"/>, which a loaded model's network applies through
+/// the element type its run computes in (<see cref="For"/>, which a loaded model's network applies through
 /// <see cref="Prefer"/>), else float32. This is how the run's element type reaches the products: bfloat16 or float16
 /// operands where the device computes them natively, float32 sums everywhere.
 /// </summary>
@@ -100,7 +100,7 @@ public static class MixedPrecision
         precision is { } p && t_current is null && Chosen is null ? Use(p) : null;
 
     /// <summary>
-    /// The precision of products for a run computing in <paramref name="type"/> (plan 37, T2): bfloat16 →
+    /// The precision of products for a run computing in <paramref name="type"/>: bfloat16 →
     /// <see cref="MatMulPrecision.BFloat16"/>, float16 → <see cref="MatMulPrecision.Float16"/>, fp8 →
     /// <see cref="MatMulPrecision.Float8"/>, any other float32. Where the device has no such products they run in float32.
     /// </summary>

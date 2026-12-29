@@ -19,7 +19,7 @@ public delegate void ElementDecoder(ReadOnlySpan<byte> source, Span<float> desti
 public delegate void ElementEncoder(ReadOnlySpan<float> source, Span<byte> destination);
 
 /// <summary>
-/// The scales of a block format (plan 37, T0): each block's <paramref name="PerBlock"/> scales of type
+/// The scales of a block format: each block's <paramref name="PerBlock"/> scales of type
 /// <paramref name="Type"/> (float16, float32, a 6-bit code, an 8-bit exponent), whether it has zero points (a minimum or
 /// an offset per block or sub-block), and how they sit in the block, for people.
 /// </summary>
@@ -30,7 +30,7 @@ public delegate void ElementEncoder(ReadOnlySpan<float> source, Span<byte> desti
 public sealed record BlockScales(string Type, int PerBlock, bool ZeroPoints, string? Layout = null);
 
 /// <summary>
-/// An element type (plan 37, T0): how a tensor's values are stored, as data a registry holds (<see cref="ElementTypes"/>),
+/// An element type: how a tensor's values are stored, as data a registry holds (<see cref="ElementTypes"/>),
 /// never a C# type parameter. A per-element type (float32, bfloat16, int32, int4, ...) has a block of one value; a block
 /// format (ggml's Q4_K, IQ2_XXS, MXFP4, a block-scaled FP8) stores <see cref="BlockSize"/> values in
 /// <see cref="BlockBits"/> bits with its <see cref="Scales"/>, so its bits per value may be fractional. Each entry carries
@@ -130,21 +130,21 @@ public sealed class ElementType : IKind
         ToFloat32 = ElementConversions.BoolToFloat32, FromFloat32 = ElementConversions.BoolFromFloat32,
     };
 
-    /// <summary>16-bit signed integer (plan 37, T2): audio's 16-bit samples kept as stored; storage and conversions only.</summary>
+    /// <summary>16-bit signed integer: audio's 16-bit samples kept as stored; storage and conversions only.</summary>
     public static readonly ElementType Int16 = new()
     {
         Name = "int16", Summary = "16-bit signed integer (audio's 16-bit samples kept as stored; storage and conversions only)", BlockBits = 16, IsSigned = true, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.Int16ToFloat32, FromFloat32 = ElementConversions.Int16FromFloat32,
     };
 
-    /// <summary>16-bit unsigned integer (plan 37, T2): token ids of vocabularies under 65,536 in datasets; storage and conversions only.</summary>
+    /// <summary>16-bit unsigned integer: token ids of vocabularies under 65,536 in datasets; storage and conversions only.</summary>
     public static readonly ElementType UInt16 = new()
     {
         Name = "uint16", Summary = "16-bit unsigned integer (token ids of vocabularies under 65,536, half of int32's memory; storage and conversions only)", BlockBits = 16, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt16ToFloat32, FromFloat32 = ElementConversions.UInt16FromFloat32,
     };
 
-    /// <summary>64-bit IEEE float (plan 37, T2): values kept for checks against a reference; storage and conversions only.</summary>
+    /// <summary>64-bit IEEE float: values kept for checks against a reference; storage and conversions only.</summary>
     public static readonly ElementType Float64 = new()
     {
         Name = "float64", Summary = "64-bit IEEE float (values kept for checks against a reference; storage and conversions only, narrowed to float32 rounded to nearest)",
@@ -152,21 +152,21 @@ public sealed class ElementType : IKind
         ToFloat32 = ElementConversions.Float64ToFloat32, FromFloat32 = ElementConversions.Float64FromFloat32,
     };
 
-    /// <summary>32-bit unsigned integer (plan 37, T3): ids and indices past int32's range in half of int64's memory.</summary>
+    /// <summary>32-bit unsigned integer: ids and indices past int32's range in half of int64's memory.</summary>
     public static readonly ElementType UInt32 = new()
     {
         Name = "uint32", Summary = "32-bit unsigned integer (ids and indices up to 4,294,967,295)", BlockBits = 32, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt32ToFloat32, FromFloat32 = ElementConversions.UInt32FromFloat32,
     };
 
-    /// <summary>64-bit unsigned integer (plan 37, T3).</summary>
+    /// <summary>64-bit unsigned integer.</summary>
     public static readonly ElementType UInt64 = new()
     {
         Name = "uint64", Summary = "64-bit unsigned integer", BlockBits = 64, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt64ToFloat32, FromFloat32 = ElementConversions.UInt64FromFloat32,
     };
 
-    /// <summary>2-bit unsigned integer, four a byte (the first in the low bits) (plan 37, T3).</summary>
+    /// <summary>2-bit unsigned integer, four a byte (the first in the low bits).</summary>
     public static readonly ElementType UInt2 = new()
     {
         Name = "uint2", Summary = "2-bit unsigned integer in [0, 3], four a byte, the first value in the lowest bits", BlockBits = 2, IsInteger = true, Kernels = [],
@@ -300,7 +300,7 @@ public sealed record ElementTypeChoice(ElementType Type, bool Picked, string? So
     public string? Device { get; init; }
 
     /// <summary>
-    /// What the device reported (plan 37, T2): the types it computes natively and why, "bfloat16, float8_e4m3, float32
+    /// What the device reported: the types it computes natively and why, "bfloat16, float8_e4m3, float32
     /// (compute capability 8.9: ...)"; null when the choice names no device.
     /// </summary>
     public string? Native { get; init; }
@@ -339,7 +339,7 @@ public sealed record ElementTypeChoice(ElementType Type, bool Picked, string? So
 /// registers, and the block formats the packages register (Idrak adds ggml's, from its GGUF types). The short names
 /// bf16, f16, fp16, half, f32, fp32, f64, fp64, double and fp8 find their types too. A name nobody registered is refused
 /// with "not registered". The type a run computes in on a device comes from a run's option (<c>--dtype</c>), else
-/// <see cref="EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else <see cref="Auto"/> (the default, plan 37 T2), which
+/// <see cref="EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else <see cref="Auto"/> (the default), which
 /// picks what the device computes natively as its backend reports it (<see cref="Devices.BackendCapabilities.NativeTypes"/>,
 /// measured at run time): bfloat16 where native, float16 where only it is, float32 otherwise; float32 selected keeps every
 /// result as before T2. The conversions the dispatcher makes for an operation whose kernel takes another type are counted
@@ -416,7 +416,7 @@ public static class ElementTypes
     /// <summary>Each registered type as "name: summary", one per line.</summary>
     public static string Describe() => Table.Describe();
 
-    /// <summary>The types a run may compute in (plan 37, T2), best first as <see cref="Auto"/> prefers them: bfloat16, float16, float32.</summary>
+    /// <summary>The types a run may compute in, best first as <see cref="Auto"/> prefers them: bfloat16, float16, float32.</summary>
     public static IReadOnlyList<ElementType> ComputeTypes { get; } = [ElementType.BFloat16, ElementType.Float16, ElementType.Float32];
 
     /// <summary>The values <see cref="Choose"/> accepts: auto and the <see cref="ComputeTypes"/> (with their short names, bf16, f16, fp32, ...).</summary>
@@ -600,7 +600,7 @@ public static class ElementTypes
 
     /// <summary>
     /// Counts one conversion <paramref name="backend"/> made for <paramref name="operation"/> because its kernel takes
-    /// another type than its operand's (plan 37, T0; the brief: never widened silently): <paramref name="elements"/>
+    /// another type than its operand's (the brief: never widened silently): <paramref name="elements"/>
     /// elements of <paramref name="from"/> converted to <paramref name="to"/>, in <see cref="Conversions"/>,
     /// <see cref="ConversionsByOperation"/> and the telemetry (<see cref="Diagnostics.ElementsConverted"/>), as the
     /// dispatcher counts its own. A backend whose kernel for a type is missing and that runs the operation through another

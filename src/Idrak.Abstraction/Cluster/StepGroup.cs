@@ -4,7 +4,7 @@
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// Collectives whose group of ranks can change from one training step to the next (plan 23, phase C4): a simulated
+/// Collectives whose group of ranks can change from one training step to the next: a simulated
 /// cluster's late joiner sits out its first steps while the others run them as a group of their own, and every rank sits
 /// out the steps after the one a replay stops at. Idrak.Cluster's in-process ranks implement it; the gradient
 /// synchronisations of Idrak.Network take part through <see cref="IGradientSync.BeginStep"/>, so a step's gradients are
@@ -36,7 +36,7 @@ public interface IStepGroup
 }
 
 /// <summary>
-/// Collectives that also reduce values the caller holds on the host (plan 23, phase C4): a gradient synchronisation's
+/// Collectives that also reduce values the caller holds on the host: a gradient synchronisation's
 /// buckets travel straight from its host buffer, from the thread that reduces them while the backward pass continues,
 /// with no device copy. Each method returns false when it cannot (collectives of a plug-in behind a simulated rank), and
 /// the caller goes through the device instead. The sums are those of <see cref="ICollectives.AllReduce"/>: the same
@@ -64,7 +64,7 @@ public interface IHostValueCollectives
 }
 
 /// <summary>
-/// Host-value collectives that also reduce and gather pieces of uneven length (plan 23, phase C6: a sharded run's gradient
+/// Host-value collectives that also reduce and gather pieces of uneven length (a sharded run's gradient
 /// buckets and weights, each rank's piece the values of the parameters it owns). Collectives without them are asked
 /// <c>is IShardedHostValueCollectives</c> once, and the caller goes through the device instead. Each method returns false
 /// when it cannot this time (collectives of a plug-in behind a simulated rank), as the methods of

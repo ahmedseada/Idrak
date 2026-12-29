@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace Idrak.Abstraction;
 
-// Typed tensors (plan 37, T0 and T1): index tensors in the device's index type, any registered type's tensor from its
+// Typed tensors: index tensors in the device's index type, any registered type's tensor from its
 // stored bytes, and their elements read back as integers, bytes or floats.
 public sealed partial class Tensor
 {
@@ -101,7 +101,7 @@ public sealed partial class Tensor
     }
 
     /// <summary>
-    /// A new tensor of the same shape on the same device holding these elements in <paramref name="type"/> (plan 37, T2):
+    /// A new tensor of the same shape on the same device holding these elements in <paramref name="type"/>:
     /// bfloat16 or float16 storage of a float32 tensor at half its memory, int16 or uint16 samples and token ids, float64
     /// values for a check, and back. Converted on the device by its own conversion (<c>Backend.ConvertElements</c>),
     /// rounded to nearest (ties to even) and saturated as the type's own conversion does; integers between float32, int32
@@ -188,7 +188,7 @@ public sealed partial class Tensor
 
     /// <summary>
     /// Overwrites this index tensor's elements in place with <paramref name="indices"/>, stored in its element type (a
-    /// sampler's history, a recordable pass's fixed row buffer; plan 37, T1 and T1b), as <see cref="Load"/> does for floats.
+    /// sampler's history, a recordable pass's fixed row buffer), as <see cref="Load"/> does for floats.
     /// </summary>
     /// <exception cref="ArgumentException">Not one index per element, or an index its type cannot hold exactly.</exception>
     public void LoadIndices(ReadOnlySpan<int> indices)
@@ -292,7 +292,7 @@ public sealed partial class Tensor
     }
 
     /// <summary>
-    /// The elements as <typeparamref name="T"/>, checked (plan 37, decision 6): <typeparamref name="T"/> must be this
+    /// The elements as <typeparamref name="T"/>, checked: <typeparamref name="T"/> must be this
     /// tensor's type's C# type (<see cref="ElementTypes.Of{T}"/>: <see cref="float"/> for float32, <see cref="ushort"/>
     /// for uint16, <see cref="Half"/> for float16, ...), else the read is refused naming both. Read where they lie when the
     /// storage is in the host's memory (the CPU: no copy; valid while the tensor lives and nothing writes it), else copied

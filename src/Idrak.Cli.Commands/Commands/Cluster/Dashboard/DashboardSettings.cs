@@ -7,7 +7,7 @@ using Idrak.Cli.Shared;
 
 namespace Idrak.Cli.Commands.Cluster;
 
-/// <summary>The dashboard's settings (plan 23, phase C9): where it listens, who may call it, and what the page starts with.</summary>
+/// <summary>The dashboard's settings: where it listens, who may call it, and what the page starts with.</summary>
 /// <param name="Host">The address it listens on (<c>--host</c>, <c>IDRAK_CLUSTER_UI_HOST</c>, 127.0.0.1).</param>
 /// <param name="Port">The port (<c>--port</c>, <c>IDRAK_CLUSTER_UI_PORT</c>; 0: one the system picks).</param>
 /// <param name="ApiKey">A key requests from other machines may give (<c>IDRAK_API_KEY</c>), or null.</param>

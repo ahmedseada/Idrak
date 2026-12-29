@@ -17,7 +17,7 @@ using GcnInterpreterException = Idrak.Tests.Gcn.GcnInterpreterException;
 using GcnKernelImage = Idrak.Tests.Gcn.GcnKernelImage;
 using GcnMemory = Idrak.Tests.Gcn.GcnMemory;
 
-// GCN code objects written by Idrak (plan 35, G0a): the target families chosen by the version a device reports, and the
+// GCN code objects written by Idrak: the target families chosen by the version a device reports, and the
 // ELF code object the HIP runtime loads, read back here by a reader of its own (the ELF, its tables, the metadata's
 // MessagePack). Every expected number was read from LLVM 18 (llvm-mc, ld.lld, llvm-readelf) for the same kernels on
 // 2026-10-28; nothing here calls LLVM. The tests run anywhere: no device, no runtime.
@@ -635,7 +635,7 @@ internal abstract partial class Tests
         Check(allocated == 0 && asm.Length == 200 * 32, $"1,000 instructions ({asm.Length} bytes) allocated {allocated} bytes");
     }
 
-    // The gfx9 CPUs whose versions the registered gfx9 family handles (gfx90a and gfx94x are another family's, plan 35's G8).
+    // The gfx9 CPUs whose versions the registered gfx9 family handles (gfx90a and gfx94x are another family's).
     private static readonly string[] GcnRegisteredCpus = ["gfx900", "gfx906", "gfx908", "gfx90c"];
 
     // One CPU's block of forms.golden: its records (llvm-mc's text and bytes, labels with none) and the forms.s lines it rejects.

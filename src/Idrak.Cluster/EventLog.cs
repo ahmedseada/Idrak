@@ -14,7 +14,7 @@ namespace Idrak.Cluster;
 public readonly record struct ClockRecord(int Rank, long Step, double Seconds);
 
 /// <summary>
-/// The event log of a simulated run (plan 23, phase C3): a compact binary record (little-endian, written with
+/// The event log of a simulated run: a compact binary record (little-endian, written with
 /// <see cref="BinaryPrimitives"/>) of the faults drawn, each rank's clock when it began each step and when it finished,
 /// its state changes, and (unless <see cref="SimulationOptions.LogTransfers"/> is off) every transfer it sent with the
 /// clock's times and resends. Each rank's records are kept in pooled blocks of its own, in the order it made them, and
@@ -25,7 +25,7 @@ public sealed class EventLog
 {
     /// <summary>
     /// The format version this one writes (and reads, with version 1): version 2 adds the cluster advisor's setting to the
-    /// header (plan 23, C8c); a version 1 log was written before the advisor and reads as one with it off.
+    /// header; a version 1 log was written before the advisor and reads as one with it off.
     /// </summary>
     public const int Version = 2;
 

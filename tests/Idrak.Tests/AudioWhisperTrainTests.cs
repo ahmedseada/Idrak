@@ -7,7 +7,7 @@ using Idrak.Audio.Abstractions;
 using Idrak.Audio.Plugins.Whisper;
 using Idrak.Models;
 
-// Plan 29: fine-tuning Whisper. The plug-in's recognizer as an ISequenceSpeechModel on the fixture
+// Fine-tuning Whisper. The plug-in's recognizer as an ISequenceSpeechModel on the fixture
 // tests/Idrak.Tests/data/audio/tiny-whisper, its loss and gradients against transformers' (tools/audio/make_tiny_audio.py,
 // section whisper-train), its labels, its saved folder, a short SpeechTrainer run and the command line.
 internal abstract partial class DesktopTests : Tests

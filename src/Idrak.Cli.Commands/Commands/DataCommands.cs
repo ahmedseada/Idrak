@@ -5,7 +5,7 @@ using Idrak.Cli.Commands.Data;
 
 namespace Idrak.Cli.Commands;
 
-/// <summary>The data command (show, count, download, build, cache: <see cref="Data.DataTool"/>) and its subcommands (plans/done/idrak-cli.md).</summary>
+/// <summary>The data command (show, count, download, build, cache: <see cref="Data.DataTool"/>) and its subcommands.</summary>
 internal static class DataCommands
 {
     public static IReadOnlyList<Command> All { get; } =

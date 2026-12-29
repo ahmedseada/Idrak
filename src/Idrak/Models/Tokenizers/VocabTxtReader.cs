@@ -11,7 +11,7 @@ namespace Idrak.Models;
 /// Reads a BERT-style <c>vocab.txt</c> (one token a line, the line number its id) with its folder's
 /// <c>tokenizer_config.json</c> (<c>do_lower_case</c>, <c>strip_accents</c>, <c>tokenize_chinese_chars</c>, the special
 /// tokens) into the definition transformers' <c>BertConverter</c> writes as a tokenizer.json, so the two files of one model
-/// give the same ids (plan 24, T2).
+/// give the same ids.
 /// </summary>
 internal sealed class VocabTxtReader : ITokenizerFileReader
 {

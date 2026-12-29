@@ -9,7 +9,7 @@ using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 19, phase B5: distillation from a vision-language teacher: the teacher reads the student's images itself.
+// Distillation from a vision-language teacher: the teacher reads the student's images itself.
 internal abstract partial class DesktopTests : Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] DistillVisionGroup =

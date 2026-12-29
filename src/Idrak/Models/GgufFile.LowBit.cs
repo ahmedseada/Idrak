@@ -5,7 +5,7 @@ using System.Buffers.Binary;
 
 namespace Idrak.Models;
 
-// The low-bit ggml types (plan 36, C14): IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, TQ1_0, TQ2_0 and MXFP4,
+// The low-bit ggml types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, TQ1_0, TQ2_0 and MXFP4,
 // one block at a time as ggml's dequantize_row_* functions and gguf-py's dequantize_blocks give them: every product in
 // their float32 order (a scale's own products first, then the grid value, then its sign), so the values are theirs bit
 // for bit. The grids come from GgufGrids; the blocks are split across threads by DequantizeBuiltIn.

@@ -51,7 +51,7 @@
     9.59926700592041
    ]
   ],
-  "what": "AdamW with the bias corrections folded into the step size, as Idrak computes it (plan 19)"
+  "what": "AdamW with the bias corrections folded into the step size, as Idrak computes it"
  },
  "backend": "gloo",
  "gradients": "DistributedDataParallel's average: each rank's gradient of its own mean loss, summed and divided by the world size",

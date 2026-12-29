@@ -148,12 +148,12 @@ public sealed class FineTuningSession : IDisposable
             var parameters = network.TrainableParameters().Concat(vision?.Parameters ?? []).Concat(FineTuner.TrainedParts(options.Parts)).ToList();
             _float8 = FineTuner.PrepareFloat8(model, train, options, trace);
             Optimizer = FineTuner.CreateOptimizer(parameters, options);
-            // Data parallel (plan 23): every rank makes the same batches from the same seed; a step covers the accumulation's
+            // Data parallel: every rank makes the same batches from the same seed; a step covers the accumulation's
             // batches on every rank, and each rank runs its share of them.
             var clusterOptions = options.Cluster is null ? null : options.ClusterOptions ?? ClusterOptions.FromEnvironment();
             if (clusterOptions is { Pipelined: true })
             {
-                throw new NotSupportedException("Pipeline placement (IDRAK_CLUSTER_PLACEMENT=pipeline) trains through the Pretrainer (plan 23, C7); fine-tuning runs with single placement.");
+                throw new NotSupportedException("Pipeline placement (IDRAK_CLUSTER_PLACEMENT=pipeline) trains through the Pretrainer; fine-tuning runs with single placement.");
             }
 
             Sync = options.Cluster is { } cluster ? GradientSyncs.Create(cluster, Optimizer, clusterOptions!) : null;
@@ -208,7 +208,7 @@ public sealed class FineTuningSession : IDisposable
     // The synchronisation when it shards the run (it makes the update and holds the optimizer's state), else null.
     internal IShardedGradientSync? Sharded { get; }
 
-    /// <summary>The ranks' agreement on a stop on a cluster (Plan 27, R7), or null in one process.</summary>
+    /// <summary>The ranks' agreement on a stop on a cluster, or null in one process.</summary>
     internal IStopAgreement? Stop { get; }
 
     internal FineTuner.StepRunner Runner => _runner ?? throw new InvalidOperationException("The session's schedule is not made yet (Begin).");
@@ -538,7 +538,7 @@ public sealed class FineTuningSession : IDisposable
     }
 
     /// <summary>
-    /// Writes what the session trained to <paramref name="folder"/> once, also on a cluster (Plan 27, R3c): every rank calls
+    /// Writes what the session trained to <paramref name="folder"/> once, also on a cluster: every rank calls
     /// it at the same point (a collective: a sharded run's weights are made whole while they are read), rank 0 alone creates
     /// the folder and writes it (<see cref="Save"/>), and every rank returns once it is written. In one process it creates
     /// the folder and saves. Returns whether this rank wrote.

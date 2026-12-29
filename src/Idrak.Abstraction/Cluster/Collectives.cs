@@ -30,7 +30,7 @@ public enum WireType
 }
 
 /// <summary>
-/// The collective operations of one rank over its device's buffers (plan 23). Every rank of the group calls the same
+/// The collective operations of one rank over its device's buffers. Every rank of the group calls the same
 /// operation with the same sizes. Each sum is made in an order fixed by the algorithm and the sizes alone (rule 86 of
 /// docs/optimization.md), never by timing, so every rank ends with identical bytes and a rerun gives identical bytes;
 /// two algorithms may order a sum differently and so agree within float rounding.
@@ -68,8 +68,8 @@ public interface ICollectives : IDisposable
     void Barrier();
 
     /// <summary>
-    /// The transport the collectives run over, for point-to-point messages of one's own (a pipeline's activations, plan 23
-    /// phase C7) on tags 0 and up (collectives use negative ones), or null when the collectives do not offer it.
+    /// The transport the collectives run over, for point-to-point messages of one's own (a pipeline's activations)
+    /// on tags 0 and up (collectives use negative ones), or null when the collectives do not offer it.
     /// </summary>
     ITransport? Transport => null;
 
@@ -91,7 +91,7 @@ public interface ICollectivesProvider
 }
 
 /// <summary>
-/// The collective algorithms, by name (plan 23). Idrak.Network registers "naive" (every rank to rank 0 and back, the
+/// The collective algorithms, by name. Idrak.Network registers "naive" (every rank to rank 0 and back, the
 /// reference), "ring" and "hierarchical" (inside each node first, then across nodes); none is built into Idrak.Abstraction.
 /// </summary>
 public static class Collectives

@@ -11,7 +11,7 @@ using Idrak.Audio.Plugins.IdrakAudio;
 using Idrak.Models;
 using Idrak.Models.Abstractions;
 
-// Plan 21, phase S6: training. The fixture comes from tools/audio/make_tiny_audio.py --sections ctc (ctc/: the IdrakAudio
+// Training. The fixture comes from tools/audio/make_tiny_audio.py --sections ctc (ctc/: the IdrakAudio
 // "ctc" network in torch with two weight sets, padded log-mel inputs, torch's CTC loss and gradients, three SGD steps and
 // torchaudio's forced alignment of the step-1 log-probabilities).
 internal abstract partial class Tests

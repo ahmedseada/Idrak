@@ -9,7 +9,7 @@ using Idrak.Cli.Shared;
 namespace Idrak.Cli.Commands.Developer;
 
 /// <summary>
-/// <c>idrak kernels [-d DEVICE]</c>: which kernel each operation of the device contract runs on a device (plan 9, "the
+/// <c>idrak kernels [-d DEVICE]</c>: which kernel each operation of the device contract runs on a device ("the
 /// chain made visible"): a kernel registered for the device's kind, the device's own, the composed default, the host
 /// fallback, or none. Read from the dispatcher (<see cref="Kernels.Chain"/>), so plug-ins loaded with <c>--plugin</c>
 /// show their registered kernels and the operations they declare (<see cref="PluginOperations"/>, "plug-in" rows). A

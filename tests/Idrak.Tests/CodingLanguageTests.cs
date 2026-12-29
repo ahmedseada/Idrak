@@ -17,7 +17,7 @@ using Idrak.Text.Plugins.CSharp;
 using Idrak.Text.Plugins.Python;
 using Idrak.Text.Plugins.TypeScript;
 
-// Plan 27, R4b part 1: no programming language in the library. The coding languages are a registry (CodingLanguages,
+// No programming language in the library. The coding languages are a registry (CodingLanguages,
 // Idrak.Text.Abstractions) the library fills with none; the coding agent and tools compose their defaults from the
 // registered ones; C#, TypeScript and Angular, and Python are Idrak.Text.Plugins' profiles. Idrak.Data skips only .git and
 // the editors' folders unless told; the tool's data commands pass the languages' folders.

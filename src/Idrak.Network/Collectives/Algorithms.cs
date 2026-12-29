@@ -7,7 +7,7 @@ using Idrak.Networking.Abstractions;
 namespace Idrak.Networking.Collectives;
 
 /// <summary>
-/// "naive" (plan 23): every rank sends rank 0 its values, rank 0 combines them in rank order (0, 1, 2, …) and sends the
+/// "naive": every rank sends rank 0 its values, rank 0 combines them in rank order (0, 1, 2, …) and sends the
 /// result back. The simplest correct algorithm and the reference the others agree with (within float rounding; exactly
 /// on whole numbers). On a bfloat16 wire every rank's values are rounded to bfloat16 before they travel; the sum is made
 /// in float32 and comes back as float32.
@@ -94,7 +94,7 @@ internal sealed class NaiveCollectives(ITransport transport, Device device, Clus
 }
 
 /// <summary>
-/// "ring" (plan 23): reduce-scatter then all-gather around the ranks, so each rank sends and receives 2·(N−1)/N of the
+/// "ring": reduce-scatter then all-gather around the ranks, so each rank sends and receives 2·(N−1)/N of the
 /// values instead of rank 0 handling them all. Slice j's reduction starts at rank j+1 and goes round, each rank adding
 /// its own values to what arrived, and ends complete at rank j: an order fixed by the sizes alone (rule 86), so every rank
 /// ends with identical bytes and a rerun gives them again; it differs from naive's rank order, so the two agree within

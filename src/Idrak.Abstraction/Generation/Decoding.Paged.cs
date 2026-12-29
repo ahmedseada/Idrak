@@ -3,7 +3,7 @@
 
 namespace Idrak.Abstraction.Generation;
 
-// A decoding context whose caches are paged in a KeyValuePages pool (plan 37, K0): its positions' keys and values live in
+// A decoding context whose caches are paged in a KeyValuePages pool: its positions' keys and values live in
 // pages, some of them read by other contexts too. While a step runs, the layer that attends gets a working cache of the
 // context's slots, its pages' rows copied in (the same values the unpaged cache holds, so attention runs the same kernels
 // on the same values); when the next layer asks for its cache, or the step ends, the step's new rows go back to this

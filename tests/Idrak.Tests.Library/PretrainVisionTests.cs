@@ -9,7 +9,7 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Generation;
 
-// Plan 19, phase B3: the pretraining loop with images: every parameter of a vision-language model, or its vision side alone.
+// The pretraining loop with images: every parameter of a vision-language model, or its vision side alone.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] PretrainVisionGroup =

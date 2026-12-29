@@ -21,7 +21,7 @@ public enum StartingState
 public readonly record struct GradientSyncResult(double Tokens, double Loss);
 
 /// <summary>
-/// One rank's gradient synchronisation in data-parallel training (plan 23, phase C2): the trainers (<c>Trainer</c>,
+/// One rank's gradient synchronisation in data-parallel training: the trainers (<c>Trainer</c>,
 /// <c>FineTuner</c>, <c>Pretrainer</c>) call it after the last micro-batch's backward pass and before the optimizer's
 /// update, so every rank updates with the gradient one process would compute on every rank's rows. The gradients are
 /// addressed as (parameter, offset, count) pieces in parameter order, never packed whole on the device; every sum is made
@@ -62,7 +62,7 @@ public interface IGradientSync : IDisposable
     bool BeginStep(long step) => Collectives is not IStepGroup group || group.BeginStep(step);
 
     /// <summary>
-    /// Opens the reduction of the step's gradients while its last backward pass runs (plan 23, phase C4): until the
+    /// Opens the reduction of the step's gradients while its last backward pass runs: until the
     /// returned scope is disposed, each parameter whose gradient the backward pass finished is noted, and each bucket of
     /// <see cref="ClusterOptions.BucketBytes"/> whose parameters are all finished is sent while the backward pass goes on;
     /// <see cref="Reduce"/> sends the rest and waits. The trainers put it around the step's last <c>Backward()</c> only (a
@@ -120,7 +120,7 @@ public interface IGradientSync : IDisposable
 }
 
 /// <summary>
-/// A gradient synchronisation that makes the optimizer's update itself (plan 23, phase C6: a sharded run, where each rank
+/// A gradient synchronisation that makes the optimizer's update itself (a sharded run, where each rank
 /// owns a share of the trained parameters, updates those and keeps their optimizer state, and the weights travel
 /// afterwards). The trainers ask <c>sync is IShardedGradientSync</c> once, when the run starts, and then call
 /// <see cref="Update"/> after <see cref="IGradientSync.Reduce"/> in place of the optimizer's own clipping and step, gather
@@ -155,7 +155,7 @@ public interface IShardedGradientSync : IGradientSync
     IReadOnlyDictionary<string, OptimizerStateValue>? SaveOptimizerState();
 
     /// <summary>
-    /// The rank that alone holds <paramref name="parameter"/>'s trained state (plan 23, C8b: its owner), or null when every
+    /// The rank that alone holds <paramref name="parameter"/>'s trained state (its owner), or null when every
     /// rank holds it (a parameter the synchronisation does not train, or before the owners are known). A checkpoint
     /// streamed to rank 0 takes each parameter from its owner (<see cref="Local"/>, <see cref="SaveOwnOptimizerState"/>).
     /// </summary>
@@ -163,13 +163,13 @@ public interface IShardedGradientSync : IGradientSync
 
     /// <summary>
     /// The parameters this rank owns (<see cref="Owner"/>) in memory with their trained values until the returned scope is
-    /// disposed, without a collective (plan 23, C8b: a parameters shard gives them back between uses); null when they are in
+    /// disposed, without a collective (a parameters shard gives them back between uses); null when they are in
     /// memory anyway.
     /// </summary>
     IDisposable? Local();
 
     /// <summary>
-    /// This rank's own entries of the optimizer's state, no collective (plan 23, C8b): its own parameters' moments, and on
+    /// This rank's own entries of the optimizer's state, no collective: its own parameters' moments, and on
     /// rank 0 the optimizer's own entries (its step count), so a checkpoint streamed to rank 0 joins every rank's at rank 0
     /// one entry at a time; null when the optimizer keeps no state.
     /// </summary>
@@ -225,7 +225,7 @@ public interface IHostGradients
 }
 
 /// <summary>
-/// The gradient synchronisations, by name (plan 23). Idrak.Network registers "all-reduce" (the gradients summed every step,
+/// The gradient synchronisations, by name. Idrak.Network registers "all-reduce" (the gradients summed every step,
 /// a bucket at a time while the backward pass continues) and "local-sgd" (each rank steps on its own gradients and the
 /// weights are averaged every <see cref="ClusterOptions.LocalSgdEvery"/> steps); none is built into Idrak.Abstraction.
 /// <see cref="ClusterOptions.GradientSyncName"/> names the one a run uses.
@@ -287,7 +287,7 @@ public static class GradientSyncs
 }
 
 /// <summary>
-/// Which rank takes each of a step's draws (plan 23): data is sharded by draw position, so with equal shares rank r takes
+/// Which rank takes each of a step's draws: data is sharded by draw position, so with equal shares rank r takes
 /// draws k·W + r; with shares measured from the ranks' speeds each draw goes to the rank furthest behind its share of the
 /// step's tokens. The same on every rank for the same shares, so every rank knows every rank's rows.
 /// </summary>

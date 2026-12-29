@@ -24,7 +24,7 @@ internal sealed class AllReduceSyncProvider : IGradientSyncProvider
 }
 
 /// <summary>
-/// The gradient all-reduce of data-parallel training (plan 23, phases C2 and C4). The gradients are addressed as
+/// The gradient all-reduce of data-parallel training. The gradients are addressed as
 /// (parameter, offset, count) pieces packed into buckets in reverse parameter order (<see cref="BucketLayout"/>), never a
 /// packed copy on the device. Each bucket is this rank's values times its tokens (its rows; 1 when the losses are already
 /// the step's shares), summed across the ranks through the run's compression (<see cref="GradientCompressions"/>: none,
@@ -70,7 +70,7 @@ internal partial class GradientReduction : SyncCore
 
     private const int HeaderFloats = 2;                       // tokens, loss; then a presence flag per parameter, a changed flag per bucket, the stop flag
 
-    // The ranks' stop agreement (Plan 27, R7): when it reads a carried flag, the header's last value is this rank's flag, so
+    // The ranks' stop agreement: when it reads a carried flag, the header's last value is this rank's flag, so
     // every step tells the next boundary whether a rank asked to stop, with no message of its own.
     private readonly ICarriedStopAgreement? _stop;
 
@@ -884,7 +884,7 @@ internal partial class GradientReduction : SyncCore
         else
         {
             // A piece of a parameter cut across buckets: straight to its offset. (It went through a device scratch of a
-            // bucket's size kept for the run, which the GPU backends held at every epoch's end: plan 23, C8b.)
+            // bucket's size kept for the run, which the GPU backends held at every epoch's end.)
             backend.UploadRange(source, storage, offset);
         }
     }

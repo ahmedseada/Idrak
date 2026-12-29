@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 using Idrak.Abstraction.Text;
 using Idrak.Models;
 
-// Plan 24, "What is left" item 1: Unicode normalization owned by the library (UnicodeNormalization, tables made by
+// Unicode normalization owned by the library (UnicodeNormalization, tables made by
 // tools/unicode/make_normalization_tables.py), so NFC, NFD, NFKC and NFKD work alike on every platform and under
 // invariant globalization (the CLI), where .NET's own normalization returns the text unchanged.
 internal abstract partial class DesktopTests : Tests

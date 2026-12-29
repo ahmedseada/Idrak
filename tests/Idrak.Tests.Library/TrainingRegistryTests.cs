@@ -6,7 +6,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Optimizers;
 using Idrak.Text;
 
-// Plan 27, R0: the optimizers and learning-rate schedules by name as registries in Idrak.Abstraction.Training (they were
+// The optimizers and learning-rate schedules by name as registries in Idrak.Abstraction.Training (they were
 // closed lists of names in Idrak.Text), and the answer metrics as tuning metrics (they were a closed enum of
 // ChatEvaluation's), with the results they gave before.
 internal abstract partial class Tests

@@ -10,7 +10,7 @@ using Idrak.Models;
 using Idrak.Audio.Plugins.OpenVoice;
 using Idrak.Audio.Plugins.Vits;
 
-// Plan 21, phase S9 route B: voices from a person's clips and voice conversion. The fixture comes from
+// Voices from a person's clips and voice conversion. The fixture comes from
 // tools/audio/make_tiny_audio.py --sections voices (tiny-openvoice/: a random OpenVoice converter from OpenVoice's own
 // model code, with its spectrogram, embeddings and conversions).
 internal abstract partial class Tests

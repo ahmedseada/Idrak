@@ -1,6 +1,6 @@
 <Project>
   <!--
-    IdrakFromSource (plan 10, "Faster than NuGet"): build an app against a local clone of Idrak instead of the NuGet
+    IdrakFromSource: build an app against a local clone of Idrak instead of the NuGet
     packages, so a change to the library is tested in the app on its next build, with no publish.
 
     In the app's Directory.Build.props:

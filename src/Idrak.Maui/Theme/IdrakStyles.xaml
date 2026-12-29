@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Idrak's look (plan 34, phase R: the approved design, apps/Idrak.Mobile/Design): the type scale, spacing and corner radii
+  Idrak's look (the approved design, apps/Idrak.Mobile/Design): the type scale, spacing and corner radii
   as keys, and the styles that use them with the colours of the theme in effect (IdrakLightColors or IdrakDarkColors,
   swapped by IdrakThemes.Apply) through DynamicResource, so a theme change restyles every page at once. Inter for text and
   JetBrains Mono for figures and code (the app bundles both; without them the system's fonts stand in). No fixed heights

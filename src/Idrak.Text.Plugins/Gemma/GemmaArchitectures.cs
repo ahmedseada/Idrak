@@ -122,7 +122,7 @@ public static class GemmaArchitectures
         return c;
     }
 
-    // The namings of a Gemma3ForConditionalGeneration checkpoint's text decoder (plan 11): where its model and its lm_head
+    // The namings of a Gemma3ForConditionalGeneration checkpoint's text decoder: where its model and its lm_head
     // (never saved: tied) are. transformers 4.52 to 4.57 rename the modules in memory but save under the old names. The
     // vision part's namings are its vision family's (VisionFamilies), which Idrak.Vision.Plugins registers.
     private sealed record Gemma3Layout(string Name, string Text, string Head);

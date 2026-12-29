@@ -7,7 +7,7 @@ using Idrak.Abstraction.Testing;
 using Idrak.Vision;
 using Idrak.Vision.Abstractions;
 
-// Plan 13, step 4: training detection and segmentation. Box losses (IoU, GIoU, DIoU, CIoU), smooth L1, focal and dice
+// Training detection and segmentation. Box losses (IoU, GIoU, DIoU, CIoU), smooth L1, focal and dice
 // losses with gradients; IoU-threshold and Hungarian matching; COCO and VOC mean average precision and mean IoU. Checked
 // against torchvision, PyTorch, SciPy and pycocotools (tests/Idrak.Tests/data/vision-detection, written by
 // tools/pytorch/vision_detection_reference.py), finite differences and the testing kit's suites.

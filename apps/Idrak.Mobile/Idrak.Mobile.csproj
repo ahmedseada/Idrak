@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Idrak.Mobile (plan 34): the library on a phone or a tablet, as an app, and on a Windows laptop or desktop (phase W);
+    Idrak.Mobile: the library on a phone or a tablet, as an app, and on a Windows laptop or desktop (phase W);
     iOS is held. It references the library as packages, which apps/Directory.Build.targets turns into this clone's
     projects.
 
@@ -140,7 +140,7 @@
     mask replaces. The mark is made from the repository's SVG at every build (the rounded square, the one <rect> with
     rounded corners, taken out), so the two never drift apart.
 
-    The system splash (plan 34, phase S) follows the system's theme, made from the same SVG at every build:
+    The system splash follows the system's theme, made from the same SVG at every build:
       Android, light (the default resources): the icon's tile (the whole icon, its dark rounded square with the mark) on
         IdrakSplashGround, the light page ground (Idrak.Maui's light IdrakPageBackground); MAUI's MauiSplashScreen makes
         it (maui_splash_color, maui_splash_image and its pictures);
@@ -179,7 +179,7 @@
   </ItemGroup>
 
   <!--
-    The fonts of the approved design (plan 34, phase R), bundled with their licence texts beside them (both SIL Open Font
+    The fonts of the approved design, bundled with their licence texts beside them (both SIL Open Font
     License 1.1): Inter for text (Regular, Medium, SemiBold, Bold, ExtraBold), JetBrains Mono for figures and code
     (Regular, Bold) and IBM Plex Sans Arabic for Arabic (SemiBold: the splash's name). MauiProgram registers them under
     the aliases Idrak.Maui's styles name.

@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 31, P2: the dynamics processors (gate, compress, limit, agc, loudness-live live; loudness and peaknorm over the whole
+// The dynamics processors (gate, compress, limit, agc, loudness-live live; loudness and peaknorm over the whole
 // recording) against tools/audio/make_audio_dynamics.py's reference (the same equations sample by sample, and
 // pyloudnorm's integrated loudness), block by block bit for bit, their text and refusals, and their time.
 internal abstract partial class Tests

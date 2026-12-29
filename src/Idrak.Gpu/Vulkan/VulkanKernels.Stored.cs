@@ -3,7 +3,7 @@
 
 namespace Idrak.Gpu.Vulkan;
 
-// Weights kept in their file's format (plan 37, Q0): each kernel widens a stored [n, k] weight (n rows of k values, the
+// Weights kept in their file's format: each kernel widens a stored [n, k] weight (n rows of k values, the
 // file's order) into the float32 [k, n] weights the product reads, value for value as the CPU's ElementType conversions
 // widen them (the same products, each rounded on its own: never fused into another operation). One invocation per
 // output value, written in order. q8_0 and q4_0 blocks (32 values: a half scale d, then 32 signed bytes or 16 bytes of

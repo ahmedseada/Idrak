@@ -11,7 +11,7 @@ using Idrak.Reinforcement.Plugins.Coding;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
-// Plan 27, R5: idrak reinforce (the library's trainer over Idrak.Text's language-model policy, in the prompts environment
+// idrak reinforce (the library's trainer over Idrak.Text's language-model policy, in the prompts environment
 // and the coding plug-in's) and idrak distill --on-policy (R3's OnPolicyDistiller), run in-process on the tests' tiny
 // decoders; no download. R3c: idrak reinforce under idrak cluster sim (an in-process cluster: a thread per rank, no child
 // process).

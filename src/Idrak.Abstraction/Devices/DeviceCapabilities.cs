@@ -3,7 +3,7 @@
 
 namespace Idrak.Abstraction.Devices;
 
-// The optional capabilities of a device (plan 33), each an interface a backend implements or not. Backend reads which
+// The optional capabilities of a device, each an interface a backend implements or not. Backend reads which
 // of them a device implements once, when it starts (rule 75): its operations then reach the device's kernels through
 // that interface, and the questions callers ask (Backend.SupportsGraphs, Backend.FusedKernels, Backend.MatrixUnits)
 // follow from it, so no flag has to agree with members that throw or return false by default.

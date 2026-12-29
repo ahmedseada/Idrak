@@ -79,7 +79,7 @@ public static class VitsPlugin
 
 /// <summary>
 /// The family: reads a VITS checkpoint folder (config.json, vocab.json, the safetensors) into a <see cref="VitsSynthesizer"/>;
-/// with <see cref="SpeechSynthesisLoadOptions.Training"/>, one the adversarial trainer fine-tunes (plan 21, S9 route C).
+/// with <see cref="SpeechSynthesisLoadOptions.Training"/>, one the adversarial trainer fine-tunes.
 /// What a checkpoint's text needs (phonemes, romanised text) is its tokenizer_config.json's (<see cref="TextNeeds"/>).
 /// </summary>
 public sealed class VitsSpeechFamily : ITrainableSpeechSynthesisFamily, ITextFrontEndSynthesisFamily

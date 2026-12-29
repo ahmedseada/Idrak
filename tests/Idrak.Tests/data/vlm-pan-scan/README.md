@@ -1,4 +1,4 @@
-# Gemma 3's pan and scan on the tiny model (plan 11, "Pan and scan")
+# Gemma 3's pan and scan on the tiny model
 
 Written by `tools/vlm/make_pan_scan.py` from the tiny Gemma 3 of `../vlm` (its `tiny-gemma3-v5` folder: weights,
 tokenizer, chat template, processor config; nothing downloaded), with transformers 5.19.0's `Gemma3Processor` and

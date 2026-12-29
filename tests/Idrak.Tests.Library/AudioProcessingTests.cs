@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 using Idrak.Audio;
 using Idrak.Audio.Abstractions;
 
-// Plan 31, P0: the audio processor contract (IAudioProcessor, IAudioStage), its registry (AudioProcessors) and the
+// The audio processor contract (IAudioProcessor, IAudioStage), its registry (AudioProcessors) and the
 // pipeline (AudioPipeline: text, JSON, checks, Apply, blocks, live inputs); the four cleaning stages as processors, the
 // same samples as before bit for bit.
 internal abstract partial class Tests
@@ -17,7 +17,7 @@ internal abstract partial class Tests
         ("audio processing: the registry names highpass (live), denoise, trim and normalize (whole recording) as the library's; an unknown name is refused naming the registered ones and AudioProcessors.Register, a name with a comma, '=' or a space is refused; an app's processors, one implementing only Open (live) and one only Apply (whole recording), register, run in a pipeline and unregister", AudioProcessingRegistry),
         ("audio processing: pipeline text: values and space-separated options round-trip through text and JSON (strings and objects), an option after a comma joins the step before it, none or empty is the empty pipeline, Then and Contains; refused naming the cause: an unknown processor or option, a value that is not a number, one out of range (with its range and unit), a value to a processor that takes none", AudioProcessingText),
         ("audio processing: a pipeline run block by block (blocks of 1, 7, 160 and 4,096 samples, mono and stereo, a stage with latency, whole-recording steps flushed at the end) gives Apply's samples bit for bit once its latency is taken off; Apply keeps the length and leaves its input unchanged; a live pipeline wraps an IAudioInput and gives the same samples; Wrap refuses a whole-recording step naming it; a block of another rate is refused", AudioProcessingBlocks),
-        ("audio processing: the cleaners run through their processors give the samples of the cleaners before plan 31 bit for bit (each stage and the chain highpass, denoise, trim, normalize, mono and stereo, a tone in bursts under noise with a DC offset), through AudioCleaners and through the pipeline text", AudioProcessingCleanersUnchanged),
+        ("audio processing: the cleaners run through their processors give the samples of the first cleaners bit for bit (each stage and the chain highpass, denoise, trim, normalize, mono and stereo, a tone in bursts under noise with a DC offset), through AudioCleaners and through the pipeline text", AudioProcessingCleanersUnchanged),
     ];
 
     internal static void AudioProcessingRegistry(Device device)
@@ -191,7 +191,7 @@ internal abstract partial class Tests
                     var now = AudioCleaners.Get(name).Clean(sound, settings);
                     var then = CleanersBefore31.Clean(name, sound, settings);
                     Check(now.Length == then.Length && now.Channels == then.Channels && ProcessingSame(now.Samples, then.Samples),
-                        $"{name}, {channels} channel(s): {now.Length} samples, the cleaner's before plan 31 {then.Length}, the same bits");
+                        $"{name}, {channels} channel(s): {now.Length} samples, the first cleaner's {then.Length}, the same bits");
                 }
 
                 string[] chain = ["highpass", "denoise", "trim", "normalize"];
@@ -394,7 +394,7 @@ internal abstract partial class Tests
         public void Dispose() => Disposed = true;
     }
 
-    // The cleaning stages as they were before plan 31 (src/Idrak.Audio/AudioCleaning.cs at d957cd00), kept verbatim as the
+    // The cleaning stages as they first were (src/Idrak.Audio/AudioCleaning.cs at d957cd00), kept verbatim as the
     // reference the processors must match bit for bit.
     internal static class CleanersBefore31
     {

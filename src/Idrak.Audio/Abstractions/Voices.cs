@@ -8,7 +8,7 @@ using Idrak.Abstraction.Formats;
 
 namespace Idrak.Audio.Abstractions;
 
-/// <summary>The kinds of installed voice (<see cref="VoiceProfile.Kind"/>, plan 21, S9).</summary>
+/// <summary>The kinds of installed voice (<see cref="VoiceProfile.Kind"/>).</summary>
 public static class VoiceKinds
 {
     /// <summary>A name for a speaker a multi-speaker checkpoint holds (route A): voice.json's "speaker" is the checkpoint's voice.</summary>

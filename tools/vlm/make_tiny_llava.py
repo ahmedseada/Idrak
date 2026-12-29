@@ -1,4 +1,4 @@
-"""A tiny random LLaVA (LlavaForConditionalGeneration) and transformers' outputs for it (plan 11, "Vision contracts").
+"""A tiny random LLaVA (LlavaForConditionalGeneration) and transformers' outputs for it.
 
     python -m venv vlm && vlm/bin/pip install torch transformers tokenizers safetensors pillow numpy jinja2
     vlm/bin/python tools/vlm/make_tiny_llava.py tests/Idrak.Tests/data/vlm-llava

@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using Idrak.Data;
 using Idrak.Data.Abstractions;
 
-// Plan 36, G0: the code dataset tool's contracts in Idrak.Data.Abstractions (task families, repository histories, row
+// The code dataset tool's contracts in Idrak.Data.Abstractions (task families, repository histories, row
 // filters, their registries) and CodeExtractorOptions with its IDRAK_CODE_* variables. No extraction yet (G1).
 internal abstract partial class DesktopTests : Tests
 {

@@ -120,7 +120,7 @@ internal sealed class PrecompiledCharsMap
     }
 
     /// <summary>
-    /// The same normalizer on a <see cref="NormalizedText"/> (plan 24, L1): each replacement's characters stand for the
+    /// The same normalizer on a <see cref="NormalizedText"/>: each replacement's characters stand for the
     /// characters (or grapheme cluster) they replace; text that does not change is left as it is, with nothing allocated.
     /// </summary>
     /// <exception cref="InvalidDataException">The charsmap is missing or not one, or the mode is unknown.</exception>

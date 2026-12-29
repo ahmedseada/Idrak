@@ -4,7 +4,7 @@
 using System.Text.Json.Nodes;
 using Idrak.Imaging;
 
-// Plan 18, phase 1: the library's OpenType reader and outline rasterizer, checked against fontTools' reading of a DejaVu
+// The library's OpenType reader and outline rasterizer, checked against fontTools' reading of a DejaVu
 // Sans subset and FreeType's unhinted renders of its glyphs (tools/fonts/make_font_references.py, tests/Idrak.Tests/data/fonts).
 internal abstract partial class DesktopTests : Tests
 {

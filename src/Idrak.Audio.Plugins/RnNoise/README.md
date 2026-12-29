@@ -1,4 +1,4 @@
-# RNNoise: a learned denoiser as an audio processor (plan 31, P5)
+# RNNoise: a learned denoiser as an audio processor
 
 `Idrak.Audio.Plugins.RnNoise`; `RnNoisePlugin.Register()` registers it alone, `AudioPlugins.RegisterAll()` with the
 package's other plug-ins, and the `idrak` tool registers it at startup. It registers the live audio processor

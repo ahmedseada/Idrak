@@ -4,7 +4,7 @@
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// A tensor store that hands out a weight's stored bytes (plan 37, Q0), so the weight is kept in its file's format in
+/// A tensor store that hands out a weight's stored bytes, so the weight is kept in its file's format in
 /// memory (<see cref="Abstraction.Generation.StoredWeight"/>) instead of expanded to float32 at load: a GGUF file's block
 /// formats (q4_k, iq2_xxs, mxfp4, ...), a safetensors checkpoint's F8 and I8 weights with their scales. A store that is not
 /// one is read as float32 values.

@@ -9,7 +9,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>--cluster FILE</c> on the training commands (plan 23, phase C8): a process started by hand joins a real cluster as
+/// <c>--cluster FILE</c> on the training commands: a process started by hand joins a real cluster as
 /// one rank. The rank and the world size come from the topology file (decision 3): the world size is the file's device
 /// count, this machine's node is found by its host name (or <c>--node</c>), and a node of one worker gives its rank. A node
 /// of several workers needs the rank: <c>--rank N</c> where the command has no <c>--rank</c> of its own (train, pretrain,

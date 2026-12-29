@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 namespace Idrak.Data.Abstractions;
 
 /// <summary>
-/// A repository or project a code extractor reads (plan 36): its root folder, the coding languages it is read in, its
+/// A repository or project a code extractor reads: its root folder, the coding languages it is read in, its
 /// history when it has one, and how its files are read. The languages are the names of coding languages registered with
 /// Idrak.Text's <c>CodingLanguages</c> (this package cannot name them): nothing here assumes one.
 /// </summary>
@@ -206,7 +206,7 @@ public static class CodeRows
 
 /// <summary>
 /// The task families by name (ignoring case), for <c>idrak data code --families</c> and <c>CodeExtractorOptions.Families</c>.
-/// The library registers its mechanical families in Idrak.Data (plan 36, G1 and G2); an app or a plug-in registers its own
+/// The library registers its mechanical families in Idrak.Data; an app or a plug-in registers its own
 /// with <see cref="Register"/>. A name nobody registered is refused with "not registered", naming the registered ones.
 /// </summary>
 public static class TaskFamilies
@@ -253,7 +253,7 @@ public static class TaskFamilies
 
 /// <summary>
 /// A repository's history (<see cref="RepositoryHistories"/>): its commits, newest first, streamed one at a time, and each
-/// commit's diff and files at a commit as streams, never loaded whole. The library's (plan 36, G2) runs <c>git</c> as a
+/// commit's diff and files at a commit as streams, never loaded whole. The library's runs <c>git</c> as a
 /// process through the registered command sandbox; an app can register another reader.
 /// </summary>
 public interface IRepositoryHistory : IKind
@@ -272,8 +272,8 @@ public interface IRepositoryHistory : IKind
 }
 
 /// <summary>
-/// The repository-history readers by name (ignoring case). The library registers its git reader in Idrak.Data (plan 36,
-/// G2); an app registers another with <see cref="Register"/>. A name nobody registered is refused with "not registered".
+/// The repository-history readers by name (ignoring case). The library registers its git reader in Idrak.Data;
+/// an app registers another with <see cref="Register"/>. A name nobody registered is refused with "not registered".
 /// </summary>
 public static class RepositoryHistories
 {
@@ -345,7 +345,7 @@ public interface IRowFilter : IKind
 }
 
 /// <summary>
-/// The row filters by name (ignoring case). The library registers its own in Idrak.Data (plan 36, G2: exact and near
+/// The row filters by name (ignoring case). The library registers its own in Idrak.Data (exact and near
 /// dedupe, size, binary, generated); an app registers another with <see cref="Register"/>. A name nobody registered is
 /// refused with "not registered".
 /// </summary>

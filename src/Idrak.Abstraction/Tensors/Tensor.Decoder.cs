@@ -314,7 +314,7 @@ public sealed partial class Tensor
         // The gradient of the listed rows only ([count, dim], not [total, dim]): scattered into the hidden gradient in the
         // backward pass, with the positions they came from.
         var gradient = record ? Empty([count, dim], device, zeroed: true) : null;
-        var gradientRows = record ? Empty([count], device, rows.ElementType) : null;     // the rows' own type (plan 37, T1)
+        var gradientRows = record ? Empty([count], device, rows.ElementType) : null;     // the rows' own type
         if (gradientRows is not null)
         {
             backend.Copy2D(rows.Storage, 0, count, gradientRows.Storage, 0, count, 1, count, accumulate: false);

@@ -8,7 +8,7 @@ using Idrak.Gpu.Abstractions;
 using Idrak.Gpu.Hip;
 using Idrak.Tests.Gcn;
 
-// HIP's pointwise kernels in GCN (GcnKernels.Pointwise), each run by the GCN interpreter and proven against the CPU (plan 35, G3a).
+// HIP's pointwise kernels in GCN (GcnKernels.Pointwise), each run by the GCN interpreter and proven against the CPU.
 // Every kernel is assembled for two gfx9 processors and run over counts that are not a multiple of the block (1, a block
 // less one, a few chunks with waves left idle, many chunks under a grid of five blocks, so each wave loops), and once
 // with its buffers 4 bytes off 16-byte alignment (the tail alone, grid-stride). The inputs mix special values (NaN,

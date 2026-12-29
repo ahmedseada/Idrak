@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
-  Transcribe (plan 34, phase R; apps/Idrak.Mobile/Design/record.html and t-record.html): the model, language and cleaning
+  Transcribe (apps/Idrak.Mobile/Design/record.html and t-record.html): the model, language and cleaning
   chips; the live card (listening, the timer, the waveform, what was heard, how far behind the model is, the level); the
   transcript a segment a line with its time, the tentative words light and italic and a caret; the record button with File
   and Tune. A wide window: the controls and the measures on the left, the transcript on the right. Theme keys only.

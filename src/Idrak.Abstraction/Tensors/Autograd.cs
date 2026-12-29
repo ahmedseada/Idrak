@@ -140,7 +140,7 @@ public static class Autograd
     /// gradient: every operation of that pass that read it has passed its gradient back. The second argument is true in
     /// the outermost backward pass and false in one run inside another's backward step (a checkpointed block's), whose
     /// parameters the outer pass may still add to. A data-parallel run reduces finished gradients while the backward pass
-    /// goes on (plan 23, phase C4). The listener before the scope answers again after it.
+    /// goes on. The listener before the scope answers again after it.
     /// </summary>
     /// <param name="ready">Called with the parameter and whether the pass is the outermost.</param>
     public static IDisposable OnGradientReady(Action<Tensor, bool> ready)

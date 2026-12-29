@@ -8,7 +8,7 @@ using Idrak.Models.Abstractions;
 namespace Idrak.Layers;
 
 /// <summary>
-/// Where a built decoder's layers are and what they are (plan 37, W1 and W2): the first <see cref="DeviceLayers"/> on the
+/// Where a built decoder's layers are and what they are: the first <see cref="DeviceLayers"/> on the
 /// device, the rest on the host (the CPU) when the model is split; each layer built on its first use when the load is lazy
 /// (<see cref="LazyLayer"/>); and, when the placement follows the memory, layers moved between the device and the host at
 /// step boundaries (<see cref="DecodingContext.StepEnded"/>) as the measured free memory changes, through the placement's
@@ -241,7 +241,7 @@ internal sealed class DecoderLayers
 }
 
 /// <summary>
-/// A decoder layer not built yet (a lazy load, plan 37 W2): its weights are read and its block built on its first forward
+/// A decoder layer not built yet (a lazy load): its weights are read and its block built on its first forward
 /// (<see cref="DecoderLayers.Block"/>), which then takes its place in the model; until then it holds no memory.
 /// </summary>
 internal sealed class LazyLayer(int index) : Module, ICachedModule

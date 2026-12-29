@@ -73,14 +73,14 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
         FewRows = CpuTuning.FewRows,
         DecodeAttentionHeadDim = CpuTuning.DecodeAttentionHeads,
         TiledAttentionHeadDim = CpuTuning.TiledAttentionHeads,
-        StridedInputs = new HashSet<Operations.Operation>                    // views (plan 37, V1 and V1b)
+        StridedInputs = new HashSet<Operations.Operation>                    // views
         {
             Operations.Ops.StridedCopy, Operations.Ops.BatchedMatMul, Operations.Ops.BatchedMatMulStrided, Operations.Ops.AttentionTiledStrided,
             Operations.Ops.AttentionTiledStridedBackward,
         },
-        IndexType = ElementType.Int32,                                       // indices, token ids and offsets (plan 37, T1)
-        StoresAnyFormat = true,                                              // weights kept as stored, every type (plan 37, Q0)
-        NativeReport = "the CPU's kernels compute float32; 16-bit values are widened to it",   // the types it computes (plan 37, T2)
+        IndexType = ElementType.Int32,                                       // indices, token ids and offsets
+        StoresAnyFormat = true,                                              // weights kept as stored, every type
+        NativeReport = "the CPU's kernels compute float32; 16-bit values are widened to it",   // the types it computes
         DefaultValueTypes = [ElementType.Float32],                           // what its kernels read and write today (decision 8)
         DefaultSumTypes = [ElementType.Float32],                             // what its kernels sum in today (decision 7)
     };
@@ -170,7 +170,7 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
     {
         if (storage is MappedStorage mapped)
         {
-            ReleaseMapping(mapped);                                        // a file's mapping (plan 37, W3): not pooled
+            ReleaseMapping(mapped);                                        // a file's mapping: not pooled
             return;
         }
 
@@ -615,7 +615,7 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static float[] D(Storage s) => ((CpuStorage)s).Data;
 
-    // An int32 storage's elements (plan 37, T1: indices, token ids, offsets): its words read as integers.
+    // An int32 storage's elements (indices, token ids, offsets): its words read as integers.
     internal static Span<int> I(Storage s) => MemoryMarshal.Cast<float, int>(((CpuStorage)s).Data.AsSpan(0, s.Length));
 
     public override void ConvertElementsKernel(Storage source, Storage destination)

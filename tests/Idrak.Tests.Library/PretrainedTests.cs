@@ -237,7 +237,7 @@ internal abstract partial class Tests
         }
     }
 
-    // A bfloat16 checkpoint's packed bfloat16 weights are copied from its stored 16-bit values (plan 17, G1). The float32
+    // A bfloat16 checkpoint's packed bfloat16 weights are copied from its stored 16-bit values. The float32
     // path they replace (read, widen, transpose, round back: IWeightSource's default ReadBFloat16, kept by a source that
     // only reads floats) must give the same weights bit for bit, and the same logits.
     internal static void BFloat16StraightThrough(Device device)

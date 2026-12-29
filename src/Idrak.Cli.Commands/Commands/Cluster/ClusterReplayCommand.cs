@@ -10,7 +10,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster replay --topology FILE --seed S --step N [-- COMMAND …]</c> (plan 23, phase C8, over C3's
+/// <c>idrak cluster replay --topology FILE --seed S --step N [-- COMMAND …]</c> (over C3's
 /// <see cref="ClusterReplay"/>): the fault schedule a simulated run of the seed draws through step N, and, with a training
 /// command after <c>--</c>, that run again through step N (every rank sits out the later steps) with each rank's clock as
 /// it began the step; <c>--from</c> compares both with a run's event log, bit for bit.
@@ -108,7 +108,7 @@ internal sealed class ClusterReplayCommand : Command
             ? "fault schedule: no fault drawn"
             : $"fault schedule ({schedule.Count}): " + string.Join("; ", schedule.Select(f => $"{f.Kind} at step {f.Step.ToString(inv)} on rank(s) {string.Join(",", f.Ranks)}"
                                                                                              + (f.Duration > TimeSpan.Zero ? $" for {f.Duration.TotalMilliseconds.ToString("F1", inv)} ms" : ""))));
-        // A steered run's live faults (asked from the dashboard, plan 23 C9) are not drawn from the seed: the log gives them,
+        // A steered run's live faults (asked from the dashboard) are not drawn from the seed: the log gives them,
         // and a rerun injects them again at their steps.
         var live = original?.LiveFaults.Where(f => f.Step <= step).ToList() ?? [];
         if (live.Count > 0)

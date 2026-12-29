@@ -13,10 +13,10 @@ using Idrak.Text;
 using Idrak.Text.Abstractions;
 using Idrak.Training;
 
-// Plan 23, phase C8b: memory and speed. A pipeline stage and a parameter shard read only their own tensors from the
+// Memory and speed. A pipeline stage and a parameter shard read only their own tensors from the
 // checkpoint (a deferred load), a pipelined or sharded checkpoint is streamed to rank 0 a tensor at a time in the
 // one-process format, activations cross device to device where the transport hands device memory over, a receive is woken
-// directly by the thread that queued its message, and a stopped pipeline writes its checkpoint. Every model is plan 19's
+// directly by the thread that queued its message, and a stopped pipeline writes its checkpoint. Every model is the pretraining fixture's
 // tiny one; every run an in-process cluster carved from the device under test, real transports in one process, or child
 // processes of this program.
 internal abstract partial class DesktopTests : Tests

@@ -184,7 +184,7 @@ public sealed class Device
 
     /// <summary>
     /// A new backend of this device, apart from <see cref="Backend"/>: its own memory pool, streams and memory cap, sharing
-    /// the hardware (plan 23: a simulated cluster's devices are carved from a physical one this way).
+    /// the hardware (a simulated cluster's devices are carved from a physical one this way).
     /// </summary>
     /// <remarks>
     /// The caller owns it and disposes it (<see cref="Backend.Dispose()"/>), which gives its memory, kernels and streams back

@@ -8,7 +8,7 @@ using System.Text;
 namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
-/// A link profile as a calibration measured it (plan 23, phase C8: <c>idrak cluster calibrate</c>): the bandwidth and
+/// A link profile as a calibration measured it (<c>idrak cluster calibrate</c>): the bandwidth and
 /// latency fitted by least squares over measured transfers, the residual of the fit, and the rate of a network adapter a
 /// machine's ranks share when a bench of concurrent pairs showed one.
 /// </summary>
@@ -41,7 +41,7 @@ public sealed record CalibratedLink(string Link, double BandwidthBytesPerSecond,
 }
 
 /// <summary>
-/// A size a cluster measured on this machine and keeps (plan 23, phase C8): the chunk a transport's collectives send
+/// A size a cluster measured on this machine and keeps: the chunk a transport's collectives send
 /// ("chunk", per transport) and a gradient synchronisation's bucket ("bucket", per run shape), with why it was chosen.
 /// </summary>
 /// <param name="Kind">"chunk" or "bucket".</param>
@@ -52,7 +52,7 @@ public sealed record CalibratedLink(string Link, double BandwidthBytesPerSecond,
 public sealed record ClusterTuning(string Kind, string Key, long Value, DateTimeOffset Measured, string Detail);
 
 /// <summary>
-/// Where a cluster keeps what it measured on this machine (plan 23, phase C8), beside the backends' tuning caches: the
+/// Where a cluster keeps what it measured on this machine, beside the backends' tuning caches: the
 /// calibrated link profiles, one text file per link under <c>{cache}/cluster/</c> (header <c>idrak-cluster-profiles 1</c>,
 /// then <c>link bandwidth latency jitter residual samples adapter date source</c>), and the measured chunk and bucket sizes
 /// in <c>{cache}/cluster/tuning.txt</c> (header <c>idrak-cluster-tuning 1</c>). The cache folder is

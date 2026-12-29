@@ -7,7 +7,7 @@ using System.Text;
 
 namespace Idrak.Tests.Gcn;
 
-// The GCN interpreter's decoder (plan 35, G1b): gfx9 machine words to instructions, written from the instruction
+// The GCN interpreter's decoder: gfx9 machine words to instructions, written from the instruction
 // formats and from what LLVM's disassembler prints for probe words (GcnInterpreter.Opcodes.cs), apart from Idrak's
 // encoder (GcnAssembler, its opcode tables): the interpreter is the check on the encoder, so it keeps its own reading of
 // the ISA. An encoding it does not know is refused with its offset and words, never guessed.
@@ -20,7 +20,7 @@ internal enum GcnCpu
     Gfx908,
     Gfx90c,
 
-    // The RDNA families in wave64 (plan 35, G8a): their opcode tables (GcnInterpreter.Opcodes.Gfx10.cs, .Gfx11.cs), where
+    // The RDNA families in wave64: their opcode tables (GcnInterpreter.Opcodes.Gfx10.cs, .Gfx11.cs), where
     // their words hold the opcode (GcnOpcodeTable.Locate) and their fields (GcnInterpreter.Decoder.Rdna.cs).
     Gfx1010,
     Gfx1030,

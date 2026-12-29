@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Idrak.Abstraction.Cluster;
 
-/// <summary>Which state a sharded run splits across the ranks (ZeRO-style, plan 23 phase C6).</summary>
+/// <summary>Which state a sharded run splits across the ranks (ZeRO-style).</summary>
 public enum ShardMode
 {
     /// <summary>Every rank holds everything.</summary>
@@ -75,7 +75,7 @@ public sealed class ClusterKey
 }
 
 /// <summary>
-/// The settings of a simulated run (plan 23). The seed and the failure model come from the topology file's "simulation"
+/// The settings of a simulated run. The seed and the failure model come from the topology file's "simulation"
 /// block unless set here.
 /// </summary>
 public sealed record SimulationOptions
@@ -124,7 +124,7 @@ public sealed record SimulationOptions
 
     /// <summary>
     /// The control file a launcher steers this run's processes through (<see cref="ClusterControlFile"/>: pause, resume and
-    /// stop at a step boundary; plan 23, phase C9), or null for none (<c>IDRAK_CLUSTER_CONTROL</c>; the dashboard sets it for a
+    /// stop at a step boundary), or null for none (<c>IDRAK_CLUSTER_CONTROL</c>; the dashboard sets it for a
     /// localhost run it starts). Read by rank 0 of a group of processes as it begins each step.
     /// </summary>
     public string? Control { get; init; }
@@ -142,7 +142,7 @@ public sealed record SimulationOptions
 }
 
 /// <summary>
-/// Everything a cluster run can be told (plan 23): where the topology is and which rank this process is, how ranks reach
+/// Everything a cluster run can be told: where the topology is and which rank this process is, how ranks reach
 /// each other, and the policies of the collectives and of training. Each field has an environment variable
 /// (<see cref="FromEnvironment"/>); defaults are measured at run time where a size matters, and nothing names a card, a
 /// link speed or a memory size. With a topology file the rank, world size and coordinator come from the file, and the
@@ -187,7 +187,7 @@ public sealed record ClusterOptions
     public int Retries { get; init; } = 3;
 
     /// <summary>
-    /// How the ranks agree on a stop one of them asks for (Plan 27, R7: Ctrl+C, a timeout, a stop request), a
+    /// How the ranks agree on a stop one of them asks for (Ctrl+C, a timeout, a stop request), a
     /// <see cref="StopAgreements"/> name ("all-reduce", "shared", or a plug-in's), or "auto": "shared" for an in-process
     /// simulated cluster's ranks, else "all-reduce" (<c>IDRAK_CLUSTER_STOP</c>).
     /// </summary>
@@ -256,29 +256,29 @@ public sealed record ClusterOptions
     /// <summary>
     /// Whether a pipeline's activations and their gradients cross between stages device to device over a transport that
     /// hands device memory over (<see cref="IDeviceTransport"/>: "pcie-host", "nvlink" in one process), instead of through
-    /// host memory; the values are the same bit for bit, and the pipeline's telemetry says which (plan 23, C8b;
+    /// host memory; the values are the same bit for bit, and the pipeline's telemetry says which (
     /// <c>IDRAK_CLUSTER_DEVICE_ACTIVATIONS</c>: 1 or 0).
     /// </summary>
     public bool DeviceActivations { get; init; } = true;
 
     /// <summary>
     /// Whether a real transport's receive that waits is woken directly by the thread that queues its message, instead of
-    /// through the thread pool (a channel's continuation); the messages are the same (plan 23, C8b; <c>IDRAK_CLUSTER_DIRECT_WAKE</c>: 1 or 0).
+    /// through the thread pool (a channel's continuation); the messages are the same (<c>IDRAK_CLUSTER_DIRECT_WAKE</c>: 1 or 0).
     /// </summary>
     public bool DirectWake { get; init; } = true;
 
     /// <summary>
     /// Whether a rank that holds part of a model (a pipeline stage, a parameters shard) reads only its own tensors from the
     /// checkpoint: the model is loaded deferred (no weight read until a rank moves its part to its device), so no rank builds
-    /// or holds the whole model on the host or the device; 0 loads the whole model on every rank first, as before C8b (plan
-    /// 23, C8b; <c>IDRAK_CLUSTER_OWN_TENSORS</c>: 1 or 0).
+    /// or holds the whole model on the host or the device; 0 loads the whole model on every rank first, as before C8b (
+    /// <c>IDRAK_CLUSTER_OWN_TENSORS</c>: 1 or 0).
     /// </summary>
     public bool OwnTensorsOnly { get; init; } = true;
 
     /// <summary>
     /// Whether a checkpoint of a pipeline or a sharded run is streamed to rank 0 one tensor at a time (each rank sends its
     /// own tensors and optimizer entries as rank 0 writes them, in the one-process format), instead of every rank's share
-    /// gathered whole first; the files are the same byte for byte (plan 23, C8b; <c>IDRAK_CLUSTER_STREAMED_SAVE</c>: 1 or 0).
+    /// gathered whole first; the files are the same byte for byte (<c>IDRAK_CLUSTER_STREAMED_SAVE</c>: 1 or 0).
     /// </summary>
     public bool StreamedSave { get; init; } = true;
 
@@ -397,7 +397,7 @@ public sealed record ClusterOptions
     /// <summary>How the model is placed: "single" (all of it on every rank) or "pipeline" (<c>IDRAK_CLUSTER_PLACEMENT</c>).</summary>
     public string Placement { get; init; } = "single";
 
-    /// <summary>Whether <see cref="Placement"/> is "pipeline": each rank holds one stage of the model (plan 23, phase C7).</summary>
+    /// <summary>Whether <see cref="Placement"/> is "pipeline": each rank holds one stage of the model.</summary>
     public bool Pipelined => string.Equals(Placement, "pipeline", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A pipeline's micro-batches in flight, or null: the gradient accumulation (<c>IDRAK_CLUSTER_MICROBATCHES</c>).</summary>
@@ -453,8 +453,8 @@ public sealed record ClusterOptions
     public double? SuggestBFloat16Tolerance { get; init; }
 
     /// <summary>
-    /// Whether a run's gradient synchronisation measures its first warm steps for the "cluster" setting advisor (plan 23,
-    /// decision 4): null while someone listens at <see cref="Diagnostics.TelemetryLevel.Suggestions"/>, true always, false never
+    /// Whether a run's gradient synchronisation measures its first warm steps for the "cluster" setting advisor:
+    /// null while someone listens at <see cref="Diagnostics.TelemetryLevel.Suggestions"/>, true always, false never
     /// (<c>IDRAK_CLUSTER_SUGGEST</c>: 1 or 0). The measurement adds two small collectives once (a sample slice reduced over
     /// both wires); nothing a run computes changes.
     /// </summary>

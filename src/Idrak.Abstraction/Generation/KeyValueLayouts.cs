@@ -234,7 +234,7 @@ public interface IRowStartsLayout : IKeyValueLayout
     Tensor? AttendRows(Tensor q, KeyValueCache cache, Tensor position, int steps, float scale, Tensor starts, int headsPerRow, AttentionVariant variant);
 }
 
-/// <summary>Which key/value cache format a run uses and how it was chosen (<see cref="KeyValueLayouts.Choose"/>, plan 37 T2).</summary>
+/// <summary>Which key/value cache format a run uses and how it was chosen (<see cref="KeyValueLayouts.Choose"/>).</summary>
 /// <param name="Layout">The format.</param>
 /// <param name="Picked">Whether "auto" picked it (from the run's element type), else the user selected it.</param>
 /// <param name="Source">Where the user's choice came from ("--kv", "IDRAK_KV_CACHE_TYPE"), else null.</param>
@@ -309,14 +309,14 @@ public static class KeyValueLayouts
     /// <summary>Who registered the layout <paramref name="name"/>: <see cref="Overrides.Library"/> or the app's assembly; null when none is.</summary>
     public static string? Origin(string name) => Registry.Origin(name);
 
-    /// <summary>The variable naming a run's key/value cache type (plan 37, T2): "IDRAK_KV_CACHE_TYPE".</summary>
+    /// <summary>The variable naming a run's key/value cache type: "IDRAK_KV_CACHE_TYPE".</summary>
     public const string EnvironmentVariable = "IDRAK_KV_CACHE_TYPE";
 
     /// <summary>The cache type that keeps the run's compute type (the default): the format named as that element type, where one is registered.</summary>
     public const string Auto = "auto";
 
     /// <summary>
-    /// The key/value cache format of a run computing in <paramref name="computeType"/> (plan 37, T2):
+    /// The key/value cache format of a run computing in <paramref name="computeType"/>:
     /// <paramref name="asked"/> (a run's option, named <paramref name="source"/>) when given, else
     /// <see cref="EnvironmentVariable"/>, else <see cref="Auto"/>, which keeps the compute type (the format registered under
     /// its name: bfloat16 for a bfloat16 run, float32 for a float32 one; float32 where none is). A name is a registered

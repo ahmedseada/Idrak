@@ -403,7 +403,7 @@ internal sealed unsafe partial class HipBackend
             U(words), U((int)n));
     }
 
-    // ---- The backward passes (plan 35, G5b) -------------------------------------------------------------------------
+    // ---- The backward passes -------------------------------------------------------------------------
 
     // An attention backward kernel for head size dim, or null: the kernels unavailable, a head past the kernels' slots, or
     // a block that may not have their LDS (the device's reported limit, rule 84).

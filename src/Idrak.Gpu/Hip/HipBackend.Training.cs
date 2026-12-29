@@ -618,7 +618,7 @@ internal sealed unsafe partial class HipBackend
         {
             // A sum along the last axis, where CUDA takes it (dim of a warp or more): 32 work-items a row read it coalesced,
             // where the thread-per-output kernel reads each row serially with its neighbours a whole row apart; n = the
-            // lanes, CUDA's argument (plan 35's training order).
+            // lanes, CUDA's argument (the training order).
             long lanes = (long)outer * GcnKernels.SumAxisRowLanes;
             LaunchLabelled(rows, BlocksFor(lanes, rows.Block), 1, string.Create(CultureInfo.InvariantCulture, $"{outer}x{dim}"), all,
                 P(x), P(y), U(dim), F(scale), U(accumulate ? 1 : 0), U((int)lanes));
@@ -666,7 +666,7 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    // The count-only gradient of a maximum pool (plan 35, G6c), dx[argmax[i]] += dy[i] without the windows: CUDA's adds
+    // The count-only gradient of a maximum pool, dx[argmax[i]] += dy[i] without the windows: CUDA's adds
     // with atomics; here argmax's positions are chained by the index they name and each chain walked by its head, as
     // scatter-add's rows (the ids read as the integers argmax holds), so every element of dx is written once, the
     // gradients added in position order: the CPU's order and bits. The library calls the gathered form, which has the

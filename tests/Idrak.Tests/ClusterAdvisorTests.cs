@@ -12,7 +12,7 @@ using Idrak.Datasets;
 using Idrak.Layers;
 using Idrak.Training;
 
-// Plan 23, phase C8c (decision 4): the "cluster" setting advisor. A data-parallel run's gradient synchronisation measures
+// The "cluster" setting advisor. A data-parallel run's gradient synchronisation measures
 // its first warm steps (the network's share of a step, a gradient slice reduced over a float32 and a bfloat16 wire) while
 // someone listens for suggestions, and rank 0 asks the advisors once; the "cluster" advisor suggests a bf16 wire, gradient
 // accumulation, local SGD, top-k, the bucket size and the hierarchical collective by those figures, never applying one.

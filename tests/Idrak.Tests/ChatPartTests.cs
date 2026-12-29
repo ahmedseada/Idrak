@@ -11,7 +11,7 @@ using Idrak.Text;
 using Idrak.Text.Generation;
 using Idrak.Text.Inference;
 
-// Plan 11, phase 1: message content as parts (ChatPart: text, images, kinds of one's own) registered in ChatParts, and
+// Message content as parts (ChatPart: text, images, kinds of one's own) registered in ChatParts, and
 // what a chat model or template takes (PartKinds), checked by one shared function before anything answers.
 internal abstract partial class DesktopTests : Tests
 {
@@ -104,7 +104,7 @@ internal abstract partial class DesktopTests : Tests
 
     private static void ChatPartRegistry()
     {
-        // "audio" is Idrak.Audio's library default (plan 21, S3), registered on the registry's first use; "video" is no one's.
+        // "audio" is Idrak.Audio's library default, registered on the registry's first use; "video" is no one's.
         Check(ChatParts.Names.Take(2).SequenceEqual(["text", "image"]) && ChatParts.Names.Contains("audio") && ChatParts.Origin("text") == Overrides.Library && ChatParts.DefaultVersion("image") == 1
               && ChatParts.Default("image", 1) == ChatParts.Default("image") && ChatParts.Default("image", 2) is null && ChatParts.Default("video") is null
               && ChatParts.Origin("audio") == Overrides.Library && ChatParts.TextOnly.SetEquals(["text"]), "text, image and audio are library defaults, version 1");
@@ -322,7 +322,7 @@ internal abstract partial class DesktopTests : Tests
         }
 
         var withImage = Idrak.AspNetCore.CompletionsTranslation.Chat(JsonNode.Parse("""{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}, {"type": "text", "text": "a"}]}]}""")!.AsObject());
-        Check(withImage.Messages[0].Parts is [ChatImage { MediaType: "image/png" }, ChatText { Text: "a" }], "/v1 image_url data URLs become image parts (plan 11, phase 8)");
+        Check(withImage.Messages[0].Parts is [ChatImage { MediaType: "image/png" }, ChatText { Text: "a" }], "/v1 image_url data URLs become image parts");
         try
         {
             Idrak.AspNetCore.CompletionsTranslation.Chat(JsonNode.Parse("""{"messages": [{"role": "user", "content": [{"type": "video_url", "video_url": {}}]}]}""")!.AsObject());
@@ -335,7 +335,7 @@ internal abstract partial class DesktopTests : Tests
 
         try
         {
-            // input_audio is read (plan 21, S7: the "audio" part); one without its bytes is refused naming "data".
+            // input_audio is read (the "audio" part); one without its bytes is refused naming "data".
             Idrak.AspNetCore.CompletionsTranslation.Chat(JsonNode.Parse("""{"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}]}""")!.AsObject());
             Check(false, "/v1 refuses an input_audio part without its data");
         }

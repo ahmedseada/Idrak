@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Models.Abstractions;
 
 /// <summary>
-/// What an expert placement is asked (plan 37, R1): a mixture-of-experts model whose <paramref name="ExpertLayers"/> layers
+/// What an expert placement is asked: a mixture-of-experts model whose <paramref name="ExpertLayers"/> layers
 /// each hold <paramref name="Experts"/> experts of <paramref name="ExpertBytes"/> (in the format they are loaded in), to
 /// run on <paramref name="Device"/>. <paramref name="OtherBytes"/> is everything else the device holds for the run: the
 /// other weights, the key/value caches and the working memory. <paramref name="AvailableBytes"/> is what the device reports
@@ -73,7 +73,7 @@ public interface IExpertPlacement : IKind
 }
 
 /// <summary>
-/// The expert placements, by name (ignoring case): where a mixture-of-experts model's experts live (plan 37, R1). The
+/// The expert placements, by name (ignoring case): where a mixture-of-experts model's experts live. The
 /// library registers three:
 /// - <see cref="Resident"/>: every expert on the device, as before.
 /// - <see cref="Offload"/>: the cold experts in system memory and the most used of each layer in a cache on the device.

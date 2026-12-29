@@ -6,7 +6,7 @@ using System.Globalization;
 using Idrak.Abstraction.Data;
 using Idrak.Text;
 
-// Plan 18, phase 4: scan degradations as image transforms, mixed by scan profiles drawn from a seed.
+// Scan degradations as image transforms, mixed by scan profiles drawn from a seed.
 internal abstract partial class Tests
 {
     internal static readonly (string Name, Action<Device> Run)[] ScanGroup =

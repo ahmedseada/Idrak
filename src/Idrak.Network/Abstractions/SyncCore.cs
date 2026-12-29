@@ -10,7 +10,7 @@ using Idrak.Networking.Training;
 namespace Idrak.Networking.Abstractions;
 
 /// <summary>
-/// What every gradient synchronisation of Idrak.Network shares (plan 23, phases C2 and C4): the starting state, the
+/// What every gradient synchronisation of Idrak.Network shares: the starting state, the
 /// steps of a group whose ranks can change (<see cref="IStepGroup"/>: a rank that joins takes the weights and optimizer
 /// state of one that trained the step before, the shares go even over the new group, the speed measurement starts
 /// again), rank 0's weights every <see cref="ClusterOptions.SyncWeightsEvery"/> steps, the split of a step's rows by the
@@ -112,7 +112,7 @@ internal abstract class SyncCore : IGradientSync
             // last step (SimulationOptions.ReplayStep, every rank alike) as ClusterRank.BeginStep has it.
             CurrentStep = step;
             _fixedPresent = Options.Simulation.ReplayStep is not { } last || step <= last;
-            // A launcher's pause, resume and stop (phase C9), unless the trainer takes them at its own boundaries (Plan 27, R11).
+            // A launcher's pause, resume and stop (phase C9), unless the trainer takes them at its own boundaries.
             if (_fixedPresent && Options.Simulation.Control is { } control && !RunSteerings.Steered(Collectives))
             {
                 Steer(control, step);
@@ -139,7 +139,7 @@ internal abstract class SyncCore : IGradientSync
         return true;
     }
 
-    // A group of processes steered through a launcher's control file (plan 23, phase C9): rank 0 reads it as the step begins
+    // A group of processes steered through a launcher's control file: rank 0 reads it as the step begins
     // and broadcasts what it says, so every rank runs, waits or stops at this same step boundary (ControlFileSteering.Hold:
     // while paused rank 0 reads it again every ControlPoll and broadcasts again, so no rank's wait reaches the timeout); a stop
     // throws on every rank alike (the trainer writes the last finished step's checkpoint first). One float a step travels,
@@ -220,7 +220,7 @@ internal abstract class SyncCore : IGradientSync
 
         foreach (var tensor in tensors)
         {
-            // An evicted tensor (plan 23, C8b: a deferred load's, read from the checkpoint every rank reads alike when it is
+            // An evicted tensor (a deferred load's, read from the checkpoint every rank reads alike when it is
             // restored, or a parameters shard's, gathered from its owner) is not in memory to send: its values come from
             // its recomputation, the same on every rank.
             if (tensor.Size > 0 && !tensor.Storage.Evicted)

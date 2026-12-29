@@ -13,7 +13,7 @@ using Idrak.Reinforcement.Plugins.CSharp;
 using Idrak.Text.Abstractions;
 using Idrak.Text.Plugins.CSharp;
 
-// Plan 27, R4b part 2: Idrak.Reinforcement.Plugins.CSharp, agentic coding on C# projects: the csharp environment (the
+// Idrak.Reinforcement.Plugins.CSharp, agentic coding on C# projects: the csharp environment (the
 // coding environment with dotnet's defaults) on a tiny solution written here (a library and an xunit test project, built
 // and tested by the real dotnet), its rewards from the build's logs and the tests' TRX results, the shared package folder,
 // no build nodes left running, the protected files, and the plug-in's registration over the coding plug-in and the C#

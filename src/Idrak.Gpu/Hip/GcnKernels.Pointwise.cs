@@ -7,7 +7,7 @@ using System.Text;
 
 namespace Idrak.Gpu.Hip;
 
-// HIP's element-wise kernels in GCN (plan 35, G3a), with CUDA's names (PtxKernels.cs, PtxKernels.Advanced.cs,
+// HIP's element-wise kernels in GCN, with CUDA's names (PtxKernels.cs, PtxKernels.Advanced.cs,
 // PtxKernels.Pointwise.cs) and CUDA's arguments in CUDA's order (the buffers, the values, then the count n), computed as
 // the CPU computes them (CpuBackend*.cs, CpuMath.cs): the reference their results are proven against.
 //
@@ -793,7 +793,7 @@ internal static partial class GcnKernels
         /// <paramref name="flags"/>): 2^(p · log2 |x|) with the product's rounding error taken back by a fused step, a
         /// denormal |x| scaled by 2^32 before the logarithm and a result below 2^-126 scaled after the exponential (as
         /// LLVM does), then the sign, NaN and the exponents 0, 1 and 2 as MathF.Pow has them. The one pow sequence:
-        /// pow_f32 and pow_bwd_f32 both write it (plan 35, G6b).
+        /// pow_f32 and pow_bwd_f32 both write it.
         /// </summary>
         public void Pow(string target, string x, string p, string flags)
         {

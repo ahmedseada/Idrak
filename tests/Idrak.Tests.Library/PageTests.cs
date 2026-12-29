@@ -5,7 +5,7 @@ using System.Diagnostics;
 using Idrak.Abstraction.Data;
 using Idrak.Imaging;
 
-// Plan 18, phase 3: text set in lines (wrapping, direction, alignment, fallback fonts) and pages drawn from parts by the
+// Text set in lines (wrapping, direction, alignment, fallback fonts) and pages drawn from parts by the
 // built-in layouts ("letter", "plain"), each page's choices made from its seed.
 internal abstract partial class Tests
 {

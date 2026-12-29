@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Devices;
 
-// Plan 23, phase C0: a reference transport and reference collectives the kit's suites are checked against before the
+// A reference transport and reference collectives the kit's suites are checked against before the
 // library's own exist (Idrak.Cluster's "sim" and Idrak.Network's algorithms come in C1). Each has a broken twin the
 // suites must fail. Test-only: nothing here is shipped.
 internal sealed class MemoryTransport : ITransport

@@ -39,7 +39,7 @@ public readonly record struct ClusterRunChange(ClusterRunState State, long Step,
 public readonly record struct ClusterRankStep(int Rank, long Step, TimeSpan Wall, MemoryUsage Memory);
 
 /// <summary>
-/// Steers an in-process simulated run while it goes (plan 23, phase C9: the dashboard's controls, through the library):
+/// Steers an in-process simulated run while it goes (the dashboard's controls, through the library):
 /// <see cref="Pause"/> and <see cref="Resume"/> take effect at a step boundary (every rank's <see cref="ClusterRank.BeginStep"/>
 /// waits while paused, all at the same step), <see cref="Stop"/> lets the step in progress finish and then stops every rank
 /// as it begins the next (a <see cref="ClusterRunStoppedException"/> the trainer answers with its checkpoint), and
@@ -264,8 +264,8 @@ public sealed class ClusterRunControl
     // Rank `rank` reaches the boundary before `step` (on its own thread): waits while the run is paused at or before it; once
     // a stop's last step is behind it, returns that last step (the rank does not begin `step`), else null, the step counted as
     // begun and, while observed, the rank's step and memory told. Changes are told under the lock, in the order they happen;
-    // a listener only records them (it never waits on a rank). Gate for a step gate, and a trainer's own boundaries (Plan 27,
-    // R11: InProcessSteering).
+    // a listener only records them (it never waits on a rank). Gate for a step gate, and a trainer's own boundaries (
+    // InProcessSteering).
     internal long? Hold(int rank, long step, Device device)
     {
         TimeSpan wall = TimeSpan.Zero;
@@ -341,7 +341,7 @@ public sealed class ClusterRunControl
 }
 
 /// <summary>
-/// The "in-process" run steering (Plan 27, R11), registered in <see cref="RunSteerings"/>: a simulated run's rank steered
+/// The "in-process" run steering, registered in <see cref="RunSteerings"/>: a simulated run's rank steered
 /// through the run's <see cref="ClusterRunControl"/> (the dashboard's in-process control) at its trainer's boundaries.
 /// </summary>
 internal sealed class InProcessSteeringProvider : IRunSteeringProvider
@@ -355,7 +355,7 @@ internal sealed class InProcessSteeringProvider : IRunSteeringProvider
 }
 
 /// <summary>
-/// One rank of a steered in-process run at its trainer's boundaries (Plan 27, R11): the run control's hold, as its step gate
+/// One rank of a steered in-process run at its trainer's boundaries: the run control's hold, as its step gate
 /// holds a step (every rank waits at the same boundary while paused, the boundaries counted as the control's steps), and a
 /// stop told on every rank at the boundary after the highest one begun when it was asked. The control's own step gate lets
 /// this rank's gradient steps through meanwhile (<see cref="RunSteerings.Steered"/>), so a stop never cuts an iteration.
@@ -370,7 +370,7 @@ internal sealed class InProcessSteering(ClusterRunControl control, int rank, Dev
 }
 
 /// <summary>
-/// The "live" failure model (plan 23, phase C9): faults asked for while a run goes (the dashboard's "inject at next step",
+/// The "live" failure model: faults asked for while a run goes (the dashboard's "inject at next step",
 /// <see cref="ClusterRunControl.Inject"/>, or <see cref="Queue"/> on the instance <see cref="FailureModels"/> holds), each
 /// handed to the next step drawn, and faults scheduled at their own steps (a replay of a steered run). A steered run draws
 /// its own model's faults and this model's beside them, so the two compose; named on its own ("live") a run has the queued
@@ -459,7 +459,7 @@ public sealed class LiveFailures : ILiveFailureModel
 }
 
 /// <summary>
-/// Steers a run of processes a launcher started (plan 23, phase C9: a localhost simulation started from the dashboard)
+/// Steers a run of processes a launcher started (a localhost simulation started from the dashboard)
 /// through their control file (<see cref="ClusterControlFile"/>): rank 0 reads it as each step begins and every rank pauses,
 /// resumes or stops at that boundary, the stop with the trainer's checkpoint. Faults are not sent this way: they belong to
 /// the simulated transport (an in-process run, <see cref="ClusterRunControl"/>). Give it to the launch

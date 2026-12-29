@@ -6,7 +6,7 @@ using Idrak.Abstraction.Operations;
 
 namespace Idrak.Abstraction.Devices;
 
-// The mixture-of-experts operations (plan 36, L4): the routing of tokens to their experts and the experts' products over
+// The mixture-of-experts operations: the routing of tokens to their experts and the experts' products over
 // rows grouped by expert, each expert reading its row range from the offsets the routing wrote where they are. A layer
 // that runs them reads nothing back to the host: the row counts never reach it. Their default bodies are the host
 // fallback (every operand mirrored, the experts' weights included), so a mixture-of-experts layer on a device without

@@ -133,7 +133,7 @@ public sealed class IdrakAudioFamily : ICreatableSpeechFamily
 
         if (config.Task is not (CtcTask or Seq2SeqTask))
         {
-            throw new NotSupportedException($"IdrakAudio task '{config.Task}' is not built yet: this plug-in makes and reads \"{CtcTask}\" and \"{Seq2SeqTask}\" models (plan 21, S6).");
+            throw new NotSupportedException($"IdrakAudio task '{config.Task}' is not built yet: this plug-in makes and reads \"{CtcTask}\" and \"{Seq2SeqTask}\" models.");
         }
     }
 }

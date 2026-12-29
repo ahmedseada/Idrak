@@ -25,7 +25,7 @@ internal sealed class RecordedCall(string @case, Operation operation, object?[] 
     // The values of each storage before the call, by slot.
     public float[][] Before { get; } = before;
 
-    // The element type and element count of each storage, by slot (plan 37, T0: index storages are int32 on the CPU).
+    // The element type and element count of each storage, by slot (index storages are int32 on the CPU).
     public (ElementType Type, long Count)[] Types { get; init; } = [];
 
     // The values of each storage after the call on the reference device, by slot.

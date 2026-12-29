@@ -139,7 +139,7 @@ public sealed class TestRunOptions
 }
 
 /// <summary>
-/// The test runner (plan 34, M2): the console program in tests/Idrak.Tests and an app both run test groups through
+/// The test runner: the console program in tests/Idrak.Tests and an app both run test groups through
 /// <see cref="Run"/>, with the same filter, devices, lines, failures file, timeout and counts.
 /// </summary>
 public static class TestRunner
