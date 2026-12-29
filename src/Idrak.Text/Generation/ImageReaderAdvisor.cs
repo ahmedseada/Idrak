@@ -71,8 +71,8 @@ internal sealed class ImageReaderAdvisor : ISettingAdvisor<ImageReader>
             }
         }
 
-        // The weights' format: bfloat16 (the checkpoint's own values for most) where the device has room for it, int8 where
-        // the next page would not fit beside it.
+        // The weights' format: bfloat16 (the checkpoint's own values for most) where the device has room for it and they are
+        // held in less (int8, int4, fp8, any packed format or type), int8 where the next page would not fit and int8 is less.
         var projections = model.Network.Descendants().OfType<IPackableLinear>().Where(l => l.Name != "head").ToList();
         long weights = projections.Sum(l => (long)l.InFeatures * l.OutFeatures);
         if (weights == 0)
@@ -82,7 +82,7 @@ internal sealed class ImageReaderAdvisor : ISettingAdvisor<ImageReader>
 
         long held = projections.OfType<Module>().SelectMany(l => l.Parameters().Concat(l.Buffers())).Select(t => t.Storage).Distinct().Sum(s => 4L * s.Length);
         string? format = projections.GroupBy(l => l.PackedWeight?.Name).MaxBy(g => g.Count())?.Key;
-        if (format is "int8" or "int4")
+        if (format is not null && format != "bfloat16" && 2 * weights > held)
         {
             long more = 2 * weights - held;
             if (room - more >= perPage)
@@ -91,7 +91,7 @@ internal sealed class ImageReaderAdvisor : ISettingAdvisor<ImageReader>
                     $"bfloat16 weights fit: about {Mb(more)} MB more than {format}, a page's {Mb(perPage)} MB still free beyond the headroom", device, AdvisorName);
             }
         }
-        else if (room < perPage)
+        else if (room < perPage && held > weights + weights / 16)                // int8: a byte a weight and a scale a row of 16 or more
         {
             yield return new("PretrainedOptions.Int8", "true",
                 $"a page takes about {Mb(perPage)} MB and {Mb(Math.Max(0, room))} MB is free beyond the headroom: int8 weights hold about {Mb(held - weights)} MB less than {format ?? "float32"}", device, AdvisorName);

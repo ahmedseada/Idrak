@@ -2,13 +2,18 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Globalization;
+using Idrak;
+using Idrak.Abstraction.Cluster;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Retrieval;
 using Idrak.Abstraction.Training;
+using Idrak.Cluster;
 using Idrak.Generation;
 using Idrak.Layers;
 using Idrak.Models.Abstractions;
 using Idrak.Networking.Abstractions;
+using Idrak.Training;
+using DataLoader = Idrak.Datasets.DataLoader;
 
 // Every use of an element type takes any registered one: an app's type as weights, key/value cache, experts, a tied
 // embedding, activations, optimizer moments, vectors and gradients on the wire, against the float32 values decoded from it.
@@ -22,6 +27,11 @@ internal abstract partial class DesktopTests : Tests
         ("type uses: names take any type (a cache of one or two types, weight rules, optimizer moments, gradient compression, plain integers scaled), and a type without an encoder is refused naming it and the missing part", TypeNames),
         ("type uses: activations held in an app's type give the gradients of their decoded values bit for bit; vectors held in it search as their decoded values, also after saving", TypedActivationsAndVectors),
         ("type uses: Adam's moments in bfloat16 follow float32 AdamW within its rounding, in an app's type they still train, and their state saves and loads unchanged", StoredOptimizerMoments),
+        ("type uses: SGD's momentum in bfloat16 follows float32 SGD within its rounding, in an app's type it still trains, and its state saves and loads unchanged", StoredSgdMomentum),
+        ("type uses: LoRA adapters train over weights kept in an app's type as over the float32 values decoded from it, the base staying in the type, and merging into it is refused", AppTypeLora),
+        ("type uses: a cache in an app's type, alone and as values beside fp8 keys, slides with a window bit for bit as the full cache, attends from row starts as each row alone, and generates as the float32 values decoded from its two types", AppTypeCacheFeatures),
+        ("type uses: a sharded run sends each owner its piece in an app's type and in int8: every rank ends with the same weights, near the float32 run's", ShardedTypedGradients),
+        ("type uses: the cache, experts, embeddings and optimizer moments in int4, q4_k (kept as read: no encoder, so refused where values are written) and an app's type take their types' share of float32's memory", TypeMemory),
     ];
 
     // Each row of `dim` values through the type: filled up to whole blocks with zeros, encoded and decoded.
@@ -85,25 +95,25 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
-    // Float32 keys and values rounded through the type as they are written: the cache of the float32 values decoded from it.
-    private sealed class RoundingLayout(ElementType type) : KeyValueLayout
+    // Float32 keys and values rounded through the types as they are written: the cache of the float32 values decoded from them.
+    private sealed class RoundingLayout(ElementType type, ElementType? valueType = null) : KeyValueLayout
     {
         public int Writes { get; private set; }
 
-        public override string Name => "test-rounded-" + type.Name;
+        public override string Name => "test-rounded-" + type.Name + (valueType is null ? "" : "/" + valueType.Name);
 
         public override int RowWidth(int headDim) => headDim;
 
         public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
         {
             Writes++;
-            WriteRows(Through(keys), cache.Keys, position);
-            WriteRows(Through(values), cache.Values, position);
+            WriteRows(Through(keys, type), cache.Keys, position);
+            WriteRows(Through(values, valueType ?? type), cache.Values, position);
         }
 
         public override Tensor Expand(KeyValueCache cache, bool keys) => (keys ? cache.Keys : cache.Values) * 1f;
 
-        private Tensor Through(Tensor x) => Tensor.From(Rounded(type, x.ToArray(), x.Shape[^1]), [.. x.Shape], x.Device);
+        private static Tensor Through(Tensor x, ElementType through) => Tensor.From(Rounded(through, x.ToArray(), x.Shape[^1]), [.. x.Shape], x.Device);
     }
 
     // Greedy decoding: the prompt at once, then `count` tokens one by one, each the most likely; the logits each was picked from.
@@ -263,7 +273,7 @@ internal abstract partial class DesktopTests : Tests
 
             var adam = OptimizerKinds.Get($"adamw/{type.Name}");
             Check(adam.Name == $"adamw/{type.Name}" && adam.StoresState, $"an optimizer with its moments in {type.Name}: {adam.Name}");
-            ThrowsNaming<NotSupportedException>(() => OptimizerKinds.Get("sgd/bfloat16"), "a type for an optimizer that keeps its state its own way", "its own way");
+            ThrowsNaming<NotSupportedException>(() => OptimizerKinds.Get("adamw8bit/bfloat16"), "a type for an optimizer that keeps its state its own way", "its own way");
             ThrowsNaming<NotSupportedException>(() => OptimizerKinds.Get("adamw/no_such_type"), "an unknown type for the moments", "no_such_type", "not registered");
 
             Check(GradientCompressions.Find(type.Name)?.Name == type.Name && GradientCompressions.Find("bfloat16")?.Name == "bf16" && GradientCompressions.Find("float32")?.Name == "none",
@@ -425,6 +435,482 @@ internal abstract partial class DesktopTests : Tests
             StepOnce(resumed);
             Check(SameBits(coarse[0].ToArray(), copy[0].ToArray()) && SameBits(coarse[1].ToArray(), copy[1].ToArray()) && resumed.StepCount == app.StepCount,
                 "resumed from the saved state, the next step is the same bit for bit");
+        }
+    }
+
+    private static void StoredSgdMomentum(Device device)
+    {
+        var random = new Random(13);
+        int size = 5000, small = 10, steps = 20;
+        float[] Floats(int count) => [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
+        float[] start = Floats(size), target = Floats(size), startSmall = Floats(small), targetSmall = Floats(small);
+        const float Rate = 0.5f;
+        Tensor[] Parameters() => [Tensor.Persistent(start, [size], device, requiresGrad: true), Tensor.Persistent(startSmall, [small], device, requiresGrad: true)];
+        float StepOnce(Optimizer optimizer)
+        {
+            optimizer.ZeroGrad();
+            using var scope = new TensorScope();
+            using var goal = Tensor.From(target, [size], device);
+            using var goalSmall = Tensor.From(targetSmall, [small], device);
+            var loss = (optimizer.Parameters[0] - goal).Square().Mean() * size + (optimizer.Parameters[1] - goalSmall).Square().Mean();
+            loss.Backward();
+            optimizer.Step();
+            return loss.Item();
+        }
+
+        var plainParameters = Parameters();
+        var halfParameters = Parameters();
+        using var plain = new Sgd(plainParameters, Rate, momentum: 0.9f, weightDecay: 0.01f);
+        using var half = OptimizerKinds.Get("sgd/bfloat16").Create(new OptimizerRequest(halfParameters, new OptimizerSettings(Rate, 0.01f, 0.9f)));
+        for (int i = 0; i < steps; i++)
+        {
+            StepOnce(plain);
+            StepOnce(half);
+        }
+
+        Check(half is StoredSgd { StateType.Name: "bfloat16" }, $"sgd/bfloat16 makes {half.GetType().Name}");
+        var a = plainParameters[0].ToArray();
+        var b = halfParameters[0].ToArray();
+        float worst = a.Zip(b).Max(p => MathF.Abs(p.First - p.Second)), moved = a.Zip(start).Max(p => MathF.Abs(p.First - p.Second));
+        Check(worst <= moved * 0.02f, $"{device}: bfloat16 momentum ends {worst} from float32 SGD's parameters after {steps} steps (which moved them {moved})");
+        Check(SameBits(plainParameters[1].ToArray(), halfParameters[1].ToArray()), "a parameter below the minimum size keeps float32 momentum: the same steps bit for bit");
+        long stateBytes = ((StoredSgd)half).StateBytes;
+        Check(stateBytes < 4L * (size + small) * 6 / 10, $"bfloat16 momentum takes {stateBytes} bytes, float32's {4L * (size + small)}");
+        Check(OptimizerKinds.Get("sgd").Create(new OptimizerRequest(Parameters(), new OptimizerSettings(Rate, 0f, 0f) { StateType = ElementType.BFloat16 })) is Sgd,
+            "with no momentum there is nothing to store: plain SGD");
+
+        var type = TinyScaled();
+        var coarse = Parameters();
+        using var app = new StoredSgd(coarse, type, Rate, momentum: 0.9f);
+        float first = StepOnce(app), last = first;
+        for (int i = 0; i < steps; i++)
+        {
+            last = StepOnce(app);
+        }
+
+        Check(float.IsFinite(last) && last < first * 0.5f, $"{device}: momentum in {type.Name} trains: loss {first} to {last}");
+        if (device.Backend.Kind == "cpu")
+        {
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    SGD momentum: bfloat16 {stateBytes} bytes, {type.Name} {app.StateBytes} bytes, float32 {4L * (size + small)} bytes"));
+        }
+
+        var copy = Parameters();
+        for (int i = 0; i < copy.Length; i++)
+        {
+            copy[i].Load(coarse[i].ToArray());
+        }
+
+        using var resumed = new StoredSgd(copy, type, Rate, momentum: 0.9f);
+        resumed.LoadState(app.SaveState());
+        StepOnce(app);
+        StepOnce(resumed);
+        Check(SameBits(coarse[0].ToArray(), copy[0].ToArray()) && SameBits(coarse[1].ToArray(), copy[1].ToArray()), "resumed from the saved state, the next step is the same bit for bit");
+        ThrowsNaming<ArgumentException>(() => new StoredSgd(Parameters(), ElementType.BFloat16, Rate).LoadState(app.SaveState()), "momentum saved in another type", type.Name, "bfloat16");
+    }
+
+    private static void AppTypeLora(Device device)
+    {
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        try
+        {
+            var spec = SmallSpec with { Dim = 32, HeadDim = 8, FfDim = 44 };
+            var policy = TypeRules.Parse(type.Name, "the test");
+            using var kept = spec.Build(new RandomWeights(47), new DecoderBuildOptions { Device = device, Types = policy });
+            using var reference = spec.Build(new RandomWeights(47), new DecoderBuildOptions { Device = device, Types = policy });
+            reference.ToFloat32();
+            static bool Targets(IAdaptableLinear l) => l.Name is "q" or "v" or "down";
+            int adapters = kept.AddLora(rank: 2, alpha: 4, targets: Targets, freezeBase: true, random: new Random(48));
+            Check(adapters == 3 * spec.Layers && reference.AddLora(rank: 2, alpha: 4, targets: Targets, freezeBase: true, random: new Random(48)) == adapters,
+                $"{adapters} adapters on the q, v and down projections");
+
+            var random = new Random(49);
+            var ids = Enumerable.Range(0, 4 * 9).Select(_ => (float)random.Next(spec.Vocabulary)).ToArray();
+            using var input = Tensor.From(ids, [4, 9], device);
+            using var targets = Tensor.OneHot(Tensor.From([.. ids.Select((_, i) => ids[(i / 9) * 9 + (i % 9 + 1) % 9])], [4, 9], device), spec.Vocabulary);
+            (float[] Losses, float[] Adapters) Train(Sequential model)
+            {
+                using var optimizer = new AdamW(model.TrainableParameters(), 0.02f);
+                model.Train();
+                var losses = new float[12];
+                for (int step = 0; step < losses.Length; step++)
+                {
+                    using var scope = new TensorScope();
+                    var loss = Losses.CrossEntropy(model.Forward(input), targets);
+                    optimizer.ZeroGrad();
+                    loss.Backward();
+                    optimizer.Step();
+                    losses[step] = loss.Item();
+                }
+
+                return (losses, [.. model.TrainableParameters().SelectMany(p => p.ToArray())]);
+            }
+
+            var (losses, trained) = Train(kept);
+            var (expected, expectedTrained) = Train(reference);
+            var linears = kept.Descendants().OfType<Linear>().Where(l => l.Lora is not null).ToList();
+            var lora = linears.SelectMany(l => new[] { l.Lora!.A, l.Lora.B }).ToHashSet();
+            Check(linears.Count == adapters && linears.All(l => l.PackedWeight is StoredWeight w && w.Type == type) && kept.TrainableParameters().All(lora.Contains),
+                $"the adapted layers keep their base in {type.Name}, and only the adapters train: {string.Join(", ", linears.Select(l => l.PackedWeight?.Name ?? "float32").Distinct())}");
+            float lossGap = losses.Zip(expected).Max(p => MathF.Abs(p.First - p.Second)), range = expectedTrained.Max(MathF.Abs), gap = Gap(trained, expectedTrained);
+            Check(losses[^1] < losses[0] * 0.9f, $"{device}: LoRA over {type.Name} trains: loss {losses[0]} to {losses[^1]}");
+            Check(lossGap <= 1e-4f * expected[0] && gap <= 1e-4f * range,
+                $"{device}: the losses {lossGap} and adapters {gap} (largest {range}) from training over the decoded float32 values");
+            if (device.Backend.Kind == "cpu")
+            {
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"    LoRA over {type.Name}: losses within {lossGap:G3}, adapters within {gap:G3} of the decoded float32 base's"));
+            }
+
+            ThrowsNaming<InvalidOperationException>(() => kept.MergeLora(), "merging an adapter into weights kept in a type", "merging an adapter");
+        }
+        finally
+        {
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void AppTypeCacheFeatures(Device device)
+    {
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        try
+        {
+            string pairName = $"{ElementType.Float8E4M3.Name}/{type.Name}";
+            var layouts = new[] { KeyValueLayouts.Get(type.Name), KeyValueLayouts.Get(pairName) };
+
+            // A sliding window (window 5, steps of at most 3) against the full cache, heads of 6 (blocks of 8 filled up).
+            var windowed = SmallSpec with { MaxPositions = 64, SlidingWindow = 5, SlidingWindowLayers = [true, false], QkNorm = true };
+            using (var model = windowed.Build(new RandomWeights(91), new DecoderBuildOptions { Device = device }))
+            {
+                model.Eval();
+                var random = new Random(92);
+                const int Batch = 2, Capacity = 48, Steps = 3;
+                int[] ids = [.. Enumerable.Range(0, Batch * 40).Select(_ => random.Next(windowed.Vocabulary))];
+                foreach (var layout in layouts)
+                {
+                    List<float[]> Run(int sliding, out long bytes, out int slots)
+                    {
+                        var logits = new List<float[]>();
+                        using var context = new DecodingContext(device, Batch, Capacity, layout) { SlidingWindowSteps = sliding };
+                        using (Autograd.NoGrad())
+                        {
+                            int at = 0;
+                            foreach (int n in new[] { 3, 1, 1, 2, 1, 3, 1, 1, 1, 2, 2, 1, 3, 1, 1, 1, 1, 2, 1, 3, 1, 1 })
+                            {
+                                var step = new float[Batch * n];
+                                for (int b = 0; b < Batch; b++)
+                                {
+                                    for (int t = 0; t < n; t++)
+                                    {
+                                        step[b * n + t] = ids[b * 40 + at + t];
+                                    }
+                                }
+
+                                using var input = Tensor.From(step, [Batch, n], device);
+                                using var output = model.ForwardCached(input, context);
+                                logits.Add(output.ToArray());
+                                at += n;
+                            }
+                        }
+
+                        bytes = context.CacheBytes;
+                        slots = model.Descendants().OfType<CausalSelfAttention>().Min(a => context[a]!.Capacity);
+                        return logits;
+                    }
+
+                    var full = Run(0, out long fullBytes, out _);
+                    var slid = Run(Steps, out long slidBytes, out int slots);
+                    Check(slots == windowed.SlidingWindow - 1 + Steps && slidBytes < fullBytes, $"{layout.Name}: the windowed layer's cache holds {slots} positions, {slidBytes} bytes against {fullBytes}");
+                    for (int i = 0; i < full.Count; i++)
+                    {
+                        Check(SameBits(full[i], slid[i]), $"{layout.Name}, step {i}: the sliding window's logits differ from the full cache's (largest {full[i].Zip(slid[i], (x, y) => MathF.Abs(x - y)).Max()})");
+                    }
+                }
+            }
+
+            var spec = SmallSpec with { MaxPositions = 40, QkNorm = true };
+            using var plain = spec.Build(new RandomWeights(93), new DecoderBuildOptions { Device = device });
+            plain.Eval();
+
+            // Keys in fp8 and values in the app's type, against float32 values rounded through those two types as written.
+            var rounding = new RoundingLayout(ElementType.Float8E4M3, type);
+            int[] prompt = [3, 17, 5, 5, 22, 0, 9];
+            var (tokens, logits) = Greedy(plain, layouts[1], prompt, 12, spec.Vocabulary, device);
+            var (expected, expectedLogits) = Greedy(plain, rounding, prompt, 12, spec.Vocabulary, device);
+            Check(rounding.Writes > 0 && tokens.SequenceEqual(expected), $"{pairName}: generated [{string.Join(", ", tokens)}], the decoded float32 values [{string.Join(", ", expected)}]");
+            for (int i = 0; i < logits.Length; i++)
+            {
+                float scale = expectedLogits[i].Max(MathF.Abs), worst = logits[i].Zip(expectedLogits[i]).Max(p => MathF.Abs(p.First - p.Second));
+                Check(worst <= 1e-4f * scale + 1e-6f, $"{pairName}, step {i}: logits differ by {worst} (largest {scale})");
+            }
+
+            // Rows of 5, 9 and 7 tokens padded at the front (row starts), then 4 positions each, against each row alone.
+            var rows = new Random(94);
+            int[] lengths = [5, 9, 7];
+            int longest = lengths.Max(), vocabulary = spec.Vocabulary;
+            var prompts = lengths.Select(n => Enumerable.Range(0, n).Select(_ => (float)rows.Next(vocabulary)).ToArray()).ToArray();
+            var next = lengths.Select(_ => Enumerable.Range(0, 4).Select(_ => (float)rows.Next(vocabulary)).ToArray()).ToArray();
+            using var noGrad = Autograd.NoGrad();
+            foreach (var layout in layouts)
+            {
+                var batched = lengths.Select(_ => new List<float[]>()).ToArray();
+                using (var scope = new TensorScope())
+                using (var context = new DecodingContext(device, lengths.Length, 32, layout) { LastPositionOnly = true })
+                {
+                    context.SetRowStarts([.. lengths.Select(n => longest - n)]);
+                    var input = new float[lengths.Length * longest];
+                    for (int r = 0; r < lengths.Length; r++)
+                    {
+                        prompts[r].CopyTo(input, r * longest + longest - lengths[r]);
+                    }
+
+                    void Collect(Tensor output)
+                    {
+                        var values = output.ToArray();
+                        for (int r = 0; r < lengths.Length; r++)
+                        {
+                            batched[r].Add(values[(r * vocabulary)..((r + 1) * vocabulary)]);
+                        }
+                    }
+
+                    Collect(plain.ForwardCached(Tensor.From(input, [lengths.Length, longest], device), context));
+                    for (int step = 0; step < 4; step++)
+                    {
+                        Collect(plain.ForwardCached(Tensor.From([.. next.Select(n => n[step])], [lengths.Length, 1], device), context));
+                    }
+                }
+
+                for (int r = 0; r < lengths.Length; r++)
+                {
+                    using var scope = new TensorScope();
+                    using var context = new DecodingContext(device, 1, 32, layout) { LastPositionOnly = true };
+                    var alone = new List<float[]> { plain.ForwardCached(Tensor.From(prompts[r], [1, lengths[r]], device), context).ToArray() };
+                    for (int step = 0; step < 4; step++)
+                    {
+                        alone.Add(plain.ForwardCached(Tensor.From([next[r][step]], [1, 1], device), context).ToArray());
+                    }
+
+                    for (int i = 0; i < alone.Count; i++)
+                    {
+                        float scale = alone[i].Max(MathF.Abs), worst = alone[i].Zip(batched[r][i]).Max(p => MathF.Abs(p.First - p.Second));
+                        Check(worst <= 1e-5f * scale + 1e-6f, $"{layout.Name}, row {r} (start {longest - lengths[r]}), step {i}: logits {worst} from the row alone (largest {scale})");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void ShardedTypedGradients(Device device)
+    {
+        if (!FirstRun(nameof(ShardedTypedGradients)))
+        {
+            return;
+        }
+
+        var type = TinyScaled();
+        ElementTypes.Register(type);
+        try
+        {
+            // SGD, whose step is the gradient's own size, so what the codes round stays as small in the weights.
+            var data = Spirals(30, 3, 1);
+            (float[] Weights, float First, float Last) Fit(ClusterRank rank, ClusterOptions options)
+            {
+                using var model = ShardModel(rank.Device);
+                using var optimizer = new Sgd(model.Parameters(), 0.1f, momentum: 0.9f);
+                var history = new Trainer(model, optimizer, Losses.CrossEntropy) { Cluster = rank.Collectives, ClusterOptions = options }
+                    .Fit(new DataLoader(data, 30 / rank.Collectives.WorldSize, shuffle: true, device: rank.Device, seed: 7), 4);
+                return ([.. model.Parameters().SelectMany(p => p.ToArray())], (float)history.Epochs[0].Loss, (float)history.Epochs[^1].Loss);
+            }
+
+            var exact = DpOptions() with { Collective = "ring", BucketBytes = 512, Shard = ShardMode.Optimizer };
+            var plain = DpRun(DpTopology(device, 3), exact, rank => Fit(rank, exact));
+            float range = plain[0].Weights.Max(MathF.Abs);
+            foreach (string compression in new[] { "int8", type.Name })
+            {
+                // The sharded run rounds each rank's piece of an owner once, with one scale over the owner's piece (several
+                // parameters); the unsharded one (3 ranks: exchanged) a third of the bucket, and the owner's sum again.
+                var options = exact with { Compression = compression };
+                var whole = options with { Shard = ShardMode.None };
+                var results = DpRun(DpTopology(device, 3), options, rank => Fit(rank, options));
+                var unsharded = DpRun(DpTopology(device, 3), whole, rank => Fit(rank, whole));
+                Check(results.All(r => r.Weights.SequenceEqual(results[0].Weights)), $"{compression}, sharded: every rank ends with the same weights, bit for bit");
+                float gap = Gap(results[0].Weights, plain[0].Weights), wholeGap = Gap(unsharded[0].Weights, plain[0].Weights);
+                float drop = plain[0].First - plain[0].Last;
+                Check(MathF.Abs(results[0].Last - plain[0].Last) <= 0.1f * drop && gap <= 0.05f * range,
+                    $"{compression}, sharded: loss {results[0].First} to {results[0].Last} (float32 {plain[0].First} to {plain[0].Last}); the weights {gap} from the float32 run's, "
+                    + $"the unsharded {compression} run's {wholeGap} (largest {range})");
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"    {compression} on the wire, 4 epochs: the sharded weights {gap:G3} from the float32 run's, the unsharded {wholeGap:G3} (largest {range:G3})"));
+            }
+        }
+        finally
+        {
+            ElementTypes.Unregister(type.Name);
+        }
+    }
+
+    private static void TypeMemory(Device device)
+    {
+        _ = device;
+        if (!FirstRun(nameof(TypeMemory)))
+        {
+            return;
+        }
+
+        var app = TinyScaled();
+        ElementTypes.Register(app);
+        try
+        {
+            var types = new[] { ElementTypes.Get("int4"), ElementTypes.Get("q4_k"), app };
+            const int KvHeads = 8, Positions = 1024, HeadDim = 128, Dim = 512, Hidden = 1024, Experts = 8, Vocabulary = 32000, Moments = 1 << 20;
+            var rows = new List<(string Use, long Float32, long?[] Typed)>();
+
+            // The cache of one layer: keys and values of 8 heads over 1024 positions of 128.
+            long Cache(IKeyValueLayout layout)
+            {
+                using var cache = new KeyValueCache(KvHeads, Positions, HeadDim, Device.Cpu, layout);
+                return cache.Bytes;
+            }
+
+            rows.Add(("key/value cache", Cache(KeyValueLayouts.For(KeyValueFormat.Float32)),
+                [.. types.Select(t => t.FromFloat32 is null ? (long?)null : Cache(KeyValueLayouts.For(t)))]));
+            ThrowsNaming<NotSupportedException>(() => KeyValueLayouts.For(types[1]), "a cache of a type with no encoder", "q4_k", "Encoder");
+
+            // A matrix of `inputs` x `outputs` as the type stores it (a checkpoint's own bytes for a type with no encoder).
+            long Matrix(ElementType type, int inputs, int outputs)
+            {
+                var stored = TypeUses.For(type, "weights", written: false);
+                using var weight = StoredWeight.FromStored(stored, new byte[checked((int)(outputs * stored.ByteCount(stored.RowValues(inputs))))], inputs, outputs, null, Device.Cpu);
+                return weight.Bytes;
+            }
+
+            rows.Add(("experts (8 of 512 -> 1024 -> 512)", Experts * 3L * 4 * Dim * Hidden,
+                [.. types.Select(t => (long?)(Experts * (2 * Matrix(t, Dim, Hidden) + Matrix(t, Hidden, Dim))))]));
+            rows.Add(("embedding table (32000 x 512, one copy with a tied head)", 4L * Vocabulary * Dim, [.. types.Select(t => (long?)Matrix(t, Dim, Vocabulary))]));
+
+            // A lookup of 64 ids from each table, warm: what reading a stored table costs a step (rows decoded as read).
+            var random = new Random(3);
+            using var ids = Tensor.From([.. Enumerable.Range(0, 64).Select(_ => (float)random.Next(Vocabulary))], [1, 64], Device.Cpu);
+            double Lookup(Embedding table)
+            {
+                using (table)
+                using (Autograd.NoGrad())
+                {
+                    for (int i = 0; i < 5; i++)
+                    {
+                        using var scope = new TensorScope();
+                        _ = table.Forward(ids).ToArray();
+                    }
+
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    const int Reps = 200;
+                    for (int i = 0; i < Reps; i++)
+                    {
+                        using var scope = new TensorScope();
+                        _ = table.Forward(ids).ToArray();
+                    }
+
+                    return clock.Elapsed.TotalMicroseconds / Reps;
+                }
+            }
+
+            Embedding Stored(ElementType type)
+            {
+                var stored = TypeUses.For(type, "weights", written: false);
+                return Embedding.FromStored(StoredWeight.FromStored(stored, new byte[checked((int)(Vocabulary * stored.ByteCount(stored.RowValues(Dim))))], Dim, Vocabulary, null, Device.Cpu));
+            }
+
+            double plainLookup = Lookup(new Embedding(Vocabulary, Dim, Device.Cpu, new Random(4)));
+            var lookups = types.Select(t => Lookup(Stored(t))).ToArray();
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    a lookup of 64 ids from a 32000 x 512 table, warm: float32 {plainLookup:F1} us; {string.Join("; ", types.Select((t, i) => $"{TypeUses.For(t, "weights", written: false).Name} {lookups[i]:F1} us"))}"));
+
+            // The tied head over that table: one token's scores (a decoding step) and 64 tokens' (a prompt), warm.
+            (double One, double Many) Head(Linear head)
+            {
+                using (head)
+                using (Autograd.NoGrad())
+                {
+                    double Time(int tokens)
+                    {
+                        using var x = Tensor.From([.. Enumerable.Range(0, tokens * Dim).Select(_ => random.NextSingle() - 0.5f)], [tokens, Dim], Device.Cpu);
+                        for (int i = 0; i < 3; i++)
+                        {
+                            using var scope = new TensorScope();
+                            _ = head.Forward(x).ToArray();
+                        }
+
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        const int Reps = 20;
+                        for (int i = 0; i < Reps; i++)
+                        {
+                            using var scope = new TensorScope();
+                            _ = head.Forward(x).ToArray();
+                        }
+
+                        return clock.Elapsed.TotalMilliseconds / Reps;
+                    }
+
+                    return (Time(1), Time(64));
+                }
+            }
+
+            // Zero codes: a block's decoding runs the same instructions whatever its bytes, and decodes to no NaN or subnormal.
+            StoredWeight StoredHead(ElementType type)
+            {
+                var stored = TypeUses.For(type, "weights", written: false);
+                return StoredWeight.FromStored(stored, new byte[checked((int)(Vocabulary * stored.ByteCount(stored.RowValues(Dim))))], Dim, Vocabulary, null, Device.Cpu);
+            }
+
+            var plainHead = Head(new Linear(Dim, Vocabulary, bias: false, device: Device.Cpu, random: new Random(5)));
+            var heads = types.Select(t => Head(Linear.FromPacked(StoredHead(t), null))).ToArray();
+            string headTimes = string.Join("; ", types.Select((t, i) => string.Create(CultureInfo.InvariantCulture,
+                $"{TypeUses.For(t, "weights", written: false).Name} {heads[i].One:F2} / {heads[i].Many:F2} ms")));
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"    the tied head (512 -> 32000), warm, 1 token / 64 tokens: float32 {plainHead.One:F2} / {plainHead.Many:F2} ms; {headTimes}"));
+
+            // Adam's two moments and SGD's momentum over a parameter of 2^20 values, after a step.
+            long State(Func<Tensor[], Optimizer> make)
+            {
+                using var parameter = Tensor.Persistent(new float[Moments], [Moments], Device.Cpu, requiresGrad: true);
+                using var optimizer = make([parameter]);
+                using (var scope = new TensorScope())
+                {
+                    parameter.Sum().Backward();
+                }
+
+                optimizer.Step();
+                return optimizer switch { StoredAdam a => a.StateBytes, StoredSgd s => s.StateBytes, _ => 0 };
+            }
+
+            rows.Add(("Adam's moments (2^20 values)", 8L * Moments, [.. types.Select(t => t.FromFloat32 is null ? (long?)null : State(ps => new StoredAdam(ps, t)))]));
+            rows.Add(("SGD's momentum (2^20 values)", 4L * Moments, [.. types.Select(t => t.FromFloat32 is null ? (long?)null : State(ps => new StoredSgd(ps, t)))]));
+            using (var one = Tensor.Persistent(new float[8], [8], Device.Cpu, requiresGrad: true))
+            {
+                ThrowsNaming<NotSupportedException>(() => new StoredAdam([one], types[1]), "moments in a type with no encoder", "q4_k", "Encoder");
+            }
+
+            Console.WriteLine($"    {"use",-58} {"float32",12} {string.Join(" ", types.Select(t => $"{TypeUses.For(t, "weights", written: false).Name,18}"))}");
+            foreach (var (use, plain, typed) in rows)
+            {
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"    {use,-58} {plain,12:N0} {string.Join(" ", typed.Select(b => b is { } v ? $"{v,11:N0} {100.0 * v / plain,5:F1}%" : $"{"refused",18}"))}"));
+                for (int i = 0; i < types.Length; i++)
+                {
+                    var stored = TypeUses.For(types[i], "weights", written: false);
+                    double share = stored.BitsPerValue / 32.0, most = share * 1.1 + (use.Contains("moment", StringComparison.Ordinal) ? 0.02 : 0.005);
+                    Check(typed[i] is not { } bytes || bytes <= plain * most, $"{use} as {stored.Name}: {typed[i]} bytes against {plain} as float32 ({100 * share:F1}% expected)");
+                }
+            }
+        }
+        finally
+        {
+            ElementTypes.Unregister(app.Name);
         }
     }
 }

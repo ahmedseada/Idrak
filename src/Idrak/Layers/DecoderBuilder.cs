@@ -285,9 +285,13 @@ public static class DecoderBuilder
                 }
             }
 
+            // A stored head is the table where the table is named in its type (a table of its own would be read by the same
+            // lookup, so it would only take the memory twice), or where none is named and the device looks rows up in that
+            // type itself (else a bfloat16 or float32 table of its own looks rows up faster than the host would).
             bool Shared(Linear packedHead) => packedHead.BFloat16 is not null ? tableType is null || LibraryBFloat16(tableType)
-                : packedHead.PackedWeight is StoredWeight one && WeightStorage.Gathers(device.Backend, one.Type)
-                    && (tableType is null || ElementTypes.Find(tableType) is { } named && !tableFloat && ReferenceEquals(TypeUses.For(named, Embedding.Use), one.Type));
+                : packedHead.PackedWeight is StoredWeight one
+                    && (tableType is null ? WeightStorage.Gathers(device.Backend, one.Type)
+                        : ElementTypes.Find(tableType) is { } named && !tableFloat && ReferenceEquals(TypeUses.For(named, Embedding.Use), one.Type));
             var embedding = head is not null && Shared(head) ? Embedding.FromHead(head)
                 : tableType is not null && !tableFloat && !LibraryBFloat16(tableType) ? Embedding.FromStored(StoredTable(tableType))
                 : tableType is not null ? tableFloat ? FloatTable() : BFloat16Table()

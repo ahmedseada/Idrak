@@ -106,7 +106,7 @@ internal sealed class TypedCompression(ElementType type) : IGradientCompression
 /// </para>
 /// </summary>
 internal sealed class QuantizedCompressor(string name, QuantizedFormat format, ICollectives collectives, IReadOnlyList<Tensor> parameters, bool feedback, ElementType? type = null)
-    : IGradientCompressor
+    : IScatteringGradientCompressor
 {
     private readonly HostValues _values = new(collectives);
     private readonly float[]?[] _residual = new float[]?[parameters.Count];
@@ -149,6 +149,81 @@ internal sealed class QuantizedCompressor(string name, QuantizedFormat format, I
         else
         {
             ReduceGathered(values, weight, pieces);
+        }
+    }
+
+    /// <summary>A sharded run's pieces go to their owners: where the collectives exchange blocks, or on one rank.</summary>
+    public bool CanReduceScatter => collectives.WorldSize == 1 || _values.CanAllToAll;
+
+    /// <summary>
+    /// A sharded run's reduce-scatter: each owner's piece of this rank's values, weighted and with its residual added, as
+    /// codes of the piece's own scale sent to the owner (an all-to-all, blocks of the largest piece); the owner sums every
+    /// rank's in rank order. One rounding, and each rank keeps what its codes did not carry, as <see cref="Reduce"/> does.
+    /// </summary>
+    public void ReduceScatter(Span<float> values, float weight, ReadOnlySpan<GradientPiece> pieces, ReadOnlySpan<int> counts)
+    {
+        int world = collectives.WorldSize, rank = collectives.Rank, largest = 0, start = 0;
+        for (int r = 0; r < counts.Length; r++)
+        {
+            largest = Math.Max(largest, counts[r]);
+            start += r < rank ? counts[r] : 0;
+        }
+
+        int per = Slots(Math.Max(1, largest)), bytes = 4 * (per - 1);
+        var send = ArrayPool<float>.Shared.Rent(checked(per * world));
+        var receive = ArrayPool<float>.Shared.Rent(per * world);
+        var codes = ArrayPool<byte>.Shared.Rent(bytes);
+        try
+        {
+            var outgoing = send.AsSpan(0, per * world);
+            outgoing.Clear();                                        // a rank with no rows sends zero scales and zero codes
+            if (weight != 0f)
+            {
+                Prepare(values, weight, pieces);
+                bool finite = true;
+                for (int p = 0, at = 0; p < world; at += counts[p], p++)
+                {
+                    var block = outgoing.Slice(p * per, per);
+                    var own = codes.AsSpan(0, bytes);
+                    own.Clear();
+                    block[0] = Quantize(values.Slice(at, counts[p]), own[..CodeBytes(counts[p])]);
+                    finite &= !float.IsNaN(block[0]);
+                    Pack(own, block[1..]);
+                }
+
+                if (!finite)
+                {
+                    for (int p = 0; p < world; p++)
+                    {
+                        outgoing[p * per] = float.NaN;               // one NaN makes every owner's piece NaN, as a whole reduction would
+                    }
+                }
+
+                Settle(values, finite ? 0f : float.NaN, pieces);
+            }
+
+            var incoming = receive.AsSpan(0, per * world);
+            if (world == 1)
+            {
+                outgoing.CopyTo(incoming);
+            }
+            else
+            {
+                _values.AllToAll(outgoing, incoming, per);
+            }
+
+            var mine = values.Slice(start, counts[rank]);
+            mine.Clear();
+            for (int r = 0; r < world; r++)                          // rank order: the same sum whoever runs it
+            {
+                AddBlock(mine, incoming.Slice(r * per, per), codes.AsSpan(0, bytes));
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(send);
+            ArrayPool<float>.Shared.Return(receive);
+            ArrayPool<byte>.Shared.Return(codes);
         }
     }
 

@@ -279,7 +279,7 @@ internal sealed class DashboardServer : IClusterDashboard
 
         if ((string?)body["wire"] is { Length: > 0 } wire)
         {
-            options = options with { Wire = wire is "bf16" or "bfloat16" ? WireType.BFloat16 : wire is "f32" or "float32" ? WireType.Float32 : throw new ArgumentException($"wire is f32 or bf16, not '{wire}'.") };
+            options = options with { Wire = wire is "bf16" or "bfloat16" ? WireType.BFloat16 : wire is "f32" or "float32" ? WireType.Float32 : throw new ArgumentException($"wire is f32 or bf16, not '{wire}' (any other element type travels with a scale a piece: IDRAK_CLUSTER_COMPRESSION={wire}).") };
         }
 
         if (body["seed"] is { } seed)

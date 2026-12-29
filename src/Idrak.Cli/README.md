@@ -449,7 +449,8 @@ idrak tune export adapters/qa -o merged
   with its adapter disabled, so no second copy is loaded. `--beta` sets DPO's beta (0.1), ORPO's lambda (0.1) or
   SimPO's beta (2), `--margin` SimPO's target margin (1).
 - **Optimizer and schedule.** `--optimizer adamw|adam|adamw8bit|sgd` (default adamw; `--weight-decay`, `--momentum`
-  for SGD), `--schedule cosine|linear|constant|wsd` (default cosine; `--warmup` fraction of the steps, `--min-lr`,
+  for SGD), or `KIND/TYPE` with the moments in any element type that can be read and written (`adamw/bfloat16`,
+  `adamw/fp8`, `sgd/int4`: a row of 256 values a float32 scale; small parameters keep float32 moments), `--schedule cosine|linear|constant|wsd` (default cosine; `--warmup` fraction of the steps, `--min-lr`,
   `--decay` for the decay part of warm-up/stable/decay).
 - **Adapter type.** `--adapter-type dora` trains DoRA adapters (a magnitude per output on top of LoRA), saved in the
   PEFT format with `use_dora`; `lora` is the default. (`--adapter DIR` names an existing adapter folder.)
@@ -751,7 +752,11 @@ stored by `idrak login`, not here. The most used:
 | `IDRAK_KEEP_PACKED` | Whether weights stored in a format of their own (GGUF block formats such as q4_k, F8 or I8 with scales) stay in it in memory, about the file's size, where the device multiplies it (default on; `0` or `off`: expanded to float32 at load; the same results either way). The load says `weights kept packed: …` or `weights expanded: …` |
 | `IDRAK_WEIGHT_MAPPING` | Whether a decoder's weights are read in place from the checkpoint's file mapping: `map` (default: a split model's CPU layers and lazily built layers read float32 weights, and formats kept as stored, where the file's pages lie, so the system's page cache holds them once; the same results) or `copy` (every weight copied into memory, as before). The load says `weights mapped: …` |
 | `IDRAK_DEFAULT_DTYPE` | The element type a run computes in on each device: `auto` (default: what the device computes natively as its backend reports it, bfloat16, else float16, else float32), `float32` (results as before), `bfloat16` (`bf16`) or `float16` (`f16`). A 16-bit run multiplies in its type with float32 sums and chooses its weights among the 16-bit and smaller formats; the load says `element type: bfloat16 on cuda:0 (picked by auto: …)` or `(selected by the user (--dtype))` for each device. `--dtype` (run, serve, ui, tune, pretrain, bench) wins |
-| `IDRAK_KV_CACHE_TYPE` | The KV cache format when `--kv` names none: `auto` (default: the run's element type, a bfloat16 cache for a bfloat16 run), `float32`, `bfloat16`, `int8` or a registered format |
+| `IDRAK_KV_CACHE_TYPE` | The KV cache format when `--kv` names none: `auto` (default: the run's element type, a bfloat16 cache for a bfloat16 run), `float32`, `bfloat16`, `int8`, a registered format, any element type that can be read and written (`fp8`, `int4`, a plug-in's), or keys and values of two (`fp8/int4`) |
+| `IDRAK_AUTO_WEIGHTS_FORMATS` | The formats `-w auto` tries, the largest first, separated by commas: any registered packed format or element type (`bfloat16,fp8,int4`; default `float32,bfloat16,int8,int4`, from bfloat16 down for a bfloat16 checkpoint or a 16-bit run) |
+| `IDRAK_WEIGHT_TYPES` | The type each part of a loaded model is stored in, over its one format: rules by role or weight name (`experts=int4_x32; embed=fp8; layers.0.*=float32`; roles `attention`, `mlp`, `experts`, `embed`, `head`; the last rule that matches decides) or a policy an app registered (`TypePolicies`) |
+| `IDRAK_KV_SCRATCH_MB` | The most MiB of cached keys and values a decoding step widens to float32 at once where the cache's type has no attention of its own for the step (rows of different lengths, keys and values of two types; default a sixteenth of the device's free memory) |
+| `IDRAK_ACTIVATION_TYPE` | The element type a training run holds its activations in where it compresses them (`--bf16-activations`, or the step down when the device runs out of memory; default bfloat16; any type that can be read and written) |
 | `IDRAK_CONFIG`, `IDRAK_CONFIG_PROFILE` | The config file and the profile in use |
 | `IDRAK_DISABLE_CUDA`, `IDRAK_DISABLE_VULKAN`, `IDRAK_DISABLE_HIP` | Backends not looked for |
 | `IDRAK_VULKAN_DEFAULT` | A Vulkan GPU may be the default device |

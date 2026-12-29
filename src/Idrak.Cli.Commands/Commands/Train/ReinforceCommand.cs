@@ -133,7 +133,8 @@ internal sealed class ReinforceCommand : Command
           -o, --out DIR           where the adapter and the checkpoints go
               --list              the registered environments, rewards, algorithms, estimators, sandboxes, divergences,
                                   pair sources and preference losses
-          -w, --weights F         the model's base weights, kept frozen: int8, int4 (QLoRA-style, not NF4) or bf16
+          -w, --weights F         the model's base weights, kept frozen: int8, int4 (QLoRA-style, not NF4), bf16, or any
+                                  packed format, element type or rules by part (fp8, experts=int4_x32; embed=fp8)
               --shards N          the shards a rollout is cut into: a shard's episodes act together, and on a cluster each
                                   rank plays its shards' episodes; the same count gives the same episodes on any number
                                   of ranks (default 0: one per rank, so one in one process; IDRAK_RL_SHARDS)
@@ -145,8 +146,8 @@ internal sealed class ReinforceCommand : Command
           and these options of idrak tune train: --rank, --alpha, --lr, --max-length, --batch-tokens, --accumulate,
           --targets, --optimizer, --weight-decay, --momentum, --schedule (default: IDRAK_RL_SCHEDULE's, constant),
           --warmup (default: IDRAK_RL_WARMUP's, 0), --min-lr, --decay, --adapter-type, --adapter, --context, --matmul, --dtype,
-          --gpu-memory, --no-packing, --checkpointing, --no-checkpointing, --recompute, --bf16-activations, --no-activation-estimate, --no-graphs,
-          --fp8, --cpu-optimizer, --offload. Every run setting also reads its IDRAK_RL_* variable (idrak help env); the
+          --gpu-memory, --no-packing, --checkpointing, --no-checkpointing, --recompute, --bf16-activations, --activation-type,
+          --no-activation-estimate, --no-graphs, --fp8, --cpu-optimizer, --offload. Every run setting also reads its IDRAK_RL_* variable (idrak help env); the
           command line wins. A JSON line per iteration goes to DIR/log.jsonl (IDRAK_RL_LOG: another file; the pass rate
           counts the episodes whose return reaches IDRAK_RL_PASS_RETURN, 1). --json prints one JSON document at the end.
         {{ReinforceNumeric.UsageOptions}}

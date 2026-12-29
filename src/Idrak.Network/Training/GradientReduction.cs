@@ -122,8 +122,10 @@ internal partial class GradientReduction : SyncCore
         _mode = sharded ? (options.Shard == ShardMode.None ? ShardMode.Optimizer : options.Shard) : ShardMode.None;
         if (_mode != ShardMode.None)
         {
-            _wire = CheckSharded(options);
-            _compressor = new DenseCompressor("none", collectives, _wire);   // the changed buckets' path only; the rest reduce-scatters
+            (_wire, var compression) = CheckSharded(options);
+            _compressor = compression is null
+                ? new DenseCompressor("none", collectives, _wire)              // the changed buckets' path only; the rest reduce-scatters
+                : Scattering(compression, collectives, Parameters, options);   // each owner's piece as codes
             _had = new bool[Parameters.Count];
             _hadKnown = new bool[Parameters.Count];
             _gatheredParts = new int[Parameters.Count];
@@ -632,6 +634,12 @@ internal partial class GradientReduction : SyncCore
         if (!_layout.Sharded)
         {
             _compressor.Reduce(values, weight, _layout.Pieces(bucket));
+            return;
+        }
+
+        if (_compressor is IScatteringGradientCompressor scattering)
+        {
+            scattering.ReduceScatter(values, weight, _layout.Pieces(bucket), _layout.Counts(bucket));
             return;
         }
 

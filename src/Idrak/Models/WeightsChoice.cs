@@ -45,6 +45,17 @@ public static class AutoWeights
     /// <summary>The formats tried, the largest first: float32, bfloat16, int8, int4.</summary>
     public static IReadOnlyList<string> Formats { get; } = ["float32", "bfloat16", "int8", "int4"];
 
+    /// <summary>The variable that names the formats tried where the options name none: <c>IDRAK_AUTO_WEIGHTS_FORMATS</c>.</summary>
+    public const string EnvironmentVariable = "IDRAK_AUTO_WEIGHTS_FORMATS";
+
+    /// <summary>
+    /// The formats <see cref="EnvironmentVariable"/> names, the largest first, separated by commas (any registered packed format
+    /// or element type: "bfloat16,fp8,int4"), or null when it is not set: <see cref="PretrainedOptions.AutoWeightsFormats"/> wins.
+    /// </summary>
+    public static IReadOnlyList<string>? EnvironmentFormats =>
+        Environment.GetEnvironmentVariable(EnvironmentVariable) is { Length: > 0 } text && text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is { Length: > 0 } names
+            ? names : null;
+
     /// <summary>The context the caches are counted for when neither the options nor the load give one: 4096 tokens (<see cref="PretrainedOptions.AutoWeightsContext"/>).</summary>
     public const int DefaultContext = 4096;
 

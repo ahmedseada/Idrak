@@ -26,7 +26,7 @@ public sealed record OptimizerSettings(float LearningRate, float WeightDecay = 0
     /// <summary>
     /// The element type the moments are stored in between steps, for a kind that takes one
     /// (<see cref="IOptimizerKind.StoresState"/>): any registered type that can be read and written; null for the kind's own
-    /// (Adam's float32). A name says it too: "adamw/fp8" (<see cref="OptimizerKinds.Find"/>).
+    /// (Adam's and SGD's float32). A name says it too: "adamw/fp8", "sgd/bfloat16" (<see cref="OptimizerKinds.Find"/>).
     /// </summary>
     public ElementType? StateType { get; init; }
 }
@@ -48,7 +48,7 @@ public interface IOptimizerKind : IKind
     /// <exception cref="ArgumentException">A setting the kind cannot use (a negative rate, say).</exception>
     Optimizer Create(OptimizerRequest request);
 
-    /// <summary>Whether the kind stores its moments as <see cref="OptimizerSettings.StateType"/> asks (the library's "adam" and "adamw"); false (the default): it keeps them its own way, and a type named for it is refused.</summary>
+    /// <summary>Whether the kind stores its moments as <see cref="OptimizerSettings.StateType"/> asks (the library's "adam", "adamw" and "sgd"); false (the default): it keeps them its own way, and a type named for it is refused.</summary>
     bool StoresState => false;
 }
 
@@ -63,7 +63,8 @@ public interface IOptimizerKind : IKind
 /// </list>
 /// A kind that stores its state as asked (<see cref="IOptimizerKind.StoresState"/>) is also found with an element type after a
 /// slash, any registered one that can be read and written: "adamw/fp8", "adam/bfloat16", "adamw/int4_x32"
-/// (<see cref="StoredAdam"/>), so whatever names an optimizer can say what its moments take.
+/// (<see cref="StoredAdam"/>), "sgd/bfloat16" (<see cref="StoredSgd"/>), so whatever names an optimizer can say what its
+/// moments take.
 /// Register another with <see cref="Register"/>; one under a library name takes the library's place, which
 /// <see cref="Unregister"/> brings back. An optimizer holds its moments from the first step to the last and a checkpoint
 /// saves them under its own names, so another kind cannot take over a run: the registry has no fallback.
@@ -83,8 +84,9 @@ public static class OptimizerKinds
         Table.RegisterDefault(new BuiltInKind("adam", "Adam: weight decay as an L2 term on the gradients (beta1, beta2, epsilon); adam/TYPE stores its moments in that element type",
             (ps, s) => Stored(ps, s, decoupled: false) ?? new Adam(ps, s.LearningRate, s.Beta1 ?? 0.9f, s.Beta2 ?? 0.999f, s.Epsilon ?? 1e-8f, s.WeightDecay), storesState: true));
         LibraryDefaults.Ensure(typeof(OptimizerKinds));
-        Table.RegisterDefault(new BuiltInKind("sgd", "SGD with momentum and weight decay as an L2 term",
-            (ps, s) => new Sgd(ps, s.LearningRate, s.Momentum, s.WeightDecay)));
+        Table.RegisterDefault(new BuiltInKind("sgd", "SGD with momentum and weight decay as an L2 term; sgd/TYPE stores its momentum in that element type",
+            (ps, s) => s.StateType is { } type && !ReferenceEquals(type, ElementType.Float32) && s.Momentum != 0f
+                ? new StoredSgd(ps, type, s.LearningRate, s.Momentum, s.WeightDecay) : new Sgd(ps, s.LearningRate, s.Momentum, s.WeightDecay), storesState: true));
     }
 
     // The Adam kinds with their moments in another type than float32, or null for float32's own.

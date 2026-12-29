@@ -40,6 +40,24 @@ public interface IGradientCompressor : IDisposable
     }
 }
 
+/// <summary>
+/// A compressor that can also feed a sharded run (<c>IDRAK_CLUSTER_SHARD</c>), whose ranks each need only the sum of their
+/// own piece of a bucket: "int8", "fp8" and every element type's compression. Without it a sharded run reduce-scatters
+/// float32 or bfloat16 values.
+/// </summary>
+public interface IScatteringGradientCompressor : IGradientCompressor
+{
+    /// <summary>Whether these collectives let it (it sends each owner its piece; the same on every rank, for the whole run).</summary>
+    bool CanReduceScatter { get; }
+
+    /// <summary>
+    /// Leaves this rank's piece of <paramref name="values"/> (pieces of <paramref name="counts"/> values in rank order) as the
+    /// sum over every rank of each rank's values times its <paramref name="weight"/>, as compressed; the other pieces are not
+    /// read afterwards. Called as <see cref="IGradientCompressor.Reduce"/> is.
+    /// </summary>
+    void ReduceScatter(Span<float> values, float weight, ReadOnlySpan<GradientPiece> pieces, ReadOnlySpan<int> counts);
+}
+
 /// <summary>One kind of gradient compression, registered by name in <see cref="GradientCompressions"/>.</summary>
 public interface IGradientCompression
 {

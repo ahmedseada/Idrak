@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using Idrak.Networking.Abstractions;
 using Idrak.Networking.Compression;
 
 namespace Idrak.Networking.Training;
@@ -157,7 +158,7 @@ internal partial class GradientReduction
     private void Advise(AdviceMeter meter)
     {
         int n = Math.Min(_layout.Size(0), meter.SliceLimit);   // the same on every rank: the layout and the setting are
-        bool dense = _layout.Sharded ? _wire == WireType.Float32 : _compressor.Name == "none";
+        bool dense = _layout.Sharded ? _wire == WireType.Float32 && _compressor is not IScatteringGradientCompressor : _compressor.Name == "none";
         var exact = ArrayPool<float>.Shared.Rent(n + 4);
         var halves = dense && n > 0 ? ArrayPool<float>.Shared.Rent(n) : null;
         double? error = null;
@@ -211,7 +212,7 @@ internal partial class GradientReduction
             return;                                            // rank 0 publishes the run's suggestions
         }
 
-        string compression = _layout.Sharded ? (_wire == WireType.BFloat16 ? "bf16" : "none") : _compressor.Name;
+        string compression = _layout.Sharded && _compressor is not IScatteringGradientCompressor ? (_wire == WireType.BFloat16 ? "bf16" : "none") : _compressor.Name;
         var measure = new ClusterStepMeasure(Options, Name, Collectives.Name, compression, World, Collectives.Context?.Topology.Nodes.Count ?? 1, meter.Steps,
             TimeSpan.FromSeconds(step), TimeSpan.FromSeconds(exposed), TimeSpan.FromSeconds(network), TimeSpan.FromSeconds(backward),
             (long)_layout.Total * sizeof(float), (long)_layout.BucketValues * sizeof(float), _layout.Count, meter.Simulated, error, halves is null ? 0 : n);

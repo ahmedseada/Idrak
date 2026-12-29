@@ -98,7 +98,8 @@ internal partial class GradientReduction
     /// <summary>The values of the parameters this rank owns.</summary>
     internal long OwnedValues => _owners is null ? 0 : Enumerable.Range(0, Parameters.Count).Where(i => _owners[i] == Collectives.Rank).Sum(i => (long)Parameters[i].Size);
 
-    private WireType CheckSharded(ClusterOptions options)
+    // The wire a sharded run's buckets travel on, or the compression that sends each owner its piece (int8, fp8, a type's).
+    private (WireType Wire, IGradientCompression? Compression) CheckSharded(ClusterOptions options)
     {
         if (HostGradients is not null)
         {
@@ -113,11 +114,27 @@ internal partial class GradientReduction
 
         return options.CompressionName.ToLowerInvariant() switch
         {
-            "none" => WireType.Float32,
-            "bf16" => WireType.BFloat16,
-            var other => throw new ArgumentException($"A sharded run reduce-scatters its buckets as float32 or bfloat16; the compression '{other}' is not one of them "
-                                                     + "(IDRAK_CLUSTER_COMPRESSION=none or bf16).", nameof(options)),
+            "none" => (WireType.Float32, null),
+            "bf16" => (WireType.BFloat16, null),
+            var other => (WireType.Float32, GradientCompressions.Get(other)),
         };
+    }
+
+    // A sharded run's compressor: one that sends each owner its piece, or a refusal naming the setting.
+    private static IGradientCompressor Scattering(IGradientCompression compression, ICollectives collectives, IReadOnlyList<Tensor> parameters, ClusterOptions options)
+    {
+        var compressor = compression.Create(collectives, parameters, options);
+        if (compressor is IScatteringGradientCompressor { CanReduceScatter: true })
+        {
+            return compressor;
+        }
+
+        compressor.Dispose();
+        throw new ArgumentException(compressor is IScatteringGradientCompressor
+            ? $"A sharded run sends each owner its piece of the '{compression.Name}' codes, which needs collectives that exchange blocks (IAllToAllHostValueCollectives); "
+              + $"'{collectives.Name}' do not: use IDRAK_CLUSTER_COMPRESSION=none or bf16 with them."
+            : $"A sharded run reduce-scatters its buckets; the compression '{compression.Name}' sums whole buckets only. Use IDRAK_CLUSTER_COMPRESSION=none, bf16, "
+              + "int8, fp8 or an element type's name (int4, fp8_e5m2), each sent to its owner.", nameof(options));
     }
 
     protected override void Began(bool present)

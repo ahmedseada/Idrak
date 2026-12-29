@@ -406,7 +406,7 @@ internal static class ModelChoices
         {
             // Packed weights (or offload) are said on the error output, so the answer's output stays the answer.
             string line = $"weights {chosen}";
-            if (chosen.Format is "int8" or "int4" || chosen.Offload)
+            if (chosen.Format is not ("float32" or "bfloat16") || chosen.Offload)
             {
                 context.Error(line + " (-w names a format)");
             }

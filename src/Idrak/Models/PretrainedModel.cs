@@ -263,7 +263,10 @@ public sealed record PretrainedOptions
     /// <summary>The bytes the choice may take instead of the memory the device reports free (a budget of one's own); null measures the device.</summary>
     public long? AutoWeightsBudget { get; init; }
 
-    /// <summary>The formats the choice tries, the largest first; null for <see cref="Models.AutoWeights.Formats"/>.</summary>
+    /// <summary>
+    /// The formats the choice tries, the largest first: any registered packed format or element type; null takes
+    /// <see cref="Models.AutoWeights.EnvironmentVariable"/> (IDRAK_AUTO_WEIGHTS_FORMATS), else <see cref="Models.AutoWeights.Formats"/>.
+    /// </summary>
     public IReadOnlyList<string>? AutoWeightsFormats { get; init; }
 
     /// <summary>
@@ -592,7 +595,7 @@ public sealed class PretrainedModel : IDisposable
             // A bfloat16 checkpoint's values are bfloat16 already: float32 would hold the same values in twice the memory.
             // A run computing in 16 bits rounds its products' operands to 16 bits anyway: float32 weights would be the same
             // products in twice the memory.
-            IReadOnlyList<string> formats = options.AutoWeightsFormats
+            IReadOnlyList<string> formats = options.AutoWeightsFormats ?? AutoWeights.EnvironmentFormats
                 ?? (sixteenBits || reader.Names.Select(reader.FormatOf).OfType<WeightFormat>().GroupBy(f => f).MaxBy(g => g.Count())?.Key == WeightFormat.BFloat16
                     ? [.. AutoWeights.Formats.Where(f => f != "float32")] : AutoWeights.Formats);
             weightsChoice = AutoWeights.Choose(spec, context, options.AutoWeightsBudget ?? target.Backend.AvailableMemory(), ComputeResources.OffloadToHostMemory || mayLeaveDevice,
