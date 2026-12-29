@@ -33,15 +33,18 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
     /// <summary>The setting for the rows up to which a stored product decodes as it multiplies (0: always through tiles, where the sums' order allows).</summary>
     internal const string StoredRowsVariable = "IDRAK_HIP_STORED_ROWS";
 
-    /// <summary>The setting that keeps the stored types' kernels to aligned reads (0, false or off), for a device or driver that refuses others.</summary>
+    /// <summary>The setting for the operations of the longest encoder a cache is written with straight, a longer one as loops (0: always loops; unset: loops where they are at most a third as long).</summary>
+    internal const string StoredStraightVariable = "IDRAK_HIP_STORED_STRAIGHT";
+
+    /// <summary>The setting that keeps the stored types' kernels to aligned reads and writes (0, false or off), for a device or driver that refuses others.</summary>
     internal const string StoredUnalignedVariable = "IDRAK_HIP_UNALIGNED";
 
     /// <summary>The settings of the stored types' kernels, each read from the text its variable holds (null or no whole number: unset).</summary>
-    internal static GcnStoredSettings StoredSettings(string? lanes, string? depth, string? rows, string? unaligned)
+    internal static GcnStoredSettings StoredSettings(string? lanes, string? depth, string? rows, string? unaligned, string? straight = null)
     {
         static int? Number(string? text, int least) =>
             int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value >= least ? value : null;
-        return new() { Lanes = Number(lanes, 1), Depth = Number(depth, 1), FewRows = Number(rows, 0), Unaligned = KernelsSettingReason(unaligned) is null };
+        return new() { Lanes = Number(lanes, 1), Depth = Number(depth, 1), FewRows = Number(rows, 0), Unaligned = KernelsSettingReason(unaligned) is null, Straight = Number(straight, 0) };
     }
 
     private GcnStoredKernels? _stored;
@@ -61,7 +64,7 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         }
 
         var kernels = new GcnStoredKernels(this, StoredSettings(Environment.GetEnvironmentVariable(StoredLanesVariable), Environment.GetEnvironmentVariable(StoredDepthVariable),
-            Environment.GetEnvironmentVariable(StoredRowsVariable), Environment.GetEnvironmentVariable(StoredUnalignedVariable)));
+            Environment.GetEnvironmentVariable(StoredRowsVariable), Environment.GetEnvironmentVariable(StoredUnalignedVariable), Environment.GetEnvironmentVariable(StoredStraightVariable)));
         return Interlocked.CompareExchange(ref _stored, kernels, null) ?? kernels;
     }
 
