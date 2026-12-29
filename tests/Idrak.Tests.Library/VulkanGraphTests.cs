@@ -435,11 +435,12 @@ internal abstract partial class Tests
         using var _ = model;
         var generator = new TextGenerator(model, tokenizer, contextLength: 32) { KeepCache = false };
         var options = new GenerationOptions { Seed = 11, NumPredict = 20, Temperature = 0.9f, TopK = 6, RepeatPenalty = 1.1f, ChunkSize = 4 };
+        int held = backend.LiveGraphs;                                  // a generator that keeps its cache keeps its graph too
         long replays = backend.Replays;
         string replayed = generator.Generate("hello", options).Text;
         Check(backend.Replays - replays >= 15, $"text generation replayed {backend.Replays - replays} steps");
         string direct = generator.Generate("hello", options with { UseGraph = false }).Text;
         Check(replayed == direct, $"replayed '{replayed}', direct '{direct}'");
-        Check(backend.LiveGraphs == 0 && !backend.Capturing, "the generator destroyed its graph");
+        Check(backend.LiveGraphs == held && !backend.Capturing, $"the generator destroyed its graph ({backend.LiveGraphs} live, {held} before)");
     }
 }

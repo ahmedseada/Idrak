@@ -217,7 +217,7 @@ internal abstract partial class DesktopTests : Tests
         // A mixture of experts with mixers, a table read by rows and an own head, every matrix in blocks of 32 values.
         string folder = TempFolder();
         CheckpointConversion.Convert(TestData("plugins/qwen-hybrid/tiny-qwen4"), folder, TypePolicies.Get("*=q8_0"));
-        var options = new PretrainedOptions { Device = device, ElementType = "float32", AutoWeights = true, AutoWeightsContext = 64, MaxPositions = 64 };
+        var options = new PretrainedOptions { Device = device, ElementType = "float32", AutoWeights = true, AutoWeightsContext = 64, MaxPositions = 64, WeightPlacement = WeightPlacements.Auto };
         using var model = PretrainedModel.Load(folder, options);
         var linears = model.Network.Descendants().OfType<Linear>().Where(l => l.InFeatures == 32 && l.OutFeatures >= 32).ToList();
         Check(model.Weights is { Format: AutoWeights.AsStored } && linears.Count > 60 && linears.All(l => l.PackedWeight is StoredWeight { Name: "q8_0" }),
