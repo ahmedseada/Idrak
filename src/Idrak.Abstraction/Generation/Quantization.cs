@@ -1602,8 +1602,7 @@ public sealed class BFloat16Weight : PackedWeight, IKernelPackedWeight
         ushort[] rounded = System.Buffers.ArrayPool<ushort>.Shared.Rent(transposed ? buffer.Length : 0);
         try
         {
-            float[] buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block * columns);      // returned in finally
-            try
+            return FromBits(transposed ? columns : rows, transposed ? rows : columns, device, (bits, stride) =>
             {
                 fixed (ushort* target = bits)
                 {
