@@ -77,6 +77,12 @@ internal sealed record GcnDispatch
     /// no set order, so a kernel whose last block finishes the work (a completion counter) is run with another block last.
     /// </summary>
     public bool ShuffleGroups { get; init; }
+
+    /// <summary>
+    /// Whether a global access that does not start at a multiple of its size (of 4 bytes past that) fails the run, as a
+    /// device whose alignment mode is strict refuses it; off, any byte may start one, as AMD's drivers set the mode.
+    /// </summary>
+    public bool AlignedOnly { get; init; }
 }
 
 /// <summary>
@@ -308,6 +314,8 @@ internal sealed partial class GcnMachine
     internal GcnMemory Memory => memory;
 
     internal bool TrackRaces => dispatch.TrackRaces;
+
+    internal bool AlignedOnly => dispatch.AlignedOnly;
 
     /// <summary>The next value of the run's seeded generator (SplitMix64).</summary>
     internal ulong NextRandom()

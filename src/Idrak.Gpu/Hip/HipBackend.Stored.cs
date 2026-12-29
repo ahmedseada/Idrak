@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Ahmed Seada
+// Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
+
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using Idrak.Gpu.Cuda;
+
+namespace Idrak.Gpu.Hip;
+
+// Weights and key/value caches kept as stored, of any element type that describes its blocks (ElementType.Decoder, and
+// Encoder where values are written): every operation of Backend.Stored.cs on GCN kernels Idrak writes at run time around
+// the type's program (GcnStoredKernels, GcnKernels.Stored.cs, .StoredAttention.cs) and loads as it loads a plug-in's
+// (HipBackend.Plugins.cs: assembled by Idrak's assembler for the device's target, kept in the kernel cache, unloaded with
+// the backend). A type without a description, a program that does not fit the device's registers one value at a time, and
+// sizes past the kernels' 32-bit offsets take the host fallback, as every other operation does; so do all of them while
+// IDRAK_HIP_KERNELS turns the library's kernels off. An app's kernel for a type (Kernels.RegisterFor) is chosen before any
+// of these is called.
+//
+// The product sums in the order the float32 product takes for the same sizes (FewRowOrder), so weights kept as stored
+// give the bits their expansion would. How many values are decoded at a time is measured on the device for each shape
+// (HipBackend.Tuning.cs), from the choice made for the program (GcnStoredKernels), unless a setting gives it.
+internal sealed unsafe partial class HipBackend : IGcnStoredHost
+{
+    /// <summary>The setting for the values the stored types' kernels decode at a time, at most (a power of two; unset: by the type, the shape and the device's own timings).</summary>
+    internal const string StoredLanesVariable = "IDRAK_HIP_STORED_LANES";
+
+    /// <summary>The setting for the depth of a tiled stored product's tile (16 to 128; unset: by the device's local memory).</summary>
+    internal const string StoredDepthVariable = "IDRAK_HIP_STORED_DEPTH";
+
+    /// <summary>The setting for the rows up to which a stored product decodes as it multiplies (0: always through tiles, where the sums' order allows).</summary>
+    internal const string StoredRowsVariable = "IDRAK_HIP_STORED_ROWS";
+
+    /// <summary>The setting that keeps the stored types' kernels to aligned reads (0, false or off), for a device or driver that refuses others.</summary>
+    internal const string StoredUnalignedVariable = "IDRAK_HIP_UNALIGNED";
+
+    /// <summary>The settings of the stored types' kernels, each read from the text its variable holds (null or no whole number: unset).</summary>
+    internal static GcnStoredSettings StoredSettings(string? lanes, string? depth, string? rows, string? unaligned)
+    {
+        static int? Number(string? text, int least) =>
+            int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value >= least ? value : null;
+        return new() { Lanes = Number(lanes, 1), Depth = Number(depth, 1), FewRows = Number(rows, 0), Unaligned = KernelsSettingReason(unaligned) is null };
+    }
+
+    private GcnStoredKernels? _stored;
+    private readonly List<Storage> _storedTables = [];
+
+    // The kernels for a type's blocks, or null: the type does not describe them, or the library's kernels are unavailable.
+    private GcnStoredKernels? StoredKernels(ElementType type)
+    {
+        if (type.Decoder is null || KernelSet is null)
+        {
+            return null;
+        }
+
+        if (Volatile.Read(ref _stored) is { } made)
+        {
+            return made;
+        }
+
+        var kernels = new GcnStoredKernels(this, StoredSettings(Environment.GetEnvironmentVariable(StoredLanesVariable), Environment.GetEnvironmentVariable(StoredDepthVariable),
+            Environment.GetEnvironmentVariable(StoredRowsVariable), Environment.GetEnvironmentVariable(StoredUnalignedVariable)));
+        return Interlocked.CompareExchange(ref _stored, kernels, null) ?? kernels;
+    }
+
+    (int X, int Y) IGcnStoredHost.MostBlocks => (DeviceLimits.MaxGridDimX, DeviceLimits.MaxGridDimY);
+
+    int IGcnStoredHost.LocalMemory => DeviceLimits.SharedMemoryPerBlock;
+
+    ulong IGcnStoredHost.Keep(int[] words)
+    {
+        var storage = Allocate(words.Length, zeroed: false);
+        Upload(MemoryMarshal.Cast<int, float>(words.AsSpan()), storage);
+        lock (_storedTables)
+        {
+            _storedTables.Add(storage);
+        }
+
+        return P(storage);
+    }
+
+    object? IGcnStoredHost.Load(GcnKernelSource kernel, out char exhausted)
+    {
+        exhausted = default;
+        try
+        {
+            lock (_pluginLock)
+            {
+                return LoadPlugin(new GcnKernel(Encoding.UTF8.GetString(kernel.Text), kernel.Name), HipKernelCache.FromEnvironment(), mayExceedRegisters: true);
+            }
+        }
+        catch (GcnAllocationException e)
+        {
+            exhausted = e.File;
+            return null;
+        }
+    }
+
+    void IGcnStoredHost.Launch(object kernel, int blocksX, int blocksY, ReadOnlySpan<ulong> values, string what, double flops)
+    {
+        if (Profiling)
+        {
+            LabelNextLaunch(what, flops);
+        }
+
+        LaunchKernel((GcnFunction)kernel, (uint)blocksX, (uint)blocksY, values);
+    }
+
+    private static ulong At(Storage? storage) => storage is null ? 0UL : P(storage);
+
+    private static GcnStoredMatrix Stored(Storage weight, Storage? scales, Storage? zeros, int rows, int values, StoredScales layout) =>
+        new(weight.ElementType, P(weight), At(scales), At(zeros), rows, values, scales is null ? default : layout);
+
+    public override void StoredMatMulKernel(Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y, int m, int n, int k, StoredScales layout)
+    {
+        if (m <= 0 || n <= 0)
+        {
+            return;
+        }
+
+        if ((long)m * k < MostProductElements && (long)m * n < MostProductElements && StoredKernels(weight.ElementType) is { } kernels)
+        {
+            var matrix = Stored(weight, scales, zeros, n, k, layout);
+            bool sliced = FewRowOrder(m, n, k);
+            ulong from = P(x), to = P(y);
+            if (k > 0 && kernels.Product(from, matrix, to, m, sliced, StoredLanes(kernels, matrix, m, sliced, lanes => kernels.Product(from, matrix, to, m, sliced, lanes))))
+            {
+                return;
+            }
+        }
+
+        base.StoredMatMulKernel(x, weight, scales, zeros, y, m, n, k, layout);
+    }
+
+    // The values decoded at a time for a product's shape, timed on the device the first time it is met; 0 (the program's own
+    // choice) while nothing can be timed. The program's signature names it: a type registered again is another.
+    private int StoredLanes(GcnStoredKernels kernels, in GcnStoredMatrix matrix, int m, bool sliced, Action<int> run)
+    {
+        if (!Autotune || t_timing)
+        {
+            return 0;
+        }
+
+        var (candidates, usual) = kernels.ProductLanes(matrix, m, sliced);
+        int program = int.Parse(matrix.Type.Decoder!.Signature.AsSpan(0, 7), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        return Tune(new TuneKey(TuneOp.HipStoredProduct, program, m, matrix.Rows, matrix.Values, matrix.Scales == 0 ? 0 : matrix.Layout.BlockColumns, matrix.Zeros == 0 ? 0 : 1),
+            candidates, usual, run);
+    }
+
+    public override void ExpandStoredKernel(Storage weight, Storage? scales, Storage? zeros, Storage w, int n, int k, StoredScales layout)
+    {
+        if (n > 0 && k > 0 && (StoredKernels(weight.ElementType) is not { } kernels || !kernels.Expand(Stored(weight, scales, zeros, n, k, layout), P(w))))
+        {
+            base.ExpandStoredKernel(weight, scales, zeros, w, n, k, layout);
+        }
+    }
+
+    public override void StoredMatMulTransposedKernel(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        if (m <= 0 || n <= 0 || k <= 0)
+        {
+            return;
+        }
+
+        if ((long)m * k >= MostProductElements || (long)m * n >= MostProductElements || StoredKernels(weight.ElementType) is not { } kernels
+            || !kernels.ProductTransposed(P(g), Stored(weight, scales, zeros, n, k, layout), P(dx), m))
+        {
+            base.StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+    }
+
+    public override void StoredGatherKernel(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        if (count > 0 && dim > 0 && (vocabulary <= 0 || StoredKernels(weight.ElementType) is not { } kernels
+            || !kernels.Gather(Stored(weight, scales, zeros, vocabulary, dim, layout), P(indices), P(y), count)))
+        {
+            base.StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+    }
+
+    public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
+        int rows, int k, int n, StoredScales layout)
+    {
+        if (rows <= 0 || n <= 0 || experts.IsEmpty)
+        {
+            return;
+        }
+
+        var (first, firstScales, firstZeros, _) = experts[0];
+        if (k > 0 && (long)rows * k < MostProductElements && (long)rows * n < MostProductElements && StoredKernels(first.ElementType) is { } kernels)
+        {
+            var addresses = new (ulong, ulong, ulong, ulong)[experts.Length];
+            bool alike = true;
+            for (int e = 0; e < addresses.Length; e++)
+            {
+                var (weight, scales, zeros, bias) = experts[e];
+                addresses[e] = (P(weight), At(scales), At(zeros), At(bias));
+                alike &= ReferenceEquals(weight.ElementType, first.ElementType) && (scales is null) == (firstScales is null) && (zeros is null) == (firstZeros is null);
+            }
+
+            if (alike && kernels.Experts(P(x), P(offsets), Stored(first, firstScales, firstZeros, n, k, layout), addresses, P(y), rows))
+            {
+                return;
+            }
+        }
+
+        base.ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+    }
+
+    public override void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        if (heads > 0 && steps > 0 && dim > 0 && (type.Encoder is null || KernelSet is null || StoredKernels(type) is not { } kernels
+            || !kernels.Write(type, P(source), P(cache), P(position), heads, steps, capacity, dim)))
+        {
+            base.KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+        }
+    }
+
+    public override void KeyValueExpandStoredKernel(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        if (rows > 0 && dim > 0 && (StoredKernels(type) is not { } kernels || !kernels.ExpandRows(type, P(cache), P(y), rows, dim)))
+        {
+            base.KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+        }
+    }
+
+    // An attention kernel over a type's blocks with its programs' tables.
+    private readonly record struct StoredAttentionFunction(GcnFunction Function, ulong KeyTables, ulong ValueTables);
+
+    // The kernel for heads of `dim` values, `rows` query rows a block (1: attention_decode_f32's form), or null: the type
+    // does not describe its blocks, a head past the kernels' slots, a block past the device's local memory.
+    private StoredAttentionFunction? StoredAttentionKernel(ElementType type, int dim, int rows)
+    {
+        int most = rows == 1 ? GcnKernels.AttentionMaxDim : GcnKernels.AttentionTiledMaxDim, lds = rows == 1 ? GcnKernels.AttentionLdsBytes : GcnKernels.AttentionTiledLdsBytes(rows);
+        return dim >= 1 && dim <= most && lds <= DeviceLimits.SharedMemoryPerBlock && StoredKernels(type)?.AttentionKernel(type, dim, rows) is { } ready
+            ? new((GcnFunction)ready.Kernel, ready.Tables, ready.MoreTables)
+            : null;
+    }
+
+    public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
+        int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
+    {
+        if (tiled && TiledAttention(q, keys, values, position, y, null, heads, rowsPerHead, steps, capacity, dim, scale, variant, type))
+        {
+            return;
+        }
+
+        if (StoredAttentionKernel(type, dim, 1) is not { } function || !CacheAttention(GcnKernels.StoredAttentionKernel, q, keys, values, null, null, position, y, null, heads,
+                rowsPerHead, steps, capacity, dim, scale, type.RowWords(dim), variant, stored: function))
+        {
+            base.AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+    }
+}

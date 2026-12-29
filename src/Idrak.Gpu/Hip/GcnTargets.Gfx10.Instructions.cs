@@ -11,7 +11,8 @@ public static partial class GcnTargets
     // The gfx10 family's instructions: the ones Idrak's GCN kernels use (tests/Idrak.Tests/data/gcn/gfx10/forms.s), each with
     // its gfx9 meaning, operands and modifiers, in the family's mnemonic and number. The numbers were read from llvm-mc 18's
     // bytes for each form on gfx1010 and gfx1030 (forms.golden) and agree on both; DPP and SDWA forms are left out (no kernel
-    // uses them).
+    // uses them). Those the kernels over stored types added (v_cvt_f16_f32, v_cvt_f32_ubyte0 to 3, global_load_ushort,
+    // global_load_dwordx2) were read from AMD's machine-readable ISA of the family.
     private sealed partial class Gfx10
     {
         private static readonly GcnInstruction[] Instructions =
@@ -88,9 +89,14 @@ public static partial class GcnTargets
             Row(GcnOp.VCvtF32U32, "v_cvt_f32_u32", Vop1, 0x06, "v1 x1", E64 | Clamp | Omod),
             Row(GcnOp.VCvtU32F32, "v_cvt_u32_f32", Vop1, 0x07, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VCvtI32F32, "v_cvt_i32_f32", Vop1, 0x08, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
+            Row(GcnOp.VCvtF16F32, "v_cvt_f16_f32", Vop1, 0x0A, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VCvtF32F16, "v_cvt_f32_f16", Vop1, 0x0B, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VCvtF32F64, "v_cvt_f32_f64", Vop1, 0x0F, "v1 x2", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VCvtF64F32, "v_cvt_f64_f32", Vop1, 0x10, "v2 x1", E64 | Clamp | Omod | Neg0 | Abs0),
+            Row(GcnOp.VCvtF32Ubyte0, "v_cvt_f32_ubyte0", Vop1, 0x11, "v1 x1", E64 | Clamp | Omod),
+            Row(GcnOp.VCvtF32Ubyte1, "v_cvt_f32_ubyte1", Vop1, 0x12, "v1 x1", E64 | Clamp | Omod),
+            Row(GcnOp.VCvtF32Ubyte2, "v_cvt_f32_ubyte2", Vop1, 0x13, "v1 x1", E64 | Clamp | Omod),
+            Row(GcnOp.VCvtF32Ubyte3, "v_cvt_f32_ubyte3", Vop1, 0x14, "v1 x1", E64 | Clamp | Omod),
             Row(GcnOp.VRndneF32, "v_rndne_f32", Vop1, 0x23, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VFloorF32, "v_floor_f32", Vop1, 0x24, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
             Row(GcnOp.VExpF32, "v_exp_f32", Vop1, 0x25, "v1 x1", E64 | Clamp | Omod | Neg0 | Abs0),
@@ -164,6 +170,8 @@ public static partial class GcnTargets
             Row(GcnOp.GlobalLoadDword, "global_load_dword", Global, 0x0C, "v1 r S"),
             Row(GcnOp.GlobalLoadDwordx4, "global_load_dwordx4", Global, 0x0E, "v4 r S"),
             Row(GcnOp.GlobalLoadUbyte, "global_load_ubyte", Global, 0x08, "v1 r S"),
+            Row(GcnOp.GlobalLoadUshort, "global_load_ushort", Global, 0x0A, "v1 r S"),
+            Row(GcnOp.GlobalLoadDwordx2, "global_load_dwordx2", Global, 0x0D, "v2 r S"),
             Row(GcnOp.GlobalStoreDword, "global_store_dword", Global, 0x1C, "r e1 S"),
             Row(GcnOp.GlobalStoreDwordx4, "global_store_dwordx4", Global, 0x1E, "r e4 S"),
             Row(GcnOp.GlobalStoreByte, "global_store_byte", Global, 0x18, "r e1 S"),

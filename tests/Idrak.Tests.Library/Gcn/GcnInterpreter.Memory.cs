@@ -231,6 +231,11 @@ internal sealed partial class GcnMachine
     /// <summary>The storage and offset of [address, address + size), or an out-of-range failure.</summary>
     private GcnMemory.Storage Global(ulong address, int size, GcnWave wave, GcnInstruction i, int lane, out int offset)
     {
+        if (AlignedOnly && address % (ulong)Math.Min(size, 4) != 0)
+        {
+            throw Fail(GcnFailure.OutOfRange, wave, i, $"lane {lane} accesses {size} bytes at 0x{address:X}, not aligned to {Math.Min(size, 4)}");
+        }
+
         var storage = memory.Find(address, size);
         if (storage is null)
         {

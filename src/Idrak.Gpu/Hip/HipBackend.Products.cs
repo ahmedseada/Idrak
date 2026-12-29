@@ -115,8 +115,7 @@ internal sealed unsafe partial class HipBackend
             throw new InvalidOperationException($"Kernel {function.Name} declares {function.Arguments.Count} arguments but was launched with {values.Length}.");
         }
 
-        Span<byte> buffer = stackalloc byte[MostArgumentBytes];
-        var arguments = buffer[..function.ArgumentBytes];
+        Span<byte> arguments = stackalloc byte[function.ArgumentBytes];
         arguments.Clear();
         GcnKernels.PackArguments(function.Arguments, arguments, values);
         LaunchGcn(function, (uint)blocks, (uint)blocksY, (uint)blocksZ, (uint)function.Block, arguments);
@@ -180,6 +179,10 @@ internal sealed unsafe partial class HipBackend
         LaunchProduct(function, blocks, products.Length, 1, values);
     }
 
+    // Whether a float32 product of these sizes (no bias, a as stored) runs on the few-row kernels, whose sums take k in
+    // slices: a product over stored weights sums in the same order (HipBackend.Stored.cs).
+    private static bool FewRowOrder(int m, int n, int k) => m <= FewRowGroups * GcnKernels.GemvRows && (long)k * n >= 1 << 16;
+
     // c[i] = op(a[i]) · op(b[i]) + beta · c[i] (+ bias) for each batch entry on the GCN kernels: false when they cannot
     // take it (unavailable, a matrix too large, a grid past the device's limits).
     private bool FloatProduct(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta, Storage? bias)
@@ -190,7 +193,7 @@ internal sealed unsafe partial class HipBackend
             return false;
         }
 
-        bool few = bias is null && m <= FewRowGroups * GcnKernels.GemvRows && !transA && kn >= 1 << 16;
+        bool few = bias is null && !transA && FewRowOrder(m, n, k);
         string name = few ? (transB ? "gemv_nt_f32" : "gemv_nn_f32") : "matmul_f32";
         if (Gcn(name) is not { } function)
         {

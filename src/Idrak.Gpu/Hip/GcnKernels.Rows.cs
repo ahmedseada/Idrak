@@ -595,7 +595,7 @@ internal static partial class GcnKernels
     /// dispatch packet for the grid's size), its arguments loaded once, the grid-stride row loop, coalesced column loops
     /// and the block's fixed reduction tree. Each kernel's text is written once a process, with the class.
     /// </summary>
-    private sealed class RowWriter
+    private sealed class RowWriter : IGcnText
     {
         internal const string NegativeInfinity = "0xff800000";
         internal const string PositiveInfinity = "0x7f800000";
@@ -662,6 +662,14 @@ internal static partial class GcnKernels
 
         /// <summary>A fresh vector register.</summary>
         public string V() => F($"%v{_v++}");
+
+        /// <summary>The first of <paramref name="count"/> fresh adjacent vector registers.</summary>
+        public int Range(int count)
+        {
+            int first = _v;
+            _v += count;
+            return first;
+        }
 
         /// <summary>Fresh vector registers: one per column of a main step, and one for the tail's.</summary>
         public string[] Vs()
