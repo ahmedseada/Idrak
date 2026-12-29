@@ -13,32 +13,32 @@ namespace Idrak.Layers;
 /// (<see cref="LazyLayer"/>); and, when the placement follows the memory, layers moved between the device and the host at
 /// step boundaries (<see cref="DecodingContext.StepEnded"/>) as the measured free memory changes, through the placement's
 /// <see cref="IWeightPlacement.Adjust"/>. Moving a layer moves its weights and its key/value cache; the next norms computed
-/// ahead with a block (<see cref="DecoderBlock.NextNorm"/>) and the crossings are linked again after each change.
+/// ahead with a block (<see cref="DecoderLayer.NextNorm"/>) and the crossings are linked again after each change.
 /// </summary>
 internal sealed class DecoderLayers
 {
     private readonly Module[] _slots;
     private readonly Module?[] _norms;
     private readonly Module _finalNorm;
-    private readonly Func<int, Device, DecoderBlock>? _build;
+    private readonly Func<int, Device, DecoderLayer>? _build;
     private readonly ConditionalWeakTable<DecodingContext, object> _watched = new();
     private DecodingContext? _lastWatched;
 
     /// <summary>The layers' manager over <paramref name="slots"/> (a block, or a lazy layer standing for one, per layer).</summary>
-    /// <param name="slots">The layers in order: <see cref="DecoderBlock"/>s, or <see cref="LazyLayer"/>s when <paramref name="build"/> is given.</param>
+    /// <param name="slots">The layers in order: <see cref="DecoderLayer"/>s, or <see cref="LazyLayer"/>s when <paramref name="build"/> is given.</param>
     /// <param name="norms">Each layer's attention norm when the blocks are built lazily (made at load: the block before reads it), else null.</param>
     /// <param name="finalNorm">The norm after the last layer.</param>
     /// <param name="device">The model's device.</param>
     /// <param name="host">Where the layers past <paramref name="deviceLayers"/> compute.</param>
     /// <param name="deviceLayers">The layers on the device now.</param>
     /// <param name="build">Builds layer i on a device (a lazy load), or null.</param>
-    public DecoderLayers(Module[] slots, Module?[] norms, Module finalNorm, Device device, Device host, int deviceLayers, Func<int, Device, DecoderBlock>? build)
+    public DecoderLayers(Module[] slots, Module?[] norms, Module finalNorm, Device device, Device host, int deviceLayers, Func<int, Device, DecoderLayer>? build)
     {
         (_slots, _norms, _finalNorm, Device, Host, _build) = (slots, norms, finalNorm, device, host, build);
         DeviceLayers = device == host ? slots.Length : Math.Clamp(deviceLayers, 0, slots.Length);
         foreach (var slot in slots)
         {
-            if (slot is DecoderBlock block)
+            if (slot is DecoderLayer block)
             {
                 block.Layers = this;
             }
@@ -62,7 +62,7 @@ internal sealed class DecoderLayers
     public int Count => _slots.Length;
 
     /// <summary>The layers built so far (all, unless the load is lazy).</summary>
-    public int Built => _slots.Count(s => s is DecoderBlock);
+    public int Built => _slots.Count(s => s is DecoderLayer);
 
     /// <summary>The model holding the layers (a lazy layer is replaced in it by the block it builds), set once it is made.</summary>
     public Sequential? Model { get; set; }
@@ -74,11 +74,11 @@ internal sealed class DecoderLayers
     public Device Target(int i) => i >= DeviceLayers ? Host : Device;
 
     /// <summary>Layer <paramref name="i"/>'s block, built now on its device when the load is lazy and it was not yet.</summary>
-    public DecoderBlock Block(int i)
+    public DecoderLayer Block(int i)
     {
         lock (_slots)
         {
-            if (_slots[i] is DecoderBlock built)
+            if (_slots[i] is DecoderLayer built)
             {
                 return built;
             }
@@ -104,16 +104,16 @@ internal sealed class DecoderLayers
     }
 
     /// <summary>
-    /// Links the built blocks to where they compute: a host layer's input moves there (<see cref="DecoderBlock.PlacedOn"/>),
+    /// Links the built blocks to where they compute: a host layer's input moves there (<see cref="DecoderLayer.PlacedOn"/>),
     /// the last layer's output comes back to the device for the final norm and head when it is the host's
-    /// (<see cref="DecoderBlock.OutputTo"/>), and a block computes the next norm ahead only when that norm is on its device.
+    /// (<see cref="DecoderLayer.OutputTo"/>), and a block computes the next norm ahead only when that norm is on its device.
     /// </summary>
     public void Relink()
     {
         int count = _slots.Length;
         for (int i = 0; i < count; i++)
         {
-            if (_slots[i] is not DecoderBlock block)
+            if (_slots[i] is not DecoderLayer block)
             {
                 continue;
             }
@@ -128,7 +128,7 @@ internal sealed class DecoderLayers
     }
 
     // Layer i's attention norm: its block's, or the one made at load for a lazy layer.
-    private Module? NormOf(int i) => _slots[i] is DecoderBlock block ? block.AttentionNorm : _norms[i];
+    private Module? NormOf(int i) => _slots[i] is DecoderLayer block ? block.FirstNorm : _norms[i];
 
     /// <summary>A cached pass of <paramref name="context"/> reached a layer: the layers follow the memory at its step boundaries.</summary>
     public void Watch(DecodingContext context)
@@ -180,7 +180,7 @@ internal sealed class DecoderLayers
             // A built block's weights, measured once (rule 75): the layers of a decoder take alike.
             foreach (var slot in _slots)
             {
-                if (slot is DecoderBlock built)
+                if (slot is DecoderLayer built)
                 {
                     (_measured, _measuredBytes, block) = (built, Bytes(built), built);
                     break;
@@ -191,14 +191,17 @@ internal sealed class DecoderLayers
         if (block is not null)
         {
             layerBytes = _measuredBytes;
-            cacheBytes = context.FindCache(block.Attention)?.Bytes ?? cacheBytes;     // grows with the context
+            cacheBytes = context.BytesOf(Holders(block)) is > 0 and var held ? held : cacheBytes;     // grows with the context
         }
 
         return atLoad with { AvailableBytes = free, LayerBytes = layerBytes, LayerCacheBytes = cacheBytes };
     }
 
-    private DecoderBlock? _measured;
+    private DecoderLayer? _measured;
     private long _measuredBytes;
+
+    // A block's parts that may keep a cache or a state in a context, itself included.
+    private static IEnumerable<Module> Holders(Module block) => block.Descendants().Prepend(block);
 
     // The bytes a block's weights take (its parameters and packed buffers).
     private static long Bytes(Module block) =>
@@ -219,7 +222,7 @@ internal sealed class DecoderLayers
             var destination = deviceLayers > DeviceLayers ? Device : Host;
             for (int i = from; i < to; i++)
             {
-                if (_slots[i] is not DecoderBlock block)
+                if (_slots[i] is not DecoderLayer block)
                 {
                     continue;                                            // built where it belongs when first used
                 }
@@ -228,7 +231,7 @@ internal sealed class DecoderLayers
                 block.To(destination);
                 if (context is not null)
                 {
-                    bytes += context.MoveCache(block.Attention, destination);
+                    bytes += Holders(block).Sum(part => context.MoveCache(part, destination));
                 }
 
                 OffloadTraffic.CountMoved(bytes);

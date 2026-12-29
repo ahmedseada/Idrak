@@ -42,13 +42,25 @@ public sealed partial class TextGenerator
     {
         ArgumentNullException.ThrowIfNull(prompt);
         ArgumentNullException.ThrowIfNull(options);
+        CheckTakesBack("draft");
         return new DraftSession(this, prompt, options);
+    }
+
+    // A round takes back the proposals that were not accepted, which a state of the whole sequence does not allow.
+    private void CheckTakesBack(string role)
+    {
+        if (KeepsStates)
+        {
+            throw new NotSupportedException($"Speculative decoding takes back the tokens it proposed in vain, and the {role} model has layers that keep a state of the whole "
+                + "sequence, which cannot be taken back token by token: generate without GenerationOptions.Draft, or with another draft model.");
+        }
     }
 
     // A draft this generator cannot check: another vocabulary, or a sampler of its own (the check draws from the library's
     // sampling rule on the host, which another sampler would not follow).
     private void CheckDraft(IDraftModel draft)
     {
+        CheckTakesBack("target");
         if (SpeculativeDecoding.Refusal(Tokenizer, draft) is { } reason)
         {
             throw new InvalidOperationException(reason);

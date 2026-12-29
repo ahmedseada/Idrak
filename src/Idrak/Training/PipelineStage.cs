@@ -252,7 +252,7 @@ public sealed class PipelineStage : IDisposable
         }
 
         var inRange = new HashSet<Module>(top.Skip(range.Start).Take(range.Count).SelectMany(m => m.Descendants()), ReferenceEqualityComparer.Instance);
-        foreach (var block in inRange.OfType<DecoderBlock>())
+        foreach (var block in inRange.OfType<DecoderLayer>())
         {
             if (block.NextNorm is { } next && !inRange.Contains(next))
             {

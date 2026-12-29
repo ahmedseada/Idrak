@@ -318,6 +318,10 @@ public sealed class AnswerScorer
                 Add(scores, hidden, positions, targets, owners);
             }
 
+            // Layers that keep a state of the whole sequence: it is put back to the prompts' end before each answer.
+            context.StateSaves = 1;
+            context.SaveStates();
+
             // Each answer's remaining tokens, all prompts together, from the cached prompts.
             for (int a = 0; a < answerCount; a++)
             {

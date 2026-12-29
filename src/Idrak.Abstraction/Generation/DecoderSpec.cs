@@ -58,6 +58,13 @@ public enum FeedForwardActivation
 /// <c>layers.i.mlp.shared.gate</c>/<c>up</c>/<c>down</c> (its hidden size <see cref="SharedExpertFfDim"/>) and
 /// <c>layers.i.mlp.shared_gate</c> [dim, 1].
 /// </para>
+/// <para>
+/// The parts a registered kind builds (<see cref="DecoderPart"/>) name their weights themselves, after a prefix the build
+/// gives them: <c>layers.i.mixer</c> (<see cref="SequenceMixer"/>), <c>layers.i.memory</c> (<see cref="TokenMemory"/>),
+/// <c>layers.i.attn.select</c> (<see cref="KeySelector"/>), and for the residual connections (<see cref="Residual"/>)
+/// <c>layers.i.attn_mix</c> and <c>layers.i.mlp_mix</c> of each layer's two branches, <c>enter</c> and <c>leave</c>. The gate of
+/// the attention heads (<see cref="AttentionGate"/>) is <c>layers.i.attn.g</c> [dim, heads·headDim].
+/// </para>
 /// </summary>
 public sealed record DecoderSpec
 {
@@ -192,6 +199,50 @@ public sealed record DecoderSpec
     /// </summary>
     public IReadOnlyList<bool>? ExpertLayers { get; init; }
 
+    /// <summary>
+    /// Scales each value of the attention heads' results by a gate of its own before the output projection: the sigmoid of a
+    /// projection of the layer's input ("attn.g").
+    /// </summary>
+    public bool AttentionGate { get; init; }
+
+    /// <summary>
+    /// What the layers of <see cref="SequenceMixerLayers"/> have in the place of attention (<see cref="SequenceMixers"/>), or null
+    /// for attention in every layer.
+    /// </summary>
+    public DecoderPart? SequenceMixer { get; init; }
+
+    /// <summary>Which layers have the <see cref="SequenceMixer"/>, one entry per layer (the others attend); null: every layer, when one is set.</summary>
+    public IReadOnlyList<bool>? SequenceMixerLayers { get; init; }
+
+    /// <summary>What flows between the layers and how each branch reads and adds to it (<see cref="ResidualConnections"/>), or null for one stream each branch is added to.</summary>
+    public DecoderPart? Residual { get; init; }
+
+    /// <summary>What the layers of <see cref="TokenMemoryLayers"/> first add from the token ids themselves (<see cref="TokenMemories"/>), or null.</summary>
+    public DecoderPart? TokenMemory { get; init; }
+
+    /// <summary>Which layers have the <see cref="TokenMemory"/>, one entry per layer; null: every layer, when one is set.</summary>
+    public IReadOnlyList<bool>? TokenMemoryLayers { get; init; }
+
+    /// <summary>How each attention layer chooses the earlier positions a query reads (<see cref="KeySelectors"/>), or null for all of them.</summary>
+    public DecoderPart? KeySelector { get; init; }
+
+    /// <summary>Whether layer <paramref name="layer"/> has the <see cref="SequenceMixer"/> in the place of attention.</summary>
+    public bool IsMixerLayer(int layer) => SequenceMixer is not null && (SequenceMixerLayers is not { } layers || layers[layer]);
+
+    /// <summary>Whether layer <paramref name="layer"/> has a <see cref="TokenMemory"/>.</summary>
+    public bool HasTokenMemory(int layer) => TokenMemory is not null && (TokenMemoryLayers is not { } layers || layers[layer]);
+
+    /// <summary>
+    /// Values of the tables the token memories read by rows (<see cref="ITokenMemoryKind.TableValues"/>): part of
+    /// <see cref="ParameterCount"/>, but read a few rows a token and not held on the device.
+    /// </summary>
+    public long TokenTableValues => TokenMemory is not { } memory ? 0
+        : Enumerable.Range(0, Layers).Where(HasTokenMemory).Sum(i => TokenMemories.Get(memory.Type).TableValues(this, memory, i));
+
+    /// <summary>Values one sequence's state takes in all the layers that carry one (<see cref="ISequenceMixerKind.StateValues"/>), however long it is.</summary>
+    public long StateValues => SequenceMixer is not { } mixer ? 0
+        : Enumerable.Range(0, Layers).Count(IsMixerLayer) * SequenceMixers.Get(mixer.Type).StateValues(this, mixer);
+
     /// <summary>Whether layer <paramref name="layer"/> is a mixture-of-experts layer.</summary>
     public bool IsExpertLayer(int layer) => Experts > 0 && (ExpertLayers is not { } layers || layers[layer]);
 
@@ -202,30 +253,35 @@ public sealed record DecoderSpec
     public bool IsWindowed(int layer) => SlidingWindow is not null && (SlidingWindowLayers is not { } layers || layers[layer]);
 
     /// <summary>Parameters of the model (weights and biases).</summary>
-    public long ParameterCount => Count(Experts);
+    public long ParameterCount => Count(Experts) + TokenTableValues;
 
     /// <summary>
     /// Parameters each token goes through: <see cref="ParameterCount"/> for a dense model; with experts, only
-    /// <see cref="ExpertsPerToken"/> experts of each mixture-of-experts layer count (the router and a shared expert do).
+    /// <see cref="ExpertsPerToken"/> experts of each mixture-of-experts layer count (the router and a shared expert do), and no
+    /// table read by rows does.
     /// </summary>
     public long ActiveParameterCount => Count(ExpertsPerToken);
 
     // The parameters with `experts` experts counted in each mixture-of-experts layer.
     private long Count(int experts)
     {
-        long attention = (long)Dim * HeadDim * (Heads + 2 * KvHeads) + (long)Heads * HeadDim * Dim;
+        long attention = (long)Dim * HeadDim * (Heads + 2 * KvHeads) + (long)Heads * HeadDim * Dim + (AttentionGate ? (long)Dim * Heads * HeadDim : 0)
+            + (KeySelector is { } selector ? KeySelectors.Get(selector.Type).ParameterCount(this, selector) : 0) + (QkNorm ? 2 * HeadDim : 0);
+        long mixing = SequenceMixer is { } mixer ? SequenceMixers.Get(mixer.Type).ParameterCount(this, mixer) : 0;
         int projections = Gated ? 3 : 2;
         long dense = (long)Dim * FfDim * projections;
         long sparse = (long)Dim * Experts + (long)experts * Dim * ExpertHidden * projections
             + (SharedExpertFfDim > 0 ? (long)Dim * SharedExpertFfDim * projections + Dim : 0);
-        long norms = Dim * (ParallelBlocks ? 1 : 2) * (PostNorms ? 2 : 1) + (QkNorm ? 2 * HeadDim : 0);
-        long layers = 0;
+        // With residual connections of a registered kind, the norms before each branch and the last one are the kind's own.
+        long norms = Residual is not null ? 0 : Dim * (ParallelBlocks ? 1 : 2) * (PostNorms ? 2 : 1);
+        long layers = Residual is { } residual ? ResidualConnections.Get(residual.Type).ParameterCount(this, residual) : Dim;
         for (int i = 0; i < Layers; i++)
         {
-            layers += attention + (IsExpertLayer(i) ? sparse : dense) + norms;
+            layers += (IsMixerLayer(i) ? mixing : attention) + (IsExpertLayer(i) ? sparse : dense) + norms
+                + (HasTokenMemory(i) ? TokenMemories.Get(TokenMemory!.Type).ParameterCount(this, TokenMemory, i) : 0);
         }
 
-        return (long)Vocabulary * Dim * (TieEmbeddings ? 1 : 2) + (LearnedPositions ? (long)MaxPositions * Dim : 0) + layers + Dim;
+        return (long)Vocabulary * Dim * (TieEmbeddings ? 1 : 2) + (LearnedPositions ? (long)MaxPositions * Dim : 0) + layers;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Module, DecoderSpec> Specs = [];
@@ -314,7 +370,30 @@ public sealed record DecoderSpec
             }
         }
 
+        if (AttentionGate)
+        {
+            json["attentionGate"] = true;
+        }
+
+        AddPart("sequenceMixer", SequenceMixer, SequenceMixerLayers);
+        AddPart("residual", Residual, null);
+        AddPart("tokenMemory", TokenMemory, TokenMemoryLayers);
+        AddPart("keySelector", KeySelector, null);
         return json;
+
+        void AddPart(string name, DecoderPart? part, IReadOnlyList<bool>? which)
+        {
+            if (part is null)
+            {
+                return;
+            }
+
+            json[name] = part.ToJson();
+            if (which is not null)
+            {
+                json[name + "Layers"] = new JsonArray([.. which.Select(l => (JsonNode)l)]);
+            }
+        }
     }
 
     private static JsonObject RopeJson(RopeSettings rope)
@@ -380,8 +459,15 @@ public sealed record DecoderSpec
             Experts = (int?)json["experts"] ?? 0, ExpertsPerToken = (int?)json["expertsPerToken"] ?? 0, ExpertFfDim = (int?)json["expertFfDim"] ?? 0,
             SharedExpertFfDim = (int?)json["sharedExpertFfDim"] ?? 0, NormalizeTopK = (bool?)json["normalizeTopK"] ?? true,
             ExpertLayers = json["expertLayers"] is JsonArray expertLayers ? [.. expertLayers.Select(l => (bool)l!)] : null,
+            AttentionGate = (bool?)json["attentionGate"] ?? false,
+            SequenceMixer = DecoderPart.FromJson(json["sequenceMixer"]), SequenceMixerLayers = LayersFromJson(json["sequenceMixerLayers"]),
+            Residual = DecoderPart.FromJson(json["residual"]),
+            TokenMemory = DecoderPart.FromJson(json["tokenMemory"]), TokenMemoryLayers = LayersFromJson(json["tokenMemoryLayers"]),
+            KeySelector = DecoderPart.FromJson(json["keySelector"]),
         };
     }
+
+    private static IReadOnlyList<bool>? LayersFromJson(JsonNode? json) => json is JsonArray layers ? [.. layers.Select(l => (bool)l!)] : null;
 
     /// <summary>Whether <paramref name="json"/> is a decoder description.</summary>
     public static bool IsDescription(JsonObject json) => (string?)json["format"] == Format;

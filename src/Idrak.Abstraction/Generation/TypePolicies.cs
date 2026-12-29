@@ -10,7 +10,7 @@ namespace Idrak.Abstraction.Generation;
 /// What a type policy is asked about (<see cref="ITypePolicy"/>): one thing a model keeps in memory, before it is made.
 /// </summary>
 /// <param name="Name">Its name: a weight's as the build names it ("layers.3.attn.q", "layers.3.mlp.experts.7.up", "embed", "head").</param>
-/// <param name="Role">What it is for (<see cref="TypeRoles"/>: "attention", "mlp", "experts", "embed", "head", or an app's own).</param>
+/// <param name="Role">What it is for (<see cref="TypeRoles"/>: "attention", "mlp", "experts", "memory", "embed", "head", or an app's own).</param>
 /// <param name="Shape">Its shape as used, [inputs, outputs] for a layer's weights and [ids, width] for a table.</param>
 /// <param name="Device">Where it is made.</param>
 /// <param name="Type">The format the build would keep it in with no policy, or null for float32 (or, for weights a file stores in a format of their own, that format).</param>
@@ -19,7 +19,7 @@ public sealed record StoredUse(string Name, string Role, IReadOnlyList<int> Shap
 /// <summary>The roles a decoder's build gives its weights (<see cref="StoredUse.Role"/>).</summary>
 public static class TypeRoles
 {
-    /// <summary>The attention projections: "attention".</summary>
+    /// <summary>The attention projections, and those of what a layer has in the place of attention (<see cref="DecoderSpec.SequenceMixer"/>): "attention".</summary>
     public const string Attention = "attention";
 
     /// <summary>The feed-forward projections (a shared expert's too): "mlp".</summary>
@@ -34,11 +34,15 @@ public static class TypeRoles
     /// <summary>The output head: "head". One tied to the token table is stored as the table is when only "embed" is named.</summary>
     public const string Head = "head";
 
+    /// <summary>A layer's memory of the tokens themselves (<see cref="DecoderSpec.TokenMemory"/>), its table read by rows with it: "memory".</summary>
+    public const string Memory = "memory";
+
     /// <summary>The role of the weight a decoder's build names <paramref name="name"/> ("layers.3.mlp.experts.7.up": "experts").</summary>
     public static string Of(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        return name.Contains(".experts.", StringComparison.Ordinal) ? Experts : name.Contains(".attn", StringComparison.Ordinal) ? Attention
+        return name.Contains(".experts.", StringComparison.Ordinal) ? Experts : name.Contains(".memory.", StringComparison.Ordinal) ? Memory
+            : name.Contains(".attn", StringComparison.Ordinal) || name.Contains(".mixer.", StringComparison.Ordinal) ? Attention
             : name.StartsWith(Embedding, StringComparison.Ordinal) ? Embedding : name.StartsWith(Head, StringComparison.Ordinal) ? Head : FeedForward;
     }
 }

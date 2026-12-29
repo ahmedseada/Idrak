@@ -219,6 +219,13 @@ public sealed record DecoderBuildOptions
     /// </summary>
     public IWeightMapping? WeightMapping { get; init; }
 
+    /// <summary>
+    /// Where the tables a decoder's parts read by rows are held (<see cref="Abstractions.RowTables"/>): read from the checkpoint as they are
+    /// asked for, or in host memory. Null (the default) takes <see cref="Abstractions.RowTables.DefaultName"/> (IDRAK_ROW_TABLES; auto: in
+    /// memory when <see cref="Types"/> names a type for the table, else from its file).
+    /// </summary>
+    public IRowTableKind? RowTables { get; init; }
+
     // The placement the layers follow the memory with at step boundaries, with its request at load (PretrainedModel.Load
     // sets it when the placement may move layers), or null: they stay where they are built.
     internal (IWeightPlacement Placement, WeightPlacementRequest Request)? FollowMemory { get; init; }

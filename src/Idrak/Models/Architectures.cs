@@ -506,6 +506,23 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
     public bool ReadColumns(string name, IReadOnlyList<int> shape, int first, int count, Span<float> destination) => ReadPiece(name, shape, columns: true, first, count, destination);
 
+    /// <summary>Opens the checkpoint again for what is read after the load (<see cref="RowReader"/>): null when <c>reader</c> itself stays open.</summary>
+    public Func<ITensorStore>? Reopen { get; init; }
+
+    /// <summary>The checkpoint opened again for the model's tables, which the model closes with itself; null when nothing is read later.</summary>
+    public ITensorStore? KeptOpen { get; private set; }
+
+    public Func<int, int, Span<float>, bool>? RowReader(string name, IReadOnlyList<int> shape)
+    {
+        if (shape.Count != 2 || Stored(name, shape) is not { } stored || architecture.Transposed(name))
+        {
+            return null;
+        }
+
+        var store = Reopen is null ? reader : KeptOpen ??= Reopen();
+        return (first, count, destination) => store.ReadRows(stored, first, count, destination);
+    }
+
     // Rows or columns of the weight [shape], in the order the store reads them in one pass (false for the other one), with the
     // adapter's update: it is made by outputs, which are the rows a transposed weight is stored by.
     private bool ReadPiece(string name, IReadOnlyList<int> shape, bool columns, int first, int count, Span<float> destination)

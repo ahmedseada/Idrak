@@ -148,10 +148,19 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
     private KeyValuePages? _pages;
 
     // Whether a generation's cache can be paged: every layer on the generator's device (a split model's layers on
-    // other devices keep caches of their own there).
-    private bool PagesApply => _pagesApply ??= Model.Parameters().Concat(Model.Buffers()).All(t => t.Device == Device);
+    // other devices keep caches of their own there), and none with a state of its own (the pages hold keys and values).
+    private bool PagesApply => _pagesApply ??= !KeepsStates && Model.Parameters().Concat(Model.Buffers()).All(t => t.Device == Device);
 
     private bool? _pagesApply;
+
+    // Whether a layer keeps more than keys and values in the context (IStatefulLayer): it goes back to a saved position only.
+    private bool KeepsStates => _keepsStates ??= Model.Descendants().Any(m => m is IStatefulLayer);
+
+    private bool? _keepsStates;
+
+    // Whether a prompt's states are saved for the next one that starts alike: not over a pipeline, whose other stages hold
+    // states this one cannot save (the next prompt then goes on from the end of the last, or is fed whole).
+    private bool SavesStates => KeepsStates && !Model.Descendants().Any(m => m is Layers.PipelineBoundary);
 
     // A context paged in the shared pool, reading the pages of the longest prompt that starts as `ids` (whole pages,
     // leaving at least the last id to feed), with the ids it holds.
@@ -1218,6 +1227,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
 
                 // Image tokens are the same ids whatever the image: the kept cache is reused up to the first image only.
                 shared = Math.Min(Math.Min(shared, history.Count - 1), images.Count > 0 ? images.Min(i => i.Position) : int.MaxValue);
+                shared = kept is null ? 0 : kept.RestorableTo(shared);          // layers with states of the whole sequence: a saved position
                 try
                 {
                     if (kept is not null && shared > 0 && shared <= decoding.Length)
@@ -1234,6 +1244,12 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     }
 
                     sampler.Read(0, 1);
+
+                    // The states at the prompt's end, for the next prompt that starts as this one (its reply may be written otherwise there).
+                    if (options.UseCache && KeepCache && SavesStates)
+                    {
+                        decoding.SaveStates();
+                    }
 
                     // The prompt's whole pages, published: a generation that starts alike, now or later, reads them.
                     decoding.Pages?.Publish(decoding, history);
