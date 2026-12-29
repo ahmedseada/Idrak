@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.CompilerServices;
+using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Diagnostics;
 
 namespace Idrak.Abstraction.Generation;
@@ -1044,6 +1045,12 @@ public sealed partial class DecodingContext : IDisposable
     /// the host each step.
     /// </summary>
     public bool Recordable => _recordableLayout && _mirrors is null && _pagePool is null && (_rotary is null || RowStarts is null && _rotary.All(o => o == _rotary[0]));
+
+    /// <summary>
+    /// Whether to record a step now: it is <see cref="Recordable"/> and the device builds no kernel beside the run
+    /// (<see cref="IGraphCaptureBackend.CaptureReady"/>). Until then the steps run as they are.
+    /// </summary>
+    public bool RecordableNow => Recordable && Device.Backend is not IGraphCaptureBackend { CaptureReady: false };
 
     /// <summary>
     /// Opens a step of <paramref name="steps"/> new positions, or joins the step already open (a module inside a network

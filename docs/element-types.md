@@ -19,7 +19,8 @@ var nib8 = new ElementType
 ElementTypes.Register(nib8);
 ```
 
-That is enough to load, look up and multiply weights kept in it, and to train adapters over them. Blocks may be of any size, a prime number of values or
+That is enough to use it everywhere: to save, convert and merge models in it, to load, look up and multiply weights kept in it,
+to train adapters over them, and to keep caches in it. Blocks may be of any size, a prime number of values or
 bytes included; a row that does not fill its last block is filled up with zeros.
 
 `BlockProgram` has integer and float arithmetic, shifts, comparisons, `Select`, 16-bit floats and lookup tables
@@ -27,16 +28,25 @@ bytes included; a row that does not fill its last block is filled up with zeros.
 
 ## Writing
 
-Reading a type says nothing about how best to write it, so writing is the type's own to say, and each part is optional:
+The library's general writer writes a type from its `Decoder` alone. It finds out once how the blocks are made (scales, offsets,
+codes, tables and their bits), then searches each block for the numbers that come back nearest. It is what writes the GGUF
+formats too. A type that knows better says so, and each part is optional:
 
 | Part | Runs on | For |
 | --- | --- | --- |
 | `Encoder` | every device | a type a formula writes: `BlockProgram.CreateEncoder` |
-| `Writer` | the CPU | a type whose best bytes take a search |
+| `Writer` | the CPU | a type with a search of its own (`IBlockWriter`) |
 | `FromFloat32` | the CPU | a conversion you already have |
+| `QuickWriting` | | the type's own formula for what is written at every step, the search for what is stored to stay |
 
-A type with none of them is read only, unless a general method is registered (`BlockWriters`, under the name `generic`).
 Which way writes a type, first to last: the method a user chose by name (`IDRAK_BLOCK_WRITERS`), the type's own, the general one.
+An app replaces the general one by registering its own under the name `generic` (`BlockWriters`), or changes only how codes are
+chosen (`IBlockCodes`).
+
+How hard to search is a setting: `IDRAK_BLOCK_EFFORT` for what is stored to stay (1 unless set), `IDRAK_BLOCK_STEP_EFFORT` for what
+is written at every step, such as caches (0). Devices write with a program of at most `IDRAK_BLOCK_PROGRAM_SIZE` instructions; for a
+longer one the CPU writes. A type whose blocks the general writer cannot work out (`BlockWriters.Refusal` says why) is read only until it
+gives one of the parts above.
 
 ## Changing a library type
 
@@ -65,8 +75,13 @@ An integer type has no scale, so it holds real numbers through its scaled form: 
 ## Devices
 
 A device that makes its kernels from programs (`BackendCapabilities.StoresDecodedFormats`) reads any type with a `Decoder`
-and writes any with an `Encoder`. `Backend.SupportsStoredType` answers for one type. What a device cannot do itself is never
-silent: a use that needs the missing part is refused by name, and a call that goes through the CPU is counted and named
-(`Diagnostics.HostFallback`).
+and writes any that has a program for it: its own `Encoder`, or the one the general writer makes.
+`Backend.SupportsStoredType` answers for one type. What a device cannot do itself is never silent: a use that needs the
+missing part is refused by name, and a call that goes through the CPU is counted and named (`Diagnostics.HostFallback`).
 
-The bytes a device writes are the CPU's, bit for bit. Sums may be added in another order for speed, so a product matches to rounding.
+A Vulkan driver can take long to build the kernel that writes a type of large blocks (up to a minute seen). The run waits
+`IDRAK_VULKAN_BUILD_WAIT_MS` for it (2000 unless set, -1 for as long as it takes), then the CPU writes until it is there. The
+built kernel is kept on disk for the next start.
+
+The bytes a device writes are the CPU's, bit for bit, unless the type's `Encoder` divides: devices round a quotient's last bit
+differently, which can move a code by one. Sums may be added in another order for speed, so a product matches to rounding.

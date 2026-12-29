@@ -33,6 +33,7 @@ internal abstract partial class DesktopTests : Tests
         ("vulkan stored: a kernel an app registers for one element type runs in place of the generated one, for that type alone, until it is removed", VulkanStoredOwnKernel),
         ("vulkan stored: a model whose weights and cache are kept as stored generates: its Q8_0 weights give the expanded model's loss, ids and log-probabilities, a cache of any described type those of the same cache expanded, to rounding, with nothing more on the host", VulkanStoredModel),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
+        ("vulkan stored: while the driver builds the kernel that writes a cache's type the CPU writes the same rows and no graph is ready to record; then the kernel does, and a graph recorded before it is there builds it", VulkanBuildsBeside),
     ];
 
     // A table far too large for a kernel's constants, and values that are subnormal at every step.
@@ -54,6 +55,83 @@ internal abstract partial class DesktopTests : Tests
             Name = "made_up_subnormal", Summary = "8-bit codes times a float16 scale far below the smallest normal float32", BlockSize = 4, BlockBits = 48, IsFloat = true, IsSigned = true,
             Decoder = BlockProgram.Create(4, 6, (b, i) => b.SByte(i + 2).ToFloat() * (b.Half(0) * MathF.ScaleB(1f, -130)) + b.SByte(i + 2).ToFloat() * MathF.ScaleB(1f, -147)),
         };
+    }
+
+    private static void VulkanBuildsBeside(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        // Types of this run alone, so that no driver has kept their kernels.
+        var random = new Random();
+        ElementType New(string name)
+        {
+            float unit = 0.5f + random.NextSingle();
+            return new()
+            {
+                Name = name, Summary = "32 signed bytes and a half scale in a unit of its own", BlockSize = 32, BlockBits = 34 * 8, IsFloat = true, IsSigned = true,
+                Decoder = BlockProgram.Create(32, 34, (b, i) => b.SByte(i + 2).ToFloat() * (b.Half(0) * unit)),
+            };
+        }
+
+        const int heads = 3, steps = 4, capacity = 8, dim = 64;
+        float[] source = [.. Enumerable.Range(0, heads * steps * dim).Select(_ => random.NextSingle() * 2 - 1)];
+        using var scope = new TensorScope();
+        void Same(ElementType type, Tensor cache, Tensor wanted, string when)
+        {
+            float[] Values(Tensor t)
+            {
+                var values = new float[heads * capacity * dim];
+                type.Decode(MemoryMarshal.AsBytes(t.ToArray().AsSpan()).ToArray().Chunk(type.RowWords(dim) * 4).SelectMany(r => r.Take((int)type.ByteCount(dim))).ToArray(), values);
+                return values;
+            }
+
+            float apart = Values(cache).Zip(Values(wanted), (a, b) => MathF.Abs(a - b)).Max();
+            Check(apart <= 1.01f / 127, $"{type.Name} on {device}, {when}: a cached value is {apart} from the CPU's");
+        }
+
+        int wait = VulkanBackend.BuildWait;
+        VulkanBackend.BuildWait = 0;
+        try
+        {
+            var type = New("made_up_beside");
+            Tensor Cache(Device on, ElementType of) => Tensor.Zeros([heads, capacity, of.RowWords(dim)], on);
+            void Write(Device on, Tensor cache, ElementType of) => on.Backend.KeyValueWriteStored(Tensor.From(source, [heads * steps, dim], on).Storage, cache.Storage,
+                Tensor.From([2f], [1], on).Storage, heads, steps, capacity, dim, of);
+            Tensor wanted = Cache(Device.Cpu, type), cache = Cache(device, type);
+            Write(Device.Cpu, wanted, type);
+            long host = backend.HostCalls;
+            Write(device, cache, type);
+            Check(backend.HostCalls == host + 1, $"{device}: the first write waited for its kernel");
+            Same(type, cache, wanted, "while its kernel is built");
+            var spent = System.Diagnostics.Stopwatch.StartNew();
+            while (backend.Building > 0 && spent.Elapsed.TotalSeconds < 120)
+            {
+                Thread.Sleep(5);
+            }
+
+            Check(((IGraphCaptureBackend)backend).CaptureReady, $"{device}: a kernel is still being built after {spent.Elapsed.TotalSeconds:F0} s");
+            host = backend.HostCalls;
+            cache = Cache(device, type);
+            Write(device, cache, type);
+            Check(backend.HostCalls == host, $"{device}: the CPU wrote although the kernel is built");
+            Same(type, cache, wanted, "by its kernel");
+
+            var recorded = New("made_up_recorded_beside");
+            Tensor other = Cache(Device.Cpu, recorded), replayed = Cache(device, recorded), input = Tensor.From(source, [heads * steps, dim], device), at = Tensor.From([2f], [1], device);
+            Write(Device.Cpu, other, recorded);
+            using var graph = ComputeGraph.Capture(device, () => backend.KeyValueWriteStored(input.Storage, replayed.Storage, at.Storage, heads, steps, capacity, dim, recorded));
+            Check(graph.FailureReason is null, $"{device}: {graph.FailureReason}");
+            graph.Replay();
+            Check(backend.HostCalls == host, $"{device}: the recording took the CPU's way");
+            Same(recorded, replayed, other, "recorded before its kernel was built");
+        }
+        finally
+        {
+            VulkanBackend.BuildWait = wait;
+        }
     }
 
     private static Storage StoredOn(Backend backend, ElementType type, byte[] bytes, int values)

@@ -2111,6 +2111,7 @@ public abstract class Idrak.Abstraction.Devices.Backend : Idrak.Abstraction.Devi
   protected static long TuningBegan()
   protected virtual bool BuildsKernelsWhenUsed { get; }
   protected virtual bool LivesForProcess { get; }
+  protected virtual string? HostReason(Idrak.Abstraction.ElementType written)
   protected virtual void Dispose(bool disposing)
   protected virtual void KernelFellBack(string operation, Idrak.Abstraction.Devices.KernelUnavailableException refused, string fallback)
   protected void ComposedAttention(Idrak.Abstraction.Devices.Storage q, Idrak.Abstraction.Devices.Storage keys, Idrak.Abstraction.Devices.Storage values, Idrak.Abstraction.Devices.Storage? mask, Idrak.Abstraction.Devices.Storage scores, Idrak.Abstraction.Devices.Storage weights, Idrak.Abstraction.Devices.Storage y, int heads, int rows, int keyRows, int dim, float scale)
@@ -2685,6 +2686,7 @@ public interface Idrak.Abstraction.Devices.IFusedPackedKernels
 
 public interface Idrak.Abstraction.Devices.IGraphCaptureBackend
   public (default) bool CaptureEnabled { get; }
+  public (default) bool CaptureReady { get; }
   public (nint, nint, System.Collections.Generic.List<Idrak.Abstraction.Devices.Storage>) EndCapture()
   public System.Collections.Generic.List<Idrak.Abstraction.Devices.Storage> AbortCapture()
   public void BeginCapture()
@@ -4492,6 +4494,7 @@ public sealed class Idrak.Abstraction.Generation.DecodingContext : System.IDispo
   public bool IsCurrent(Idrak.Abstraction.ComputeGraph graph)
   public bool LastPositionOnly { get; set; }
   public bool Recordable { get; }
+  public bool RecordableNow { get; }
   public bool Reserve(int positions)
   public const string GrowVariable = "IDRAK_KV_GROW"
   public event System.Action<Idrak.Abstraction.Generation.DecodingContext>? StepEnded

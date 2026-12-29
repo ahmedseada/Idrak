@@ -21,6 +21,13 @@ public interface IGraphCaptureBackend
     /// </summary>
     bool CaptureEnabled => true;
 
+    /// <summary>
+    /// Whether a recording started now would find its kernels: false while the device still builds one beside the run (what
+    /// needs it goes another way until then, which a recording cannot). A caller that can run its step as it is does so and
+    /// records later; one that records anyway waits for the kernel. Default: true.
+    /// </summary>
+    bool CaptureReady => true;
+
     /// <summary>Starts recording all subsequent work on this device instead of running it.</summary>
     void BeginCapture();
 

@@ -29,17 +29,19 @@ internal sealed unsafe partial class VulkanBackend
 
     private readonly ConcurrentDictionary<VulkanKernel, Task> _building = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The kernels being built beside the run now (tests and listings).</summary>
-    internal int Building => _building.Values.Count(t => !t.IsCompleted);
+    private int _underWay;
+
+    /// <summary>The kernels being built beside the run now.</summary>
+    internal int Building => Volatile.Read(ref _underWay);
 
     /// <summary>
     /// Whether <paramref name="kernel"/> can be dispatched without waiting for the driver: true once it is built, or refused
     /// (its dispatch tells). The first call starts building it and waits up to <see cref="BuildWait"/>, unless
-    /// <paramref name="wait"/> is false.
+    /// <paramref name="wait"/> is false. Always true in a recording, which has no other way: its dispatch builds the kernel.
     /// </summary>
     private bool ReadyWithin(VulkanKernel kernel, bool wait = true)
     {
-        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this) || BuildWait < 0)
+        if (kernel.LastPipeline is Pipeline last && ReferenceEquals(last.Owner, this) || BuildWait < 0 || Capturing && _gate.IsHeldByCurrentThread)
         {
             return true;
         }
@@ -59,12 +61,14 @@ internal sealed unsafe partial class VulkanBackend
 
         // Its own thread: a pool thread held for a minute would starve the run's own work.
         var task = _building.GetOrAdd(kernel, k => new Task(() => BuildBeside(k), TaskCreationOptions.LongRunning));
+        Interlocked.Increment(ref _underWay);
         try
         {
             task.Start(TaskScheduler.Default);
         }
         catch (InvalidOperationException)
         {
+            Interlocked.Decrement(ref _underWay);
             return task.IsCompleted;                                           // another caller started it
         }
 
@@ -101,7 +105,10 @@ internal sealed unsafe partial class VulkanBackend
             ulong handle = BuildPipeline(kernel, module, layout, cache);
             lock (_gate)
             {
-                _pipelines[kernel] = new Pipeline(handle, layout, this);
+                if (!_pipelines.TryAdd(kernel, new Pipeline(handle, layout, this)))
+                {
+                    vkDestroyPipeline(_device, handle, null);                  // a recording built it meanwhile
+                }
             }
 
             if (file is not null && Stopwatch.GetElapsedTime(started).TotalMilliseconds > Math.Max(100, BuildWait))
@@ -124,6 +131,8 @@ internal sealed unsafe partial class VulkanBackend
             {
                 vkDestroyShaderModule(_device, module, null);
             }
+
+            Interlocked.Decrement(ref _underWay);
         }
     }
 

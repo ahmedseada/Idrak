@@ -5,6 +5,7 @@ using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
 using Idrak.Gpu.Cuda;
+using Idrak.Gpu.Vulkan;
 
 // The stored operations where a device's own kernels take over: products large enough for the few-row and tiled kernels,
 // rows that end in part of a stretch or start within a word, blocks of odd sizes, scales in every layout, the rows widened.
@@ -14,7 +15,7 @@ internal abstract partial class DesktopTests : Tests
     [
         ("stored kernels: few rows (1, 3, 8 and 13) through large stored weights give the float32 weights' products on the device bit for bit, for block formats, tables, sub-byte codes and made-up blocks, whatever a row's length", OnTheDevice(StoredFewRowProducts)),
         ("stored kernels: many rows through stored weights, and the input's gradient, give the float32 weights' within rounding or bit for bit, tiles of every size alike", OnTheDevice(StoredTileProducts)),
-        ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding, on the same kinds of kernel", OnTheDevice(StoredReducedProducts)),
+        ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding of that precision's or, where the device adds it faster in float32, of float32's", OnTheDevice(StoredReducedProducts)),
         ("stored kernels: many rows through packed int8, int4 and bfloat16 weights in float16 and fp8 give the expanded weights' products in that precision bit for bit, none of them in float32", PackedReducedProducts),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
@@ -23,7 +24,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: attention over a cache of any type, few rows and tiled, with a window and a soft cap, for head sizes that fill a warp's lanes and that do not, is the widened cache's", OnTheDevice(StoredCacheAttention)),
         ("stored kernels: attention with heads of any width (up to past what shared memory holds) over float32, int8, bfloat16 and an element type's caches, one step and many, rows of different lengths, windows and caps, is the plain sum's", OnTheDevice(WideHeads)),
         ("stored kernels: every stored operation replays inside a recorded graph, its kernels compiled as it records, the position read on the device", OnTheDevice(StoredOperationsRecord)),
-        ("stored kernels: a cache's rows encoded on the device are the CPU's bytes where the encoder does not divide, padding zero", OnTheDevice(StoredCacheBytes)),
+        ("stored kernels: a cache's rows encoded on the device are the CPU's bytes where the encoder does not divide, padding zero", StoredCacheBytes),
     ];
 
     // A device that makes kernels from any type's program (StoresDecodedFormats) runs all of them itself: no stored operation of
@@ -31,7 +32,17 @@ internal abstract partial class DesktopTests : Tests
     private static Action<Device> OnTheDevice(Action<Device> run) => device =>
     {
         using var trace = Kernels.Trace(device.Backend);
-        run(device);
+        int wait = VulkanBackend.BuildWait;
+        VulkanBackend.BuildWait = -1;                                      // the kernel's own rows, however long the driver takes to build it
+        try
+        {
+            run(device);
+        }
+        finally
+        {
+            VulkanBackend.BuildWait = wait;
+        }
+
         var host = trace.HostCallsByOperation.Where(o => o.Key.Contains("Stored", StringComparison.Ordinal)).Select(o => $"{o.Key} {o.Value}").ToArray();
         Check(!device.Backend.Capabilities.StoresDecodedFormats || host.Length == 0, $"{device} took the host fallback for {string.Join(", ", host)}");
     };
@@ -154,7 +165,15 @@ internal abstract partial class DesktopTests : Tests
                     Tensor da = Tensor.From(start, [m, k], device), db = Tensor.From(start, [m, k], device);
                     plainly += InFloat32(() => device.Backend.BatchedMatMul(g.Storage, plain.Storage, da.Storage, 1, m, k, n, false, true, 1f));
                     storedly += InFloat32(() => device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, null, null, db.Storage, m, n, k, default));
-                    Close(da.ToArray(), db.ToArray(), $"{what}, gradient [{m}, {n}] x [{n}, {k}]");
+                    CloseInEither(da.ToArray(), InFloat32Mode, db.ToArray(), $"{what}, gradient [{m}, {n}] x [{n}, {k}]");
+                    float[] InFloat32Mode()
+                    {
+                        using var full = MixedPrecision.Use(MatMulPrecision.Float32);
+                        var dc = Tensor.From(start, [m, k], device);
+                        device.Backend.BatchedMatMul(g.Storage, plain.Storage, dc.Storage, 1, m, k, n, false, true, 1f);
+                        return dc.ToArray();
+                    }
+
                     Check(!device.Backend.Capabilities.StoresDecodedFormats || storedly <= plainly, $"{what}: {storedly} stored products ran in float32, {plainly} of the float32 weights'");
                 }
             }
@@ -204,6 +223,17 @@ internal abstract partial class DesktopTests : Tests
                     Check(packedly == 0 || device.Type != DeviceType.Cuda, $"{what}: {packedly} packed values were taken to float32 ({plainly} of the float32 weights')");
                 }
             }
+        }
+    }
+
+    // A product asked for in a reduced precision runs in it only where the device measures it faster than float32, each kernel
+    // for itself: the result is one precision's or the other's, never something between.
+    private static void CloseInEither(float[] asked, Func<float[]> inFloat32, float[] b, string what)
+    {
+        float scale = asked.Max(MathF.Abs);
+        if (!asked.Zip(b).All(p => MathF.Abs(p.First - p.Second) <= 2e-5f * scale + 1e-30f))
+        {
+            Close(inFloat32(), b, $"{what}, in neither precision: in float32");
         }
     }
 
@@ -310,8 +340,34 @@ internal abstract partial class DesktopTests : Tests
 
     private static void StoredCacheBytes(Device device)
     {
+        ElementType[] types = [.. ElementTypes.All.Where(t => t.Encoder is not null && t.Decoder is not null), TinyScaled()];
+        if (device.Backend is VulkanBackend vulkan)
+        {
+            // Every type's kernel begun at once: some drivers take up to a minute for one, and the checks below wait for each.
+            int wait = VulkanBackend.BuildWait;
+            VulkanBackend.BuildWait = 0;
+            foreach (var type in types)
+            {
+                using var scope = new TensorScope();
+                int dim = type.RowValues(64);
+                vulkan.KeyValueWriteStored(Tensor.Zeros([1, dim], device).Storage, Tensor.Zeros([1, 1, type.RowWords(dim)], device).Storage, Tensor.Zeros([1], device).Storage, 1, 1, 1, dim, type);
+            }
+
+            while (vulkan.Building > 0)
+            {
+                Thread.Sleep(20);
+            }
+
+            VulkanBackend.BuildWait = wait;
+        }
+
+        OnTheDevice(d => StoredCacheBytes(d, types))(device);
+    }
+
+    private static void StoredCacheBytes(Device device, ElementType[] types)
+    {
         var random = new Random(113);
-        foreach (var type in ElementTypes.All.Where(t => t.Encoder is not null && t.Decoder is not null).Append(TinyScaled()))
+        foreach (var type in types)
         {
             foreach (int dim in new[] { 64, 20 })
             {
@@ -754,8 +810,11 @@ internal abstract partial class DesktopTests : Tests
             Tensor wideStep = Tensor.Zeros([heads, wideDim], device), widePrompt = Tensor.Zeros([heads, prompt, wideDim], device);
             var reduced = new[] { MatMulPrecision.BFloat16, MatMulPrecision.Float16, MatMulPrecision.Float8 }
                 .Select(p => (Precision: p, Product: Tensor.Zeros([100, n], device), Gradient: Tensor.Zeros([100, k], device))).ToArray();
+            Tensor full = Tensor.Zeros([100, k], device);
             void Step()
             {
+                backend.Fill(full.Storage, 100 * k, 0f);
+                backend.StoredMatMulTransposed(arriving.Storage, w, null, null, full.Storage, 100, n, k, default);
                 backend.StoredMatMul(x.Storage, w, null, null, few.Storage, 2, n, k, default);
                 backend.StoredMatMul(x.Storage, w, null, null, many.Storage, 100, n, k, default);
                 backend.Fill(back.Storage, 100 * k, 0f);
@@ -796,7 +855,7 @@ internal abstract partial class DesktopTests : Tests
                 Step();
             }
 
-            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole, wideStep, widePrompt, .. reduced.SelectMany(r => new[] { r.Product, r.Gradient })];
+            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole, wideStep, widePrompt, .. reduced.SelectMany(r => new[] { r.Product, r.Gradient }), full];
         }
 
         // Recorded first, before any of these kernels exists.
@@ -806,7 +865,9 @@ internal abstract partial class DesktopTests : Tests
             "the bfloat16 product", "the bfloat16 gradient", "the float16 product", "the float16 gradient", "the fp8 product", "the fp8 gradient"];
         for (int i = 0; i < names.Length; i++)
         {
-            Close(called[i].ToArray(), replayed[i].ToArray(), $"{device}: {names[i]} of a recorded graph");
+            // The reduced products are the last six: nothing is measured while recording, so those run in float32 there.
+            float[] InFloat32() => called[(names.Length - i) % 2 == 0 ? 1 : ^1].ToArray();
+            CloseInEither(called[i].ToArray(), i < names.Length - 6 ? called[i].ToArray : InFloat32, replayed[i].ToArray(), $"{device}: {names[i]} of a recorded graph");
         }
     }
 }

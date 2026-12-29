@@ -135,7 +135,6 @@ internal sealed partial class VulkanBackend
 
             Id = _programs[0] is { } plain ? StableId(plain.Signature) : 0;
             SmallTables = HasSmall(_programs[0]);
-            SmallEncoderTables = HasSmall(type.Encoder);
             (UnitValues, UnitBytes) = (type.RowValues(1), checked((int)type.ByteCount(type.RowValues(1))));
         }
 
@@ -146,10 +145,19 @@ internal sealed partial class VulkanBackend
         /// <summary>Whether the type has a table a kernel could hold (<see cref="MostInside"/>).</summary>
         public bool SmallTables { get; }
 
-        /// <summary>The same of its encoder's tables.</summary>
-        public bool SmallEncoderTables { get; }
+        /// <summary>The same of any program: the one that writes the type is asked for only where the type is written.</summary>
+        public static bool HasSmall(BlockProgram? program)
+        {
+            for (int i = 0; i < program?.Tables.Count; i++)
+            {
+                if (program.Tables[i].Words.Length <= MostInside)
+                {
+                    return true;
+                }
+            }
 
-        private static bool HasSmall(BlockProgram? program) => program?.Tables.Any(t => t.Words.Length <= MostInside) ?? false;
+            return false;
+        }
 
         // The fewest values in whole blocks on whole bytes, and their bytes.
         public int UnitValues { get; }
@@ -1023,7 +1031,7 @@ internal sealed partial class VulkanBackend
         }
 
         bool inside = false;
-        if (format.SmallEncoderTables && StoredTableEntries is null)
+        if (StoredTableEntries is null && StoredFormat.HasSmall(encoder))
         {
             var key = TablesKey(format, VulkanKernels.StoredForm.CacheWrite, false, heads * steps, dim);
             inside = TablesInside(key, out bool known);

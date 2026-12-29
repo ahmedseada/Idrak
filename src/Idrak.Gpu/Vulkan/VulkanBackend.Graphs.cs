@@ -68,6 +68,8 @@ internal sealed unsafe partial class VulkanBackend : IGraphCaptureBackend
     // records none either: a recorded command has not run, so its output could not be checked.
     bool IGraphCaptureBackend.CaptureEnabled => !CheckNan && Environment.GetEnvironmentVariable("IDRAK_VULKAN_GRAPHS") is not ("0" or "false");
 
+    bool IGraphCaptureBackend.CaptureReady => Building == 0;
+
     void IGraphCaptureBackend.BeginCapture()
     {
         _gate.Enter();                                                     // held until EndCapture or AbortCapture

@@ -886,7 +886,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                     graph = null;
                 }
 
-                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable)
+                if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable)
                 {
                     graph = decoding.CaptureStep(Step);
                 }
@@ -1326,7 +1326,7 @@ public sealed partial class TextGenerator(Sequential model, ITokenizer tokenizer
                             graph = null;
                         }
 
-                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.Recordable && StepsRecordable)
+                        if (graph is null && options.UseGraph && steppedOnce && sampler.Recordable && decoding.RecordableNow && StepsRecordable)
                         {
                             graph = decoding.CaptureStep(Step);
                         }

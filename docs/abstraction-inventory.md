@@ -683,17 +683,17 @@ puts it (Abstraction when Abstraction or several packages use it, else the one p
 
 ## The device contract (`Backend`)
 
-`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 152 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
+`Idrak.Abstraction.Devices.Backend` (public): 10 abstract and 153 virtual methods, 7 abstract or virtual properties. Devices: `CpuBackend`, `CudaBackend`, `DeferredBackend`, `HipBackend`, `VulkanBackend`. Each
 operation (170, `Ops`) is a `NameKernel` method, the device's own kernel; `Backend.Name(...)` runs the kernel registered
 for the device in `Kernels` instead, where there is one. The rest is device plumbing: memory, copies, graphs, profiling.
 
 | Device | Methods overridden |
 |---|---|
-| `CpuBackend` | 146 of 162 |
-| `CudaBackend` | 150 of 162 |
-| `DeferredBackend` | 11 of 162 |
-| `HipBackend` | 151 of 162 |
-| `VulkanBackend` | 138 of 162 |
+| `CpuBackend` | 146 of 163 |
+| `CudaBackend` | 150 of 163 |
+| `DeferredBackend` | 11 of 163 |
+| `HipBackend` | 151 of 163 |
+| `VulkanBackend` | 139 of 163 |
 
 | Operation | Kind | Cpu | Cuda | Deferred | Hip | Vulkan |
 |---|---|---|---|---|---|---|
@@ -778,6 +778,7 @@ for the device in `Kernels` instead, where there is one. The rest is device plum
 | `GroupReduceKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `GroupScaleShiftKernel(8)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `HistoryPushKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
+| `HostReason(1)` | virtual |  |  |  |  | ✓ |
 | `Im2ColKernel(3)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `Int4DequantizeKernel(5)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
 | `Int4MatMulKernel(7)` | virtual | ✓ | ✓ |  | ✓ | ✓ |
