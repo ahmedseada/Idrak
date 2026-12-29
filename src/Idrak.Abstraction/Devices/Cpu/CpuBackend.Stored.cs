@@ -107,6 +107,94 @@ internal sealed partial class CpuBackend
         });
     }
 
+    // dx += g · Wᵀ a tile of inputs at a time: whole blocks (and bytes) of every stored row widened into [n, columns], which is
+    // the operand as the product reads it, so each element is one FMA chain over n, then + dx, as the float32 product's.
+    public override void StoredMatMulTransposedKernel(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        var rows = StoredRows.Of(weight, scales, zeros, layout, n, k);
+        float[] gv = D(g), dv = D(dx);
+        if (m == 0 || n == 0 || k == 0)
+        {
+            return;
+        }
+
+        int unit = rows.ColumnUnit, tile = Math.Max(unit, StoredTile(k, n) / unit * unit), tiles = (k + tile - 1) / tile;
+        bool split = CpuMatMul.SplitsK(m, k, n);                            // decided on the whole product, never a tile's
+        if (tiles == 1 || split)
+        {
+            var how = split ? TileProduct.SplitK : TileProduct.Together;
+            for (int t = 0; t < tiles; t++)
+            {
+                TransposedTile(rows, gv, dv, m, n, k, t * tile, Math.Min(tile, k - t * tile), how);
+            }
+
+            return;
+        }
+
+        Parallel.For(0, tiles, ComputeResources.ParallelOptions, t => TransposedTile(rows, gv, dv, m, n, k, t * tile, Math.Min(tile, k - t * tile), TileProduct.OneThread));
+    }
+
+    // Columns [p0, p0 + columns) of dx += g · Wᵀ.
+    private static void TransposedTile(StoredRows rows, float[] g, float[] dx, int m, int n, int k, int p0, int columns, TileProduct how)
+    {
+        float[] panel = ArrayPool<float>.Shared.Rent(n * columns);
+        float[] c = ArrayPool<float>.Shared.Rent(m * columns);
+        float[]? part = null;
+        try
+        {
+            // Few rows of g sum each element as a dot product over a contiguous row of W ([k, n], as the float32 weights lie),
+            // more as chains over the panel's rows: the panel is laid out as that product reads it.
+            bool dots = m <= CpuTuning.TransposedInPlace;
+            if (dots)
+            {
+                part = ArrayPool<float>.Shared.Rent(columns);
+            }
+
+            for (int j = 0; j < n; j++)
+            {
+                var values = part is null ? panel.AsSpan(j * columns, columns) : part.AsSpan(0, columns);
+                rows.WidenPart(j, p0, values);
+                for (int p = 0; part is not null && p < columns; p++)
+                {
+                    panel[p * n + j] = values[p];
+                }
+            }
+
+            for (int i = 0; i < m; i++)
+            {
+                dx.AsSpan(i * k + p0, columns).CopyTo(c.AsSpan(i * columns, columns));
+            }
+
+            switch (how)
+            {
+                case TileProduct.SplitK:
+                    CpuMatMul.SplitK(g, 0, panel, 0, c, 0, m, columns, n, false, dots, 1f, ComputeResources.CpuProductKChunk);
+                    break;
+                case TileProduct.Together:
+                    CpuMatMul.Unsplit(g, 0, panel, 0, c, 0, m, columns, n, false, dots, 1f);
+                    break;
+                default:
+                    CpuMatMul.Multiply(g, 0, panel, 0, c, 0, m, columns, n, false, dots, 1f, long.MaxValue, OneThread);
+                    break;
+            }
+
+            for (int i = 0; i < m; i++)
+            {
+                c.AsSpan(i * columns, columns).CopyTo(dx.AsSpan(i * k + p0, columns));
+            }
+        }
+        finally
+        {
+            if (part is not null)
+            {
+                ArrayPool<float>.Shared.Return(part);
+            }
+
+            ArrayPool<float>.Shared.Return(panel);
+            ArrayPool<float>.Shared.Return(c);
+        }
+    }
+
     // Columns [j0, j0 + columns) of y = x · W: the tile's rows widened, laid out as the [k, columns] panel, multiplied as
     // `how` says (TileProduct).
     private static void StoredTileProduct(StoredRows rows, float[] x, float[] y, int m, int n, int k, int j0, int columns, TileProduct how)
@@ -164,6 +252,136 @@ internal sealed partial class CpuBackend
         }
     }
 
+    public override void StoredGatherKernel(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        var rows = StoredRows.Of(weight, scales, zeros, layout, vocabulary, dim);
+        float[] yv = D(y);
+        var at = I(indices);
+        for (int i = 0; i < count; i++)
+        {
+            rows.WidenPart(CheckIndex(at[i], vocabulary), 0, yv.AsSpan(i * dim, dim));
+        }
+    }
+
+    public override void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
+        int rows, int k, int n, StoredScales layout)
+    {
+        float[] xv = D(x), yv = D(y);
+        var ov = I(offsets);
+        for (int e = 0; e < experts.Length; e++)
+        {
+            var (first, count) = ExpertRows(ov, e, rows);
+            if (count == 0)
+            {
+                continue;
+            }
+
+            var (weight, scales, zeros, bias) = experts[e];
+            var input = Allocate(count * k, zeroed: false);
+            var output = Allocate(count * n, zeroed: false);
+            try
+            {
+                xv.AsSpan(first * k, count * k).CopyTo(D(input));
+                StoredMatMulKernel(input, weight, scales, zeros, output, count, n, k, layout);
+                var target = yv.AsSpan(first * n, count * n);
+                D(output).AsSpan(0, count * n).CopyTo(target);
+                if (bias is not null)
+                {
+                    var b = D(bias).AsSpan(0, n);
+                    for (int r = 0; r < count; r++)
+                    {
+                        AddLoop.Apply(target.Slice(r * n, n), b, target.Slice(r * n, n));
+                    }
+                }
+            }
+            finally
+            {
+                input.Release();
+                output.Release();
+            }
+        }
+    }
+
+    public override void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        int at = (int)D(position)[0], words = type.RowWords(dim), padded = type.RowValues(dim);
+        float[] sv = D(source), cv = D(cache);
+        Parallel.For(0, heads, ComputeResources.ParallelOptions, h =>
+        {
+            float[] row = ArrayPool<float>.Shared.Rent(padded);
+            try
+            {
+                for (int t = 0; t < steps; t++)
+                {
+                    sv.AsSpan((h * steps + t) * dim, dim).CopyTo(row);
+                    row.AsSpan(dim, padded - dim).Clear();
+                    var bytes = MemoryMarshal.AsBytes(cv.AsSpan((h * capacity + at + t) * words, words));
+                    bytes[(int)type.ByteCount(padded)..].Clear();
+                    type.Encode(row.AsSpan(0, padded), bytes);
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(row);
+            }
+        });
+    }
+
+    public override void KeyValueExpandStoredKernel(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        float[] cv = D(cache), yv = D(y);
+        HostParallel.For(rows, Math.Max(1, (1 << 14) / Math.Max(1, dim)), (first, last) => ExpandRows(cv, first, yv, first, last - first, dim, type));
+    }
+
+    // `count` cached rows from row `from` of the cache's words, widened into rows `to`.. of y [., dim].
+    private static void ExpandRows(float[] cache, long from, float[] y, long to, int count, int dim, ElementType type)
+    {
+        int words = type.RowWords(dim), padded = type.RowValues(dim);
+        float[]? row = padded == dim ? null : ArrayPool<float>.Shared.Rent(padded);
+        for (int r = 0; r < count; r++)
+        {
+            var bytes = MemoryMarshal.AsBytes(cache.AsSpan(checked((int)((from + r) * words)), words));
+            var target = y.AsSpan(checked((int)((to + r) * dim)), dim);
+            if (row is null)
+            {
+                type.Decode(bytes, target);
+            }
+            else
+            {
+                type.Decode(bytes, row.AsSpan(0, padded));
+                row.AsSpan(0, dim).CopyTo(target);
+            }
+        }
+
+        if (row is not null)
+        {
+            ArrayPool<float>.Shared.Return(row);
+        }
+    }
+
+    public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
+        int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
+    {
+        // The filled positions of every head widened once, then the float32 cache's attention over them.
+        int filled = Math.Clamp((int)D(position)[0] + steps, 1, capacity);
+        Storage k = Allocate(checked(heads * filled * dim), zeroed: false), v = Allocate(heads * filled * dim, zeroed: false);
+        try
+        {
+            float[] kv = D(k), vv = D(v), keyWords = D(keys), valueWords = D(values);
+            Parallel.For(0, 2 * heads, ComputeResources.ParallelOptions, part =>
+            {
+                int h = part / 2;
+                ExpandRows(part % 2 == 0 ? keyWords : valueWords, (long)h * capacity, part % 2 == 0 ? kv : vv, (long)h * filled, filled, dim, type);
+            });
+            AttentionDecodeKernel(q, k, v, position, y, heads, rowsPerHead, steps, filled, dim, scale, variant);
+        }
+        finally
+        {
+            k.Release();
+            v.Release();
+        }
+    }
+
     // The outputs a tile covers: its widened rows and panel within a core's L2 (measured, CpuInfo), at least a few vectors'
     // worth, and small enough that the tiles keep every thread busy. Only the scratch and the speed depend on it.
     private static int StoredTile(int n, int k)
@@ -205,6 +423,35 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
             {
                 int i = scaleLayout.IndexOf(row, c);
                 span[c] = zeros is null ? span[c] * scales[i] : (span[c] - zeros[i]) * scales[i];
+            }
+        }
+    }
+
+    /// <summary>The columns a part of a row must start at a multiple of (<see cref="WidenPart"/>): whole blocks on whole bytes.</summary>
+    public int ColumnUnit
+    {
+        get
+        {
+            int unit = elementType.BlockSize;
+            while ((long)unit / elementType.BlockSize * elementType.BlockBits % 8 != 0)
+            {
+                unit *= 2;
+            }
+
+            return unit;
+        }
+    }
+
+    /// <summary>The values of row <paramref name="row"/> from column <paramref name="column"/> (a multiple of <see cref="ColumnUnit"/>), as <see cref="Widen"/> gives them.</summary>
+    public void WidenPart(int row, int column, Span<float> values)
+    {
+        elementType.Decode(StoredBytes(row * elementType.ByteCount(rowValues) + elementType.ByteCount(column), checked((int)elementType.ByteCount(values.Length))), values);
+        if (scaleValues is { } scales)
+        {
+            for (int c = 0; c < values.Length; c++)
+            {
+                int i = scaleLayout.IndexOf(row, column + c);
+                values[c] = zeroValues is { } zeros ? (values[c] - zeros[i]) * scales[i] : values[c] * scales[i];
             }
         }
     }

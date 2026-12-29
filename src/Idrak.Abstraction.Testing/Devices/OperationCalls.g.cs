@@ -15,7 +15,7 @@ namespace Idrak.Abstraction.Testing.Devices;
 internal static class OperationCalls
 {
     // The operations this file knows; Ops.All.Count when it is current.
-    public const int Count = 164;
+    public const int Count = 170;
 
     // The parameter names of each operation (after the backend), by operation index.
     public static readonly string[][] Parameters =
@@ -184,6 +184,12 @@ internal static class OperationCalls
         ["source", "destination"],
         ["x", "weight", "scales", "zeros", "y", "m", "n", "k", "layout"],
         ["weight", "scales", "zeros", "w", "n", "k", "layout"],
+        ["g", "weight", "scales", "zeros", "dx", "m", "n", "k", "layout"],
+        ["weight", "scales", "zeros", "indices", "y", "count", "dim", "vocabulary", "layout"],
+        ["x", "offsets", "experts", "y", "rows", "k", "n", "layout"],
+        ["source", "cache", "position", "heads", "steps", "capacity", "dim", "type"],
+        ["cache", "y", "rows", "dim", "type"],
+        ["q", "keys", "values", "position", "y", "heads", "rowsPerHead", "steps", "capacity", "dim", "scale", "tiled", "type", "variant"],
     ];
 
     // Registers, for devices of `kind`, a kernel per operation that reports each call to `recorder` with its arguments
@@ -2356,6 +2362,84 @@ internal static class OperationCalls
                 recorder.Exit(call);
             }
         })),
+        Kernels.Register(Ops.StoredMatMulTransposed, kind, (OperationKernels.StoredMatMulTransposed)((Backend backend, Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout) =>
+        {
+            var call = recorder.Enter(backend, Ops.StoredMatMulTransposed, [g, weight, scales, zeros, dx, m, n, k, layout]);
+            try
+            {
+                backend.StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
+        Kernels.Register(Ops.StoredGather, kind, (OperationKernels.StoredGather)((Backend backend, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout) =>
+        {
+            var call = recorder.Enter(backend, Ops.StoredGather, [weight, scales, zeros, indices, y, count, dim, vocabulary, layout]);
+            try
+            {
+                backend.StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
+        Kernels.Register(Ops.ExpertStoredMatMul, kind, (OperationKernels.ExpertStoredMatMul)((Backend backend, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout) =>
+        {
+            var call = recorder.Enter(backend, Ops.ExpertStoredMatMul, [x, offsets, Array.ConvertAll(experts.ToArray(), t => new object?[] { t.Item1, t.Item2, t.Item3, t.Item4 }), y, rows, k, n, layout]);
+            try
+            {
+                backend.ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
+        Kernels.Register(Ops.KeyValueWriteStored, kind, (OperationKernels.KeyValueWriteStored)((Backend backend, Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type) =>
+        {
+            var call = recorder.Enter(backend, Ops.KeyValueWriteStored, [source, cache, position, heads, steps, capacity, dim, type]);
+            try
+            {
+                backend.KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
+        Kernels.Register(Ops.KeyValueExpandStored, kind, (OperationKernels.KeyValueExpandStored)((Backend backend, Storage cache, Storage y, int rows, int dim, ElementType type) =>
+        {
+            var call = recorder.Enter(backend, Ops.KeyValueExpandStored, [cache, y, rows, dim, type]);
+            try
+            {
+                backend.KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
+        Kernels.Register(Ops.AttentionStored, kind, (OperationKernels.AttentionStored)((Backend backend, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant) =>
+        {
+            var call = recorder.Enter(backend, Ops.AttentionStored, [q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant]);
+            try
+            {
+                backend.AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+                CallRecorder.Returned(call, null);
+            }
+            finally
+            {
+                recorder.Exit(call);
+            }
+        })),
     ];
 
     // Runs `operation` on `backend` through the dispatcher (Backend.Name(...)) with arguments as Intercept records them;
@@ -2824,6 +2908,24 @@ internal static class OperationCalls
                     return null;
                 case 163:
                     backend.ExpandStored((Storage)a[0]!, (Storage?)a[1], (Storage?)a[2], (Storage)a[3]!, (int)a[4]!, (int)a[5]!, (StoredScales)a[6]!);
+                    return null;
+                case 164:
+                    backend.StoredMatMulTransposed((Storage)a[0]!, (Storage)a[1]!, (Storage?)a[2], (Storage?)a[3], (Storage)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (StoredScales)a[8]!);
+                    return null;
+                case 165:
+                    backend.StoredGather((Storage)a[0]!, (Storage?)a[1], (Storage?)a[2], (Storage)a[3]!, (Storage)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (StoredScales)a[8]!);
+                    return null;
+                case 166:
+                    backend.ExpertStoredMatMul((Storage)a[0]!, (Storage)a[1]!, Array.ConvertAll((object?[][])a[2]!, t => ((Storage)t[0]!, (Storage?)t[1], (Storage?)t[2], (Storage?)t[3])), (Storage)a[3]!, (int)a[4]!, (int)a[5]!, (int)a[6]!, (StoredScales)a[7]!);
+                    return null;
+                case 167:
+                    backend.KeyValueWriteStored((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (int)a[3]!, (int)a[4]!, (int)a[5]!, (int)a[6]!, (ElementType)a[7]!);
+                    return null;
+                case 168:
+                    backend.KeyValueExpandStored((Storage)a[0]!, (Storage)a[1]!, (int)a[2]!, (int)a[3]!, (ElementType)a[4]!);
+                    return null;
+                case 169:
+                    backend.AttentionStored((Storage)a[0]!, (Storage)a[1]!, (Storage)a[2]!, (Storage)a[3]!, (Storage)a[4]!, (int)a[5]!, (int)a[6]!, (int)a[7]!, (int)a[8]!, (int)a[9]!, (float)a[10]!, (bool)a[11]!, (ElementType)a[12]!, (AttentionVariant)a[13]!);
                     return null;
                 default:
                     throw new NotSupportedException($"{operation} is not known to this version of the testing kit.");

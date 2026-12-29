@@ -18957,6 +18957,815 @@ public abstract partial class Backend
         CpuBackend.Instance.ExpandStored(h[weight], h.Maybe(scales), h.Maybe(zeros), h[w], n, k, layout);
     }
 
+    /// <summary>
+    /// dx [m, k] += g [m, n] · Wᵀ, W [k, n] stored as <see cref="StoredMatMul"/> reads it: the input's gradient of a stored
+    /// product. Every element is what <c>BatchedMatMul(g, W, dx, 1, m, k, n, false, true, 1)</c> gives over the expanded weights
+    /// on this device where its product's sums do not depend on how it is cut (on the CPU bit for bit). The weights are
+    /// expanded a tile of inputs at a time (whole blocks of every row), never whole.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.StoredMatMulTransposed"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>StoredMatMulTransposedKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void StoredMatMulTransposed(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        if (g.Typed || (scales is not null && scales.Typed) || (zeros is not null && zeros.Typed) || dx.Typed)
+        {
+            StoredMatMulTransposedValues(g, weight, scales, zeros, dx, m, n, k, layout);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            StoredMatMulTransposedGuarded(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        else
+        {
+            StoredMatMulTransposedRegistered(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+    }
+
+    // StoredMatMulTransposed with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredMatMulTransposedValues(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.StoredMatMulTransposed, OperationIndex.StoredMatMulTransposed);
+        var gValue = valueConversions.In(g);
+        var scalesValue = valueConversions.Maybe(scales);
+        var zerosValue = valueConversions.Maybe(zeros);
+        var dxValue = valueConversions.In(dx);
+        StoredMatMulTransposedRun(gValue, weight, scalesValue, zerosValue, dxValue, m, n, k, layout);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredMatMulTransposedRun(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            StoredMatMulTransposedGuarded(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        else
+        {
+            StoredMatMulTransposedRegistered(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredMatMulTransposedRegistered(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.StoredMatMulTransposed) is OperationKernels.StoredMatMulTransposed kernel)
+        {
+            kernel(this, g, weight, scales, zeros, dx, m, n, k, layout);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                StoredMatMulTransposedGuarded(g, weight, scales, zeros, dx, m, n, k, layout);
+            }
+            else
+            {
+                StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.StoredMatMulTransposed))
+        {
+            StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.StoredMatMulTransposed);
+        try
+        {
+            StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            StoredMatMulTransposedOnHost(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // StoredMatMulTransposed on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredMatMulTransposedGuarded(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        try
+        {
+            StoredMatMulTransposedKernel(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredMatMulTransposed))
+        {
+            FellBack(Ops.StoredMatMulTransposed.Name, refused, "the host");
+            StoredMatMulTransposedOnHost(g, weight, scales, zeros, dx, m, n, k, layout);
+        }
+    }
+
+    // The host fallback of StoredMatMulTransposed (the default body of StoredMatMulTransposedKernel), for RetryOnHost.
+    private void StoredMatMulTransposedOnHost(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(StoredMatMulTransposed));
+        CpuBackend.Instance.StoredMatMulTransposed(h[g], h[weight], h.Maybe(scales), h.Maybe(zeros), h[dx], m, n, k, layout);
+    }
+
+    /// <summary>
+    /// Embedding lookup from a stored table: y[i, :] = row indices[i] of <paramref name="weight"/> [vocabulary, dim], widened and
+    /// scaled as <see cref="ExpandStored"/> does (without its transposition).
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.StoredGather"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>StoredGatherKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void StoredGather(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        var indexType = IndexTypeAt(OperationIndex.StoredGather);
+        if (!ReferenceEquals(indices.ElementType, indexType))
+        {
+            StoredGatherConverted(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            return;
+        }
+
+        if ((scales is not null && scales.Typed) || (zeros is not null && zeros.Typed) || y.Typed)
+        {
+            StoredGatherValues(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            StoredGatherGuarded(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        else
+        {
+            StoredGatherRegistered(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+    }
+
+    // StoredGather with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGatherValues(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.StoredGather, OperationIndex.StoredGather);
+        var scalesValue = valueConversions.Maybe(scales);
+        var zerosValue = valueConversions.Maybe(zeros);
+        var yValue = valueConversions.In(y);
+        StoredGatherRun(weight, scalesValue, zerosValue, indices, yValue, count, dim, vocabulary, layout);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGatherRun(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            StoredGatherGuarded(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        else
+        {
+            StoredGatherRegistered(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+    }
+
+    // StoredGather with index storages of another type than this device's kernel takes: each converted once for the call, counted.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGatherConverted(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        var indicesAs = IndicesAs(Ops.StoredGather, indices, OperationIndex.StoredGather, read: true);
+        try
+        {
+            StoredGather(weight, scales, zeros, indicesAs, y, count, dim, vocabulary, layout);
+        }
+        finally
+        {
+            IndicesBack(Ops.StoredGather, indices, indicesAs, write: false);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGatherRegistered(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.StoredGather) is OperationKernels.StoredGather kernel)
+        {
+            kernel(this, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                StoredGatherGuarded(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            }
+            else
+            {
+                StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.StoredGather))
+        {
+            StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.StoredGather);
+        try
+        {
+            StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            StoredGatherOnHost(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // StoredGather on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void StoredGatherGuarded(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        try
+        {
+            StoredGatherKernel(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.StoredGather))
+        {
+            FellBack(Ops.StoredGather.Name, refused, "the host");
+            StoredGatherOnHost(weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
+        }
+    }
+
+    // The host fallback of StoredGather (the default body of StoredGatherKernel), for RetryOnHost.
+    private void StoredGatherOnHost(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(StoredGather));
+        CpuBackend.Instance.StoredGather(h[weight], h.Maybe(scales), h.Maybe(zeros), h[indices], h[y], count, dim, vocabulary, layout);
+    }
+
+    /// <summary>
+    /// <see cref="ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =
+    /// x · weight_e + bias_e, each weight [k, n] read as <see cref="StoredMatMul"/> reads it, all of one type and layout.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.ExpertStoredMatMul"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>ExpertStoredMatMulKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ExpertStoredMatMul(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        var indexType = IndexTypeAt(OperationIndex.ExpertStoredMatMul);
+        if (!ReferenceEquals(offsets.ElementType, indexType))
+        {
+            ExpertStoredMatMulConverted(x, offsets, experts, y, rows, k, n, layout);
+            return;
+        }
+
+        if (x.Typed || y.Typed)
+        {
+            ExpertStoredMatMulValues(x, offsets, experts, y, rows, k, n, layout);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            ExpertStoredMatMulGuarded(x, offsets, experts, y, rows, k, n, layout);
+        }
+        else
+        {
+            ExpertStoredMatMulRegistered(x, offsets, experts, y, rows, k, n, layout);
+        }
+    }
+
+    // ExpertStoredMatMul with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulValues(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.ExpertStoredMatMul, OperationIndex.ExpertStoredMatMul);
+        var xValue = valueConversions.In(x);
+        var yValue = valueConversions.In(y);
+        ExpertStoredMatMulRun(xValue, offsets, experts, yValue, rows, k, n, layout);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulRun(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            ExpertStoredMatMulGuarded(x, offsets, experts, y, rows, k, n, layout);
+        }
+        else
+        {
+            ExpertStoredMatMulRegistered(x, offsets, experts, y, rows, k, n, layout);
+        }
+    }
+
+    // ExpertStoredMatMul with index storages of another type than this device's kernel takes: each converted once for the call, counted.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulConverted(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        var offsetsAs = IndicesAs(Ops.ExpertStoredMatMul, offsets, OperationIndex.ExpertStoredMatMul, read: true);
+        try
+        {
+            ExpertStoredMatMul(x, offsetsAs, experts, y, rows, k, n, layout);
+        }
+        finally
+        {
+            IndicesBack(Ops.ExpertStoredMatMul, offsets, offsetsAs, write: false);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulRegistered(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.ExpertStoredMatMul) is OperationKernels.ExpertStoredMatMul kernel)
+        {
+            kernel(this, x, offsets, experts, y, rows, k, n, layout);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                ExpertStoredMatMulGuarded(x, offsets, experts, y, rows, k, n, layout);
+            }
+            else
+            {
+                ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.ExpertStoredMatMul))
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.ExpertStoredMatMul);
+        try
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, k, n, layout);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // ExpertStoredMatMul on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ExpertStoredMatMulGuarded(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        try
+        {
+            ExpertStoredMatMulKernel(x, offsets, experts, y, rows, k, n, layout);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.ExpertStoredMatMul))
+        {
+            FellBack(Ops.ExpertStoredMatMul.Name, refused, "the host");
+            ExpertStoredMatMulOnHost(x, offsets, experts, y, rows, k, n, layout);
+        }
+    }
+
+    // The host fallback of ExpertStoredMatMul (the default body of ExpertStoredMatMulKernel), for RetryOnHost.
+    private void ExpertStoredMatMulOnHost(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(ExpertStoredMatMul));
+        var mirrored = new (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[experts.Length];
+        for (int e = 0; e < experts.Length; e++)
+        {
+            var (weight, scales, zeros, bias) = experts[e];
+            mirrored[e] = (h[weight], h.Maybe(scales), h.Maybe(zeros), h.Maybe(bias));
+        }
+
+        CpuBackend.Instance.ExpertStoredMatMul(h[x], h[offsets], mirrored, h[y], rows, k, n, layout);
+    }
+
+    /// <summary>
+    /// <see cref="KeyValueWrite"/> into a cache of <paramref name="type"/>'s blocks: source [heads·steps, dim] stored with the
+    /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
+    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <paramref name="dim"/> zeros.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.KeyValueWriteStored"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>KeyValueWriteStoredKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void KeyValueWriteStored(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        if (source.Typed || cache.Typed || position.Typed)
+        {
+            KeyValueWriteStoredValues(source, cache, position, heads, steps, capacity, dim, type);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            KeyValueWriteStoredGuarded(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        else
+        {
+            KeyValueWriteStoredRegistered(source, cache, position, heads, steps, capacity, dim, type);
+        }
+    }
+
+    // KeyValueWriteStored with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStoredValues(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.KeyValueWriteStored, OperationIndex.KeyValueWriteStored);
+        var sourceValue = valueConversions.In(source);
+        var cacheValue = valueConversions.In(cache);
+        var positionValue = valueConversions.In(position);
+        KeyValueWriteStoredRun(sourceValue, cacheValue, positionValue, heads, steps, capacity, dim, type);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStoredRun(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            KeyValueWriteStoredGuarded(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        else
+        {
+            KeyValueWriteStoredRegistered(source, cache, position, heads, steps, capacity, dim, type);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStoredRegistered(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.KeyValueWriteStored) is OperationKernels.KeyValueWriteStored kernel)
+        {
+            kernel(this, source, cache, position, heads, steps, capacity, dim, type);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                KeyValueWriteStoredGuarded(source, cache, position, heads, steps, capacity, dim, type);
+            }
+            else
+            {
+                KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.KeyValueWriteStored))
+        {
+            KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.KeyValueWriteStored);
+        try
+        {
+            KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            KeyValueWriteStoredOnHost(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // KeyValueWriteStored on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueWriteStoredGuarded(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        try
+        {
+            KeyValueWriteStoredKernel(source, cache, position, heads, steps, capacity, dim, type);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.KeyValueWriteStored))
+        {
+            FellBack(Ops.KeyValueWriteStored.Name, refused, "the host");
+            KeyValueWriteStoredOnHost(source, cache, position, heads, steps, capacity, dim, type);
+        }
+    }
+
+    // The host fallback of KeyValueWriteStored (the default body of KeyValueWriteStoredKernel), for RetryOnHost.
+    private void KeyValueWriteStoredOnHost(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        using var h = new HostCall(this, nameof(KeyValueWriteStored));
+        CpuBackend.Instance.KeyValueWriteStored(h[source], h[cache], h[position], heads, steps, capacity, dim, type);
+    }
+
+    /// <summary>y [rows, dim] = the first <paramref name="dim"/> values of <paramref name="rows"/> cached rows as <see cref="KeyValueWriteStored"/> stores them, widened to float32.</summary>
+    /// <remarks>Runs <see cref="Ops.KeyValueExpandStored"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>KeyValueExpandStoredKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void KeyValueExpandStored(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        if (cache.Typed || y.Typed)
+        {
+            KeyValueExpandStoredValues(cache, y, rows, dim, type);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            KeyValueExpandStoredGuarded(cache, y, rows, dim, type);
+        }
+        else
+        {
+            KeyValueExpandStoredRegistered(cache, y, rows, dim, type);
+        }
+    }
+
+    // KeyValueExpandStored with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueExpandStoredValues(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.KeyValueExpandStored, OperationIndex.KeyValueExpandStored);
+        var cacheValue = valueConversions.In(cache);
+        var yValue = valueConversions.In(y);
+        KeyValueExpandStoredRun(cacheValue, yValue, rows, dim, type);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueExpandStoredRun(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            KeyValueExpandStoredGuarded(cache, y, rows, dim, type);
+        }
+        else
+        {
+            KeyValueExpandStoredRegistered(cache, y, rows, dim, type);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueExpandStoredRegistered(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.KeyValueExpandStored) is OperationKernels.KeyValueExpandStored kernel)
+        {
+            kernel(this, cache, y, rows, dim, type);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                KeyValueExpandStoredGuarded(cache, y, rows, dim, type);
+            }
+            else
+            {
+                KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.KeyValueExpandStored))
+        {
+            KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.KeyValueExpandStored);
+        try
+        {
+            KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            KeyValueExpandStoredOnHost(cache, y, rows, dim, type);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // KeyValueExpandStored on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeyValueExpandStoredGuarded(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        try
+        {
+            KeyValueExpandStoredKernel(cache, y, rows, dim, type);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.KeyValueExpandStored))
+        {
+            FellBack(Ops.KeyValueExpandStored.Name, refused, "the host");
+            KeyValueExpandStoredOnHost(cache, y, rows, dim, type);
+        }
+    }
+
+    // The host fallback of KeyValueExpandStored (the default body of KeyValueExpandStoredKernel), for RetryOnHost.
+    private void KeyValueExpandStoredOnHost(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        using var h = new HostCall(this, nameof(KeyValueExpandStored));
+        CpuBackend.Instance.KeyValueExpandStored(h[cache], h[y], rows, dim, type);
+    }
+
+    /// <summary>
+    /// <see cref="AttentionDecode"/> (tiled: <paramref name="tiled"/>, for many query rows) over a cache of
+    /// <paramref name="type"/>'s blocks, keys and values [heads, capacity, words] as <see cref="KeyValueWriteStored"/> stores
+    /// them, decoded as they are read.
+    /// </summary>
+    /// <remarks>Runs <see cref="Ops.AttentionStored"/>: the kernel registered for this device (<see cref="Kernels.Register"/>), else <c>AttentionStoredKernel</c>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void AttentionStored(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
+    {
+        if (q.Typed || keys.Typed || values.Typed || position.Typed || y.Typed)
+        {
+            AttentionStoredValues(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            return;
+        }
+
+        if (_kernels is null && _moves is null)
+        {
+            AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            AttentionStoredGuarded(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        else
+        {
+            AttentionStoredRegistered(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+    }
+
+    // AttentionStored with a value storage of another type than float32: each one the kernel does not take converted once for the
+    // call, counted, and converted back when the kernel changed it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionStoredValues(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    {
+        using var valueConversions = new ValueConversions(this, Ops.AttentionStored, OperationIndex.AttentionStored);
+        var qValue = valueConversions.In(q);
+        var keysValue = valueConversions.In(keys);
+        var valuesValue = valueConversions.In(values);
+        var positionValue = valueConversions.In(position);
+        var yValue = valueConversions.In(y);
+        AttentionStoredRun(qValue, keysValue, valuesValue, positionValue, yValue, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        valueConversions.Done();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionStoredRun(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    {
+        if (_kernels is null && _moves is null)
+        {
+            AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        else if (ReferenceEquals(_kernels, s_guardedKernels))
+        {
+            AttentionStoredGuarded(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        else
+        {
+            AttentionStoredRegistered(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionStoredRegistered(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    {
+        using var operation = EnterOperation();
+        if (Kernel(OperationIndex.AttentionStored) is OperationKernels.AttentionStored kernel)
+        {
+            kernel(this, q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            return;
+        }
+
+        if (!RetryOnHost)
+        {
+            if (RefusedKernelsFallBack)
+            {
+                AttentionStoredGuarded(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            }
+            else
+            {
+                AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            }
+
+            return;
+        }
+
+        if (!OwnsKernel(OperationIndex.AttentionStored))
+        {
+            AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+            return;
+        }
+
+        var retry = new HostRetry(Ops.AttentionStored);
+        try
+        {
+            AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        catch (DeviceException failure)
+        {
+            retry.Failed(this, failure);
+            AttentionStoredOnHost(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        finally
+        {
+            retry.End();
+        }
+    }
+
+    // AttentionStored on a device whose refused kernels fall back (BuildsKernelsWhenUsed): the host when its kernel is refused.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AttentionStoredGuarded(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    {
+        try
+        {
+            AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+        catch (KernelUnavailableException refused) when (OwnsKernel(OperationIndex.AttentionStored))
+        {
+            FellBack(Ops.AttentionStored.Name, refused, "the host");
+            AttentionStoredOnHost(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+        }
+    }
+
+    // The host fallback of AttentionStored (the default body of AttentionStoredKernel), for RetryOnHost.
+    private void AttentionStoredOnHost(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant)
+    {
+        using var h = new HostCall(this, nameof(AttentionStored));
+        CpuBackend.Instance.AttentionStored(h[q], h[keys], h[values], h[position], h[y], heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+    }
+
     private delegate void MaxPoolBackwardOwn(Storage dy, Storage argmax, Storage dx, int count);
 
     private delegate void MaxPoolBackward2Own(Storage dy, Storage argmax, Storage dx, in ConvGeometry g);
@@ -19129,6 +19938,12 @@ public abstract partial class Backend
         own[OperationIndex.ConvertElements] = Overrides(b.ConvertElementsKernel);
         own[OperationIndex.StoredMatMul] = Overrides(b.StoredMatMulKernel);
         own[OperationIndex.ExpandStored] = Overrides(b.ExpandStoredKernel);
+        own[OperationIndex.StoredMatMulTransposed] = Overrides(b.StoredMatMulTransposedKernel);
+        own[OperationIndex.StoredGather] = Overrides(b.StoredGatherKernel);
+        own[OperationIndex.ExpertStoredMatMul] = Overrides(b.ExpertStoredMatMulKernel);
+        own[OperationIndex.KeyValueWriteStored] = Overrides(b.KeyValueWriteStoredKernel);
+        own[OperationIndex.KeyValueExpandStored] = Overrides(b.KeyValueExpandStoredKernel);
+        own[OperationIndex.AttentionStored] = Overrides(b.AttentionStoredKernel);
         return own;
     }
 }

@@ -177,9 +177,15 @@ internal static class OperationIndex
     public const int ConvertElements = 161;
     public const int StoredMatMul = 162;
     public const int ExpandStored = 163;
+    public const int StoredMatMulTransposed = 164;
+    public const int StoredGather = 165;
+    public const int ExpertStoredMatMul = 166;
+    public const int KeyValueWriteStored = 167;
+    public const int KeyValueExpandStored = 168;
+    public const int AttentionStored = 169;
 
     /// <summary>The number of operations.</summary>
-    public const int Count = 164;
+    public const int Count = 170;
 }
 
 /// <summary>
@@ -1486,6 +1492,51 @@ public static class OperationKernels
     /// points), in float32, as the stores compute them when they read the weights as float32.
     /// </summary>
     public delegate void ExpandStored(Backend backend, Storage weight, Storage? scales, Storage? zeros, Storage w, int n, int k, StoredScales layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.StoredMatMulTransposed"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// dx [m, k] += g [m, n] · Wᵀ, W [k, n] stored as <see cref="Backend.StoredMatMul"/> reads it: the input's gradient of a stored
+    /// product. Every element is what <c>BatchedMatMul(g, W, dx, 1, m, k, n, false, true, 1)</c> gives over the expanded weights
+    /// on this device where its product's sums do not depend on how it is cut (on the CPU bit for bit). The weights are
+    /// expanded a tile of inputs at a time (whole blocks of every row), never whole.
+    /// </summary>
+    public delegate void StoredMatMulTransposed(Backend backend, Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.StoredGather"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// Embedding lookup from a stored table: y[i, :] = row indices[i] of <paramref name="weight"/> [vocabulary, dim], widened and
+    /// scaled as <see cref="Backend.ExpandStored"/> does (without its transposition).
+    /// </summary>
+    public delegate void StoredGather(Backend backend, Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.ExpertStoredMatMul"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// <see cref="Backend.ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =
+    /// x · weight_e + bias_e, each weight [k, n] read as <see cref="Backend.StoredMatMul"/> reads it, all of one type and layout.
+    /// </summary>
+    public delegate void ExpertStoredMatMul(Backend backend, Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y, int rows, int k, int n, StoredScales layout);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.KeyValueWriteStored"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// <see cref="Backend.KeyValueWrite"/> into a cache of <paramref name="type"/>'s blocks: source [heads·steps, dim] stored with the
+    /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
+    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <paramref name="dim"/> zeros.
+    /// </summary>
+    public delegate void KeyValueWriteStored(Backend backend, Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.KeyValueExpandStored"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// y [rows, dim] = the first <paramref name="dim"/> values of <paramref name="rows"/> cached rows as <see cref="Backend.KeyValueWriteStored"/> stores them, widened to float32.
+    /// </summary>
+    public delegate void KeyValueExpandStored(Backend backend, Storage cache, Storage y, int rows, int dim, ElementType type);
+
+    /// <summary>
+    /// A kernel for <see cref="Ops.AttentionStored"/>, given the device it runs on (<c>backend</c>) and the operation's arguments:
+    /// <see cref="Backend.AttentionDecode"/> (tiled: <paramref name="tiled"/>, for many query rows) over a cache of
+    /// <paramref name="type"/>'s blocks, keys and values [heads, capacity, words] as <see cref="Backend.KeyValueWriteStored"/> stores
+    /// them, decoded as they are read.
+    /// </summary>
+    public delegate void AttentionStored(Backend backend, Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant);
 }
 
 /// <summary>
@@ -2629,6 +2680,45 @@ public static partial class Ops
     /// </summary>
     public static readonly Operation<OperationKernels.ExpandStored> ExpandStored = new("ExpandStored", OperationIndex.ExpandStored, KernelSource.Host);
 
+    /// <summary>
+    /// dx [m, k] += g [m, n] · Wᵀ, W [k, n] stored as <see cref="Backend.StoredMatMul"/> reads it: the input's gradient of a stored
+    /// product. Every element is what <c>BatchedMatMul(g, W, dx, 1, m, k, n, false, true, 1)</c> gives over the expanded weights
+    /// on this device where its product's sums do not depend on how it is cut (on the CPU bit for bit). The weights are
+    /// expanded a tile of inputs at a time (whole blocks of every row), never whole.
+    /// </summary>
+    public static readonly Operation<OperationKernels.StoredMatMulTransposed> StoredMatMulTransposed = new("StoredMatMulTransposed", OperationIndex.StoredMatMulTransposed, KernelSource.Host);
+
+    /// <summary>
+    /// Embedding lookup from a stored table: y[i, :] = row indices[i] of <c>weight</c> [vocabulary, dim], widened and
+    /// scaled as <see cref="Backend.ExpandStored"/> does (without its transposition).
+    /// </summary>
+    public static readonly Operation<OperationKernels.StoredGather> StoredGather = new("StoredGather", OperationIndex.StoredGather, KernelSource.Host) { IndexParameters = ["indices"] };
+
+    /// <summary>
+    /// <see cref="Backend.ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =
+    /// x · weight_e + bias_e, each weight [k, n] read as <see cref="Backend.StoredMatMul"/> reads it, all of one type and layout.
+    /// </summary>
+    public static readonly Operation<OperationKernels.ExpertStoredMatMul> ExpertStoredMatMul = new("ExpertStoredMatMul", OperationIndex.ExpertStoredMatMul, KernelSource.Host) { IndexParameters = ["offsets"] };
+
+    /// <summary>
+    /// <see cref="Backend.KeyValueWrite"/> into a cache of <c>type</c>'s blocks: source [heads·steps, dim] stored with the
+    /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
+    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <c>dim</c> zeros.
+    /// </summary>
+    public static readonly Operation<OperationKernels.KeyValueWriteStored> KeyValueWriteStored = new("KeyValueWriteStored", OperationIndex.KeyValueWriteStored, KernelSource.Host);
+
+    /// <summary>
+    /// y [rows, dim] = the first <c>dim</c> values of <c>rows</c> cached rows as <see cref="Backend.KeyValueWriteStored"/> stores them, widened to float32.
+    /// </summary>
+    public static readonly Operation<OperationKernels.KeyValueExpandStored> KeyValueExpandStored = new("KeyValueExpandStored", OperationIndex.KeyValueExpandStored, KernelSource.Host);
+
+    /// <summary>
+    /// <see cref="Backend.AttentionDecode"/> (tiled: <c>tiled</c>, for many query rows) over a cache of
+    /// <c>type</c>'s blocks, keys and values [heads, capacity, words] as <see cref="Backend.KeyValueWriteStored"/> stores
+    /// them, decoded as they are read.
+    /// </summary>
+    public static readonly Operation<OperationKernels.AttentionStored> AttentionStored = new("AttentionStored", OperationIndex.AttentionStored, KernelSource.Host);
+
     /// <summary>Every operation, by <see cref="Operation.Index"/>.</summary>
     public static IReadOnlyList<Operation> All { get; } =
     [
@@ -2796,6 +2886,12 @@ public static partial class Ops
         ConvertElements,
         StoredMatMul,
         ExpandStored,
+        StoredMatMulTransposed,
+        StoredGather,
+        ExpertStoredMatMul,
+        KeyValueWriteStored,
+        KeyValueExpandStored,
+        AttentionStored,
     ];
 
     /// <summary>The operation named <paramref name="name"/> (as <see cref="Operation.Name"/>, any case), or null.</summary>

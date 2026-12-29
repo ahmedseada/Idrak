@@ -52,6 +52,8 @@ INDICES = {
     "RouteTopK": {"offsets": "out", "tokenOfRow": "out", "slotRow": "out"},
     "ExpertGatedPair": {"offsets": "in"},
     "ExpertMatMul": {"offsets": "in"},
+    "StoredGather": {"indices": "in"},
+    "ExpertStoredMatMul": {"offsets": "in"},
 }
 # The storages whose element type is the kernel's own contract, by operation: every type is read as it is stored (a weight
 # kept in its file's format, a conversion's source and destination), so the dispatcher never converts them. Every other
@@ -62,6 +64,9 @@ TYPED_AS_STORED = {
     "ConvertElements": {"source", "destination"},
     "StoredMatMul": {"weight"},
     "ExpandStored": {"weight"},
+    "StoredMatMulTransposed": {"weight"},
+    "StoredGather": {"weight"},
+    "ExpertStoredMatMul": {"experts"},
 }
 OPERATIONS = ROOT / "src/Idrak.Abstraction/Operations/Operations.g.cs"
 DISPATCH = ROOT / "src/Idrak.Abstraction/Devices/Backend.Operations.g.cs"

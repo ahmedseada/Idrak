@@ -34,7 +34,8 @@ public sealed record BlockScales(string Type, int PerBlock, bool ZeroPoints, str
 /// never a C# type parameter. A per-element type (float32, bfloat16, int32, int4, ...) has a block of one value; a block
 /// format (ggml's Q4_K, IQ2_XXS, MXFP4, a block-scaled FP8) stores <see cref="BlockSize"/> values in
 /// <see cref="BlockBits"/> bits with its <see cref="Scales"/>, so its bits per value may be fractional. Each entry carries
-/// its conversions to and from float32 (<see cref="ToFloat32"/>, <see cref="FromFloat32"/>; on the CPU) and names the
+/// its values' decoding described once for every device (<see cref="Decoder"/>, optionally <see cref="LaneDecoder"/>), its
+/// conversions to and from float32 on the CPU (<see cref="ToFloat32"/>, <see cref="FromFloat32"/>) and names the
 /// operations that read it natively (<see cref="Kernels"/>); any other operation reads it through a conversion the
 /// dispatcher makes and counts (<see cref="ElementTypes.Conversions"/>). A new format is registered, never coded into
 /// <see cref="Tensor"/>.
@@ -46,6 +47,7 @@ public sealed class ElementType : IKind
     {
         Name = "float32", Summary = "32-bit IEEE float, what every operation computes in", BlockBits = 32, IsFloat = true, IsSigned = true, Kernels = ["*"],
         ToFloat32 = ElementConversions.Float32ToFloat32, FromFloat32 = ElementConversions.Float32FromFloat32,
+        Decoder = BlockProgram.Create(1, 4, (b, i) => b.Single(0)),
     };
 
     /// <summary>bfloat16: float32's high 16 bits (8 exponent bits, 7 mantissa bits).</summary>
@@ -54,6 +56,7 @@ public sealed class ElementType : IKind
         Name = "bfloat16", Summary = "bfloat16: float32's high 16 bits (rounded to nearest, ties to even)", BlockBits = 16, IsFloat = true, IsSigned = true,
         Kernels = ["BFloat16MatMul", "GatherBFloat16", "GatherBFloat16Columns", "PackBFloat16"],
         ToFloat32 = ElementConversions.BFloat16ToFloat32, FromFloat32 = ElementConversions.BFloat16FromFloat32,
+        Decoder = BlockProgram.Create(1, 2, (b, i) => b.UInt16(0).BFloat16ToFloat()),
     };
 
     /// <summary>IEEE half (5 exponent bits, 10 mantissa bits).</summary>
@@ -61,6 +64,7 @@ public sealed class ElementType : IKind
     {
         Name = "float16", Summary = "16-bit IEEE half (rounded to nearest, ties to even)", BlockBits = 16, IsFloat = true, IsSigned = true, Kernels = [],
         ToFloat32 = ElementConversions.Float16ToFloat32, FromFloat32 = ElementConversions.Float16FromFloat32,
+        Decoder = BlockProgram.Create(1, 2, (b, i) => b.Half(0)),
     };
 
     /// <summary>fp8 E4M3 (the "fn" form: no infinity, ±448 at most, one NaN code a sign).</summary>
@@ -93,6 +97,7 @@ public sealed class ElementType : IKind
         Kernels = ["Gather", "GatherBFloat16", "GatherBFloat16Columns", "OneHot", "ScatterAdd", "LogSoftmaxTopK", "SampleRows", "PenalizeRows", "HistoryPush",
             "RouteTopK", "ExpertGatedPair", "ExpertMatMul", "ConvertElements"],
         ToFloat32 = ElementConversions.Int32ToFloat32, FromFloat32 = ElementConversions.Int32FromFloat32,
+        Decoder = BlockProgram.Create(1, 4, (b, i) => b.UInt32(0).ToFloat()),
     };
 
     /// <summary>8-bit signed integer.</summary>
@@ -100,6 +105,7 @@ public sealed class ElementType : IKind
     {
         Name = "int8", Summary = "8-bit signed integer", BlockBits = 8, IsSigned = true, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.Int8ToFloat32, FromFloat32 = ElementConversions.Int8FromFloat32,
+        Decoder = BlockProgram.Create(1, 1, (b, i) => b.SByte(i).ToFloat()),
     };
 
     /// <summary>8-bit unsigned integer.</summary>
@@ -107,6 +113,7 @@ public sealed class ElementType : IKind
     {
         Name = "uint8", Summary = "8-bit unsigned integer", BlockBits = 8, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt8ToFloat32, FromFloat32 = ElementConversions.UInt8FromFloat32,
+        Decoder = BlockProgram.Create(1, 1, (b, i) => b.Byte(0).ToFloat()),
     };
 
     /// <summary>4-bit signed integer, two a byte (the first in the low nibble).</summary>
@@ -114,6 +121,7 @@ public sealed class ElementType : IKind
     {
         Name = "int4", Summary = "4-bit signed integer in [-8, 7], two a byte, the first value in the low nibble", BlockBits = 4, IsSigned = true, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.Int4ToFloat32, FromFloat32 = ElementConversions.Int4FromFloat32,
+        Decoder = BlockProgram.Create(2, 1, (b, i) => (b.Byte(0) >> (i * 4)).SignExtend(4).ToFloat()),
     };
 
     /// <summary>2-bit signed integer, four a byte (the first in the low bits).</summary>
@@ -121,6 +129,7 @@ public sealed class ElementType : IKind
     {
         Name = "int2", Summary = "2-bit signed integer in [-2, 1], four a byte, the first value in the lowest bits", BlockBits = 2, IsSigned = true, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.Int2ToFloat32, FromFloat32 = ElementConversions.Int2FromFloat32,
+        Decoder = BlockProgram.Create(4, 1, (b, i) => (b.Byte(0) >> (i * 2)).SignExtend(2).ToFloat()),
     };
 
     /// <summary>A truth value, one byte each (0 or 1, as PyTorch's bool).</summary>
@@ -135,6 +144,7 @@ public sealed class ElementType : IKind
     {
         Name = "int16", Summary = "16-bit signed integer (audio's 16-bit samples kept as stored; storage and conversions only)", BlockBits = 16, IsSigned = true, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.Int16ToFloat32, FromFloat32 = ElementConversions.Int16FromFloat32,
+        Decoder = BlockProgram.Create(1, 2, (b, i) => b.UInt16(0).SignExtend(16).ToFloat()),
     };
 
     /// <summary>16-bit unsigned integer: token ids of vocabularies under 65,536 in datasets; storage and conversions only.</summary>
@@ -142,6 +152,7 @@ public sealed class ElementType : IKind
     {
         Name = "uint16", Summary = "16-bit unsigned integer (token ids of vocabularies under 65,536, half of int32's memory; storage and conversions only)", BlockBits = 16, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt16ToFloat32, FromFloat32 = ElementConversions.UInt16FromFloat32,
+        Decoder = BlockProgram.Create(1, 2, (b, i) => b.UInt16(0).ToFloat()),
     };
 
     /// <summary>64-bit IEEE float: values kept for checks against a reference; storage and conversions only.</summary>
@@ -171,6 +182,7 @@ public sealed class ElementType : IKind
     {
         Name = "uint2", Summary = "2-bit unsigned integer in [0, 3], four a byte, the first value in the lowest bits", BlockBits = 2, IsInteger = true, Kernels = [],
         ToFloat32 = ElementConversions.UInt2ToFloat32, FromFloat32 = ElementConversions.UInt2FromFloat32,
+        Decoder = BlockProgram.Create(4, 1, (b, i) => ((b.Byte(0) >> (i * 2)) & 3).ToFloat()),
     };
 
     /// <inheritdoc />
@@ -233,11 +245,151 @@ public sealed class ElementType : IKind
     /// </summary>
     public IReadOnlyList<string> Kernels { get; init; } = [];
 
-    /// <summary>Its widening to float32 on the CPU, or null when it has none.</summary>
-    public ElementDecoder? ToFloat32 { get; init; }
+    /// <summary>
+    /// How a stored block gives its float32 values, described once for every device: each makes its kernels from it, so
+    /// the type's weights stay stored on all of them. A type of one-byte codes that gives only <see cref="ToFloat32"/> has the
+    /// table of its 256 values; null for any other type that gives none (its weights stay stored on the CPU, and on a device
+    /// whose registered kernel reads it).
+    /// </summary>
+    public BlockProgram? Decoder
+    {
+        get => field ?? CodeTable();
+        init
+        {
+            if (value is { Encodes: true } or { Lanes: not 1 })
+            {
+                throw new ArgumentException($"A type's decoder gives one value at a time ({value}); one of several lanes is its {nameof(LaneDecoder)}.", nameof(value));
+            }
 
-    /// <summary>Its storing from float32 on the CPU, or null when it has none (a format read only, such as most of ggml's).</summary>
-    public ElementEncoder? FromFloat32 { get; init; }
+            field = value;
+            _decode = value is null ? null : value.Decode;
+        }
+    }
+
+    /// <summary>
+    /// How a block's values are stored, described once for every device (<see cref="BlockProgram.CreateEncoder"/>): what a
+    /// device writes the type with where values are made there (a key/value cache). Null when the type is only read, or
+    /// written on the CPU alone (<see cref="FromFloat32"/>).
+    /// </summary>
+    public BlockProgram? Encoder
+    {
+        get;
+        init => field = value is null || value.Encodes ? value : throw new ArgumentException($"The program decodes ({value}): an encoder is made with {nameof(BlockProgram)}.{nameof(BlockProgram.CreateEncoder)}.", nameof(value));
+    }
+
+    /// <summary>
+    /// How several values at a time come out of a block, when the type knows a faster way than its <see cref="Decoder"/>
+    /// widened; null (the default) widens the decoder for whatever lanes a kernel asks for. The values must be the decoder's.
+    /// </summary>
+    public BlockProgram? LaneDecoder { get; init; }
+
+    /// <summary>
+    /// The program a kernel decoding <paramref name="lanes"/> values at a time is made from: <see cref="LaneDecoder"/> where it
+    /// takes them, else the <see cref="Decoder"/> widened, else the decoder as it is; null when the type has none. Its own
+    /// <see cref="BlockProgram.Lanes"/> and <see cref="BlockProgram.BlockValues"/> say what it gives. The first call checks the
+    /// type's programs against its <see cref="ToFloat32"/> on sample blocks, so no device computes other values than the CPU.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The type's programs and its <see cref="ToFloat32"/> give different values.</exception>
+    public BlockProgram? DecoderFor(int lanes)
+    {
+        if (Decoder is not { } plain)
+        {
+            return null;
+        }
+
+        if (!_checked)
+        {
+            CheckPrograms(plain);
+            _checked = true;
+        }
+
+        return LaneDecoder is { } own && own.CanWiden(lanes) ? own.Widen(lanes) : plain.CanWiden(lanes) ? plain.Widen(lanes) : plain;
+    }
+
+    private volatile bool _checked;
+    private BlockProgram? _codes;
+    private ElementDecoder? _decode;
+
+    // A one-byte code's values, looked up: the decoder of a type that gives only its conversion.
+    private BlockProgram? CodeTable()
+    {
+        if (BlockSize != 1 || BlockBits != 8 || ToFloat32 is not { } convert)
+        {
+            return null;
+        }
+
+        if (_codes is null)
+        {
+            Span<byte> codes = stackalloc byte[256];
+            for (int c = 0; c < codes.Length; c++)
+            {
+                codes[c] = (byte)c;
+            }
+
+            Span<float> values = stackalloc float[256];
+            convert(codes, values);
+            var table = new BlockTable(values);
+            Interlocked.CompareExchange(ref _codes, BlockProgram.Create(1, 1, (b, i) => b.Table(table, b.Byte(0))), null);
+        }
+
+        return _codes;
+    }
+
+    // Whether the program's blocks are whole blocks of this type.
+    private bool Describes(BlockProgram program) =>
+        program.BlockValues % BlockSize == 0 && (long)program.BlockValues / BlockSize * BlockBits == 8L * program.BlockBytes;
+
+    private void CheckPrograms(BlockProgram plain)
+    {
+        if (!Describes(plain) || LaneDecoder is { } wrong && !Describes(wrong))
+        {
+            throw new InvalidOperationException($"{Name}: a decoder's blocks are not this type's {BlockSize} values in {BlockBits} bits.");
+        }
+
+        int values = Math.Max(plain.BlockValues, LaneDecoder?.BlockValues ?? 1);
+        values = values / plain.BlockValues * plain.BlockValues * Math.Max(4, 1024 / values);
+        var bytes = new byte[ByteCount(values)];
+        new Random(BlockBits).NextBytes(bytes);
+        float[] expected = new float[values], given = new float[values];
+        Decode(bytes, expected);
+        foreach (var (program, what) in (ReadOnlySpan<(BlockProgram?, string)>)[(plain, nameof(Decoder)), (LaneDecoder, nameof(LaneDecoder))])
+        {
+            if (program is null || values % program.BlockValues != 0)
+            {
+                continue;
+            }
+
+            program.Decode(bytes, given);
+            for (int i = 0; i < values; i++)
+            {
+                if (BitConverter.SingleToInt32Bits(expected[i]) != BitConverter.SingleToInt32Bits(given[i]) && !(float.IsNaN(expected[i]) && float.IsNaN(given[i])))
+                {
+                    throw new InvalidOperationException(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"{Name}: its {what} gives {given[i]} where {nameof(ToFloat32)} gives {expected[i]} (value {i} of a sample): a type's decoders must give the same values bit for bit."));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Its widening to float32 on the CPU, or null when it has none: the one the type gives, else its
+    /// <see cref="Decoder"/> run with vectors.
+    /// </summary>
+    public ElementDecoder? ToFloat32
+    {
+        get => field ?? _decode;
+        init;
+    }
+
+    /// <summary>
+    /// Its storing from float32 on the CPU: the one the type gives, else its <see cref="Encoder"/> run with vectors; null when
+    /// it has neither (a format read only, such as most of ggml's).
+    /// </summary>
+    public ElementEncoder? FromFloat32
+    {
+        get => field ?? (Encoder is { } encoder ? encoder.Encode : null);
+        init;
+    }
 
     /// <summary>The bytes <paramref name="values"/> values take: whole blocks, a last partial byte rounded up.</summary>
     /// <exception cref="ArgumentException">A block format given a count that is not whole blocks.</exception>
@@ -250,6 +402,21 @@ public sealed class ElementType : IKind
         }
 
         return checked((values / BlockSize * BlockBits + 7) / 8);
+    }
+
+    /// <summary>The 4-byte words a row of <paramref name="values"/> values takes when it starts on a word and holds whole blocks (a cached key's or value's row).</summary>
+    public int RowWords(int values) => checked((int)StorageWords(RowValues(values)));
+
+    /// <summary>The values <see cref="RowWords"/> stores for a row of <paramref name="values"/>: whole blocks on whole bytes.</summary>
+    public int RowValues(int values)
+    {
+        int unit = BlockSize;
+        while ((long)unit / BlockSize * BlockBits % 8 != 0)
+        {
+            unit *= 2;
+        }
+
+        return checked((values + unit - 1) / unit * unit);
     }
 
     /// <summary>The 4-byte words a storage of <paramref name="values"/> values of this type takes (what <c>Backend.Allocate</c> gives).</summary>

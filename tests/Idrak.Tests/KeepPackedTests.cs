@@ -29,7 +29,7 @@ internal abstract partial class DesktopTests : Tests
         random.NextBytes(bytes);
         int blockBytes = type.BlockBits / 8;
         var block = new float[type.BlockSize];
-        for (int b = 0; b < values / type.BlockSize; b++)
+        for (int b = 0; blockBytes > 0 && b < values / type.BlockSize; b++)   // (every code of a type below a byte is finite)
         {
             var span = bytes.AsSpan(b * blockBytes, blockBytes);
             type.Decode(span, block);

@@ -14,8 +14,7 @@ namespace Idrak.Abstraction.Generation;
 /// storage, [columns, rows] as stored (each output's row of inputs), so a low-bit model takes about its file's size in
 /// memory. The product (<see cref="Backend.StoredMatMul"/>) expands the weights a tile of outputs at a time inside the
 /// kernel and multiplies them as the float32 weights would be: the same values and the same arithmetic as the weights
-/// expanded at load, bit for bit. A product that records gradients expands the whole matrix for it
-/// (<see cref="Dequantize"/>), as the float path computes them. Frozen. Its stored bytes are in the device's memory
+/// expanded at load, bit for bit, and so is the input's gradient. Frozen. Its stored bytes are in the device's memory
 /// (<see cref="FromStored"/>), or read in place from a checkpoint's file mapping (<see cref="FromMapped"/>),
 /// the file's own float32 rows among them.
 /// </summary>
@@ -235,16 +234,17 @@ public sealed class StoredWeight : PackedWeight, IRecordable
 
     /// <summary>
     /// input [..., <see cref="Rows"/>] · W: the device's stored product (expanded a tile at a time, the float32 product's
-    /// bits); with gradients recorded, the whole matrix expanded for it as the float path computes them.
+    /// bits), and with gradients recorded the input's gradient through <see cref="Backend.StoredMatMulTransposed"/>, a tile at
+    /// a time too: training over a stored model never expands a whole matrix.
     /// </summary>
     public override Tensor MatMul(Tensor input)
     {
         ArgumentNullException.ThrowIfNull(input);
         input.ThrowIfDisposed();
         int k = Rows, n = Columns;
-        if (Tensor.WillRecord(input) || input.Device != Device || input.Rank < 2 || input.Shape[^1] != k)
+        if (input.Device != Device || input.Rank < 2 || input.Shape[^1] != k)
         {
-            return input.MatMulExpanded(this);
+            return input.MatMulExpanded(this);                              // refuses, naming the shapes
         }
 
         long start = Telemetry.Start(TelemetryLevel.Operations);
@@ -252,9 +252,19 @@ public sealed class StoredWeight : PackedWeight, IRecordable
         int m = flat.Shape[0];
         var y = Tensor.Empty([m, n], Device);
         Device.Backend.StoredMatMul(flat.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, y.Storage, m, n, k, Layout);
+        if (Tensor.WillRecord(flat))
+        {
+            RecordProduct(y, flat, m, n, k);
+        }
+
         var result = input.Rank == 2 ? y : y.Reshape([.. input.Shape[..^1], n]);
         return Tensor.Traced("matmul_stored", result, start);
     }
+
+    // The input's gradient, recorded apart so a call that records none makes no closure.
+    private void RecordProduct(Tensor y, Tensor flat, int m, int n, int k) =>
+        y.Record("matmul_stored", g =>                                      // dx += dy · Wᵀ
+            Device.Backend.StoredMatMulTransposed(g.Storage, _values.Storage, _scales?.Storage, _zeros?.Storage, flat.GradStorage(), m, n, k, Layout), flat);
 
     /// <inheritdoc />
     public override void Dispose()
@@ -318,7 +328,7 @@ public static class WeightStorage
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(type);
         var capabilities = backend.Capabilities;
-        return type.ToFloat32 is not null && (capabilities.StoresAnyFormat || capabilities.StoredFormats.Contains(type.Name));
+        return type.ToFloat32 is not null && (capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats && type.Decoder is not null || capabilities.StoredFormats.Contains(type.Name));
     }
 
     /// <summary>Publishes a load's <paramref name="summary"/> on <paramref name="device"/> to telemetry (<see cref="WeightsKept"/>, at <see cref="TelemetryLevel.Devices"/>).</summary>

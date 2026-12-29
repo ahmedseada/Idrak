@@ -70,6 +70,12 @@ public sealed record BackendCapabilities
     public bool StoresAnyFormat { get; init; }
 
     /// <summary>
+    /// Whether this device multiplies weights kept in their file's format of every element type that describes its decoding
+    /// (<see cref="ElementType.Decoder"/>), with kernels it makes from the description. Default: false.
+    /// </summary>
+    public bool StoresDecodedFormats { get; init; }
+
+    /// <summary>
     /// The element types (by name) whose stored weights this device multiplies with kernels of its own when it does not all
     /// (<see cref="StoresAnyFormat"/>); a load expands weights of any other type to float32 for it. Default: none.
     /// </summary>

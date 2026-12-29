@@ -38,4 +38,74 @@ public abstract partial class Backend
         using var h = new HostCall(this, nameof(ExpandStored));
         CpuBackend.Instance.ExpandStored(h[weight], h.Maybe(scales), h.Maybe(zeros), h[w], n, k, layout);
     }
+
+    /// <summary>
+    /// dx [m, k] += g [m, n] · Wᵀ, W [k, n] stored as <see cref="StoredMatMul"/> reads it: the input's gradient of a stored
+    /// product. Every element is what <c>BatchedMatMul(g, W, dx, 1, m, k, n, false, true, 1)</c> gives over the expanded weights
+    /// on this device where its product's sums do not depend on how it is cut (on the CPU bit for bit). The weights are
+    /// expanded a tile of inputs at a time (whole blocks of every row), never whole.
+    /// </summary>
+    public virtual void StoredMatMulTransposedKernel(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(StoredMatMulTransposed));
+        CpuBackend.Instance.StoredMatMulTransposed(h[g], h[weight], h.Maybe(scales), h.Maybe(zeros), h[dx], m, n, k, layout);
+    }
+
+    /// <summary>
+    /// Embedding lookup from a stored table: y[i, :] = row indices[i] of <paramref name="weight"/> [vocabulary, dim], widened and
+    /// scaled as <see cref="ExpandStored"/> does (without its transposition).
+    /// </summary>
+    public virtual void StoredGatherKernel(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(StoredGather));
+        CpuBackend.Instance.StoredGather(h[weight], h.Maybe(scales), h.Maybe(zeros), h[indices], h[y], count, dim, vocabulary, layout);
+    }
+
+    /// <summary>
+    /// <see cref="ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =
+    /// x · weight_e + bias_e, each weight [k, n] read as <see cref="StoredMatMul"/> reads it, all of one type and layout.
+    /// </summary>
+    public virtual void ExpertStoredMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)> experts, Storage y,
+        int rows, int k, int n, StoredScales layout)
+    {
+        using var h = new HostCall(this, nameof(ExpertStoredMatMul));
+        var mirrored = new (Storage Weight, Storage? Scales, Storage? Zeros, Storage? Bias)[experts.Length];
+        for (int e = 0; e < experts.Length; e++)
+        {
+            var (weight, scales, zeros, bias) = experts[e];
+            mirrored[e] = (h[weight], h.Maybe(scales), h.Maybe(zeros), h.Maybe(bias));
+        }
+
+        CpuBackend.Instance.ExpertStoredMatMul(h[x], h[offsets], mirrored, h[y], rows, k, n, layout);
+    }
+
+    /// <summary>
+    /// <see cref="KeyValueWrite"/> into a cache of <paramref name="type"/>'s blocks: source [heads·steps, dim] stored with the
+    /// type's encoder at positions position[0] + step of cache [heads, capacity, words], each cached row whole blocks from a
+    /// whole word (<see cref="ElementType.RowWords"/>), a row's values past <paramref name="dim"/> zeros.
+    /// </summary>
+    public virtual void KeyValueWriteStoredKernel(Storage source, Storage cache, Storage position, int heads, int steps, int capacity, int dim, ElementType type)
+    {
+        using var h = new HostCall(this, nameof(KeyValueWriteStored));
+        CpuBackend.Instance.KeyValueWriteStored(h[source], h[cache], h[position], heads, steps, capacity, dim, type);
+    }
+
+    /// <summary>y [rows, dim] = the first <paramref name="dim"/> values of <paramref name="rows"/> cached rows as <see cref="KeyValueWriteStored"/> stores them, widened to float32.</summary>
+    public virtual void KeyValueExpandStoredKernel(Storage cache, Storage y, int rows, int dim, ElementType type)
+    {
+        using var h = new HostCall(this, nameof(KeyValueExpandStored));
+        CpuBackend.Instance.KeyValueExpandStored(h[cache], h[y], rows, dim, type);
+    }
+
+    /// <summary>
+    /// <see cref="AttentionDecode"/> (tiled: <paramref name="tiled"/>, for many query rows) over a cache of
+    /// <paramref name="type"/>'s blocks, keys and values [heads, capacity, words] as <see cref="KeyValueWriteStored"/> stores
+    /// them, decoded as they are read.
+    /// </summary>
+    public virtual void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
+        int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
+    {
+        using var h = new HostCall(this, nameof(AttentionStored));
+        CpuBackend.Instance.AttentionStored(h[q], h[keys], h[values], h[position], h[y], heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
+    }
 }
