@@ -571,11 +571,16 @@ internal sealed partial class GcnMachine
         }
     }
 
-    /// <summary>ds_swizzle_b32, ds_permute_b32, ds_bpermute_b32: lanes exchanged through the LDS hardware, counted by lgkmcnt.</summary>
+    /// <summary>
+    /// ds_swizzle_b32, ds_permute_b32, ds_bpermute_b32: lanes exchanged through the LDS hardware, counted by lgkmcnt. The
+    /// RDNA families permute a wave of 64 as two of 32, each lane only within its half (their ISA references take the lane
+    /// modulo 32; gfx9's modulo 64).
+    /// </summary>
     internal static void LdsLanes(GcnMachine m, GcnWave w, GcnInstruction i)
     {
         string name = i.Opcode.Semantic;
         ulong exec = m.ExecOf(w, i);
+        int half = m.Rdna ? 32 : 0, within = m.Rdna ? 31 : 63;
         var result = new uint[64];
         if (name == "ds_swizzle_b32")
         {
@@ -613,7 +618,7 @@ internal sealed partial class GcnMachine
                 for (ulong mask = exec; mask != 0; mask &= mask - 1)
                 {
                     int lane = BitOperations.TrailingZeroCount(mask);
-                    forward[(int)((m.L0[lane] + (uint)i.MemoryOffset) >> 2) & 63] = m.L1[lane];
+                    forward[lane & half | (int)((m.L0[lane] + (uint)i.MemoryOffset) >> 2) & within] = m.L1[lane];
                 }
 
                 for (ulong mask = exec; mask != 0; mask &= mask - 1)
@@ -627,7 +632,7 @@ internal sealed partial class GcnMachine
                 for (ulong mask = exec; mask != 0; mask &= mask - 1)
                 {
                     int lane = BitOperations.TrailingZeroCount(mask);
-                    int source = (int)((m.L0[lane] + (uint)i.MemoryOffset) >> 2) & 63;
+                    int source = lane & half | (int)((m.L0[lane] + (uint)i.MemoryOffset) >> 2) & within;
                     result[lane] = (exec >> source & 1) != 0 ? m.L1[source] : 0;
                 }
             }
