@@ -176,7 +176,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     public override BackendCapabilities Capabilities { get; } = new()
     {
         FewRows = PtxKernels.GemvRows,
-        DecodeAttentionHeadDim = PtxKernels.DecodeMaxDim,
+        DecodeAttentionHeadDim = int.MaxValue,                             // past DecodeMaxDim the kernel made for wide heads (CudaBackend.WideAttention.cs)
         TiledAttentionHeadDim = PtxKernels.FlashMaxDim,
         SpanAttentionHeadDim = PtxKernels.FlashMaxDim,                     // set from the device's limits (SpanHeadDim) once they are read
         StoresDecodedFormats = true,                                       // kernels made from any type's block program (CudaBackend.Stored.cs)

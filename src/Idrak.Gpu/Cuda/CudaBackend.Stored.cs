@@ -31,12 +31,13 @@ internal sealed unsafe partial class CudaBackend
         Experts,
         AttentionRows,
         AttentionTiled,
+        AttentionWide,
     }
 
     // A stored kernel: what it does, the program it is made from (its content, never a type's name) and what it is cut to.
     // Whole and Width: PtxKernels.StoredSource's.
     private readonly record struct StoredKernel(StoredKernelKind Kind, string Program, StoredScaleShape Scales, bool Skewed, PtxKernels.StoredFewShape Few = default,
-        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1);
+        int Rows = 0, int Columns = 0, int Whole = 0, int Width = 1, PtxKernels.WideAttentionShape Wide = default);
 
     private readonly ConcurrentDictionary<StoredKernel, IntPtr> _storedKernels = new();
     // A gate a kernel: one thread compiles it, others that want it wait, and different kernels compile side by side.
@@ -79,6 +80,7 @@ internal sealed unsafe partial class CudaBackend
                 StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns),
                 StoredKernelKind.AttentionRows => PtxKernels.StoredAttention(source, tiled: false),
                 StoredKernelKind.AttentionTiled => PtxKernels.StoredAttention(source, tiled: true),
+                StoredKernelKind.AttentionWide => PtxKernels.WideAttention(source, kernel.Wide),
                 _ => PtxKernels.StoredWrite(format, encoder!),
             };
             MakeCurrent();
@@ -622,7 +624,7 @@ internal sealed unsafe partial class CudaBackend
     public override void AttentionStoredKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, bool tiled, ElementType type, AttentionVariant variant = default)
     {
-        if (StoredFormat.Of(type) is not { } format || dim > PtxKernels.DecodeMaxDim)
+        if (StoredFormat.Of(type) is not { } format)
         {
             base.AttentionStoredKernel(q, keys, values, position, y, heads, rowsPerHead, steps, capacity, dim, scale, tiled, type, variant);
             return;
@@ -634,6 +636,12 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int words = type.RowWords(dim);
+        if (dim >= WideAttentionFrom)
+        {
+            WideAttention(type, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
+            return;
+        }
+
         if (tiled && dim <= PtxKernels.FlashMaxDim)
         {
             Launch(StoredFunction(new StoredKernel(StoredKernelKind.AttentionTiled, format.Program.Signature, default, false), format),

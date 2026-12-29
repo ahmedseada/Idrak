@@ -902,9 +902,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        if (dim > PtxKernels.DecodeMaxDim)
+        if (dim >= WideAttentionFrom)
         {
-            throw new NotSupportedException($"Decoding attention supports head sizes up to {PtxKernels.DecodeMaxDim} on CUDA.");
+            WideAttention(ElementType.Float32, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, dim, steps >= TiledSteps, variant);
+            return;
         }
 
         DecodeSplit(WindowedTuning(0, variant, capacity),
@@ -1036,20 +1037,21 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     // cache format (0 float32, 1 int8, 2 bfloat16) and its operands (DecodeSplit).
     // Format 3: float32 rows of different lengths (attention_rows_f32), each from starts[(head / HeadsPerRow) · steps + step];
     // format 4: the same rows over a bfloat16 cache (attention_rows_bf16). Kernel: over a cache of an element type's blocks, the
-    // kernel made from its program (CudaBackend.Stored.cs), with the bfloat16 cache's arguments.
+    // kernel made from its program (CudaBackend.Stored.cs), with the bfloat16 cache's arguments. Wide: the kernel of wide heads
+    // (CudaBackend.WideAttention.cs), `Rows` its groups of Wide.Rows rows each.
     private readonly record struct DecodeAttention(int Format, Storage Q, Storage Keys, Storage Values, Storage? KeyScales, Storage? ValueScales,
         Storage Y, int RowsPerHead, int Steps, int Capacity, int Dim, float Scale, int Words, AttentionVariant Variant, int Rows, Storage? Starts = null,
-        int HeadsPerRow = 1, IntPtr Kernel = 0);
+        int HeadsPerRow = 1, IntPtr Kernel = 0, PtxKernels.WideAttentionShape? Wide = null);
 
     private void RunDecode(in DecodeAttention a, Storage counters, int splits, int minChunk, ulong at)
     {
-        if (splits == 1)
+        if (splits == 1 && a.Wide is not { SharedDim: 0 })
         {
             LaunchDecode(a, 1, 1, a.Y, counters, at);
             return;
         }
 
-        var part = Allocate(a.Rows * splits * (a.Dim + 2), zeroed: false);
+        var part = Allocate(checked(a.Rows * (a.Wide?.Rows ?? 1) * splits * (a.Dim + 2)), zeroed: false);
         try
         {
             LaunchDecode(a, splits, minChunk, part, counters, at);
@@ -1062,6 +1064,12 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
     private void LaunchDecode(in DecodeAttention a, int splits, int minChunk, Storage part, Storage counters, ulong at)
     {
+        if (a.Wide is not null)
+        {
+            LaunchWide(a, splits, minChunk, part, counters, at);
+            return;
+        }
+
         switch (a.Format)
         {
             case 0:
@@ -1342,18 +1350,21 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
     // Rows of different lengths: float32 caches on the flash kernels where they serve, else on the decoding kernel with
     // per-row starts (attention_rows_f32); bfloat16 caches on attention_rows_bf16 (and attention_flash_rows_bf16 for
-    // prompt-sized steps). Both decoding kernels take every head size up to DecodeMaxDim, windows and caps, and the
-    // tensor-core flash head sizes lie within it: so the head sizes both cache formats run on the device.
-    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => dim <= PtxKernels.DecodeMaxDim;
+    // prompt-sized steps). Both decoding kernels take every head size up to DecodeMaxDim, windows and caps, the tensor-core
+    // flash head sizes lie within it, and wider heads take the kernel made for them (CudaBackend.WideAttention.cs): every
+    // head size of both cache formats runs on the device.
+    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => true;
 
     bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
         if (!variant.IsPlain || FlashTensorCore(dim, Ops.AttentionRows, (long)heads * (rowsPerHead + 2L * steps) * dim) is not { } tc)
         {
-            if (dim > PtxKernels.DecodeMaxDim)
+            if (dim >= WideAttentionFrom)
             {
-                return false;
+                WideAttention(ElementType.Float32, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, dim, steps >= TiledSteps, variant,
+                    starts, headsPerRow);
+                return true;
             }
 
             // The decoding kernel, each row also from its sequence's start (its splits measured as a kernel of its own).
@@ -1427,9 +1438,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return;
         }
 
-        if (dim > PtxKernels.DecodeMaxDim)
+        if (dim >= WideAttentionFrom)
         {
-            throw new NotSupportedException($"Int8 cache attention supports head sizes up to {PtxKernels.DecodeMaxDim} on CUDA.");
+            WideAttention(ElementType.Int8, q, keys, values, keyScales, valueScales, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
+            return;
         }
 
         DecodeSplit(WindowedTuning(1, variant, capacity),
@@ -1452,9 +1464,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return;
         }
 
-        if (dim > PtxKernels.DecodeMaxDim)
+        if (dim >= WideAttentionFrom)
         {
-            throw new NotSupportedException($"bfloat16 cache attention supports head sizes up to {PtxKernels.DecodeMaxDim} on CUDA.");
+            WideAttention(ElementType.BFloat16, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
+            return;
         }
 
         DecodeSplit(WindowedTuning(2, variant, capacity),
@@ -1478,9 +1491,11 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     bool IRowAttentionBackend.AttentionRowsBFloat16(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        if (dim > PtxKernels.DecodeMaxDim)
+        if (dim >= WideAttentionFrom)
         {
-            return false;
+            WideAttention(ElementType.BFloat16, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, (dim + 1) / 2, steps >= TiledSteps, variant,
+                starts, headsPerRow);
+            return true;
         }
 
         int tuning = WindowedTuning(7, variant, capacity);

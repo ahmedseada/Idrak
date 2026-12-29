@@ -9,6 +9,7 @@
 //   … -- --bench-cpu                                                             time the CPU decoding kernels (bfloat16 products, cached attention, sampling)
 //   … -- --bench-gemm / --bench-gemv / --bench-fp8                               time large products / decoding-sized packed products
 //   … -- --bench-stored [types]                                                  time and memory of products over weights kept as stored, beside the float32 and packed ones
+//   … -- --bench-stored-ops [types]                                              the same for attention over a cache, gather, expand, the input's gradient and experts (IDRAK_BENCH_OPS, IDRAK_BENCH_HEADS)
 //   … -- --bench-vulkan [sections]                                               time every Vulkan device (or those IDRAK_DEVICES names): dispatches, copies, products, attention, decoders
 //   … -- --bench-hip [launch|copies|fill]                                        time every HIP device (or those IDRAK_DEVICES names): GCN launch cost (code object load cold and warm, tiny and large fill_f32), copies, fill bandwidth; see BenchHip.cs
 //   … -- --bench-text [text] [tokenizers] [trainers]                             time the text paths (default all): text: tokenizer, chat template, parsing, chunking, BM25 on the README; tokenizers: each fixture tokenizer's load, encodes and batches on the fixture corpus (IDRAK_BENCH_TEXT_CHARACTERS, _SECONDS, _LOADS, _WORKERS, _TOKENIZERS, _REFERENCE); trainers: bpe, unigram, wordpiece (IDRAK_BENCH_TEXT_TRAIN_FILES, _TRAIN_MB, _TRAIN_VOCAB, _TRAINERS, _WORKERS); see BenchText.cs
@@ -89,6 +90,11 @@ if (args is ["--bench-gemm"])
 if (args is ["--bench-gemv"])
 {
     return Tests.BenchGemv();
+}
+
+if (args is ["--bench-stored-ops", .. var operationTypes])
+{
+    return DesktopTests.BenchStoredOperations(operationTypes);
 }
 
 if (args is ["--bench-stored", .. var storedTypes])

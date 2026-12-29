@@ -4,6 +4,7 @@
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
+using Idrak.Gpu.Cuda;
 
 // The stored operations where a device's own kernels take over: products large enough for the few-row and tiled kernels,
 // rows that end in part of a stretch or start within a word, blocks of odd sizes, scales in every layout, the rows widened.
@@ -18,6 +19,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
         ("stored kernels: attention over a cache of any type, few rows and tiled, with a window and a soft cap, for head sizes that fill a warp's lanes and that do not, is the widened cache's", OnTheDevice(StoredCacheAttention)),
+        ("stored kernels: attention with heads of any width (up to past what shared memory holds) over float32, int8, bfloat16 and an element type's caches, one step and many, rows of different lengths, windows and caps, is the plain sum's", OnTheDevice(WideHeads)),
         ("stored kernels: every stored operation replays inside a recorded graph, its kernels compiled as it records, the position read on the device", OnTheDevice(StoredOperationsRecord)),
         ("stored kernels: a cache's rows encoded on the device are the CPU's bytes where the encoder does not divide, padding zero", OnTheDevice(StoredCacheBytes)),
     ];
@@ -395,6 +397,164 @@ internal abstract partial class DesktopTests : Tests
         }
     }
 
+    // Softmax attention of each row over its positions, in float64: what every kernel rounds.
+    private static float[] PlainAttention(float[] q, float[] k, float[] v, int position, int heads, int rowsPerHead, int steps, int capacity, int dim, float scale,
+        AttentionVariant variant, int[]? starts = null, int headsPerRow = 1)
+    {
+        var y = new float[heads * rowsPerHead * dim];
+        Parallel.For(0, heads * rowsPerHead, row =>
+        {
+            int head = row / rowsPerHead, step = row % rowsPerHead % steps, end = Math.Min(position + step, capacity - 1) + 1;
+            int start = Math.Max(variant.Window > 0 ? Math.Max(0, end - variant.Window) : 0, starts?[head / headsPerRow * steps + step] ?? 0);
+            if (start >= end)
+            {
+                return;
+            }
+
+            var scores = new double[end - start];
+            for (int p = start; p < end; p++)
+            {
+                double sum = 0;
+                for (int d = 0; d < dim; d++)
+                {
+                    sum += (double)q[row * dim + d] * k[(head * capacity + p) * dim + d];
+                }
+
+                sum *= scale;
+                scores[p - start] = variant.Softcap > 0 ? variant.Softcap * Math.Tanh(sum / variant.Softcap) : sum;
+            }
+
+            double most = scores.Max(), total = scores.Sum(s => Math.Exp(s - most));
+            var added = new double[dim];
+            for (int p = start; p < end; p++)
+            {
+                double weight = Math.Exp(scores[p - start] - most) / total;
+                for (int d = 0; d < dim; d++)
+                {
+                    added[d] += weight * v[(head * capacity + p) * dim + d];
+                }
+            }
+
+            for (int d = 0; d < dim; d++)
+            {
+                y[row * dim + d] = (float)added[d];
+            }
+        });
+        return y;
+    }
+
+    private static void WideHeads(Device device)
+    {
+        // The generated kernels' own test: other devices' take widths as their capabilities say.
+        if (!device.Backend.Capabilities.StoresDecodedFormats || device.Backend.Capabilities.DecodeAttentionHeadDim != int.MaxValue)
+        {
+            return;
+        }
+
+        var random = new Random(149);
+        var types = StoredKernelTypes(device).Where(t => t.Name is "q4_0" or "iq2_xxs" or "made_up_17byte" or "made_up_prime").ToArray();
+        int usual = CudaBackend.WideAttentionFrom;
+        try
+        {
+            // 13000: a single row of sums past 48 KiB of shared memory. 40 and 200: the setting below the other kernels' end.
+            foreach (var (dim, heads, capacity) in new[] { (257, 2, 150), (300, 2, 90), (512, 2, 300), (1000, 1, 70), (2048, 1, 200), (13000, 1, 40), (40, 2, 90), (200, 2, 150) })
+            {
+                CudaBackend.WideAttentionFrom = Math.Min(dim, usual);
+                WideHeads(device, random, types, dim, heads, capacity);
+            }
+        }
+        finally
+        {
+            CudaBackend.WideAttentionFrom = usual;
+        }
+    }
+
+    private static void WideHeads(Device device, Random random, ElementType[] types, int dim, int heads, int capacity)
+    {
+        var backend = device.Backend;
+        using var scope = new TensorScope();
+        using var none = Autograd.NoGrad();
+        float[] k = RandomFloats(random, heads * capacity * dim), v = RandomFloats(random, heads * capacity * dim);
+        Tensor fk = Tensor.From(k, [heads, capacity, dim], device), fv = Tensor.From(v, [heads, capacity, dim], device);
+        Tensor zero = Tensor.From([0f], [1], device);
+        int half = (dim + 1) / 2, bytes = (dim + 3) / 4;
+        Tensor hk = Tensor.Zeros([heads, capacity, half], device), hv = Tensor.Zeros([heads, capacity, half], device);
+        Tensor bk = Tensor.Zeros([heads, capacity, bytes], device), bv = Tensor.Zeros([heads, capacity, bytes], device), sk = Tensor.Zeros([heads, capacity], device), sv = Tensor.Zeros([heads, capacity], device);
+        backend.KeyValueWriteBFloat16(fk.Storage, hk.Storage, zero.Storage, heads, capacity, capacity, dim);
+        backend.KeyValueWriteBFloat16(fv.Storage, hv.Storage, zero.Storage, heads, capacity, capacity, dim);
+        backend.KeyValueWriteInt8(fk.Storage, bk.Storage, sk.Storage, zero.Storage, heads, capacity, capacity, dim);
+        backend.KeyValueWriteInt8(fv.Storage, bv.Storage, sv.Storage, zero.Storage, heads, capacity, capacity, dim);
+        float[] Halves(Tensor packed)
+        {
+            var y = Tensor.Zeros([heads * capacity, dim], device);
+            backend.BFloat16Dequantize(packed.Storage, y.Storage, heads * capacity, dim);
+            return y.ToArray();
+        }
+
+        float[] Bytes(Tensor packed, Tensor scales)
+        {
+            var words = System.Runtime.InteropServices.MemoryMarshal.Cast<float, sbyte>(packed.ToArray());
+            var rowScales = scales.ToArray();
+            var y = new float[heads * capacity * dim];
+            for (int i = 0; i < y.Length; i++)
+            {
+                y[i] = words[i / dim * bytes * 4 + i % dim] * rowScales[i / dim];
+            }
+
+            return y;
+        }
+
+        float[] hkv = Halves(hk), hvv = Halves(hv), bkv = Bytes(bk, sk), bvv = Bytes(bv, sv);
+        foreach (int steps in new[] { 1, 20 })
+        {
+            int group = steps == 1 ? 2 : 1, rows = group * steps, at = capacity - steps - 7;
+            float scale = 8f / dim;
+            float[] queries = RandomFloats(random, heads * rows * dim);
+            var q = Tensor.From(queries, [heads, rows, dim], device);
+            var position = Tensor.From([(float)at], [1], device);
+            // The second head's rows are its own sequence's; its first step (when there are several) sees nothing.
+            int[] starts = [.. Enumerable.Range(0, heads * steps).Select(i => i / steps == 0 ? 3 : i % steps == 0 && steps > 1 ? capacity : 20)];
+            var startsOf = Tensor.From([.. starts.Select(i => (float)i)], [starts.Length], device);
+            foreach (var variant in new[] { default, new AttentionVariant(33, 1.5f) })
+            {
+                void Same(string cache, float[] kv, float[] vv, Action<Storage> run, int[]? from = null)
+                {
+                    var y = Tensor.Empty([heads, rows, dim], device);
+                    run(y.Storage);
+                    Close(PlainAttention(queries, kv, vv, at, heads, rows, steps, capacity, dim, scale, variant, from), y.ToArray(),
+                        $"{cache} on {device}, heads of {dim}, {steps} steps, window {variant.Window}, soft cap {variant.Softcap}{(from is null ? "" : ", rows of different lengths")}");
+                }
+
+                Same("a float32 cache", k, v, y => backend.AttentionDecode(q.Storage, fk.Storage, fv.Storage, position.Storage, y, heads, rows, steps, capacity, dim, scale, variant));
+                Same("a bfloat16 cache", hkv, hvv, y => backend.AttentionBFloat16(q.Storage, hk.Storage, hv.Storage, position.Storage, y, heads, rows, steps, capacity, dim, scale, steps >= 8, variant));
+                Same("an int8 cache", bkv, bvv, y => backend.AttentionInt8(q.Storage, bk.Storage, bv.Storage, sk.Storage, sv.Storage, position.Storage, y, heads, rows, steps, capacity, dim, scale, steps >= 8, variant));
+                if (backend is IRowAttentionBackend sequences)
+                {
+                    Same("a float32 cache", k, v, y => sequences.AttentionRows(q.Storage, fk.Storage, fv.Storage, position.Storage, y, startsOf.Storage, heads, 1, rows, steps, capacity, dim, scale, variant), starts);
+                    Same("a bfloat16 cache", hkv, hvv, y => sequences.AttentionRowsBFloat16(q.Storage, hk.Storage, hv.Storage, position.Storage, y, startsOf.Storage, heads, 1, rows, steps, capacity, dim, scale, variant), starts);
+                }
+
+                foreach (var type in types)
+                {
+                    if (dim > 2048 && type.Name != "q4_0")
+                    {
+                        continue;
+                    }
+
+                    var (keys, keyValues) = CachedRows(type, heads * capacity, dim, random);
+                    var (values, valueValues) = CachedRows(type, heads * capacity, dim, random);
+                    float typeScale = 8f / (dim * Math.Max(1e-20f, keyValues.Max(MathF.Abs)));
+                    var tk = Tensor.From(keys, [heads, capacity, type.RowWords(dim)], device);
+                    var tv = Tensor.From(values, [heads, capacity, type.RowWords(dim)], device);
+                    var y = Tensor.Empty([heads, rows, dim], device);
+                    backend.AttentionStored(q.Storage, tk.Storage, tv.Storage, position.Storage, y.Storage, heads, rows, steps, capacity, dim, typeScale, steps >= 8, type, variant);
+                    Close(PlainAttention(queries, keyValues, valueValues, at, heads, rows, steps, capacity, dim, typeScale, variant), y.ToArray(),
+                        $"a {type} cache on {device}, heads of {dim}, {steps} steps, window {variant.Window}, soft cap {variant.Softcap}");
+                }
+            }
+        }
+    }
+
     private static void StoredOperationsRecord(Device device)
     {
         var random = new Random(139);
@@ -434,12 +594,17 @@ internal abstract partial class DesktopTests : Tests
         int words = type.RowWords(dim);
         Tensor x = Tensor.From(RandomFloats(random, 100 * k), [100, k], device), ids = Tensor.Indices([3, 79, 0], device), position = Tensor.From([4f], [1], device);
         Tensor q = Tensor.From(RandomFloats(random, heads * dim), [heads, dim], device), offsets = Tensor.Indices([0, 60, 100], device);
+        // Heads wider than a warp's registers hold: a step's kernel and a prompt's.
+        const int wideDim = 320, prompt = 8;
+        Tensor wideCache = Tensor.From(CachedRows(type, heads * capacity, wideDim, random).Words, [heads, capacity, type.RowWords(wideDim)], device);
+        Tensor wideQueries = Tensor.From(RandomFloats(random, heads * prompt * wideDim), [heads, prompt, wideDim], device);
         var w = stored.StoredValues.Storage;
         Tensor[] Run(bool recorded)
         {
             Tensor few = Tensor.Zeros([2, n], device), many = Tensor.Zeros([100, n], device), back = Tensor.Zeros([100, k], device), rows = Tensor.Zeros([3, k], device);
             Tensor cache = Tensor.Zeros([heads, capacity, words], device), wide = Tensor.Zeros([heads * capacity, dim], device), attended = Tensor.Zeros([heads, dim], device);
             Tensor tiled = Tensor.Zeros([heads, dim], device), experts = Tensor.Zeros([100, n], device), whole = Tensor.Zeros([k, n], device);
+            Tensor wideStep = Tensor.Zeros([heads, wideDim], device), widePrompt = Tensor.Zeros([heads, prompt, wideDim], device);
             void Step()
             {
                 backend.StoredMatMul(x.Storage, w, null, null, few.Storage, 2, n, k, default);
@@ -452,6 +617,8 @@ internal abstract partial class DesktopTests : Tests
                 backend.KeyValueExpandStored(cache.Storage, wide.Storage, heads * capacity, dim, type);
                 backend.AttentionStored(q.Storage, cache.Storage, cache.Storage, position.Storage, attended.Storage, heads, 1, 1, capacity, dim, 0.1f, false, type);
                 backend.AttentionStored(q.Storage, cache.Storage, cache.Storage, position.Storage, tiled.Storage, heads, 1, 1, capacity, dim, 0.1f, true, type);
+                backend.AttentionStored(wideQueries.Storage, wideCache.Storage, wideCache.Storage, position.Storage, wideStep.Storage, heads, 1, 1, capacity, wideDim, 0.05f, false, type);
+                backend.AttentionStored(wideQueries.Storage, wideCache.Storage, wideCache.Storage, position.Storage, widePrompt.Storage, heads, prompt, prompt, capacity, wideDim, 0.05f, true, type);
                 backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [(w, null, null, null), (w, null, null, null)], experts.Storage, 100, k, n, default);
             }
 
@@ -473,13 +640,13 @@ internal abstract partial class DesktopTests : Tests
                 Step();
             }
 
-            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole];
+            return [few, many, back, rows, cache, wide, attended, tiled, experts, whole, wideStep, widePrompt];
         }
 
         // Recorded first, before any of these kernels exists.
         var replayed = Run(recorded: true);
         var called = Run(recorded: false);
-        string[] names = ["few rows", "many rows", "the input's gradient", "gathered rows", "the cache", "the widened cache", "attention", "tiled attention", "experts", "the expanded weights"];
+        string[] names = ["few rows", "many rows", "the input's gradient", "gathered rows", "the cache", "the widened cache", "attention", "tiled attention", "experts", "the expanded weights", "a wide head's attention", "a prompt's wide heads"];
         for (int i = 0; i < names.Length; i++)
         {
             Close(called[i].ToArray(), replayed[i].ToArray(), $"{device}: {names[i]} of a recorded graph");
