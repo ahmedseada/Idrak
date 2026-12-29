@@ -84,7 +84,7 @@ internal abstract partial class DesktopTests : Tests
         foreach (int width in widths)
         {
             ways.AddRange(new[] { 1, 8, 64 }.Select(lanes => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, 1, 0, lanes)));
-            ways.AddRange(new[] { 2, 8 }.Select(rows => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, rows, 0, 32)));
+            ways.AddRange(new[] { 2, 8 }.Select(rows => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Direct, width, rows, 0, 32, Inside: rows == 2)));
             ways.AddRange(new[] { 16, 64 }.Select(depth => (VulkanBackend.StoredChoice?)new VulkanBackend.StoredChoice(VulkanBackend.StoredWay.Tile, width, 1, depth)));
         }
 
@@ -226,7 +226,7 @@ internal abstract partial class DesktopTests : Tests
                     forms.Add((new StoredScales(3, k / 4, 4), Scales(12), null));
                 }
 
-                foreach (int? entries in new int?[] { null, 0 })
+                foreach (int? entries in new int?[] { null, 64, 256 })
                 {
                     VulkanBackend.StoredTableEntries = entries ?? inline;
                     foreach (var (layout, scales, zeros) in forms)

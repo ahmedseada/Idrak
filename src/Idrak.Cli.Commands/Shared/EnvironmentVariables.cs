@@ -201,7 +201,7 @@ internal static class EnvironmentVariables
         new("IDRAK_VULKAN_STAGING", Vulkan, "not set", "1 or true: copies go through staging buffers everywhere", OnDevice),
         new("IDRAK_VULKAN_STAGING_BYTES", Vulkan, "from the heap", "The staging buffer's size in bytes (tests)", OnDevice),
         new("IDRAK_VULKAN_PAGE_BYTES", Vulkan, "from the heap", "The size of the memory pages storages are carved from, in bytes (tests)", OnDevice),
-        new("IDRAK_VULKAN_STORED_TABLE", Vulkan, "64", "The largest lookup table, in entries, a kernel over values kept as stored holds itself; larger ones are storages (0: every table a storage)", OnDevice),
+        new("IDRAK_VULKAN_STORED_TABLE", Vulkan, "measured", "The largest lookup table, in entries, a kernel over values kept as stored holds itself; larger ones are storages (0: every table a storage)", OnDevice),
         new("IDRAK_VULKAN_STORED_PANEL_BYTES", Vulkan, "1/256 of the heap", "The float32 bytes of a stored weight expanded at a time where a product takes its weights in panels", OnDevice),
         new("IDRAK_VULKAN_MAX_STORAGE_BYTES", Vulkan, "maxStorageBufferRange", "Lowers the largest storage binding, to reach the windowed paths on any device (tests)", OnDevice),
         new("IDRAK_VULKAN_MAX_ALLOCATIONS", Vulkan, "the driver's cap", "Lowers the memory allocation count cap (to reproduce a low cap on any device)", OnDevice),

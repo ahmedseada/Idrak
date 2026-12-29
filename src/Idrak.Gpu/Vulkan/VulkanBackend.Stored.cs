@@ -29,7 +29,8 @@ internal sealed partial class VulkanBackend
 {
     /// <summary>
     /// The largest lookup table a kernel over stored values keeps inside itself, in entries; a larger one is a storage it binds.
-    /// IDRAK_VULKAN_STORED_TABLE sets it for a process (0: every table a storage).
+    /// IDRAK_VULKAN_STORED_TABLE sets it for a process (0: every table a storage). By default a product decoding as it adds
+    /// measures both (<see cref="StoredChoice.Inside"/>), and every other kernel binds its tables.
     /// </summary>
     internal static int? StoredTableEntries { get; set; } = IntSetting("IDRAK_VULKAN_STORED_TABLE");
 
@@ -42,9 +43,10 @@ internal sealed partial class VulkanBackend
     /// <summary>Tests and benchmarks only: how stored products run, instead of the measured or formula's choice, where the shape takes it.</summary>
     internal static StoredChoice? StoredProduct { get; set; }
 
-    // Tables of at most this many entries stay in the kernel: what drivers keep in registers or a constant bank without a copy a
-    // call. Larger ones are storages, read through the caches like the weights.
-    private const int DefaultTableEntries = 64;
+    // Tables of at most this many entries may stay in the kernel (StoredChoice.Inside): one driver reads them there about three
+    // times as fast as a storage, another as much slower, so a product measures it. Larger ones, slower inside on both, take
+    // the drivers seconds to compile; they are storages, read through the caches like the weights.
+    private const int MostInside = 256;
 
     // The values an invocation of an expansion, a lookup or an expert's product decodes at a time, and of an attention kernel's
     // keys (at most; fewer where a type's program gives fewer).
@@ -69,14 +71,18 @@ internal sealed partial class VulkanBackend
         Panels,
     }
 
-    /// <summary>A choice of a stored product: how, at which width, the rows of x an invocation takes (Direct), the terms staged a step (Tile) and the values decoded at a time.</summary>
-    internal readonly record struct StoredChoice(StoredWay Way, int Width, int Rows = 1, int Depth = 0, int Lanes = 1)
+    /// <summary>
+    /// A choice of a stored product: how, at which width, the rows of x an invocation takes (Direct), the terms staged a step
+    /// (Tile), the values decoded at a time, and whether the kernel holds the type's small tables itself (Direct).
+    /// </summary>
+    internal readonly record struct StoredChoice(StoredWay Way, int Width, int Rows = 1, int Depth = 0, int Lanes = 1, bool Inside = false)
     {
-        // The choice as the tuning keeps it: bits 0 to 1 how, 2 to 5 log2 of the rows, 6 to 9 of the depth, 10 to 13 of the lanes.
-        public int Encoded => WithWidth(Width, (int)Way | Log(Rows) << 2 | Log(Depth) << 6 | Log(Lanes) << 10);
+        // The choice as the tuning keeps it: bits 0 to 1 how, 2 to 5 log2 of the rows, 6 to 9 of the depth, 10 to 13 of the
+        // lanes, 14 whether the tables are inside.
+        public int Encoded => WithWidth(Width, (int)Way | Log(Rows) << 2 | Log(Depth) << 6 | Log(Lanes) << 10 | (Inside ? 1 << 14 : 0));
 
         public static StoredChoice Of(int encoded) =>
-            new((StoredWay)(encoded & 3), WidthOf(encoded), 1 << (encoded >> 2 & 15), 1 << (encoded >> 6 & 15), 1 << (encoded >> 10 & 15));
+            new((StoredWay)(encoded & 3), WidthOf(encoded), 1 << (encoded >> 2 & 15), 1 << (encoded >> 6 & 15), 1 << (encoded >> 10 & 15), (encoded & 1 << 14) != 0);
 
         private static int Log(int value) => System.Numerics.BitOperations.Log2((uint)Math.Max(1, value));
     }
@@ -105,12 +111,16 @@ internal sealed partial class VulkanBackend
             }
 
             Id = _programs[0] is { } plain ? StableId(plain.Signature) : 0;
+            SmallTables = _programs[0]?.Tables.Any(t => t.Words.Length <= MostInside) ?? false;
             (UnitValues, UnitBytes) = (type.RowValues(1), checked((int)type.ByteCount(type.RowValues(1))));
         }
 
         public bool Decodes => _programs[0] is not null;
 
         public int Id { get; }
+
+        /// <summary>Whether the type has a table a kernel could hold (<see cref="MostInside"/>).</summary>
+        public bool SmallTables { get; }
 
         // The fewest values in whole blocks on whole bytes, and their bytes.
         public int UnitValues { get; }
@@ -230,11 +240,11 @@ internal sealed partial class VulkanBackend
 
     // ------------------------------------------------------------------ kernels
 
-    // The largest table kept in a kernel here.
-    private int TableEntries => StoredTableEntries ?? DefaultTableEntries;
+    // The largest table kept in a kernel: as set, else (`inside`) the small ones, else none.
+    private static int TableEntries(bool inside = false) => StoredTableEntries ?? (inside ? MostInside : 0);
 
-    private VulkanKernels.StoredSpec Spec(VulkanKernels.StoredForm form, int width, int rows = 1, int depth = 0, VulkanKernels.StoredScaleForm scales = default, bool zeros = false) =>
-        new(form, width, rows, depth, scales, zeros, TableEntries, _declareFloats, _flushes);
+    private VulkanKernels.StoredSpec Spec(VulkanKernels.StoredForm form, int width, int rows = 1, int depth = 0, VulkanKernels.StoredScaleForm scales = default, bool zeros = false,
+        bool inside = false) => new(form, width, rows, depth, scales, zeros, TableEntries(inside), _declareFloats, _flushes);
 
     // The kernel of `spec` for a program, made on first use.
     private StoredProgram StoredKernelOf(VulkanKernels.StoredSpec spec, BlockProgram program)
@@ -404,7 +414,7 @@ internal sealed partial class VulkanBackend
         {
             var layout = shape.Layout ?? default;
             var key = new VulkanTuneKey(VulkanTuneOp.Stored, shape.Format.Id, TuneSizes.Class(shape.M), shape.N, shape.K,
-                (shape.Transposed ? 1 : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
+                (shape.Transposed ? 1 : 0) | (scales is null ? 0 : 2) | (zeros is null ? 0 : 4) | (TablesMeasured(shape) ? 8 : 0), layout.BlockColumns, layout.ScaleColumns == 1 ? 1 : 0);
             choice = StoredFormula(shape);
             if (TryTuned(key, out int known) && StoredValid(StoredChoice.Of(known), shape))
             {
@@ -471,6 +481,10 @@ internal sealed partial class VulkanBackend
             foreach (int lanes in (ReadOnlySpan<int>)[64, 32])
             {
                 all.Add(new(StoredWay.Direct, Width, StoredRowsFor(shape.M), 0, lanes));
+                if (TablesMeasured(shape))
+                {
+                    all.Add(new(StoredWay.Direct, Width, StoredRowsFor(shape.M), 0, lanes, Inside: true));
+                }
             }
         }
 
@@ -486,6 +500,10 @@ internal sealed partial class VulkanBackend
         var kept = shape;
         return all.Where(c => StoredValid(c, kept));
     }
+
+    // Whether a shape's measurement tries the type's small tables inside the kernel too: which is faster, by several times for
+    // few rows, is the device's (a table inside may be the invocation's own memory, or constants read as fast as registers).
+    private static bool TablesMeasured(in StoredShape shape) => StoredTableEntries is null && shape.Format.SmallTables;
 
     // Whether a choice (a stored one too) can run here.
     private bool StoredValid(StoredChoice choice, in StoredShape shape)
@@ -531,7 +549,7 @@ internal sealed partial class VulkanBackend
             (true, false) => VulkanKernels.StoredForm.Tile,
             _ => VulkanKernels.StoredForm.TransposedTile,
         };
-        var kernel = StoredKernelOf(Spec(form, choice.Width, tile ? 1 : choice.Rows, tile ? choice.Depth : 0, ScaleForm(scales, layout, program.Lanes), zeros is not null), program);
+        var kernel = StoredKernelOf(Spec(form, choice.Width, tile ? 1 : choice.Rows, tile ? choice.Depth : 0, ScaleForm(scales, layout, program.Lanes), zeros is not null, choice.Inside), program);
         long rowBytes = weight.ElementType.ByteCount(k), bytes = BlockBytes(weight.Length);
         Span<byte> b = stackalloc byte[40];
         for (int first = 0; first < n;)
@@ -941,7 +959,7 @@ internal sealed partial class VulkanBackend
             return known;
         }
 
-        var cache = new VulkanKernels.StoredCache(lanes, single, format.UnitValues, format.UnitBytes, TableEntries, _declareFloats, _flushes);
+        var cache = new VulkanKernels.StoredCache(lanes, single, format.UnitValues, format.UnitBytes, TableEntries(), _declareFloats, _flushes);
         string name = $"stored_attention_{lanes.Signature}_{format.UnitValues}";
         var kernels = new StoredCacheKernels(name, name + "_tiled", TablesOf(cache.Tables()));
         _generated[kernels.Decode] = (cache, false);
