@@ -26,6 +26,7 @@ internal abstract partial class Tests
         ("gcn kernels: decoding: the gated products {int8,int4,bf16}_gemv_{silu,gelu}[_rR]_f32 equal the CPU's gated activation then packed product for 1, 3 and 8 rows, in one split and in several (added by int8_gemv_finish_f32, or by each column range's last split block: the same bits in any order of the blocks, the counters left at zero); the same bits on a second run", GcnDecodingGated),
         ("gcn kernels: decoding: the multi-output products {int8,int4,bf16}_gemv_multi[_rR]_f32 equal the CPU's products (with a bias) for one and three products of different widths, 1 and 5 rows, one split (written whole) and several, and a gate/up pair with act(gate) · up for SiLU, GELU and ReLU, finished by gemv_multi_finish_f32 or by the launch's last blocks (the same bits, the counters left at zero); the same bits on a second run", GcnDecodingMulti),
         ("gcn kernels: decoding: a packed product finished by gemv_addnorm_f32, and {int8,int4,bf16}_gemv_addnorm[_rR]_f32 finished by its last block, equal the CPU's product, the residual addition and RMS norm, with y's own norm first (the sandwich block) and without, in one split and in several; the one launch the two launches' bit for bit in any order of the blocks; the same bits on a second run", GcnDecodingAddNorm),
+        ("gcn kernels: decoding: a sandwich block's pass ({int8,int4,bf16}_gemv_addnorm[_rR]_f32) equals the operations it stands for on their own kernels (the packed product at either depth, rms_norm_affine_f32, add_rms_norm_affine_f32) bit for bit when both split k alike, for 1, 3 and 8 rows, in one split and in several", GcnDecodingSandwich),
         ("gcn kernels: decoding: attention_rows_f32 and attention_rows_bf16 equal the CPU's AttentionRows (each row from its sequence's start; padding rows of zeros; a window and a soft-cap; splits merged by attention_merge_f32 or by each row's last split block, the same bits), and segment_spans_f32 then attention_spans_f32 equal the CPU's AttentionSegmented (with the log-sum-exp, a window and a soft-cap); the same bits on a second run", GcnDecodingAttention),
         ("gcn kernels: decoding: pow_f32 (every exponent kind, negative bases, zeros, infinities, NaN), clamp_f32, leaky_relu_f32, where_f32 (±0 and NaN conditions), inv_sqrt_f32, bias_gelu_f32, add_scalar_f32 and the four gated activations equal the CPU's; the same bits on two grids", GcnDecodingPointwise),
         ("gcn kernels: decoding: argmax_f32 (ties, all -inf, a NaN first), class_match_f32 (one column and many), add_rms_norm_affine_f32, rms_norm_rope_f32 (interleaved or not, dimensions past the rotated ones) and penalize_rows_f32 (repeated ids, ids out of the vocabulary, a wrapped history) equal the CPU's over rows of 1 to 2,333 columns; the same bits on two grids", GcnDecodingRows),
@@ -492,6 +493,75 @@ internal abstract partial class Tests
         }
 
         RowsReport(worst);
+    }
+
+    // DecoderSandwichNorms' operations and inputs (its first shapes), each on the kernel HipBackend launches for it: the one
+    // pass against the product at each depth the backend may measure, y's norm in place, then the addition with the next
+    // norm. The two take the same split count: the order the splits' sums are added in is all that may differ otherwise.
+    internal static void GcnDecodingSandwich(Device device)
+    {
+        _ = device;
+        var random = new Random(71);
+        float[] Make(int count, float scale) => RowsRandom(random, count, scale);
+        foreach (var (format, packedFormat) in ((GcnWeights, PackedFormat)[])[(GcnWeights.Int8, PackedFormat.Int8), (GcnWeights.Int4, PackedFormat.Int4), (GcnWeights.BFloat16, PackedFormat.BFloat16)])
+        {
+            foreach (var (k, n) in ((int, int)[])[(128, 64), (192, 1000)])
+            {
+                using var weight = PackedWeightFormats.Pack(packedFormat, Make(k * n, 0.5f), k, n, Device.Cpu);
+                float[] packed = weight.PackedValues.ToArray(), scales = weight.ScaleValues?.ToArray() ?? [0f];
+                int perWord = GcnKernels.ColumnsPerWord(format), words = (n + perWord - 1) / perWord, columnBlocks = (words + GcnKernels.PackedGemvWords - 1) / GcnKernels.PackedGemvWords;
+                foreach (int m in (int[])[1, 3, 8])
+                {
+                    // x, packed, scales, residual, y gain, gain, y, sum, normalized, part, counters.
+                    float[] x = Make(m * k, 1f), residual = Make(m * n, 2f), yGain = Make(n, 1f), gain = Make(n, 1f);
+                    int align = format == GcnWeights.Int4 ? 64 : 1;
+                    (int Chunk, int Splits) Split(int wanted)
+                    {
+                        int chunk = ((k + wanted - 1) / wanted + align - 1) / align * align;
+                        return (chunk, (k + chunk - 1) / chunk);
+                    }
+
+                    float[][] Run(int wanted, GcnIsaVersion isa, int? depth)
+                    {
+                        var (chunk, splits) = Split(wanted);
+                        float[][] inputs = [x, packed, scales, residual, yGain, gain, new float[m * n], new float[m * n], new float[m * n], new float[splits * m * n], new float[columnBlocks + 1]];
+                        return RowsOnGcn(inputs, (memory, at) =>
+                        {
+                            ulong scaled = format == GcnWeights.BFloat16 ? 0UL : at[2], part = splits > 1 ? at[9] : at[6];
+                            if (depth is not int steps)
+                            {
+                                DecodingDispatch(GcnKernels.FusedGemvKernel(format, Variant.AddNorm, m), isa, memory, (columnBlocks, splits, 1), 3,
+                                    at[0], at[1], scaled, at[6], part, (ulong)m, (ulong)n, (ulong)k, (ulong)words, (ulong)chunk, (ulong)splits, at[10],
+                                    at[3], at[7], at[5], at[8], at[4], Bits(1e-5f), Bits(1f), Bits(1e-6f), Bits(1f), 1UL);
+                                return;
+                            }
+
+                            DecodingDispatch(GcnKernels.PackedGemvKernel(format, m, steps), isa, memory, (columnBlocks, splits, 1), 5,
+                                at[0], at[1], scaled, at[6], part, (ulong)m, (ulong)n, (ulong)k, (ulong)words, (ulong)chunk, (ulong)splits, splits > 1 ? at[10] : 0UL);
+                            DecodingDispatch("rms_norm_affine_f32", isa, memory, (m, 1, 1), 5, at[6], at[4], at[6], (ulong)n, Bits(1e-6f), Bits(1f), (ulong)m);
+                            DecodingDispatch("add_rms_norm_affine_f32", isa, memory, (m, 1, 1), 5, at[3], at[6], at[7], at[5], at[8], (ulong)n, Bits(1e-5f), Bits(1f), (ulong)m);
+                        });
+                    }
+
+                    foreach (var isa in ProductIsas)
+                    {
+                        foreach (int wanted in (int[])[1, 4])
+                        {
+                            float[][] pass = Run(wanted, isa, null);
+                            foreach (int depth in GcnKernels.PackedGemvDepths)
+                            {
+                                float[][] apart = Run(wanted, isa, depth);
+                                foreach (var (o, output) in ((int, string)[])[(7, "sum"), (8, "normalized")])
+                                {
+                                    int differ = pass[o].Where((v, i) => BitConverter.SingleToInt32Bits(v) != BitConverter.SingleToInt32Bits(apart[o][i])).Count();
+                                    Check(differ == 0, $"{format}, {m} x {k} -> {n}, {Split(wanted).Splits} split(s), depth {depth} ({isa}): {differ} of {pass[o].Length} {output} values differ from the separate kernels' (largest difference {pass[o].Zip(apart[o], (p, q) => MathF.Abs(p - q)).Max()})");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     internal static void GcnDecodingAttention(Device device)

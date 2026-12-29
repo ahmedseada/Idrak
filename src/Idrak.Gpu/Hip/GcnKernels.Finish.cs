@@ -161,33 +161,47 @@ internal static partial class GcnKernels
     }
 
     /// <summary>
-    /// RowWriter.Reduce(Add) of a <see cref="RowThreads"/> block on one wave, its sums in the same tree: threads below 128
-    /// add the one 128 above, below 64 the one 64 above (both within a lane: <paramref name="held"/>[0] += [2], [1] += [3],
-    /// then [0] += [1]), then 32, 16, …, 1 above across the lanes (ds_bpermute); the result, lane 0's, into a scalar register.
+    /// RowWriter.ReduceAdd of a <see cref="RowThreads"/> block on one wave, its sums in the same order, the row kernels', so
+    /// a norm taken here is rms_norm_affine_f32's and add_rms_norm_affine_f32's bit for bit: lane l of
+    /// <paramref name="held"/>[j] is thread 64 · j + l; in each 32 threads l adds the one 16, 8, 4, 2, then 1 above it
+    /// (ds_bpermute, never past the 32 lanes a wave of 64 permutes at a time on some generations), then the eight sums
+    /// are added in order to 0. The result is in every lane of the register returned.
     /// </summary>
     private static string WaveReduceAdd(ProductWriter w, string[] held, string laneBytes)
     {
-        string other = w.V(), source = w.V(), result = w.S();
-        w.L($"v_add_f32_e32 {held[0]}, {held[0]}, {held[2]}");
-        w.L($"v_add_f32_e32 {held[1]}, {held[1]}, {held[3]}");
-        w.L($"v_add_f32_e32 {held[0]}, {held[0]}, {held[1]}");
-        for (int stride = 32; stride >= 1; stride /= 2)
+        string source = w.V(), total = w.V(), part = w.S();
+        string[] other = Registers(w, held.Length);
+        for (int offset = 16; offset >= 1; offset /= 2)
         {
-            w.L($"v_add_u32_e32 {source}, {4 * stride}, {laneBytes}");
-            w.L($"ds_bpermute_b32 {other}, {source}, {held[0]}");
-            w.L($"v_add_f32_e32 {held[0]}, {held[0]}, {other}");
+            w.L($"v_add_u32_e32 {source}, {4 * offset}, {laneBytes}");
+            for (int j = 0; j < held.Length; j++)
+            {
+                w.L($"ds_bpermute_b32 {other[j]}, {source}, {held[j]}");
+            }
+
+            for (int j = 0; j < held.Length; j++)
+            {
+                w.L($"v_add_f32_e32 {held[j]}, {held[j]}, {other[j]}");
+            }
         }
 
-        w.L($"v_readfirstlane_b32 {result}, {held[0]}");
-        return result;
+        w.L($"v_mov_b32_e32 {total}, 0");
+        for (int half = 0; half < RowThreads / 32; half++)
+        {
+            w.L($"v_readlane_b32 {part}, {held[half / 2]}, {32 * (half % 2)}");
+            w.L($"v_add_f32_e32 {total}, {part}, {total}");
+        }
+
+        return total;
     }
 
     /// <summary>
     /// The packed product's add and norms (Backend.PackedMatMulAddRmsNormKernel and its sandwich form), on the last block
     /// once every column of y is final: for each row, y's own RMS norm · (ygain + yoffset) first when flags bit 0 is set,
     /// sum = residual + y, normalized = RmsNormAffine(sum, gain, eps, offset); y, sum and normalized written. The passes,
-    /// reductions and operations are gemv_addnorm_f32's for one row (a block of 256 there), so the three outputs equal
-    /// the product followed by gemv_addnorm_f32 bit for bit (y read back with glc: other blocks wrote it).
+    /// reductions and operations are gemv_addnorm_f32's for one row (a block of 256 there) and the separate norms', so the
+    /// three outputs equal the product followed by gemv_addnorm_f32, or by rms_norm_affine_f32 and add_rms_norm_affine_f32,
+    /// bit for bit where both products split k alike (y read back with glc: other blocks wrote it).
     /// </summary>
     private static void AddNormTail(ProductWriter w, string y, string m, string n)
     {

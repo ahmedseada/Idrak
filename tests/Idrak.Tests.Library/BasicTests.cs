@@ -542,6 +542,64 @@ internal abstract partial class Tests
         }
     }
 
+    /// <summary>
+    /// Outputs that hold packed bits (bfloat16 halves, 8-bit codes) compared word for word as bits: read as a float, a word
+    /// may be a NaN, which never equals itself. The message says how many words really differ.
+    /// </summary>
+    internal static void AssertSameWords(float[] expected, float[] actual, string what)
+    {
+        Check(expected.Length == actual.Length, $"{what}: length {actual.Length}, expected {expected.Length}");
+        int differ = 0, first = -1;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (BitConverter.SingleToUInt32Bits(expected[i]) != BitConverter.SingleToUInt32Bits(actual[i]))
+            {
+                first = first < 0 ? i : first;
+                differ++;
+            }
+        }
+
+        if (differ > 0)
+        {
+            throw new Exception($"{what}: {differ} of {expected.Length} words differ in their bits; the first, word {first}, is 0x{BitConverter.SingleToUInt32Bits(actual[first]):x8}, expected 0x{BitConverter.SingleToUInt32Bits(expected[first]):x8}");
+        }
+    }
+
+    /// <summary>
+    /// A long device test's failures, kept so that every check runs and thrown together at the end: one run on another
+    /// machine then reports every fault, not only the first.
+    /// </summary>
+    internal sealed class FaultList
+    {
+        private readonly List<string> _faults = [];
+
+        public int Count => _faults.Count;
+
+        /// <summary>Runs <paramref name="check"/>; what it throws is kept, named <paramref name="what"/> when it is not a check's own message.</summary>
+        public void Try(string what, Action check)
+        {
+            try
+            {
+                check();
+            }
+            catch (Exception e) when (e is not SkippedException)
+            {
+                Add(what, e);
+            }
+        }
+
+        public void Add(string what, Exception e) => _faults.Add(e.GetType() == typeof(Exception) ? e.Message : $"{what}: {e.GetType().Name}: {e.Message}");
+
+        /// <summary>Throws every kept failure in one message, a line each; nothing when there is none.</summary>
+        public void Throw()
+        {
+            if (_faults.Count > 0)
+            {
+                throw new Exception(_faults.Count == 1 ? _faults[0] : $"{_faults.Count} faults:{Environment.NewLine}{string.Join(Environment.NewLine, _faults.Select((f, i) => $"      {i + 1}. {f}"))}");
+            }
+        }
+    }
+
     internal static void Check(bool condition, string message)
     {
         if (!condition)
