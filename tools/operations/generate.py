@@ -68,6 +68,15 @@ TYPED_AS_STORED = {
     "StoredGather": {"weight"},
     "ExpertStoredMatMul": {"experts"},
 }
+# The parameter whose element type chooses the kernel, by operation (Operation.TypeParameter): a kernel may be registered
+# for some types only (Kernels.RegisterFor), and a call with a weight of another type runs the next one, or the
+# device's own.
+CHOSEN_BY_TYPE = {
+    "StoredMatMul": "weight",
+    "ExpandStored": "weight",
+    "StoredMatMulTransposed": "weight",
+    "StoredGather": "weight",
+}
 OPERATIONS = ROOT / "src/Idrak.Abstraction/Operations/Operations.g.cs"
 DISPATCH = ROOT / "src/Idrak.Abstraction/Devices/Backend.Operations.g.cs"
 CALLS = ROOT / "src/Idrak.Abstraction.Testing/Devices/OperationCalls.g.cs"
@@ -328,6 +337,9 @@ def generate():
         found = next((p for name, o, r, p, *_ in named if o == op), None)
         if found is None or any(n not in [parts(q)[2] for q in split_top(found)] for n in kept):
             sys.exit(f"TYPED_AS_STORED names {op} or a parameter of it that Backend does not declare")
+    for op, chosen in CHOSEN_BY_TYPE.items():
+        if chosen not in TYPED_AS_STORED.get(op, set()):
+            sys.exit(f"CHOSEN_BY_TYPE: {op}'s {chosen} is not among its TYPED_AS_STORED")
     for op, uses in INDICES.items():
         found = next((p for name, o, r, p, *_ in named if o == op), None)
         if found is None:
@@ -374,7 +386,9 @@ def generate():
         o.append("    /// <summary>")
         o.extend(f"    /// {line}".rstrip() for line in as_code(outside_backend(summary(docs), members)))
         o.append("    /// </summary>")
-        indices = "" if op not in INDICES else " { IndexParameters = [" + ", ".join(f'"{n}"' for n in INDICES[op]) + "] }"
+        described = [] if op not in INDICES else ["IndexParameters = [" + ", ".join(f'"{n}"' for n in INDICES[op]) + "]"]
+        described += [] if op not in CHOSEN_BY_TYPE else [f'TypeParameter = "{CHOSEN_BY_TYPE[op]}"']
+        indices = " { " + ", ".join(described) + " }" if described else ""
         o.append(f"    public static readonly Operation<OperationKernels.{op}> {op} = new(\"{op}\", OperationIndex.{op}, KernelSource.{default}){indices};")
         o.append("")
     o.append("    /// <summary>Every operation, by <see cref=\"Operation.Index\"/>.</summary>")
@@ -425,6 +439,7 @@ def generate():
         own = f"{method}Kernel({arguments})"
         registered = f"{op}Registered({arguments})"
         guarded = f"{op}Guarded({arguments})"
+        slot = f"Kernel(OperationIndex.{op}{f', {CHOSEN_BY_TYPE[op]}.ElementType' if op in CHOSEN_BY_TYPE else ''})"
         if i:
             d.append("")
         # The fast path (no kernel registered for this device and no trace: one field read) is inlined into the call
@@ -527,7 +542,7 @@ def generate():
             # With RetryOnHost the device's own kernel runs under a HostRetry (see the comment the file starts with).
             ret = "" if returns == "void" else "return "
             host = f"{op}OnHost({arguments})"
-            d.append(f"        if (Kernel(OperationIndex.{op}) is OperationKernels.{op} kernel)")
+            d.append(f"        if ({slot} is OperationKernels.{op} kernel)")
             d.append("        {")
             d.append(f"            {ret}{call};")
             if returns == "void":
@@ -567,7 +582,7 @@ def generate():
             composed = default == "Composed"
             fallback_call = f"{op}Composed({arguments})" if composed else "default"
             where = "its composed path" if composed else "the caller's path"
-            d.append(f"        if (Kernel(OperationIndex.{op}) is OperationKernels.{op} kernel)")
+            d.append(f"        if ({slot} is OperationKernels.{op} kernel)")
             d.append("        {")
             d.append(f"            {ret}{call};")
             if returns == "void":

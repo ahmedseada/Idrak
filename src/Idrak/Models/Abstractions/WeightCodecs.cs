@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers.Binary;
+using System.Numerics;
 
 namespace Idrak.Models.Abstractions;
 
@@ -75,12 +76,32 @@ public abstract class WeightCodec
 
         public override void Encode(ReadOnlySpan<float> values, Span<byte> bytes)
         {
-            for (int i = 0; i < values.Length; i++)
+            int i = 0;
+            if (BitConverter.IsLittleEndian)
+            {
+                // Two vectors of values into one of 16-bit ones; the scalar loop below gives the same bits.
+                var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(bytes);
+                for (; i <= values.Length - Vector<ushort>.Count; i += Vector<ushort>.Count)
+                {
+                    Vector.Narrow(Round(values[i..]), Round(values[(i + Vector<uint>.Count)..])).CopyTo(halves[i..]);
+                }
+            }
+
+            for (; i < values.Length; i++)
             {
                 uint bits = BitConverter.SingleToUInt32Bits(values[i]);
                 ushort b16 = float.IsNaN(values[i]) ? (ushort)0x7FC0 : (ushort)((bits + 0x7FFFu + ((bits >> 16) & 1u)) >> 16);
                 BinaryPrimitives.WriteUInt16LittleEndian(bytes[(i * 2)..], b16);
             }
+        }
+
+        // A vector of values as bfloat16 bits in the low half of each lane.
+        private static Vector<uint> Round(ReadOnlySpan<float> values)
+        {
+            var v = new Vector<float>(values);
+            var bits = Vector.AsVectorUInt32(v);
+            var rounded = Vector.ShiftRightLogical(bits + new Vector<uint>(0x7FFFu) + (Vector.ShiftRightLogical(bits, 16) & Vector<uint>.One), 16);
+            return Vector.ConditionalSelect(Vector.AsVectorUInt32(Vector.Equals(v, v)), rounded, new Vector<uint>(0x7FC0u));
         }
 
         public override void Decode(ReadOnlySpan<byte> bytes, Span<float> values) => StoredFloats.WidenBFloat16(bytes, values);

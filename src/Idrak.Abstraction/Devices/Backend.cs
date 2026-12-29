@@ -339,7 +339,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     // Stored in _kernels once disposed: never null and never the guarded slots, so every generated call leaves the fast
     // path and enters an operation (EnterOperation), which throws.
-    private static readonly Delegate?[] s_disposedKernels = [];
+    private static readonly object?[] s_disposedKernels = [];
 
     /// <summary>
     /// Gives back what this backend holds on its device (memory, kernels, queues or streams, its share of the device's
@@ -388,7 +388,8 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
 
     // The kernels registered for this device by operation index, null when there are none and nothing is traced (every
     // call then runs the device's own kernel after one field read), or an empty array when they must be resolved again.
-    private Delegate?[]? _kernels = Operations.Kernels.Unresolved();
+    // A slot is a kernel's delegate, or a KernelsByType where a kernel was registered for some element types only.
+    private object?[]? _kernels = Operations.Kernels.UnresolvedSlots();
 
     // The trace counting this device's calls (Kernels.Trace), or null.
     private KernelTrace? _trace;
@@ -460,7 +461,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     /// <summary>Marks the registered kernels as changed: the next call to an operation resolves them again.</summary>
     internal void KernelsChanged()
     {
-        Volatile.Write(ref _kernels, IsDisposed ? s_disposedKernels : Operations.Kernels.Unresolved());
+        Volatile.Write(ref _kernels, IsDisposed ? s_disposedKernels : Operations.Kernels.UnresolvedSlots());
         PluginKernelsChanged();
     }
 
@@ -568,7 +569,7 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // no RetryOnHost, no guarded moves): every slot empty, and the generated Name(...) sends its calls to NameGuarded
     // directly when it finds this instance. Stored in _kernels like the slots it stands for, so a change of the kernels
     // (KernelsChanged) ends it atomically.
-    private static readonly Delegate?[] s_guardedKernels = new Delegate?[OperationIndex.Count];
+    private static readonly object?[] s_guardedKernels = new object?[OperationIndex.Count];
 
     // Reports a refused kernel's fallback once per operation and kernel (KernelFellBack).
     private void FellBack(string operation, KernelUnavailableException refused, string fallback)
@@ -721,18 +722,21 @@ public abstract partial class Backend : IDeviceBackend, IDisposable
     // The kernel registered for an operation on this device, or null for the device's own (off the fast path: counted
     // when traced).
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Delegate? Kernel(int operation)
+    private object? Kernel(int operation)
     {
         Volatile.Read(ref _trace)?.Called(operation);
         var kernels = _kernels;
         return kernels is null ? null : kernels.Length != 0 ? kernels[operation] : ResolveKernels(kernels)[operation];
     }
 
+    // The same for an operation whose stored weight is of `type`: a kernel registered for that type, or for every one.
+    private object? Kernel(int operation, ElementType type) => Kernel(operation) is var slot && slot is KernelsByType byType ? byType.For(type) : slot;
+
     // Resolves the slots; stores them unless Kernels changed meanwhile (then the next call resolves again). With nothing
     // registered, no trace and no retry on the host the slots are dropped, so calls take the fast path again; or, on a
     // device whose refused kernels fall back, replaced by s_guardedKernels, so calls take NameGuarded (unless the device
     // guards its moves: then every call is an operation, NameRegistered, which runs NameGuarded inside it).
-    private Delegate?[] ResolveKernels(Delegate?[] unresolved)
+    private object?[] ResolveKernels(object?[] unresolved)
     {
         ThrowIfDisposed();                                                 // a disposed backend's sentinel is never resolved
         var slots = Operations.Kernels.Resolve(this);

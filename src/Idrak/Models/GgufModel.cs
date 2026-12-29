@@ -501,20 +501,10 @@ public static class GgufModel
             return values;
         }
 
-        // A matrix in one of ggml's block formats, read with nothing added to its values, is kept as stored:
-        // its registered block format (GgufElementTypes registers each GGUF block type under its lower-case name).
-        public ElementType? StoredTypeOf(string name)
-        {
-            if (!_names.TryGetValue(name, out var source) || source.Offset != 0 || source.Shape.Length != 2
-                || GgufTypes.Find(_file.Tensors[source.Gguf].Type) is not { BlockValues: > 1 } type)
-            {
-                return null;
-            }
-
-            return ElementTypes.Find(type.Name.ToLowerInvariant()) is { } stored && stored.BlockSize == type.BlockValues && stored.BlockBits == type.BlockBytes * 8
-                ? stored
-                : null;
-        }
+        // A matrix of any type but the library's F32, F16 and BF16, read with nothing added to its values, is kept as
+        // stored: in the element type of its GGUF type (GgufElementTypes).
+        public ElementType? StoredTypeOf(string name) =>
+            _names.TryGetValue(name, out var source) && source.Offset == 0 && source.Shape.Length == 2 ? GgufElementTypes.For(_file.Tensors[source.Gguf].Type) : null;
 
         // The matrix's stored rows (an expert's of a tensor of all the experts), Llama's q / k rows put back in order as Read
         // puts the values back: whole rows of blocks moved.
@@ -565,10 +555,11 @@ public static class GgufModel
             }
 
             var info = _file.Tensors[source.Gguf];
-            var type = info.Type == 0 ? (BitConverter.IsLittleEndian ? ElementType.Float32 : null) : StoredTypeOf(name);
+            bool plain = info.Type == 0 && GgufTypes.Origin(0) == Overrides.Library;   // the library's F32: the bytes are the values
+            var type = plain ? (BitConverter.IsLittleEndian ? ElementType.Float32 : null) : StoredTypeOf(name);
             why = source.Offset != 0 ? "a value the converter added is taken off on reading"
                 : Permuted(source.Gguf) is not null ? "its rows are put back in order on reading (interleaved q / k heads)"
-                : type is null ? info.Type == 0 ? "float32 stored little-endian, on a machine of the other byte order" : $"stored as {GgufFile.TypeName(info.Type)}, computed in float32 (widened at load)"
+                : type is null ? plain ? "float32 stored little-endian, on a machine of the other byte order" : $"stored as {GgufFile.TypeName(info.Type)}, computed in float32 (widened at load)"
                 : null;
             if (why is not null)
             {

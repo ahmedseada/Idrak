@@ -235,7 +235,7 @@ internal abstract partial class Tests
         Check(field.GetValue(faulty) is null, "nothing registered, no trace, retry off: the inlined fast path");
         faulty.RetryOnHost = true;
         faulty.Fill(y, 4, 2f);
-        Check(field.GetValue(faulty) is Delegate?[] { Length: > 0 }, "retry on: calls leave the fast path, as under a trace");
+        Check(field.GetValue(faulty) is object?[] { Length: > 0 }, "retry on: calls leave the fast path, as under a trace");
         faulty.RetryOnHost = false;
         faulty.Fill(y, 4, 3f);
         Check(field.GetValue(faulty) is null, "retry off again: back on the fast path");

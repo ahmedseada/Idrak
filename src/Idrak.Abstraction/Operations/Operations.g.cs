@@ -2670,7 +2670,7 @@ public static partial class Ops
     /// <see cref="Backend.MatMul"/> gives over the expanded weights, bit for bit (the same values, each element one FMA chain over k
     /// from zero on the CPU): the weights are expanded a tile of outputs at a time, never whole.
     /// </summary>
-    public static readonly Operation<OperationKernels.StoredMatMul> StoredMatMul = new("StoredMatMul", OperationIndex.StoredMatMul, KernelSource.Host);
+    public static readonly Operation<OperationKernels.StoredMatMul> StoredMatMul = new("StoredMatMul", OperationIndex.StoredMatMul, KernelSource.Host) { TypeParameter = "weight" };
 
     /// <summary>
     /// w [k, n] = the float32 weights of <c>weight</c> (n stored rows of k values of its element type, as
@@ -2678,7 +2678,7 @@ public static partial class Ops
     /// then (value − zero) · scale where <c>scales</c> are given (the value times its scale without zero
     /// points), in float32, as the stores compute them when they read the weights as float32.
     /// </summary>
-    public static readonly Operation<OperationKernels.ExpandStored> ExpandStored = new("ExpandStored", OperationIndex.ExpandStored, KernelSource.Host);
+    public static readonly Operation<OperationKernels.ExpandStored> ExpandStored = new("ExpandStored", OperationIndex.ExpandStored, KernelSource.Host) { TypeParameter = "weight" };
 
     /// <summary>
     /// dx [m, k] += g [m, n] · Wᵀ, W [k, n] stored as <see cref="Backend.StoredMatMul"/> reads it: the input's gradient of a stored
@@ -2686,13 +2686,13 @@ public static partial class Ops
     /// on this device where its product's sums do not depend on how it is cut (on the CPU bit for bit). The weights are
     /// expanded a tile of inputs at a time (whole blocks of every row), never whole.
     /// </summary>
-    public static readonly Operation<OperationKernels.StoredMatMulTransposed> StoredMatMulTransposed = new("StoredMatMulTransposed", OperationIndex.StoredMatMulTransposed, KernelSource.Host);
+    public static readonly Operation<OperationKernels.StoredMatMulTransposed> StoredMatMulTransposed = new("StoredMatMulTransposed", OperationIndex.StoredMatMulTransposed, KernelSource.Host) { TypeParameter = "weight" };
 
     /// <summary>
     /// Embedding lookup from a stored table: y[i, :] = row indices[i] of <c>weight</c> [vocabulary, dim], widened and
     /// scaled as <see cref="Backend.ExpandStored"/> does (without its transposition).
     /// </summary>
-    public static readonly Operation<OperationKernels.StoredGather> StoredGather = new("StoredGather", OperationIndex.StoredGather, KernelSource.Host) { IndexParameters = ["indices"] };
+    public static readonly Operation<OperationKernels.StoredGather> StoredGather = new("StoredGather", OperationIndex.StoredGather, KernelSource.Host) { IndexParameters = ["indices"], TypeParameter = "weight" };
 
     /// <summary>
     /// <see cref="Backend.ExpertMatMul"/> over experts' weights kept as stored: for each expert e, its rows of y [rows, n] =

@@ -57,6 +57,13 @@ public class Operation
     /// </summary>
     public IReadOnlyList<string> IndexParameters { get; internal init; } = [];
 
+    /// <summary>
+    /// The parameter holding a weight as it is stored, whose element type chooses the kernel (<see cref="Ops.StoredMatMul"/>
+    /// and <see cref="Ops.ExpandStored"/>: "weight"): a kernel may be registered
+    /// for some types only (<see cref="Kernels.RegisterFor"/>). Null for any other operation.
+    /// </summary>
+    public string? TypeParameter { get; internal init; }
+
     /// <summary>A plug-in operation's default kernel; null for the library's operations (the device's own runs).</summary>
     internal virtual Delegate? Default => null;
 

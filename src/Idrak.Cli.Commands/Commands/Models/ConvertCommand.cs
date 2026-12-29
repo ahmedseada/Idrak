@@ -18,7 +18,7 @@ internal sealed class ConvertCommand : Command
     public override string Summary => "Convert between GGUF and Hugging Face folders (safetensors bf16, f16, f32)";
 
     public override string Usage => """
-        IN OUT [--type bf16|f16|f32] [-f] [--dry-run]
+        IN OUT [--type bf16|f16|f32|TYPE] [-f] [--dry-run]
 
         Arguments:
           IN   a .gguf file, a model folder, a cached Hugging Face id or an alias
@@ -26,7 +26,9 @@ internal sealed class ConvertCommand : Command
 
         Options:
           -o, --out DIR  OUT as an option
-              --type T   the element type of the written weights (default bf16)
+              --type T   the element type of the written weights (default bf16): any type with an encoder and a
+                         safetensors dtype (float8_e4m3, int8, a plug-in's); one other than bf16, f16 and f32 holds
+                         the matrices, and norms, biases and matrices of another width stay float32
           -f, --force    write into a folder that is not empty
               --dry-run  say what would be written
 
@@ -66,8 +68,8 @@ internal sealed class ConvertCommand : Command
         string from = local.File is null ? "Hugging Face folder" : "GGUF file";
         if (Terminal.DryRun(context))
         {
-            context.Write($"Would read {input} ({from}) and write it to {output} as a Hugging Face folder ({type}).");
-            context.WriteJson(new JsonObject { ["in"] = input, ["from"] = local.File is null ? "huggingface" : "gguf", ["out"] = output, ["type"] = type.ToString(), ["dryRun"] = true });
+            context.Write($"Would read {input} ({from}) and write it to {output} as a Hugging Face folder ({ModelWork.NameOf(type)}).");
+            context.WriteJson(new JsonObject { ["in"] = input, ["from"] = local.File is null ? "huggingface" : "gguf", ["out"] = output, ["type"] = ModelWork.NameOf(type), ["dryRun"] = true });
             return ExitCodes.Ok;
         }
 
@@ -78,13 +80,13 @@ internal sealed class ConvertCommand : Command
         }
 
         long bytes = ModelCache.FolderBytes(output);
-        context.Write(string.Create(CultureInfo.InvariantCulture, $"Converted {input} ({from}) to {output}: {Units.Bytes(bytes)}, {type}, in {clock.Elapsed.TotalSeconds:F1} s."));
+        context.Write(string.Create(CultureInfo.InvariantCulture, $"Converted {input} ({from}) to {output}: {Units.Bytes(bytes)}, {ModelWork.NameOf(type)}, in {clock.Elapsed.TotalSeconds:F1} s."));
         context.WriteJson(new JsonObject
         {
             ["in"] = input,
             ["from"] = local.File is null ? "huggingface" : "gguf",
             ["out"] = output,
-            ["type"] = type.ToString(),
+            ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
             ["files"] = new JsonArray([.. Directory.GetFiles(output).Select(Path.GetFileName).Order(StringComparer.Ordinal).Select(f => (JsonNode?)JsonValue.Create(f))]),
         });

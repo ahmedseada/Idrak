@@ -88,6 +88,13 @@ public sealed record CreateOptions
     /// <summary>How the weights are stored in model.safetensors (float32 for a model that will train, the default).</summary>
     public SafeTensorType Type { get; init; } = SafeTensorType.F32;
 
+    /// <summary>
+    /// A registered element type the matrices are stored in instead (<see cref="SafeTensorTypes"/>; it needs an encoder),
+    /// the tensors it does not hold staying in <see cref="Type"/> (<see cref="SafeTensorsWriter"/> says which); null, the
+    /// default, stores every tensor in <see cref="Type"/>.
+    /// </summary>
+    public ElementType? WeightType { get; init; }
+
     /// <summary>Write into a folder that already holds files (they are replaced); otherwise such a folder is refused.</summary>
     public bool Overwrite { get; init; }
 
@@ -836,7 +843,19 @@ public sealed class PretrainedModel : IDisposable
         }
 
         config["architectures"] = new JsonArray((JsonNode)architecture);
-        config["torch_dtype"] = options.Type switch { SafeTensorType.F32 => "float32", SafeTensorType.F16 => "float16", _ => "bfloat16" };
+        if (options.WeightType is { } weightType)
+        {
+            SafeTensorsWriter.DTypeOf(weightType);                          // refused before anything is written
+        }
+
+        // The tensors' type: WeightType when it holds them all, else the others' (a model computes in a float type).
+        config["torch_dtype"] = (options.WeightType is { } matrices ? WeightEncoding.PlainFormat(matrices) : null) switch
+        {
+            WeightFormat.Float32 => "float32",
+            WeightFormat.Float16 => "float16",
+            WeightFormat.BFloat16 => "bfloat16",
+            _ => options.Type switch { SafeTensorType.F32 => "float32", SafeTensorType.F16 => "float16", _ => "bfloat16" },
+        };
         config["bos_token_id"] = bos;
         config["eos_token_id"] = stops.Count == 1 ? eos : new JsonArray([.. stops.Select(i => (JsonNode)i)]);
         config["pad_token_id"] = pad;
@@ -878,7 +897,7 @@ public sealed class PretrainedModel : IDisposable
         using (var drawn = new PretrainedModel(folder, config, spec, network, tokenizer, null, [], spec.MaxPositions, family, cpu, null))
         {
             var extra = (vision?.Tensors ?? []).Concat(parts.SelectMany(p => p.Tensors));
-            drawn.WriteTensors(folder, options.Type, extra.Select(t => (t.Name, t.Shape, (Func<float[]>)(() => t.Values))));
+            drawn.WriteTensors(folder, options.WeightType, options.Type, extra.Select(t => (t.Name, t.Shape, (Func<float[]>)(() => t.Values))));
         }
 
         foreach (var (name, text) in (vision?.Files ?? new Dictionary<string, string>()).Concat(parts.SelectMany(p => p.Files)))
@@ -1515,7 +1534,25 @@ public sealed class PretrainedModel : IDisposable
     /// of <see cref="StoredTensors"/>), or from the tensor itself when null: a checkpoint streamed from the ranks holding a
     /// model's parts writes the file one process writes, holding one tensor at a time.
     /// </summary>
-    public void SaveHuggingFace(string folder, SafeTensorType type, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values)
+    public void SaveHuggingFace(string folder, SafeTensorType type, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values) =>
+        Save(folder, null, type, vision, values);
+
+    /// <summary>
+    /// <see cref="SaveHuggingFace(string, SafeTensorType, IReadOnlyDictionary{string, Tensor}, Func{StoredTensor, float[]})"/>
+    /// with the matrices in <paramref name="type"/>, any element type registered in <see cref="SafeTensorTypes"/> that has an
+    /// encoder, and the tensors it does not hold in <paramref name="rest"/> (<see cref="SafeTensorsWriter"/> says which): the
+    /// folder loads back with the type registered, its weights kept as stored where the device multiplies them.
+    /// </summary>
+    /// <exception cref="NotRegisteredException">No dtype is registered for the type (<see cref="SafeTensorTypes.Register"/>).</exception>
+    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    public void SaveHuggingFace(string folder, ElementType type, SafeTensorType rest = SafeTensorType.F32, IReadOnlyDictionary<string, Tensor>? vision = null,
+        Func<StoredTensor, float[]>? values = null)
+    {
+        SafeTensorsWriter.DTypeOf(type);                                    // refused before anything is written
+        Save(folder, type, rest, vision, values);
+    }
+
+    private void Save(string folder, ElementType? matrices, SafeTensorType type, IReadOnlyDictionary<string, Tensor>? vision, Func<StoredTensor, float[]>? values)
     {
         using var source = Vision is null && _partTensors.Count == 0 ? null : CheckpointFormats.For(Folder).Open(Folder);
         var visionTensors = Vision is null ? [] : Vision.StoredTensors.Order(StringComparer.Ordinal).Select(name =>
@@ -1526,7 +1563,7 @@ public sealed class PretrainedModel : IDisposable
         var partTensors = _partTensors.Values.SelectMany(owned => owned).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name =>
             _parts.TryGetValue(name, out var kept) ? (name, kept.Shape, (Func<float[]>)(() => kept.Values))
             : (name, source!.ShapeOf(name), (Func<float[]>)(() => source!.Read(name)))).ToList();
-        WriteTensors(folder, type, [.. visionTensors, .. partTensors], values);
+        WriteTensors(folder, matrices, type, [.. visionTensors, .. partTensors], values);
         string target = Path.GetFullPath(folder);
         foreach (string file in Directory.GetFiles(Folder))
         {
@@ -1544,7 +1581,8 @@ public sealed class PretrainedModel : IDisposable
     }
 
     // model.safetensors of the network (LoRA merged first), each weight under its checkpoint name and layout.
-    private void WriteTensors(string folder, SafeTensorType type, IEnumerable<(string Name, int[] Shape, Func<float[]> Values)>? extra = null,
+    // `matrices`: the element type of the matrices, or null for every tensor in `type`.
+    private void WriteTensors(string folder, ElementType? matrices, SafeTensorType type, IEnumerable<(string Name, int[] Shape, Func<float[]> Values)>? extra = null,
         Func<StoredTensor, float[]>? values = null)
     {
         if (Network.Descendants().OfType<IPackableLinear>().Any(l => l.PackedWeight is not null) || Network.Descendants().OfType<Embedding>().Any(e => e.BFloat16 is not null))
@@ -1573,7 +1611,16 @@ public sealed class PretrainedModel : IDisposable
 
         string path2 = Path.Combine(folder, "model.safetensors");
         string temporary = path2 + ".writing";
-        SafeTensorsWriter.Write(temporary, tensors, type, new Dictionary<string, string> { ["format"] = "pt" });
+        var metadata = new Dictionary<string, string> { ["format"] = "pt" };
+        if (matrices is null)
+        {
+            SafeTensorsWriter.Write(temporary, tensors, type, metadata);
+        }
+        else
+        {
+            SafeTensorsWriter.Write(temporary, tensors, matrices, metadata, type);
+        }
+
         File.Move(temporary, path2, overwrite: true);                 // a model saved over its own file reads it to the end first
     }
 

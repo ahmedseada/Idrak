@@ -3,6 +3,7 @@
 
 using Idrak.Layers;
 using Idrak.Models;
+using Idrak.Models.Abstractions;
 using Idrak.Text;
 using Idrak.Text.Abstractions;
 
@@ -62,20 +63,43 @@ internal static class ModelWork
         }
     }
 
-    /// <summary>The safetensors element type named by <c>--type</c> (default bf16).</summary>
-    public static SafeTensorType Type(CommandContext context) => (context.Option("--type") ?? "bf16").ToLowerInvariant() switch
+    /// <summary>The element type named by <c>--type</c> (default bf16), which weights are written in.</summary>
+    public static ElementType Type(CommandContext context) => ParseType("--type", context.Option("--type") ?? "bf16");
+
+    /// <summary>
+    /// The element type <paramref name="value"/> names, by its name (bf16, f16, f32, int8, or a plug-in's) or its safetensors
+    /// dtype's (F8_E4M3), when safetensors weights can be written in it; else a usage error of <paramref name="option"/>.
+    /// </summary>
+    public static ElementType ParseType(string option, string value)
     {
-        "bf16" or "bfloat16" => SafeTensorType.BF16,
-        "f16" or "fp16" or "float16" => SafeTensorType.F16,
-        "f32" or "fp32" or "float32" => SafeTensorType.F32,
-        var other => throw new UsageException($"--type takes bf16, f16 or f32, not '{other}'."),
-    };
+        value = value.Trim();
+        var type = ElementTypes.Find(value) ?? SafeTensorTypes.All.FirstOrDefault(d => d.Name.Equals(value, StringComparison.OrdinalIgnoreCase))?.Type;
+        if (type is null)
+        {
+            throw new UsageException($"{option} takes a type weights are saved in ({string.Join(", ", SavedTypes())}; bf16, f16 and f32 for short), not '{value}'.");
+        }
+
+        try
+        {
+            SafeTensorsWriter.DTypeOf(type);
+            return type;
+        }
+        catch (NotSupportedException e)                                       // no encoder, no dtype of it (NotRegisteredException), or a buffer's type
+        {
+            throw new UsageException($"{option} '{value}': {e.Message} Weights are saved in {string.Join(", ", SavedTypes())}.");
+        }
+    }
+
+    /// <summary>The dtype <paramref name="type"/> is written under in a safetensors file ("BF16").</summary>
+    public static string NameOf(ElementType type) => SafeTensorsWriter.DTypeOf(type).Name;
+
+    private static IEnumerable<string> SavedTypes() => SafeTensorTypes.All.Where(d => d.Use != SafeTensorUse.Buffer && d.Type.FromFloat32 is not null).Select(d => d.Type.Name);
 
     /// <summary>
     /// Writes a float32 model as a Hugging Face folder; a model read from GGUF loses the marker of its prepared folder, so
     /// the copy reads as an ordinary safetensors model.
     /// </summary>
-    public static void SaveHuggingFace(PretrainedModel model, string folder, SafeTensorType type)
+    public static void SaveHuggingFace(PretrainedModel model, string folder, ElementType type)
     {
         model.SaveHuggingFace(folder, type);
         string marker = Path.Combine(folder, "gguf.json");

@@ -89,11 +89,21 @@ public static class GgufTypes
 {
     private static readonly SlotTable<int, IGgufType> Registry = new(nameof(GgufTypes), Guard);
 
-    static GgufTypes() => Overrides.AsLibraryDefaults(LibraryModelFormats.RegisterGgufTypes);   // the built-in types, on first use
+    // The built-in types are in: a registration now brings its element type along (the built-in ones' come with ElementTypes).
+    private static readonly bool s_ready;
+
+    static GgufTypes()
+    {
+        Overrides.AsLibraryDefaults(LibraryModelFormats.RegisterGgufTypes);   // the built-in types, on first use
+        s_ready = true;
+    }
 
     /// <summary>
     /// Registers the ggml type with id <paramref name="id"/>; under a built-in id it overrides the library's type, which
-    /// stays behind it (see <see cref="SetPolicy"/>) until <see cref="Unregister"/>.
+    /// stays behind it (see <see cref="SetPolicy"/>) until <see cref="Unregister"/>. This is the only registration it needs:
+    /// its element type is made of it and registered in <see cref="ElementTypes"/> under its lower-case name, so tensors of
+    /// it stay as stored on a device that multiplies them; an element type the app registers under that name itself (with
+    /// an encoder, or kernels chosen by it) is used in its place.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]   // the caller is the registering assembly (its Origin)
     public static void Register(int id, IGgufType type)
@@ -105,10 +115,26 @@ public static class GgufTypes
         }
 
         Registry.Register(id, type, System.Reflection.Assembly.GetCallingAssembly(), type.Name);
+        if (s_ready)
+        {
+            GgufElementTypes.Added(id);
+        }
     }
 
-    /// <summary>Removes the app's type with id <paramref name="id"/> (a built-in id gets the library's back); false when the app registered none.</summary>
-    public static bool Unregister(int id) => Registry.Unregister(id);
+    /// <summary>
+    /// Removes the app's type with id <paramref name="id"/> and the element type made of it (a built-in id gets the
+    /// library's back); false when the app registered none.
+    /// </summary>
+    public static bool Unregister(int id)
+    {
+        if (!Registry.Unregister(id))
+        {
+            return false;
+        }
+
+        GgufElementTypes.Removed(id);
+        return true;
+    }
 
     /// <summary>The registered type ids.</summary>
     public static IReadOnlyCollection<int> Ids => [.. Registry.Keys.Order()];

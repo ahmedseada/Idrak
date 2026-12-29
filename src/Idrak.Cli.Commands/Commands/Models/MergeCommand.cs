@@ -18,7 +18,7 @@ internal sealed class MergeCommand : Command
     public override string Summary => "Merge a LoRA or DoRA adapter into the base weights";
 
     public override string Usage => """
-        MODEL ADAPTER -o DIR [--type bf16|f16|f32] [-f] [--dry-run]
+        MODEL ADAPTER -o DIR [--type bf16|f16|f32|TYPE] [-f] [--dry-run]
 
         Arguments:
           MODEL    the base model: a cached Hugging Face id, a folder, a .gguf file or an alias
@@ -26,7 +26,9 @@ internal sealed class MergeCommand : Command
 
         Options:
           -o, --out DIR  the merged model, in the Hugging Face layout (model.safetensors, config, tokenizer)
-              --type T   the element type of the written weights (default bf16)
+              --type T   the element type of the written weights (default bf16): any type with an encoder and a
+                         safetensors dtype (float8_e4m3, int8, a plug-in's); one other than bf16, f16 and f32 holds
+                         the matrices, and norms, biases and matrices of another width stay float32
           -f, --force    write into a folder that is not empty
               --dry-run  check the adapter and say what would be written
 
@@ -59,7 +61,7 @@ internal sealed class MergeCommand : Command
         string kind = (bool?)config?["use_dora"] == true ? "DoRA" : "LoRA";
         if (Terminal.DryRun(context))
         {
-            context.Write($"Would merge the {kind} adapter {adapter} (rank {(int?)config?["r"]}) into {name} and write {output} ({type}).");
+            context.Write($"Would merge the {kind} adapter {adapter} (rank {(int?)config?["r"]}) into {name} and write {output} ({ModelWork.NameOf(type)}).");
             context.WriteJson(new JsonObject { ["model"] = name, ["adapter"] = adapter, ["kind"] = kind, ["out"] = output, ["dryRun"] = true });
             return ExitCodes.Ok;
         }
@@ -70,14 +72,14 @@ internal sealed class MergeCommand : Command
         string? merged = model.Notes.FirstOrDefault(n => n.StartsWith("adapter ", StringComparison.Ordinal));
         long bytes = ModelCache.FolderBytes(output);
         context.Write($"Merged the {kind} adapter into {name}: {merged ?? "done"}");
-        context.Write(string.Create(CultureInfo.InvariantCulture, $"Wrote {output} ({Units.Bytes(bytes)}, {type}) in {clock.Elapsed.TotalSeconds:F1} s. Try it: idrak run {output} \"Hello\""));
+        context.Write(string.Create(CultureInfo.InvariantCulture, $"Wrote {output} ({Units.Bytes(bytes)}, {ModelWork.NameOf(type)}) in {clock.Elapsed.TotalSeconds:F1} s. Try it: idrak run {output} \"Hello\""));
         context.WriteJson(new JsonObject
         {
             ["model"] = name,
             ["adapter"] = adapter,
             ["kind"] = kind,
             ["out"] = output,
-            ["type"] = type.ToString(),
+            ["type"] = ModelWork.NameOf(type),
             ["bytes"] = bytes,
             ["notes"] = new JsonArray([.. model.Notes.Select(n => (JsonNode?)JsonValue.Create(n))]),
         });

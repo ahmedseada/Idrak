@@ -473,7 +473,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
 
         int k = shape[0], n = shape[1];
         string? why = !keep ? $"kept packed off ({Abstraction.Generation.WeightStorage.EnvironmentVariable}, PretrainedOptions.KeepPacked)"
-            : !Abstraction.Generation.WeightStorage.Multiplies(device.Backend, type) ? $"{device} has no {type.Name} product of its own"
+            : !Abstraction.Generation.WeightStorage.Multiplies(device.Backend, type) ? $"{device} has no {type.Name} product of its own, and none is registered for it (Kernels.RegisterFor)"
             : k % type.BlockSize != 0 ? $"rows of {k} are not whole {type.Name} blocks"
             : null;
         _storedFormats.Add(type.Name);
@@ -542,7 +542,7 @@ internal sealed class CheckpointWeights(ITensorStore reader, IPretrainedArchitec
         {
             // A format of its own: read in place only where it is kept (as ReadStored keeps it), else expanded at load.
             why = !keep ? $"kept packed off ({Abstraction.Generation.WeightStorage.EnvironmentVariable}, PretrainedOptions.KeepPacked)"
-                : !Abstraction.Generation.WeightStorage.Multiplies(device.Backend, at.Type) ? $"{device} has no {at.Type.Name} product of its own"
+                : !Abstraction.Generation.WeightStorage.Multiplies(device.Backend, at.Type) ? $"{device} has no {at.Type.Name} product of its own, and none is registered for it (Kernels.RegisterFor)"
                 : k % at.Type.BlockSize != 0 ? $"rows of {k} are not whole {at.Type.Name} blocks"
                 : null;
         }

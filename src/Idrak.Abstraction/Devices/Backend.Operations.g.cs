@@ -18765,7 +18765,7 @@ public abstract partial class Backend
     private void StoredMatMulRegistered(Storage x, Storage weight, Storage? scales, Storage? zeros, Storage y, int m, int n, int k, StoredScales layout)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.StoredMatMul) is OperationKernels.StoredMatMul kernel)
+        if (Kernel(OperationIndex.StoredMatMul, weight.ElementType) is OperationKernels.StoredMatMul kernel)
         {
             kernel(this, x, weight, scales, zeros, y, m, n, k, layout);
             return;
@@ -18893,7 +18893,7 @@ public abstract partial class Backend
     private void ExpandStoredRegistered(Storage weight, Storage? scales, Storage? zeros, Storage w, int n, int k, StoredScales layout)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.ExpandStored) is OperationKernels.ExpandStored kernel)
+        if (Kernel(OperationIndex.ExpandStored, weight.ElementType) is OperationKernels.ExpandStored kernel)
         {
             kernel(this, weight, scales, zeros, w, n, k, layout);
             return;
@@ -19022,7 +19022,7 @@ public abstract partial class Backend
     private void StoredMatMulTransposedRegistered(Storage g, Storage weight, Storage? scales, Storage? zeros, Storage dx, int m, int n, int k, StoredScales layout)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.StoredMatMulTransposed) is OperationKernels.StoredMatMulTransposed kernel)
+        if (Kernel(OperationIndex.StoredMatMulTransposed, weight.ElementType) is OperationKernels.StoredMatMulTransposed kernel)
         {
             kernel(this, g, weight, scales, zeros, dx, m, n, k, layout);
             return;
@@ -19170,7 +19170,7 @@ public abstract partial class Backend
     private void StoredGatherRegistered(Storage weight, Storage? scales, Storage? zeros, Storage indices, Storage y, int count, int dim, int vocabulary, StoredScales layout)
     {
         using var operation = EnterOperation();
-        if (Kernel(OperationIndex.StoredGather) is OperationKernels.StoredGather kernel)
+        if (Kernel(OperationIndex.StoredGather, weight.ElementType) is OperationKernels.StoredGather kernel)
         {
             kernel(this, weight, scales, zeros, indices, y, count, dim, vocabulary, layout);
             return;

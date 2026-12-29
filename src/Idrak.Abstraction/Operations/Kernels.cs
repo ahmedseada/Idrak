@@ -60,9 +60,91 @@ public static class Kernels
     }
 
     /// <summary>
+    /// Registers <paramref name="kernel"/> as <see cref="Register"/>
+    /// does, for the calls whose stored weight is of one of <paramref name="types"/> only: a kernel of one's own for a
+    /// weight format (<see cref="Ops.StoredMatMul"/>). A call with a weight of another type runs the kernel registered
+    /// before it that takes the type, else the device's own. Saying which types it reads is also what tells a load to keep
+    /// weights of them as stored on the device (<see cref="Generation.WeightStorage.Multiplies"/>).
+    /// </summary>
+    /// <remarks>
+    /// A kernel registered without types runs for every call, whatever the weight's type, and changes nothing about what a
+    /// load keeps: nothing says which types it reads, so a load keeps only those the device's own kernels take. A type is
+    /// matched by its name and its block (<see cref="ElementType.BlockSize"/>, <see cref="ElementType.BlockBits"/>), so a
+    /// type registered again under its name is still the kernel's.
+    /// </remarks>
+    /// <param name="operation">An operation that reads a weight as it is stored (<see cref="Operation.TypeParameter"/>).</param>
+    /// <param name="deviceKind">The kind of device (any case).</param>
+    /// <param name="types">The element types the kernel reads (at least one).</param>
+    /// <param name="kernel">The kernel.</param>
+    /// <param name="requirement">What the device must report, or null.</param>
+    /// <exception cref="ArgumentException">No type given, or an operation whose kernels are not chosen by a type.</exception>
+    public static IDisposable RegisterFor<TKernel>(Operation<TKernel> operation, string deviceKind, IEnumerable<ElementType> types, TKernel kernel, Func<Backend, bool>? requirement = null)
+        where TKernel : Delegate
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceKind);
+        ArgumentNullException.ThrowIfNull(types);
+        ArgumentNullException.ThrowIfNull(kernel);
+        if (operation.TypeParameter is null)
+        {
+            throw new ArgumentException($"{operation} reads no weight as it is stored, so its kernels are not chosen by an element type "
+                + $"(those that are: {string.Join(", ", Ops.All.Where(o => o.TypeParameter is not null))}).", nameof(operation));
+        }
+
+        ElementType[] taken = [.. types];
+        if (taken.Length == 0 || Array.Exists(taken, t => t is null))
+        {
+            throw new ArgumentException($"Name the element types the kernel of {operation} reads: at least one, none null.", nameof(types));
+        }
+
+        var registration = new Registration(operation, deviceKind, kernel, requirement) { Types = taken };
+        lock (Registry)
+        {
+            Registry.Add(registration);
+        }
+
+        Changed();
+        return registration;
+    }
+
+    /// <summary>
+    /// Whether a call of <paramref name="operation"/> on <paramref name="backend"/> with a weight stored as
+    /// <paramref name="type"/> runs a kernel registered for that type (named among its types): what a load asks before it
+    /// keeps weights of a type the device has no kernel of its own for. False when a kernel registered without types would run.
+    /// </summary>
+    public static bool RegisteredFor(Operation operation, Backend backend, ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(type);
+        if (operation.TypeParameter is null)
+        {
+            return false;
+        }
+
+        Registration[] registrations;
+        lock (Registry)
+        {
+            registrations = [.. Registry];
+        }
+
+        for (int i = registrations.Length - 1; i >= 0; i--)
+        {
+            var r = registrations[i];
+            if (ReferenceEquals(r.Operation, operation) && Applies(r, backend) && KernelsByType.Takes(r.Types, type))
+            {
+                return r.Types is not null;                               // the kernel the call would run (KernelsByType.For)
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Which kernel each operation runs on <paramref name="backend"/> now, in <see cref="Operation.Index"/> order (the
     /// library's operations, <see cref="Ops.All"/>, then the plug-ins', <see cref="PluginOperations.All"/>): a registered
-    /// one, the device's own, the composed default, the host fallback, or none.
+    /// one, the device's own, the composed default, the host fallback, or none. An operation with a kernel registered for some
+    /// element types only is listed as registered.
     /// </summary>
     public static IReadOnlyList<KernelChoice> Chain(Backend backend)
     {
@@ -158,6 +240,9 @@ public static class Kernels
         return !any && Backend.RetryOnHostFrom(Environment.GetEnvironmentVariable("IDRAK_RETRY_ON_HOST"), kind);
     }
 
+    /// <summary><see cref="Unresolved"/> for a device's own slots (<see cref="Resolve"/>).</summary>
+    internal static object?[] UnresolvedSlots() => new object?[0];
+
     /// <summary>A fresh marker meaning "resolve again" (a new instance each time, so a resolution that raced a change is not kept).</summary>
     internal static Delegate?[] Unresolved() => new Delegate?[0];
 
@@ -183,10 +268,13 @@ public static class Kernels
         }
     }
 
-    /// <summary>The kernel each operation runs on <paramref name="backend"/> (null: the device's own), by <see cref="Operation.Index"/>.</summary>
-    internal static Delegate?[] Resolve(Backend backend)
+    /// <summary>
+    /// The kernel each operation runs on <paramref name="backend"/> (null: the device's own), by <see cref="Operation.Index"/>:
+    /// the kernel's delegate, or a <see cref="KernelsByType"/> where one of them was registered for some element types only.
+    /// </summary>
+    internal static object?[] Resolve(Backend backend)
     {
-        var slots = new Delegate?[OperationIndex.Count];
+        var slots = new object?[OperationIndex.Count];
         Registration[] registrations;
         lock (Registry)
         {
@@ -195,9 +283,11 @@ public static class Kernels
 
         foreach (var r in registrations)
         {
-            if (!r.Operation.IsPlugin && r.DeviceKind.Equals(backend.Kind, StringComparison.OrdinalIgnoreCase) && (r.Requirement is null || r.Requirement(backend)))
+            if (!r.Operation.IsPlugin && Applies(r, backend))
             {
-                slots[r.Operation.Index] = r.Kernel;   // in registration order: the last that applies wins
+                // In registration order: the last that applies wins (for its types, the one before it for the others).
+                ref object? slot = ref slots[r.Operation.Index];
+                slot = r.Types is null ? r.Kernel : new KernelsByType(r.Types, r.Kernel, slot);
             }
         }
 
@@ -231,8 +321,7 @@ public static class Kernels
         foreach (var r in registrations)
         {
             int slot = r.Operation.Index - OperationIndex.Count;
-            if (slot >= 0 && slot < slots.Length && r.DeviceKind.Equals(backend.Kind, StringComparison.OrdinalIgnoreCase)
-                && (r.Requirement is null || r.Requirement(backend)))
+            if (slot >= 0 && slot < slots.Length && Applies(r, backend))
             {
                 slots[slot] = r.Kernel;              // in registration order: the last that applies wins
                 registered[slot] = true;
@@ -241,6 +330,9 @@ public static class Kernels
 
         return slots;
     }
+
+    private static bool Applies(Registration r, Backend backend) =>
+        r.DeviceKind.Equals(backend.Kind, StringComparison.OrdinalIgnoreCase) && (r.Requirement is null || r.Requirement(backend));
 
     // Whether the device runs on the host already (the CPU device): a plug-in's host default is its own kernel there.
     private static bool OnHost(Backend backend) => backend is Devices.Cpu.CpuBackend;
@@ -289,8 +381,63 @@ public static class Kernels
 
         public Func<Backend, bool>? Requirement { get; } = requirement;
 
+        // The element types of the stored weight it reads, or null: every call.
+        public ElementType[]? Types { get; init; }
+
         public void Dispose() => Remove(this);
     }
+}
+
+/// <summary>
+/// A slot whose newest kernel was registered for some element types only: that kernel for a weight of them, else what the
+/// slot held before it (<paramref name="before"/>: a kernel, another such slot, or null for the device's own).
+/// </summary>
+internal sealed class KernelsByType(ElementType[] types, Delegate kernel, object? before)
+{
+    // The kernel for a weight stored as `type`, or null for the device's own.
+    public object? For(ElementType type)
+    {
+        for (var at = this; ;)
+        {
+            if (Takes(at.Types, type))
+            {
+                return at.Kernel;
+            }
+
+            if (at.Before is not KernelsByType older)
+            {
+                return at.Before;
+            }
+
+            at = older;
+        }
+    }
+
+    // Whether a kernel registered for `types` (null: every one) reads `type`.
+    public static bool Takes(ElementType[]? types, ElementType type)
+    {
+        if (types is null)
+        {
+            return true;
+        }
+
+        foreach (var taken in types)
+        {
+            if (ReferenceEquals(taken, type)
+                || taken.BlockSize == type.BlockSize && taken.BlockBits == type.BlockBits && taken.Name.Equals(type.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private ElementType[] Types { get; } = types;
+
+    private Delegate Kernel { get; } = kernel;
+
+    private object? Before { get; } = before;
 }
 
 /// <summary>The library's operations a device has a kernel of its own for (<see cref="Backend.OwnKernels"/>), by index.</summary>

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Idrak.Layers;
 using Idrak.Layers.Abstractions;
+using Idrak.Models;
 using Idrak.Models.Abstractions;
 
 namespace Idrak;
@@ -20,6 +21,7 @@ public static class ModuleFiles
     private const uint FileMagic = 0x3257_4B49; // "IKW2": parameters followed by buffers (float32)
     private const uint FileMagic3 = 0x3357_4B49; // "IKW3": int8 layers, then tensors each with an element type
     private const uint FileMagic4 = 0x3457_4B49; // "IKW4": int8 layers, bfloat16 layers, then tensors as in IKW3
+    private const byte RegisteredType = 255; // a tensor's type byte: a registered element type follows (WriteRegistered)
     private const uint FileMagic5 = 0x3557_4B49; // "IKW5": int8, bfloat16, int4 layers, bfloat16 embeddings, then tensors as in IKW3
 
     /// <summary>Writes all parameter values to a binary file (float32).</summary>
@@ -40,7 +42,54 @@ public static class ModuleFiles
     public static void Save(this Module module, Stream stream) => Save(module, stream, WeightFormat.Float32);
 
     /// <summary>Writes all parameter values to <paramref name="stream"/> in <paramref name="format"/>; the stream stays open.</summary>
-    public static void Save(this Module module, Stream stream, WeightFormat format)
+    public static void Save(this Module module, Stream stream, WeightFormat format) => Write(module, stream, null, format);
+
+    /// <summary>
+    /// Writes the module's matrices to a binary file in <paramref name="type"/>, any registered element type with an
+    /// encoder (<see cref="ElementTypes"/>, <see cref="ElementType.FromFloat32"/>), and every other tensor in
+    /// <paramref name="rest"/>: those that are no matrix (biases, norm gains, convolution weights) and matrices whose rows
+    /// are not whole blocks of the type on byte boundaries. A signed integer type's matrices are stored with a scale per
+    /// row. float32, float16 and bfloat16 hold every tensor, as <see cref="Save(Module, string, WeightFormat)"/> writes
+    /// them. Values are rounded to the type; they are float32 again after <see cref="Load(Module, string)"/>, which needs
+    /// the type registered under its name. Packed weights are always stored as they are.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotRegisteredException">The type is not registered in <see cref="ElementTypes"/>: its file could not be loaded.</exception>
+    public static void Save(this Module module, string path, ElementType type, WeightFormat rest = WeightFormat.Float32)
+    {
+        CheckSaves(type);
+        using var stream = File.Create(path);
+        module.Save(stream, type, rest);
+    }
+
+    /// <summary>Writes the module to <paramref name="stream"/> as <see cref="Save(Module, string, ElementType, WeightFormat)"/> writes a file; the stream stays open.</summary>
+    /// <exception cref="NotSupportedException">The type has no encoder, or holds no weights.</exception>
+    /// <exception cref="NotRegisteredException">The type is not registered in <see cref="ElementTypes"/>: its file could not be loaded.</exception>
+    public static void Save(this Module module, Stream stream, ElementType type, WeightFormat rest = WeightFormat.Float32)
+    {
+        CheckSaves(type);
+        if (WeightEncoding.PlainFormat(type) is { } plain)
+        {
+            Write(module, stream, null, plain);
+            return;
+        }
+
+        Write(module, stream, type, rest);
+    }
+
+    private static void CheckSaves(ElementType type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        WeightEncoding.CheckSaves(type);
+        var registered = ElementTypes.Get(type.Name);                          // a file names its type: Load finds it by the name
+        if (registered.BlockSize != type.BlockSize || registered.BlockBits != type.BlockBits)
+        {
+            throw new ArgumentException($"The element type registered as {type.Name} is {registered.Describe()}, not this one, {type.Describe()}: a file saved in it could not be loaded.", nameof(type));
+        }
+    }
+
+    // `matrices`: the registered type matrices are stored in, or null; every other tensor in `format`.
+    private static void Write(Module module, Stream stream, ElementType? matrices, WeightFormat format)
     {
         // IKW3: the int8 layers (by position among the packable linear layers), then each tensor with its element type.
         var linears = module.Descendants().OfType<IPackableLinear>().ToList();
@@ -96,19 +145,101 @@ public static class ModuleFiles
                 writer.Write(d);
             }
 
+            var values = p.ToArray();
+            if (matrices is not null && !exact.Contains(p) && WeightEncoding.Stores(matrices, p.Shape))
+            {
+                WriteRegistered(writer, values, p.Shape[1], matrices);
+                continue;
+            }
+
             var type = exact.Contains(p) ? WeightFormat.Float32 : format;
             writer.Write((byte)type);
-            var values = p.ToArray();
-            if (type == WeightFormat.Float32 && BitConverter.IsLittleEndian)
+            writer.Flush();
+            WeightEncoding.Write(stream, values, Plain(type));
+        }
+    }
+
+    // A matrix in a registered type: 255, the type's name and block (what a load checks its registration against), whether
+    // a scale per row follows, those scales as float32, then the rows' stored bytes.
+    private static void WriteRegistered(BinaryWriter writer, float[] values, int columns, ElementType type)
+    {
+        var scales = WeightEncoding.TakesRowScales(type) ? WeightEncoding.RowScales(values, columns, type) : null;
+        writer.Write(RegisteredType);
+        writer.Write(type.Name);
+        writer.Write(type.BlockSize);
+        writer.Write(type.BlockBits);
+        writer.Write(scales is not null);
+        writer.Flush();
+        if (scales is not null)
+        {
+            WeightEncoding.Write(writer.BaseStream, scales, ElementType.Float32);
+        }
+
+        WeightEncoding.Write(writer.BaseStream, values, type, scales is null ? 0 : columns, scales);
+    }
+
+    // The rows of a matrix WriteRegistered wrote (its type byte read already), as float32.
+    private static void ReadRegistered(BinaryReader reader, Span<float> values, int[] shape, string source, ref byte[] buffer)
+    {
+        string name = reader.ReadString();
+        int blockSize = reader.ReadInt32(), blockBits = reader.ReadInt32();
+        bool scaled = reader.ReadBoolean();
+        var type = ElementTypes.Get(name);
+        if (type.BlockSize != blockSize || type.BlockBits != blockBits)
+        {
+            throw new InvalidDataException($"{source} stores weights as {name} in blocks of {blockSize} values and {blockBits} bits; the element type registered under that name has blocks of {type.BlockSize} values and {type.BlockBits} bits.");
+        }
+
+        if (shape.Length != 2 || !WeightEncoding.WholeRows(type, shape[1]))
+        {
+            throw new InvalidDataException($"{source} stores a tensor of {Tensor.FormatShape(shape)} as {name}, whose blocks do not fill its rows.");
+        }
+
+        int rows = shape[0], columns = shape[1];
+        float[]? scales = null;
+        if (scaled)
+        {
+            scales = new float[rows];
+            var bytes = Room(ref buffer, rows * 4L);
+            reader.BaseStream.ReadExactly(bytes);
+            WeightCodec.For(WeightFormat.Float32).Decode(bytes, scales);
+        }
+
+        // Whole rows are whole blocks: read a chunk of them at a time.
+        long rowBytes = type.ByteCount(columns);
+        int chunk = (int)Math.Clamp((8 << 20) / rowBytes, 1, rows);
+        for (int first = 0; first < rows; first += chunk)
+        {
+            int n = Math.Min(chunk, rows - first);
+            var bytes = Room(ref buffer, n * rowBytes);
+            reader.BaseStream.ReadExactly(bytes);
+            var part = values.Slice(first * columns, n * columns);
+            WeightEncoding.Decode(type, bytes, part);
+            for (int r = 0; scales is not null && r < n; r++)
             {
-                writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));                  // the values are the stored bytes
-            }
-            else
-            {
-                writer.Write(Encode(values, type));
+                WeightEncoding.Scale(part.Slice(r * columns, columns), scales[first + r]);
             }
         }
     }
+
+    // `length` bytes of a buffer grown to the largest asked for.
+    private static Span<byte> Room(ref byte[] buffer, long length)
+    {
+        if (buffer.Length < length)
+        {
+            buffer = GC.AllocateUninitializedArray<byte>(checked((int)length));
+        }
+
+        return buffer.AsSpan(0, (int)length);
+    }
+
+    private static ElementType Plain(WeightFormat format) => format switch
+    {
+        WeightFormat.Float32 => ElementType.Float32,
+        WeightFormat.Float16 => ElementType.Float16,
+        WeightFormat.BFloat16 => ElementType.BFloat16,
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Weights are stored as Float32, Float16 or BFloat16; another type is given as its ElementType."),
+    };
 
     // The layers holding weights in the built-in `format`, each with its position among `linears` (what the file records).
     private static List<(IKernelPackedWeight Weight, int Index)> Holding(List<IPackableLinear> linears, PackedFormat format)
@@ -224,14 +355,21 @@ public static class ModuleFiles
             }
 
             var type = magic is FileMagic3 or FileMagic4 or FileMagic5 ? (WeightFormat)reader.ReadByte() : WeightFormat.Float32;
-            var codec = WeightCodec.For(type);
-            int length = p.Size * codec.BytesPerValue;
-            if (buffer.Length < length)
+            if ((byte)type == RegisteredType)
             {
-                buffer = GC.AllocateUninitializedArray<byte>(length);
+                if (decoded.Length < p.Size)
+                {
+                    decoded = GC.AllocateUninitializedArray<float>(p.Size);
+                }
+
+                ReadRegistered(reader, decoded.AsSpan(0, p.Size), shape, source, ref buffer);
+                p.Load(decoded.AsSpan(0, p.Size));
+                continue;
             }
 
-            var bytes = buffer.AsSpan(0, length);
+            var codec = WeightCodec.For(type);
+            int length = p.Size * codec.BytesPerValue;
+            var bytes = Room(ref buffer, length);
             reader.BaseStream.ReadExactly(bytes);
             if (type == WeightFormat.Float32 && BitConverter.IsLittleEndian)
             {
@@ -249,14 +387,5 @@ public static class ModuleFiles
                 p.Load(values);
             }
         }
-    }
-
-    // Little-endian bytes of the values in `format` (see WeightCodec).
-    private static byte[] Encode(float[] values, WeightFormat format)
-    {
-        var codec = WeightCodec.For(format);
-        var bytes = new byte[values.Length * codec.BytesPerValue];
-        codec.Encode(values, bytes);
-        return bytes;
     }
 }
