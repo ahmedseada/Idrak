@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Idrak.Abstraction.Operations;
 using Idrak.Gpu;
 using Idrak.Gpu.Abstractions;
@@ -21,7 +22,111 @@ internal abstract partial class Tests
         ("device contracts: every device kind is registered by its name with a summary; a kind without ISeparableDeviceProvider carves no separate backend; the library's offloading hooks are registered (ITensorOffloadingHooks)", ProvidersAndOffloadingHooks),
         ("device contracts: the default device is chosen again when the registered providers change (a GPU provider registered after the default was read, as a host loading Idrak.Gpu from a plug-in's folder does, becomes the default; taken away, the default before it comes back), and one read costs nothing more", DefaultFollowsProviders),
         ("device contracts: a plug-in's kernel runs on a backend that launches its type (IKernelLauncher, IVulkanKernelDispatcher), not on others; a Vulkan kernel in the common launch shape refuses shared memory and a storage at an offset", DeviceKernelsLaunch),
+        ("device contracts: a device claims no operation it has no kernel for: the operations its capabilities name (strided inputs, value, sum and index types, weights kept as stored, attention up to a head size) are among its own kernels, and attention over rows and packed sequences, with its gradient, runs without the host where it says so; HIP's say what its kernels take whatever the CPU's say, its attention none where a block may not have the local memory", DeviceClaimsHaveKernels),
     ];
+
+    // The operations `capabilities` says this backend's kernels run that it has no kernel of its own for: each would go
+    // through the host while the layers choose their path as if it did not.
+    private static List<string> ClaimsWithoutKernel(Backend backend, BackendCapabilities capabilities)
+    {
+        bool stores = capabilities.StoresAnyFormat || capabilities.StoresDecodedFormats || capabilities.StoredFormats.Count > 0;
+        IEnumerable<(string Claim, Operation Operation)> claims =
+        [
+            .. capabilities.StridedInputs.Select(o => (nameof(capabilities.StridedInputs), o)),
+            .. capabilities.ValueTypes.Keys.Select(o => (nameof(capabilities.ValueTypes), o)),
+            .. capabilities.SumTypes.Keys.Select(o => (nameof(capabilities.SumTypes), o)),
+            .. capabilities.IndexTypes.Keys.Select(o => (nameof(capabilities.IndexTypes), o)),
+            .. (stores ? (Operation[])[Ops.StoredMatMul, Ops.ExpandStored] : []).Select(o => ("weights as stored", o)),
+            .. (capabilities.DecodeAttentionHeadDim > 0 ? (Operation[])[Ops.AttentionDecode] : []).Select(o => (nameof(capabilities.DecodeAttentionHeadDim), o)),
+            .. (capabilities.TiledAttentionHeadDim > 0 ? (Operation[])[Ops.AttentionTiled] : []).Select(o => (nameof(capabilities.TiledAttentionHeadDim), o)),
+            .. (capabilities.SpanAttentionHeadDim > 0 ? (Operation[])[Ops.AttentionSpans] : []).Select(o => (nameof(capabilities.SpanAttentionHeadDim), o)),
+        ];
+        return [.. claims.Where(c => !c.Operation.IsPlugin && !backend.OwnKernels.Contains(c.Operation)).Select(c => $"{c.Claim}: {c.Operation.Name}").Order(StringComparer.Ordinal)];
+    }
+
+    // Attention over rows of different lengths and over packed sequences, forward and backward, for a head size the device
+    // says it runs: none of it through the host.
+    private static void SupportedAttentionStaysOnDevice(Device device)
+    {
+        const int Heads = 2, Steps = 4, Dim = 32;
+        var backend = device.Backend;
+        var random = new Random(17);
+        var owned = new List<Storage>();
+        Storage On(params float[] values)
+        {
+            var s = backend.Allocate(values.Length, zeroed: false);
+            owned.Add(s);
+            backend.Upload(values, s);
+            return s;
+        }
+
+        try
+        {
+            Storage Rows() => On(RowsRandom(random, Heads * Steps * Dim, 1f));
+            Storage q = Rows(), keys = Rows(), values = Rows(), y = Rows(), logSumExp = On(new float[Heads * Steps]), dOutput = Rows(), dq = Rows(), dkeys = Rows(), dvalues = Rows();
+            Storage starts = On(0f, 0f, 2f, 2f), ends = On(2f, 2f, 4f, 4f), last = On(Steps - 1f), rowStart = On(1f);
+            long before = Kernels.HostCalls(backend);
+            if (backend.SupportsAttentionRows(Dim))
+            {
+                Check(backend.AttentionRows(q, keys, values, last, y, rowStart, Heads, Heads, 1, 1, Steps, Dim, 0.2f), $"{device} supports attention over rows, and runs none");
+                Check(Kernels.HostCalls(backend) == before, $"{device} supports attention over rows of different lengths, and runs it on the host");
+            }
+
+            if (backend.SupportsSegmentedAttention(Dim))
+            {
+                Check(backend.AttentionSegmented(q, keys, values, y, logSumExp, starts, ends, Heads, Heads, Steps, Steps, Dim, 0.2f), $"{device} supports packed sequences, and runs none");
+                Check(Kernels.HostCalls(backend) == before, $"{device} supports attention over packed sequences, and runs it on the host");
+                Check(backend.AttentionSegmentedBackward(q, keys, values, y, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, Heads, Heads, Steps, Steps, Dim, 0.2f),
+                    $"{device} supports packed sequences, and runs no gradient");
+                Check(Kernels.HostCalls(backend) == before, $"{device} supports attention over packed sequences, and runs its gradient on the host");
+            }
+        }
+        finally
+        {
+            foreach (var s in owned)
+            {
+                s.Release();
+            }
+        }
+    }
+
+    internal static void DeviceClaimsHaveKernels(Device device)
+    {
+        var claimed = ClaimsWithoutKernel(device.Backend, device.Backend.Capabilities);
+        Check(claimed.Count == 0, $"{device} claims operations it has no kernel for: {string.Join(", ", claimed)}");
+        SupportedAttentionStaysOnDevice(device);
+        if (!FirstRun(nameof(DeviceClaimsHaveKernels)))
+        {
+            return;
+        }
+
+        // HIP's, with no device: its type tells its own kernels, and its capabilities follow from the limits alone.
+        var hip = (HipBackend)RuntimeHelpers.GetUninitializedObject(typeof(HipBackend));
+        GC.SuppressFinalize(hip);
+        foreach (int shared in (int[])[65536, 32768, GcnKernels.AttentionLdsBytes, 1024])
+        {
+            foreach (bool writes in (bool[])[true, false])
+            {
+                var capabilities = HipBackend.CapabilitiesOf(HipLimits(64, 1024, shared), writes);
+                claimed = ClaimsWithoutKernel(hip, capabilities);
+                Check(claimed.Count == 0, $"HIP ({shared} bytes a block) claims operations it has no kernel for: {string.Join(", ", claimed)}");
+                Check(capabilities.StridedInputs.Count == 0 && !capabilities.StoresAnyFormat && capabilities.StoresDecodedFormats == writes, "no strided input, and weights as stored only where kernels are written");
+                bool decodes = GcnKernels.AttentionLdsBytes <= shared, trains = GcnKernels.AttentionBackwardLdsBytes <= shared;
+                Check(capabilities.DecodeAttentionHeadDim > 0 == decodes && capabilities.DecodeAttentionHeadDim <= GcnKernels.AttentionMaxDim
+                      && capabilities.TiledAttentionHeadDim > 0 == (decodes && trains) && capabilities.TiledAttentionHeadDim <= GcnKernels.AttentionMaxDim
+                      && capabilities.SpanAttentionHeadDim == (decodes && trains ? GcnKernels.AttentionMaxDim : 0),
+                    $"{shared} bytes a block, {HipBackend.DecodedHeadDim(HipLimits(64, 1024, shared))} and {HipBackend.TrainedHeadDim(HipLimits(64, 1024, shared))}: heads up to {capabilities.DecodeAttentionHeadDim} from a cache, {capabilities.TiledAttentionHeadDim} in a prompt, {capabilities.SpanAttentionHeadDim} over ranges");
+            }
+        }
+
+        Check(((Operation[])[Ops.StoredMatMul, Ops.ExpandStored, Ops.StoredMatMulTransposed, Ops.StoredGather, Ops.ExpertStoredMatMul, Ops.KeyValueWriteStored, Ops.KeyValueExpandStored,
+            Ops.AttentionStored]).All(hip.OwnKernels.Contains), "HIP has a kernel for every operation over values kept as stored");
+
+        // What the check is for: the CPU's capabilities taken over whole, as HIP's were, name what only the CPU has.
+        claimed = ClaimsWithoutKernel(hip, Device.Cpu.Backend.Capabilities);
+        Check(claimed.SequenceEqual(["StridedInputs: AttentionTiledStrided", "StridedInputs: AttentionTiledStridedBackward", "StridedInputs: BatchedMatMulStrided", "StridedInputs: StridedCopy"]),
+            $"the CPU's capabilities on HIP: {string.Join(", ", claimed)}");
+    }
 
     internal static void DeviceCapabilitiesRead(Device device)
     {

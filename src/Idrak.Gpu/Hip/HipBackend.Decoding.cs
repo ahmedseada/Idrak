@@ -17,8 +17,9 @@ namespace Idrak.Gpu.Hip;
 //   does PrefersPackedMatMul.
 // - IRowAttentionBackend: rows of different lengths decoded together over a float32 or bfloat16 cache
 //   (attention_rows_f32, attention_rows_bf16: the decoding kernel with each row's start), and ISegmentedAttentionBackend:
-//   packed sequences, their key ranges written on the device (segment_spans_f32) for attention_spans_f32. Their head sizes
-//   are the CPU's; a shape the kernels cannot take runs on the host, as before. The segmented gradient runs on the host.
+//   packed sequences, their key ranges written on the device (segment_spans_f32) for attention_spans_f32 and, for the
+//   gradient, attn_spans_bwd_kv_f32 and attn_spans_bwd_q_f32. They answer for the head sizes the kernels take
+//   (HipBackend.DecodedHeadDim, TrainedHeadDim); a shape the kernels cannot take runs on the host.
 // - The rows of decoding: the arg-max, class matches, the residual addition with its norm, the rotary embedding alone
 //   and after the norm (one tensor, queries and keys in one launch, and the attention layer's heads into their layouts
 //   and cache, NormRopeHeads true as on CUDA), one-hot rows, the token history and its repetition penalties.
@@ -273,8 +274,9 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
 
     // ---- IRowAttentionBackend, ISegmentedAttentionBackend ----------------------------------------------------------
 
-    // The head sizes and variants the CPU takes: the kernels take those up to GcnKernels.AttentionMaxDim, the host the rest.
-    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsAttentionRows(dim, variant);
+    // The head sizes the kernels take, with a window and soft-capped scores: past them the callers run such rows apart, or
+    // compose the attention, rather than copy the cache to the host.
+    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => dim > 0 && dim <= DecodedHeadDim(DeviceLimits);
 
     bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
@@ -306,7 +308,7 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         return AttentionRowsBFloat16OnHost(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
     }
 
-    bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsSegmentedAttention(dim, variant);
+    bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => dim > 0 && dim <= TrainedHeadDim(DeviceLimits);
 
     bool ISegmentedAttentionBackend.AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends, int heads,
         int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
@@ -322,24 +324,42 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         return AttentionSegmentedOnHost(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
     }
 
-    // The gradient (the attention backward passes) runs on the host here.
     bool ISegmentedAttentionBackend.AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
         Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
-        AttentionVariant variant) =>
-        AttentionSegmentedBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim,
-            scale, variant);
+        AttentionVariant variant)
+    {
+        using (EnterOperation())
+        {
+            // The gradient of attention over the same ranges (attn_spans_bwd_kv_f32, attn_spans_bwd_q_f32).
+            if (AttentionBackwardKernel("attn_spans_bwd_kv_f32", dim) is not null && SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant) is var (begins, stops))
+            {
+                try
+                {
+                    AttentionSpansBackwardKernel(q, keys, values, begins, stops, output, logSumExp, dOutput, dq, dkeys, dvalues, heads, heads, headsPerRow, rowsPerHead, steps,
+                        dim, scale, new AttentionVariant(0, variant.Softcap));     // the window is in the ranges
+                    return true;
+                }
+                finally
+                {
+                    begins.Release();                                            // reused in stream order
+                    stops.Release();
+                }
+            }
+        }
 
-    // Packed sequences on the device: each row's range of keys (segment_spans_f32), then attention over those ranges with
-    // the keys and values [heads, steps, dim] (attention_spans_f32, the soft-cap its own); false when the kernels cannot
-    // take it.
-    private bool Segmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps,
-        int dim, float scale, AttentionVariant variant)
+        return AttentionSegmentedBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim,
+            scale, variant);
+    }
+
+    // Each row's range of keys over packed sequences, written on the device (segment_spans_f32) for the kernels over key
+    // ranges, the caller's to release; null when they cannot take the attention.
+    private (Storage Begins, Storage Ends)? SegmentRanges(Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, AttentionVariant variant)
     {
         long count = heads > 0 && headsPerRow > 0 ? (long)heads / headsPerRow * rowsPerHead : 0;
         if (count <= 0 || heads % headsPerRow != 0 || steps <= 0 || !ShapeFits(count, (long)heads * rowsPerHead * dim, (long)heads * steps * dim)
-            || ShapeKernel("segment_spans_f32") is not { } spans || AttentionKernel("attention_spans_f32", dim) is null)
+            || ShapeKernel("segment_spans_f32") is not { } spans)
         {
-            return false;
+            return null;
         }
 
         var begins = Allocate((int)count, zeroed: false);
@@ -347,6 +367,29 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         try
         {
             LaunchShape(spans, (int)count, 0, P(starts), P(begins), P(ends), U(rowsPerHead), U(steps), U(Math.Max(0, variant.Window)), U((int)count));
+        }
+        catch
+        {
+            begins.Release();
+            ends.Release();
+            throw;
+        }
+
+        return (begins, ends);
+    }
+
+    // Packed sequences on the device: each row's range of keys, then attention over those ranges with the keys and values
+    // [heads, steps, dim] (attention_spans_f32, the soft-cap its own); false when the kernels cannot take it.
+    private bool Segmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, int heads, int headsPerRow, int rowsPerHead, int steps,
+        int dim, float scale, AttentionVariant variant)
+    {
+        if (AttentionKernel("attention_spans_f32", dim) is null || SegmentRanges(starts, heads, headsPerRow, rowsPerHead, steps, dim, variant) is not var (begins, ends))
+        {
+            return false;
+        }
+
+        try
+        {
             return SpanAttention(P(q), P(keys), P(values), begins, ends, y, logSumExp, 1, heads, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant.Softcap,
                 (0, rowsPerHead * dim, dim), (0, steps * dim, dim), (0, rowsPerHead * dim, dim));
         }

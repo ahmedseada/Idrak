@@ -21,6 +21,7 @@ internal abstract partial class Tests
         ("gcn kernels: stored: every registered type with a decoder and made-up ones (3 values in 7 bytes, 2-bit codes, 256-value blocks, an 8,192-entry table, a codebook) expand and gather to their conversion's values bit for bit on gfx90c, gfx906, gfx1030 and gfx1100, at every number of values at a time", GcnStoredValues),
         ("gcn kernels: stored: with aligned reads alone (IDRAK_HIP_UNALIGNED=0) every type decodes to the same bits and no access is misaligned", GcnStoredAligned),
         ("gcn kernels: stored: a product over stored weights equals gemv_nn_f32's (few rows, sliced sums) and matmul_f32's (one chain; few rows and tiles) over the expanded weights bit for bit, for 1 to 70 rows, every type, with scales and zero points a row, a block of columns and a block of rows", GcnStoredProducts),
+        ("gcn kernels: stored: a stored product of few rows plus a bias equals gemv_multi_f32's over the expanded weights with that bias bit for bit (what a float32 layer with a bias runs)", GcnStoredBias),
         ("gcn kernels: stored: the input's gradient equals matmul_f32's over the transposed expanded weights bit for bit, added to what dx held", GcnStoredTransposed),
         ("gcn kernels: stored: experts of few rows, many rows and none, with biases and without, more than a launch's, equal expert_matmul_f32's over the expanded weights bit for bit", GcnStoredExperts),
         ("gcn kernels: stored: a key/value cache written with a type's encoder holds the CPU's bytes (a row's padding zeros, blocks ending within a word), leaves the other positions alone, and expands to the CPU's values", GcnStoredCache),
@@ -429,6 +430,35 @@ internal abstract partial class Tests
                 Check(kernels.Expand(matrix, expanded) && kernels.Gather(matrix, host.Memory.Map<int>("picks", [n - 1, 4]), rows, 2), $"{type} ({isa}): not expanded");
                 StoredSame(host.Memory.Read<float>(expanded, n * k), w, $"{type.Name} scaled, expanded ({isa})");
                 StoredSame(host.Memory.Read<float>(rows, 2 * k), [.. scaled.Skip((n - 1) * k).Take(k), .. scaled.Skip(4 * k).Take(k)], $"{type.Name} scaled, gathered ({isa})");
+            }
+        }
+    }
+
+    internal static void GcnStoredBias(Device device)
+    {
+        _ = device;
+        var random = new Random(69);
+        foreach (var type in StoredTypes)
+        {
+            int k = StoredRow(type, 40), n = 70;
+            var (bytes, values) = StoredBlocks(type, n * k, random);
+            float[] w = StoredTransposed(values, n, k), bias = RowsRandom(random, n, 1f);
+            foreach (var isa in StoredIsas)
+            {
+                foreach (int m in (int[])[1, GcnKernels.GemvRows])
+                {
+                    float[] x = RowsRandom(random, m * k, 1f);
+                    var host = new StoredInterpreter(isa);
+                    ulong y = host.Memory.Map("y", 4 * m * n);
+                    Check(new GcnStoredKernels(host, new()).Product(host.Memory.Map<float>("x", x), new(type, StoredMap(host, type, bytes), 0, 0, n, k, default), y, m, sliced: true), $"{type} ({isa}): no product");
+                    float[] kept = [.. host.Memory.Read<float>(y, m * n).Select((v, i) => v + bias[i % n])];
+
+                    var memory = new GcnMemory();
+                    ulong a = memory.Map<float>("x", x), b = memory.Map<float>("w", w), add = memory.Map<float>("bias", bias), c = memory.Map("y", 4 * m * n);
+                    DecodingPacked("gemv_multi_f32", isa, memory, (Per(n, GcnKernels.GemvNnColumns), 1, 1), 3,
+                        args => GcnKernels.PackGemvMulti(args, a, (uint)m, (uint)k, [new GcnKernels.FloatProduct(b, add, c, (uint)n)]));
+                    StoredSame(kept, memory.Read<float>(c, m * n), $"{type.Name} {m}x{n}x{k} with a bias ({isa})");
+                }
             }
         }
     }

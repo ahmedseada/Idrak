@@ -7,7 +7,7 @@ using Idrak.Diagnostics;
 using Idrak.Gpu.Hip;
 using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 
-// dotnet run -c Release --project tests/Idrak.Tests -- --bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution …]
+// dotnet run -c Release --project tests/Idrak.Tests -- --bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution|stored …]
 //
 // Every HIP device found, or those IDRAK_DEVICES names (hip:0, …), section by section (all of them, or those named), as
 // --bench-vulkan is for Vulkan. Each time is the first call (cold: the code object written and loaded, the first launch,
@@ -54,16 +54,21 @@ using GcnWeights = Idrak.Gpu.Hip.GcnKernels.PackedWeights;
 //            maximum, average and adaptive pooling with their gradients, interpolation and its gradient, CTC's loss and
 //            gradient and the recurrent steps (BenchHip.Convolution.cs): cold apart from warm, GB/s and GFLOP/s from
 //            GcnKernels.Convolution.cs's, .Ctc.cs's and .Recurrent.cs's tables, ending with the host fallbacks it took
+//   stored   every operation over weights and caches kept in a type's own blocks, for each registered type with a decoder,
+//            beside the float32 products of the same sizes (BenchHip.Stored.cs): cold (the kernel written and assembled)
+//            apart from warm, GB/s of stored bytes and GFLOP/s, ending with the host fallbacks it took
 // New kernels add their sections to HipBenchSections (rule 78).
 // Settings (environment variables):
 //   IDRAK_BENCH_HIP_MB        the large buffer in MB (default: a sixteenth of the memory the device has free, at most
 //                             256 MB)
 //   IDRAK_BENCH_HIP_REPEATS   the warm calls a row times (default 20; the queued tiny launches are a hundred times more)
+//   IDRAK_BENCH_HIP_TYPES     the types the stored section times, by name (default: every registered one with a decoder)
 internal abstract partial class DesktopTests
 {
     private static readonly (string Name, Action<Device> Run)[] HipBenchGroup =
     [
-        ("hip bench: --bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution] without a HIP device (or with IDRAK_DEVICES naming none) prints why in one line and exits cleanly; an unknown section is refused naming the sections", HipBenchWithoutDevice),
+        ("hip bench: the stored section's calls are valid for every registered type with a decoder (each run once on the CPU at a small size), and IDRAK_BENCH_HIP_TYPES picks the types", HipBenchStoredCalls),
+        ("hip bench: --bench-hip [launch|copies|fill|rows|pointwise|products|attention|shapes|decoding|training|convolution|stored] without a HIP device (or with IDRAK_DEVICES naming none) prints why in one line and exits cleanly; an unknown section is refused naming the sections", HipBenchWithoutDevice),
     ];
 
     private static void HipBenchWithoutDevice(Device device)
@@ -74,8 +79,8 @@ internal abstract partial class DesktopTests
             return;
         }
 
-        Check(HipBenchSections.Select(s => s.Name).SequenceEqual(["launch", "copies", "fill", "rows", "pointwise", "products", "attention", "shapes", "decoding", "training", "convolution"]),
-            "the sections: launch cost, copies, fill, rows, element-wise, products, attention, shapes, decoding, training, convolution");
+        Check(HipBenchSections.Select(s => s.Name).SequenceEqual(["launch", "copies", "fill", "rows", "pointwise", "products", "attention", "shapes", "decoding", "training", "convolution", "stored"]),
+            "the sections: launch cost, copies, fill, rows, element-wise, products, attention, shapes, decoding, training, convolution, weights and caches as stored");
         (int Exit, string Out, string Err) Bench(string[] sections, string? devices)
         {
             var (savedOut, savedError) = (Console.Out, Console.Error);
@@ -110,7 +115,7 @@ internal abstract partial class DesktopTests
         }
 
         var unknown = Bench(["launch", "nope"], "cpu");
-        Check(unknown.Exit == 2 && unknown.Out.Length == 0 && unknown.Err.Contains("unknown section 'nope' (sections: launch, copies, fill, rows, pointwise, products, attention, shapes, decoding, training, convolution)", StringComparison.Ordinal),
+        Check(unknown.Exit == 2 && unknown.Out.Length == 0 && unknown.Err.Contains("unknown section 'nope' (sections: launch, copies, fill, rows, pointwise, products, attention, shapes, decoding, training, convolution, stored)", StringComparison.Ordinal),
             $"an unknown section refused before anything runs: {unknown.Exit} '{unknown.Err}'");
     }
 
@@ -132,6 +137,7 @@ internal abstract partial class DesktopTests
         new("training", "the backward passes, the optimizers, the sums and the attention gradients on the GCN kernels (cold and warm, GB/s, GFLOP/s)", BenchHipTraining),
         new("convolution", "the patches, the composed and depthwise convolutions, pooling, interpolation, CTC and the recurrent steps on the GCN kernels (cold and warm, GB/s, GFLOP/s)",
             BenchHipConvolution),
+        new("stored", "weights and caches kept in a type's own blocks, on kernels written from each type's description, beside float32's (cold and warm, GB/s of stored bytes, GFLOP/s)", BenchHipStored),
     ];
 
     internal static int BenchHip(string[] sections)

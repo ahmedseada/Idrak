@@ -134,8 +134,23 @@ internal sealed unsafe partial class HipBackend
         }
     }
 
-    public override bool MatMulBiasKernel(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k) =>
-        m > 0 && n > 0 && FloatProduct(a, b, c, 1, m, n, k, false, false, 0f, bias);
+    // The sums are MatMul's: few rows on the few-row kernels, whose sums take k in slices, so a layer with a bias gives the
+    // same bits with its weights as float32 and kept as stored (whose product and bias are two operations).
+    public override bool MatMulBiasKernel(Storage a, Storage b, Storage bias, Storage c, int m, int n, int k)
+    {
+        if (m <= 0 || n <= 0)
+        {
+            return false;
+        }
+
+        if (!FewRowOrder(m, n, k))
+        {
+            return FloatProduct(a, b, c, 1, m, n, k, false, false, 0f, bias);
+        }
+
+        MatMulManyKernel(a, m, k, [(b, bias, c, n)]);                          // one launch; more rows than its block, the product then the bias
+        return true;
+    }
 
     // Up to three products of one input of at most 8 rows in one launch (gemv_multi_f32, CUDA's): grid y picks the
     // product, x covers the widest; the host's composed products past the kernel's limits (more products or rows, a matrix
