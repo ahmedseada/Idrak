@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.CompilerServices;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -437,6 +438,7 @@ public sealed class BlockProgram
 
     /// <summary>Decodes <paramref name="destination"/>.Length values (whole blocks) from <paramref name="source"/> on the CPU, many at a time with vectors.</summary>
     /// <exception cref="ArgumentException">Not whole blocks, or too few bytes.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Decode(ReadOnlySpan<byte> source, Span<float> destination)
     {
         ThrowIfEncoder();

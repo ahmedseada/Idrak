@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Idrak.Abstraction.Generation;
 
@@ -128,6 +129,7 @@ internal sealed partial class CpuBackend
     }
 
     // Columns [p0, p0 + columns) of dx += g · Wᵀ.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void TransposedTile(StoredRows rows, float[] g, float[] dx, int m, int n, int k, int p0, int columns, TileProduct how)
     {
         float[] panel = ArrayPool<float>.Shared.Rent(n * columns);
@@ -195,6 +197,7 @@ internal sealed partial class CpuBackend
 
     // Columns [j0, j0 + columns) of y = x · W: the tile's rows widened, laid out as the [k, columns] panel, multiplied as
     // `how` says (TileProduct).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void StoredTileProduct(StoredRows rows, float[] x, float[] y, int m, int n, int k, int j0, int columns, TileProduct how)
     {
         if (how != TileProduct.SplitK && MultipliesAsWidened)
@@ -340,6 +343,7 @@ internal sealed partial class CpuBackend
     }
 
     // `count` cached rows from row `from` of the cache's words, widened into rows `to`.. of y [., dim].
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void ExpandRows(float[] cache, long from, float[] y, long to, int count, int dim, ElementType type)
     {
         int words = type.RowWords(dim), padded = type.RowValues(dim);
@@ -552,6 +556,7 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
     }
 
     // values = (values − zero) · scale for the values of `row` from `column`: a run of one scale at a time.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Scale(int row, int column, Span<float> values)
     {
         if (scaleValues is not { } scales)
@@ -598,6 +603,7 @@ internal abstract class StoredRows(ElementType elementType, float[]? scaleValues
     }
 
     /// <summary>The values of row <paramref name="row"/> from column <paramref name="column"/> (a multiple of <see cref="ColumnUnit"/>), as <see cref="Widen"/> gives them.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void WidenPart(int row, int column, Span<float> values)
     {
         elementType.Decode(StoredBytes(row * elementType.ByteCount(rowValues) + elementType.ByteCount(column), checked((int)elementType.ByteCount(values.Length))), values);

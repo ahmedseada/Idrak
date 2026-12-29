@@ -139,6 +139,7 @@ internal sealed unsafe class BlockRunner
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Run(ReadOnlySpan<byte> source, Span<float> destination)
     {
         int groups = destination.Length / _values;

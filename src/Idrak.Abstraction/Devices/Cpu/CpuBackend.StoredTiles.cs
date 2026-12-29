@@ -37,6 +37,7 @@ internal sealed partial class CpuBackend
     // Columns [j0, j0 + columns) of y = x · W: a part of 16 stored rows widened at a time and multiplied while it is in the
     // first cache, never written out as a panel. Each output is one FMA chain over k from zero, as every product of
     // CpuMatMul, so the same bits.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void MultiplyAsWidened(StoredRows rows, float[] x, float[] y, int m, int n, int k, int j0, int columns)
     {
         int part = PartColumns(rows.ColumnUnit), several = Math.Min(m, RowsAtOnce(part));
@@ -60,6 +61,7 @@ internal sealed partial class CpuBackend
     }
 
     // Outputs j .. j + outputs (at most 16) of rows first .. first + m.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void MultiplyOutputs(StoredRows rows, float[] x, float[] y, int first, int m, int n, int k, int j, int outputs, int part, float[] widened, Span<float> sums)
     {
         int lanes = WidenedLanes;
@@ -201,6 +203,7 @@ internal sealed partial class CpuBackend
     }
 
     // to[c · toStride + r] = from[r · fromStride + c]: 8 rows at a time, each 8 × 8 values in registers (4 × 4 on other CPUs).
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void TransposeRows(ReadOnlySpan<float> from, int fromStride, Span<float> to, int toStride, int rows, int columns)
     {
         int r = 0;

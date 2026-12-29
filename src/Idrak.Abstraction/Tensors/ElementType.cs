@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Ahmed Seada
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
+using System.Runtime.CompilerServices;
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -424,6 +425,7 @@ public sealed class ElementType : IKind
 
     /// <summary>Widens <paramref name="destination"/>.Length stored values from <paramref name="source"/> to float32.</summary>
     /// <exception cref="NotSupportedException">The type has no conversion to float32.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Decode(ReadOnlySpan<byte> source, Span<float> destination)
     {
         var decode = ToFloat32 ?? throw new NotSupportedException($"The element type {Name} has no conversion to float32.");
