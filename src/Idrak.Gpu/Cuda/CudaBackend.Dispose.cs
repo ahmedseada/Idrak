@@ -110,6 +110,7 @@ internal sealed unsafe partial class CudaBackend
                 _gridBarrier = 0;
             }
 
+            AwaitStoredCandidates();                                       // their modules are unloaded with the rest
             lock (_modules)
             {
                 foreach (IntPtr module in _modules)
@@ -118,6 +119,7 @@ internal sealed unsafe partial class CudaBackend
                 }
 
                 _modules.Clear();
+                _storedKernels.Clear();
             }
 
             Note(cuStreamDestroy(_stream), nameof(cuStreamDestroy));

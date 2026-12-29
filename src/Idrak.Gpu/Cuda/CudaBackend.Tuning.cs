@@ -49,6 +49,12 @@ internal enum TuneOp : byte
     /// </summary>
     HipPackedProduct,
 
+    /// <summary>The slices of k a thread of the few-row stored product sums (CudaBackend.Stored.cs); the variant is the block program.</summary>
+    StoredFewRows,
+
+    /// <summary>The tile of the stored product, rows and columns (CudaBackend.Stored.cs); the variant is the block program.</summary>
+    StoredTile,
+
     /// <summary>HIP's products over weights kept as stored (HipBackend.Stored.cs): the values decoded at a time.</summary>
     HipStoredProduct,
 }
@@ -294,8 +300,10 @@ internal sealed unsafe partial class CudaBackend
     // `part` and `parts`: the operation is timed as `parts` separate runs (`part(candidate, i)`, which `run` runs all of),
     // and a candidate's time is the geometric mean of its parts' times, so each part counts alike however long it takes
     // (decoding attention at filled lengths 64 ... capacity).
-    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0) =>
-        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts);
+    // `ready` (cold): a short untimed run of the candidate between the flush and its timed one, for what stays in the cache
+    // from call to call while the weights do not: its code, its tables, the input.
+    private int Tune(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold = false, Action<int, int>? part = null, int parts = 0, Action<int>? ready = null) =>
+        TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasured(key, candidates, fallback, run, cold, part, parts, ready);
 
     // Measurements one at a time on a device: they share the timing events and the work stream, and two threads measuring
     // at once read each other's events (CUDA_ERROR_NOT_READY) and time each other's kernels. Reentrant: a candidate's first
@@ -303,7 +311,7 @@ internal sealed unsafe partial class CudaBackend
     private Lock _measuring = new();
 
     // Tune's measuring part (its closure is created here, not on every call).
-    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasured(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts, Action<int>? ready)
     {
         // Inside an operation before the lock (the move guard): a thread holding it is never one a move keeps waiting while
         // another thread's operation waits for the lock.
@@ -311,16 +319,16 @@ internal sealed unsafe partial class CudaBackend
         lock (_measuring)
         {
             // Another thread may have measured it while this one waited.
-            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts);
+            return TryTuned(key, candidates, fallback, out int settled) ? settled : TuneMeasuredLocked(key, candidates, fallback, run, cold, part, parts, ready);
         }
     }
 
-    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasuredLocked(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts, Action<int>? ready)
     {
         long began = TuningBegan();
         try
         {
-            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts);
+            return TuneMeasuredTimed(key, candidates, fallback, run, cold, part, parts, ready);
         }
         finally
         {
@@ -328,7 +336,7 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts)
+    private int TuneMeasuredTimed(TuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run, bool cold, Action<int, int>? part, int parts, Action<int>? ready)
     {
         MakeCurrent();
         using var use = UseStream();
@@ -352,7 +360,7 @@ internal sealed unsafe partial class CudaBackend
         {
             int chosenCold = fallback;
             var copy = candidates.ToArray();
-            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, copy, fallback, run, block, (int)flushFloats)))
+            if (WithScratch(flushFloats + 1, block => chosenCold = Measure(key, copy, fallback, run, block, (int)flushFloats, ready: ready)))
             {
                 return chosenCold;
             }
@@ -407,7 +415,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Times `list` (after the warm-up) and keeps the choice. `flush`: the address of `flushFloats` floats (and one more for
     // the sum) read before each timed run, or 0 for warm timings.
-    private int Measure(TuneKey key, int[] list, int fallback, Action<int> run, ulong flush, int flushFloats, Action<int, int>? part = null, int parts = 0)
+    private int Measure(TuneKey key, int[] list, int fallback, Action<int> run, ulong flush, int flushFloats, Action<int, int>? part = null, int parts = 0, Action<int>? ready = null)
     {
         // Each candidate is timed as it runs in practice, several launches back to back (as many as take about 0.2 ms,
         // at most 16): a launch timed alone misses how splits overlap with the work around them. First the candidates
@@ -466,10 +474,10 @@ internal sealed unsafe partial class CudaBackend
             {
                 for (int c = 0; c < list.Length; c++)
                 {
-                    repeats[c] = TimingRepeats(TimeRuns(list[c], 1, run, flush, flushFloats), flush != 0);
+                    repeats[c] = TimingRepeats(TimeRuns(list[c], 1, run, flush, flushFloats, ready), flush != 0);
                 }
 
-                chosen = list[TuneTiming.Choose(list, fallback, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats) / repeats[c], medians: medians,
+                chosen = list[TuneTiming.Choose(list, fallback, c => TimeRuns(list[c], repeats[c], run, flush, flushFloats, ready) / repeats[c], medians: medians,
                     confirmation: confirmation)];
             }
         }
@@ -502,7 +510,7 @@ internal sealed unsafe partial class CudaBackend
 
     // Milliseconds of `count` runs of one candidate, measured with events on the work stream: back to back, or with
     // `flush` (cold), each run alone after a read of `flushFloats` floats there (the read not timed).
-    private float TimeRuns(int candidate, int count, Action<int> run, ulong flush = 0, int flushFloats = 0)
+    private float TimeRuns(int candidate, int count, Action<int> run, ulong flush = 0, int flushFloats = 0, Action<int>? ready = null)
     {
         if (flush != 0)
         {
@@ -511,6 +519,7 @@ internal sealed unsafe partial class CudaBackend
             for (int i = 0; i < count; i++)
             {
                 Launch(_sum, blocks, 1, (uint)_shapes.BlockSize, 1, flush, flush + (ulong)flushFloats * sizeof(float), flush, U(flushFloats), F(0f));   // a read: the sums land in the flushed block
+                ready?.Invoke(candidate);
                 Check(cuEventRecord(_tuneEvents.Start, _stream), nameof(cuEventRecord));
                 run(candidate);
                 Check(cuEventRecord(_tuneEvents.End, _stream), nameof(cuEventRecord));

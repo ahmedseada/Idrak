@@ -776,15 +776,18 @@ internal static partial class PtxKernels
     // rows (attention_flash_rows_bf16, with bf16): rows of different lengths (Backend.AttentionRowsBFloat16): row i of head
     // h also starts no earlier than starts[(h / hpr) · steps + i % steps] (in its %lo); the block's tiles begin at the least
     // start of its rows (all of one head, so of one sequence), and a row left with no position (padding) writes zeros.
-    private static void AttentionFlash(StringBuilder sb, bool int8 = false, bool bf16 = false, bool rows = false)
+    // code (StoredAttention, the kernel's module of its own): keys and values are an element type's blocks (Backend.AttentionStored),
+    // rows of `words` words: each warp widens 32 dimensions of the tile's 32 positions at a time.
+    private static void AttentionFlash(StringBuilder sb, bool int8 = false, bool bf16 = false, bool rows = false, PtxBlockCode? code = null, StoredSource stored = default)
     {
         const int T = FlashTile, D = FlashMaxDim, Rows = 8;
-        string name = int8 ? "attention_flash_int8" : bf16 && rows ? "attention_flash_rows_bf16" : bf16 ? "attention_flash_bf16" : "attention_flash_f32";
+        bool words = bf16 || code is not null;
+        string name = code is not null ? StoredEntry : int8 ? "attention_flash_int8" : bf16 && rows ? "attention_flash_rows_bf16" : bf16 ? "attention_flash_bf16" : "attention_flash_f32";
         var s = new StringBuilder();
         s.AppendLine(CultureInfo.InvariantCulture, $$"""
             .visible .entry {{name}}(
                 .param .u64 p_q, .param .u64 p_k, .param .u64 p_v, .param .u64 p_pos, .param .u64 p_o, .param .u64 p_lse,
-                .param .u32 p_rph, .param .u32 p_steps, .param .u32 p_cap, .param .u32 p_dim, .param .f32 p_scale{{(int8 ? ",\n    .param .u64 p_ks, .param .u64 p_vs, .param .u32 p_words" : bf16 ? ",\n    .param .u32 p_words" : "")}},
+                .param .u32 p_rph, .param .u32 p_steps, .param .u32 p_cap, .param .u32 p_dim, .param .f32 p_scale{{(int8 ? ",\n    .param .u64 p_ks, .param .u64 p_vs, .param .u32 p_words" : words ? ",\n    .param .u32 p_words" : "")}},
                 .param .u32 p_window, .param .f32 p_softcap{{(rows ? ",\n    .param .u64 p_starts, .param .u32 p_hpr" : "")}}
             )
             {
@@ -804,7 +807,7 @@ internal static partial class PtxKernels
                 .reg .pred %dv<4>;
                 .shared .align 16 .f32 fa_q[{{T * D}}];
                 .shared .align 16 .f32 fa_k[{{T * D}}];
-                .shared .align 16 .f32 fa_v[{{T * D}}];{{(rows ? RowsFlashRegisters : "")}}
+                .shared .align 16 .f32 fa_v[{{T * D}}];{{(rows ? RowsFlashRegisters : "")}}{{(code is not null ? "\n" + StoredDeclarations : "")}}
                 ld.param.u64 %rd1, [p_q];
                 ld.param.u64 %rd2, [p_k];
                 ld.param.u64 %rd3, [p_v];
@@ -843,7 +846,7 @@ internal static partial class PtxKernels
                 add.u64 %rd10, %rd1, %rd9;
                 add.u64 %rd11, %rd5, %rd9;
                 cvt.u64.u32 %rd7, %r12;
-                {{(int8 || bf16 ? "ld.param.u32 %r23, [p_words];\n    cvt.u64.u32 %rd20, %r23;\n    mul.lo.u64 %rd12, %rd7, %rd20;" : "mul.lo.u64 %rd12, %rd7, %rd8;")}}
+                {{(int8 || words ? "ld.param.u32 %r23, [p_words];\n    cvt.u64.u32 %rd20, %r23;\n    mul.lo.u64 %rd12, %rd7, %rd20;" : "mul.lo.u64 %rd12, %rd7, %rd8;")}}
                 shl.b64 %rd12, %rd12, 2;
                 add.u64 %rd13, %rd2, %rd12;
                 add.u64 %rd14, %rd3, %rd12;
@@ -965,92 +968,108 @@ internal static partial class PtxKernels
                 setp.gt.u32 %p4, %r39, %r36;
                 @%p4 bra TILE_END;
                 bar.sync 0;
-                mov.u32 %r14, %r6;
-            KL:
-                setp.ge.u32 %p1, %r14, %r13;
-                @%p1 bra KL_END;
-                div.u32 %r15, %r14, %r4;
-                rem.u32 %r16, %r14, %r4;
-                add.u32 %r17, %r39, %r15;
-                setp.lt.u32 %p2, %r17, %r3;
-                mov.f32 %f2, 0f00000000;
-                mov.f32 %f3, 0f00000000;
             """);
-        if (bf16)
+        if (code is not null)
         {
-            // Word dim / 2 of the cached row, its half dim % 2 shifted to the top of a float.
-            s.AppendLine("""
-                    shr.u32 %r18, %r16, 1;
-                    mad.lo.u32 %r18, %r17, %r23, %r18;
-                    mul.wide.u32 %rd15, %r18, 4;
-                    add.u64 %rd16, %rd15, %rd13;
-                    add.u64 %rd17, %rd15, %rd14;
-                    and.b32 %r22, %r16, 1;
-                    xor.b32 %r22, %r22, 1;
-                    shl.b32 %r22, %r22, 4;
-                    @%p2 ld.global.u32 %r20, [%rd16];
-                    @%p2 shl.b32 %r20, %r20, %r22;
-                    @%p2 and.b32 %r20, %r20, 0xFFFF0000;
-                    @%p2 mov.b32 %f2, %r20;
-                    @%p2 ld.global.u32 %r20, [%rd17];
-                    @%p2 shl.b32 %r20, %r20, %r22;
-                    @%p2 and.b32 %r20, %r20, 0xFFFF0000;
-                    @%p2 mov.b32 %f3, %r20;
-                """);
-        }
-        else if (int8)
-        {
-            // Word dim / 4 of the cached row, byte dim % 4, times the row's scale.
-            s.AppendLine("""
-                    shr.u32 %r18, %r16, 2;
-                    mad.lo.u32 %r18, %r17, %r23, %r18;
-                    mul.wide.u32 %rd15, %r18, 4;
-                    add.u64 %rd16, %rd15, %rd13;
-                    add.u64 %rd17, %rd15, %rd14;
-                    and.b32 %r22, %r16, 3;
-                    shl.b32 %r22, %r22, 3;
-                    @%p2 ld.global.u32 %r20, [%rd16];
-                    @%p2 bfe.s32 %r20, %r20, %r22, 8;
-                    @%p2 cvt.rn.f32.s32 %f2, %r20;
-                    @%p2 ld.global.u32 %r20, [%rd17];
-                    @%p2 bfe.s32 %r20, %r20, %r22, 8;
-                    @%p2 cvt.rn.f32.s32 %f3, %r20;
-                    mul.wide.u32 %rd15, %r17, 4;
-                    add.u64 %rd16, %rd15, %rd21;
-                    add.u64 %rd17, %rd15, %rd22;
-                    @%p2 ld.global.f32 %f4, [%rd16];
-                    @%p2 ld.global.f32 %f5, [%rd17];
-                    @%p2 mul.f32 %f2, %f2, %f4;
-                    @%p2 mul.f32 %f3, %f3, %f5;
-                """);
+            StoredTilePtx(s, code, stored);
         }
         else
         {
-            s.AppendLine("""
-                    mad.lo.u32 %r18, %r17, %r4, %r16;
-                    mul.wide.u32 %rd15, %r18, 4;
-                    add.u64 %rd16, %rd15, %rd13;
-                    add.u64 %rd17, %rd15, %rd14;
-                    @%p2 ld.global.f32 %f2, [%rd16];
-                    @%p2 ld.global.f32 %f3, [%rd17];
-                """);
+            CachedTile();
         }
-        s.AppendLine(CultureInfo.InvariantCulture, $$"""
-                    mad.lo.u32 %r19, %r16, {{T}}, %r15;
-                    shl.b32 %r19, %r19, 2;
-                    mov.u32 %r20, fa_k;
-                    add.u32 %r19, %r19, %r20;
-                    st.shared.f32 [%r19], %f2;
-                    mad.lo.u32 %r19, %r15, {{D}}, %r16;
-                    shl.b32 %r19, %r19, 2;
-                    mov.u32 %r20, fa_v;
-                    add.u32 %r19, %r19, %r20;
-                    st.shared.f32 [%r19], %f3;
-                    add.u32 %r14, %r14, 128;
-                    bra KL;
-                KL_END:
-                    bar.sync 0;
+
+        // The tile's keys and values into shared memory, an element a thread.
+        void CachedTile()
+        {
+            s.AppendLine("""
+                    mov.u32 %r14, %r6;
+                KL:
+                    setp.ge.u32 %p1, %r14, %r13;
+                    @%p1 bra KL_END;
+                    div.u32 %r15, %r14, %r4;
+                    rem.u32 %r16, %r14, %r4;
+                    add.u32 %r17, %r39, %r15;
+                    setp.lt.u32 %p2, %r17, %r3;
+                    mov.f32 %f2, 0f00000000;
+                    mov.f32 %f3, 0f00000000;
                 """);
+            if (bf16)
+            {
+                // Word dim / 2 of the cached row, its half dim % 2 shifted to the top of a float.
+                s.AppendLine("""
+                        shr.u32 %r18, %r16, 1;
+                        mad.lo.u32 %r18, %r17, %r23, %r18;
+                        mul.wide.u32 %rd15, %r18, 4;
+                        add.u64 %rd16, %rd15, %rd13;
+                        add.u64 %rd17, %rd15, %rd14;
+                        and.b32 %r22, %r16, 1;
+                        xor.b32 %r22, %r22, 1;
+                        shl.b32 %r22, %r22, 4;
+                        @%p2 ld.global.u32 %r20, [%rd16];
+                        @%p2 shl.b32 %r20, %r20, %r22;
+                        @%p2 and.b32 %r20, %r20, 0xFFFF0000;
+                        @%p2 mov.b32 %f2, %r20;
+                        @%p2 ld.global.u32 %r20, [%rd17];
+                        @%p2 shl.b32 %r20, %r20, %r22;
+                        @%p2 and.b32 %r20, %r20, 0xFFFF0000;
+                        @%p2 mov.b32 %f3, %r20;
+                    """);
+            }
+            else if (int8)
+            {
+                // Word dim / 4 of the cached row, byte dim % 4, times the row's scale.
+                s.AppendLine("""
+                        shr.u32 %r18, %r16, 2;
+                        mad.lo.u32 %r18, %r17, %r23, %r18;
+                        mul.wide.u32 %rd15, %r18, 4;
+                        add.u64 %rd16, %rd15, %rd13;
+                        add.u64 %rd17, %rd15, %rd14;
+                        and.b32 %r22, %r16, 3;
+                        shl.b32 %r22, %r22, 3;
+                        @%p2 ld.global.u32 %r20, [%rd16];
+                        @%p2 bfe.s32 %r20, %r20, %r22, 8;
+                        @%p2 cvt.rn.f32.s32 %f2, %r20;
+                        @%p2 ld.global.u32 %r20, [%rd17];
+                        @%p2 bfe.s32 %r20, %r20, %r22, 8;
+                        @%p2 cvt.rn.f32.s32 %f3, %r20;
+                        mul.wide.u32 %rd15, %r17, 4;
+                        add.u64 %rd16, %rd15, %rd21;
+                        add.u64 %rd17, %rd15, %rd22;
+                        @%p2 ld.global.f32 %f4, [%rd16];
+                        @%p2 ld.global.f32 %f5, [%rd17];
+                        @%p2 mul.f32 %f2, %f2, %f4;
+                        @%p2 mul.f32 %f3, %f3, %f5;
+                    """);
+            }
+            else
+            {
+                s.AppendLine("""
+                        mad.lo.u32 %r18, %r17, %r4, %r16;
+                        mul.wide.u32 %rd15, %r18, 4;
+                        add.u64 %rd16, %rd15, %rd13;
+                        add.u64 %rd17, %rd15, %rd14;
+                        @%p2 ld.global.f32 %f2, [%rd16];
+                        @%p2 ld.global.f32 %f3, [%rd17];
+                    """);
+            }
+            s.AppendLine(CultureInfo.InvariantCulture, $$"""
+                        mad.lo.u32 %r19, %r16, {{T}}, %r15;
+                        shl.b32 %r19, %r19, 2;
+                        mov.u32 %r20, fa_k;
+                        add.u32 %r19, %r19, %r20;
+                        st.shared.f32 [%r19], %f2;
+                        mad.lo.u32 %r19, %r15, {{D}}, %r16;
+                        shl.b32 %r19, %r19, 2;
+                        mov.u32 %r20, fa_v;
+                        add.u32 %r19, %r19, %r20;
+                        st.shared.f32 [%r19], %f3;
+                        add.u32 %r14, %r14, 128;
+                        bra KL;
+                    KL_END:
+                        bar.sync 0;
+                    """);
+        }
+
         for (int i = 0; i < Rows; i++)
         {
             s.AppendLine(CultureInfo.InvariantCulture, $"    mov.f32 %s{i}, 0f00000000;");
@@ -2044,10 +2063,14 @@ internal static partial class PtxKernels
     // of head h also starts no earlier than starts[(h / hpr) · steps + i % steps], the start of its sequence; a row left
     // with no position (padding) writes zeros from its first block and returns before any barrier (the whole block alike).
     // bf16 and rows (attention_rows_bf16): the same rows over a bfloat16 cache (Backend.AttentionRowsBFloat16).
-    private static void AttentionDecode(StringBuilder sb, bool int8 = false, bool bf16 = false, bool rows = false)
+    // code (StoredAttention, the kernel's module of its own): the cache holds an element type's blocks (Backend.AttentionStored),
+    // rows of `words` words. A lane cannot read its dimension of a block that decodes as one, so the block of threads widens
+    // a chunk of positions into shared memory, first the keys, then the values, and the loop above runs over each: the same
+    // sums in the same order as over a float32 cache (StoredCachePtx).
+    private static void AttentionDecode(StringBuilder sb, bool int8 = false, bool bf16 = false, bool rows = false, PtxBlockCode? code = null, StoredSource stored = default)
     {
         const int Stride = (2 + DecodeMaxDim) * 4;
-        string stride = int8 || bf16 ? "%s_words" : "%s_dim";
+        string stride = int8 || bf16 || code is not null ? "%s_words" : "%s_dim";
         string laneOffset = bf16
             ? """
               shr.u32 %r17, %lane, 1;
@@ -2143,6 +2166,58 @@ internal static partial class PtxKernels
             mov.f32 %f21, {Zero};
             add.u32 %r15, %r25, %warp;
             setp.gt.f32 %p0, %s_softcap, {Zero};
+            """);
+
+        // The score of the query with the keys in %kf (%f2), the softmax's running maximum and sum with it, and the values in
+        // %vf added by their weight: over a cache each position's in turn, over a stored one a chunk of positions' scores first.
+        void Score()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f2, %f{10 + i}, %kf{i}, %f2;");
+            }
+
+            foreach (int offset in new[] { 16, 8, 4, 2, 1 })
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f3, %f2, {offset}, 31, 0xffffffff;");
+                b.AppendLine("add.f32 %f2, %f2, %f3;");
+            }
+
+            b.AppendLine($"""
+                mul.f32 %f2, %f2, %s_scale;
+                {SoftcapPtx("%f2", "%s_softcap", "%p0", "%f18")}
+                """);
+        }
+
+        void Weigh() => b.AppendLine($"""
+            max.f32 %f4, %f20, %f2;
+            sub.f32 %f5, %f20, %f4;
+            mul.f32 %f5, %f5, {Log2E};
+            ex2.approx.ftz.f32 %f5, %f5;
+            sub.f32 %f6, %f2, %f4;
+            mul.f32 %f6, %f6, {Log2E};
+            ex2.approx.ftz.f32 %f6, %f6;
+            fma.rn.f32 %f21, %f21, %f5, %f6;
+            """);
+
+        void Add()
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f{22 + i}, %f{22 + i}, %f5;");
+                b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f6, %vf{i}, %f{22 + i};");
+            }
+
+            b.AppendLine("mov.f32 %f20, %f4;");
+        }
+
+        if (code is not null)
+        {
+            registers += "\n" + StoredCachePtx(b, code, stored, Score, Weigh, Add);
+        }
+        else
+        {
+            b.AppendLine($"""
             DL:
             setp.ge.u32 %p9, %r15, %r10;
             @%p9 bra DL_END;
@@ -2153,60 +2228,38 @@ internal static partial class PtxKernels
             add.u64 %rd12, %rd6, %rd10;
             mov.f32 %f2, {Zero};
             """);
-        if (int8)
-        {
+            if (int8)
+            {
+                b.AppendLine("""
+                    mul.wide.u32 %rd13, %r15, 4;
+                    add.u64 %rd13, %rd13, %rd14;
+                    ld.global.f32 %f7, [%rd13];
+                    mul.wide.u32 %rd13, %r15, 4;
+                    add.u64 %rd13, %rd13, %rd15;
+                    ld.global.f32 %f8, [%rd13];
+                    """);
+            }
+
+            for (int i = 0; i < 8; i++)
+            {
+                b.AppendLine(Load(i, "%rd11", "%f7", 'k'));
+            }
+
+            Score();
+            Weigh();
+            for (int i = 0; i < 8; i++)
+            {
+                b.AppendLine(Load(i, "%rd12", "%f8", 'v'));
+            }
+
+            Add();
             b.AppendLine("""
-                mul.wide.u32 %rd13, %r15, 4;
-                add.u64 %rd13, %rd13, %rd14;
-                ld.global.f32 %f7, [%rd13];
-                mul.wide.u32 %rd13, %r15, 4;
-                add.u64 %rd13, %rd13, %rd15;
-                ld.global.f32 %f8, [%rd13];
+                add.u32 %r15, %r15, %nwarps;
+                bra DL;
                 """);
-        }
-        for (int i = 0; i < 8; i++)
-        {
-            b.AppendLine(Load(i, "%rd11", "%f7", 'k'));
-        }
-
-        for (int i = 0; i < 8; i++)
-        {
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f2, %f{10 + i}, %kf{i}, %f2;");
-        }
-
-        foreach (int offset in new[] { 16, 8, 4, 2, 1 })
-        {
-            b.AppendLine(CultureInfo.InvariantCulture, $"shfl.sync.bfly.b32 %f3, %f2, {offset}, 31, 0xffffffff;");
-            b.AppendLine("add.f32 %f2, %f2, %f3;");
-        }
-
-        b.AppendLine($"""
-            mul.f32 %f2, %f2, %s_scale;
-            {SoftcapPtx("%f2", "%s_softcap", "%p0", "%f18")}
-            max.f32 %f4, %f20, %f2;
-            sub.f32 %f5, %f20, %f4;
-            mul.f32 %f5, %f5, {Log2E};
-            ex2.approx.ftz.f32 %f5, %f5;
-            sub.f32 %f6, %f2, %f4;
-            mul.f32 %f6, %f6, {Log2E};
-            ex2.approx.ftz.f32 %f6, %f6;
-            fma.rn.f32 %f21, %f21, %f5, %f6;
-            """);
-        for (int i = 0; i < 8; i++)
-        {
-            b.AppendLine(Load(i, "%rd12", "%f8", 'v'));
-        }
-
-        for (int i = 0; i < 8; i++)
-        {
-            b.AppendLine(CultureInfo.InvariantCulture, $"mul.f32 %f{22 + i}, %f{22 + i}, %f5;");
-            b.AppendLine(CultureInfo.InvariantCulture, $"@%p{1 + i} fma.rn.f32 %f{22 + i}, %f6, %vf{i}, %f{22 + i};");
         }
 
         b.AppendLine(CultureInfo.InvariantCulture, $"""
-            mov.f32 %f20, %f4;
-            add.u32 %r15, %r15, %nwarps;
-            bra DL;
             DL_END:
             mul.lo.u32 %r16, %warp, {Stride};
             add.u32 %r16, %r16, %spart;
@@ -2388,7 +2441,13 @@ internal static partial class PtxKernels
             bra FD;
             FD_END:
             """);
-        if (bf16 && rows)
+        if (code is not null)
+        {
+            RowBlock(sb, StoredEntry, ["q", "keys", "values", "pos", "y", "part", "counters"],
+                [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("u32", "dim"), ("f32", "scale"), ("u32", "words"), ("u32", "minchunk"), ("u32", "window"), ("f32", "softcap")],
+                b.ToString(), sharedFloats: RowThreads / 32 * (2 + DecodeMaxDim), maxThreads: RowThreads, registers: registers);
+        }
+        else if (bf16 && rows)
         {
             RowBlock(sb, "attention_rows_bf16", ["q", "keys", "values", "pos", "y", "part", "counters", "starts"],
                 [("u32", "rph"), ("u32", "steps"), ("u32", "cap"), ("u32", "dim"), ("f32", "scale"), ("u32", "words"), ("u32", "minchunk"), ("u32", "window"),

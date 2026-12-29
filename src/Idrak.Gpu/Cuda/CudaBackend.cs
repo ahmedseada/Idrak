@@ -176,9 +176,10 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     public override BackendCapabilities Capabilities { get; } = new()
     {
         FewRows = PtxKernels.GemvRows,
-        DecodeAttentionHeadDim = PtxKernels.DecodeMaxDim,
+        DecodeAttentionHeadDim = int.MaxValue,                             // past DecodeMaxDim the kernel made for wide heads (CudaBackend.WideAttention.cs)
         TiledAttentionHeadDim = PtxKernels.FlashMaxDim,
         SpanAttentionHeadDim = PtxKernels.FlashMaxDim,                     // set from the device's limits (SpanHeadDim) once they are read
+        StoresDecodedFormats = true,                                       // kernels made from any type's block program (CudaBackend.Stored.cs)
         IndexType = ElementType.Int32,                                      // indices, token ids and offsets (the int32 kernels)
         // From the kernels: every kernel reads and writes float32 values (a reduced precision
         // rounds operands inside the product's tiles, its storage stays float32), and sums in float32: the products,
@@ -1303,6 +1304,16 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
     // Row groups of GemvRows one few-row launch takes (grid y).
     private const int FewRowGroups = 2;
 
+    // Products the tensor cores take (MixedPrecision): those large enough to fill 128 × 128 tiles, and skinny ones with a
+    // side of 8-63 (a LoRA adapter's rank-16 products: x·A, g·Bᵀ, xᵀ·dt, u·B), which the float kernels ran at 1-3
+    // TFLOPS; with k split across blocks they read their wide operand about as fast as memory allows.
+    private static bool TensorCoreLarge(int m, int n, int k) => m >= 64 && n >= 64 && k >= 32;
+
+    // (Also a long k over a small output, such as the rank-16 gradient of a 128-wide key/value projection: 16 × 128 ×
+    // tokens, which the 16 × 16 float kernel ran at 0.1 TFLOPS with 8 blocks.)
+    private static bool TensorCoreSkinny(int m, int n, int k) => Math.Min(m, n) >= 8 && k >= 16
+        && (Math.Max(m, n) >= 256 && (long)m * n * k >= 1 << 24 || Math.Max(m, n) >= 64 && k >= 2048);
+
     public override void BatchedMatMulKernel(Storage a, Storage b, Storage c, int batch, int m, int n, int k, bool transA, bool transB, float beta)
     {
         if (m == 0 || n == 0 || batch == 0)
@@ -1348,14 +1359,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
             long tiles128 = (long)((m + 127) / 128) * ((n + 127) / 128) * batch;
             gemmTile = tiles128 >= Math.Max(1, _multiprocessors) ? 128 : 64;
         }
-        // bfloat16 tensor cores (MixedPrecision): products large enough to fill 128 × 128 tiles, and skinny ones with a
-        // side of 8-63 (a LoRA adapter's rank-16 products: x·A, g·Bᵀ, xᵀ·dt, u·B), which the float kernels ran at 1-3
-        // TFLOPS; with k split across blocks they read their wide operand about as fast as memory allows.
-        bool large = m >= 64 && n >= 64 && k >= 32;
-        // (Also a long k over a small output, such as the rank-16 gradient of a 128-wide key/value projection: 16 × 128 ×
-        // tokens, which the 16 × 16 float kernel ran at 0.1 TFLOPS with 8 blocks.)
-        bool skinny = batch == 1 && Math.Min(m, n) >= 8 && k >= 16
-            && (Math.Max(m, n) >= 256 && (long)m * n * k >= 1 << 24 || Math.Max(m, n) >= 64 && k >= 2048);
+        bool large = TensorCoreLarge(m, n, k), skinny = batch == 1 && TensorCoreSkinny(m, n, k);
         // Each precision on its own kernels: fp8 products on the fp8 kernels (large ones, where they loaded), bfloat16 on
         // the bfloat16 ones, float16 on the float16 ones (each line scaled by a power of two first: HalfShifts); a reduced
         // precision without a kernel here for the call runs float32, counted (ReducedPrecision), never another reduced
