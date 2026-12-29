@@ -2,11 +2,19 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the repository root.
 
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Idrak.Abstraction.Devices;
 using Idrak.Abstraction.Devices.Cpu;
+using Idrak.Abstraction.Diagnostics;
+using Idrak.Abstraction.Formats;
 using Idrak.Abstraction.Generation;
 using Idrak.Abstraction.Operations;
+using Idrak.Generation;
 using Idrak.Gpu.Vulkan;
+using Idrak.Layers;
+using Idrak.Models;
+using Idrak.Text;
+using Idrak.Text.Abstractions;
 
 // The Vulkan kernels made from element types' programs (VulkanBackend.Stored.cs): every way a product can run, forced, whatever
 // the device's measurement picks; values and scales a device that flushes subnormals would lose; lookup tables in the kernel
@@ -21,6 +29,7 @@ internal abstract partial class DesktopTests : Tests
         ("vulkan stored: attention over a cache kept in a type's blocks, tiled and decoding, with a window and a softcap, equals the float32 cache's", VulkanStoredAttention),
         ("vulkan stored: small tables bound, inside the kernel and where the device measured them faster give the same bits in products, gradients, lookups, expansions, experts and caches, and the same attention; the place is measured once", VulkanStoredTables),
         ("vulkan stored: a kernel an app registers for one element type runs in place of the generated one, for that type alone, until it is removed", VulkanStoredOwnKernel),
+        ("vulkan stored: a model whose weights and cache are kept as stored generates: its Q8_0 weights give the expanded model's loss, ids and log-probabilities, a cache of any described type those of the same cache expanded, to rounding, with nothing more on the host", VulkanStoredModel),
         ("vulkan stored: stored products, lookups and attention recorded in a graph replay with new inputs as they run directly", VulkanStoredGraph),
     ];
 
@@ -498,6 +507,113 @@ internal abstract partial class DesktopTests : Tests
         foreach (var storage in weights.Concat([x, y]))
         {
             storage.Release();
+        }
+    }
+
+    // A cache in the blocks of a type described both ways, as an app would add it: attended by the kernels made from the
+    // type's description, or (`expanded`) by the base's float32 products over the whole cache expanded.
+    private sealed class DescribedLayout(ElementType type, bool expanded) : KeyValueLayout, IRecordableLayout
+    {
+        public override string Name => type.Name + (expanded ? "-expanded" : "");
+
+        public override int RowWidth(int headDim) => type.RowWords(headDim);
+
+        public override void Write(Tensor keys, Tensor values, KeyValueCache cache, Tensor position)
+        {
+            foreach (var (from, to) in new[] { (keys, cache.Keys), (values, cache.Values) })
+            {
+                from.Backend.KeyValueWriteStored(from.Storage, to.Storage, position.Storage, from.Shape[0], from.Shape[1], to.Shape[1], cache.HeadDim, type);
+            }
+        }
+
+        public override Tensor Expand(KeyValueCache cache, bool keys)
+        {
+            var rows = keys ? cache.Keys : cache.Values;
+            var wide = Tensor.Empty([rows.Shape[0], rows.Shape[1], cache.HeadDim], rows.Device);
+            rows.Backend.KeyValueExpandStored(rows.Storage, wide.Storage, rows.Shape[0] * rows.Shape[1], cache.HeadDim, type);
+            return wide;
+        }
+
+        public override Tensor Attend(Tensor q, KeyValueCache cache, DecodingContext context, int steps, float scale, bool decoderKernels)
+        {
+            if (expanded)
+            {
+                return base.Attend(q, cache, context, steps, scale, decoderKernels);
+            }
+
+            var y = Tensor.Empty(q.Shape, q.Device);
+            q.Backend.AttentionStored(q.Storage, cache.Keys.Storage, cache.Values.Storage, context.PositionOf(cache).Storage, y.Storage, q.Shape[0], q.Shape[1], steps, cache.Keys.Shape[1],
+                cache.HeadDim, scale, tiled: steps >= 8, type);
+            return y;
+        }
+    }
+
+    private static void VulkanStoredModel(Device device)
+    {
+        if (device.Backend is not VulkanBackend { Capabilities.StoresDecodedFormats: true } backend)
+        {
+            return;
+        }
+
+        string cache = Path.Combine(Path.GetTempPath(), "ns-stored-model-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string folder = GgufModel.Prepare(TestData("gguf/tiny-qwen3-q8.gguf"), cache);
+            using var kept = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, KeepPacked = true });
+            using var expanded = PretrainedModel.Load(folder, new PretrainedOptions { Device = device, KeepPacked = false });
+            Check(kept.KeptWeights is { Kept: > 0, Expanded: 0 } && expanded.KeptWeights is { Kept: 0 }, $"{device}: {kept.KeptWeights}; {expanded.KeptWeights}");
+            const string Prompt = "the answer is in the thin rain, and then another answer";
+            int[] ids = [.. kept.Tokenizer!.Encode(Prompt)];
+            TrainingSequence[] probe = [new TrainingSequence(ids, [.. ids.Select(_ => true)])];
+            float lossKept = FineTuner.Evaluate(kept, probe), lossExpanded = FineTuner.Evaluate(expanded, probe);
+            Check(MathF.Abs(lossKept - lossExpanded) <= 1e-5f * MathF.Abs(lossExpanded), $"{device}: loss {lossKept:g9} with the weights as stored, {lossExpanded:g9} expanded");
+
+            // Drawn from the whole distribution with one seed, so a difference shows in the log-probabilities (this untrained
+            // model's text is mostly undecodable) and soon in the ids. In float32: the model's own precision (bfloat16) is for
+            // the products of matrices, which the expanded cache is attended with and the attention kernels are not.
+            using var exact = MixedPrecision.Use(MatMulPrecision.Float32);
+            var options = new GenerationOptions { TopK = 0, TopP = 1f, Temperature = 1f, RepeatPenalty = 1f, NumPredict = 24, NumCtx = 96, Seed = 1, ReturnLogProbabilities = true };
+            (int[] Ids, float[] Logs, long Host) Reply(PretrainedModel model, IKeyValueLayout? layout)
+            {
+                long before = backend.HostCalls;
+                var tokens = new TextGenerator(model.Network, model.Tokenizer!, 96) { KeepCache = false, CacheLayout = layout }.Stream(Prompt, options).Last().Tokens!;
+                return (tokens.Reply, tokens.LogProbabilities!, backend.HostCalls - before);
+            }
+
+            // How far the log-probabilities of two replies are apart, infinitely when an id differs. Not their bits: each
+            // operation's are held by the tests above, but the kernels measured fastest differ from one shape to another and
+            // add in their own orders, so two float32 runs of this model are a unit in the last place apart too (5e-7; the
+            // expanded cache's products 1.5e-6). A coarser cache soon draws other ids.
+            static float Apart((int[] Ids, float[] Logs, long) a, (int[] Ids, float[] Logs, long) b) =>
+                a.Ids.SequenceEqual(b.Ids) ? a.Logs.Zip(b.Logs, (x, y) => MathF.Abs(x - y)).Max() : float.PositiveInfinity;
+            const float Rounding = 2e-5f;
+            var plain = Reply(expanded, null);
+            var stored = Reply(kept, null);
+            Check(plain.Ids.Distinct().Count() > 8, $"{device}: ids [{string.Join(", ", plain.Ids)}] tell runs apart");
+            Check(Apart(stored, plain) <= Rounding, $"{device}: ids [{string.Join(", ", stored.Ids)}] with the weights as stored, [{string.Join(", ", plain.Ids)}] expanded, log p {Apart(stored, plain):g3} apart");
+            Check(stored.Host <= plain.Host, $"{device}: {stored.Host} operations on the host with the weights as stored, {plain.Host} expanded");
+            var whole = new ElementType
+            {
+                Name = "made_up_whole", Summary = "a float32 described both ways", BlockBits = 32, IsFloat = true, IsSigned = true,
+                Decoder = BlockProgram.Create(1, 4, (b, i) => b.Single(0)),
+                Encoder = BlockProgram.CreateEncoder(1, 4, b => [b.Value(0).AsInt()]),
+            };
+            foreach (var type in new[] { whole, SmallTables(), TinyScaled() })
+            {
+                var (kernels, products) = (Reply(kept, new DescribedLayout(type, expanded: false)), Reply(kept, new DescribedLayout(type, expanded: true)));
+                Check(Apart(kernels, products) <= Rounding,
+                    $"{device}: ids [{string.Join(", ", kernels.Ids)}] over a cache of {type}, [{string.Join(", ", products.Ids)}] over it expanded, log p {Apart(kernels, products):g3} apart");
+                Check(kernels.Host <= plain.Host, $"{device}: {kernels.Host} operations on the host over a cache of {type}, {plain.Host} over a float32 one");
+                float apart = Apart(kernels, plain);
+                Check(type == whole ? apart <= Rounding : apart > 1e-3f, $"{device}: a cache of {type} gives a reply {apart:g3} apart from the float32 cache's");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, true);
+            }
         }
     }
 
