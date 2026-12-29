@@ -25,8 +25,8 @@
    "sha256": "b9fe0ff1fe9aa743b87bf55c9600b8b4d8efc32d14702babc02810874c442312"
   },
   "ddp/ddp.json": {
-   "bytes": 4981,
-   "sha256": "8396f78a1535898d0b8b06509b024f8af760f09cd3bb0e2fb9b36b1dd0f578f9"
+   "bytes": 4971,
+   "sha256": "3448be5f64d1d7cf31e4cd208b2830b1cb53b736be33d43023078dc61df92991"
   },
   "ddp/grads-step1.safetensors": {
    "bytes": 141952,
@@ -53,8 +53,8 @@
    "sha256": "f703138f6e407a8a73df417a5448cba2adeaa48d25ba01498080f4198e496b43"
   },
   "single/single.json": {
-   "bytes": 3251,
-   "sha256": "c294f59268d06ce7ea9f86ba4c671a3e710d27f3c31f6a2663590699eb9f7986"
+   "bytes": 3241,
+   "sha256": "a098d7cf15789c668ec054acbde010a4479b12b9e8ff3322cf50d45a0c2087cd"
   },
   "single/weights-step3.safetensors": {
    "bytes": 141952,

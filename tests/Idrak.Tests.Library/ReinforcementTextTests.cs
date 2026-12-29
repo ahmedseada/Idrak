@@ -200,7 +200,7 @@ internal abstract partial class Tests
 
         public int[] Row(int row) => [.. Steps.Values.Select(s => s[row].Id)];
 
-        public float[] Logs(int row) => [.. Steps.Values.Select(s => MathF.Log(s[row].Probability))];
+        public float[] Logs(int row) => [.. Steps.Values.Select(s => PortableMathF.Log(s[row].Probability))];   // the logarithm the generator records with
 
         public static Func<SamplerRequest, ITokenSampler> Into(List<IdRecordingSampler> made) => request =>
         {
