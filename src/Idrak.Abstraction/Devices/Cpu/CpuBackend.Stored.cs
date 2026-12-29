@@ -399,43 +399,122 @@ internal sealed partial class CpuBackend
     // Query rows a head up to which a cache is widened as it is read: each row's sums cost about what widening its keys does.
     private const int CachedRowsInPlace = 4;
 
-    // A cache of any type's blocks: each cached row widened by the type into a buffer of the thread's, then the float32
-    // cache's arithmetic (AttentionTiledRows: Dot, AddScaled).
+    // A cache of any type's blocks: some cached rows at a time widened by the type into a buffer of the thread's, then the
+    // float32 cache's arithmetic (AttentionTiledRows: Dot, AddScaled).
     private readonly struct TypedRows(float[] keys, float[] values, int capacity, int dim, float scale, ElementType type) : ICacheRows
     {
-        [ThreadStatic]
-        private static float[]? t_row;
+        private const int Together = 16;                                   // rows widened by one call, where they lie end to end
 
+        [ThreadStatic]
+        private static float[]? t_rows;
+
+        // The keys t_rows holds: rows t_first .. t_first + t_count of the cache, widened for the call t_call.
+        [ThreadStatic]
+        private static long t_call, t_first, t_count;
+
+        private static long s_calls;
+
+        private readonly long _call = Interlocked.Increment(ref s_calls);
         private readonly int _words = type.RowWords(dim), _padded = type.RowValues(dim), _unit = type.RowValues(1);
+        private readonly bool _joined = type.RowValues(dim) == dim && type.ByteCount(dim) == 4L * type.RowWords(dim);
 
         public int ElementBytes => Math.Max(1, (type.BlockBits + 8 * type.BlockSize - 1) / (8 * type.BlockSize));
 
-        public float Score(ReadOnlySpan<float> query, int head, int position) => Dot(query, Widened(keys, head, position, 0, dim)) * scale;
+        public float Score(ReadOnlySpan<float> query, int head, int position)
+        {
+            long slot = (long)head * capacity + position;
+            if (!_joined)
+            {
+                return Dot(query, Widened(keys, slot, 0, dim)) * scale;
+            }
+
+            if (t_call != _call || slot < t_first || slot >= t_first + t_count)
+            {
+                (t_call, t_first, t_count) = (_call, slot, Math.Min(Together, capacity - position));
+                Several(keys, slot, (int)t_count);
+            }
+
+            return Dot(query, t_rows.AsSpan((int)(slot - t_first) * dim, dim)) * scale;
+        }
 
         public float Weight(float term, float sum, int head, int position) => term / sum;
 
         public void Accumulate(ReadOnlySpan<float> weights, int head, int begin, int from, Span<float> output)
         {
             output.Clear();
-            for (int c = 0; c < weights.Length; c++)
+            long slot = (long)head * capacity + begin;
+            t_call = 0;                                                    // the buffer is the values' now
+            if (!_joined || 2 * output.Length < dim)
             {
-                AddScaled(output, Widened(values, head, begin + c, from, output.Length), weights[c]);
+                for (int c = 0; c < weights.Length; c++)
+                {
+                    AddScaled(output, Widened(values, slot + c, from, output.Length), weights[c]);
+                }
+
+                return;
+            }
+
+            for (int c = 0; c < weights.Length; c += Together)
+            {
+                int count = Math.Min(Together, weights.Length - c);
+                AddRows(output, Several(values, slot + c, count).AsSpan(from), dim, weights.Slice(c, count));
             }
         }
 
-        // Values from .. from + count of a cached row: the whole blocks holding them widened.
-        private ReadOnlySpan<float> Widened(float[] cache, int head, int position, int from, int count)
+        // `count` cached rows from `slot`, which lie end to end, widened into the thread's buffer.
+        private float[] Several(float[] cache, long slot, int count)
         {
-            var row = t_row;
-            if (row is null || row.Length < _padded)
-            {
-                t_row = row = new float[_padded];
-            }
+            var rows = Buffer();
+            type.Decode(MemoryMarshal.AsBytes(cache.AsSpan(checked((int)(slot * _words)), count * _words)), rows.AsSpan(0, count * dim));
+            return rows;
+        }
 
+        // Values from .. from + count of a cached row: the whole blocks holding them widened.
+        private ReadOnlySpan<float> Widened(float[] cache, long slot, int from, int count)
+        {
+            var row = Buffer();
             int first = from / _unit * _unit, end = Math.Min(_padded, (from + count + _unit - 1) / _unit * _unit);
-            var bytes = MemoryMarshal.AsBytes(cache.AsSpan(checked((int)(((long)head * capacity + position) * _words)), _words));
+            var bytes = MemoryMarshal.AsBytes(cache.AsSpan(checked((int)(slot * _words)), _words));
             type.Decode(bytes[(int)type.ByteCount(first)..], row.AsSpan(0, end - first));
             return row.AsSpan(from - first, count);
+        }
+
+        private float[] Buffer()
+        {
+            var rows = t_rows;
+            int length = _joined ? Together * dim : _padded;
+            return rows is not null && rows.Length >= length ? rows : t_rows = new float[length];
+        }
+
+        // output[j] += Σ_c weights[c] · rows[c · stride + j], the positions in order: AddScaled for each, with the sums kept in
+        // registers across them.
+        private static void AddRows(Span<float> output, ReadOnlySpan<float> rows, int stride, ReadOnlySpan<float> weights)
+        {
+            int w = System.Numerics.Vector<float>.Count, j = 0;
+            for (; j <= output.Length - 4 * w; j += 4 * w)
+            {
+                var to = output.Slice(j, 4 * w);
+                System.Numerics.Vector<float> a0 = new(to), a1 = new(to[w..]), a2 = new(to[(2 * w)..]), a3 = new(to[(3 * w)..]);
+                for (int c = 0; c < weights.Length; c++)
+                {
+                    var s = new System.Numerics.Vector<float>(weights[c]);
+                    var row = rows.Slice(c * stride + j, 4 * w);
+                    a0 = new System.Numerics.Vector<float>(row) * s + a0;
+                    a1 = new System.Numerics.Vector<float>(row[w..]) * s + a1;
+                    a2 = new System.Numerics.Vector<float>(row[(2 * w)..]) * s + a2;
+                    a3 = new System.Numerics.Vector<float>(row[(3 * w)..]) * s + a3;
+                }
+
+                a0.CopyTo(to);
+                a1.CopyTo(to[w..]);
+                a2.CopyTo(to[(2 * w)..]);
+                a3.CopyTo(to[(3 * w)..]);
+            }
+
+            for (int c = 0; c < weights.Length && j < output.Length; c++)
+            {
+                AddScaled(output[j..], rows.Slice(c * stride + j, output.Length - j), weights[c]);
+            }
         }
     }
 

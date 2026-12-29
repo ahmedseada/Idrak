@@ -91,25 +91,34 @@ internal sealed unsafe class BlockCompiler
         if (left > 0)
         {
             // Fewer blocks than a group: decoded from a copy, so nothing past them is read or written.
-            byte[] bytes = ArrayPool<byte>.Shared.Rent(_bytes);
-            float[] values = ArrayPool<float>.Shared.Rent(_values);
+            byte[]? rentedBytes = _bytes <= 512 ? null : ArrayPool<byte>.Shared.Rent(_bytes);
+            float[]? rentedValues = _values <= 512 ? null : ArrayPool<float>.Shared.Rent(_values);
+            Span<byte> bytes = rentedBytes ?? stackalloc byte[512];
+            Span<float> values = rentedValues ?? stackalloc float[512];
             try
             {
                 int stored = left / _program.BlockValues * _program.BlockBytes;
                 source.Slice(groups * _bytes, stored).CopyTo(bytes);
-                bytes.AsSpan(stored, _bytes - stored).Clear();
+                bytes[stored.._bytes].Clear();
                 fixed (byte* s = bytes)
                 fixed (float* d = values)
                 {
                     Run(s, d, 1);
                 }
 
-                values.AsSpan(0, left).CopyTo(destination[done..]);
+                values[..left].CopyTo(destination[done..]);
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(bytes);
-                ArrayPool<float>.Shared.Return(values);
+                if (rentedBytes is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(rentedBytes);
+                }
+
+                if (rentedValues is not null)
+                {
+                    ArrayPool<float>.Shared.Return(rentedValues);
+                }
             }
         }
 
