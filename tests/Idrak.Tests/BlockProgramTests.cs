@@ -296,6 +296,13 @@ internal abstract partial class DesktopTests : Tests
         var table = new BlockTable(Enumerable.Range(0, 300).Select(i => i * 0.5f - 7f).ToArray());
         BlockProgram[] odd =
         [
+            // 5-bit codes across bytes, the second byte's place kept inside the block (positions chosen by Min).
+            BlockProgram.Create(32, 22, (b, i) =>
+            {
+                var bit = i * 5;
+                var at = (bit >> 3) + 2;
+                return b.Half(0) * ((((b.Byte(at) | (b.Byte(b.Min(at + 1, b.Int(21))) << 8)) >> (bit & 7)) & 31) - 16).ToFloat();
+            }),
             BlockProgram.Create(3, 7, (b, i) => b.Single(0) * b.Byte(i + 4).ToFloat()),                                             // no whole vector a block
             BlockProgram.Create(8, 7, (b, i) => (((b.UInt16(4) | (b.Byte(6) << 16)) >> (i * 3)) & 7).ToFloat() * b.Half(0)),
             BlockProgram.Create(5, 9, (b, i) => b.Table(table, b.Byte(i) + (b.Byte(8) & 31))),                                       // a table that holds every index

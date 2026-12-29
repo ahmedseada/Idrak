@@ -194,6 +194,11 @@ internal sealed class BlockCode
                 {
                     return c;
                 }
+
+                if (x is not null && y is not null && z is not null)
+                {
+                    return Constant([.. x.Select((v, i) => v != 0 ? y[i] : z[i])]);   // a position kept inside the block (Min, Max)
+                }
             }
             else if (x is not null && (b < 0 || y is not null))
             {
