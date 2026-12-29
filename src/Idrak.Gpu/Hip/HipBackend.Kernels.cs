@@ -48,7 +48,7 @@ internal sealed unsafe partial class HipBackend
         private GCHandle _image;
 
         internal GcnKernelSet(HipBackend backend, IntPtr module, GCHandle image, Dictionary<string, GcnFunction> functions, GcnIsaVersion target, int format,
-            int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, string refused)
+            int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, TimeSpan runtime, string refused)
         {
             _backend = backend;
             _module = module;
@@ -60,6 +60,7 @@ internal sealed unsafe partial class HipBackend
             FromCache = fromCache;
             Assembly = assembly;
             Duration = duration;
+            Runtime = runtime;
             Refused = refused;
         }
 
@@ -83,6 +84,9 @@ internal sealed unsafe partial class HipBackend
 
         /// <summary>The whole load: the cache read or the assembly, the metadata read, the runtime's load and the lookups.</summary>
         public TimeSpan Duration { get; }
+
+        /// <summary>The part of <see cref="Duration"/> spent in the HIP runtime: its load and its lookups.</summary>
+        public TimeSpan Runtime { get; }
 
         /// <summary>The formats the runtime refused before this one, with its errors; empty when the first one loaded.</summary>
         public string Refused { get; }
@@ -262,14 +266,14 @@ internal sealed unsafe partial class HipBackend
 
                 string? problem = Layouts(image, all, out var layouts);
                 string? error = null;
-                if (problem is null && TryLoadSet(image, layouts, isa, format, out var module, out var pinned, out var functions, out error))
+                if (problem is null && TryLoadSet(image, layouts, isa, format, out var module, out var pinned, out var functions, out error, out var runtime))
                 {
                     if (!cached)
                     {
                         cache.Store(key, reported, image);
                     }
 
-                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), refused.ToString());
+                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
                 }
 
                 if (cached)
@@ -334,8 +338,9 @@ internal sealed unsafe partial class HipBackend
 
     // The runtime's load of one code object and the lookup of each function; false with the runtime's error.
     private bool TryLoadSet(byte[] image, Dictionary<string, GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
-        out Dictionary<string, GcnFunction> functions, out string? error)
+        out Dictionary<string, GcnFunction> functions, out string? error, out TimeSpan runtime)
     {
+        long start = Stopwatch.GetTimestamp();
         functions = new Dictionary<string, GcnFunction>(layouts.Count, StringComparer.Ordinal);
         pinned = GCHandle.Alloc(image, GCHandleType.Pinned);
         IntPtr loaded = IntPtr.Zero;
@@ -367,6 +372,7 @@ internal sealed unsafe partial class HipBackend
             }
         }
 
+        runtime = Stopwatch.GetElapsedTime(start);
         if (error is null)
         {
             return true;

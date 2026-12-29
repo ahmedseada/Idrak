@@ -86,14 +86,44 @@ internal sealed unsafe partial class HipBackend : IGcnStoredHost
         return P(storage);
     }
 
-    object? IGcnStoredHost.Load(GcnKernelSource kernel, out char exhausted)
+    // What the stored kernels keep between starts, beside their code objects (nothing where those are not kept).
+    private HipKeptAnswers Answers
     {
-        exhausted = default;
+        get
+        {
+            if (Volatile.Read(ref _answers) is { } made)
+            {
+                return made;
+            }
+
+            string? scope = TargetUnavailable(Name, DeviceLimits.Architecture, out var isa, out _) is null ? HipKeptAnswers.ScopeOf(isa.ToString(), CachedDevice, CachedVersions) : null;
+            var answers = new HipKeptAnswers(HipKernelCache.FromEnvironment().Folder, DeviceLimits.Architecture, scope);
+            return Interlocked.CompareExchange(ref _answers, answers, null) ?? answers;
+        }
+    }
+
+    private HipKeptAnswers? _answers;
+
+    string? IGcnStoredHost.Recall(string key) => Answers.Recall(key);
+
+    void IGcnStoredHost.Remember(string key, string answer) => Answers.Remember(key, answer);
+
+    object? IGcnStoredHost.LoadKept(string kept)
+    {
+        lock (_pluginLock)
+        {
+            return LoadKeptPlugin(kept, HipKernelCache.FromEnvironment());
+        }
+    }
+
+    object? IGcnStoredHost.Load(GcnKernelSource kernel, out char exhausted, out string? kept)
+    {
+        (exhausted, kept) = (default, null);
         try
         {
             lock (_pluginLock)
             {
-                return LoadPlugin(new GcnKernel(Encoding.UTF8.GetString(kernel.Text), kernel.Name), HipKernelCache.FromEnvironment(), mayExceedRegisters: true);
+                return LoadPlugin(new GcnKernel(Encoding.UTF8.GetString(kernel.Text), kernel.Name), HipKernelCache.FromEnvironment(), mayExceedRegisters: true, out kept);
             }
         }
         catch (GcnAllocationException e)

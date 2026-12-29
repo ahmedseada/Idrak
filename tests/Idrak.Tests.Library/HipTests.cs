@@ -22,7 +22,7 @@ internal abstract partial class Tests
         ("hip devices: named hip:N, parsed like the others, listed in --list-devices (with the reason when there are none)", HipDeviceNames),
         ("hip limits: the block size and the limits' plausibility come from what the device reports", HipBlockSize),
         ("hip architecture: the target string is read from the device properties by content; runtime versions read as major.minor.patch", HipArchitecture),
-        ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
+        ("hip kernel cache: the key changes with every input (a kernel set's with any kernel's text, the target, the device, the format and the versions); a stored code object comes back; answers kept beside them come back for their own build, target, device and versions, a spoiled line left out; IDRAK_HIP_KERNEL_CACHE moves or disables it", HipKernelCacheKeys),
         ("hip kernels: GcnKernels.All (fill_f32, the element-wise, row, product, attention, shape, decoding, training, convolution, CTC, recurrent, parity and routing kernels) assembles into one code object for gfx900, gfx906, gfx908 and gfx90c (formats 5 and 4), whose metadata, read back by the library, declares every kernel once with the arguments, kernel argument bytes and block it was written with; malformed objects are refused", HipKernelSet),
         ("hip kernels: IDRAK_HIP_KERNELS=0 turns the kernels off with that reason; a target Idrak does not read or no family handles gives a reason naming it (not registered); every kernel has its profile cost; IDRAK_HIP_ATTENTION_SPLIT and attention's splits; IDRAK_HIP_GEMV_SPLITS and the k splits of the packed few-row products; the element-wise grid's blocks per compute unit come from IDRAK_HIP_POINTWISE_BLOCKS; IDRAK_HIP_FINISH chooses the last block's finish or a second launch; IDRAK_HIP_ATTENTION_ROWS and the device's LDS the tiled attention's rows a block", HipKernelSettings),
         ("hip measured choices: the packed few-row products' candidates (each depth with each k split count and the formula's; a setting leaves only its value); a made-up timer's clear winner is kept and a gain within the margin keeps the default; choices kept per device, driver and build in tuning/hip/, read back only for that identity and only when still a candidate; rank 0's choices taken but never written; HipMeasuredChoices registered for HIP backends alone", HipMeasuredChoicesWithoutDevice),
@@ -313,6 +313,40 @@ internal abstract partial class Tests
             cache.Delete(key, "gfx90a:sramecc+:xnack-");
             Check(cache.Load(key, "gfx90a:sramecc+:xnack-") is null, "a refused code object is forgotten");
             Check(new HipKernelCache(null).PathOf(key, "gfx1100") is null && new HipKernelCache(null).Load(key, "gfx1100") is null, "no folder: nothing kept");
+
+            // The answers beside them: a later start's, another device's, and none without a folder or a build.
+            const string Target = "gfx90a:sramecc+:xnack-";
+            string? scope = HipKeptAnswers.ScopeOf(Target, "device", "runtime 1");
+            HipKeptAnswers Start() => new(folder, Target, scope);
+            var first = Start();
+            first.Remember("one", "5 0123 kernel");
+            first.Remember("two", "refused v");
+            Check(scope is not null && first.Recall("one") == "5 0123 kernel" && first.Recall("three") is null, "an answer comes back in the same start");
+            string file = first.File!;
+            Check(Path.GetDirectoryName(file) == folder && Start().Recall("one") == "5 0123 kernel" && Start().Recall("two") == "refused v", "and in a later one");
+            Check(new HipKeptAnswers(folder, Target, HipKeptAnswers.ScopeOf(Target, "device 2", "runtime 1")).Recall("one") is null
+                  && new HipKeptAnswers(folder, Target, HipKeptAnswers.ScopeOf(Target, "device", "runtime 2")).Recall("one") is null
+                  && new HipKeptAnswers(folder, Target, HipKeptAnswers.ScopeOf("gfx90a", "device", "runtime 1")).Recall("one") is null, "another device, driver or target has its own");
+            foreach (var none in (HipKeptAnswers[])[new(null, Target, scope), new(folder, Target, null)])
+            {
+                none.Remember("one", "x");
+                Check(none.File is null && none.Recall("one") is null, "no folder, or a build that cannot be told: nothing kept");
+            }
+
+            // Another process's answers join; a changed line and one cut short are left out, and the next one is whole.
+            var (left, right) = (Start(), Start());
+            left.Remember("left", "1");
+            right.Remember("right", "2");
+            left.Remember("two", "none");
+            Check(Start() is var both && both.Recall("left") == "1" && both.Recall("right") == "2" && both.Recall("two") == "none" && both.Recall("one") == "5 0123 kernel",
+                "two processes keep theirs in one file, the later answer counting");
+            string text = File.ReadAllText(file).Replace("5 0123 kernel", "5 0124 kernel", StringComparison.Ordinal);
+            File.WriteAllText(file, text + text.TrimEnd()[^60..^1]);
+            var spoiled = Start();
+            Check(spoiled.Recall("one") is null && spoiled.Recall("left") == "1", "a line that does not match its hash is left out");
+            spoiled.Remember("one", "again");
+            Check(Start().Recall("one") == "again" && Start().Recall("right") == "2", "an answer after a line cut short is whole");
+            Throws<ArgumentException>(() => spoiled.Remember("one", "a\nb"));
         }
         finally
         {
