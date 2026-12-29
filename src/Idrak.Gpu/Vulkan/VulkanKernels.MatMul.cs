@@ -474,7 +474,7 @@ internal static partial class VulkanKernels
     // The IEEE half bits of v (as uint in the low half), as the CPU's (Half) gives them, in integer arithmetic only (no
     // device conversion, so no rounding mode or denormal setting of the driver): to nearest, ties to even, subnormal
     // halves kept, from 65520 on an infinity, below 2^-25 a zero (signed); a NaN sign | 0x7E00 | its payload's top ten bits.
-    private static Val RoundFloat16(KernelBuilder k, Val v)
+    internal static Val RoundFloat16(KernelBuilder k, Val v)
     {
         var u = v.AsUInt();
         var sign = (u >> 16) & k.UInt(0x8000u);

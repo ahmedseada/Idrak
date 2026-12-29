@@ -28,7 +28,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
     // The kernel `name` built for workgroups of `width`, its reductions finished in subgroups or not (the tuned operations
     // try narrower widths than the device's, and both reductions: the same bits, measured for speed).
     private VulkanKernel KernelAt(string name, int width, bool subgroups) =>
-        Kernels.GetOrAdd((name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0), static key =>
+        GeneratedAt(name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0) ?? Kernels.GetOrAdd((name, width, subgroups && Limits.SubgroupReductions ? Math.Min(width, Limits.Butterfly) : 0), static key =>
         {
             var k = VulkanKernels.Get(key.Name, key.Width, key.Butterfly);
             return new VulkanKernel(k.Words, k.Bindings, k.PushBytes, k.Name, k.Writes);
@@ -860,8 +860,7 @@ internal sealed partial class VulkanBackend : IKernelAvailability
 
         // Formula: the device's width, register-blocked when every side is at least half its block, else small (an
         // invocation per output wastes nothing on partial blocks). Measured: every candidate (MatCandidates).
-        int blocked = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
-        int fallback = WithWidth(Width, MatFits(blocked, m, n) && Math.Min(m, Math.Min(n, k)) >= blocked / 2 ? MatBlocked : MatSmall);
+        int fallback = MatFormula(m, n, k);
         Span<byte> bytes = stackalloc byte[28];
         var push = new Push(bytes).I(batch).I(m).I(n).I(k).B(transA).B(transB).F(beta).Bytes;
         int chosen;
@@ -885,6 +884,13 @@ internal sealed partial class VulkanBackend : IKernelAvailability
         }
 
         RunMatMul(chosen, a, b, c, batch, m, n, push);
+    }
+
+    // The formula's choice of a float32 product.
+    private int MatFormula(int m, int n, int k)
+    {
+        int blocked = VulkanKernels.MatPer * VulkanKernels.MatSide(Width);
+        return WithWidth(Width, MatFits(blocked, m, n) && Math.Min(m, Math.Min(n, k)) >= blocked / 2 ? MatBlocked : MatSmall);
     }
 
     // Measures a float32 product's candidates (MatCandidates) on a scratch output. Kept apart from the operation so its

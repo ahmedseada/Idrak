@@ -233,6 +233,44 @@ internal static partial class VulkanKernels
         Float,
         BFloat16,
         Int8,
+
+        /// <summary>A type's blocks, decoded by its programs (<see cref="StoredCache"/>).</summary>
+        Stored,
+    }
+
+    /// <summary>
+    /// A cache kept in a type's blocks, as the attention kernels read it: each row whole blocks from a whole word.
+    /// </summary>
+    /// <param name="Lanes">The program that reads a key's dimensions several at a time.</param>
+    /// <param name="Single">The program that reads one dimension of a value.</param>
+    /// <param name="UnitValues">The fewest values that take whole blocks on whole bytes, and</param>
+    /// <param name="UnitBytes">their bytes: a row holds as many of these as its dimensions need.</param>
+    /// <param name="Inline">The largest table kept inside the kernel, in entries.</param>
+    /// <param name="Declare">Whether the kernel declares that its floats keep subnormals and round to nearest (KernelBuilder.KeepFloats).</param>
+    /// <param name="Flushes">Whether the device flushes subnormals.</param>
+    internal sealed record StoredCache(BlockProgram Lanes, BlockProgram Single, int UnitValues, int UnitBytes, int Inline, bool Declare, bool Flushes)
+    {
+        /// <summary>What the kernels' tables storage holds (empty: they bind none), after the values.</summary>
+        public int[] Tables() => BlockTables.Stored(Inline, Lanes, Single);
+
+        /// <summary>The bytes (whole words) a row of <paramref name="dim"/> dimensions takes, unsigned.</summary>
+        internal Val RowBytes(KernelBuilder k, Val dim) =>
+            ((((dim + (UnitValues - 1)) / UnitValues * UnitBytes + 3) >> 2) << 2).AsUInt();
+    }
+
+    // Decoding attention and tiled attention over a cache of a type's blocks.
+    internal static SpirvKernel StoredAttention(string name, StoredCache cache, bool tiled, int width, int butterfly)
+    {
+        var (savedWidth, savedButterfly) = (t_width, KernelBuilder.t_butterfly);
+        (t_width, KernelBuilder.t_butterfly) = (width, butterfly);
+        try
+        {
+            return tiled ? TiledAttention(name, logSumExp: false, stored: cache) : Attention(name, CacheFormat.Stored, stored: cache);
+        }
+        finally
+        {
+            (t_width, KernelBuilder.t_butterfly) = (savedWidth, savedButterfly);
+        }
     }
 
     // `value`'s low `bits` bits in reverse order (0 for no bits).
@@ -285,13 +323,17 @@ internal static partial class VulkanKernels
     //   with scores and weights (each level writes, then after a barrier reads, then a barrier);
     //   totals[W]: a block's total by its part's first invocation, read by the part after the tile's last barrier and
     //   written again only after the next tile's barriers.
-    private static SpirvKernel Attention(string name, CacheFormat format, bool rows = false)
+    //
+    // Over a cache of a type's blocks (`stored`), a key's dimensions come a program's lanes at a time and a value's one by one,
+    // decoded where they are read; the type's large tables are a binding after the values.
+    private static SpirvKernel Attention(string name, CacheFormat format, bool rows = false, StoredCache? stored = null)
     {
         int lanes = Block, dimsPerLane = Math.Max(1, AttentionMaxDim / lanes), widthBits = System.Numerics.BitOperations.Log2((uint)lanes);
         int staged = dimsPerLane * lanes;
         var k = new KernelBuilder(name, lanes);
         var (q, keys, values) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"));
         var (keyScales, valueScales) = format == CacheFormat.Int8 ? (k.Buffer("keyScales"), k.Buffer("valueScales")) : (null, null);
+        var tables = stored is null ? null : new BlockTables(k, stored.Inline, stored.Lanes, stored.Single);
         var starts = rows ? k.Buffer("starts") : null;
         var (position, y) = (k.Buffer("position"), k.Buffer("y"));
         var (heads, rowsPerHead, steps, capacity, dim) = (k.PushInt("heads"), k.PushInt("rowsPerHead"), k.PushInt("steps"), k.PushInt("capacity"), k.PushInt("dim"));
@@ -314,6 +356,18 @@ internal static partial class VulkanKernels
             CacheFormat.Int8 => (dim + 3) / 4,
             _ => dim,
         };
+        StoredRows? keyRows = null, valueRows = null;
+        if (stored is not null)
+        {
+            if (stored.Declare)
+            {
+                k.KeepFloats();
+            }
+
+            var rowBytes = stored.RowBytes(k, dim);
+            keyRows = new StoredRows(k, stored.Lanes, keys, tables!, rowBytes, stored.Flushes);
+            valueRows = new StoredRows(k, stored.Single, values, tables!, rowBytes, stored.Flushes);
+        }
 
         // Blocks of B = 2^blockBits positions; parts of 2^laneBits invocations.
         var blockBits = k.Select(dim > 1, k.FindMsb(dim - 1) + 1, k.Int(0));
@@ -331,6 +385,7 @@ internal static partial class VulkanKernels
         {
             CacheFormat.BFloat16 => BFloat16At(k, cache, slot * words + (dd >> 1), dd),
             CacheFormat.Int8 => Int8At(k, cache, slot * words, dd),
+            CacheFormat.Stored => valueRows!.Factors(slot, slot, dd)[0],       // a weight multiplies many of a row
             _ => cache[slot * dim + dd],
         };
 
@@ -340,6 +395,22 @@ internal static partial class VulkanKernels
         Val Score(Val slot)
         {
             var dot = k.Local(0f);
+            if (keyRows is not null)
+            {
+                // Lanes past dim (the last step's) meet the zeros query[] holds there.
+                keyRows.Each(slot, slot, dim, wholeBlocks: false, (at, key) =>
+                {
+                    var sum = dot.V;
+                    for (int i = 0; i < key.Length; i++)
+                    {
+                        sum = k.Fma(query[at + i], key[i], sum);
+                    }
+
+                    dot.V = sum;
+                });
+                return Capped(k, dot.V * scale, softcap);
+            }
+
             var rowStart = slot * words;
             void Word(Val w, Val bits)
             {
@@ -463,31 +534,24 @@ internal static partial class VulkanKernels
                 k.Barrier();
 
                 // 4. The block's weighted values, position by position from +0, and its total (by the part's first
-                // invocation along its first dimension, given to the part through workgroup memory).
+                // invocation, given to the part through workgroup memory). The total has a loop of its own: when that
+                // invocation read its values in a branch of its own, beside the others' same loop, NVIDIA's compiler made one
+                // of the two at some widths and gave every dimension the first one's values.
                 var row0 = part.ShiftLeft(blockBits);
-                var leader = d.Eq(0);
                 for (int jj = 0; jj < dimsPerLane; jj++)
                 {
                     var (sum, dj) = (k.Local(0f), d + jj * lanes);
-                    if (jj == 0)
-                    {
-                        var tally = k.Local(0f);
-                        k.If(leader, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj), (w, v) =>
-                        {
-                            sum.V = k.Fma(weights[row0 + w], v, sum.V);
-                            tally.V = k.AddRounded(tally.V, exps[row0 + w]);
-                        }), () => k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V))));
-                        k.If(leader, () => totals[part] = tally.V);
-                    }
-                    else
-                    {
-                        k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
-                            (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
-                    }
-
+                    k.If(dj < dim, () => Unrolled(k, used, 4, w => At(values, first + begin + w, dj),
+                        (w, v) => sum.V = k.Fma(weights[row0 + w], v, sum.V)));
                     acc[jj].V = sum.V;
                 }
+
+                k.If(d.Eq(0), () =>
+                {
+                    var tally = k.Local(0f);
+                    Unrolled(k, used, 4, w => exps[row0 + w], (_, e) => tally.V = k.AddRounded(tally.V, e));
+                    totals[part] = tally.V;
+                });
 
                 k.Barrier();                                                  // scores, weights and totals read after this
                 blockTotal.V = totals[part];

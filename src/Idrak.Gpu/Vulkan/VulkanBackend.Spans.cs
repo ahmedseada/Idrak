@@ -23,7 +23,7 @@ internal sealed partial class VulkanBackend : IMemoryReport
         int kvHeads, int headsPerTable, int rows, int keyRows, int dim, float scale, AttentionVariant variant)
     {
         if (dim <= 0 || dim > VulkanKernels.AttentionMaxDim || kvHeads <= 0 || headsPerTable <= 0 || !Fit(q, keys, values, starts, ends, y)
-            || logSumExp is not null && !Fit(logSumExp) || origins is not null && !Fit(origins))
+            || logSumExp is not null && !Fit(logSumExp) || origins is not null && !Fit(origins) || !Bindable("attention_spans_lse"))
         {
             base.AttentionSpansKernel(q, keys, values, starts, ends, y, logSumExp, heads, kvHeads, headsPerTable, rows, keyRows, dim, scale, variant);
             return;
@@ -84,6 +84,11 @@ internal sealed partial class VulkanBackend : IMemoryReport
 
     /// <summary>Whether the gradient of AttentionSpans runs on this device's kernels (the kernels are on and the device binds their storages; tests).</summary>
     internal bool SpanGradientOnDevice => !KernelsOff && Bindable("attention_spans_backward_dq") && Bindable("attention_spans_backward_dkv");
+
+    // The largest head size the kernels take, forward and backward: none where the device cannot bind their storages (the
+    // callers then compose the attention on the device).
+    private int SpanHeadDim => Bindable("attention_spans_lse") && Bindable("attention_spans_backward_dq") && Bindable("attention_spans_backward_dkv")
+        ? VulkanKernels.AttentionMaxDim : 0;
 
     // Δ = dOutput · output per row, then the queries' pass and the keys' pass, at the width measured for the shape (the
     // device's own until measured), as the forward's.
@@ -215,18 +220,40 @@ internal sealed partial class VulkanBackend : IMemoryReport
                     }
                 }
 
-                // One untimed run of each (pipelines, the choices each path needs itself), then one timed run of each: a
-                // path twice as fast as the other is kept at once. Tune's rounds settle closer calls, but keep the
-                // default without measuring where a run is too slow for its budget (a software driver at thousands of
-                // rows), which is where a clear winner matters most.
-                Run(0);
-                Run(1);
+                if (Open(key))
+                {
+                    chosen = Tune(key, [0, 1], 0, Run);                    // a close call, still being measured
+                    return;
+                }
+
+                // One untimed run of each (pipelines; the choices each path needs itself come first, however many calls they
+                // take), then one timed run of each, the slower path's twice (another program's burst slows a run): a path
+                // twice as fast as the other is kept at once. Tune's rounds settle closer calls, but cannot compare within its
+                // budget where a run is slow (a software driver at thousands of rows), which is where a clear winner matters
+                // most.
+                if (!Settle(() =>
+                {
+                    Run(0);
+                    Run(1);
+                }))
+                {
+                    return;
+                }
+
                 double spans, composed;
                 t_timing = true;
                 try
                 {
                     spans = TimeRuns(0, 1, Run);
                     composed = TimeRuns(1, 1, Run);
+                    if (composed * 2 < spans)
+                    {
+                        spans = Math.Min(spans, TimeRuns(0, 1, Run));
+                    }
+                    else if (spans * 2 < composed)
+                    {
+                        composed = Math.Min(composed, TimeRuns(1, 1, Run));
+                    }
                 }
                 finally
                 {

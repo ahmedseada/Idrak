@@ -25,14 +25,20 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     // Whether both formats' kernels bind on this device (their storages within maxPerStageDescriptorStorageBuffers).
     private bool RowsBindable => Bindable(RowsDecodeKernels[0]) && Bindable(RowsDecodeKernels[1]) && Bindable(RowsTiledKernels[0]) && Bindable(RowsTiledKernels[1]);
 
-    // Both kernels take every head size up to AttentionMaxDim, a sliding window and soft-capped scores.
-    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) =>
-        dim > 0 && dim <= VulkanKernels.AttentionMaxDim && !KernelsOff && RowsBindable;
+    // Both kernels take every head size up to AttentionMaxDim, a sliding window and soft-capped scores; a call past it is refused.
+    bool IRowAttentionBackend.SupportsRows(int dim, AttentionVariant variant) => RowsHeads(dim);
+
+    private bool RowsHeads(int dim) => dim > 0 && dim <= VulkanKernels.AttentionMaxDim && !KernelsOff && RowsBindable;
 
     bool IRowAttentionBackend.AttentionRows(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        if (!RowsFit(dim, steps, headsPerRow, q, keys, values, position, y, starts))
+        if (!RowsHeads(dim))
+        {
+            return false;
+        }
+
+        if (!RowsFit(steps, headsPerRow, q, keys, values, position, y, starts))
         {
             return AttentionRowsOnHost(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
         }
@@ -44,7 +50,12 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
     bool IRowAttentionBackend.AttentionRowsBFloat16(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads,
         int headsPerRow, int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        if (!RowsFit(dim, steps, headsPerRow, q, keys, values, position, y, starts))
+        if (!RowsHeads(dim))
+        {
+            return false;
+        }
+
+        if (!RowsFit(steps, headsPerRow, q, keys, values, position, y, starts))
         {
             return AttentionRowsBFloat16OnHost(q, keys, values, position, y, starts, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
         }
@@ -53,9 +64,8 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
         return true;
     }
 
-    // Whether the kernels take the call: a head size they hold, steps and heads per row, every storage in one binding.
-    private bool RowsFit(int dim, int steps, int headsPerRow, params ReadOnlySpan<Storage> storages) =>
-        dim > 0 && dim <= VulkanKernels.AttentionMaxDim && steps > 0 && headsPerRow > 0 && Fit(storages) && RowsBindable;
+    // Whether the kernels take the call's rows: steps and heads per row, every storage in one binding.
+    private bool RowsFit(int steps, int headsPerRow, params ReadOnlySpan<Storage> storages) => steps > 0 && headsPerRow > 0 && Fit(storages);
 
     // Runs attention for rows of different lengths (storages: q, keys, values, starts, position, y) with the forced,
     // stored, measured or formula's choice.
@@ -130,8 +140,11 @@ internal sealed partial class VulkanBackend : IRowAttentionBackend
                 bound[i] = scratch[i] ?? storages[i];
             }
 
-            RunRowsAttention(WithWidth(Width, TiledDecode), format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
-            chosen = Tune(key, candidates, fallback, c => RunRowsAttention(c, format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant));
+            void Run(int c) => RunRowsAttention(c, format, bound, heads, headsPerRow, rowsPerHead, steps, capacity, dim, scale, variant);
+            if (Settle(key, WithWidth(Width, TiledDecode), fallback, Run))
+            {
+                chosen = Tune(key, candidates, fallback, Run);
+            }
         });
         return chosen;
     }

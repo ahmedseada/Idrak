@@ -8,9 +8,9 @@ using System.Numerics;
 namespace Idrak.Gpu.Vulkan;
 
 // Choices no reported limit decides (how many ways to split k or the cached positions, which kernel variant of a
-// product, a row kernel's narrow or wide form) are measured on the device in use: the first time a shape needs one,
-// every candidate runs on the real inputs (writing scratch copies of the outputs), back to back and in turns over five
-// rounds, and the candidate with the lowest median time is kept. A formula from the device's limits is the default: it
+// product, a row kernel's narrow or wide form) are measured on the device in use: from the first time a shape needs one,
+// its candidates run on the real inputs (writing scratch copies of the outputs), in turns, over as many calls as the
+// comparison takes within each call's limit (VulkanBackend.KernelTrials.cs). A formula from the device's limits is the default: it
 // is used while measuring is impossible (IDRAK_AUTOTUNE=0, or one measurement inside another), and a candidate
 // replaces it only when clearly faster (TuneMargin, 3%), so timing noise does not move the choice. Choices are kept for
 // the process and in the runtime's cache file (TuningCacheFile, per device and driver UUID and driver version, and per
@@ -72,6 +72,18 @@ internal enum VulkanTuneOp : byte
     /// width) or the decoding kernel (its splits measured apart, as <see cref="Attention"/>'s).
     /// </summary>
     RowsAttention,
+
+    /// <summary>A product over weights kept as stored (VulkanBackend.Stored.cs): decoded in the invocations that multiply, tiled in workgroup memory, or expanded a panel at a time.</summary>
+    Stored,
+
+    /// <summary>Attention over many query rows of a cache kept in a type's blocks: the tiled kernel (at a width) or the decoding kernel.</summary>
+    StoredAttention,
+
+    /// <summary>A cache's write in a type's blocks: the type's small lookup tables bound (0) or inside the kernel (1).</summary>
+    StoredTables,
+
+    /// <summary>How an expansion, a lookup, an expert's product or an attention's keys decode a stored type: the values an invocation takes, and whether the type's small tables are bound or inside the kernel.</summary>
+    StoredReading,
 }
 
 /// <summary>What a measured choice is for: the operation, its variant (kernel, format) and its shape.</summary>
@@ -82,14 +94,8 @@ internal sealed unsafe partial class VulkanBackend
     /// <summary>Measure device-dependent choices on the device (default); off (IDRAK_AUTOTUNE=0): the formulas only.</summary>
     internal static bool Autotune = !Idrak.Abstraction.Devices.TuningFiles.IsOff(Environment.GetEnvironmentVariable("IDRAK_AUTOTUNE"));
 
-    /// <summary>
-    /// A candidate decided by one timed run each (the rounds would outlast ComputeResources.TuningBudget) replaces the
-    /// formula's choice only when it takes at most this share of its time: one run is noisier than five rounds' median.
-    /// </summary>
-    private const double ScreenMargin = 0.5;
-
     // Bumped when kernels change what their variants mean, so stored choices of an older version are not used.
-    private const int TuningVersion = 5;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried
+    private const int TuningVersion = 6;                               // 3: products, splits and attention in one order; 4: convolution too; 5: a slow formula's choice no longer kept untried; 6: a choice stored only once its candidates are compared to the end
 
     // Not readonly: a cluster rank shares rank 0's table (VulkanBackend.SharedTuning.cs).
     private Dictionary<VulkanTuneKey, int> _tuned = [];
@@ -147,6 +153,8 @@ internal sealed unsafe partial class VulkanBackend
         {
             _tuned.Clear();
             _lent.Clear();
+            _trials.Clear();
+            _worth.Clear();
             _tuningLoaded = true;
         }
     }
@@ -195,7 +203,8 @@ internal sealed unsafe partial class VulkanBackend
         }
     }
 
-    // The choice for `key` if known (measured in this process or stored by an earlier one).
+    // The choice for `key` if known (measured in this process or stored by an earlier one), or while it is being measured and
+    // this call cannot go on with that (a graph is recorded, another thread is at it, or it waits: Trial.Wait) the best so far.
     private bool TryTuned(VulkanTuneKey key, out int value)
     {
         lock (_tuned)
@@ -206,7 +215,19 @@ internal sealed unsafe partial class VulkanBackend
                 LoadTuning();
             }
 
-            return _tuned.TryGetValue(key, out value);
+            if (_tuned.TryGetValue(key, out value))
+            {
+                return true;
+            }
+
+            if (_trials.TryGetValue(key, out var trial) && (!CanTune || trial.Busy || trial.Wait > 0))
+            {
+                trial.Wait -= CanTune && !trial.Busy ? 1 : 0;
+                value = trial.Best;
+                return true;
+            }
+
+            return false;
         }
     }
 
@@ -234,124 +255,6 @@ internal sealed unsafe partial class VulkanBackend
         {
             TuningMeasured(key.Op.ToString(), candidates.Length, began);
         }
-    }
-
-    private int TuneTimed(VulkanTuneKey key, ReadOnlySpan<int> candidates, int fallback, Action<int> run)
-    {
-        // The formula's choice first, once untimed (builds its pipelines) and once timed; then every other candidate the
-        // same way while ComputeResources.TuningBudget lasts (a slow formula's choice is where a faster one matters most,
-        // so it never stops the others being tried), unless the formula's choice alone takes half the budget (a slow
-        // device, a large shape: it is kept, and stored).
-        Interlocked.Increment(ref _measurements);
-        t_timing = true;
-        var list = candidates.ToArray();
-        double budget = ComputeResources.TuningBudget.TotalMilliseconds;
-        var spent = Stopwatch.StartNew();
-        double[] medians;
-        try
-        {
-            int formulaAt = Array.IndexOf(list, fallback);
-            var once = new double[list.Length];
-            Array.Fill(once, double.MaxValue);
-            KernelUnavailableException? refused = null;
-            // A candidate whose kernel the driver refuses is left out (VulkanBackend.Refusals.cs); all of them: the refusal.
-            bool Runs(int candidate)
-            {
-                try
-                {
-                    run(candidate);
-                    return true;
-                }
-                catch (KernelUnavailableException e)
-                {
-                    refused = e;
-                    return false;
-                }
-            }
-
-            if (formulaAt >= 0 && !Runs(fallback))
-            {
-                formulaAt = -1;
-            }
-
-            if (formulaAt >= 0)
-            {
-                once[formulaAt] = TimeRuns(fallback, 1, run);
-                if (once[formulaAt] * 2 > budget)
-                {
-                    return Keep(key, fallback, list);
-                }
-            }
-
-            // A first run of each candidate outside the timing (builds its pipelines and settles the choices it needs),
-            // then one timed run each, until the budget is spent (the rest are not tried); candidates over 1.5 times the
-            // fastest are dropped.
-            for (int c = 0; c < list.Length && spent.Elapsed.TotalMilliseconds <= budget; c++)
-            {
-                if (c != formulaAt && list[c] != fallback && Runs(list[c]))
-                {
-                    once[c] = TimeRuns(list[c], 1, run);
-                }
-            }
-
-            double best = once.Min();
-            if (best == double.MaxValue && refused is not null)
-            {
-                throw refused;                                             // every candidate refused: the caller's fallback
-            }
-
-            var kept = Enumerable.Range(0, list.Length).Where(c => once[c] <= 1.5 * best || c == formulaAt).ToArray();
-
-            // Each remaining candidate is timed as it runs in practice, several dispatches back to back (as many as take
-            // about 0.5 ms, at most 32); candidates take turns, five rounds, so a device still raising its clocks slows
-            // every candidate alike; the median of the five is kept. When the rounds would outlast the budget, the single
-            // runs decide: the fastest when it takes at most ScreenMargin of the formula's choice's time, else the formula's.
-            var repeats = kept.Select(c => Math.Clamp((int)Math.Ceiling(0.5 / Math.Max(once[c], 1e-3)), 1, 32)).ToArray();
-            double rounds = 5 * kept.Select((c, i) => once[c] * repeats[i]).Sum();
-            if (spent.Elapsed.TotalMilliseconds + rounds > budget)
-            {
-                int quickest = Array.IndexOf(once, best);
-                return Keep(key, formulaAt < 0 || best <= once[formulaAt] * ScreenMargin ? list[quickest] : fallback, list);
-            }
-
-            var times = kept.Select(_ => new double[5]).ToArray();
-            for (int round = 0; round < 5; round++)
-            {
-                for (int i = 0; i < kept.Length; i++)
-                {
-                    times[i][round] = TimeRuns(list[kept[i]], repeats[i], run) / repeats[i];
-                }
-            }
-
-            medians = new double[list.Length];
-            Array.Fill(medians, double.MaxValue);
-            for (int i = 0; i < kept.Length; i++)
-            {
-                medians[kept[i]] = times[i].Order().ElementAt(2);
-            }
-        }
-        finally
-        {
-            t_timing = false;
-        }
-
-        int fastest = 0;
-        for (int c = 1; c < medians.Length; c++)
-        {
-            if (medians[c] < medians[fastest])
-            {
-                fastest = c;
-            }
-        }
-
-        int chosen = list[fastest];
-        int formula = Array.IndexOf(list, fallback);
-        if (formula >= 0 && medians[formula] < double.MaxValue && medians[fastest] >= medians[formula] * TuneMargin)
-        {
-            chosen = fallback;                                             // within the noise of the formula's choice
-        }
-
-        return Keep(key, chosen, list);
     }
 
     // Milliseconds of `count` back-to-back runs of one candidate: the queue drained before and after, timed on the host.
@@ -436,7 +339,9 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 string[] parts = fields[0][prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length != 8 || !Enum.TryParse(parts[0], out VulkanTuneOp op) || !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
+                int value = 0;
+                bool open = parts.Length == 9 && parts[8] == TrialMark;
+                if (!open && parts.Length != 8 || !Enum.TryParse(parts[0], out VulkanTuneOp op) || !open && !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
                 {
                     continue;
                 }
@@ -449,9 +354,17 @@ internal sealed unsafe partial class VulkanBackend
                 }
 
                 var key = new VulkanTuneKey(op, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6]);
-                if (ok && !(keepKnown && _tuned.ContainsKey(key)))
+                if (ok && open)
+                {
+                    if (!_tuned.ContainsKey(key) && !(keepKnown && _trials.ContainsKey(key)) && ParseTrial(fields[1]) is { } trial)
+                    {
+                        _trials[key] = trial;
+                    }
+                }
+                else if (ok && !(keepKnown && _tuned.ContainsKey(key)))
                 {
                     _tuned[key] = value;
+                    _trials.Remove(key);
                 }
             }
         }
@@ -462,7 +375,9 @@ internal sealed unsafe partial class VulkanBackend
     }
 
     // Adds one choice to the cache file (a line appended; the runtime's rewrite of its own lines keeps it).
-    private void SaveTuning(VulkanTuneKey key, int value)
+    private void SaveTuning(VulkanTuneKey key, int value) => AppendTuning(Format(key), value.ToString(CultureInfo.InvariantCulture));
+
+    private void AppendTuning(string name, string value)
     {
         try
         {
@@ -472,8 +387,7 @@ internal sealed unsafe partial class VulkanBackend
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            File.AppendAllText(path, string.Create(CultureInfo.InvariantCulture,
-                $"{KernelTuningPrefix()}{key.Op} {key.Variant} {key.A} {key.B} {key.C} {key.D} {key.E} {key.F}\t{value}\t{_physical.DeviceName}\n"));
+            File.AppendAllText(path, $"{KernelTuningPrefix()}{name}\t{value}\t{_physical.DeviceName}\n");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

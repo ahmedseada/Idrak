@@ -193,12 +193,11 @@ internal sealed partial class VulkanBackend
                 }
 
                 // The composed path once before the timing, so the products it runs measure their own choices first.
-                if (Array.IndexOf(candidates, WithWidth(Width, ConvComposed)) >= 0)
+                void Run(int c) => run(c, bound);
+                if (Array.IndexOf(candidates, WithWidth(Width, ConvComposed)) < 0 || Settle(key, WithWidth(Width, ConvComposed), fallback, Run))
                 {
-                    run(WithWidth(Width, ConvComposed), bound);
+                    chosen = Tune(key, candidates, fallback, Run);
                 }
-
-                chosen = Tune(key, candidates, fallback, c => run(c, bound));
             });
         }
         catch (ResourceLimitExceededException)

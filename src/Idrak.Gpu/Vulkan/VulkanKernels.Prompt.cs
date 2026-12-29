@@ -64,13 +64,16 @@ internal static partial class VulkanKernels
     // tiles start at the lowest first position of the block's rows that see any (none: no tile), and a row that sees
     // nothing (padding) keeps a total of 0 and gets zeros. With `bfloat16`, keys and values are [heads, capacity,
     // ⌈dim / 2⌉ words], dimension d in the low (even d) or high (odd d) half of word d / 2, widened as they are staged.
-    private static SpirvKernel TiledAttention(string name, bool logSumExp, bool rowStarts = false, bool bfloat16 = false)
+    // Over a cache of a type's blocks (`stored`) both are decoded as they are staged, a program's lanes an invocation; the
+    // type's large tables are a binding after the values.
+    private static SpirvKernel TiledAttention(string name, bool logSumExp, bool rowStarts = false, bool bfloat16 = false, StoredCache? stored = null)
     {
         int width = Block, rows = TiledAttentionRows(width), tile = TiledAttentionPositions(width);
         const int Depth = TiledAttentionDepth, Stride = Depth + 1;
         int outputs = AttentionMaxDim / tile, perStage = Depth / tile, stages = AttentionMaxDim / Depth;
         var k = new KernelBuilder(name, width);
         var (q, keys, values) = (k.Buffer("q"), k.Buffer("keys"), k.Buffer("values"));
+        var tables = stored is null ? null : new BlockTables(k, stored.Inline, stored.Lanes, stored.Single);
         var starts = rowStarts ? k.Buffer("starts") : null;
         var (position, y) = (k.Buffer("position"), k.Buffer("y"));
         var lse = logSumExp ? k.Buffer("logSumExp") : null;
@@ -79,6 +82,18 @@ internal static partial class VulkanKernels
         var (window, softcap) = (k.PushInt("window"), k.PushFloat("softcap"));
         Val? headsPerRow = rowStarts ? k.PushInt("headsPerRow") : null;
         Val? words = bfloat16 ? (dim + 1) / 2 : null;
+        StoredRows? keyRows = null, valueRows = null;
+        if (stored is not null)
+        {
+            if (stored.Declare)
+            {
+                k.KeepFloats();
+            }
+
+            var rowBytes = stored.RowBytes(k, dim);
+            keyRows = new StoredRows(k, stored.Lanes, keys, tables!, rowBytes, stored.Flushes);
+            valueRows = new StoredRows(k, stored.Lanes, values, tables!, rowBytes, stored.Flushes);
+        }
 
         // Dimension d0 + e of cached row `slot` (= head · capacity + position).
         Val Cached(Buf cache, Val slot, Val d0, Val e) => bfloat16
@@ -101,6 +116,30 @@ internal static partial class VulkanKernels
         var (r, c) = (tid / tile, tid % tile);
         var start = position[k.Int(0)].ToInt();
         var blocksPerHead = (rowsPerHead + (rows - 1)) / rows;
+
+        // staged[c · stride + e] = dimensions d0 + e (e < Depth) of the cached rows slot + c, c < positions, decoded; what
+        // lies past dim is the row's padding, or 0.
+        void Stage(StoredRows cached, Val slot, Val positions, Val d0, int stride)
+        {
+            int lanes = cached.Lanes, groups = Depth / lanes;
+            k.For(tid, k.Int(tile * groups), width, i =>
+            {
+                var (c0, at) = (i / groups, i % groups * lanes);
+                var lane = Enumerable.Range(0, lanes).Select(_ => k.Local(0f)).ToArray();
+                k.If((c0 < positions) & (d0 + at < dim), () =>
+                {
+                    var decoded = cached.At(slot + c0, slot + c0, d0 + at);
+                    for (int j = 0; j < lanes; j++)
+                    {
+                        lane[j].V = decoded[j];
+                    }
+                });
+                for (int j = 0; j < lanes; j++)
+                {
+                    staged[c0 * stride + at + j] = lane[j].V;
+                }
+            });
+        }
         var acc = new Var[outputs];
         for (int j = 0; j < outputs; j++)
         {
@@ -165,13 +204,21 @@ internal static partial class VulkanKernels
                         k.If(d0 + e < dim, () => value.V = q[(queryBase + k.Min(r0 + qr, rowsPerHead - 1)) * dim + d0 + e]);
                         queries[qr * Stride + e] = value.V;
                     });
-                    k.For(tid, k.Int(tile * Depth), width, i =>
+                    if (keyRows is not null)
                     {
-                        var (kc, e) = (i / Depth, i % Depth);
-                        var value = k.Local(0f);
-                        k.If((c0 + kc < count) & (d0 + e < dim), () => value.V = Cached(keys, first + c0 + kc, d0, e));
-                        staged[kc * Stride + e] = value.V;
-                    });
+                        Stage(keyRows, first + c0, count - c0, d0, Stride);
+                    }
+                    else
+                    {
+                        k.For(tid, k.Int(tile * Depth), width, i =>
+                        {
+                            var (kc, e) = (i / Depth, i % Depth);
+                            var value = k.Local(0f);
+                            k.If((c0 + kc < count) & (d0 + e < dim), () => value.V = Cached(keys, first + c0 + kc, d0, e));
+                            staged[kc * Stride + e] = value.V;
+                        });
+                    }
+
                     k.Barrier();
                     var sum = score.V;
                     for (int e = 0; e < Depth; e++)
@@ -235,15 +282,23 @@ internal static partial class VulkanKernels
                     int stage = s;
                     k.If(k.Int(stage * Depth) < dim, () =>
                     {
-                        k.For(tid, k.Int(tile * Depth), width, i =>
+                        if (valueRows is not null)
                         {
-                            var (vc, e) = (i / Depth, i % Depth);
-                            var value = k.Local(0f);
-                            k.If((vc < positions) & (stage * Depth + e < dim), () => value.V = bfloat16
-                                ? Cached(values, first + c0 + vc, k.Int(stage * Depth), e)
-                                : values[(first + c0 + vc) * dim + stage * Depth + e]);
-                            staged[vc * Depth + e] = value.V;
-                        });
+                            Stage(valueRows, first + c0, positions, k.Int(stage * Depth), Depth);
+                        }
+                        else
+                        {
+                            k.For(tid, k.Int(tile * Depth), width, i =>
+                            {
+                                var (vc, e) = (i / Depth, i % Depth);
+                                var value = k.Local(0f);
+                                k.If((vc < positions) & (stage * Depth + e < dim), () => value.V = bfloat16
+                                    ? Cached(values, first + c0 + vc, k.Int(stage * Depth), e)
+                                    : values[(first + c0 + vc) * dim + stage * Depth + e]);
+                                staged[vc * Depth + e] = value.V;
+                            });
+                        }
+
                         k.Barrier();
                         var sums = new Var[perStage];
                         for (int i = 0; i < perStage; i++)

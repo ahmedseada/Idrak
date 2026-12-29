@@ -55,7 +55,7 @@ internal static partial class VulkanKernels
             w.Each(rows, r =>
             {
                 var o = r * cols;
-                var s = scale * w.RowSum(cols, j => x[o + j]);
+                var s = k.MulRounded(scale, w.RowSum(cols, j => x[o + j]));
                 w.Leader(() => k.If(accumulate.Ne(0), () => y[r] = y[r] + s, () => y[r] = s));
             });
             return k.Build();
@@ -126,7 +126,7 @@ internal static partial class VulkanKernels
             {
                 var o = r * cols;
                 var sum = w.RowSumOfSquares(cols, j => x[o + j]);
-                var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
+                var scale = 1f / k.Sqrt(k.DivRounded(sum, cols.ToFloat()) + eps);
                 w.Leader(() => inv[r] = scale);
                 w.Columns(cols, j => y[o + j] = x[o + j] * scale);
             });
@@ -202,7 +202,7 @@ internal static partial class VulkanKernels
             {
                 var o = r * cols;
                 var sum = w.RowSumOfSquares(cols, j => x[o + j]);
-                var scale = 1f / k.Sqrt(sum / cols.ToFloat() + eps);
+                var scale = 1f / k.Sqrt(k.DivRounded(sum, cols.ToFloat()) + eps);
                 w.Columns(cols, j => y[o + j] = x[o + j] * scale * (gain[j] + offset));
             });
             return k.Build();
@@ -224,7 +224,7 @@ internal static partial class VulkanKernels
                     sum[o + j] = s;
                     return s;
                 });
-                var scale = 1f / k.Sqrt(squares / cols.ToFloat() + eps);
+                var scale = 1f / k.Sqrt(k.DivRounded(squares, cols.ToFloat()) + eps);
                 w.Columns(cols, j => y[o + j] = sum[o + j] * scale * (gain[j] + offset));
             });
             return k.Build();
@@ -323,8 +323,8 @@ internal static partial class VulkanKernels
         {
             var o = r * cols;
             var count = cols.ToFloat();
-            var mean = w.RowSum(cols, j => x[o + j]) / count;
-            var variance = w.RowSumOfSquares(cols, j => x[o + j] - mean) / count;
+            var mean = k.DivRounded(w.RowSum(cols, j => x[o + j]), count);
+            var variance = k.DivRounded(w.RowSumOfSquares(cols, j => k.SubRounded(x[o + j], mean)), count);
             var inv = 1f / k.Sqrt(variance + eps);
             if (statistics is not null)
             {
@@ -335,7 +335,7 @@ internal static partial class VulkanKernels
                 });
             }
 
-            w.Columns(cols, j => y[o + j] = k.AddRounded(k.MulRounded(k.MulRounded(x[o + j] - mean, inv), gamma[j]), beta[j]));
+            w.Columns(cols, j => y[o + j] = k.AddRounded(k.MulRounded(k.MulRounded(k.SubRounded(x[o + j], mean), inv), gamma[j]), beta[j]));
         });
         return k.Build();
     }
@@ -351,8 +351,9 @@ internal static partial class VulkanKernels
     // P / 2. A workgroup keeps an accumulator per lane it covers and folds the strides at or above its width in
     // registers before the reduction; one invocation takes the lanes in bit-reversed order and sums them pairwise (a
     // stack of partial sums), which pairs them exactly as the tree does. The columns' own results round every product on
-    // its own too (MulRounded, AddRounded): the driver compiles each width apart and may fuse a product into the add it
-    // feeds at one width and not another (one driver's layer-norm gradient differed by one bit between widths 64 and 256).
+    // its own too, and every quotient (MulRounded, DivRounded, AddRounded, SubRounded): the driver compiles each kernel apart
+    // and may fuse a product, or a quotient it makes one, into the add it feeds in one and not in another (one driver's
+    // layer-norm gradient differed by one bit between widths 64 and 256, another's x - sum / count between the two forms).
     private sealed class RowWork(KernelBuilder k, bool narrow)
     {
         private const int LaneBits = 10;                                 // log2 of MaxWidth: at most MaxWidth lanes

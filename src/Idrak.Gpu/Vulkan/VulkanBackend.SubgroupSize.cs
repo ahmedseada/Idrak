@@ -192,15 +192,17 @@ internal sealed unsafe partial class VulkanBackend
         var key = new VulkanTuneKey(VulkanTuneOp.SubgroupSize, StableId(kernel.Name), width, (int)Facts.MinSubgroupSize, (int)Facts.MaxSubgroupSize);
         if (TryTuned(key, out int choice) && (choice == 0 || Array.IndexOf(sizes, choice) >= 0))
         {
-            return Remember(kernel, choice);
+            return Open(key) ? Variant(kernel, choice) : Remember(kernel, choice);
         }
 
-        if (!Autotune || t_timing)
+        if (!CanTune)
         {
             return kernel;                                                     // measured on a later run
         }
 
-        return Remember(kernel, MeasureSized(key, kernel, sizes, groupsX, groupsY, groupsZ, storages, push));
+        // Not remembered while later runs still compare the sizes.
+        choice = MeasureSized(key, kernel, sizes, groupsX, groupsY, groupsZ, storages, push);
+        return Open(key) ? Variant(kernel, choice) : Remember(kernel, choice);
     }
 
     // Measures the candidates: the device's default (0), then each size it may require. Kept apart from Sized so a

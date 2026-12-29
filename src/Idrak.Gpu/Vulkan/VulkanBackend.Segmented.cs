@@ -6,16 +6,25 @@ namespace Idrak.Gpu.Vulkan;
 // Causal attention over packed sequences (ISegmentedAttentionBackend) on the span kernels (VulkanBackend.Spans.cs): the
 // range each query row sees, from its sequence's start (raised to the window's first position) to itself, is written on
 // the device by segment_spans, so nothing is read back and nothing runs on the host (a training step with packed
-// sequences records as a graph), with each row's sequence start, on whose grid the forward pass tiles the row's keys. A head size the span kernels do not take, or heads that do not divide into packed rows,
-// go to the host fallback as before; the head sizes answered are the CPU's, which that fallback runs.
+// sequences records as a graph), with each row's sequence start, on whose grid the forward pass tiles the row's keys. The
+// head sizes answered are those the span kernels take, forward and backward: past them a call is refused, and the callers
+// pad their batches and compose the attention, on the device. What cannot be told from the head size (a storage past a binding, heads that do not divide
+// into packed rows) goes to the host fallback.
 internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
 {
-    bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => Device.Cpu.Backend.SupportsSegmentedAttention(dim, variant);
+    bool ISegmentedAttentionBackend.SupportsSegmented(int dim, AttentionVariant variant) => SegmentsHeads(dim);
+
+    private bool SegmentsHeads(int dim) => !KernelsOff && dim > 0 && dim <= SpanHeadDim;
 
     bool ISegmentedAttentionBackend.AttentionSegmented(Storage q, Storage keys, Storage values, Storage y, Storage? logSumExp, Storage starts, Storage ends,
         int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale, AttentionVariant variant)
     {
-        if (!SegmentsOnDevice(heads, headsPerRow, rowsPerHead, steps, dim) || !Fit(starts))
+        if (!SegmentsHeads(dim))
+        {
+            return false;
+        }
+
+        if (!SegmentsOnDevice(heads, headsPerRow, rowsPerHead, steps) || !Fit(starts))
         {
             return AttentionSegmentedOnHost(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
         }
@@ -41,7 +50,12 @@ internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
         Storage dq, Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
         AttentionVariant variant)
     {
-        if (!SegmentsOnDevice(heads, headsPerRow, rowsPerHead, steps, dim) || !Fit(starts))
+        if (!SegmentsHeads(dim))
+        {
+            return false;
+        }
+
+        if (!SegmentsOnDevice(heads, headsPerRow, rowsPerHead, steps) || !Fit(starts))
         {
             return AttentionSegmentedBackwardOnHost(q, keys, values, output, logSumExp, dOutput, dq, dkeys, dvalues, starts, ends, heads, headsPerRow,
                 rowsPerHead, steps, dim, scale, variant);
@@ -63,10 +77,10 @@ internal sealed partial class VulkanBackend : ISegmentedAttentionBackend
         return true;
     }
 
-    // Whether the span kernels take this attention: their head sizes, whole packed rows of heads, and a table that fits
+    // Whether the span kernels take this attention's rows: whole packed rows of heads, and a table that fits
     // one storage (the kernels themselves fall back for storages they cannot bind).
-    private static bool SegmentsOnDevice(int heads, int headsPerRow, int rowsPerHead, int steps, int dim) =>
-        !KernelsOff && dim > 0 && dim <= VulkanKernels.AttentionMaxDim && heads > 0 && headsPerRow > 0 && heads % headsPerRow == 0 && rowsPerHead > 0
+    private static bool SegmentsOnDevice(int heads, int headsPerRow, int rowsPerHead, int steps) =>
+        heads > 0 && headsPerRow > 0 && heads % headsPerRow == 0 && rowsPerHead > 0
         && steps > 0 && (long)heads / headsPerRow * rowsPerHead <= int.MaxValue;
 
     // Each query row's range of keys and its sequence's start ([tables, rows] starts, ends and origins), written on the

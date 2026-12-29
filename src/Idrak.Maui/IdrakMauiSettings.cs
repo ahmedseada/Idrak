@@ -244,7 +244,7 @@ public sealed class IdrakMauiSettings(ISettingsStore store, ISecretStore secrets
             IdrakSettingKind.Number, o => Text(o.GpuStackBytes), (o, t) => o.GpuStackBytes = Whole(t, 0), needsRestart: true, placeholder: "what kernels need"),
         new("workspace_share", "Workspace share", "The share of available memory one operation's buffers may take, in (0, 1] (ComputeResources.WorkspaceShare).",
             IdrakSettingKind.Number, o => Text(o.WorkspaceShare), (o, t) => o.WorkspaceShare = Fraction(t), placeholder: "the library's", range: (0.05, 1, 0.05)),
-        new("tuning_budget_ms", "Tuning budget (ms)", "How long a shape's first use may measure kernel choices (ComputeResources.TuningBudget, IDRAK_TUNE_BUDGET_MS).",
+        new("tuning_budget_ms", "Tuning budget (ms)", "How long one call may measure a kernel choice; the next calls go on with it (ComputeResources.TuningBudget, IDRAK_TUNE_BUDGET_MS).",
             IdrakSettingKind.Number, o => Text(o.TuningBudgetMs), (o, t) => o.TuningBudgetMs = Real(t, exclusiveMinimum: 0), placeholder: "the library's"),
         new("tuning_neighbour_octaves", "Tuning reach (octaves)", "How far a measured choice reaches (ComputeResources.TuningNeighbourOctaves, IDRAK_TUNE_NEIGHBOUR_OCTAVES).",
             IdrakSettingKind.Number, o => Text(o.TuningNeighbourOctaves), (o, t) => o.TuningNeighbourOctaves = Real(t, minimum: 0), placeholder: "the library's"),

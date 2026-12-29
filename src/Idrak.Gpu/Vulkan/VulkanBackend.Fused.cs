@@ -45,7 +45,9 @@ internal sealed partial class VulkanBackend : IFusedPackedKernels
     };
 
     // Whether the device binds as many storages per stage as the kernel declares (maxPerStageDescriptorStorageBuffers).
-    private bool Bindable(string kernel) => Kernel(kernel).Bindings <= _physical.Properties.MaxPerStageDescriptorStorageBuffers;
+    // No kernel is built to be asked where the device binds as many as any may declare.
+    private bool Bindable(string kernel) => _physical.Properties.MaxPerStageDescriptorStorageBuffers is var most
+        && (most >= VulkanKernel.MaxBindings || Kernel(kernel).Bindings <= most);
 
     // Splits of k and rows per split for a packed product's choice (splits · 8 + word variant in its rest) in the packed
     // products' one order (VulkanKernels.Order.cs): k in leaves of GemvChunkAlign rows, P the power of two at or above

@@ -72,8 +72,20 @@ internal abstract partial class Tests
                     DeviceLimits.SubgroupsOverride = null;
                 }
 
-                // Stored choices: a second backend of the same device and width measures nothing again.
+                // Stored choices: a second backend of the same device and width measures nothing again, once what the runs above
+                // left open is finished (a measurement goes on over as many calls as it takes).
                 DeviceLimits.WidthOverride = null;
+                WithBackend(ordinal, mapped: true, b =>
+                {
+                    long before;
+                    int passes = 0;
+                    do
+                    {
+                        before = b.Measurements;
+                        SplitKernelCases(b, full: false);
+                    }
+                    while (b.Measurements != before && ++passes < 20);
+                });
                 WithBackend(ordinal, mapped: true, b =>
                 {
                     Check(File.Exists(cache) && File.ReadLines(cache).Any(l => l.StartsWith("kernels/", StringComparison.Ordinal)), $"vulkan:{ordinal}: no stored kernel choices in {cache}");
@@ -87,6 +99,116 @@ internal abstract partial class Tests
         {
             DeviceLimits.WidthOverride = savedWidth;
             VulkanBackend.TuningCacheFile = savedCache;
+            File.Delete(cache);
+        }
+    }
+
+    // Candidates of known cost (the host busy for as many milliseconds as the operation would take): the measurement stays within
+    // the time limit in every call, goes on where the last call, or the last process, left it, is not misled by a burst of other
+    // work, and stores a choice only when all of them were compared.
+    internal static void VulkanMeasuringOverCalls(Device device)
+    {
+        if (device.Type != DeviceType.Vulkan)
+        {
+            Skip($"measured on a Vulkan device (vulkan:N), not on {device}");
+        }
+
+        const int Best = 2, Slowest = 4;
+        double[] cost = [4, 3, 1, 5, 7, 2, 4, 5];
+        int[] candidates = [.. Enumerable.Range(0, cost.Length)], runs = new int[cost.Length];
+        double spent = 0, load = 1;
+        bool burst = true;
+        void Run(int candidate)
+        {
+            // The best candidate's first timed run meets another program's work.
+            double ms = cost[candidate] * load * (burst && candidate == Best && runs[candidate] == 1 ? 9 : 1);
+            runs[candidate]++;
+            spent += ms;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Elapsed.TotalMilliseconds < ms)
+            {
+                Thread.SpinWait(50);
+            }
+        }
+
+        string cache = Path.Combine(Path.GetTempPath(), $"idrak-calls-{Environment.ProcessId}.tsv");
+        string? savedCache = VulkanBackend.TuningCacheFile;
+        var savedBudget = ComputeResources.TuningBudget;
+        bool savedAutotune = VulkanBackend.Autotune;
+        const double Budget = 20;
+        (VulkanBackend.TuningCacheFile, VulkanBackend.Autotune, ComputeResources.TuningBudget) = (cache, true, TimeSpan.FromMilliseconds(Budget));
+        string[] Stored(string name) => File.Exists(cache) ? [.. File.ReadLines(cache).Where(l => l.Split('\t')[0].EndsWith(name, StringComparison.Ordinal))] : [];
+        try
+        {
+            var key = new VulkanTuneKey(VulkanTuneOp.Gemv, 77, 1, 2, 3);
+            int Call(VulkanBackend b, VulkanTuneKey k)
+            {
+                spent = 0;
+                int choice = b.TuneForTests(k, candidates, 0, Run);
+                Check(spent <= Budget + 2 * load * cost[Slowest] + 9, $"a call ran candidates for {spent:F1} ms with a limit of {Budget} ms");
+                Check(candidates.Contains(choice), $"{choice} is no candidate");
+                return choice;
+            }
+
+            WithBackend(device.Ordinal, mapped: true, b =>
+            {
+                _ = Call(b, key);
+                Check(b.OpenForTests(key) && Stored("Gemv 77 1 2 3 0 0 0").Length == 0, "a choice was stored before its candidates were compared");
+                for (int i = 0; i < 100 && b.OpenForTests(key) && runs[Slowest] < 3; i++)
+                {
+                    load = i == 1 ? 2.5 : 1;                               // the whole device slower during one call
+                    _ = Call(b, key);
+                }
+
+                load = 1;
+                Check(b.OpenForTests(key) && Stored("Gemv 77 1 2 3 0 0 0").Length == 0, "a choice was stored before its candidates were compared");
+            });
+
+            int before = runs[Slowest];
+            WithBackend(device.Ordinal, mapped: true, b =>
+            {
+                int chosen = Call(b, key), calls = 1;
+                while (b.OpenForTests(key) && ++calls < 100)
+                {
+                    chosen = Call(b, key);
+                }
+
+                Check(chosen == Best && !b.OpenForTests(key), $"candidate {chosen} was chosen after {calls} calls, not {Best}");
+                Check(runs.All(r => r >= 2), $"a candidate was never timed: {string.Join(", ", runs)} runs");
+                Check(runs[Slowest] == before, "a candidate an earlier process had left out was timed again");
+                Check(Stored("Gemv 77 1 2 3 0 0 0").Length == 1, "the choice is stored once");
+                long measured = b.Measurements;
+                Check(Call(b, key) == Best && b.Measurements == measured && spent == 0, "a known choice was measured again");
+            });
+
+            WithBackend(device.Ordinal, mapped: true, b => Check(Call(b, key) == Best && b.Measurements == 0, "the stored choice was measured again"));
+
+            // A formula's choice too slow for the limit: used, not stored, tried again ever more rarely, compared once there is time.
+            (cost, burst) = ([15, 3, 1, 5, 7, 2, 4, 5], false);
+            Array.Clear(runs);
+            var slow = new VulkanTuneKey(VulkanTuneOp.Gemv, 78, 1, 2, 3);
+            WithBackend(device.Ordinal, mapped: true, b =>
+            {
+                for (int i = 0; i < 40; i++)
+                {
+                    Check(b.TuneForTests(slow, candidates, 0, Run) == 0, "the formula's choice is used");
+                }
+
+                Check(b.OpenForTests(slow) && Stored("Gemv 78 1 2 3 0 0 0").Length == 0, "a choice was stored that was compared with nothing");
+                Check(runs[0] <= 8, $"the formula's choice was timed {runs[0]} times in 40 calls");
+                ComputeResources.TuningBudget = TimeSpan.FromMilliseconds(400);
+                int chosen = 0;
+                for (int i = 0; i < 200 && b.OpenForTests(slow); i++)
+                {
+                    chosen = b.TuneForTests(slow, candidates, 0, Run);
+                }
+
+                Check(chosen == Best && Stored("Gemv 78 1 2 3 0 0 0").Length == 1, $"candidate {chosen} was chosen with time to compare, not {Best}");
+            });
+        }
+        finally
+        {
+            (VulkanBackend.TuningCacheFile, VulkanBackend.Autotune, ComputeResources.TuningBudget) = (savedCache, savedAutotune, savedBudget);
             File.Delete(cache);
         }
     }

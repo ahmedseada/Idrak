@@ -163,8 +163,8 @@ internal static partial class VulkanKernels
                 k.If(!seen.V & (id >= 0) & (id < vocabulary), () =>
                 {
                     var x = logits[source + id];
-                    var penalized = k.Select(x > 0f, x / repeat, x * repeat);
-                    work[o + id] = penalized - presence - frequency * count.V.ToFloat();
+                    var penalized = k.Select(x > 0f, k.DivRounded(x, repeat), k.MulRounded(x, repeat));
+                    work[o + id] = k.SubRounded(k.SubRounded(penalized, presence), k.MulRounded(frequency, count.V.ToFloat()));
                 });
             });
             if (!narrow)
@@ -215,7 +215,7 @@ internal static partial class VulkanKernels
             var source = r * rowStride + rowOffset;
             Val Score(Val j)
             {
-                var s = logits[source + j] * invT;
+                var s = k.MulRounded(logits[source + j], invT);
                 return k.Select(s.IsNan(), k.Float(float.NegativeInfinity), s);   // NaN is never sampled
             }
 
@@ -496,7 +496,7 @@ internal static partial class VulkanKernels
         void Row(Buf xs, Buf g, Buf ys, Val r, Val epsilon, Val shift, Val perStep)
         {
             var o = r * cols;
-            var scale = 1f / k.Sqrt(w.RowSumOfSquares(cols, j => xs[o + j]) / cols.ToFloat() + epsilon);
+            var scale = 1f / k.Sqrt(k.DivRounded(w.RowSumOfSquares(cols, j => xs[o + j]), cols.ToFloat()) + epsilon);
             var position = positions[r / perStep % steps].ToInt();
             w.Columns(half, p =>
             {

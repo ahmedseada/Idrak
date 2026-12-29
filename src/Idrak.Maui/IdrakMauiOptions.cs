@@ -88,7 +88,7 @@ public sealed class IdrakMauiOptions
     /// <summary>The share of available memory one operation's buffers may take, in (0, 1] (<see cref="ComputeResources.WorkspaceShare"/>); null: the library's.</summary>
     public double? WorkspaceShare { get; set; }
 
-    /// <summary>How long a shape's first use may measure kernel choices, in ms (<see cref="ComputeResources.TuningBudget"/>); null: the library's.</summary>
+    /// <summary>How long one call may measure a kernel choice, in ms (<see cref="ComputeResources.TuningBudget"/>); null: the library's.</summary>
     public double? TuningBudgetMs { get; set; }
 
     /// <summary>How far a measured choice reaches, in octaves (<see cref="ComputeResources.TuningNeighbourOctaves"/>); null: the library's.</summary>
