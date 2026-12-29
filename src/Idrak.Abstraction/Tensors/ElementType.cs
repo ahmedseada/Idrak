@@ -342,7 +342,7 @@ public sealed record ElementTypeChoice(ElementType Type, bool Picked, string? So
 /// <see cref="EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else <see cref="Auto"/> (the default), which
 /// picks what the device computes natively as its backend reports it (<see cref="Devices.BackendCapabilities.NativeTypes"/>,
 /// measured at run time): bfloat16 where native, float16 where only it is, float32 otherwise; float32 selected keeps every
-/// result as before T2. The conversions the dispatcher makes for an operation whose kernel takes another type are counted
+/// result in float32. The conversions the dispatcher makes for an operation whose kernel takes another type are counted
 /// here (<see cref="Conversions"/>) and published to telemetry (<see cref="Diagnostics.ElementsConverted"/>).
 /// </summary>
 public static class ElementTypes

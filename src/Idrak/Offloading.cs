@@ -142,7 +142,7 @@ internal static class Offloading
         return Enter(module, weights.Storages, offload);
     }
 
-    // Staging off (--bench-offload): the layer's offloaded weights are read over the bus as it computes (W0's telemetry).
+    // Staging off (--bench-offload): the layer's offloaded weights are read over the bus as it computes (OffloadTraffic counts them).
     private static void CountMapped(Module module, IMemoryOffload offload)
     {
         if (offload.OffloadedCount == 0)
@@ -225,7 +225,7 @@ internal static class Offloading
             return new LayerScope(null, previous, entered: true);
         }
 
-        // W0's telemetry (OffloadTraffic): whether this pass copied the layer's weights in or read them over the bus.
+        // The telemetry (OffloadTraffic): whether this pass copied the layer's weights in or read them over the bus.
         long mappedBefore = OffloadTraffic.MappedBytes;
         var token = offload.Stage(storages);
         bool mapped = OffloadTraffic.MappedBytes != mappedBefore;

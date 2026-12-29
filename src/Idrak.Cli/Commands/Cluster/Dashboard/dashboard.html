@@ -332,7 +332,7 @@ const h = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const $ = (id) => document.getElementById(id);
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } } };
 
-// ---- sizes, powers of 1,024 (decision 7) ----------------------------------------------------------------------------------
+// ---- sizes, powers of 1,024 ----------------------------------------------------------------------------------
 const UNITS = [['B', 1], ['KB', 1024], ['MB', 1024 ** 2], ['GB', 1024 ** 3], ['TB', 1024 ** 4]];
 const unitOf = (u) => UNITS.find(x => x[0] === u)[1];
 function fmtIn(b, unit) {

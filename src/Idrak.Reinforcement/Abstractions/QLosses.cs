@@ -127,7 +127,7 @@ public interface IQLoss : IConfigurableKind
 /// Double Q-learning", AAAI): y = r + d · Q'(s', argmax_a Q(s', a)), the action chosen by the online network and valued by
 /// the target one.</item>
 /// </list>
-/// No R1 registry fits an off-policy algorithm (<c>PolicyLosses</c> reads the log-probabilities of a policy that acted,
+/// No on-policy registry fits an off-policy algorithm (<c>PolicyLosses</c> reads the log-probabilities of a policy that acted,
 /// which a Q-network has not), so this one lives with the trainer that uses it, in Idrak.Reinforcement. Register another
 /// with <see cref="Register"/>; one under a library name shadows the library's, which <see cref="Unregister"/> brings back,
 /// guarded by its <see cref="SetPolicy">policy</see>.

@@ -25,7 +25,7 @@ namespace Idrak.Cli.Commands.Train;
 /// Every run setting reads its <c>IDRAK_RL_*</c> variable (<see cref="ReinforcementOptions.FromEnvironment"/>); the
 /// command line wins. On a cluster (a rank of <c>idrak cluster sim</c>, or <c>--cluster FILE</c>) every rank
 /// runs the command: the session trains on the rank's device with its collectives (as idrak tune's), each rank plays its
-/// shards' episodes (R3b), and rank 0 alone writes the adapter, its manifest, the checkpoints and the log and shows the
+/// shards' episodes, and rank 0 alone writes the adapter, its manifest, the checkpoints and the log and shows the
 /// progress.
 /// </summary>
 internal sealed class ReinforceCommand : Command
@@ -189,7 +189,7 @@ internal sealed class ReinforceCommand : Command
 
         if (ReinforceNumeric.Kind(context) is { } numeric)
         {
-            return ReinforceNumeric.Run(context, numeric);                   // an environment of numbers (R9): no model, a module policy or DQN
+            return ReinforceNumeric.Run(context, numeric);                   // an environment of numbers: no model, a module policy or DQN
         }
 
         // The model and the output.
@@ -303,7 +303,7 @@ internal sealed class ReinforceCommand : Command
                 {
                     Steps = options.Iterations, PromptsPerStep = options.EpisodesPerIteration, MaxLength = tuning.MaxLength, MaxNewTokens = policyOptions.MaxNewTokens,
                     SamplingTemperature = options.Temperature, Seed = options.Seed, Divergence = policyOptions.Divergence, Beta = policyOptions.Beta,
-                    Shards = options.Shards, Spread = options.Spread,              // R10: a step's prompts in R3b's shards, on a cluster too
+                    Shards = options.Shards, Spread = options.Spread,              // a step's prompts in shards, on a cluster too
                 }, output);
                 return code;
             }
@@ -421,7 +421,7 @@ internal sealed class ReinforceCommand : Command
             var trainer = new ReinforcementTrainer<ChatObservation, ChatMessage>(kind, policy, options)
             {
                 Progress = progress,
-                Steering = Steering(),                                         // the dashboard's pause, resume and stop at each iteration (R11)
+                Steering = Steering(),                                         // the dashboard's pause, resume and stop at each iteration
                 OnIteration = s =>
                 {
                     progress.Erase();

@@ -79,7 +79,7 @@ public static class ReinforcementTrainer
 /// pass): episodes of a group share their environment's seed, the policy's draws come from a seed per round, mini-batches
 /// from a shuffle per pass; so the same seed gives the same episodes, advantages and weights whatever the threads, and a
 /// run's random state is its seed and its iteration.</item>
-/// <item><b>Preference rounds</b> (<see cref="ReinforcementOptions.Pairs"/>, Craft's plan R0): each iteration's episodes become
+/// <item><b>Preference rounds</b> (<see cref="ReinforcementOptions.Pairs"/>): each iteration's episodes become
 /// pairs by a <c>PreferencePairSources</c> source ("group": the best and the worst of each group by return; "verdict": a
 /// rejected answer against the text kept), and the policy (an <see cref="IPreferencePolicy{TObservation, TAction}"/>) makes
 /// <see cref="ReinforcementOptions.Epochs"/> updates on them with <see cref="ReinforcementOptions.PreferenceLoss"/> against
@@ -168,7 +168,7 @@ public sealed class ReinforcementTrainer<TObservation, TAction>
     {
         var o = Options;
         o.Validate();
-        // Preference training (Craft's plan, R0): a pair source's choices and a preference loss instead of a policy loss.
+        // Preference training: a pair source's choices and a preference loss instead of a policy loss.
         var pairSource = o.Pairs is { } pairsName ? PreferencePairSources.Get(pairsName) : null;
         IPreferencePolicy<TObservation, TAction>? preferences = null;
         if (pairSource is not null)

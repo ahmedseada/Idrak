@@ -694,13 +694,13 @@ internal sealed class SpectralGateProcessor : IRecordingAudioProcessor
     }
 }
 
-// "deess" (live): a split-band compressor on the sibilance band. The band is split off by a biquad (P1's form, run in
+// "deess" (live): a split-band compressor on the sibilance band. The band is split off by a biquad (the filters' form, run in
 // double, settled on the first sample: its input memory that sample, its output that sample times its gain at 0 Hz):
 // mode high, the RBJ low-pass at `frequency`, `q`, the band x less it (everything over the frequency; x - band is the
 // low-pass itself); mode band, the RBJ band-pass of 0 dB peak gain, the band its output (x - band the RBJ notch). The
 // level is a one-pole mean square (`window`) of the band's largest square over the linked channels; the compressor's
 // curve (compress's: the value, `ratio`, `knee`) gives the reduction in dB, smoothed with `attack` (down) and `release`
-// (up) as P2's followers are; the output x - (1 - 10^(reduction / 20)) · band: the band turned down, the rest as it was.
+// (up) as the dynamics processors' followers are; the output x - (1 - 10^(reduction / 20)) · band: the band turned down, the rest as it was.
 internal sealed class DeessProcessor : ILiveAudioProcessor
 {
     public string Name => RepairProcessors.Deess;

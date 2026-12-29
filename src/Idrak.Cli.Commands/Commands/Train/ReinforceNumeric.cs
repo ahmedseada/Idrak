@@ -238,7 +238,7 @@ internal static class ReinforceNumeric
             var trainer = new ReinforcementTrainer<float[], TAction>(kind, policy, options)
             {
                 Progress = progress,
-                Steering = ReinforceCommand.Steering(),                         // a launcher's control file, at each iteration (R11)
+                Steering = ReinforceCommand.Steering(),                         // a launcher's control file, at each iteration
                 OnIteration = s =>
                 {
                     progress.Erase();
@@ -304,7 +304,7 @@ internal static class ReinforceNumeric
             trainer = new OffPolicyTrainer(kind, online, target, options)
             {
                 Progress = progress,
-                Steering = ReinforceCommand.Steering(),                         // a launcher's control file, at each round (R11)
+                Steering = ReinforceCommand.Steering(),                         // a launcher's control file, at each round
                 OnReport = s =>
                 {
                     progress.Erase();

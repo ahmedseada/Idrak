@@ -33,7 +33,7 @@ public sealed record LocalhostLaunch(string FileName, IReadOnlyList<string> Argu
     public int KeepLines { get; init; } = 200;
 
     /// <summary>
-    /// Steers the processes (pause, resume, stop at a step boundary; phase C9), or null: the launcher gives every rank its
+    /// Steers the processes (pause, resume, stop at a step boundary), or null: the launcher gives every rank its
     /// control file (<c>IDRAK_CLUSTER_CONTROL</c>), which rank 0 reads as each step begins.
     /// </summary>
     public LocalhostControl? Control { get; init; }

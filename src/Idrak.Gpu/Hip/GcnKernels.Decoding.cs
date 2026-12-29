@@ -23,7 +23,7 @@ namespace Idrak.Gpu.Hip;
 //   finish a column range writes act(gate) · up for it. {int8,int4,bf16}_gemv_addnorm[_rR]_f32 (CUDA's
 //   *_gemv_addnorm_f32 and *_gemv_normaddnorm_f32, the sandwich block's y norm by flags bit 0) are the plain product
 //   whose last block of all then adds the residual and takes the norms, gemv_addnorm_f32's passes on one wave (the same
-//   bits). With counters 0 the kernels leave the splits (and the pair) to a second launch, as before G6b:
+//   bits). With counters 0 the kernels leave the splits (and the pair) to a second launch, as at first:
 //   int8_gemv_finish_f32, gemv_multi_finish_f32, and gemv_addnorm_f32 after the plain product (IDRAK_HIP_FINISH=launch).
 // - attention_rows_f32 and attention_rows_bf16: decoding over a float32 or bfloat16 cache, each row from its sequence's
 //   start (GcnKernels.Attention.cs's kernel with a table of starts); segment_spans_f32 writes the key range of each row

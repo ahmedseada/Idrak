@@ -101,7 +101,7 @@ internal sealed class NaiveCollectives(ITransport transport, Device device, Clus
 /// float rounding. On a bfloat16 wire the partial sums travel as bfloat16 (rounded once a hop), the finished slices as
 /// float32. Each step sends and receives chunk by chunk in turn, so no rank waits on another in a circle.
 /// <para>
-/// Phase C6: over a transport that moves device memory (<see cref="HostCollectives.DeviceTransport"/>), a float32 sum,
+/// Over a transport that moves device memory (<see cref="HostCollectives.DeviceTransport"/>), a float32 sum,
 /// all-gather, reduce-scatter and broadcast keep their pieces on the device and add them there, the same sums in the same
 /// order (bit for bit the host path's); the pieces of a sharded run's buckets (each rank's own count) go round the same ring.
 /// </para>

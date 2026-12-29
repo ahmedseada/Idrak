@@ -2593,7 +2593,7 @@ internal static partial class GcnKernels
     }
 }
 
-// The attention backward passes in GCN (moved from G4b), the gradients of HIP's attention_decode_f32 used
+// The attention backward passes in GCN, the gradients of HIP's attention_decode_f32 used
 // as the tiled form (a key/value cache [heads, cap, dim], row i of head h seeing positions [begin, end) with end =
 // min(i mod steps, cap - 1) + 1, begin = end - window) and of attention_spans_f32 (keys and values [kv heads, keyrows,
 // dim], query head h reading key/value head h / group, row i its range from starts and ends[(h / hpt) · rows + i]). The

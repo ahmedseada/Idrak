@@ -153,7 +153,7 @@ public sealed record SpeechTrainingOptions
     public float DurationLossWeight { get; init; } = 1f;
 
     /// <summary>
-    /// A CTC teacher for a CTC student (S6 distillation; null: none): each step's loss becomes
+    /// A CTC teacher for a CTC student (distillation; null: none): each step's loss becomes
     /// (1 − <see cref="DistillationAlpha"/>) · CTC + α · T² · the mean over the batch's steps of KL(teacher ‖ student) at
     /// temperature <see cref="DistillationTemperature"/> (<see cref="CtcDistillation"/>). The teacher reads the same
     /// features (its feature options equal the student's), has the same classes and blank, and gives as many steps per

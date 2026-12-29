@@ -112,7 +112,7 @@ internal abstract class SyncCore : IGradientSync
             // last step (SimulationOptions.ReplayStep, every rank alike) as ClusterRank.BeginStep has it.
             CurrentStep = step;
             _fixedPresent = Options.Simulation.ReplayStep is not { } last || step <= last;
-            // A launcher's pause, resume and stop (phase C9), unless the trainer takes them at its own boundaries.
+            // A launcher's pause, resume and stop, unless the trainer takes them at its own boundaries.
             if (_fixedPresent && Options.Simulation.Control is { } control && !RunSteerings.Steered(Collectives))
             {
                 Steer(control, step);
@@ -196,7 +196,7 @@ internal abstract class SyncCore : IGradientSync
                 Rebalance();
             }
 
-            (Collectives as HostCollectives)?.ReportStep(step);   // separate processes: every rank's step goes to rank 0's log (C5)
+            (Collectives as HostCollectives)?.ReportStep(step);   // separate processes: every rank's step goes to rank 0's log
         }
 
         _mark = Stopwatch.GetTimestamp();
@@ -365,7 +365,7 @@ internal abstract class SyncCore : IGradientSync
             var p = Parameters[i];
             if (p.Storage.Evicted)
             {
-                continue;                                          // not in memory (C8b): its recomputation is every rank's alike
+                continue;                                          // not in memory: its recomputation is every rank's alike
             }
 
             var values = ArrayPool<float>.Shared.Rent(Math.Max(1, p.Size));

@@ -9,7 +9,7 @@ namespace Idrak.Models;
 /// <summary>
 /// Writes a SentencePiece <c>ModelProto</c> (the bytes of a tokenizer.model) from its pieces and the trainer and normalizer
 /// fields encoding reads, with sentencepiece 0.2.2's field numbers (<see cref="SentencePieceModel"/> reads them back). GGUF
-/// files hold a SentencePiece tokenizer as these fields; the trainers write their models with it (T4).
+/// files hold a SentencePiece tokenizer as these fields; the trainers write their models with it.
 /// </summary>
 internal static class SentencePieceWriter
 {

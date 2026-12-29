@@ -11,13 +11,13 @@ namespace Idrak.Audio.Abstractions;
 /// <summary>The kinds of installed voice (<see cref="VoiceProfile.Kind"/>).</summary>
 public static class VoiceKinds
 {
-    /// <summary>A name for a speaker a multi-speaker checkpoint holds (route A): voice.json's "speaker" is the checkpoint's voice.</summary>
+    /// <summary>A name for a speaker a multi-speaker checkpoint holds: voice.json's "speaker" is the checkpoint's voice.</summary>
     public const string Speaker = "speaker";
 
-    /// <summary>A speaker embedding from a few clips of a person (route B): the synthesizer speaks, a voice converter changes the timbre to it.</summary>
+    /// <summary>A speaker embedding from a few clips of a person: the synthesizer speaks, a voice converter changes the timbre to it.</summary>
     public const string Embedding = "embedding";
 
-    /// <summary>A synthesizer fine-tuned on a person's recordings (route C): voice.json's "checkpoint" is the model folder, relative to the voice's.</summary>
+    /// <summary>A synthesizer fine-tuned on a person's recordings: voice.json's "checkpoint" is the model folder, relative to the voice's.</summary>
     public const string Checkpoint = "checkpoint";
 }
 

@@ -24,7 +24,7 @@ namespace Idrak.Gpu.Hip;
 // Consecutive reductions use two LDS areas in turn, so no barrier is needed after a result is read. Per-call work (the
 // arguments, 1 / cols, the mask row's remainder) is done once at the start (rule 85).
 //
-// For G2b (--profile labels and --bench-hip rows): each kernel, its arguments (CUDA's order: pointers, then 32-bit
+// For --profile labels and --bench-hip rows: each kernel, its arguments (CUDA's order: pointers, then 32-bit
 // scalars, the float ones as their bits; PackArguments packs them), its launch, and its floating-point operations and
 // global-memory bytes per element of a row (an exp, log, rsq or rcp counted as one operation; k = the top-k's picks;
 // per-row values such as inv or stats left out):

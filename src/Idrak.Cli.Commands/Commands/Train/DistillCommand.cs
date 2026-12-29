@@ -248,7 +248,7 @@ internal sealed class DistillCommand : Command
         IReadOnlyList<float> onPolicyLosses = [];
         if (onPolicy)
         {
-            // R3's on-policy distillation on the data's prompts, in a session of the model tune loaded.
+            // On-policy distillation on the data's prompts, in a session of the model tune loaded.
             tool.Session = (model, tuning) =>
             {
                 var chats = tool.ReadChats();
@@ -518,9 +518,9 @@ internal sealed class DistillCommand : Command
         }
     }
 
-    // On-policy distillation alone (R3's OnPolicyDistiller): a session of the student's model with the teacher, its steps on
+    // On-policy distillation alone (OnPolicyDistiller): a session of the student's model with the teacher, its steps on
     // a progress line, the adapter written to `output`. Ctrl+C stops after the current step and keeps what was trained. On a
-    // cluster (R10) every rank runs this: each samples its shards' prompts, a stop is agreed at one step on every rank, rank 0
+    // cluster every rank runs this: each samples its shards' prompts, a stop is agreed at one step on every rank, rank 0
     // alone shows the progress and writes the adapter.
     internal static (int Code, IReadOnlyList<float> Losses) TrainOnPolicy(CommandContext context, ToolConsole console, PretrainedModel model, FineTuningOptions tuning,
         IDistillationTeacher teacher, IReadOnlyList<ChatTranscript> data, OnPolicyDistillationOptions options, string output)

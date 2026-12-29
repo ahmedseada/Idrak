@@ -214,7 +214,7 @@ internal sealed unsafe partial class HipBackend
             return;
         }
 
-        // No mask: x stands for the mask pointer, one mask row, hasmask 0 (G3b's rule, CUDA's arguments).
+        // No mask: x stands for the mask pointer, one mask row, hasmask 0 (CUDA's arguments).
         LaunchRows(f, rows, cols, Cost(f.Name, variant: mask is null).Flops, P(x), mask is null ? P(x) : P(mask), P(y),
             U(cols), U(mask is null ? 1 : Math.Max(maskRows, 1)), F(scale), U(mask is null ? 0 : 1), U(rows));
     }

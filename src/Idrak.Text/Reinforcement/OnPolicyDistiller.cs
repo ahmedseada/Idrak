@@ -51,7 +51,7 @@ public sealed record OnPolicyDistillationOptions
     public int Seed { get; init; }
 
     /// <summary>
-    /// The shards each step's prompts are cut into (<see cref="RolloutSpread"/>, R3b's rule: a step's prompts numbered 0 to
+    /// The shards each step's prompts are cut into (<see cref="RolloutSpread"/>: a step's prompts numbered 0 to
     /// <see cref="PromptsPerStep"/> − 1): a shard's sampled prompts are answered together, in one call from a seed of the
     /// shard's own (<see cref="RolloutSpread.ShardSeed"/>), and on a cluster each rank answers (and, for λ, encodes) its
     /// shards' prompts only. 0 (the default): one per rank, so one in one process, which samples as before. The same count
@@ -95,12 +95,12 @@ public sealed record OnPolicyDistillationProgress(int Step, int Steps, float Los
 /// <see cref="LanguageModelPolicy"/>'s <see cref="LanguageModelPolicyOptions.TeacherWeight"/>.
 /// <para>
 /// <b>On a cluster</b> (a session opened with <see cref="FineTuningOptions.Cluster"/>, one distiller per rank
-/// with the same data and settings): each step's prompts are cut into shards by R3b's rule
+/// with the same data and settings): each step's prompts are cut into shards by its rule
 /// (<see cref="OnPolicyDistillationOptions.Shards"/>, <see cref="OnPolicyDistillationOptions.Spread"/>), each rank samples
 /// (and encodes the data's answers of) its shards' prompts only, the sequences are exchanged so every rank holds the
 /// step's whole list in the prompts' order, and the step is the session's data-parallel step (each rank trains its share of
 /// the batches, the teacher's distributions computed on that share, the gradients summed). A cancelled token asks the ranks
-/// to stop, and they stop at one step boundary (R7's <see cref="IStopAgreement"/>).
+/// to stop, and they stop at one step boundary (<see cref="IStopAgreement"/>).
 /// </para>
 /// </summary>
 public static class OnPolicyDistiller
@@ -156,7 +156,7 @@ public static class OnPolicyDistiller
         var shardOf = shards == 1 ? new int[prompts] : RolloutSpread.Shards([.. Enumerable.Range(0, prompts)], shards, spread);
         var mineShards = Enumerable.Range(0, shards).Where(s => RolloutSpread.Rank(s, shards, world) == rank).ToArray();
 
-        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary (R7): a step's sampling, its
+        // On a cluster a cancelled token asks the ranks to stop and they agree at a step boundary: a step's sampling, its
         // exchange and its update run to their end on every rank (their token is cancelled only when this rank gives up).
         var agreement = sync is null ? null : session.Stop;
         agreement?.Reset();

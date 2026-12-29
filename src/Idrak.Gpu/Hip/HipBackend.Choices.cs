@@ -8,14 +8,14 @@ namespace Idrak.Gpu.Hip;
 
 // The choices CUDA makes for its callers, made on HIP:
 // - PrefersComposedAttention: CUDA's rule, measured on this device. Attention over key ranges runs AttentionSpans (HIP's
-//   GCN attention kernels, G4b and G6b) or the composed full scores (HIP's products and softmax); which is faster for a
+//   GCN attention kernels) or the composed full scores (HIP's products and softmax); which is faster for a
 //   shape and precision, inference or training (with the gradients), is timed once on the device into scratch memory and
-//   kept in HIP's tuning table (per GPU, driver and build, G7a), the key CUDA's (TuneOp.AttentionPath). While nothing can
+//   kept in HIP's tuning table (per GPU, driver and build), the key CUDA's (TuneOp.AttentionPath). While nothing can
 //   be measured (IDRAK_AUTOTUNE=0, a profile, a timing under way) the answer is CUDA's default: AttentionSpans, which
 //   never holds the scores.
 // - ReuseQuantizedOperands: CUDA's scope reuses the 8-bit form of an activation its float8 tensor-core products quantize.
 //   HIP's products quantize no operand (its packed products read weights quantized once, at load; the matrix units that
-//   would take 8-bit activations are G9's), so there is nothing to reuse and the scope is none, as the contract says of a
+//   would take 8-bit activations are not built yet), so there is nothing to reuse and the scope is none, as the contract says of a
 //   device that quantizes nothing.
 internal sealed unsafe partial class HipBackend
 {

@@ -2,7 +2,7 @@
 
 `Idrak.Audio.Plugins.IdrakAudio` (moved here from `samples/IdrakAudio`).
 
-Idrak's own audio family (decision 1 of), registered in `SpeechFamilies` and `SpeechSynthesisFamilies` by
+Idrak's own audio family, registered in `SpeechFamilies` and `SpeechSynthesisFamilies` by
 `IdrakAudioPlugin.Register()` (or `AudioPlugins.RegisterAll()`; the `idrak` tool registers it at startup). Built so far: the **"ctc"** and
 **"seq2seq"** tasks, speech recognizers trained from scratch with `SpeechTrainer` (src/Idrak.Audio) and the matching
 objective (`SpeechTrainingObjectives`: "ctc", "seq2seq"), the **"audio-language"** model (below), and the **"tts"**
@@ -103,7 +103,7 @@ so it does not fit a model trained here unless one is trained for it).
 
 **What it sounds like, plainly.** Without a neural vocoder, this model sounds like Griffin-Lim: the phases are guessed
 by iteration, so speech comes out intelligible at best but buzzy and metallic, never natural. Training a HiFi-GAN for
-this mel layout (adversarial training) is a later plan; until then the "tts" task is a working, trainable pipeline and a
+this mel layout (adversarial training) is not built yet; until then the "tts" task is a working, trainable pipeline and a
 baseline, not a voice to ship.
 
 ## Training (SpeechTrainer)

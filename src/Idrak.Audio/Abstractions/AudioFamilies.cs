@@ -75,7 +75,7 @@ public interface ITrainableAudioEncoder : IAudioLanguageEncoder
 /// The audio side of an audio-language model: decoded sounds in, each sound's token features out, with as many soft
 /// tokens per sound as its family gives it (<see cref="Blocks"/>). It does its family's own feature extraction
 /// (<see cref="IPretrainedAudio.Features"/>) on the decoded samples it is given. The mirror of core's <c>IVisionEncoder</c>
-/// (the plan's <c>IAudioEncoder</c>; named apart from the sound-file encoder <see cref="IAudioEncoder"/> of
+/// (named apart from the sound-file encoder <see cref="IAudioEncoder"/> of
 /// <see cref="AudioEncoders"/>, which shares the namespace). One sound may become several blocks of soft tokens (a family
 /// that writes a segment per 30 s, say); most give one.
 /// </summary>

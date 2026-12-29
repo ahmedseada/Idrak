@@ -20,7 +20,7 @@ internal sealed unsafe partial class HipBackend : IKernelProfiler
     private (IntPtr Start, IntPtr End) _profileEvents;
     private readonly Lock _profileLock = new();
 
-    // The label and floating-point operations of the next launch on this thread while profiling (later phases: products
+    // The label and floating-point operations of the next launch on this thread while profiling (products
     // as "kernel m x n x k" with 2·m·n·k, attention with its shape; rows and element-wise kernels as "kernel rows x cols" or
     // "kernel n" with their floating-point operations from GcnKernels.Rows.cs's and GcnKernels.Pointwise.cs's tables),
     // consumed by that launch.

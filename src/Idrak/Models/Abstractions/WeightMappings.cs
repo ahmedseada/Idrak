@@ -8,7 +8,7 @@ namespace Idrak.Models.Abstractions;
 /// <summary>
 /// What a weight mapping is asked for one of a decoder's projections as a build makes it: the device it is
 /// made on, whether its layer is one a split computes on the CPU (<paramref name="CpuLayer"/>: a weight placement's layers
-/// past the device's, W1) and whether the layer is built on its first use (<paramref name="Lazy"/>, W2).
+/// past the device's) and whether the layer is built on its first use (<paramref name="Lazy"/>).
 /// </summary>
 /// <param name="Device">Where the weight is made.</param>
 /// <param name="CpuLayer">Whether its layer is one of a split's CPU layers.</param>

@@ -145,7 +145,7 @@ internal sealed class PretrainCommand : Command
 
     public override int Run(CommandContext context)
     {
-        using var cluster = ClusterJoin.Join(context, ownsRank: false);    // --cluster FILE, or a rank process of idrak cluster start (C5)
+        using var cluster = ClusterJoin.Join(context, ownsRank: false);    // --cluster FILE, or a rank process of idrak cluster start
         string model = context.Argument(0, "MODEL (a model folder; idrak create writes one)");
         string modelFolder = ModelChoices.Resolve(context, model);                 // a folder as it is; a Hugging Face id from the cache
         string run = context.Option("--out") ?? NewRunFolder(context, Path.GetFileName(Path.TrimEndingDirectorySeparator(Directory.Exists(model) ? Path.GetFullPath(model) : model)));
@@ -183,7 +183,7 @@ internal sealed class PretrainCommand : Command
     /// <summary>Continues a pretraining run from its latest checkpoint (<c>idrak resume</c>).</summary>
     public static int Resume(CommandContext context, string run, JsonObject settings)
     {
-        using var cluster = ClusterSession.JoinStarted();                  // a rank process of idrak cluster start (phase C5)
+        using var cluster = ClusterSession.JoinStarted();                  // a rank process of idrak cluster start
         string checkpoint = Pretrainer.LatestCheckpoint(run)
             ?? throw new UsageException($"{run} has no checkpoint yet (the run stopped before its first was written); start it again with idrak pretrain.");
         var state = Pretrainer.ReadCheckpoint(checkpoint);
@@ -540,7 +540,7 @@ internal sealed class TelemetryAppender(string path) : ITelemetryHook, IDisposab
     // Whether transfers over real transports are written (for idrak cluster calibrate --from RUN; IDRAK_CLUSTER_LOG_TRANSFERS).
     private readonly bool _transfers = Environment.GetEnvironmentVariable("IDRAK_CLUSTER_LOG_TRANSFERS") is not ("0" or "false" or "off");
 
-    // Ranks that are processes of their own send rank 0 their step's network totals (phase C5): one line per rank and step.
+    // Ranks that are processes of their own send rank 0 their step's network totals: one line per rank and step.
     public void OnCollective(in CollectiveCompleted e)
     {
         if (e.Operation == "step-summary")

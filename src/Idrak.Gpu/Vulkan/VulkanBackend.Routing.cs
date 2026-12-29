@@ -6,7 +6,7 @@ namespace Idrak.Gpu.Vulkan;
 // The mixture-of-experts operations (VulkanKernels.Routing.cs) on the device:
 // - the routing in four dispatches: each token's choices and weights, each expert's count, the offsets, then the rows
 //   grouped by expert;
-// - each expert's gated pair and product in one indirect dispatch per expert (R0d). Its rows are read from the offsets
+// - each expert's gated pair and product in one indirect dispatch per expert. Its rows are read from the offsets
 //   where they are, and its workgroups come from expert_sizes, run first on the same offsets. So an expert without rows
 //   dispatches no workgroup, and one with few rows only the blocks it has.
 // The sizes are made by each operation from its own offsets, not kept from the routing: the host routing (option B) gives

@@ -380,7 +380,7 @@ internal partial class GradientReduction
         return merged;
     }
 
-    // The rank owning `parameter` (C8b: a checkpoint streamed to rank 0 takes it from there), or null: every rank holds it.
+    // The rank owning `parameter` (a checkpoint streamed to rank 0 takes it from there), or null: every rank holds it.
     public int? Owner(Tensor parameter)
     {
         ArgumentNullException.ThrowIfNull(parameter);
@@ -402,7 +402,7 @@ internal partial class GradientReduction
 
     public IDisposable? Local() => _weights is { } weights && Present ? weights.Local() : null;
 
-    // This rank's own entries (C8b): its parameters' and, on rank 0, the optimizer's own; no collective.
+    // This rank's own entries: its parameters' and, on rank 0, the optimizer's own; no collective.
     public IReadOnlyDictionary<string, OptimizerStateValue>? SaveOwnOptimizerState()
     {
         if (_mode == ShardMode.None)
@@ -581,7 +581,7 @@ internal partial class GradientReduction
     private void DisposeShards() => DropShares();
 
     /// <summary>
-    /// Shard = parameters (phase C6): the master copies of this rank's own weights and the rule that gathers a layer's.
+    /// Shard = parameters: the master copies of this rank's own weights and the rule that gathers a layer's.
     /// Every trained parameter's memory is given back (<see cref="Backend.Evict"/>) with a recomputation that brings it
     /// back from its owner (a broadcast of the owner's master; on the owner, the master copied in first), so the backward
     /// pass's reads gather what they need and give it back after. A module whose trained parameters fit

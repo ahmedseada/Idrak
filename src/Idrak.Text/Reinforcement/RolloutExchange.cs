@@ -13,7 +13,7 @@ namespace Idrak.Text.Reinforcement;
 // bytes gathered on every rank in rank order (an all-gather of each rank's count, then of the values padded to the longest
 // rank's), and the codec of text episodes sent as bytes. Gathered values arrive as sent: an all-gather copies them (no
 // sum, no wire narrowing), and bytes travel three to a value as an integer below 2^24, which every float holds exactly.
-// R10 adds the codec of numbered training sequences (on-policy distillation's sampled replies and data answers).
+// Also the codec of numbered training sequences (on-policy distillation's sampled replies and data answers).
 internal static class RolloutExchange
 {
     private const int Version = 1;

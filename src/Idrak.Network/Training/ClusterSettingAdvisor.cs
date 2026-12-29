@@ -28,7 +28,7 @@ internal sealed class ClusterSettingAdvisor : ISettingAdvisor<ClusterStepMeasure
     public const string AdvisorName = "cluster";
 
     /// <summary>
-    /// The default bf16 tolerance, bfloat16's own rounding step, 2^-7 (the owner's choice, decision 4): Idrak's bf16 ring
+    /// The default bf16 tolerance, bfloat16's own rounding step, 2^-7 (the owner's choice): Idrak's bf16 ring
     /// rounds both the contributions it sends and the reduced sum it gathers, so a slice loses up to about two half-steps
     /// of its largest value (measured 1.47e-3, 2.17e-3 and 4.58e-3 on the tests' slices). The PyTorch DDP fixture's hook,
     /// which sums in float32, lost 2.71e-3 in the same measure (each tensor a slice; 1.33e-3 of the whole model's largest

@@ -481,7 +481,7 @@ public sealed class Trainer(Module model, Optimizer optimizer, ILoss loss) : IDi
                 {
                     Optimizer.ZeroGrad();
                     // No rows here this step: the overlap opened all the same, so this rank's buckets and header go in the
-                    // order of the ranks that ran a backward pass (found in C9).
+                    // order of the ranks that ran a backward pass.
                     sync?.Overlap(0)?.Dispose();
                 }
 

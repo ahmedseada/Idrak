@@ -10,7 +10,7 @@ namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
 /// <c>--cluster FILE</c> on the training commands: a process started by hand joins a real cluster as
-/// one rank. The rank and the world size come from the topology file (decision 3): the world size is the file's device
+/// one rank. The rank and the world size come from the topology file: the world size is the file's device
 /// count, this machine's node is found by its host name (or <c>--node</c>), and a node of one worker gives its rank. A node
 /// of several workers needs the rank: <c>--rank N</c> where the command has no <c>--rank</c> of its own (train, pretrain,
 /// resume), else <c>IDRAK_RANK</c> (tune and distill keep <c>--rank</c> as the adapter's rank; nothing is renamed).
@@ -39,7 +39,7 @@ internal static class ClusterJoin
     }
 
     /// <summary>
-    /// Joins this process to the cluster its options (or, as phase C5 had it, the environment a launcher set) name, making it
+    /// Joins this process to the cluster its options (or the environment a launcher set) name, making it
     /// <see cref="ClusterSession.Current"/> until disposed; null when it joins none (or already is a rank).
     /// </summary>
     /// <param name="context">The command's context.</param>
@@ -62,7 +62,7 @@ internal static class ClusterJoin
                 throw new UsageException($"{(node is not null ? "--node" : placement is not null ? "--placement" : stagesText is not null ? "--stages" : "--stage-layers")} is for a cluster run: give --cluster FILE (or --coordinator).");
             }
 
-            return Showing(context, ClusterSession.JoinStarted());        // a rank process of idrak cluster start (phase C5)
+            return Showing(context, ClusterSession.JoinStarted());        // a rank process of idrak cluster start
         }
 
         ClusterOptions options;
@@ -176,7 +176,7 @@ internal static class ClusterJoin
         return Showing(context, new Leave(joined));
     }
 
-    // A rank shows the settings the library suggests while it trains (decision 4; rank 0 publishes them), above its progress
+    // A rank shows the settings the library suggests while it trains (rank 0 publishes them), above its progress
     // line; every rank listens alike, so the ranks' processes agree to measure.
     private static IDisposable? Showing(CommandContext context, IDisposable? joined) =>
         joined is null ? null : new Both(SuggestionLine.Show(context.Output, context.ErrorOutput), joined);

@@ -7,7 +7,7 @@ using Idrak.Abstraction.Generation;
 
 namespace Idrak.Abstraction;
 
-// Products with packed weights and attention over key/value caches (their types live here since phase 3b).
+// Products with packed weights and attention over key/value caches (their types live here).
 public sealed partial class Tensor
 {
 

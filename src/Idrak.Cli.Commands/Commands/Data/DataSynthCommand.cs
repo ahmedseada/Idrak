@@ -9,8 +9,8 @@ using Idrak.Text;
 namespace Idrak.Cli.Commands.Data;
 
 /// <summary>
-/// <c>idrak data synth INPUT -o OUT.jsonl --fonts DIR</c>: tuning pages drawn from text (
-/// <see cref="SyntheticPages"/>): each record's answer text set as pages in the fonts given, around it the parts of a
+/// <c>idrak data synth INPUT -o OUT.jsonl --fonts DIR</c>: tuning pages drawn from text
+/// (<see cref="SyntheticPages"/>): each record's answer text set as pages in the fonts given, around it the parts of a
 /// parts file, made to look scanned, written back as records in the input's shape.
 /// </summary>
 internal sealed class DataSynthCommand : Command

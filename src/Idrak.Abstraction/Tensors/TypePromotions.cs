@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 namespace Idrak.Abstraction;
 
 /// <summary>
-/// A rule for the type an operation's result takes from its inputs' types (decision 6: types are data),
+/// A rule for the type an operation's result takes from its inputs' types (types are data),
 /// registered in <see cref="TypePromotions"/>: asked in turn, the app's before the library's, until one decides.
 /// </summary>
 public interface ITypePromotion : IKind

@@ -92,7 +92,7 @@ public sealed class EventLog
     public IReadOnlyList<Fault> Faults { get; }
 
     /// <summary>
-    /// The faults asked for while the run went (phase C9: <see cref="ClusterRunControl.Inject"/>, the "live" model), each at
+    /// The faults asked for while the run went (<see cref="ClusterRunControl.Inject"/>, the "live" model), each at
     /// the step it was applied at: what a replay of the steered run injects again (<see cref="ClusterReplay"/>).
     /// </summary>
     public IReadOnlyList<Fault> LiveFaults { get; }
@@ -319,7 +319,7 @@ public sealed class EventLog
         return output.ToArray();
     }
 
-    // The high bit of a fault's kind: the fault was asked for while the run went (a live fault, phase C9). Logs without it read as before.
+    // The high bit of a fault's kind: the fault was asked for while the run went (a live fault). Logs without it read as before.
     internal const int LiveMark = 0x80;
 
     // Reads little-endian fields from the front of a span, refusing to read past its end.

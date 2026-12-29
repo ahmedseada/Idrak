@@ -9,7 +9,7 @@ namespace Idrak.Cluster;
 /// after the profile's latency and jitter; B's clock moves to the arrival when B receives it. A lost message is sent
 /// again after another latency. The clock counts network time only, so it is the same on every run of a seed: jitter and
 /// loss are drawn from a hash of (seed, sender, receiver, tag, message number), never from the order threads ran in.
-/// A step's predicted time is its measured compute plus this. In a simulated run with faults (phase C3) a slow worker's
+/// A step's predicted time is its measured compute plus this. In a simulated run with faults a slow worker's
 /// transfers are stretched, a lossy link loses more, and a partition holds messages across it; the clock also keeps, per
 /// rank, the rank whose delay last held it back (the critical path's origin), so a slow worker is named on every rank.
 /// </summary>

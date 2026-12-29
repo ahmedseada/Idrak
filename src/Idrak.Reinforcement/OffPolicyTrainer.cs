@@ -402,7 +402,7 @@ public sealed class OffPolicyTrainer : IDisposable
         {
             for (; round < rounds; round++)
             {
-                // The boundary: the run's control holds a paused run here; a stop it says ends the run as the token does (R11).
+                // The boundary: the run's control holds a paused run here; a stop it says ends the run as the token does.
                 if (cancellationToken.IsCancellationRequested || Steering.Stops(round * environments, null, cancellationToken))
                 {
                     cancelled = true;

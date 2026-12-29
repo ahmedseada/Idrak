@@ -138,7 +138,7 @@ internal static partial class GcnKernels
         "f16_gemv_r1_f32", "f16_gemv_r2_f32", "f16_gemv_r4_f32", "f16_gemv_f32",
     ];
 
-    // The eight-row-step variants (G6a), by the same index.
+    // The eight-row-step variants, by the same index.
     private static readonly string[] PackedGemvDeepNames =
     [
         "int8_gemv_r1_k8_f32", "int8_gemv_r2_k8_f32", "int8_gemv_r4_k8_f32", "int8_gemv_k8_f32",
@@ -148,7 +148,7 @@ internal static partial class GcnKernels
     ];
 
     /// <summary>
-    /// The rows of k a packed few-row product takes a step (G6a): 4, the kernels G4a wrote and the default, or 8 (the
+    /// The rows of k a packed few-row product takes a step: 4, the first kernels and the default, or 8 (the
     /// _k8 variants); both give the same bits.
     /// </summary>
     internal static ReadOnlySpan<int> PackedGemvDepths => [4, 8];
@@ -420,7 +420,7 @@ internal static partial class GcnKernels
         kernels.Add(HalfDequant(half: true));
         kernels.Add(PackBFloat16());
 
-        // G6a: the eight-row-step variants, after G4a's kernels so theirs keep their places in the set.
+        // The eight-row-step variants, after the four-row kernels so theirs keep their places in the set.
         foreach (var format in (PackedWeights[])[PackedWeights.Int8, PackedWeights.Int4, PackedWeights.BFloat16, PackedWeights.Float16])
         {
             foreach (int rows in PackedGemvRowCounts)
@@ -1068,7 +1068,7 @@ internal static partial class GcnKernels
     // A packed few-row product (see the file's remarks), or one of its fused forms (GcnKernels.Decoding.cs): the gated
     // products, whose input row is act(gate) · up made as it is read, and the multi-output products, a product of grid z
     // each with its own weights, width, output and bias. `depth`: the rows of k a step of the main loop (4, or 8 for the
-    // plain products' _k8 variants, G6a); every accumulator's multiply-adds stay in k order, so the bits do not change.
+    // plain products' _k8 variants); every accumulator's multiply-adds stay in k order, so the bits do not change.
     private static GcnKernelSource PackedGemv(PackedWeights format, int rows, PackedGemvVariant variant = PackedGemvVariant.Plain, int depth = PackedGemvDefaultDepth)
     {
         int cpw = ColumnsPerWord(format);
@@ -1191,7 +1191,7 @@ internal static partial class GcnKernels
         w.L($"s_add_u32 {end}, {kk}, {depth}");
         w.L($"s_cmp_gt_u32 {end}, {stop}");
         w.L($"s_cbranch_scc1 .Ltail");
-        // The addresses' registers first, then the words' (G4a's order: the four-row kernels' text is unchanged).
+        // The addresses' registers first, then the words' (so the four-row kernels' text is unchanged).
         string[] at = new string[depth], packed = new string[depth];
         at[0] = qOffset;
         for (int u = 1; u < depth; u++)

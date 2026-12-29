@@ -9,7 +9,7 @@ namespace Idrak.Abstraction.Devices;
 // Element types: storages allocated with a type, the conversion between types, and the dispatcher's
 // conversion steps: an operation's index storages (Operation.IndexParameters) in another type than the device's kernel
 // takes (BackendCapabilities.IndexType), and its value storages in a type the kernel does not take
-// (BackendCapabilities.ValueTypes; decision 8: ValueConversions), are converted once for the call, by the device's own
+// (BackendCapabilities.ValueTypes, ValueConversions), are converted once for the call, by the device's own
 // conversion, and counted (ElementTypes.Conversions, telemetry's ElementsConverted): a gap stays visible, never a silent
 // misread. tools/operations/generate.py reads this file after Backend.cs, Backend.Routing.cs and Backend.Layout.cs: its
 // operations come after theirs in the slot order.
@@ -78,7 +78,7 @@ public abstract partial class Backend
     /// <summary>
     /// The value types <paramref name="operation"/>'s kernel on this device reads and writes without a conversion
     /// (<see cref="BackendCapabilities.ValueTypesOf"/>), the first being the one the dispatcher converts a value storage of
-    /// another type into (decision 8). Empty where the device reports none for the operation: its kernel takes its
+    /// another type into. Empty where the device reports none for the operation: its kernel takes its
     /// storages as given, as every kernel did before the reports (some read a 16-bit storage on purpose), so nothing is
     /// converted for it and no type is assumed in its place.
     /// </summary>
@@ -166,7 +166,7 @@ public abstract partial class Backend
 }
 
 /// <summary>
-/// The value storages of one call converted for its kernel (decision 8): each storage of a type the kernel does not take
+/// The value storages of one call converted for its kernel: each storage of a type the kernel does not take
 /// (neither in <see cref="Backend.ValueTypesOf"/> nor naming the operation in its <see cref="ElementType.Kernels"/>) is
 /// converted once into the kernel's first value type, counted; after the call each converted one the kernel changed is
 /// converted back into the caller's storage (counted), so an output, or an input written in place, keeps its own type,

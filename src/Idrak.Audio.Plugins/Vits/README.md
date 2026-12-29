@@ -55,7 +55,7 @@ it leaves out keep their indices), else by index: as far as this plug-in knows, 
 the count, so write the names yourself when you know them. `--voice` (`SpeechSynthesisOptions.Voice`) takes a name in
 any case or an index; no voice speaks the first speaker. `idrak speak MODEL --list-voices` lists them;
 `VoicedSynthesizer` looks for a checkpoint speaker before the installed voices. Only single-speaker checkpoints
-fine-tune (route C, below).
+fine-tune (below).
 
 ### Checkpoints that read phonemes
 
@@ -78,7 +78,7 @@ samples) within 1e-4 (`IDRAK_FILTER="audio tts"`). The owner runs a real MMS-TTS
 deterministic duration predictor) give transformers' waveform of each speaker within 1e-3 of its largest sample
 (`IDRAK_FILTER="audio voices: recorded speakers"`).
 
-## Romanisation (decision 3 of)
+## Romanisation
 
 MMS-TTS checkpoints for languages written in non-Latin scripts (Arabic among them: `facebook/mms-tts-ara`) set
 `is_uroman` in `tokenizer_config.json`: they were trained on text romanised by uroman, and expect the same at
@@ -124,7 +124,7 @@ idrak speak facebook/mms-tts-ara "مرحبا، أنا إدراك" --voice ahmed 
 `--from` takes transcripts (JSON lines of `{"audio", "text"}`) or a folder of `name.wav` + `name.txt`; 30 to 60 minutes
 of one person in a quiet room. The run folder resumes with `idrak voice train --resume RUN` or `idrak resume RUN`.
 Fine-tuning defaults (all options): AdamW at 2e-4 with betas 0.8 and 0.99, a constant rate, no clipping, 40 audio seconds
-a step, 2000 steps, a checkpoint every 500. Only single-speaker checkpoints train (route C is one person's voice).
+a step, 2000 steps, a checkpoint every 500. Only single-speaker checkpoints train (one person's voice).
 
 **Checked** against a torch mirror of VITS's training step (`tests/Idrak.Tests/data/audio/vits-train`, the
 `"audio voice train"` tests): both losses and every gradient of step 1 within 1e-4, the alignment paths exactly, three SGD

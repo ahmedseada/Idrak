@@ -70,7 +70,7 @@ internal sealed class FaultInjector
         {
             for (long s = _drawnThrough + 1; s <= step; s++)
             {
-                // The run's own model draws from (seed, s) as it would unsteered; the live faults (a steered run's, phase C9)
+                // The run's own model draws from (seed, s) as it would unsteered; the live faults (a steered run's)
                 // follow, taking nothing from the generator, so the two compose.
                 var drawn = DrawStep(_model, _topology, Seed, s);
                 Fault[] live = _control is null ? [] : Checked(_control.Live, _topology, s, _control.Live.Draw(s, _topology, Random.Shared));

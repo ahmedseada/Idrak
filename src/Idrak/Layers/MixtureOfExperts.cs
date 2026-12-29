@@ -112,7 +112,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
     /// <summary>The experts ("experts.j").</summary>
     public IReadOnlyList<FeedForward> Experts => _experts;
 
-    // The experts, in router order: an expert cache (R1) moves them between memories and, for a lazy load, puts each in
+    // The experts, in router order: an expert cache moves them between memories and, for a lazy load, puts each in
     // the place of its placeholder when it is first read.
     private readonly FeedForward[] _experts;
 
@@ -151,7 +151,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         return Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, null);
     }
 
-    // A lazy load's experts (R1 with W2's lazy loading): each is a placeholder holding no memory until the router first picks
+    // A lazy load's experts: each is a placeholder holding no memory until the router first picks
     // it; `build` then reads it from the checkpoint onto the device (or the host, for the CPU to compute it).
     internal ExpertCache LazyExperts(Device device, Device host, int deviceExperts, bool coldOnCpu, Func<int, Device, FeedForward> build) =>
         Cache = new ExpertCache(_experts, device, host, deviceExperts, coldOnCpu, build);
@@ -235,7 +235,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             throw new NotSupportedException("This mixture-of-experts layer's experts are placed apart for inference (MixtureOfExperts.Cache, IDRAK_MOE_EXPERTS): training moves no weights between memories; load it with every expert resident to train.");
         }
 
-        // Experts placed apart (R1) route on the device only once every one is resident: until then the host's routing says
+        // Experts placed apart route on the device only once every one is resident: until then the host's routing says
         // which to copy in.
         bool allResident = cache is null || cache.HoldsAll;
         bool kernels = backend.RoutesExperts;
@@ -371,7 +371,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
             return false;
         }
 
-        // Experts placed apart (R1): the cache makes them resident before the operations read them, so only their formats
+        // Experts placed apart: the cache makes them resident before the operations read them, so only their formats
         // count here, those read so far (a lazy load's placeholders stand for experts not read yet).
         var cache = Cache;
         int hidden = Experts[0].Up.OutFeatures;
@@ -502,7 +502,7 @@ public sealed class MixtureOfExperts : Module, IRoutedLayer, IHostRoundTrip
         Tensor.Traced("expert_matmul", outputs, start);
     }
 
-    // The experts of a host-routed step through a cache (R1). The picked experts go in expert order, in waves of at most the
+    // The experts of a host-routed step through a cache. The picked experts go in expert order, in waves of at most the
     // cache's capacity, each wave made resident and then run over its own rows: the offsets are clamped to the wave's range,
     // so every other expert has no rows. With the cache's ColdOnCpu, a cold expert breaks the waves and its rows are
     // computed on the host, written into `outputs` at their place. Every row is computed by the same operations on the same

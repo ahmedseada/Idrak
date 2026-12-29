@@ -35,7 +35,7 @@ internal static unsafe partial class VulkanDriver
     {
         if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
         {
-            reason = "Vulkan is not used on macOS or iOS (Metal is the plan there)";
+            reason = "Vulkan is not used on macOS or iOS (Metal is the way there)";
             return false;
         }
 

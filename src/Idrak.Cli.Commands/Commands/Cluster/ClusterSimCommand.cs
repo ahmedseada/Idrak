@@ -25,7 +25,7 @@ internal static class ClusterSession
     }
 
     /// <summary>
-    /// Joins this process to the cluster it was started for (phase C5: a rank process of <c>idrak cluster start</c> or of
+    /// Joins this process to the cluster it was started for (a rank process of <c>idrak cluster start</c> or of
     /// <c>cluster sim --mode localhost</c>, which set <c>IDRAK_RANK</c> and <c>IDRAK_CLUSTER_TOPOLOGY</c>) and makes it the
     /// current rank until disposed; null when this process is not such a rank, or already is one.
     /// </summary>
@@ -69,8 +69,8 @@ internal sealed class ClusterSimCommand : Command
         ("tune", ["-o", "--out"], "-o DIR"),
         ("train", ["--run"], "--run DIR"),
         ("resume", [], "RUN"),
-        ("reinforce", ["-o", "--out"], "-o DIR"),                           // Rank 0 writes the adapter, its checkpoints and log
-        ("distill", ["-o", "--out"], "-o DIR"),                             // Distill --on-policy; rank 0 writes the adapter
+        ("reinforce", ["-o", "--out"], "-o DIR"),                           // rank 0 writes the adapter, its checkpoints and log
+        ("distill", ["-o", "--out"], "-o DIR"),                             // distill --on-policy; rank 0 writes the adapter
     ];
 
     /// <summary>The event log's file name in a run folder.</summary>
@@ -166,7 +166,7 @@ internal sealed class ClusterSimCommand : Command
         int world = topology.WorldSize;
         var codes = new int[world];
         var errors = new StringWriter[world];
-        using var shown = SuggestionLine.Show(output, error);           // the settings suggested while the ranks train, once each (decision 4)
+        using var shown = SuggestionLine.Show(output, error);           // the settings suggested while the ranks train, once each
         var result = InProcessCluster.Run(topology, options, rank =>
         {
             errors[rank.Rank] = new StringWriter(inv);
@@ -218,14 +218,14 @@ internal sealed class ClusterSimCommand : Command
         if (steered && !Steerable(inner))
         {
             // A stop asked from the dashboard ends every rank as it begins the next step; the command answers it with that step's
-            // checkpoint (pretrain since C9; train and tune since C8b; reinforce at an iteration since).
+            // checkpoint (pretrain, train and tune at a step; reinforce at an iteration).
             throw new UsageException($"The dashboard steers pretrain, tune, train and reinforce runs (and resume of one): a stop ends with a checkpoint; {inner[0]} does not "
                                      + "write one on a stop. Run it with idrak cluster sim without --dashboard.");
         }
     }
 
-    // Whether a run can be steered (paused, resumed, stopped with a checkpoint): pretrain, tune and train (
-    // the Trainer and the fine-tuner write the last finished step's checkpoint on a stop), resume of a run of them, and
+    // Whether a run can be steered (paused, resumed, stopped with a checkpoint): pretrain, tune and train
+    // (the Trainer and the fine-tuner write the last finished step's checkpoint on a stop), resume of a run of them, and
     // reinforce (held and stopped at an iteration boundary, its checkpoint written once).
     private static bool Steerable(IReadOnlyList<string> inner) => inner[0] is "pretrain" or "tune" or "train" or "resume" or "reinforce";
 

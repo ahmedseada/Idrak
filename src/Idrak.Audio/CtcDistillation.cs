@@ -6,8 +6,8 @@ using Idrak.Audio.Abstractions;
 namespace Idrak.Audio;
 
 /// <summary>
-/// Frame-level distillation of a CTC student from a CTC teacher of the same classes (
-/// <see cref="SpeechTrainingOptions.Teacher"/>): (1 − α) · the student's CTC loss (<see cref="CtcObjective.Loss(ICtcSpeechModel, Tensor, IReadOnlyList{int}, IReadOnlyList{int[]}, SpeechForwardOptions?)"/>)
+/// Frame-level distillation of a CTC student from a CTC teacher of the same classes
+/// (<see cref="SpeechTrainingOptions.Teacher"/>): (1 − α) · the student's CTC loss (<see cref="CtcObjective.Loss(ICtcSpeechModel, Tensor, IReadOnlyList{int}, IReadOnlyList{int[]}, SpeechForwardOptions?)"/>)
 /// + α · <see cref="Losses.Distillation(Tensor, Tensor, float)"/> over every step the utterances own (their padding left
 /// out): T² · the mean over those steps of KL(softmax(teacher / T) ‖ softmax(student / T)). The teacher's posteriors are
 /// constants, taken with gradients off on its own device. With α = 0 it is the CTC loss alone.

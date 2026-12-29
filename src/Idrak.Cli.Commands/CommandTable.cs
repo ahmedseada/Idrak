@@ -11,7 +11,7 @@ namespace Idrak.Cli;
 /// </summary>
 internal static class CommandTable
 {
-    /// <summary>The groups: a title and its commands, in the plan's order.</summary>
+    /// <summary>The groups: a title and its commands, in the order help lists them.</summary>
     public static IReadOnlyList<(string Title, IReadOnlyList<Command> Commands)> Groups { get; } =
     [
         ("Setup and health", HealthCommands.All),

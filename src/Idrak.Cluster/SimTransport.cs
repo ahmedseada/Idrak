@@ -12,7 +12,7 @@ namespace Idrak.Cluster;
 /// The "sim" transport: ranks that are threads of one process, joined by bounded queues (one per sender,
 /// receiver and tag, holding <see cref="ClusterOptions.InFlight"/> messages, so a rank that races ahead waits as it would
 /// on a socket), every transfer charged on a <see cref="VirtualClock"/> from the topology's link profiles, with the faults
-/// of the run's failure model injected (phase C3). Ranks rendezvous by <see cref="ClusterOptions.Coordinator"/> as a name
+/// of the run's failure model injected. Ranks rendezvous by <see cref="ClusterOptions.Coordinator"/> as a name
 /// (any text: the in-process cluster gives each run its own), as network ranks do at an address.
 /// </summary>
 internal sealed class SimTransportProvider : ITransportProvider
@@ -75,8 +75,8 @@ internal sealed class SimWorld
         }).ToArray();
         var model = FailureModels.Get(Options.Simulation.Failures ?? Topology.Simulation.Failures);
         Log = new EventLogWriter(Seed, World, model.Name, Options.Simulation.LogTransfers, Options.Simulation.EventLog, Options.Simulation.EventLogFlushSteps,
-            (Options.Suggest == true, Options.SuggestSteps, Options.SuggestSliceValues));   // the advisor's setting, which a replay takes (C8c)
-        Control = RunControls.Find(Options.Coordinator);               // a run steered live (phase C9), or none
+            (Options.Suggest == true, Options.SuggestSteps, Options.SuggestSliceValues));   // the advisor's setting, which a replay takes
+        Control = RunControls.Find(Options.Coordinator);               // a run steered live, or none
         Faults = new FaultInjector(model, Topology, Seed, Timeout, Log, Break, Control);
         Clock = new VirtualClock(World, (a, b) => MeasuredLink.Resolve(Topology.Link(a, b), devices[a]), Seed) { Faults = Faults };
         Root = new SimHub(this, [.. Enumerable.Range(0, World)], Topology);

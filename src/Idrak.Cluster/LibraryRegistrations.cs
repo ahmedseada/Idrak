@@ -33,7 +33,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
                 FailureModels.Register(BuiltInFailures.Create(name));   // the figures from the environment, read at the first draw
             }
 
-            FailureModels.Register(new LiveFailures());                 // faults queued while a run goes (phase C9)
+            FailureModels.Register(new LiveFailures());                 // faults queued while a run goes
         },
         [typeof(ProfileProbes)] = () => ProfileProbes.Register(new ClusterProbe()),
         [typeof(StopAgreements)] = () => StopAgreements.Register(new SharedStopAgreementProvider()),   // In-process ranks agree through the run's memory

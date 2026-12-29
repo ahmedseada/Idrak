@@ -8,7 +8,7 @@ namespace Idrak.Networking.Training;
 /// activations of every micro-batch at once and stands idle (stages - 1) / (micro-batches + stages - 1) of a step on stages
 /// of equal cost: more micro-batches shrink the bubble, at the price of their activations. 1F1B (one forward, one backward)
 /// leaves the same bubble and only bounds the activations held to the stages; it is not built (the measured bubble is
-/// GPipe's arithmetic's, see the plan's C7 note).
+/// GPipe's arithmetic's).
 /// </summary>
 internal sealed class GPipeSchedule : IPipelineSchedule
 {

@@ -134,7 +134,7 @@ internal static partial class PtxKernels
         AttentionSpansBackwardQueries(sb, SpanBackwardQueriesName, slots: 4);
     }
 
-    /// <summary>The wide span gradient's kernels (head sizes 129 to <see cref="SpanMaxDim"/>, A2).</summary>
+    /// <summary>The wide span gradient's kernels (head sizes 129 to <see cref="SpanMaxDim"/>).</summary>
     public const string SpanBackwardWideKeysName = "attn_spans_bwd_kv_f32_wide", SpanBackwardWideQueriesName = "attn_spans_bwd_q_f32_wide";
 
     // Dimensions per lane of the wide gradient kernels (32 lanes x 8 = SpanMaxDim).

@@ -3,7 +3,7 @@
 Sound for Idrak: the general machinery every audio application needs and no model family, with the families
 as plug-ins (`samples/`), as `Idrak.Vision` and `Idrak.Imaging` are built.
 
-Built so far (phase S1):
+Built so far:
 
 - `AudioData`: planar float32 samples `[channels, samples]` in [-1, 1] at a sample rate; a 16-bit file's samples stay
   as bytes until the floats are read (`TryGetSamples16`), `ToMono`, `Channel`, `Pad`, `Slice`.
@@ -29,14 +29,14 @@ recognizer as the sound comes: the open segment read again every `StepSeconds`, 
 (`LiveCommitPolicies`, "agreement" built in), a segment ended by a pause, by `WindowSeconds` or by the end, quiet never
 transcribed. `LiveTranscriptionOptions` holds every setting.
 
-Voices (phase S9, route B): `VoiceConverters` (a registry of converter families, none in the library; OpenVoice is
+Voices: `VoiceConverters` (a registry of converter families, none in the library; OpenVoice is
 the plug-in `Idrak.Audio.Plugins.OpenVoice`), `VoiceStores` with the built-in "folder" store (`FolderVoiceStore`: one folder per
 voice under `IDRAK_VOICES`, else voices/ under `IDRAK_CACHE` or `~/.cache/idrak`, with voice.json holding the consent,
 the clips' SHA-256s, seconds and agreements, and embedding.safetensors), and `VoicedSynthesizer`, which speaks
 `SpeechSynthesisOptions.Voice` as a checkpoint's speaker first, else as an installed voice (converted, a checkpoint of
 its own, or a named speaker).
 
-Splitting (phase S7): `AudioSplitters`, a registry of `IAudioSplitter`s with "silence" (the pieces between pauses: each
+Splitting: `AudioSplitters`, a registry of `IAudioSplitter`s with "silence" (the pieces between pauses: each
 frame's energy against the loudest frame's, in one pass over each channel; pauses shorter than `MinSilenceSeconds` stay
 inside a piece, `PadSeconds` of silence kept on both sides, a piece over `MaxSeconds` cut again at its quietest frame)
 and "seconds" (pieces of a fixed length) built in; `AudioSplitOptions` holds every setting. `SpeechSynthesisOptions` and
@@ -128,8 +128,7 @@ options' JSON as `"processing"`, in the checkpoints and in the feature cache key
 The command line (`idrak help audio`): `idrak transcribe` (`--audio-clean PIPELINE` on files and `--live`),
 `idrak speak` (`--audio-clean`), `idrak voice add|list|show|remove|export|import`, `idrak data audio`, `idrak data mel`,
 `idrak audio process IN -o OUT --pipeline P` and `idrak audio processors`, `--clean` taking a pipeline on `pretrain`,
-`voice train` and `data audio`, and `--audio` on `idrak run` and `idrak chat`. The other phases are in
-plans/done/21-audio.md.
+`voice train` and `data audio`, and `--audio` on `idrak run` and `idrak chat`.
 
 ```csharp
 var audio = AudioCodecs.Load("clip.wav", channels: 1);   // mono, as the file's rate

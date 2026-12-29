@@ -264,8 +264,8 @@ public sealed class ClusterRunControl
     // Rank `rank` reaches the boundary before `step` (on its own thread): waits while the run is paused at or before it; once
     // a stop's last step is behind it, returns that last step (the rank does not begin `step`), else null, the step counted as
     // begun and, while observed, the rank's step and memory told. Changes are told under the lock, in the order they happen;
-    // a listener only records them (it never waits on a rank). Gate for a step gate, and a trainer's own boundaries (
-    // InProcessSteering).
+    // a listener only records them (it never waits on a rank). Gate for a step gate, and a trainer's own boundaries
+    // (InProcessSteering).
     internal long? Hold(int rank, long step, Device device)
     {
         TimeSpan wall = TimeSpan.Zero;

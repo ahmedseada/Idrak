@@ -67,7 +67,7 @@ Not yet: timestamps in the labels, a language per utterance, adapters (LoRA) on 
 
 `Language`, `Task`, `Timestamps`, `TimestampRules`, `Beams`, `LengthPenalty`, `MaxTokens`, `MinTokens`, `ChunkSeconds`
 and `OverlapSeconds` (long sound in chunks), `CarryText` and `Prompt` (through `<|startofprev|>` when the checkpoint
-has it), `SuppressTokens`. Not in this phase: sampling with a temperature and the temperature fallback ladder
+has it), `SuppressTokens`. Not built yet: sampling with a temperature and the temperature fallback ladder
 (`Temperature` above 0 is refused with a message), batches of several segments through the encoder at once.
 
 ## Use

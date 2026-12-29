@@ -7,7 +7,7 @@ namespace Idrak.Gpu.Hip;
 
 // HIP's element-wise operations on its own GCN kernels (GcnKernels.Pointwise.cs), where CUDA overrides them and with
 // CUDA's arguments: the activations (UnaryOp), add, sub, mul, max and min (BinaryOp), affine, axpy, multiply-add and the
-// row-vector add; and (G5a) powers, clamps, leaky ReLU, selection, inverse square roots, GELU after a bias, the gated
+// row-vector add; and powers, clamps, leaky ReLU, selection, inverse square roots, GELU after a bias, the gated
 // activations (a kernel a kind) and the scalar adds (AddBroadcastScalar, AxpyAt). Each kernel walks its elements grid-stride, so the grid is sized to fill the device rather than to the
 // work (rule 81): blocks of the kernel's declared 256, about one per 1,024 elements, at most PointwiseBlocksPerUnit
 // blocks a compute unit the device reports (IDRAK_HIP_POINTWISE_BLOCKS), within its grid and the kernels' 2^29

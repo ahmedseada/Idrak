@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Idrak.Mobile: the library on a phone or a tablet, as an app, and on a Windows laptop or desktop (phase W);
+    Idrak.Mobile: the library on a phone or a tablet, as an app, and on a Windows laptop or desktop;
     iOS is held. It references the library as packages, which apps/Directory.Build.targets turns into this clone's
     projects.
 

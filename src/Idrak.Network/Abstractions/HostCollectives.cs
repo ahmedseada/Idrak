@@ -19,7 +19,7 @@ namespace Idrak.Networking.Abstractions;
 /// (<see cref="RingScatter"/>, <see cref="RingGather"/>) run over any list of ranks, so an algorithm builds rings inside a
 /// node or across nodes from them.
 /// <para>
-/// Phase C6: over a transport that moves device memory itself (<see cref="IDeviceTransport"/>: "pcie-host", "nvlink" in
+/// Over a transport that moves device memory itself (<see cref="IDeviceTransport"/>: "pcie-host", "nvlink" in
 /// one process) an algorithm may keep each piece on the device and sum it there with the device's kernels
 /// (<see cref="AllReduceDevice"/> and the others; ring does), the same sums in the same order, so the results are the same
 /// bit for bit; two device buffers made on first need and kept serve every call (rule 77). Elsewhere, and for what an
@@ -43,7 +43,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     private Storage? _sendScratch;                                  // the device path's two buffers, kept (rule 77)
     private Storage? _receiveScratch;
 
-    // Phase C5: the step's totals over every collective, kept where the ranks are separate processes (their telemetry is
+    // The step's totals over every collective, kept where the ranks are separate processes (their telemetry is
     // their own), sent to rank 0 after each step (ReportStep) so rank 0's log describes the cluster.
     private const int SummaryTag = -90;
     private const int AllToAllTag = -30;
@@ -870,7 +870,7 @@ internal abstract partial class HostCollectives : ICollectives, IShardedHostValu
     }
 
     // Starts counting a call's bytes, waits and times, only while someone listens (rule 78) or the step's summary is kept
-    // for rank 0 (ranks in processes of their own, phase C5).
+    // for rank 0 (ranks in processes of their own).
     private bool BeginTiming(out long start, out TimeSpan simulated)
     {
         if (!_chunkKnown)

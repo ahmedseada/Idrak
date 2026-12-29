@@ -330,7 +330,7 @@ internal sealed unsafe partial class VulkanBackend : Backend
         SpanAttentionHeadDim = VulkanKernels.AttentionMaxDim,              // VulkanBackend.Spans.cs: larger heads take the host fallback
         StoresAnyFormat = false,                                           // weights kept as stored: the types it expands itself
         StoredFormats = StoredTypes,
-        // Decisions 7 and 8, its own report: every kernel reads and writes float32 values (storage buffers of
+        // Its own report: every kernel reads and writes float32 values (storage buffers of
         // float words) and sums in float32, the cooperative-matrix products too (bfloat16 or 16-bit float operands,
         // float32 accumulators).
         DefaultValueTypes = [ElementType.Float32],

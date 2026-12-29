@@ -10,7 +10,7 @@ using Idrak.Cluster;
 namespace Idrak.Cli.Commands.Cluster;
 
 /// <summary>
-/// <c>idrak cluster replay --topology FILE --seed S --step N [-- COMMAND …]</c> (over C3's
+/// <c>idrak cluster replay --topology FILE --seed S --step N [-- COMMAND …]</c> (over the library's
 /// <see cref="ClusterReplay"/>): the fault schedule a simulated run of the seed draws through step N, and, with a training
 /// command after <c>--</c>, that run again through step N (every rank sits out the later steps) with each rank's clock as
 /// it began the step; <c>--from</c> compares both with a run's event log, bit for bit.
@@ -151,7 +151,7 @@ internal sealed class ClusterReplayCommand : Command
             options = options with { Simulation = options.Simulation with { Seed = seed, Failures = failures, ReplayStep = step, Mode = SimulationMode.InProcess } };
             if (original is not null)
             {
-                options = original.AdviceOf(options);                  // the advisor's setting the run had: its slice collectives are on the clock (C8c)
+                options = original.AdviceOf(options);                  // the advisor's setting the run had: its slice collectives are on the clock
             }
 
             options = ClusterSimCommand.WithEventLog(context, options, inner);

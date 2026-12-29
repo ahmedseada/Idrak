@@ -734,7 +734,7 @@ public sealed partial class Linear : Module, IAdaptableLinear, IPackableLinear, 
             && !WeightStorage.Multiplies(device.Backend, mapped.Type))
         {
             // A float32 weight read in place from the file going to a device that does not multiply stored
-            // float32 (a CPU layer moving to the GPU, W2): the layer's own float weights there, expanded once (counted in
+            // float32 (a CPU layer moving to the GPU): the layer's own float weights there, expanded once (counted in
             // MappedWeights), so the device runs its float product; the mapping is closed.
             using (var expanded = mapped.Dequantize())
             {

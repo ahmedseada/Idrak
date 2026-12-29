@@ -87,7 +87,7 @@ public static class InProcessCluster
     /// <summary>Runs <paramref name="work"/> on every rank of <paramref name="topology"/> and waits for them all.</summary>
     /// <exception cref="NotSupportedException">
     /// The collective algorithm, the transport or the failure model is not registered, or faults are asked of a transport
-    /// that is not "sim". A plan that joins pairs over several transports runs them routed per pair (phase C5).
+    /// that is not "sim". A plan that joins pairs over several transports runs them routed per pair.
     /// </exception>
     public static ClusterRunResult Run(IClusterTopology topology, ClusterOptions? options, Action<ClusterRank> work) => Run(topology, options, work, null);
 
@@ -131,7 +131,7 @@ public static class InProcessCluster
     private static ClusterRunResult Start(IClusterTopology topology, ClusterOptions options, Action<ClusterRank> work, bool steered = false)
     {
         var plan = TransportPlan.Make(topology, options);
-        // One transport for every pair, or (phase C5) several routed per pair, each carrier connected once.
+        // One transport for every pair, or several routed per pair, each carrier connected once.
         string? transportName = plan.Single ?? (plan.Used.Count == 0
             ? (string.Equals(options.Transport, "auto", StringComparison.OrdinalIgnoreCase) ? "sim" : options.Transport)
             : null);
@@ -408,7 +408,7 @@ internal sealed class SimStepper : ICollectives, IStepGroup, IShardedHostValueCo
             throw new ArgumentOutOfRangeException(nameof(step), step, $"rank {Real} began step {Step}; steps go forward");
         }
 
-        // A steered run waits here while paused, and stops here (phase C9), unless its trainer holds and stops it at its own
+        // A steered run waits here while paused, and stops here, unless its trainer holds and stops it at its own
         // boundaries (an iteration of a reinforcement run, RunSteerings).
         if (_world.Control is { } control && !RunSteerings.Steered(this))
         {

@@ -298,7 +298,7 @@ public sealed record StoredWeightsSummary(int Kept, long KeptBytes, int Expanded
 /// <summary>
 /// The setting that keeps weights in their file's format: <see cref="EnvironmentVariable"/>
 /// (IDRAK_KEEP_PACKED), on unless "0", "false", "off" or "no"; a load's option (<c>PretrainedOptions.KeepPacked</c>) wins.
-/// Off, every weight is expanded to float32 at load, as before Q0 (the same results, to check against).
+/// Off, every weight is expanded to float32 at load (the same results, to check against).
 /// </summary>
 public static class WeightStorage
 {

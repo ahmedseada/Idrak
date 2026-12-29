@@ -16,7 +16,7 @@ namespace Idrak.Cli.Commands.Cluster;
 /// </summary>
 internal sealed class TransportsCommand : Command
 {
-    // Names the plan reserves that a plug-in provides (no library default).
+    // Reserved names that a plug-in provides (no library default).
     private static readonly string[] PlugInOnly = ["rdma", "udp"];
 
     public override string Name => "transports";

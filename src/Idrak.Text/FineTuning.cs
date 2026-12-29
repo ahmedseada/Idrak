@@ -1536,7 +1536,7 @@ public static class FineTuner
             }
 
             // A step with no backward pass here (no rows on this rank, a recorded step) still opens the overlap, so this rank
-            // sends its buckets and the header in the order the ranks that overlapped do (found in C9).
+            // sends its buckets and the header in the order the ranks that overlapped do.
             bool normalized = Custom is not null && StepTotals is not null;
             sync.Overlap(trained, normalized)?.Dispose();
             if (lost is not null)

@@ -41,7 +41,7 @@ namespace Idrak.Gpu.Cuda;
 // up to 256 for the float32 kernel, 128 for the tensor-core one. Grid: x = ⌈rows / rows per block⌉, y = heads.
 internal static partial class PtxKernels
 {
-    /// <summary>The largest head size of the float32 span kernel (A1: 129 to 256 in blocks of 32 rows, 2 a thread).</summary>
+    /// <summary>The largest head size of the float32 span kernel (129 to 256 in blocks of 32 rows, 2 a thread).</summary>
     public const int SpanMaxDim = 256;
 
     /// <summary>

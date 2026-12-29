@@ -454,7 +454,7 @@ public static partial class Pretrainer
                 var sharded = sync as IShardedGradientSync;                 // asked once: the update, gathers and state are its
                 if (resume is { } rs && rs.Stage == stageIndex)
                 {
-                    // The checkpoint's whole state: a sharded run (C6) keeps its share of it, any other loads it all.
+                    // The checkpoint's whole state: a sharded run keeps its share of it, any other loads it all.
                     var saved = ReadOptimizerState(rs.Folder);
                     if (sharded?.LoadOptimizerState(saved) != true)
                     {
@@ -523,7 +523,7 @@ public static partial class Pretrainer
                             // Stopped at this step boundary (a dashboard's stop; a stop the ranks agreed on):
                             // every rank stops here alike, so the
                             // checkpoint is the last finished step's, written as a saving step writes it. A sharded run's weights
-                            // and optimizer state are every rank's share: every rank joins them, rank 0 writes, all wait (C6).
+                            // and optimizer state are every rank's share: every rank joins them, rank 0 writes, all wait.
                             partSources.Keep();
                             if (sharded is not null && StreamedTransport(sharded, clusterOptions, vision) is { } stopTo)
                             {
@@ -612,7 +612,7 @@ public static partial class Pretrainer
                         bool evaluate = evaluation.Count > 0 && (options.EvaluateEvery > 0 ? step % options.EvaluateEvery == 0 : stageEnd);
                         // A sharded run's weights whole on every rank while they are read (nothing to do otherwise),
                         // and its optimizer state joined for the checkpoint (every rank takes part).
-                        // Streamed (C8b): the checkpoint takes each rank's share from it a tensor at a time, gathering nothing whole.
+                        // Streamed: the checkpoint takes each rank's share from it a tensor at a time, gathering nothing whole.
                         var streamTo = saving ? StreamedTransport(sharded, clusterOptions, vision) : null;
                         using var whole = evaluate || saving && streamTo is null ? sharded?.Gather() : null;
                         var joinedState = saving && streamTo is null ? sharded?.SaveOptimizerState() : null;
@@ -655,7 +655,7 @@ public static partial class Pretrainer
                             tokens / Math.Max(1e-9, seconds), images / Math.Max(1e-9, seconds), peak, remaining, evaluationLoss));
                     }
 
-                    sharded?.End();                                          // a sharded run's weights whole on every rank again (C6)
+                    sharded?.End();                                          // a sharded run's weights whole on every rank again
 
                     // The vision parts this stage trained live in its encoder: the model keeps them, so the next stage's encoder
                     // (and every save) starts from them.
@@ -689,7 +689,7 @@ public static partial class Pretrainer
         return new PretrainingResult(step, losses, evaluations, last, started.Elapsed, settings);
     }
 
-    // The model's tensors still unread on the device (a parameters shard's deferred load, C8b) that this stage does not train:
+    // The model's tensors still unread on the device (a parameters shard's deferred load) that this stage does not train:
     // every rank holds them whole, so each reads them now; the trained ones are read by their owners as the shares are made.
     private static void ReadUntrained(PretrainedModel model, List<Tensor> trained)
     {
@@ -703,7 +703,7 @@ public static partial class Pretrainer
         }
     }
 
-    // The transport a sharded run's checkpoint is streamed over (C8b), or null: the shares are joined whole (streaming off,
+    // The transport a sharded run's checkpoint is streamed over, or null: the shares are joined whole (streaming off,
     // a vision part's tensors beside the model, or collectives that give no transport of their own).
     private static ITransport? StreamedTransport(IShardedGradientSync? sync, ClusterOptions? cluster, TuningVision? vision) =>
         sync is { WorldSize: > 1 } && cluster is { StreamedSave: true } && vision is null ? sync.Collectives.Transport : null;
@@ -1094,7 +1094,7 @@ public static partial class Pretrainer
             }
         }
 
-        var state = joinedState ?? optimizer.RequireState().SaveState();               // a sharded run's: every rank's share joined (C6)
+        var state = joinedState ?? optimizer.RequireState().SaveState();               // a sharded run's: every rank's share joined
         Idrak.Models.SafeTensorsWriter.Write(Path.Combine(folder, OptimizerFile), state.Select(p => (p.Key, p.Value.Shape, p.Value.Values)),
             Idrak.Models.SafeTensorType.F32, new Dictionary<string, string> { ["format"] = "idrak-optimizer", ["optimizer"] = optimizer.GetType().Name });
         WriteState(options, folder, outputFolder, stage, stageStep, step, positions, losses, evaluations);
@@ -1103,7 +1103,7 @@ public static partial class Pretrainer
 
     // A sharded run's checkpoint streamed to rank 0: every rank answers rank 0's requests for its own weights
     // (in memory without a collective, IShardedGradientSync.Local) and its own optimizer entries a tensor at a time, while rank 0
-    // writes the files one process writes, byte for byte the joined checkpoint (the entries in rank order, as C6 joined them):
+    // writes the files one process writes, byte for byte the joined checkpoint (the entries in rank order, as joined):
     // nothing is gathered whole on any rank. Every rank calls it; rank 0 returns the folder it wrote, every rank waits for it.
     private static string SaveShardedStreamed(PretrainedModel model, IShardedGradientSync sync, ITransport transport, Optimizer optimizer, PretrainingOptions options,
         string outputFolder, int stage, int stageStep, int step, (long, long, long)[] positions, List<float> losses, List<(int, float)> evaluations)

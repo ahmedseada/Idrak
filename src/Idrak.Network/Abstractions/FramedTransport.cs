@@ -18,7 +18,7 @@ internal readonly record struct Inbound(byte[] Buffer, int Length);
 /// rank and tag, waiting up to <see cref="ClusterOptions.Timeout"/>. A barrier is a frame to rank 0 and one back. A rank
 /// that leaves says so (a bye frame); a carrier that closes without one ends every wait on that rank at once, naming it.
 /// <para>
-/// Flow control (phase C6): for each peer and tag a sender has at most <see cref="ClusterOptions.InFlight"/> messages, and
+/// Flow control: for each peer and tag a sender has at most <see cref="ClusterOptions.InFlight"/> messages, and
 /// <see cref="ClusterOptions.ReceiveBytes"/> bytes, that the peer has not taken yet; the receiver acknowledges each message
 /// as its receive takes it (an ack frame), and a sender beyond its credit waits for one (an awaited send awaits). A message
 /// is always let go when none of its peer and tag is outstanding, so a message larger than the budget travels alone and
@@ -470,7 +470,7 @@ internal abstract class FramedTransport : ITransport
     /// <summary>
     /// One peer's and tag's received messages, oldest first. A receive that waits blocks on the queue's own
     /// monitor and the reader that queues a message wakes it directly (<see cref="ClusterOptions.DirectWake"/>); turned off,
-    /// the waiter is woken as a channel wakes it, through a continuation the thread pool runs (C5's path, kept to measure
+    /// the waiter is woken as a channel wakes it, through a continuation the thread pool runs (the first path, kept to measure
     /// against). An awaited receive awaits a task either way. Completed (the peer gone, the transport closed), it still
     /// hands out what it holds, then ends every wait.
     /// </summary>

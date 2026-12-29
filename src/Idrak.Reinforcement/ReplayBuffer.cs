@@ -48,7 +48,7 @@ public sealed class ReplayBuffer : IDisposable
 
         Capacity = capacity;
         ObservationSize = observationSize;
-        // Exact lengths, allocated once and never pooled (R8). Not zeroed, as a rented array is not: no slot is read before
+        // Exact lengths, allocated once and never pooled. Not zeroed, as a rented array is not: no slot is read before
         // Add or Load writes it (Gather, Save and Load stop at Count).
         _observations = GC.AllocateUninitializedArray<float>(capacity * observationSize);
         _next = GC.AllocateUninitializedArray<float>(capacity * observationSize);

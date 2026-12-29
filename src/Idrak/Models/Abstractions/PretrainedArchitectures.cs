@@ -196,8 +196,8 @@ public sealed record DecoderBuildOptions
     public ExpertPlan? Experts { get; init; }
 
     /// <summary>
-    /// Read each expert of a mixture-of-experts layer the first time the router picks it (R1 with W2's lazy
-    /// loading): until then it is a placeholder holding no memory, so experts never picked are never read. Needs weights
+    /// Read each expert of a mixture-of-experts layer the first time the router picks it:
+    /// until then it is a placeholder holding no memory, so experts never picked are never read. Needs weights
     /// to read from, which must stay readable while the model is used. False (the default): every expert read with its layer.
     /// </summary>
     public bool LazyExperts { get; init; }
@@ -211,8 +211,8 @@ public sealed record DecoderBuildOptions
     public bool KeepPacked { get; init; } = WeightStorage.DefaultKeep;
 
     /// <summary>
-    /// Whether a projection's weights are read in place from the checkpoint's file mapping (
-    /// <see cref="WeightMappings"/>: <see cref="IWeightSource.ReadMapped"/>, frozen <c>StoredWeight</c>s whose products
+    /// Whether a projection's weights are read in place from the checkpoint's file mapping
+    /// (<see cref="WeightMappings"/>: <see cref="IWeightSource.ReadMapped"/>, frozen <c>StoredWeight</c>s whose products
     /// equal the float32 weights' bit for bit, with no second copy in memory) or copied into memory. Null (the default) takes
     /// <see cref="WeightMappings.DefaultName"/> (IDRAK_WEIGHT_MAPPING; map: a split's CPU layers and lazily built layers
     /// read in place on the CPU).

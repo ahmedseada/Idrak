@@ -50,7 +50,7 @@ internal sealed class AllReduceSyncProvider : IGradientSyncProvider
 /// was lost (a recorded step replayed as a graph runs no hook).
 /// </para>
 /// <para>
-/// Phase C6: on a device with pinned staging slots (<see cref="Backend.CreateHostStaging"/>) a bucket finished during the
+/// On a device with pinned staging slots (<see cref="Backend.CreateHostStaging"/>) a bucket finished during the
 /// backward pass is queued to the host behind the backward pass's work and the reducing thread waits for it, so the
 /// training thread never waits for the device (<see cref="ClusterOptions.AsyncStaging"/>); the values are the ones the
 /// synchronous copy gives. A sharded run (the "sharded" synchronisation, <c>Sharding.cs</c>) uses the same buckets, each
@@ -99,7 +99,7 @@ internal partial class GradientReduction : SyncCore
     private IDisposable? _hook;
     private string? _lost;
 
-    // Background staging of finished buckets (phase C6): pinned slots, which slot each launched bucket's copy went to, and
+    // Background staging of finished buckets: pinned slots, which slot each launched bucket's copy went to, and
     // the pieces of it that had no gradient (zeros, written on the host).
     private ISlotStaging? _staging;
     private bool _stagingTried;

@@ -10,7 +10,7 @@ namespace Idrak.Gpu.Hip;
 // the float32 product (every transposition, beta, batches; a bias through MatMulBias), few rows (decoding: up to two
 // groups of 8 rows, b not transposed in a, n·k of 65,536 or more, as CUDA's gemv_nn_f32 / gemv_nt_f32) on the few-row
 // kernels and the rest on the tiled one; the packed few-row products (int8, int4, bfloat16, float16 weights, 1 to 8
-// rows, the kernel written for the fewest rows that hold m, four rows of k a step or eight, G6a's variants, the same bits;
+// rows, the kernel written for the fewest rows that hold m, four rows of k a step or eight, the same bits;
 // the depth and the splits measured on the device per shape, HipBackend.Tuning.cs, unless IDRAK_HIP_GEMV_DEPTH or
 // IDRAK_HIP_GEMV_SPLITS force them) with k split over grid y (the default, leftover 8.10: about two blocks a
 // compute unit the device reports, a power of two, at most 64 and chunks of 64 rows or more, as CUDA's formula, or
@@ -39,14 +39,14 @@ internal sealed unsafe partial class HipBackend
     /// <summary>The setting that picks the rows of k a step of the packed few-row products: 4 (default) or 8.</summary>
     internal const string GemvDepthVariable = "IDRAK_HIP_GEMV_DEPTH";
 
-    /// <summary>The rows of k a step <c>IDRAK_HIP_GEMV_DEPTH</c> (<paramref name="setting"/>) asks for: 8 when it says 8, else 4 (G4a's kernels).</summary>
+    /// <summary>The rows of k a step <c>IDRAK_HIP_GEMV_DEPTH</c> (<paramref name="setting"/>) asks for: 8 when it says 8, else 4.</summary>
     internal static int GemvDepthSetting(string? setting) =>
         int.TryParse(setting, NumberStyles.None, CultureInfo.InvariantCulture, out int depth) && depth == 8 ? 8 : GcnKernels.PackedGemvDefaultDepth;
 
     /// <summary>
-    /// The rows of k a step the plain packed few-row products are forced to: 4 (the kernels G4a wrote) or 8 (their _k8
-    /// variants, the same bits), when <c>IDRAK_HIP_GEMV_DEPTH</c> is given; null to measure it on the device (G7a,
-    /// HipBackend.Tuning.cs; 4 until measured). Settable by tests and benchmarks to time both.
+    /// The rows of k a step the plain packed few-row products are forced to: 4 (the first kernels) or 8 (their _k8
+    /// variants, the same bits), when <c>IDRAK_HIP_GEMV_DEPTH</c> is given; null to measure it on the device
+    /// (HipBackend.Tuning.cs; 4 until measured). Settable by tests and benchmarks to time both.
     /// </summary>
     internal static int? ForcedGemvDepth { get; set; } =
         Environment.GetEnvironmentVariable(GemvDepthVariable) is { Length: > 0 } depth ? GemvDepthSetting(depth) : null;
@@ -308,7 +308,7 @@ internal sealed unsafe partial class HipBackend
         }
 
         // The rows of k a step and the k splits: forced by the settings, measured on the device for the plain products
-        // (G7a, HipBackend.Tuning.cs: each candidate runs into y, which the chosen one writes again), else the defaults.
+        // (HipBackend.Tuning.cs: each candidate runs into y, which the chosen one writes again), else the defaults.
         int blocks = (int)((words + GcnKernels.PackedGemvWords - 1) / GcnKernels.PackedGemvWords);
         var (depth, wanted) = tail.Residual is not null
             ? (GcnKernels.PackedGemvDefaultDepth, GemvSplitCount(DeviceLimits.ComputeUnits, blocks, k, ForcedGemvSplits))

@@ -21,7 +21,7 @@ namespace Idrak.Networking.Transports;
 /// (<see cref="Volatile.Write(ref long, long)"/>), so the other side never reads bytes not yet copied. Files, not named
 /// maps or semaphores, so it works alike on every system .NET runs on (rule 70).
 /// <para>
-/// Phase C6: a side with nothing to do after a short spin raises its flag in the header (the reader: "waiting for bytes";
+/// A side with nothing to do after a short spin raises its flag in the header (the reader: "waiting for bytes";
 /// the writer: "waiting for room") and blocks on its <see cref="Doorbell"/>, whose port the header holds; the other side,
 /// after publishing a position, takes the flag and rings that doorbell. Each side writes its position (or flag), then a
 /// full fence, then reads the other's flag (or position), so a wake is never lost.
@@ -366,7 +366,7 @@ internal sealed class Doorbell : IDisposable
 /// <see cref="ClusterOptions.SharedMemoryFolder"/>). Each rank makes the rings it reads, opens the ones it writes, and
 /// sends a hello first: the HMAC of a nonce under the cluster key, refused when it does not prove it. One reader thread per
 /// rank drains every ring into the queues, spinning for <see cref="ClusterOptions.SharedMemorySpin"/> while nothing arrives,
-/// then blocking on its <see cref="Doorbell"/> (phase C6: it slept a millisecond between looks before, a whole timer tick
+/// then blocking on its <see cref="Doorbell"/> (it slept a millisecond between looks before, a whole timer tick
 /// on some systems, which held every message back by that much); while it waits it checks every
 /// <see cref="ClusterOptions.SharedMemoryCheck"/> that each writer's process is still there. A writer facing a full ring
 /// spins the same, then blocks on a doorbell of its own the reader rings as it frees room.

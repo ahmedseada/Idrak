@@ -293,7 +293,7 @@ public sealed record PretrainedOptions
 
     /// <summary>
     /// The element type the run computes in: "auto" (what the device computes natively: bfloat16,
-    /// float16, else float32), "float32" (every result as before T2), "bfloat16" or "float16" (bf16, f16 for short); null
+    /// float16, else float32), "float32" (everything computed in float32), "bfloat16" or "float16" (bf16, f16 for short); null
     /// takes <see cref="ElementTypes.EnvironmentVariable"/> (IDRAK_DEFAULT_DTYPE), else auto. A 16-bit run multiplies in its
     /// type where the device computes it (float32 sums); with <see cref="AutoWeights"/> its weights' format is chosen among
     /// the 16-bit and smaller ones (float32 weights would give the same products in twice the memory). Weights a load does
@@ -315,8 +315,8 @@ public sealed record PretrainedOptions
     public bool? KeepPacked { get; init; }
 
     /// <summary>
-    /// Whether a decoder's weights are read in place from the checkpoint's file mapping (
-    /// <see cref="WeightMappings"/>): "map" (a split model's CPU layers and lazily built layers read their weights where the
+    /// Whether a decoder's weights are read in place from the checkpoint's file mapping
+    /// (<see cref="WeightMappings"/>): "map" (a split model's CPU layers and lazily built layers read their weights where the
     /// file's pages lie, on the CPU, where the file stores them as they are computed, float32, or as the load keeps them,
     /// <see cref="KeepPacked"/>: the operating system's page cache holds them once, the same products bit for bit), "copy"
     /// (every weight copied into memory, as before), or a mapping of one's own. Null takes
@@ -596,7 +596,7 @@ public sealed class PretrainedModel : IDisposable
         weights.Progress?.Begin();
         var buildDevice = options.Deferred ? DeferredTensors.Device : options.Device;
         var packedCache = PackedWeightCache.For(options, folder);
-        // W2: layers built on first use (the checkpoint kept open for them), and layers following the memory at step boundaries.
+        // Layers built on first use (the checkpoint kept open for them), and layers following the memory at step boundaries.
         bool buildsOwnNetwork = architecture is INetworkBuildingArchitecture;
         bool lazy = (options.LazyLayers ?? WeightPlacements.DefaultLazy) && !options.Deferred && options.MergeAdapter is null && !buildsOwnNetwork;
         if ((options.LazyLayers ?? WeightPlacements.DefaultLazy) && !lazy)
@@ -710,7 +710,7 @@ public sealed class PretrainedModel : IDisposable
         model.DeviceElementTypes = [elementType];
         if (plan is { Split: true } && placementTarget.Type != DeviceType.Cpu)
         {
-            // The layers the CPU computes (W1's split): its own choice, said beside the device's (auto: float32 there).
+            // The layers the CPU computes in a split: its own choice, said beside the device's (auto: float32 there).
             var cpuType = ElementTypes.Choose(options.ElementType, options.ElementTypeSource, Abstraction.Device.Cpu);
             ElementTypes.Report(cpuType, Abstraction.Device.Cpu);
             model.DeviceElementTypes = [elementType, cpuType];
@@ -720,7 +720,7 @@ public sealed class PretrainedModel : IDisposable
         // float16 operands where the device computes them, float32 sums; a float32 run as before.
         network.Precision = ReferenceEquals(elementType.Type, Abstraction.ElementType.Float32) ? null : MixedPrecision.For(elementType.Type);
         model.KeptWeights = buildWeights.StoredSummary;                      // weights kept as stored or expanded
-        model.WeightsMapped = buildWeights.MappedSummary;                    // read in place from the file, or copied and why (W3)
+        model.WeightsMapped = buildWeights.MappedSummary;                    // read in place from the file, or copied and why
         if (model.KeptWeights is { } keptWeights)
         {
             WeightStorage.Report(keptWeights, options.Device ?? Abstraction.Device.Default);
@@ -992,8 +992,8 @@ public sealed class PretrainedModel : IDisposable
     public StoredWeightsSummary? KeptWeights { get; private set; }
 
     /// <summary>
-    /// What the load read in place from the checkpoint's file mapping and what it copied instead (
-    /// <see cref="PretrainedOptions.WeightMapping"/>): "weights mapped: 12 matrices read in place from the file (1.2 MB); 0
+    /// What the load read in place from the checkpoint's file mapping and what it copied instead
+    /// (<see cref="PretrainedOptions.WeightMapping"/>): "weights mapped: 12 matrices read in place from the file (1.2 MB); 0
     /// copied into memory (0 MB)"; null when no layer built at load asked for the mapping (a model on one device; a lazy
     /// load, whose layers count in <see cref="MappedWeights"/> as they are built).
     /// </summary>

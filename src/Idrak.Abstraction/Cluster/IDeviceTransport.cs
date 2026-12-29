@@ -7,7 +7,7 @@ namespace Idrak.Abstraction.Cluster;
 
 /// <summary>
 /// A transport whose ranks share one process and can hand device memory over ("pcie-host" and "nvlink" of
-/// Idrak.Network; in Idrak.Abstraction since C8b, where a pipeline's boundaries hand activations over through it):
+/// Idrak.Network; in Idrak.Abstraction, where a pipeline's boundaries hand activations over through it):
 /// the receiver copies straight from the sender's storage into its own (<see cref="Backend.CopyTo"/>), a peer copy where
 /// the devices reach each other, through host memory where they do not. Bytes still travel through
 /// <see cref="ITransport.Send"/> and <see cref="ITransport.Receive"/>.

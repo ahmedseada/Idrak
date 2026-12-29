@@ -48,7 +48,7 @@ internal sealed class LibraryRegistrations : ILibraryRegistrations
         [typeof(StopAgreements)] = () => StopAgreements.Register(new AllReduceStopAgreementProvider()),   // The ranks agree on a stop
         [typeof(RunSteerings)] = () => RunSteerings.Register(new ControlFileSteeringProvider()),          // A trainer's boundaries steered by the control file
         [typeof(ProfileProbes)] = () => ProfileProbes.Register(new NetworkProbe()),
-        [typeof(SettingAdvisors)] = () => SettingAdvisors.Register(new ClusterSettingAdvisor()),   // decision 4: how a run sends less
+        [typeof(SettingAdvisors)] = () => SettingAdvisors.Register(new ClusterSettingAdvisor()),   // how a run sends less
     };
 
     public void RegisterFor(Type registry)

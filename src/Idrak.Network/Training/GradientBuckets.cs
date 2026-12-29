@@ -12,7 +12,7 @@ namespace Idrak.Networking.Training;
 /// a fixed number of values, in reverse parameter order (the order a backward pass finishes them: the last layers' first),
 /// so the first bucket fills first. The layout depends on the parameters' sizes and the bucket size alone, so it is the
 /// same on every rank. Each bucket knows the parameters it holds, so it can be sent as soon as all of them are finished.
-/// In a sharded run (phase C6) each bucket's pieces are grouped by the rank that owns their parameter, in rank order, so a
+/// In a sharded run each bucket's pieces are grouped by the rank that owns their parameter, in rank order, so a
 /// rank's piece of the bucket is contiguous (<see cref="Counts"/>) and a reduce-scatter leaves each rank its own.
 /// </summary>
 internal sealed class BucketLayout
@@ -240,7 +240,7 @@ internal sealed class OverlapWorker : IDisposable
 
 /// <summary>
 /// How big a gradient bucket is when <see cref="ClusterOptions.BucketBytes"/> is unset: measured once,
-/// on the first step, never a fixed size. The first step runs buckets of a first probe size (the C2 default, a probe and
+/// on the first step, never a fixed size. The first step runs buckets of a first probe size (the default, a probe and
 /// not a constant: <see cref="ProbeBytes"/>) and measures the backward pass's time, one tiny collective's (the link's
 /// latency) and the largest bucket's (its rate); the ranks take the largest of each figure, so every rank chooses alike.
 /// On a simulated transport the link's figures are the virtual clock's and the backward pass is not timed (see

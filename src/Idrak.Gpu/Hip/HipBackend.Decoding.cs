@@ -18,7 +18,7 @@ namespace Idrak.Gpu.Hip;
 // - IRowAttentionBackend: rows of different lengths decoded together over a float32 or bfloat16 cache
 //   (attention_rows_f32, attention_rows_bf16: the decoding kernel with each row's start), and ISegmentedAttentionBackend:
 //   packed sequences, their key ranges written on the device (segment_spans_f32) for attention_spans_f32. Their head sizes
-//   are the CPU's; a shape the kernels cannot take runs on the host, as before. The segmented gradient is G5b's: the host.
+//   are the CPU's; a shape the kernels cannot take runs on the host, as before. The segmented gradient runs on the host.
 // - The rows of decoding: the arg-max, class matches, the residual addition with its norm, the rotary embedding alone
 //   and after the norm (one tensor, queries and keys in one launch, and the attention layer's heads into their layouts
 //   and cache, NormRopeHeads true as on CUDA), one-hot rows, the token history and its repetition penalties.
@@ -322,7 +322,7 @@ internal sealed unsafe partial class HipBackend : IFusedPackedKernels, IRowAtten
         return AttentionSegmentedOnHost(q, keys, values, y, logSumExp, starts, ends, heads, headsPerRow, rowsPerHead, steps, dim, scale, variant);
     }
 
-    // The gradient's kernels are G5b's (the attention backward passes): the host's until then.
+    // The gradient (the attention backward passes) runs on the host here.
     bool ISegmentedAttentionBackend.AttentionSegmentedBackward(Storage q, Storage keys, Storage values, Storage output, Storage logSumExp, Storage dOutput, Storage dq,
         Storage dkeys, Storage dvalues, Storage starts, Storage ends, int heads, int headsPerRow, int rowsPerHead, int steps, int dim, float scale,
         AttentionVariant variant) =>

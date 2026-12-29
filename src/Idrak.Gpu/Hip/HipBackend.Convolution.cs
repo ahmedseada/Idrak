@@ -15,10 +15,10 @@ namespace Idrak.Gpu.Hip;
 // A convolution or one of its gradients runs the depthwise kernels where every group reads one channel (CUDA's formula
 // takes them first), else the composed path (Backend.Convolution.cs: the patches unfolded by im2col_f32, the products of
 // GcnKernels.Products.cs, the permutations and the bias and activation on HIP's own kernels), CUDA's composed candidate,
-// or one of CUDA's implicit products (16 × 16 tiles, G6c; 64 × 64 blocked tiles, HIP parity), which read the operands where
+// or one of CUDA's implicit products (16 × 16 tiles; 64 × 64 blocked tiles), which read the operands where
 // they lie and keep nothing beyond their output (and the weight gradient's partial sums). Which is fastest is measured
 // per shape on first use, as CUDA's (TuneOp.Convolution, the weight gradient at each split count), and kept in HIP's
-// tuning table (G7a); while nothing can be measured CUDA's formula chooses: the composed path for a product of fewer rows
+// tuning table; while nothing can be measured CUDA's formula chooses: the composed path for a product of fewer rows
 // than a quarter of the small tile, else the 64 × 64 tiles when they would be at least half full, with the most splits
 // that leave each at least 4,096 positions. CUDA's atomic count-only maxpool_bwd_f32 is chained and walked instead
 // (HipBackend.Training.cs).

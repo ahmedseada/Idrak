@@ -779,7 +779,7 @@ stored by `idrak login`, not here. The most used:
 
 - `Program.cs` calls `CommandLine.Run`, which matches the longest run of leading words to a command ("cache info"
   before "cache"), parses the options (long and short forms, `--name=value`, `--` ends the options) and runs it.
-  `CommandTable` lists the groups (one file each under `Commands/`, in the plan's order, which `idrak help` follows).
+  `CommandTable` lists the groups (one file each under `Commands/`, in the order `idrak help` follows).
 - A command derives from `Command`: its name (several words for subcommands), aliases, a one-line summary, its usage
   text (the usage line, then "Arguments:", "Options:", "Examples:" and limits or gaps; `Help` adds the common options
   and the environment section), its value options, flags and short forms, and `Run(CommandContext)` returning an exit

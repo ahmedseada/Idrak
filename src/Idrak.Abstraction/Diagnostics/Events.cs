@@ -332,8 +332,8 @@ public enum InferenceStageKind
 public readonly record struct InferenceStage(InferenceStageKind Stage, string Device, TimeSpan Duration, long Count, long Bytes, int Rows = 1, int Pieces = 1, int PieceSize = 0);
 
 /// <summary>
-/// Published at <c>TelemetryLevel.Inference</c> when a context opens from a paged key/value cache (
-/// <c>KeyValuePages</c>): the pool's pages in use, those shared by several contexts and the bytes sharing saves.
+/// Published at <c>TelemetryLevel.Inference</c> when a context opens from a paged key/value cache
+/// (<c>KeyValuePages</c>): the pool's pages in use, those shared by several contexts and the bytes sharing saves.
 /// </summary>
 /// <param name="Device">The pool's device.</param>
 /// <param name="PageTokens">The positions a page holds.</param>

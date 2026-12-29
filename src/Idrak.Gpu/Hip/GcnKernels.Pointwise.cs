@@ -35,7 +35,7 @@ namespace Idrak.Gpu.Hip;
 // formulas over these. max and min are MathF.Max and MathF.Min (a NaN on either side gives NaN; +0 above -0), ReLU is
 // MathF.Max(x, 0) (NaN stays NaN), sign is the CPU's (±1, ±0 and NaN kept).
 //
-// For G2b (--profile labels and --bench-hip rows): each kernel, its floating-point operations an element (a fused
+// For --profile labels and --bench-hip rows: each kernel, its floating-point operations an element (a fused
 // multiply-add counts 2, a hardware function or a division step 1 or 2 as the instruction does; compares, selects,
 // conversions and integer work not counted; an operation made of selects alone counts 1) and its bytes an element
 // (each buffer read and written once; the row vector's read counted with each element).
@@ -240,7 +240,7 @@ internal static partial class GcnKernels
                 w.I($"v_cndmask_b32_e64 {o}, {t}, -1.0, vcc");
             }),
 
-            // G5a: the element-wise operations with parameters (PtxKernels.Pointwise.cs, PtxKernels.Advanced.cs).
+            // The element-wise operations with parameters (PtxKernels.Pointwise.cs, PtxKernels.Advanced.cs).
             Kernel("pow_f32", new(["x", "y"], ["p", "flags"], [0], 1), (w, i, v, o) => w.Pow(o, i[0], v[0], v[1])),
             Kernel("clamp_f32", new(["x", "y"], ["lo", "hi"], [0], 1), (w, i, v, o) =>
             {

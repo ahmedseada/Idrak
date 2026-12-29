@@ -195,7 +195,7 @@ internal sealed class ClusterInspectCommand : Command
         return ExitCodes.Ok;
     }
 
-    // A size in `unit` (an index into Units), or in the largest unit it fills; powers of 1,024 (decision 7).
+    // A size in `unit` (an index into Units), or in the largest unit it fills; powers of 1,024.
     private static string Size(double bytes, int? unit)
     {
         int power = unit ?? 0;

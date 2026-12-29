@@ -447,7 +447,7 @@ def generate():
             d.append("")
         if values:
             # A value storage of a type other than float32 (one field read each): the dispatcher checks it against the
-            # kernel's value types and converts it for the call where the kernel does not take it (decision 8).
+            # kernel's value types and converts it for the call where the kernel does not take it.
             check = " || ".join(f"({n} is not null && {n}.Typed)" if optional else f"{n}.Typed" for n, optional in values)
             d.append(f"        if ({check})")
             d.append("        {")

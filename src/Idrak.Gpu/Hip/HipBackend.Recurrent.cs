@@ -11,7 +11,7 @@ namespace Idrak.Gpu.Hip;
 // product inside, a block a (row, 64 units), one launch a step. A storage the caller leaves out is passed as another valid
 // pointer with its flag clear; the kernels never touch it. Sizes past the kernels' 32-bit byte offsets, a grid past the
 // device's, or unavailable kernels return false, and the callers compose the step (the cell kernels after a product, or
-// products and element-wise operations). The sequence kernels (G6c) run every step in one launch with a grid barrier
+// products and element-wise operations). The sequence kernels run every step in one launch with a grid barrier
 // between steps. Each launch is labelled for --profile (RecurrentCost; a sequence's per step).
 internal sealed unsafe partial class HipBackend : IRecurrentKernels
 {

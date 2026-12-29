@@ -9,7 +9,7 @@ namespace Idrak.Gpu.Hip;
 
 // HIP's bodies for the operations CUDA overrode and HIP did not: the token cross-entropy rows and
 // the packed gated activation on their GCN kernels (GcnKernels.Parity.cs), and the packed product's epilogue. CUDA's
-// epilogue runs in its tensor-core products' tail; HIP has no matrix units yet (G9), so its prompt-sized packed products
+// epilogue runs in its tensor-core products' tail; HIP has no matrix units yet, so its prompt-sized packed products
 // expand the weights and run the float32 tiled product (HipBackend.Products.cs), whose tail adds the bias: the product and
 // its bias in one pass, then the residual added in the contract's order (residual + (product + bias)), the same bits as
 // the composed passes. GELU (which needs the bias) keeps the composed path, whose BiasGelu already adds the bias.

@@ -121,7 +121,7 @@ public sealed record LanguageModelPolicyOptions
 }
 
 /// <summary>
-/// A language model as a reinforcement-learning policy (contract R-C3): observations are conversations
+/// A language model as a reinforcement-learning policy: observations are conversations
 /// (<see cref="ChatObservation"/>), actions the assistant's replies. It acts through <see cref="ChatGenerator.ChatBatch"/>
 /// on the session's live adapters with the token ids recorded (<see cref="GenerationOptions.ReturnTokens"/>), and updates
 /// through <see cref="FineTuningSession.Step"/> with the policy loss (<see cref="FineTuningLosses.Policy"/>) on exactly the

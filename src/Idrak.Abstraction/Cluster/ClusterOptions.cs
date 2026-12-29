@@ -225,7 +225,7 @@ public sealed record ClusterOptions
 
     /// <summary>
     /// Chunks in flight each way: a sender has at most this many messages to one peer under one tag that the peer has not
-    /// taken yet (the simulator's pipes, and since phase C6 the real transports' receive queues), so a fast sender cannot
+    /// taken yet (the simulator's pipes, and the real transports' receive queues), so a fast sender cannot
     /// fill a slow receiver's memory (<c>IDRAK_CLUSTER_IN_FLIGHT</c>).
     /// </summary>
     public int InFlight { get; init; } = 2;
@@ -256,8 +256,8 @@ public sealed record ClusterOptions
     /// <summary>
     /// Whether a pipeline's activations and their gradients cross between stages device to device over a transport that
     /// hands device memory over (<see cref="IDeviceTransport"/>: "pcie-host", "nvlink" in one process), instead of through
-    /// host memory; the values are the same bit for bit, and the pipeline's telemetry says which (
-    /// <c>IDRAK_CLUSTER_DEVICE_ACTIVATIONS</c>: 1 or 0).
+    /// host memory; the values are the same bit for bit, and the pipeline's telemetry says which
+    /// (<c>IDRAK_CLUSTER_DEVICE_ACTIVATIONS</c>: 1 or 0).
     /// </summary>
     public bool DeviceActivations { get; init; } = true;
 
@@ -270,8 +270,8 @@ public sealed record ClusterOptions
     /// <summary>
     /// Whether a rank that holds part of a model (a pipeline stage, a parameters shard) reads only its own tensors from the
     /// checkpoint: the model is loaded deferred (no weight read until a rank moves its part to its device), so no rank builds
-    /// or holds the whole model on the host or the device; 0 loads the whole model on every rank first, as before C8b (
-    /// <c>IDRAK_CLUSTER_OWN_TENSORS</c>: 1 or 0).
+    /// or holds the whole model on the host or the device; 0 loads the whole model on every rank first
+    /// (<c>IDRAK_CLUSTER_OWN_TENSORS</c>: 1 or 0).
     /// </summary>
     public bool OwnTensorsOnly { get; init; } = true;
 

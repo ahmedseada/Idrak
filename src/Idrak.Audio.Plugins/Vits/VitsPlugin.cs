@@ -132,7 +132,7 @@ public sealed class VitsSpeechFamily : ITrainableSpeechSynthesisFamily, ITextFro
 
         if (options.Training && config.Speakers > 1)
         {
-            throw new NotSupportedException($"Training fine-tunes a single-speaker checkpoint (route C: one person's voice); this one has {config.Speakers} speakers.");
+            throw new NotSupportedException($"Training fine-tunes a single-speaker checkpoint (one person's voice); this one has {config.Speakers} speakers.");
         }
 
         var weights = new StoredLayers(checkpoint.Tensors, options.Device ?? Device.Default, options.Training);

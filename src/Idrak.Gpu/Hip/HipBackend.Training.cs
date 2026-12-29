@@ -71,7 +71,7 @@ internal sealed unsafe partial class HipBackend
         "attn_bwd_d_f32" => (2, 8),
         "attn_bwd_q_f32" or "attn_spans_bwd_q_f32" => (6, 8),
         "attn_bwd_kv_f32" or "attn_spans_bwd_kv_f32" => (8, 8),
-        _ => ConvolutionCost(kernel),                                       // G5c's tables (convolution, CTC, recurrent)
+        _ => ConvolutionCost(kernel),                                       // their own tables (convolution, CTC, recurrent)
     };
 
     /// <summary>The backward kernel of a unary operation, or null for one without (CUDA's set; sign's gradient is zero).</summary>

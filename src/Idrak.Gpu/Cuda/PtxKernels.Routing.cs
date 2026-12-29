@@ -8,7 +8,7 @@ namespace Idrak.Gpu.Cuda;
 
 // PTX for the mixture-of-experts operations (Backend.Routing.cs). Their order and arithmetic are those of
 // Vulkan's (VulkanKernels.Routing.cs), HIP's (GcnKernels.Routing.cs) and the CPU's (CpuBackend.Routing.cs), whose routing
-// and products they equal bit for bit. Indices, offsets, choices and counts are int32 (T1b). One thread a unit (Elementwise):
+// and products they equal bit for bit. Indices, offsets, choices and counts are int32. One thread a unit (Elementwise):
 // - route_choose_f32: a thread per token. Its k most probable experts are found as the CPU walks a row: each expert is
 //   inserted after every chosen one at least as probable, so ties go to the lowest index. The list is kept in the
 //   token's own slots of `choices` (no limit on k), then sorted into increasing expert order. The weights' sum is added

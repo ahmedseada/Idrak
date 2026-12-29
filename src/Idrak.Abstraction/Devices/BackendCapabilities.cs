@@ -90,8 +90,8 @@ public sealed record BackendCapabilities
     public string NativeReport { get; init; } = "the device reports no 16-bit arithmetic the backend computes in";
 
     /// <summary>
-    /// Per operation, the value types its kernel on this device reads and writes without a conversion (
-    /// activations in the run's type), each backend's own report from its kernels and what the device reports at run time;
+    /// Per operation, the value types its kernel on this device reads and writes without a conversion
+    /// (activations in the run's type), each backend's own report from its kernels and what the device reports at run time;
     /// an operation not listed takes <see cref="DefaultValueTypes"/>. The dispatcher converts a storage of another type for
     /// the call once, counts it and says so in the telemetry (<see cref="ElementTypes.Conversions"/>); an operation with no
     /// types reported here or in <see cref="DefaultValueTypes"/> takes its storages as given. Default: none listed.

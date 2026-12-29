@@ -81,8 +81,8 @@ internal sealed partial class CpuBackend : Backend, ISegmentedAttentionBackend, 
         IndexType = ElementType.Int32,                                       // indices, token ids and offsets
         StoresAnyFormat = true,                                              // weights kept as stored, every type
         NativeReport = "the CPU's kernels compute float32; 16-bit values are widened to it",   // the types it computes
-        DefaultValueTypes = [ElementType.Float32],                           // what its kernels read and write today (decision 8)
-        DefaultSumTypes = [ElementType.Float32],                             // what its kernels sum in today (decision 7)
+        DefaultValueTypes = [ElementType.Float32],                           // what its kernels read and write today
+        DefaultSumTypes = [ElementType.Float32],                             // what its kernels sum in today
     };
 
     public override string Kind => "cpu";

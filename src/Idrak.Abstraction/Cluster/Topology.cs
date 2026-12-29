@@ -95,7 +95,7 @@ public interface ISavableTopology : IClusterTopology
 
 /// <summary>
 /// The topology file (<c>idrak cluster init</c> writes it): JSON with comments and trailing commas allowed. Memory sizes
-/// take B, KB/KiB, MB/MiB, GB/GiB, TB/TiB, all powers of 1,024 (decision 7), so "16GB" is a whole card's memory.
+/// take B, KB/KiB, MB/MiB, GB/GiB, TB/TiB, all powers of 1,024, so "16GB" is a whole card's memory.
 /// </summary>
 public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
 {
@@ -597,7 +597,7 @@ public sealed class ClusterTopology : IOverridingTopology, ISavableTopology
 
     /// <summary>
     /// Reads a memory size: a number (decimals allowed) and a unit of B, KB/KiB, MB/MiB, GB/GiB or TB/TiB, all powers of
-    /// 1,024 (decision 7); a bare number is bytes. Case is ignored.
+    /// 1,024; a bare number is bytes. Case is ignored.
     /// </summary>
     /// <exception cref="FormatException">It is not a size; the message says what is accepted.</exception>
     public static long ParseMemory(ReadOnlySpan<char> text)

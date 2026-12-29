@@ -180,7 +180,7 @@ internal sealed unsafe partial class CudaBackend : Backend, IKernelProfiler, IFl
         TiledAttentionHeadDim = PtxKernels.FlashMaxDim,
         SpanAttentionHeadDim = PtxKernels.FlashMaxDim,                     // set from the device's limits (SpanHeadDim) once they are read
         IndexType = ElementType.Int32,                                      // indices, token ids and offsets (the int32 kernels)
-        // Decisions 7 and 8, from the kernels: every kernel reads and writes float32 values (a reduced precision
+        // From the kernels: every kernel reads and writes float32 values (a reduced precision
         // rounds operands inside the product's tiles, its storage stays float32), and sums in float32: the products,
         // on tensor cores too (bfloat16 or fp8 operands, float32 accumulators), the reductions, norms and attention (the
         // CTC loss keeps its rows in float32 and only their running offsets in float64).
