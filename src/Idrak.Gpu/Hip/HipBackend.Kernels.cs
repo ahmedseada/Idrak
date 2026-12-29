@@ -45,9 +45,9 @@ internal sealed unsafe partial class HipBackend
     {
         private readonly HipBackend _backend;
         private IntPtr _module;
-        private GCHandle _image;
+        private IntPtr _image;                                                   // the code object the runtime reads, in memory of its own (TryLoadSet)
 
-        internal GcnKernelSet(HipBackend backend, IntPtr module, GCHandle image, Dictionary<string, GcnFunction> functions, GcnIsaVersion target, int format,
+        internal GcnKernelSet(HipBackend backend, IntPtr module, IntPtr image, Dictionary<string, GcnFunction> functions, GcnIsaVersion target, int format,
             int bytes, bool fromCache, TimeSpan assembly, TimeSpan duration, TimeSpan runtime, string refused)
         {
             _backend = backend;
@@ -107,7 +107,8 @@ internal sealed unsafe partial class HipBackend
                 }
 
                 _module = IntPtr.Zero;
-                _image.Free();
+                NativeMemory.Free((void*)_image);
+                _image = IntPtr.Zero;
             }
         }
     }
@@ -266,14 +267,14 @@ internal sealed unsafe partial class HipBackend
 
                 string? problem = Layouts(image, all, out var layouts);
                 string? error = null;
-                if (problem is null && TryLoadSet(image, layouts, isa, format, out var module, out var pinned, out var functions, out error, out var runtime))
+                if (problem is null && TryLoadSet(image, layouts, isa, format, out var module, out var held, out var functions, out error, out var runtime))
                 {
                     if (!cached)
                     {
                         cache.Store(key, reported, image);
                     }
 
-                    return new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
+                    return new GcnKernelSet(this, module, held, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
                 }
 
                 if (cached)
@@ -336,15 +337,18 @@ internal sealed unsafe partial class HipBackend
         return layouts.Count == all.Count ? null : $"its metadata declares {layouts.Count} kernels, not {all.Count}";
     }
 
-    // The runtime's load of one code object and the lookup of each function; false with the runtime's error.
-    private bool TryLoadSet(byte[] image, Dictionary<string, GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out GCHandle pinned,
+    // The runtime's load of one code object and the lookup of each function; false with the runtime's error. The runtime reads
+    // the image where it is for as long as the module lives, so it gets a copy outside the managed heap (`held`): arrays pinned
+    // there, one for each of the hundreds of small modules the stored types come to, keep the heap around them from shrinking.
+    private bool TryLoadSet(byte[] image, Dictionary<string, GcnKernelLayout> layouts, GcnIsaVersion isa, int format, out IntPtr module, out IntPtr held,
         out Dictionary<string, GcnFunction> functions, out string? error, out TimeSpan runtime)
     {
         long start = Stopwatch.GetTimestamp();
         functions = new Dictionary<string, GcnFunction>(layouts.Count, StringComparer.Ordinal);
-        pinned = GCHandle.Alloc(image, GCHandleType.Pinned);
+        held = (IntPtr)NativeMemory.Alloc((nuint)image.Length);
+        image.CopyTo(new Span<byte>((void*)held, image.Length));
         IntPtr loaded = IntPtr.Zero;
-        int result = hipModuleLoadData(&loaded, (void*)pinned.AddrOfPinnedObject());
+        int result = hipModuleLoadData(&loaded, (void*)held);
         module = loaded;
         error = null;
         if (result != Success)
@@ -383,8 +387,8 @@ internal sealed unsafe partial class HipBackend
             hipModuleUnload(loaded);
         }
 
-        pinned.Free();
-        module = IntPtr.Zero;
+        NativeMemory.Free((void*)held);
+        (module, held) = (IntPtr.Zero, IntPtr.Zero);
         functions.Clear();
         return false;
     }

@@ -48,6 +48,8 @@ internal abstract partial class Tests
         ("gcn assembler: ranges are placed as the hardware takes them (scalar pairs even, quads and more 4-aligned, vector ranges adjacent, a register named alone is its range's, overlapping ranges one run); impossible alignments, registers read but never written, physical registers holding no system value or written, misplaced directives and flows that run off the end are refused with line and column", GcnAssemblerRanges),
         ("gcn assembler: running out of registers fails naming the kernel and the count (65 vector registers live in a block of 1024, where 64 fit; 103 scalar ones, where 102 fit; 40 at 8 waves a SIMD, where 32 fit), with no spilling; the same kernels fit a block of 256 and 102 scalar registers", GcnAssemblerBudget),
         ("gcn assembler: waits, each proved in the interpreter (the kernel runs right; each wait taken out, the interpreter reports the missing wait or the race): vmcnt in order (vmcnt(1) for the first of two loads), SMEM's lgkmcnt(0), LDS in order (lgkmcnt(1)), FLAT on both counters, lgkmcnt(0) before s_barrier (without it the other wave reads an unretired LDS store), a block's start waiting for a predecessor's load and a loop's back edge; a written wait kept and counted; GDS's expcnt(0) before its data is overwritten", GcnAssemblerWaits),
+        ("gcn assembler: more operations in flight than a counter holds, on every processor it assembles for: the first of 15, 16 and 17 scalar loads (gfx9; 63, 64 and 65 on gfx10 and gfx11), of 17 or 65 LDS reads and of 65 global loads is waited for by its use, so is a scalar load before many LDS writes, FLAT stores or a written wait for all but one, a GDS operation's data before 8 more, and 70 stores before a barrier; with loads landing in random order, as on a device, every sum is right, and without the wait some are not", GcnAssemblerManyPending),
+        ("gcn interpreter: strict: a read of fresh global memory nothing has written fails naming the instruction, one of what was written does not; fresh memory and LDS hold garbage; between barriers waves run in many orders, and so do workgroups", GcnInterpreterStrict),
         ("gcn assembler: gfx9's hazards get the s_nop counts LLVM 18 inserts (its post-RA hazard recognizer): VMEM after a VALU's SGPR or EXEC 4, readlane and writelane lane selects 3, v_div_fmas after VCC 3, DPP after a VGPR 1 and after EXEC 4, s_getreg and s_setreg after s_setreg 1, a wide store's data 0, GDS after M0 0, soft clauses 0 with xnack; a wait counts as a wait state and the nearest write on any path counts; the cases LLVM leaves alone, and the clauses with xnack off, get none", GcnAssemblerHazards),
         ("gcn assembler: the printer: every forms.golden record of each registered CPU (gfx900, gfx906, gfx908, gfx90c), printed as Assemble encoded it, reads back to the same bytes", GcnAssemblerPrinter),
         ("gcn assembler: a kernel with virtual registers allocates nothing per instruction once warm: four times the instructions allocate only the longer code", GcnAssemblerKernelAllocations),
@@ -1254,8 +1256,11 @@ internal abstract partial class Tests
         Check(again.AsSpan().SequenceEqual(code.Code.Span), $"{what}: its printed text reads back to {Convert.ToHexStringLower(again)}, not {Convert.ToHexStringLower(code.Code.Span)}:\n{printed}");
     }
 
-    private static GcnKernelImage ImageOf(GcnKernelCode code) =>
-        GcnCodeObjectReader.Read(GcnCodeObject.Write(GcnTargets.For(KernelIsa), KernelIsa, 5, [code]), code.Name);
+    private static GcnKernelImage ImageOf(GcnKernelCode code, GcnIsaVersion? isa = null)
+    {
+        var version = isa ?? KernelIsa;
+        return GcnCodeObjectReader.Read(GcnCodeObject.Write(GcnTargets.For(version), version, 5, [code]), code.Name);
+    }
 
     private static string[] PrintedLines(string printed) => [.. printed.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0)];
 
@@ -1275,10 +1280,10 @@ internal abstract partial class Tests
     }
 
     // The kernel with its n-th s_waitcnt (as the interpreter's decoder reads the code) made s_nop 0; null past the last.
-    private static GcnKernelCode? WithoutWait(GcnKernelCode code, int n)
+    private static GcnKernelCode? WithoutWait(GcnKernelCode code, int n, GcnCpu cpu = GcnCpu.Gfx90c)
     {
         byte[] bytes = code.Code.ToArray();
-        var decoder = new GcnDecoder(GcnCpu.Gfx90c);
+        var decoder = new GcnDecoder(cpu);
         for (int at = 0, seen = 0; at < bytes.Length;)
         {
             var instruction = decoder.Decode(bytes, at);
@@ -1329,15 +1334,16 @@ internal abstract partial class Tests
 
     // Runs the kernel, then each of its waits taken out in turn: every one must be missed (a missing wait, or a race).
     // What the interpreter reported, in order.
-    private static List<(GcnFailure Kind, string Message)> RunWithoutEachWait(string what, GcnKernelCode code, Func<GcnMemory> memory, GcnDispatch dispatch)
+    private static List<(GcnFailure Kind, string Message)> RunWithoutEachWait(string what, GcnKernelCode code, Func<GcnMemory> memory, GcnDispatch dispatch, GcnIsaVersion? isa = null)
     {
-        GcnInterpreter.Run(ImageOf(code), memory(), dispatch);
+        var image = ImageOf(code, isa);
+        GcnInterpreter.Run(image, memory(), dispatch);
         var kinds = new List<(GcnFailure, string)>();
-        for (int n = 0; WithoutWait(code, n) is { } without; n++)
+        for (int n = 0; WithoutWait(code, n, image.Cpu) is { } without; n++)
         {
             try
             {
-                GcnInterpreter.Run(ImageOf(without), memory(), dispatch);
+                GcnInterpreter.Run(ImageOf(without, isa), memory(), dispatch);
                 Check(false, $"{what}: without its wait {n}, the interpreter reports nothing");
             }
             catch (GcnInterpreterException e)
@@ -1699,6 +1705,195 @@ internal abstract partial class Tests
         var bytes = new byte[4 * values.Length];
         Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
         return bytes;
+    }
+
+    // A kernel that adds up what `loads` operations read into the registers `named`, the first of them first, after `body` issued them all.
+    private static string PendingText(string body, int loads, string named) => $"""
+        .kernel pending
+        .arg x, 8, global
+        .arg out, 8, global
+        .lds 256
+        .reqd_workgroup_size 64, 1, 1
+        .user_sgpr kernarg_segment_ptr
+          s_load_dwordx4 %s[0:3], s[0:1], 0x0
+          v_lshlrev_b32_e32 %v0, 2, v0
+          v_mov_b32_e32 %v1, 0
+        {body}
+        {PendingLines(loads, i => $"v_add_f32_e32 %v1, {named}{i}, %v1")}
+          global_store_dword %v0, %v1, %s[2:3]
+          s_endpgm
+        """;
+
+    private static string PendingLines(int count, Func<int, string> line) => string.Join('\n', Enumerable.Range(0, count).Select(i => "  " + line(i)));
+
+    // Every processor a registered family assembles for, and one of its family the interpreter decodes for.
+    private static IEnumerable<(GcnIsaVersion Isa, GcnIsaVersion RunAs)> AssembledProcessors()
+    {
+        string[] decoded = ["gfx900", "gfx906", "gfx908", "gfx90c", "gfx1010", "gfx1030", "gfx1100", "gfx1102"];
+        for (int major = 6; major <= 12; major++)
+        {
+            for (int minor = 0; minor < 16; minor++)
+            {
+                for (int stepping = 0; stepping < 16; stepping++)
+                {
+                    var isa = new GcnIsaVersion(major, minor, stepping);
+                    if (GcnTargets.TryFor(isa, out var target) && target is IGcnInstructionSet)
+                    {
+                        yield return (isa, GcnIsaVersion.Parse(decoded.Contains(isa.Processor) ? isa.Processor : decoded.First(d => GcnIsaVersion.Parse(d) is var known && known.Major == major && known.Minor == minor)));
+                    }
+                }
+            }
+        }
+    }
+
+    internal static void GcnAssemblerManyPending(Device device)
+    {
+        _ = device;
+        float[] x = [.. Enumerable.Range(0, 160).Select(i => 0.5f * i - 7)];
+        byte[] xBytes = FloatBytes(x), outBytes = new byte[256];
+        var processors = AssembledProcessors().ToList();
+        Check(processors.Count > 20 && processors.Select(p => p.Isa.Major).Distinct().Count() == 3, $"the processors assembled for: {string.Join(", ", processors.Select(p => p.Isa.Processor))}");
+        foreach (var (isa, runAs) in processors)
+        {
+            bool gfx9 = isa.Major == 9;
+            int most = gfx9 ? 15 : 63;
+            string Scalars(int loads) => PendingLines(loads, i => $"s_load_dword %s1{i}, %s[0:1], {4 * i}");
+            float SumOf(int loads) => x.AsSpan(0, loads).ToArray().Aggregate(0f, (sum, v) => sum + v);
+
+            // What is in flight, the wait before the first one's use, and what each lane adds up; `steady`: each wait is the assembler's own.
+            (string What, string Text, string Wait, Func<int, float> Expected, bool Steady)[] cases =
+            [
+                .. new[] { most, most + 1, most + 2 }.Select(n => ($"{n} scalar loads", PendingText(Scalars(n), n, "%s1"), "lgkmcnt(0)", (Func<int, float>)(_ => SumOf(n)), true)),
+                ($"a scalar load, then {most + 5} LDS writes", PendingText($"{Scalars(1)}\n{PendingLines(most + 5, _ => "ds_write_b32 %v0, %v0")}", 1, "%s1"), "lgkmcnt(0)", _ => SumOf(1), true),
+                ("three scalar loads and a written wait for all but one", PendingText($"{Scalars(3)}\n  s_waitcnt lgkmcnt(1)", 3, "%s1"), "lgkmcnt(0)", _ => SumOf(3), false),
+                ($"{most + 2} LDS reads", PendingText($"  s_mov_b32 %s4, %s2\n  v_cvt_f32_u32_e32 %v2, %v0\n  ds_write_b32 %v0, %v2\n{PendingLines(most + 2, i => $"ds_read_b32 %v1{i}, %v0")}", most + 2, "%v1"),
+                    $"lgkmcnt({most - 1})", lane => (most + 2) * 4f * lane, true),
+                ("65 global loads", PendingText(PendingLines(65, i => $"global_load_dword %v1{i}, %v0, %s[0:1] offset:{4 * i}"), 65, "%v1"), "vmcnt(62)", lane => x.AsSpan(lane, 65).ToArray().Aggregate(0f, (sum, v) => sum + v), true),
+                .. gfx9 ? new[] { ("a scalar load, then 300 FLAT stores in a block that may be passed by",
+                    PendingText($"  v_mov_b32_e32 %v2, %s2\n  v_mov_b32_e32 %v3, %s3\n{Scalars(1)}\n  s_cmp_eq_u32 %s2, 1\n  s_cbranch_scc1 .Lpast\n{PendingLines(300, _ => "flat_store_dword %v[2:3], %v0")}\n.Lpast:", 1, "%s1"),
+                    "lgkmcnt(0)", (Func<int, float>)(_ => SumOf(1)), true) } : [],
+            ];
+            foreach (var (what, text, expectedWait, expected, steady) in cases)
+            {
+                string named = $"{isa}, {what}";
+                var (code, printed) = KernelOf(text, isa);
+                string wait = Before(printed, "v_add_f32");
+                Check(wait.StartsWith("s_waitcnt", StringComparison.Ordinal) && wait.Contains(expectedWait, StringComparison.Ordinal), $"{named}: '{wait}' before the first one's use, not {expectedWait}:\n{printed}");
+                GcnMemory Memory(out ulong[] at) => Storages(out at, xBytes, outBytes);
+                _ = Memory(out ulong[] addresses);
+                var dispatch = new GcnDispatch { WorkgroupSize = (64, 1, 1), Arguments = KernelArguments(16, (0, addresses[0], 8), (8, addresses[1], 8)) };
+                int Wrong(GcnKernelCode kernel, GcnDispatch how)
+                {
+                    var memory = Memory(out _);
+                    GcnInterpreter.Run(ImageOf(kernel, runAs), memory, how);
+                    return FirstDifferent(memory.Read<float>(addresses[1], 64), expected, 64);
+                }
+
+                Check(Wrong(code, dispatch) is var lane && lane < 0, $"{named}: lane {lane} has another sum");
+                for (ulong seed = 1; seed <= 6; seed++)
+                {
+                    Check(Wrong(code, dispatch with { AsDevice = true, Seed = seed }) is var at && at < 0, $"{named}, landing as on a device, seed {seed}: lane {at} has another sum");
+                }
+
+                if (steady)
+                {
+                    var kinds = RunWithoutEachWait(named, code, () => Memory(out _), dispatch, runAs);
+                    Check(kinds.TrueForAll(k => k.Kind == GcnFailure.MissingWait), $"{named}: each wait missed: {string.Join("; ", kinds.Select(k => k.Message))}");
+                }
+
+                if (what.EndsWith("scalar loads", StringComparison.Ordinal))
+                {
+                    var without = WithoutWait(code, 1, ImageOf(code, runAs).Cpu)!;
+                    Check(Enumerable.Range(1, 6).Any(seed => Wrong(without, dispatch with { AsDevice = true, Seed = (ulong)seed }) >= 0), $"{named}: without the wait, as on a device, every sum is still right");
+                }
+            }
+
+            // Stores wait before a barrier on their own counter, however many there are.
+            var (_, stores) = KernelOf(PendingText($"{PendingLines(70, _ => "global_store_dword %v0, %v0, %s[2:3]")}\n  s_barrier", 0, ""), isa);
+            Check(Before(stores, "s_barrier") == (gfx9 ? "s_waitcnt vmcnt(0)" : "s_waitcnt_vscnt null, 0x0"), $"{isa}: '{Before(stores, "s_barrier")}' before the barrier after 70 stores:\n{stores}");
+
+            // A GDS operation holds its data registers on expcnt (the interpreter models no GDS; only gfx9 has the instruction here).
+            if (gfx9)
+            {
+                var (_, gds) = KernelOf(HazardKernel($"  s_mov_b32 m0, -1\n  v_mov_b32_e32 %v0, 0\n{PendingLines(9, i => $"v_mov_b32_e32 %v1{i}, 1")}\n{PendingLines(9, i => $"ds_add_u32 %v0, %v1{i} gds")}\n  v_mov_b32_e32 %v10, 2\n  ds_add_u32 %v0, %v10 gds"), isa);
+                Check(Before(gds, "v_mov_b32_e32", ", 2") == "s_waitcnt expcnt(6)", $"{isa}: '{Before(gds, "v_mov_b32_e32", ", 2")}' before the first of 9 GDS operations' data is written:\n{gds}");
+            }
+        }
+    }
+
+    internal static void GcnInterpreterStrict(Device device)
+    {
+        _ = device;
+        const string Read = """
+            .kernel unwritten
+            .arg x, 8, global
+            .arg out, 8, global
+            .lds 512
+            .reqd_workgroup_size 64, 1, 1
+            .user_sgpr kernarg_segment_ptr
+              s_load_dwordx4 %s[0:3], s[0:1], 0x0
+              v_lshlrev_b32_e32 %v0, 2, v0
+              ds_write_b32 %v0, %v0
+              global_store_dword %v0, %v0, %s[2:3]
+              s_waitcnt vmcnt(0) lgkmcnt(0)
+              LOAD
+              global_store_dword %v0, %v1, %s[2:3] offset:256
+              s_endpgm
+            """;
+        foreach (var (load, says) in new[]
+                 {
+                     ("ds_read_b32 %v1, %v0", null), ("ds_read_b32 %v1, %v0 offset:256", null),
+                     ("global_load_dword %v1, %v0, %s[0:1]", null), ("global_load_dword %v1, %v0, %s[2:3]", null),
+                     ("global_load_dword %v1, %v0, %s[2:3] offset:256", "it reads byte 256 of 'out' (512 bytes)"), ("global_atomic_add %v1, %v0, %v0, %s[2:3] offset:256 glc", "it reads byte 256 of 'out' (512 bytes)"),
+                 })
+        {
+            var memory = new GcnMemory();
+            ulong x = memory.Map<int>("x", new int[64]), output = memory.Map("out", 512);
+            Check(memory.Read<int>(output, 128).Distinct().Count() > 100, "fresh memory is not garbage");
+            var (code, _) = KernelOf(Read.Replace("LOAD", load, StringComparison.Ordinal));
+            try
+            {
+                GcnInterpreter.Run(ImageOf(code), memory, new GcnDispatch { Arguments = KernelArguments(16, (0, x, 8), (8, output, 8)) });
+                Check(says is null, $"{load}: nothing is reported");
+                Check(!load.Contains("offset:256", StringComparison.Ordinal) || memory.Read<int>(output + 256, 64).Distinct().Count() > 50, $"{load}: the LDS is not garbage");
+            }
+            catch (GcnInterpreterException e)
+            {
+                Check(says is not null && e.Kind == GcnFailure.Unwritten && e.Message.Contains(says, StringComparison.Ordinal) && e.Message.Contains(load[..load.IndexOf(' ')], StringComparison.Ordinal), $"{load}: {e.Kind}: {e.Message}");
+            }
+        }
+
+        // Each wave of each workgroup draws its turn from a counter: the orders differ from seed to seed.
+        var (turns, _) = KernelOf("""
+            .kernel turns
+            .arg counter, 8, global
+            .arg out, 8, global
+            .reqd_workgroup_size 256, 1, 1
+            .user_sgpr kernarg_segment_ptr
+            .system_sgpr workgroup_id_x
+              s_load_dwordx4 %s[0:3], s[0:1], 0x0
+              v_mov_b32_e32 %v1, 0
+              v_mov_b32_e32 %v2, 1
+              global_atomic_add %v3, %v1, %v2, %s[0:1] glc
+              s_lshl_b32 %s4, s2, 10
+              v_lshlrev_b32_e32 %v0, 2, v0
+              v_add_u32_e32 %v0, %s4, %v0
+              global_store_dword %v0, %v3, %s[2:3]
+              s_endpgm
+            """);
+        var (within, across) = (new HashSet<string>(), new HashSet<string>());
+        for (ulong seed = 1; seed <= 24; seed++)
+        {
+            var memory = new GcnMemory();
+            ulong counter = memory.Map<int>("counter", [0]), output = memory.Map("out", 4 * 3 * 256);
+            GcnInterpreter.Run(ImageOf(turns), memory, new GcnDispatch { Workgroups = (3, 1, 1), WorkgroupSize = (256, 1, 1), Seed = seed, Arguments = KernelArguments(16, (0, counter, 8), (8, output, 8)) });
+            int[] order = [.. memory.Read<int>(output, 3 * 256).Where((_, i) => i % 64 == 0).Select(t => t / 64)];
+            Check(order.Order().SequenceEqual(Enumerable.Range(0, 12)), $"each wave has a turn of its own: {string.Join(' ', order)}");
+            within.Add(string.Join(' ', order.Take(4).Select(t => t % 4)));
+            across.Add(string.Join(' ', order.Chunk(4).Select(g => g.Min() / 4)));
+        }
+
+        Check(within.Count >= 8 && across.Count >= 4, $"24 seeds give {within.Count} orders of a workgroup's 4 waves and {across.Count} of 3 workgroups");
     }
 
     internal static void GcnAssemblerWaits(Device device)

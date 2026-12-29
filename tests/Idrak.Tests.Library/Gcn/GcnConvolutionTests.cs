@@ -351,9 +351,10 @@ internal abstract partial class Tests
                                     Cu(batchFirst ? 1 : 0), Cu(zeroInfinity ? 1 : 0), Cu(states)),
                                 (1, Batch), worst, forward);
                             float[] lossGrads = [0.5f, 1f, zeroInfinity ? 2f : 0f, -0.75f];                // an infinite loss's gradient only with zeroinf
+                            // The rows' scratch holds anything: the last step reads the later row and drops it.
                             TrainingCase($"{backward} ({isa}), {shape}",
                                 [logProbs, shiftedTargets, meta, lossGrads, TrainingRandom(random, Steps * Batch * Classes, -0.1f, 0.1f), new float[Batch * Steps * (states + 1)],
-                                    new float[Batch * 4 * states]], [4],
+                                    TrainingRandom(random, Batch * 4 * states, -9, 9)], [4],
                                 (b, s) => b.CtcLossBackward(s[0], s[1], s[3], s[4], inputLengths, targetLengths, targetOffsets, Steps, Batch, Classes, blank, batchFirst, zeroInfinity),
                                 (m, a, grid, seed) => TrainingDispatch(backward, isa, m, (grid, 1), seed, a[0], a[1], a[2], a[3], a[4], a[5], a[6], Steps, Batch, Classes, Cu(blank),
                                     Cu(batchFirst ? 1 : 0), Cu(zeroInfinity ? 1 : 0), Cu(states)),

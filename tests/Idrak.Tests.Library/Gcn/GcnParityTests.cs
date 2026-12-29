@@ -19,7 +19,7 @@ internal abstract partial class Tests
             float[] weights = [.. Enumerable.Range(0, rows).Select(r => r == 1 ? 0f : 0.5f + random.NextSingle())];
             const float Scale = 0.25f;
             float[] logits = TrainingRandom(random, rows * vocabulary, -4, 4);
-            float[][] inputs = [logits, targets, weights, new float[rows]];
+            float[][] inputs = [logits, Given(targets), weights, new float[rows]];
             var (modelLogits, modelLosses) = CrossEntropyInCudaOrder(logits, targets, weights, rows, vocabulary, Scale);
             foreach (var isa in TrainingIsas)
             {
@@ -135,7 +135,7 @@ internal abstract partial class Tests
             {
                 foreach (int flags in new[] { 4, 6, 12, 14, 5, 9, 13 })
                 {
-                    float[][] inputs = [TrainingRandom(random, n, -3, 3), TrainingRandom(random, n, -3, 3), Packed(), Packed(), TrainingRandom(random, n, -1, 1), new float[words]];
+                    float[][] inputs = [TrainingRandom(random, n, -3, 3), TrainingRandom(random, n, -3, 3), Packed(), Packed(), TrainingRandom(random, n, -1, 1), Given(new float[words])];
                     float[][] expected = RowsOnCpu(inputs, (b, s) => b.GatedActivationPacked(s[0], s[1], s[2], s[3], s[4], s[5], n, kind, flags));
                     foreach (var isa in TrainingIsas)
                     {

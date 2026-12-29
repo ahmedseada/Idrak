@@ -213,7 +213,7 @@ internal abstract partial class Tests
         Action<GcnMemory, ulong[], ulong, ulong> sequence)
     {
         float[][] expected = RowsOnGcn(inputs, (m, a) => steps(m, a, 1));
-        float[][] withBarrier = [.. inputs, new float[2]];
+        float[][] withBarrier = [.. inputs, Given(new float[2])];
         foreach (ulong seed in new ulong[] { 1, 7 })
         {
             float[][] got = RowsOnGcn(withBarrier, (m, a) => sequence(m, a[..^1], a[^1], seed));

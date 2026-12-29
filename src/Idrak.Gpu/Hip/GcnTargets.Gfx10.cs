@@ -201,7 +201,7 @@ public static partial class GcnTargets
         {
             GcnMemoryClass.Vector => new(GcnCounter.Vm, InOrder: true),
             GcnMemoryClass.VectorStore => new(GcnCounter.Vs, InOrder: true),
-            GcnMemoryClass.Flat => new(GcnCounter.Vm | GcnCounter.Lgkm, InOrder: false),
+            GcnMemoryClass.Flat => new(GcnCounter.Vm | GcnCounter.Vs | GcnCounter.Lgkm, InOrder: false),   // a load on vmcnt, a store on vscnt: waited for on both
             GcnMemoryClass.Lds => new(GcnCounter.Lgkm, InOrder: true),
             GcnMemoryClass.Gds => new(GcnCounter.Lgkm, InOrder: true, DataLock: GcnCounter.Exp),
             GcnMemoryClass.Scalar => new(GcnCounter.Lgkm, InOrder: false),

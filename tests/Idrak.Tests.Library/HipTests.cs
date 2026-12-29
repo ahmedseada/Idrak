@@ -300,6 +300,12 @@ internal abstract partial class Tests
             "a kernel set: any kernel's text or name, the kernel count, the format, the target, the device and the versions each change the key");
         Check(HipKernelCache.KeyOf(GcnKernels.All, ["format=5"], "gfx90c", "d", "v") is { Length: 32 }, "HIP's own kernel set has a key");
 
+        // The build is in a code object's key (what an older assembler got wrong is never loaded again), not in a measurement's.
+        string scoped = $"3\n{typeof(HipKernelCache).Assembly.GetName().Version} {typeof(HipKernelCache).Module.ModuleVersionId:N}\ngfx90c\ndevice\nruntime 1\nformat=5\n";
+        Check(setKey == HipKernelCache.HashOf(set, scoped), "a code object's key names the library's build");
+        Check(HipKernelCache.HashOf(set, "a") == HipKernelCache.HashOf([.. set], "a") && HipKernelCache.HashOf(set, "a") != HipKernelCache.HashOf(set, "b")
+              && HipKernelCache.HashOf(set, "a") != HipKernelCache.HashOf([set[0]], "a"), "a measurement's names its scope and the kernels");
+
         string folder = Path.Combine(Path.GetTempPath(), $"idrak-hip-cache-{Environment.ProcessId}");
         try
         {

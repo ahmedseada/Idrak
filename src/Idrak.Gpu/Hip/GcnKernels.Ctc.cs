@@ -367,8 +367,8 @@ internal static partial class GcnKernels
             s_add_u32 {last}, {last}, {c.States}
             s_sub_u32 {one}, {last}, 1
             v_mov_b32_e32 {endAt}, {one}
-            s_sub_u32 {one}, {last}, 2
-            s_max_i32 {one}, {one}, 0
+            s_min_u32 {one}, {c.States}, 2
+            s_sub_u32 {one}, {last}, {one}
             v_mov_b32_e32 {endAt2}, {one}
             """);
         string e1 = c.Read(endAt), e2 = c.Read(endAt2);
@@ -580,8 +580,8 @@ internal static partial class GcnKernels
             s_add_u32 {lastRow}, {lastRow}, {c.States}
             s_sub_u32 {one}, {lastRow}, 1
             v_mov_b32_e32 {endAt}, {one}
-            s_sub_u32 {one}, {lastRow}, 2
-            s_max_i32 {one}, {one}, 0
+            s_min_u32 {one}, {c.States}, 2
+            s_sub_u32 {one}, {lastRow}, {one}
             v_mov_b32_e32 {endAt2}, {one}
             """);
         string e1 = AlphaRead(endAt), e2 = AlphaRead(endAt2);

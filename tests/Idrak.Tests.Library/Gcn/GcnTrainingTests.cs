@@ -95,14 +95,15 @@ internal abstract partial class Tests
         (int First, int Second) grids, Dictionary<string, float> worst, string kernel, bool exact = false, int pad = 0)
     {
         float[][] expected = RowsOnCpu(inputs, cpu);
-        float[][] padded = pad == 0 ? inputs : [.. inputs.Select(d => (float[])[.. new float[pad], .. d])];
+        const float Sentinel = -98765.5f;
+        float[][] padded = pad == 0 ? inputs : [.. inputs.Select(d => (float[])[.. Enumerable.Repeat(Sentinel, pad), .. d])];
         ulong[] Shift(ulong[] a) => pad == 0 ? a : [.. a.Select(x => x + (ulong)(4 * pad))];
         float[][] first = RowsOnGcn(padded, (m, a) => gcn(m, Shift(a), grids.First, 1));
         float[][] second = RowsOnGcn(padded, (m, a) => gcn(m, Shift(a), grids.Second, 7));
         RowsSameBits(first, second, what);
         foreach (int o in outputs)
         {
-            Check(first[o].Take(pad).All(v => v == 0f), $"{what}, storage {o}: the pad before the buffer was written");
+            Check(first[o].Take(pad).All(v => v == Sentinel), $"{what}, storage {o}: the pad before the buffer was written");
             float[] got = first[o][pad..];
             if (exact)
             {
@@ -507,7 +508,7 @@ internal abstract partial class Tests
                 foreach (bool log in (bool[])[false, true])
                 {
                     float[] y = RowsOnCpu([logits, new float[n]], (b, s) => b.SoftmaxKernel(s[0], s[1], Rows, cols, log))[1];
-                    TrainingCase($"softmax_bwd_f32{(log ? " (log)" : "")} ({isa}), {Rows} x {cols}", [y, TrainingRandom(random, n, -1, 1), TrainingRandom(random, n, -1, 1)], [2],
+                    TrainingCase($"softmax_bwd_f32{(log ? " (log)" : "")} ({isa}), {Rows} x {cols}", [Given(y), TrainingRandom(random, n, -1, 1), TrainingRandom(random, n, -1, 1)], [2],
                         (b, s) => b.SoftmaxBackwardKernel(s[0], s[1], s[2], Rows, cols, log),
                         (m, a, grid, seed) => TrainingDispatch("softmax_bwd_f32", isa, m, (grid, 1), seed, a[0], a[1], a[2], (ulong)cols, log ? 1UL : 0UL, Rows),
                         (2, Rows), worst, log ? "softmax_bwd_f32 (log)" : "softmax_bwd_f32");

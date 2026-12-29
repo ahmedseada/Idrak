@@ -640,10 +640,10 @@ internal abstract partial class Tests
 
         // counts writes out[lane] whatever the workgroup: two workgroups write the same bytes.
         var memory = new GcnMemory();
-        ulong inAddress = memory.Map("in", 128 * 4), outAddress = memory.Map("out", 64 * 4);
+        ulong inAddress = memory.Map<uint>("in", new uint[128]), outAddress = memory.Map("out", 64 * 4);
         try
         {
-            GcnInterpreter.Run(Snippet("counts", CountsKernel), memory, new GcnDispatch { Workgroups = (2, 1, 1), Arguments = Arguments(inAddress, outAddress) });
+            GcnInterpreter.Run(Snippet("counts", CountsKernel), memory, new GcnDispatch { Workgroups = (2, 1, 1), ShuffleGroups = false, Arguments = Arguments(inAddress, outAddress) });
             Check(false, "two workgroups writing the same bytes ran without a failure");
         }
         catch (GcnInterpreterException e)
@@ -681,7 +681,7 @@ internal abstract partial class Tests
         Fails("a load past a storage", GcnFailure.OutOfRange, () =>
         {
             var memory = new GcnMemory();
-            ulong inAddress = memory.Map("in", 64 * 4), outAddress = memory.Map("out", 64 * 4);
+            ulong inAddress = memory.Map<uint>("in", new uint[64]), outAddress = memory.Map("out", 64 * 4);
             GcnInterpreter.Run(Snippet("counts", CountsKernel), memory, new GcnDispatch { Arguments = Arguments(inAddress, outAddress) });
         }, "global_load_dword v3, v1, s[4:5] offset:256", "lane 0", "past the end of 'in'");
 

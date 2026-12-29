@@ -124,11 +124,22 @@ internal abstract partial class Tests
         }
     }
 
-    // The buffers mapped into a fresh memory, run by `run` (given the memory and the buffers' addresses), read back.
+    private static readonly ConditionalWeakTable<float[], object> s_given = new();
+
+    // Zeros a kernel is given and may read: not memory left for its results (RowsOnGcn).
+    private static float[] Given(float[] values)
+    {
+        s_given.AddOrUpdate(values, s_given);
+        return values;
+    }
+
+    // The buffers mapped into a memory, run by `run` (given the memory and the buffers' addresses), read back. One of zeros
+    // alone is there for results: the kernels find garbage in it, as on a device, and may read only what they have written.
     private static float[][] RowsOnGcn(float[][] inputs, Action<GcnMemory, ulong[]> run)
     {
         var memory = new GcnMemory();
-        ulong[] addresses = [.. inputs.Select((d, i) => memory.Map<float>($"buffer {i}", d.Length == 0 ? [0f] : d))];
+        ulong[] addresses = [.. inputs.Select((d, i) => d.Length > 1 && !MemoryMarshal.AsBytes(d.AsSpan()).ContainsAnyExcept((byte)0) && !s_given.TryGetValue(d, out _)
+            ? memory.Map($"buffer {i}", 4 * d.Length) : memory.Map<float>($"buffer {i}", d.Length == 0 ? [0f] : d))];
         run(memory, addresses);
         return [.. inputs.Select((d, i) => memory.Read<float>(addresses[i], d.Length))];
     }

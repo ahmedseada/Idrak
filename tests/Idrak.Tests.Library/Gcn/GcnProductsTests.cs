@@ -337,7 +337,7 @@ internal abstract partial class Tests
                     }
 
                     string what = $"{kernel}, {m} rows, {k} x {n}, {splits} split{(splits > 1 ? "s" : "")} ({isa})";
-                    float[] counters = new float[columnBlocks];
+                    float[] counters = Given(new float[columnBlocks]);
                     if (splits > 1)
                     {
                         FinishCase(what, [x, packed, scales, y, part, counters], [3], [x, packed, scales, expected, part, counters], Run, 5, worst,
@@ -397,7 +397,7 @@ internal abstract partial class Tests
                 {
                     foreach (bool lastBlock in splits > 1 ? (bool[])[true, false] : [false])
                     {
-                        float[][] On(string name, ulong seed) => RowsOnGcn([x, packed, scales, new float[m * n], new float[splits * m * n], new float[columnBlocks]], (memory, at) =>
+                        float[][] On(string name, ulong seed) => RowsOnGcn([x, packed, scales, new float[m * n], new float[splits * m * n], Given(new float[columnBlocks])], (memory, at) =>
                         {
                             ProductDispatch(name, isa, memory, (columnBlocks, splits, 1), GcnKernels.PackedGemvWords, seed,
                                 args => GcnKernels.PackPackedGemv(args.AsSpan(0, GcnKernels.PackedGemvArgumentBytes), at[0], at[1], halves ? 0UL : at[2], at[3], at[4],

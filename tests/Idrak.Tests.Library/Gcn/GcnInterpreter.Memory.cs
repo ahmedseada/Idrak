@@ -29,6 +29,9 @@ internal sealed class GcnMemory
 
         /// <summary>The bytes the waves' lanes have loaded, a byte as often as it was read.</summary>
         public long Loaded { get; set; }
+
+        /// <summary>Per byte of fresh memory, whether nothing has written it yet (null: all of it was given).</summary>
+        public bool[]? Unwritten { get; init; }
     }
 
     private readonly List<Storage> storages = [];
@@ -36,16 +39,28 @@ internal sealed class GcnMemory
     private Storage? last;
 
     /// <summary>Maps <paramref name="data"/> (the array itself: what the kernel writes lands in it) and returns its address.</summary>
-    public ulong Map(string name, byte[] data)
+    public ulong Map(string name, byte[] data) => Add(name, data, null);
+
+    private ulong Add(string name, byte[] data, bool[]? unwritten)
     {
-        var storage = new Storage(name, next, data);
+        var storage = new Storage(name, next, data) { Unwritten = unwritten };
         storages.Add(storage);
         next = (next + (ulong)data.Length + (1UL << 20) + 0xFFFF) & ~0xFFFFUL;
         return storage.Address;
     }
 
-    /// <summary>Maps <paramref name="bytes"/> zeroed bytes.</summary>
-    public ulong Map(string name, int bytes) => Map(name, new byte[bytes]);
+    /// <summary>
+    /// Maps <paramref name="bytes"/> fresh bytes: garbage, as a device's memory holds (the same for the same storages mapped in
+    /// the same order), of which a kernel may read only what was written since.
+    /// </summary>
+    public ulong Map(string name, int bytes)
+    {
+        var data = new byte[bytes];
+        new Random((int)(next >> 16)).NextBytes(data);
+        var unwritten = new bool[bytes];
+        Array.Fill(unwritten, true);
+        return Add(name, data, unwritten);
+    }
 
     /// <summary>Maps a copy of <paramref name="values"/>.</summary>
     public ulong Map<T>(string name, ReadOnlySpan<T> values) where T : unmanaged => Map(name, MemoryMarshal.AsBytes(values).ToArray());
@@ -256,6 +271,7 @@ internal sealed partial class GcnMachine
     private void GlobalRead(ulong address, Span<byte> into, GcnWave wave, GcnInstruction i, int lane)
     {
         var storage = Global(address, into.Length, wave, i, lane, out int offset);
+        CheckWritten(storage, offset, into.Length, wave, i);
         storage.Data.AsSpan(offset, into.Length).CopyTo(into);
         storage.Loaded += into.Length;
         if (TrackRaces)
@@ -277,6 +293,15 @@ internal sealed partial class GcnMachine
         }
 
         bytes.CopyTo(storage.Data.AsSpan(offset));
+        storage.Unwritten?.AsSpan(offset, bytes.Length).Clear();
+    }
+
+    private void CheckWritten(GcnMemory.Storage storage, int offset, int size, GcnWave wave, GcnInstruction i)
+    {
+        if (storage.Unwritten is { } unwritten && unwritten.AsSpan(offset, size).IndexOf(true) is >= 0 and int at)
+        {
+            throw Fail(GcnFailure.Unwritten, wave, i, $"it reads byte {offset + at} of '{storage.Name}' ({storage.Data.Length} bytes), which nothing has written: fresh memory holds whatever was there before");
+        }
     }
 
     // ---- SMEM -----------------------------------------------------------------------------------------------------
@@ -798,6 +823,12 @@ internal sealed partial class GcnMachine
         {
             int lane = BitOperations.TrailingZeroCount(mask);
             var storage = m.Global(addresses[lane], size, w, i, lane, out int offset);
+            if (op != "swap")
+            {
+                m.CheckWritten(storage, offset, size, w, i);
+            }
+
+            storage.Unwritten?.AsSpan(offset, size).Clear();
             var cell = storage.Data.AsSpan(offset, size);
             ulong before = wide ? BinaryPrimitives.ReadUInt64LittleEndian(cell) : BinaryPrimitives.ReadUInt32LittleEndian(cell);
             ulong value = data[lane] | (wide ? (ulong)data[64 + lane] << 32 : 0);

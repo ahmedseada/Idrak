@@ -8,11 +8,19 @@ namespace Idrak.Tests.Gcn;
 
 // The GCN interpreter: runs gfx9 machine code on the CPU, so the GCN kernels Idrak writes are checked
 // here against the CPU backend, where no AMD GPU is. Waves of 64 lanes with EXEC, VCC, SCC, M0, SGPRs and VGPRs up to
-// the descriptor's counts; LDS per workgroup; s_barrier across a workgroup's waves (run in lockstep, in a seeded order);
-// global memory as a flat byte space with storages mapped at addresses. Loads and LDS reads complete only when an
-// s_waitcnt retires them: an instruction that reads (or overwrites) a register a load has not been waited for is
-// reported as a missing wait, with both offsets, so wrong code fails loudly and never passes by luck. Every access out
-// of a mapped storage or the workgroup's LDS is reported; so are races a barrier or a wait would have prevented.
+// the descriptor's counts; LDS per workgroup; s_barrier across a workgroup's waves; global memory as a flat byte space
+// with storages mapped at addresses. Nothing a device does not promise is given, so wrong code fails loudly and never
+// passes by luck:
+// - Loads and LDS reads complete only when an s_waitcnt retires them: an instruction that reads (or overwrites) a
+//   register a load has not been waited for is reported as a missing wait, with both offsets. Scalar loads and FLAT come
+//   back in any order, so only a wait for all of them retires one; a counter that has reached its most retires nothing.
+// - Registers, LDS and fresh global memory start as garbage, and a read of fresh memory that nothing has written is
+//   reported (of the LDS it is not: a sum's idle lanes read what they then drop).
+// - Workgroups run in a seeded order, and between two barriers so do a workgroup's waves: an instruction at a time, a few,
+//   or one wave after another.
+// Every access out of a mapped storage or the workgroup's LDS is reported; so are races a barrier or a wait would have
+// prevented. To see what a device makes of a missing wait, GcnDispatch.AsDevice runs a kernel as one does: nothing about its
+// waits is reported, and what is in flight lands when the seed says.
 
 /// <summary>What went wrong in a run: the kind tests check for.</summary>
 internal enum GcnFailure
@@ -25,6 +33,9 @@ internal enum GcnFailure
 
     /// <summary>Two waves (or workgroups) touched the same bytes with no barrier, or no wait, between them.</summary>
     Race,
+
+    /// <summary>A read of fresh global memory nothing has written: a device's holds whatever was there before.</summary>
+    Unwritten,
 
     /// <summary>A register past the descriptor's counts, an odd register pair, or a register the interpreter does not model.</summary>
     Register,
@@ -73,16 +84,24 @@ internal sealed record GcnDispatch
     public bool TrackRaces { get; init; } = true;
 
     /// <summary>
-    /// Whether the workgroups run in an order drawn from <see cref="Seed"/> instead of x fastest: a device runs them in
-    /// no set order, so a kernel whose last block finishes the work (a completion counter) is run with another block last.
+    /// Whether the workgroups run in an order drawn from <see cref="Seed"/> (on by default) instead of x fastest: a device
+    /// runs them in no set order, so a kernel whose last block finishes the work (a completion counter) is run with another
+    /// block last.
     /// </summary>
-    public bool ShuffleGroups { get; init; }
+    public bool ShuffleGroups { get; init; } = true;
 
     /// <summary>
     /// Whether a global access that does not start at a multiple of its size (of 4 bytes past that) fails the run, as a
     /// device whose alignment mode is strict refuses it; off, any byte may start one, as AMD's drivers set the mode.
     /// </summary>
     public bool AlignedOnly { get; init; }
+
+    /// <summary>
+    /// Whether memory operations land as on a device: at any time between their issue and the wait for them, scalar loads and
+    /// FLAT in any order, all drawn from <see cref="Seed"/>, one of them at once where a counter is past its most. A register
+    /// read too early gives what it held and is not reported (off, it is: the check that needs no luck).
+    /// </summary>
+    public bool AsDevice { get; init; }
 }
 
 /// <summary>
@@ -99,7 +118,7 @@ internal readonly record struct GcnCounts(long VectorMemory, long ScalarMemory, 
 /// <summary>What a run did: the instructions its waves executed (and by class), its waves and its workgroups.</summary>
 internal readonly record struct GcnRunResult(long Instructions, int Waves, int Workgroups, GcnCounts Counts = default);
 
-/// <summary>A pending memory operation: counted by vmcnt, lgkmcnt or both until a wait (or the wave's end) retires it.</summary>
+/// <summary>A pending memory operation: counted by vmcnt, vscnt, lgkmcnt or two of them until a wait for each (or the wave's end) retires it.</summary>
 internal sealed class GcnPending
 {
     public required GcnInstruction Instruction { get; init; }
@@ -115,6 +134,12 @@ internal sealed class GcnPending
 
     /// <summary>On lgkmcnt, completes in order with the other in-order entries (LDS); SMEM and FLAT complete in any order.</summary>
     public bool InOrder { get; init; }
+
+    /// <summary>Whether it completes after the ordered ones issued before it on the same counter (all but SMEM and FLAT).</summary>
+    public bool Ordered => InOrder || !Lgkm;
+
+    /// <summary>The counters no wait has retired it on yet.</summary>
+    public int Counted { get; set; }
 
     /// <summary>The first vector (or accumulation) register written, and how many; -1 when none.</summary>
     public int VFirst { get; init; } = -1;
@@ -231,8 +256,8 @@ internal static class GcnInterpreter
 {
     /// <summary>
     /// Runs <paramref name="kernel"/> over <paramref name="dispatch"/>'s grid. Global memory is <paramref name="memory"/>;
-    /// the kernel arguments are mapped for the run. Workgroups run one after another (x fastest), each workgroup's
-    /// waves in lockstep up to its barriers.
+    /// the kernel arguments are mapped for the run. Workgroups run one after another, each workgroup's waves in turns up to
+    /// its barriers, both in an order drawn from the seed.
     /// </summary>
     /// <exception cref="GcnInterpreterException">The kernel misbehaved (a missing wait, an access out of range, a race) or did what the interpreter does not model.</exception>
     public static GcnRunResult Run(GcnKernelImage kernel, GcnMemory memory, GcnDispatch dispatch) => new GcnMachine(kernel, memory, dispatch).Run();
@@ -298,8 +323,14 @@ internal sealed partial class GcnMachine
         decoder = new GcnDecoder(kernel.Cpu);
         decoded = new GcnInstruction?[(kernel.Code.Length + 3) / 4];
         classes = new byte[decoded.Length];
-        random = dispatch.Seed * 0x9E3779B97F4A7C15UL + 0x632BE59BD9B4E019UL;
+        seed = dispatch.Seed + MoreSeed;
+        random = seed * 0x9E3779B97F4A7C15UL + 0x632BE59BD9B4E019UL;
     }
+
+    // IDRAK_GCN_SEED: added to every run's seed, so that the same tests run in other orders and over other garbage.
+    private static readonly ulong MoreSeed = ulong.TryParse(Environment.GetEnvironmentVariable("IDRAK_GCN_SEED"), out ulong more) ? more : 0;
+
+    private readonly ulong seed;
 
     internal GcnKernelDescriptor Descriptor => descriptor;
 
@@ -365,7 +396,7 @@ internal sealed partial class GcnMachine
 
         if (dispatch.ShuffleGroups)
         {
-            new Random((int)(dispatch.Seed * 2654435761UL)).Shuffle(order);
+            new Random((int)(seed * 2654435761UL)).Shuffle(order);
         }
 
         try
@@ -474,26 +505,9 @@ internal sealed partial class GcnMachine
             StartWave(wave, threads, bx, by);
         }
 
-        int count = Waves.Length;
         while (true)
         {
-            bool ran = false;
-            int start = count == 1 ? 0 : (int)(NextRandom() % (ulong)count);
-            for (int k = 0; k < count; k++)
-            {
-                var wave = Waves[(start + k) % count];
-                if (!wave.Ended && !wave.AtBarrier)
-                {
-                    Step(wave);
-                    ran = true;
-                }
-            }
-
-            if (ran)
-            {
-                continue;
-            }
-
+            RunToBarrier();
             bool waiting = false;
             foreach (var wave in Waves)
             {
@@ -512,6 +526,43 @@ internal sealed partial class GcnMachine
             Epoch++;
         }
     }
+
+    // Each wave to its next barrier (or its end), in turns no kernel may rely on, drawn anew for each stretch: an instruction
+    // of any wave at a time, up to 32 of them, or one wave after another.
+    private void RunToBarrier()
+    {
+        if (turns.Length < Waves.Length)
+        {
+            turns = new GcnWave[Waves.Length];
+        }
+
+        int left = 0;
+        foreach (var wave in Waves)
+        {
+            if (!wave.Ended && !wave.AtBarrier)
+            {
+                turns[left++] = wave;
+            }
+        }
+
+        ulong most = left == 1 ? ulong.MaxValue : (NextRandom() % 3) switch { 0 => 1UL, 1 => 32UL, _ => ulong.MaxValue };
+        while (left > 0)
+        {
+            int next = left == 1 ? 0 : (int)(NextRandom() % (ulong)left);
+            var wave = turns[next];
+            for (ulong steps = most is 1 or ulong.MaxValue ? most : 1 + NextRandom() % most; steps > 0 && !wave.Ended && !wave.AtBarrier; steps--)
+            {
+                Step(wave);
+            }
+
+            if (wave.Ended || wave.AtBarrier)
+            {
+                turns[next] = turns[--left];
+            }
+        }
+    }
+
+    private GcnWave[] turns = [];
 
     private void StartWave(GcnWave wave, int threads, int bx, int by)
     {
@@ -648,6 +699,11 @@ internal sealed partial class GcnMachine
         instructions++;
         Count(wave.Pc, instruction);
         execute(this, wave, instruction);
+        if (dispatch.AsDevice && NextRandom() % 4 == 0)
+        {
+            Land(wave, (NextRandom() % 3) switch { 0 => wave.VmQueue, 1 => wave.VsQueue, _ => wave.LgkmQueue });
+        }
+
         wave.Pc = wave.Next;
     }
 
@@ -791,6 +847,7 @@ internal sealed partial class GcnMachine
             GcnFailure.MissingWait => "missing s_waitcnt",
             GcnFailure.OutOfRange => "out of range",
             GcnFailure.Race => "race",
+            GcnFailure.Unwritten => "never written",
             GcnFailure.Register => "register",
             GcnFailure.NotModelled => "not modelled",
             GcnFailure.Decode => "not decoded",
@@ -838,7 +895,7 @@ internal sealed partial class GcnMachine
             return 0;                                                            // null reads as 0
         }
 
-        if (wave.SOwner[r] is { } pending)
+        if (wave.SOwner[r] is { } pending && !dispatch.AsDevice)
         {
             throw PendingRead(wave, i, ScalarName(r), pending);
         }
@@ -854,7 +911,7 @@ internal sealed partial class GcnMachine
             return;                                                              // a write to null is dropped
         }
 
-        if (wave.SOwner[r] is { } pending)
+        if (wave.SOwner[r] is { } pending && !dispatch.AsDevice)
         {
             throw PendingWrite(wave, i, ScalarName(r), pending);
         }
@@ -951,7 +1008,7 @@ internal sealed partial class GcnMachine
     {
         CheckVector(wave, r, 1, i, acc);
         var owner = acc ? wave.AOwner : wave.VOwner;
-        if (owner[r] is { } pending)
+        if (owner[r] is { } pending && !dispatch.AsDevice)
         {
             throw PendingRead(wave, i, $"{(acc ? 'a' : 'v')}{r}", pending);
         }
@@ -964,7 +1021,7 @@ internal sealed partial class GcnMachine
     {
         CheckVector(wave, r, 1, i, acc);
         var owner = acc ? wave.AOwner : wave.VOwner;
-        if (owner[r] is { } pending)
+        if (owner[r] is { } pending && !dispatch.AsDevice)
         {
             throw PendingWrite(wave, i, $"{(acc ? 'a' : 'v')}{r}", pending);
         }
@@ -1016,12 +1073,12 @@ internal sealed partial class GcnMachine
     /// <summary>EXEC, for an instruction that reads it (every vector instruction), checked against pending loads.</summary>
     internal ulong ExecOf(GcnWave wave, GcnInstruction i)
     {
-        if (wave.SOwner[126] is { } low)
+        if (wave.SOwner[126] is { } low && !dispatch.AsDevice)
         {
             throw PendingRead(wave, i, "exec", low);
         }
 
-        if (wave.SOwner[127] is { } high)
+        if (wave.SOwner[127] is { } high && !dispatch.AsDevice)
         {
             throw PendingRead(wave, i, "exec", high);
         }
@@ -1037,7 +1094,7 @@ internal sealed partial class GcnMachine
         Fail(GcnFailure.MissingWait, wave, i,
             $"it writes {register}, which '{pending.Instruction.Text}' at 0x{pending.Instruction.Offset:X4} still writes (its late return would overwrite this): no s_waitcnt {Counter(pending)} retired it");
 
-    private static string Counter(GcnPending p) => p.Vm && p.Lgkm ? "vmcnt or lgkmcnt" : p.Vm ? "vmcnt" : p.Vs ? "vscnt" : "lgkmcnt";
+    private static string Counter(GcnPending p) => (p.Vm || p.Vs) && p.Lgkm ? $"{(p.Vm ? "vmcnt" : "vscnt")} and lgkmcnt" : p.Vm ? "vmcnt" : p.Vs ? "vscnt" : "lgkmcnt";
 
     // ---- Pending memory operations and s_waitcnt ----------------------------------------------------------------
 
@@ -1054,7 +1111,7 @@ internal sealed partial class GcnMachine
             CheckVector(wave, pending.VFirst, pending.VCount, i, acc);
             for (int r = pending.VFirst; r < pending.VFirst + pending.VCount; r++)
             {
-                if (wave.VOwner[r] is { } other)
+                if (wave.VOwner[r] is { } other && !dispatch.AsDevice)
                 {
                     throw PendingWrite(wave, i, $"v{r}", other);
                 }
@@ -1071,7 +1128,7 @@ internal sealed partial class GcnMachine
             for (int r = pending.SFirst; r < pending.SFirst + pending.SCount; r++)
             {
                 CheckScalar(wave, r, i);
-                if (wave.SOwner[r] is { } other)
+                if (wave.SOwner[r] is { } other && !dispatch.AsDevice)
                 {
                     throw PendingWrite(wave, i, ScalarName(r), other);
                 }
@@ -1085,96 +1142,122 @@ internal sealed partial class GcnMachine
 
         if (pending.Vm)
         {
-            wave.VmQueue.Add(pending);
-            if (wave.VmQueue.Count > 63)
-            {
-                Retire(wave, wave.VmQueue[0]);
-            }
+            Count(wave, wave.VmQueue, pending, VectorMost);
         }
 
         if (pending.Vs)
         {
-            wave.VsQueue.Add(pending);
-            if (wave.VsQueue.Count > 63)
-            {
-                Retire(wave, wave.VsQueue[0]);
-            }
+            Count(wave, wave.VsQueue, pending, VectorMost);
         }
 
         if (pending.Lgkm)
         {
-            wave.LgkmQueue.Add(pending);
-            if (wave.LgkmQueue.Count > (Rdna ? 63 : 15))
-            {
-                Retire(wave, wave.LgkmQueue[0]);
-            }
+            Count(wave, wave.LgkmQueue, pending, LocalMost);
         }
     }
 
-    /// <summary>s_waitcnt_vscnt (RDNA): the stores and atomics without a return complete in order; the oldest beyond <paramref name="vs"/> are done.</summary>
-    internal void WaitVs(GcnWave wave, int vs)
+    // The most vmcnt and vscnt hold, and lgkmcnt: a wait for that many waits for nothing.
+    private const int VectorMost = 63;
+
+    private int LocalMost => Rdna ? 63 : 15;
+
+    // A counter at its most holds the wave until one of its operations is done. Which one is not known, so for the checks none
+    // is; as a device runs, one lands.
+    private void Count(GcnWave wave, List<GcnPending> queue, GcnPending pending, int most)
     {
-        while (wave.VsQueue.Count > vs)
+        queue.Add(pending);
+        pending.Counted++;
+        while (dispatch.AsDevice && queue.Count > most)
         {
-            Retire(wave, wave.VsQueue[0]);
+            Land(wave, queue);
         }
     }
+
+    // As a device runs: one of the operations a counter may lose next lands, the oldest of those in order or any of the others.
+    private void Land(GcnWave wave, List<GcnPending> queue)
+    {
+        if (queue.Count == 0)
+        {
+            return;
+        }
+
+        var pending = queue[(int)(NextRandom() % (ulong)queue.Count)];
+        if (pending.Ordered)
+        {
+            pending = queue.Find(p => p.Ordered)!;
+        }
+
+        wave.VmQueue.Remove(pending);
+        wave.VsQueue.Remove(pending);
+        wave.LgkmQueue.Remove(pending);
+        Complete(wave, pending);
+    }
+
+    /// <summary>s_waitcnt_vscnt (RDNA): the stores and atomics without a return complete in order; the oldest beyond <paramref name="vs"/> are done.</summary>
+    internal void WaitVs(GcnWave wave, int vs) => Wait(wave, wave.VsQueue, vs, VectorMost);
 
     /// <summary>
     /// s_waitcnt vmcnt(<paramref name="vm"/>) lgkmcnt(<paramref name="lgkm"/>): retires what the counters guarantee.
     /// vmcnt counts loads and stores, which complete in order on gfx9: the oldest beyond vm are done. lgkmcnt counts
     /// LDS operations, which complete in order among themselves, and SMEM and FLAT, which complete in any order: the
-    /// oldest LDS operations beyond lgkm are done, and SMEM and FLAT only when lgkm is 0 (FLAT also through vmcnt).
+    /// oldest LDS operations beyond lgkm are done, and SMEM and FLAT only when lgkm is 0 (FLAT needs vmcnt, or vscnt, at 0 too).
     /// </summary>
     internal void Wait(GcnWave wave, int vm, int lgkm)
     {
-        while (wave.VmQueue.Count > vm)
+        Wait(wave, wave.VmQueue, vm, VectorMost);
+        Wait(wave, wave.LgkmQueue, lgkm, LocalMost);
+    }
+
+    // At most `left` of a queue's operations may still be in flight: all are done where none may, else the oldest of those in
+    // order beyond that many.
+    private void Wait(GcnWave wave, List<GcnPending> queue, int left, int most)
+    {
+        if (left >= most || queue.Count <= left)
         {
-            Retire(wave, wave.VmQueue[0]);
+            return;
         }
 
-        if (lgkm == 0)
+        if (dispatch.AsDevice)
         {
-            while (wave.LgkmQueue.Count > 0)
+            while (queue.Count > left)
             {
-                Retire(wave, wave.LgkmQueue[0]);
+                Land(wave, queue);
             }
 
             return;
         }
 
-        int inOrder = 0;
-        foreach (var p in wave.LgkmQueue)
+        int done = -left, kept = 0;
+        foreach (var pending in queue)
         {
-            inOrder += p.InOrder ? 1 : 0;
+            done += pending.Ordered ? 1 : 0;
         }
 
-        for (int done = inOrder - lgkm; done > 0; done--)
+        for (int k = 0; k < queue.Count; k++)
         {
-            Retire(wave, wave.LgkmQueue.First(p => p.InOrder));
+            var pending = queue[k];
+            if (left > 0 && (!pending.Ordered || done-- <= 0))
+            {
+                queue[kept++] = pending;
+            }
+            else if (--pending.Counted == 0)
+            {
+                Complete(wave, pending);
+            }
         }
+
+        queue.RemoveRange(kept, queue.Count - kept);
     }
 
     /// <summary>Retires everything (the wave's end: the hardware completes what is in flight).</summary>
     internal void RetireAll(GcnWave wave)
     {
-        while (wave.VmQueue.Count > 0)
-        {
-            Retire(wave, wave.VmQueue[0]);
-        }
-
-        while (wave.LgkmQueue.Count > 0)
-        {
-            Retire(wave, wave.LgkmQueue[0]);
-        }
-
-        while (wave.VsQueue.Count > 0)
-        {
-            Retire(wave, wave.VsQueue[0]);
-        }
+        Wait(wave, 0, 0);
+        WaitVs(wave, 0);
     }
 
-    private static void Retire(GcnWave wave, GcnPending pending)
+    // The operation is done: what it loaded is in its registers, and what it stored may be read by others.
+    private static void Complete(GcnWave wave, GcnPending pending)
     {
         if (pending.VFirst >= 0)
         {
@@ -1219,9 +1302,6 @@ internal sealed partial class GcnMachine
         }
 
         pending.OnRetire?.Invoke(wave);
-        wave.VmQueue.Remove(pending);
-        wave.LgkmQueue.Remove(pending);
-        wave.VsQueue.Remove(pending);
     }
 
     /// <summary>A new store record of the current workgroup, wave and barrier interval; its index is what the race tracking keeps per byte.</summary>

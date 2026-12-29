@@ -56,7 +56,7 @@ internal sealed unsafe partial class HipBackend
     internal TuningIdentity TuningIdentity => new(
         string.Create(CultureInfo.InvariantCulture, $"{Name}; {DeviceLimits.Architecture}; {DeviceLimits.ComputeUnits} CUs; {DeviceLimits.TotalMemory >> 20} MiB"),
         string.Create(CultureInfo.InvariantCulture, $"HIP runtime {FormatVersion(RuntimeVersion)}; driver {DriverVersion}"),
-        TuningCache.LibraryBuild(HipKernelCache.KeyOf(GcnKernels.All, [], DeviceLimits.Architecture, "", "")));
+        TuningCache.LibraryBuild(HipKernelCache.HashOf(GcnKernels.All, DeviceLimits.Architecture + "\n")));
 
     /// <summary>What this backend's measured choices apply to: the device's UUID (else its PCI address) and the cache file's identity.</summary>
     internal string ChoicesIdentity

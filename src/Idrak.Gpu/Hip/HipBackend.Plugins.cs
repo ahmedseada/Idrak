@@ -220,14 +220,14 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
                 string? problem = PluginLayout(image, kernel, out var layout);
                 string? error = null;
                 if (problem is null && TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout!.Name] = layout }, isa, format,
-                        out var module, out var pinned, out var functions, out error, out var runtime))
+                        out var module, out var held, out var functions, out error, out var runtime))
                 {
                     if (!cached)
                     {
                         cache.Store(key, reported, image);
                     }
 
-                    var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
+                    var set = new GcnKernelSet(this, module, held, functions, isa, format, image.Length, cached, assembly, Stopwatch.GetElapsedTime(start), runtime, refused.ToString());
                     _pluginModules.Add(set);
                     ReportPluginLoaded(kernel.Name, set);
                     kept = cache.Folder is null ? null : string.Create(CultureInfo.InvariantCulture, $"{format} {key} {kernel.Entry}");
@@ -295,13 +295,13 @@ internal sealed unsafe partial class HipBackend : IKernelLauncher<GcnKernel>
         }
 
         MakeCurrent();
-        if (!TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout.Name] = layout }, isa, format, out var module, out var pinned, out var functions, out _,
+        if (!TryLoadSet(image, new Dictionary<string, GcnKernelLayout>(StringComparer.Ordinal) { [layout.Name] = layout }, isa, format, out var module, out var held, out var functions, out _,
                 out var runtime))
         {
             return null;
         }
 
-        var set = new GcnKernelSet(this, module, pinned, functions, isa, format, image.Length, fromCache: true, TimeSpan.Zero, Stopwatch.GetElapsedTime(start), runtime, "");
+        var set = new GcnKernelSet(this, module, held, functions, isa, format, image.Length, fromCache: true, TimeSpan.Zero, Stopwatch.GetElapsedTime(start), runtime, "");
         _pluginModules.Add(set);
         ReportPluginLoaded(layout.Name, set);
         return functions[layout.Name];
