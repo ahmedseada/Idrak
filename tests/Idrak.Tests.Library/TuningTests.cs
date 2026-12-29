@@ -18,6 +18,7 @@ internal abstract partial class Tests
         ("tuning: the cache file of measured choices round-trips and is ignored when the GPU, driver, library build or format differs", TuningCacheFile),
         ("tuning: measured choices are kept per GPU in the cache folder and read back instead of measured again", TuningPersisted),
         ("tuning: decoding attention reads at least a measured number of positions per block (short caches on fewer blocks): every least chunk, split count and cache format gives the one-block result; lengths 64 ... capacity and chunk candidates", DecodeMinChunks),
+        ("tuning: a long prompt's attention over a float32, int8 or bfloat16 cache takes one split without measuring it (its rows alone fill the device many times over), a shorter one is measured, and the setting measures both", LongPromptsUnmeasured),
         ("tuning: every backend keeps one set of measured choices per power source (mains or battery, as the system reports it)", PowerSourceKeys),
         ("tuning: sizes that follow the data are keyed by size class (exact up to 32, then four classes a doubling, each within a quarter), so convolutions over batches of every width share a few measured choices", TuneSizeClasses),
         ("tuning: attention over rows of different lengths and decoding attention key the cache's size and the rows by size class: caches of 1000 and 1010 positions (float32 and bfloat16, decode and prompt steps) share one measured choice, the second measures nothing and matches the CPU", RowsTuneSizeClasses),
@@ -952,6 +953,71 @@ internal abstract partial class Tests
         finally
         {
             Environment.SetEnvironmentVariable("IDRAK_POWER_SOURCE", before);
+        }
+    }
+
+    internal static void LongPromptsUnmeasured(Device device)
+    {
+        if (device.Backend is not CudaBackend cuda)
+        {
+            return;
+        }
+
+        const int heads = 8, capacity = 128, dim = 160;
+        var r = new Random(11);
+        float[] Floats(int n) => [.. Enumerable.Range(0, n).Select(_ => r.NextSingle() - 0.5f)];
+        using var scope = new TensorScope();
+        Tensor k = Tensor.From(Floats(heads * capacity * dim), [heads, capacity, dim], device), v = Tensor.From(Floats(heads * capacity * dim), [heads, capacity, dim], device);
+        Tensor zero = Tensor.From([0f], [1], device), position = Tensor.From([capacity - 1f], [1], device);
+        Tensor hk = Tensor.Empty([heads, capacity, dim / 2], device), hv = Tensor.Empty([heads, capacity, dim / 2], device);
+        cuda.KeyValueWriteBFloat16(k.Storage, hk.Storage, zero.Storage, heads, capacity, capacity, dim);
+        cuda.KeyValueWriteBFloat16(v.Storage, hv.Storage, zero.Storage, heads, capacity, capacity, dim);
+        Tensor bk = Tensor.Empty([heads, capacity, dim / 4], device), bv = Tensor.Empty([heads, capacity, dim / 4], device), sk = Tensor.Empty([heads, capacity], device), sv = Tensor.Empty([heads, capacity], device);
+        cuda.KeyValueWriteInt8(k.Storage, bk.Storage, sk.Storage, zero.Storage, heads, capacity, capacity, dim);
+        cuda.KeyValueWriteInt8(v.Storage, bv.Storage, sv.Storage, zero.Storage, heads, capacity, capacity, dim);
+        bool autotune = CudaBackend.Autotune, persist = CudaBackend.PersistTuning, prompts = CudaBackend.MeasuresPrompts;
+        int? splits = CudaBackend.DecodeSplits;
+        try
+        {
+            (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.DecodeSplits) = (true, false, null);
+            int longest = checked((int)((cuda.LongPromptRows + heads - 1) / heads));
+            foreach (int each in new[] { longest, longest / 4 })
+            {
+                Tensor q = Tensor.From(Floats(heads * each * dim), [heads, each, dim], device), y = Tensor.Empty([heads, each, dim], device);
+                foreach (var (name, run) in new (string, Action)[]
+                {
+                    ("float32", () => cuda.AttentionDecode(q.Storage, k.Storage, v.Storage, position.Storage, y.Storage, heads, each, 1, capacity, dim, 0.1f, default)),
+                    ("bfloat16", () => cuda.AttentionBFloat16(q.Storage, hk.Storage, hv.Storage, position.Storage, y.Storage, heads, each, 1, capacity, dim, 0.1f, false, default)),
+                    ("int8", () => cuda.AttentionInt8(q.Storage, bk.Storage, bv.Storage, sk.Storage, sv.Storage, position.Storage, y.Storage, heads, each, 1, capacity, dim, 0.1f, false, default)),
+                })
+                {
+                    int Measured(bool all)
+                    {
+                        CudaBackend.MeasuresPrompts = all;
+                        cuda.ForgetTuning();
+                        int before = cuda.MeasuredCount;
+                        run();
+                        return cuda.MeasuredCount - before;
+                    }
+
+                    bool isLong = each == longest;
+                    Check(Measured(true) > 0, $"{name}, {heads * each} rows: measured with the setting");
+                    Check(Measured(false) > 0 != isLong, $"{name}, {heads * each} rows of a long prompt's {cuda.LongPromptRows}: {(isLong ? "measured" : "not measured")}");
+                    if (isLong)
+                    {
+                        float[] taken = y.ToArray();
+                        CudaBackend.DecodeSplits = 1;
+                        run();
+                        CudaBackend.DecodeSplits = null;
+                        Check(taken.AsSpan().SequenceEqual(y.ToArray()), $"{name}: one split's results, bit for bit");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            (CudaBackend.Autotune, CudaBackend.PersistTuning, CudaBackend.MeasuresPrompts, CudaBackend.DecodeSplits) = (autotune, persist, prompts, splits);
+            cuda.ForgetTuning();
         }
     }
 

@@ -416,8 +416,8 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return false;
         }
 
-        // Tensor cores (MixedPrecision.BFloat16): the weights unpacked into the bfloat16 tiles as they are loaded. Another
-        // reduced precision (fp8, float16) has no packed product here: float32 tiles below, counted (ReducedPrecision).
+        // Tensor cores (MixedPrecision.BFloat16): the weights unpacked into the bfloat16 tiles as they are loaded. In fp8 and
+        // float16 the kernels made from the packed format's own element type, as weights kept as stored take them.
         int tileRows = PromptTileRows(m);
         int packedVariant = (int)format * 2 + (tileRows == 64 ? 1 : 0);
         string packedKernel = PackedTensorKernels[packedVariant];
@@ -439,6 +439,12 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
 
             Run(PackedSplits is int forced ? ForcedSplits(forced, k, rowTiles * columnTiles)
                 : PromptSplitsTuned(new TuneKey(TuneOp.PackedSplits, packedVariant, m, n, k), rowTiles * columnTiles, k, Run));
+            return true;
+        }
+
+        if (MixedPrecision.Current is MatMulPrecision.Float16 or MatMulPrecision.Float8 && k >= 32 && PackedOperand(format, packed, scales, n, k) is { } operand
+            && TensorProduct(operand, x, y, m, n, k, transposed: true, beta: 0f, transB: false))
+        {
             return true;
         }
 
@@ -902,7 +908,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     public override void AttentionDecodeKernel(Storage q, Storage keys, Storage values, Storage position, Storage y, int heads, int rowsPerHead,
         int steps, int capacity, int dim, float scale, AttentionVariant variant = default)
     {
-        if (dim >= WideAttentionFrom)
+        if (TakesWideAttention(dim))
         {
             WideAttention(ElementType.Float32, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, dim, steps >= TiledSteps, variant);
             return;
@@ -946,13 +952,6 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             splits = Math.Clamp(forced, 1, 64);
             minChunk = DecodeMinChunk ?? 1;
         }
-        else if (attention.Kernel != 0 && attention.Wide is null && rows >= ResidentRows)
-        {
-            // A long prompt over a cache of an element type's own: its rows alone are more blocks than the device runs at a
-            // time, so parts would only wait behind each other. One split, as every measurement there chose (after seconds of
-            // launches that each take milliseconds).
-            splits = 1;
-        }
         else
         {
             // Once both are known, they are read without allocating (no candidate arrays, no closures).
@@ -970,6 +969,12 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
                 chunks = chunks[..(splits > 1 ? DecodeMinChunks(capacity, splits, chunks) : 0)];
                 known = TryTuned(new TuneKey(TuneOp.DecodeMinChunk, variant, TuneSizes.Class(rows), TuneSizes.Class(capacity), dim, splits), chunks, 1, out minChunk);
             }
+            else if (attention.Wide is null && rows >= LongPromptRows && !MeasuresPrompts)
+            {
+                // A long prompt: its rows alone fill the device many times over, so parts would only wait behind each other and
+                // then be merged. One split, what measuring gives there, without its seconds of launches of milliseconds each.
+                (known, splits) = (true, 1);
+            }
 
             if (!known)
             {
@@ -980,8 +985,10 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
         RunDecode(attention, counters, splits, minChunk, P(position));
     }
 
-    // The blocks of attention's row kernels the device holds at once.
-    private long ResidentRows => (long)Math.Max(1, _limits.Multiprocessors) * Math.Max(1, _limits.MaxThreadsPerMultiprocessor / PtxKernels.RowThreads);
+    // The rows from which attention over a cache takes one split unmeasured: eight times the blocks of its row kernels the
+    // device holds at once. What the last, part-filled turn wastes is then less than merging parts costs. (With up to four
+    // turns over a long cache two parts were faster, by up to 7%.)
+    internal long LongPromptRows => 8L * Math.Max(1, _limits.Multiprocessors) * Math.Max(1, _limits.MaxThreadsPerMultiprocessor / PtxKernels.RowThreads);
 
     // Split counts decoding attention is measured with: SplitCounts up to `limit`, and the formula's choice in order.
     private static int DecodeSplitCandidates(int limit, int formula, Span<int> values)
@@ -1370,7 +1377,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     {
         if (!variant.IsPlain || FlashTensorCore(dim, Ops.AttentionRows, (long)heads * (rowsPerHead + 2L * steps) * dim) is not { } tc)
         {
-            if (dim >= WideAttentionFrom)
+            if (TakesWideAttention(dim))
             {
                 WideAttention(ElementType.Float32, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, dim, steps >= TiledSteps, variant,
                     starts, headsPerRow);
@@ -1448,7 +1455,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return;
         }
 
-        if (dim >= WideAttentionFrom)
+        if (TakesWideAttention(dim))
         {
             WideAttention(ElementType.Int8, q, keys, values, keyScales, valueScales, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
             return;
@@ -1474,7 +1481,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
             return;
         }
 
-        if (dim >= WideAttentionFrom)
+        if (TakesWideAttention(dim))
         {
             WideAttention(ElementType.BFloat16, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
             return;
@@ -1501,7 +1508,7 @@ internal sealed unsafe partial class CudaBackend : IFusedPackedKernels, ISegment
     bool IRowAttentionBackend.AttentionRowsBFloat16(Storage q, Storage keys, Storage values, Storage position, Storage y, Storage starts, int heads, int headsPerRow,
         int rowsPerHead, int steps, int capacity, int dim, float scale, AttentionVariant variant)
     {
-        if (dim >= WideAttentionFrom)
+        if (TakesWideAttention(dim))
         {
             WideAttention(ElementType.BFloat16, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, (dim + 1) / 2, steps >= TiledSteps, variant,
                 starts, headsPerRow);

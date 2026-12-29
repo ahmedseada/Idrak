@@ -16,7 +16,7 @@ namespace Idrak.Gpu.Cuda;
 // - route_counts_f32: a thread per expert.
 // - route_offsets_f32: one thread; the counts are added in expert order.
 // - route_place_f32: a thread per expert; its rows are placed in slot order.
-// - expert_gated_f32 and expert_matmul_f32: one launch for up to ExpertsPerLaunch experts. The driver
+// - expert_gated_f32 (and the experts' plain products, StoredExperts in PtxKernels.Stored.cs): one launch for up to ExpertsPerLaunch experts. The driver
 //   API has no launch whose size the device writes: dynamic parallelism needs the device runtime linked, and graph
 //   conditional nodes need a newer driver. So the launch walks its experts one after another. Each expert's addresses
 //   come from its slot of the parameters, its rows from the offsets on the device, and the whole grid runs over its
@@ -32,11 +32,10 @@ namespace Idrak.Gpu.Cuda;
 // | route_offsets_f32  | counts, offsets; slots, experts; n (1)                                 | all            |
 // | route_place_f32    | choices, offsets, tokenOfRow, slotRow; slots, k; n (experts)           | an expert      |
 // | expert_gated_f32   | x, offsets, hidden; first, experts, k, cols, kind; per slot gate, up, gatebias, upbias | grid-stride |
-// | expert_matmul_f32  | x, offsets, y; first, experts, k, cols; per slot weight, bias          | grid-stride    |
 internal static partial class PtxKernels
 {
     /// <summary>The kernels of this file (in the main module).</summary>
-    public static readonly string[] RoutingNames = ["route_choose_f32", "route_counts_f32", "route_offsets_f32", "route_place_f32", "expert_gated_f32", "expert_matmul_f32"];
+    public static readonly string[] RoutingNames = ["route_choose_f32", "route_counts_f32", "route_offsets_f32", "route_place_f32", "expert_gated_f32"];
 
     /// <summary>
     /// The experts one expert launch takes: each expert's addresses are parameters of their own (a slot), read as the
@@ -290,33 +289,6 @@ internal static partial class PtxKernels
             st.global.f32 [%rd8], %f5;
             """);
 
-        // y[row, col] = x[row]·weight[:, col] + bias[col] over each expert's rows: the weight in %rd14, the bias as passed in %rd11.
-        ExpertWalk(sb, "expert_matmul_f32", ["weight", "bias"], gated: false, $$"""
-            add.u64 %rd4, %rd14, %rd3;
-            mov.f32 %f20, {{Zero}};
-            mov.u32 %r10, 0;
-            EM_K:
-            setp.ge.u32 %p2, %r10, %s_k;
-            @%p2 bra EM_BIAS;
-            ld.global.f32 %f22, [%rd2];
-            ld.global.f32 %f23, [%rd4];
-            fma.rn.f32 %f20, %f22, %f23, %f20;
-            add.u64 %rd2, %rd2, 4;
-            add.u64 %rd4, %rd4, %rd6;
-            add.u32 %r10, %r10, 1;
-            bra EM_K;
-            EM_BIAS:
-            setp.eq.u64 %p3, %rd11, 0;
-            @%p3 bra EM_STORE;
-            cvta.to.global.u64 %rd7, %rd11;
-            add.u64 %rd7, %rd7, %rd3;
-            ld.global.f32 %f22, [%rd7];
-            add.rn.f32 %f20, %f20, %f22;
-            EM_STORE:
-            """ + "\n" + ExpertStore + "\n" + """
-            add.u64 %rd8, %b_out, %rd8;
-            st.global.f32 [%rd8], %f20;
-            """);
     }
 
     // An expert launch: parameters x, offsets, the output (p_out); first, experts, k, cols (and kind); then ExpertsPerLaunch

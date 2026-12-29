@@ -29,6 +29,7 @@ internal sealed unsafe partial class CudaBackend
         Expand,
         Write,
         Experts,
+        ExpertsAcross,
         AttentionRows,
         AttentionTiled,
         AttentionWide,
@@ -86,6 +87,7 @@ internal sealed unsafe partial class CudaBackend
                 StoredKernelKind.Gather => PtxKernels.StoredRows(source, gathered: true, kernel.Columns),
                 StoredKernelKind.Expand => PtxKernels.StoredExpand(source),
                 StoredKernelKind.Experts => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns),
+                StoredKernelKind.ExpertsAcross => PtxKernels.StoredExperts(source, kernel.Rows, kernel.Columns, across: true),
                 StoredKernelKind.AttentionRows => PtxKernels.StoredAttention(source, tiled: false),
                 StoredKernelKind.AttentionTiled => PtxKernels.StoredAttention(source, tiled: true),
                 StoredKernelKind.AttentionWide => PtxKernels.WideAttention(source, kernel.Wide),
@@ -175,9 +177,10 @@ internal sealed unsafe partial class CudaBackend
     }
 
     // A stored matrix as a call reads it: n rows of k values with their scales.
-    private readonly record struct StoredOperand(StoredFormat Format, Storage Weight, Storage? Scales, Storage? Zeros, StoredScales Layout, int K)
+    private readonly record struct StoredOperand(StoredFormat Format, Storage Weight, Storage? Scales, Storage? Zeros, StoredScales Layout, int K, int RowWords = 0)
     {
-        public long RowBytes => (long)Format.Bytes(K);
+        // RowWords: rows padded to so many whole words (0: they follow one another).
+        public long RowBytes => RowWords > 0 ? (long)RowWords * sizeof(float) : (long)Format.Bytes(K);
 
         // Rows that are not whole words start within one, every other row or so.
         public bool Skewed => RowBytes % 4 != 0 && Format.Stretch > 0;
@@ -383,10 +386,8 @@ internal sealed unsafe partial class CudaBackend
         StoredTiles(new StoredOperand(format, weight, scales, zeros, layout, k), g, dx, m, n, transposed: true);
     }
 
-    // The product on the bfloat16 tensor cores, where the float32 weights' product takes them (BatchedMatMulKernel's sizes, the
-    // precision selected, the device's kernels); false to run it in float32, counted when another reduced precision was asked
-    // for. The splits of the inner dimension are measured under the float32 product's own key: whichever runs first settles
-    // both, so the two sum in one order and agree bit for bit.
+    // The product on the tensor cores, where the float32 weights' product takes them (BatchedMatMulKernel's sizes, the precision
+    // selected, the device's kernels); false to run it in float32, counted when a reduced precision was asked for.
     private bool StoredTensor(StoredOperand w, Storage x, Storage y, int m, int n, bool transposed)
     {
         int outputs = transposed ? w.K : n, inner = transposed ? n : w.K;
@@ -396,27 +397,67 @@ internal sealed unsafe partial class CudaBackend
             return false;
         }
 
-        int columnTiles = (outputs + PtxKernels.TensorTile - 1) / PtxKernels.TensorTile, most = Math.Max(1, _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535) * PtxKernels.TensorTile;
-        var tensorCore = TensorCoreKernels();
-        if (tensorCore is not null && precision == MatMulPrecision.Float8 && TensorCoreLarge(m, outputs, inner) && EightBitReady(fp8: true))
+        if ((precision != MatMulPrecision.Float8 || TensorCoreLarge(m, outputs, inner))
+            && TensorProduct(w, x, y, m, outputs, inner, transposed, beta: transposed ? 1f : 0f, transB: transposed))
         {
-            StoredEightBit(w, x, y, m, outputs, inner, transposed);
+            return true;
+        }
+
+        ReducedPrecision.InFloat32(this, transposed ? Ops.StoredMatMulTransposed : Ops.StoredMatMul, (long)m * inner + (long)inner * outputs);
+        return false;
+    }
+
+    // The packed weights of a layer (W [k, n], each of its k rows padded to whole words) as a stored operand: every packed
+    // format is an element type with a scale a column, one for each 32 rows of a column (their rows padded as W's), or none.
+    private static StoredOperand? PackedOperand(PackedFormat format, Storage packed, Storage? scales, int n, int k)
+    {
+        int perWord = format.ValuesPerWord(), words = (n + perWord - 1) / perWord;
+        var (type, layout) = format switch
+        {
+            PackedFormat.Int8 => (ElementType.Int8, new StoredScales(Math.Max(1, k), 1, n)),
+            PackedFormat.Int4 => (ElementType.Int4, new StoredScales(PtxKernels.Int4Group, 1, words * perWord)),
+            PackedFormat.BFloat16 => (ElementType.BFloat16, default),
+            _ => (null, default(StoredScales)),
+        };
+        return type is not null && StoredFormat.Of(type) is { } stored && layout.HasScales == scales is not null
+            ? new StoredOperand(stored, packed, scales, null, layout, n, words) : null;
+    }
+
+    // y [m, outputs] = beta · y + x [m, inner] · W on the tensor cores in the precision selected (not float32), W stored by
+    // outputs or, `transposed`, by inner; false where the device has no kernel for it. The splits of the inner dimension are
+    // measured under the float32 weights' own key (`transB`: how their product reads W): whichever runs first settles both,
+    // so the two sum in one order and agree bit for bit.
+    private bool TensorProduct(StoredOperand w, Storage x, Storage y, int m, int outputs, int inner, bool transposed, float beta, bool transB)
+    {
+        var precision = MixedPrecision.Current;
+        int columnTiles = (outputs + PtxKernels.TensorTile - 1) / PtxKernels.TensorTile, most = Math.Max(1, _limits.MaxGridY > 0 ? _limits.MaxGridY : 65535) * PtxKernels.TensorTile;
+        if (TensorCoreKernels() is not { } tensorCore)
+        {
+            return false;
+        }
+
+        if (precision == MatMulPrecision.Float8)
+        {
+            if (!EightBitReady(fp8: true))
+            {
+                return false;
+            }
+
+            StoredEightBit(w, x, y, m, outputs, inner, transposed, beta);
             return true;
         }
 
         // As the float32 weights' product: in float16 every row in one launch, its lines' shifts found once.
         bool half = precision == MatMulPrecision.Float16;
-        if (tensorCore is null || precision == MatMulPrecision.Float8 || half && (m > most || !tensorCore.ContainsKey("line_shifts_rows_f32")))
+        if (half && (m > most || !tensorCore.ContainsKey("line_shifts_rows_f32")))
         {
-            ReducedPrecision.InFloat32(this, transposed ? Ops.StoredMatMulTransposed : Ops.StoredMatMul, (long)m * inner + (long)inner * outputs);
             return false;
         }
 
         var (whole, width) = w.Tiled(transposed ? PtxKernels.TensorTile : 0);
         var function = StoredFunction(new StoredKernel(half ? transposed ? StoredKernelKind.TensorHalfTransposed : StoredKernelKind.TensorHalf
             : transposed ? StoredKernelKind.TensorTransposed : StoredKernelKind.Tensor, w.Format.Program.Signature, w.Shape, w.Skewed, Whole: whole, Width: width), w.Format);
-        float beta = transposed ? 1f : 0f;
-        int splitsOf = (half ? 16 : 0) + (transposed && !PretransposeForTensorCores ? 1 : 0);
+        int splitsOf = (half ? 16 : 0) + (transB && !PretransposeForTensorCores ? 1 : 0);
         if (half)
         {
             var shifts = Allocate(checked(m + outputs), zeroed: false);
@@ -478,7 +519,7 @@ internal sealed unsafe partial class CudaBackend
     // slice of outputs at a time (never the whole matrix), each slice a product of its own over the same rounded x: enough
     // outputs that its tiles give every multiprocessor a block, and no more than stay in the L2 cache. What it gives is the
     // float32 weights' fp8 product: a scale belongs to one output.
-    private void StoredEightBit(in StoredOperand w, Storage x, Storage y, int m, int outputs, int inner, bool transposed)
+    private void StoredEightBit(in StoredOperand w, Storage x, Storage y, int m, int outputs, int inner, bool transposed, float beta)
     {
         const int Tile = PtxKernels.TensorTile;
         int padded = PtxKernels.EightBitPaddedK(inner);
@@ -508,7 +549,7 @@ internal sealed unsafe partial class CudaBackend
                 QuantizeOperand(true, P(floats), inner, byRows: true, bytes, lines, count, inner, padded);
                 t_sharedBytes = PtxKernels.EightBitShared;
                 Launch(product, (uint)((count + Tile - 1) / Tile), (uint)rowTiles, 1, PtxKernels.TensorThreads, 1,
-                    P(rounded), P(bytes), P(y) + (ulong)first * sizeof(float), U(m), U(count), U(padded), F(transposed ? 1f : 0f), P(scales), P(lines), 0UL, U(padded), U(padded), U(outputs), 0UL);
+                    P(rounded), P(bytes), P(y) + (ulong)first * sizeof(float), U(m), U(count), U(padded), F(beta), P(scales), P(lines), 0UL, U(padded), U(padded), U(outputs), 0UL);
                 Interlocked.Increment(ref TensorCoreLaunches);
             }
         }
@@ -750,11 +791,8 @@ internal sealed unsafe partial class CudaBackend
             return;
         }
 
-        // As many of an expert's rows a warp as an expert has when they share the rows evenly: the host never learns the counts.
-        int together = (int)Math.Clamp(BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, rows / experts.Length)), 1, StoredExpertRows);
         ulong input = P(x);
-        int width = input % 16 == 0 && k % 4 == 0 ? 4 : input % 8 == 0 && k % 2 == 0 ? 2 : 1;
-        long resident = Math.Max(1L, (long)_limits.Multiprocessors * _limits.MaxThreadsPerMultiprocessor / PtxKernels.StoredExpertThreads);
+        var (together, width) = ExpertCut(input, rows, k, experts.Length);
         Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
         for (int first = 0; first < experts.Length;)
         {
@@ -780,12 +818,57 @@ internal sealed unsafe partial class CudaBackend
                     (P(weight), scales is null ? 0UL : P(scales), zeros is null ? 0UL : P(zeros), bias is null ? 0UL : P(bias));
             }
 
-            // A warp for each 32 outputs of each group of rows there can be, within what the device holds at once.
-            long warps = (long)((n + 31) / 32) * ((rows + together - 1) / together + count);
-            Launch(StoredFunction(new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: together, Columns: width, Whole: whole, Width: words), w.Format),
-                (uint)Math.Clamp((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, 1, Math.Min(resident, int.MaxValue)), 1,
-                PtxKernels.StoredExpertThreads, 1, args);
+            LaunchExperts(StoredFunction(new StoredKernel(StoredKernelKind.Experts, w.Format.Program.Signature, w.Shape, w.Skewed, Rows: together, Columns: width, Whole: whole, Width: words), w.Format),
+                rows, n, together, count, args);
             first += count;
+        }
+    }
+
+    // How experts' products are cut: as many of an expert's rows a warp as an expert has when they share the rows evenly (the
+    // host never learns the counts), and the words a load of x takes.
+    private static (int Together, int Width) ExpertCut(ulong x, int rows, int k, int experts) =>
+        ((int)Math.Clamp(BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, rows / experts)), 1, StoredExpertRows),
+            x % 16 == 0 && k % 4 == 0 ? 4 : x % 8 == 0 && k % 2 == 0 ? 2 : 1);
+
+    // A warp for each 32 outputs of each group of rows there can be, within what the device holds at once.
+    private void LaunchExperts(IntPtr kernel, int rows, int n, int together, int experts, ReadOnlySpan<ulong> args)
+    {
+        long resident = Math.Max(1L, (long)_limits.Multiprocessors * _limits.MaxThreadsPerMultiprocessor / PtxKernels.StoredExpertThreads);
+        long warps = (long)((n + 31) / 32) * ((rows + together - 1) / together + experts);
+        Launch(kernel, (uint)Math.Clamp((warps * 32 + PtxKernels.StoredExpertThreads - 1) / PtxKernels.StoredExpertThreads, 1, Math.Min(resident, int.MaxValue)), 1,
+            PtxKernels.StoredExpertThreads, 1, args);
+    }
+
+    /// <summary>
+    /// The experts' products over float32 weights [k, n]: the kernel experts' stored weights run on, made for a type whose
+    /// values lie in the k rows of the matrix.
+    /// </summary>
+    public override void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
+    {
+        if (rows == 0 || n == 0 || experts.Length == 0)
+        {
+            return;
+        }
+
+        var format = StoredFormat.Of(ElementType.Float32)!;
+        ulong input = P(x);
+        var (together, width) = ExpertCut(input, rows, k, experts.Length);
+        IntPtr kernel = StoredFunction(new StoredKernel(StoredKernelKind.ExpertsAcross, format.Program.Signature, default, false, Rows: together, Columns: width,
+            Whole: k % StoredFormat.Unit == 0 ? StoredFormat.Unit : 0), format);
+        Span<ulong> args = stackalloc ulong[10 + 4 * PtxKernels.ExpertsPerLaunch];
+        for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
+        {
+            int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
+            args.Clear();
+            (args[0], args[1], args[2], args[3], args[4], args[5], args[6]) = (input, P(offsets), P(y), U(first), U(count), U(k), U(n));
+            (args[7], args[8]) = ((ulong)n * sizeof(float), 1UL);
+            for (int j = 0; j < count; j++)
+            {
+                var (weight, bias) = experts[first + j];
+                (args[10 + 4 * j], args[13 + 4 * j]) = (P(weight), bias is null ? 0UL : P(bias));
+            }
+
+            LaunchExperts(kernel, rows, n, together, count, args);
         }
     }
 
@@ -804,7 +887,7 @@ internal sealed unsafe partial class CudaBackend
         }
 
         int words = type.RowWords(dim);
-        if (dim >= WideAttentionFrom)
+        if (dim >= (WideAttentionFrom ?? StoredWideAttentionFrom))
         {
             WideAttention(type, q, keys, values, null, null, position, y, heads, rowsPerHead, steps, capacity, dim, scale, words, tiled, variant);
             return;

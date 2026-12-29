@@ -557,7 +557,6 @@ internal abstract partial class Tests
         var expected = new Dictionary<string, int>
         {
             ["route_choose_f32"] = 7, ["route_counts_f32"] = 4, ["route_offsets_f32"] = 5, ["route_place_f32"] = 7, ["expert_gated_f32"] = 8 + 4 * slots,
-            ["expert_matmul_f32"] = 7 + 2 * slots,
         };
         Check(Idrak.Gpu.Cuda.PtxKernels.RoutingNames.Order().SequenceEqual(expected.Keys.Order()), $"the routing kernels: {string.Join(", ", Idrak.Gpu.Cuda.PtxKernels.RoutingNames)}");
         foreach (var (name, parameters) in expected)
@@ -593,25 +592,34 @@ internal abstract partial class Tests
             return source[entries[at].Start..(at + 1 < entries.Count ? entries[at + 1].Start : source.Length)];
         }
 
-        string choose = Kernel("route_choose_f32"), gated = Kernel("expert_gated_f32"), product = Kernel("expert_matmul_f32");
+        string choose = Kernel("route_choose_f32"), gated = Kernel("expert_gated_f32");
         Check(choose.Contains("div.rn.f32 %f4, %f2, %f3;", StringComparison.Ordinal) && choose.Contains("add.rn.f32 %f3, %f3, %f2;", StringComparison.Ordinal)
               && choose.Contains("setp.gt.f32 %p3, %f1, %f2;", StringComparison.Ordinal) && choose.Contains("ld.global.u32", StringComparison.Ordinal),
             "route_choose_f32: the sum by add.rn in expert order, the weights by div.rn, a later expert inserted only where strictly more probable (ties to the lowest index), choices as int32");
-        Check(product.Contains("fma.rn.f32 %f20, %f22, %f23, %f20;", StringComparison.Ordinal) && product.Contains("add.rn.f32 %f20, %f20, %f22;", StringComparison.Ordinal)
-              && product.Contains("mov.f32 %f20, 0f00000000;", StringComparison.Ordinal) && !product.Contains("mul.f32", StringComparison.Ordinal),
-            "expert_matmul_f32: one fma.rn chain from zero, the bias added by add.rn (nothing to contract)");
+        // The plain products' kernel is made when an expert launch first asks for it, from float32's own decoder.
+        var float32 = Idrak.Gpu.Cuda.StoredFormat.Of(ElementType.Float32);
+        Check(float32 is not null, "float32 has a decoder the device's kernels are made from");
+        foreach (int rows in new[] { 1, 4 })
+        {
+            string product = Idrak.Gpu.Cuda.PtxKernels.StoredExperts(new Idrak.Gpu.Cuda.PtxKernels.StoredSource(float32!, default, false), rows, 4, across: true);
+            int Times(string text) => product.Split(text).Length - 1;
+            Check(Times("fma.rn.f32") == rows * 32 && Times("add.rn.f32") == rows && !product.Contains("mul.f32", StringComparison.Ordinal) && !product.Contains("mul.rn.f32", StringComparison.Ordinal),
+                $"the experts' float32 products, {rows} rows a warp: one fma.rn chain a row over 32 terms a pass, the bias added by add.rn (nothing to contract)");
+            Check(Times(".param .u64 ") >= 4 * slots && Enumerable.Range(0, slots).All(j => product.Contains($"weight{j}]", StringComparison.Ordinal) && product.Contains($"bias{j}]", StringComparison.Ordinal)),
+                $"the experts' float32 products, {rows} rows a warp: every expert's addresses read where the walk reaches it");
+        }
+
         Check(gated.Contains("fma.rn.f32 %f20, %f22, %f23, %f20;", StringComparison.Ordinal) && gated.Contains("fma.rn.f32 %f21, %f22, %f24, %f21;", StringComparison.Ordinal)
               && gated.Contains("add.rn.f32 %f21, %f21, %f22;", StringComparison.Ordinal),
             "expert_gated_f32: the gate and up chains by fma.rn from zero, their biases by add.rn");
         for (int j = 0; j < slots; j++)
         {
-            Check(gated.Contains($"@%p1 ld.param.u64 %rd13, [p_upbias{j}];", StringComparison.Ordinal) && product.Contains($"@%p1 ld.param.u64 %rd11, [p_bias{j}];", StringComparison.Ordinal)
-                  && product.Contains($"setp.eq.u32 %p1, %r27, {j};", StringComparison.Ordinal),
+            Check(gated.Contains($"@%p1 ld.param.u64 %rd13, [p_upbias{j}];", StringComparison.Ordinal) && gated.Contains($"setp.eq.u32 %p1, %r27, {j};", StringComparison.Ordinal),
                 $"expert slot {j}: its addresses read where the walk reaches it");
         }
 
-        Check(product.Contains("add.u32 %r25, %r25, %r29;", StringComparison.Ordinal) && product.Contains("mul.lo.u32 %r29, %r1, %r2;", StringComparison.Ordinal)
-              && product.Contains("setp.ge.u32 %p0, %r27, %s_experts;", StringComparison.Ordinal),
+        Check(gated.Contains("add.u32 %r25, %r25, %r29;", StringComparison.Ordinal) && gated.Contains("mul.lo.u32 %r29, %r1, %r2;", StringComparison.Ordinal)
+              && gated.Contains("setp.ge.u32 %p0, %r27, %s_experts;", StringComparison.Ordinal),
             "the expert launches walk their experts, each one's outputs grid-stride over the whole grid");
         string act = Kernel("gated_act_f32");
         int from = act.IndexOf("mov.f32 %f17", StringComparison.Ordinal), to = act.IndexOf("ACT_DONE:", StringComparison.Ordinal);

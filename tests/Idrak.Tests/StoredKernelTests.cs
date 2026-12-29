@@ -15,6 +15,7 @@ internal abstract partial class DesktopTests : Tests
         ("stored kernels: few rows (1, 3, 8 and 13) through large stored weights give the float32 weights' products on the device bit for bit, for block formats, tables, sub-byte codes and made-up blocks, whatever a row's length", OnTheDevice(StoredFewRowProducts)),
         ("stored kernels: many rows through stored weights, and the input's gradient, give the float32 weights' within rounding or bit for bit, tiles of every size alike", OnTheDevice(StoredTileProducts)),
         ("stored kernels: many rows through stored weights in bfloat16, float16 and fp8 (MixedPrecision) give the float32 weights' products in that precision bit for bit, and the input's gradient within rounding, on the same kinds of kernel", OnTheDevice(StoredReducedProducts)),
+        ("stored kernels: many rows through packed int8, int4 and bfloat16 weights in float16 and fp8 give the expanded weights' products in that precision bit for bit, none of them in float32", PackedReducedProducts),
         ("stored kernels: scales and zero points of any layout (a value, a part of a step, more than a step, a whole row; blocks of rows) in every stored operation", OnTheDevice(StoredScaleLayouts)),
         ("stored kernels: every registered type's rows widen on the device to the CPU's values bit for bit, NaNs and subnormals among them: expanded, gathered and a cache's", OnTheDevice(StoredRowsWiden)),
         ("stored kernels: experts' products over stored weights (more of them than a launch takes, some without rows, with scales, zero points and biases) are the float32 experts'", OnTheDevice(StoredExpertProducts)),
@@ -154,6 +155,52 @@ internal abstract partial class DesktopTests : Tests
                     storedly += InFloat32(() => device.Backend.StoredMatMulTransposed(g.Storage, stored.StoredValues.Storage, null, null, db.Storage, m, n, k, default));
                     Close(da.ToArray(), db.ToArray(), $"{what}, gradient [{m}, {n}] x [{n}, {k}]");
                     Check(!device.Backend.Capabilities.StoresDecodedFormats || storedly <= plainly, $"{what}: {storedly} stored products ran in float32, {plainly} of the float32 weights'");
+                }
+            }
+        }
+    }
+
+    // Packed weights are read as element types with a scale a column, one for 32 rows of a column, or none.
+    private static void PackedReducedProducts(Device device)
+    {
+        if (!device.Backend.Capabilities.StoresDecodedFormats || device.Backend is CpuBackend)
+        {
+            return;
+        }
+
+        var random = new Random(151);
+        // Rows that end within a word, a last group of 28 rows, an output side past one tile, and a product whose float32 weights
+        // take no tensor core (it runs in float32, so the two agree only as far as the precision goes).
+        foreach (var (m, n, k) in new[] { (70, 131, 700), (200, 300, 512), (40, 50, 200), (100, 90, 1024), (20, 2050, 1100), (600, 513, 96) })
+        {
+            float[] values = RandomFloats(random, k * n);
+            foreach (var format in new[] { PackedFormat.Int8, PackedFormat.Int4, PackedFormat.BFloat16 })
+            {
+                using var weight = PackedWeightFormats.Pack(format, values, k, n, device);
+                using var plain = weight.Dequantize();
+                using var scope = new TensorScope();
+                using var none = Autograd.NoGrad();
+                var x = Tensor.From(RandomFloats(random, m * k), [m, k], device);
+                foreach (var precision in new[] { MatMulPrecision.Float16, MatMulPrecision.Float8 })
+                {
+                    using var mode = MixedPrecision.Use(precision);
+                    long start = ElementTypes.Conversions;
+                    float[] a = x.MatMul(plain).ToArray();
+                    long plainly = ElementTypes.Conversions - start;
+                    float[] b = weight.MatMul(x).ToArray();
+                    long packedly = ElementTypes.Conversions - start - plainly;
+                    string what = $"packed {format} on {device} in {precision}, [{m}, {k}] x [{k}, {n}]";
+                    if (Math.Min(m, n) < 64)
+                    {
+                        float largest = a.Max(MathF.Abs), apart = a.Zip(b, (p, q) => MathF.Abs(p - q)).Max(), allowed = precision == MatMulPrecision.Float16 ? 2e-3f : 0.1f;
+                        Check(apart <= allowed * largest, $"{what}: an output is {apart} off (largest {largest})");
+                    }
+                    else
+                    {
+                        Check(SameFloats(a, b, out int at), $"{what}: output {at} is {b[Math.Min(at, b.Length - 1)]}, not {a[Math.Min(at, a.Length - 1)]}");
+                    }
+
+                    Check(packedly == 0, $"{what}: {packedly} packed values were taken to float32 ({plainly} of the float32 weights')");
                 }
             }
         }
@@ -323,6 +370,7 @@ internal abstract partial class DesktopTests : Tests
                 int count = (n + 1) / 2 * ((k + 31) / 32);
                 var stored = new List<(Storage, Storage?, Storage?, Storage?)>();
                 var plain = new List<(Storage, Storage?)>();
+                var hosted = new List<(Storage, Storage?)>();
                 var owners = new List<StoredWeight>();
                 Tensor Hold(float[] data) => Tensor.From(data, [data.Length], device);
                 try
@@ -338,11 +386,14 @@ internal abstract partial class DesktopTests : Tests
                             values[i] = z is null ? values[i] * s[at] : (values[i] - z[at]) * s[at];
                         }
 
-                        var bias = e % 3 == 1 ? null : Hold(RandomFloats(random, n)).Storage;
+                        float[]? added = e % 3 == 1 ? null : RandomFloats(random, n);
+                        var bias = added is null ? null : Hold(added).Storage;
                         var weight = StoredWeight.FromStored(type, bytes, k, n, null, device);
                         owners.Add(weight);
                         stored.Add((weight.StoredValues.Storage, s is null ? null : Hold(s).Storage, z is null ? null : Hold(z).Storage, bias));
-                        plain.Add((Tensor.From(Transposed(values, n, k), [k, n], device).Storage, bias));
+                        float[] across = Transposed(values, n, k);
+                        plain.Add((Tensor.From(across, [k, n], device).Storage, bias));
+                        hosted.Add((Tensor.From(across, [k, n], Device.Cpu).Storage, added is null ? null : Tensor.From(added, [n], Device.Cpu).Storage));
                     }
 
                     var x = Tensor.From(RandomFloats(random, rows * k), [rows, k], device);
@@ -350,6 +401,12 @@ internal abstract partial class DesktopTests : Tests
                     Tensor a = Tensor.Zeros([rows, n], device), b = Tensor.Zeros([rows, n], device);
                     backend.ExpertMatMul(x.Storage, offsets.Storage, [.. plain], a.Storage, rows, k, n);
                     backend.ExpertStoredMatMul(x.Storage, offsets.Storage, [.. stored], b.Storage, rows, k, n, layout);
+                    // The float32 experts themselves: the CPU's chain over k in order, bias last, bit for bit.
+                    var c = Tensor.Zeros([rows, n], Device.Cpu);
+                    Device.Cpu.Backend.ExpertMatMul(Tensor.From(x.ToArray(), [rows, k], Device.Cpu).Storage, Tensor.Indices(cuts, Device.Cpu).Storage,
+                        [.. hosted], c.Storage, rows, k, n);
+                    Check(SameFloats(c.ToArray(), a.ToArray(), out int miss), $"float32 on {device}, {experts} experts of {rows} rows of {k} into {n}: output {miss} is not the CPU's");
+
                     Close(a.ToArray(), b.ToArray(), $"{type} on {device}, {experts} experts of {rows} rows");
                 }
                 finally
@@ -383,6 +440,25 @@ internal abstract partial class DesktopTests : Tests
     private static void StoredCacheAttention(Device device)
     {
         var random = new Random(137);
+        StoredCacheAttention(device, random);
+        if (device.Backend is CudaBackend)
+        {
+            // Heads the kernel of wide heads takes by default, on the others too.
+            int? usual = CudaBackend.WideAttentionFrom;
+            try
+            {
+                CudaBackend.WideAttentionFrom = PtxKernels.DecodeMaxDim + 1;
+                StoredCacheAttention(device, random);
+            }
+            finally
+            {
+                CudaBackend.WideAttentionFrom = usual;
+            }
+        }
+    }
+
+    private static void StoredCacheAttention(Device device, Random random)
+    {
         var backend = device.Backend;
         foreach (var type in StoredKernelTypes(device).Where(t => WeightStorage.Multiplies(backend, t)))
         {
@@ -465,13 +541,13 @@ internal abstract partial class DesktopTests : Tests
 
         var random = new Random(149);
         var types = StoredKernelTypes(device).Where(t => t.Name is "q4_0" or "iq2_xxs" or "made_up_17byte" or "made_up_prime").ToArray();
-        int usual = CudaBackend.WideAttentionFrom;
+        int? usual = CudaBackend.WideAttentionFrom;
         try
         {
             // 13000: a single row of sums past 48 KiB of shared memory. 40 and 200: the setting below the other kernels' end.
             foreach (var (dim, heads, capacity) in new[] { (257, 2, 150), (300, 2, 90), (512, 2, 300), (1000, 1, 70), (2048, 1, 200), (13000, 1, 40), (40, 2, 90), (200, 2, 150) })
             {
-                CudaBackend.WideAttentionFrom = Math.Min(dim, usual);
+                CudaBackend.WideAttentionFrom = Math.Min(dim, usual ?? dim);
                 WideHeads(device, random, types, dim, heads, capacity);
             }
         }

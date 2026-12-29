@@ -73,38 +73,6 @@ internal sealed unsafe partial class CudaBackend
         }
     }
 
-    public override void ExpertMatMulKernel(Storage x, Storage offsets, ReadOnlySpan<(Storage Weight, Storage? Bias)> experts, Storage y, int rows, int k, int n)
-    {
-        long outputs = (long)rows * n;
-        if (outputs <= 0)
-        {
-            return;
-        }
-
-        if (k < 0 || !ExpertFits(outputs, rows, k, n))
-        {
-            base.ExpertMatMulKernel(x, offsets, experts, y, rows, k, n);
-            return;
-        }
-
-        // x, offsets, y; first, experts, k, cols; then each expert's weight and bias (the slots past the launch's experts 0).
-        var f = K("expert_matmul_f32");
-        Span<ulong> values = stackalloc ulong[7 + 2 * PtxKernels.ExpertsPerLaunch];
-        for (int first = 0; first < experts.Length; first += PtxKernels.ExpertsPerLaunch)
-        {
-            int count = Math.Min(PtxKernels.ExpertsPerLaunch, experts.Length - first);
-            values.Clear();
-            (values[0], values[1], values[2], values[3], values[4], values[5], values[6]) = (P(x), P(offsets), P(y), U(first), U(count), U(k), U(n));
-            for (int j = 0; j < count; j++)
-            {
-                var (weight, bias) = experts[first + j];
-                (values[7 + 2 * j], values[8 + 2 * j]) = (P(weight), bias is null ? 0UL : P(bias));
-            }
-
-            Launch(f, ExpertBlocks(outputs), 1, (uint)_shapes.BlockSize, 1, values);
-        }
-    }
-
     // An expert launch's blocks: one an output's block when one expert holds every row, at most the blocks the device
     // holds resident at once (each thread then walks its outputs grid-stride).
     private uint ExpertBlocks(long outputs)

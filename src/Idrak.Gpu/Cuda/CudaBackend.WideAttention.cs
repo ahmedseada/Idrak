@@ -13,16 +13,30 @@ namespace Idrak.Gpu.Cuda;
 internal sealed unsafe partial class CudaBackend
 {
     /// <summary>
-    /// The head size from which attention over a cache takes the kernel of wide heads: one past the last the other kernels
-    /// take, or a smaller one (a cache kept as an element type gains speed from it below that too; the sums then run in
-    /// another order, so the last bits differ). IDRAK_CUDA_WIDE_ATTENTION sets it at start.
+    /// The head size from which attention over any cache takes the kernel of wide heads, at most one past the last the other
+    /// kernels take; null: each cache's own (<see cref="StoredWideAttentionFrom"/> over a cache kept as an element type, else
+    /// one past that last, since the sums run in another order there and the last bits differ). IDRAK_CUDA_WIDE_ATTENTION
+    /// sets it at start.
     /// </summary>
-    internal static int WideAttentionFrom
+    internal static int? WideAttentionFrom
     {
         get;
-        set => field = Math.Clamp(value, 1, PtxKernels.DecodeMaxDim + 1);
+        set => field = value is int from ? Math.Clamp(from, 1, PtxKernels.DecodeMaxDim + 1) : null;
     } = int.TryParse(Environment.GetEnvironmentVariable("IDRAK_CUDA_WIDE_ATTENTION"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int from)
-        ? Math.Clamp(from, 1, PtxKernels.DecodeMaxDim + 1) : PtxKernels.DecodeMaxDim + 1;
+        ? Math.Clamp(from, 1, PtxKernels.DecodeMaxDim + 1) : null;
+
+    // A cache kept as an element type: from the size where decoding a value once for several rows, by a warp for every 32
+    // dimensions, was faster for every prompt timed and for a step over a long cache (over a short one a step takes as long).
+    private const int StoredWideAttentionFrom = 65;
+
+    private static bool TakesWideAttention(int dim) => dim >= (WideAttentionFrom ?? PtxKernels.DecodeMaxDim + 1);
+
+    /// <summary>
+    /// Whether a long prompt's attention measures its split count too. Its rows alone fill the device many times over, so one
+    /// split (or the wide kernel's formula) is taken at once: a measurement there takes seconds. IDRAK_CUDA_MEASURE_PROMPTS
+    /// sets it at start.
+    /// </summary>
+    internal static bool MeasuresPrompts { get; set; } = Environment.GetEnvironmentVariable("IDRAK_CUDA_MEASURE_PROMPTS") is "1" or "true";
 
     /// <summary>Tests and benchmarks: the rows a block of the wide kernel serves together, its warps, and whether its sums stay in shared memory, instead of what the device's limits give.</summary>
     internal static (int Rows, int Warps, bool Shared)? WideAttentionCut { get; set; }
@@ -80,7 +94,7 @@ internal sealed unsafe partial class CudaBackend
 
         int groups = heads * ((rowsPerHead + shape.Rows - 1) / shape.Rows);
         var attention = new DecodeAttention(5, q, keys, values, keyScales, valueScales, y, rowsPerHead, steps, capacity, dim, scale, words, variant, groups, starts, headsPerRow, kernel, shape);
-        if (shape.Rows > 1 && DecodeSplits is null)
+        if (shape.Rows > 1 && DecodeSplits is null && !MeasuresPrompts)
         {
             // A prompt's groups fill the device by themselves, or are shared out until they do: nothing to measure, and a
             // prompt's launches are long ones to time.

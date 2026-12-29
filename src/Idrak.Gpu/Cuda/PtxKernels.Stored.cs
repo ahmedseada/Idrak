@@ -1254,15 +1254,25 @@ internal static partial class PtxKernels
     /// expert's W stored as n rows of k values. A warp takes 32 columns of up to <paramref name="rows"/> of an expert's rows
     /// at a time, decoding each value once for them; the warps take turns over all the launch's experts, whose rows they read
     /// from the offsets, so no count comes back to the host and none waits for another. Terms are added in ascending order
-    /// with fused multiply-adds, as expert_matmul_f32 adds them. <paramref name="width"/>: the words a load of x takes.
+    /// with fused multiply-adds, bias last. <paramref name="width"/>: the words a load of x takes. <paramref name="across"/>:
+    /// W is stored the other way, k rows of n values (float32 weights as a layer holds them), so a warp's 32 columns are
+    /// neighbours in memory and each thread reads down its own; for types whose value is whole words. Such
+    /// weights are large, so warps side by side take the same columns for other rows: what one reads is cached for the next.
     /// </summary>
-    internal static string StoredExperts(in StoredSource source, int rows, int width)
+    internal static string StoredExperts(in StoredSource source, int rows, int width, bool across = false)
     {
         const int Unit = StoredFormat.Unit, Warps = StoredExpertThreads / 32;
+        int valueBytes = source.Format.Program.BlockBytes;
+        bool whole = source.Whole > 0;
+        if (across && (source.Format.Program.BlockValues != 1 || valueBytes % 4 != 0 || source.Scales.Scales))
+        {
+            throw new ArgumentException("Weights are read down their columns only where a value is whole words with no scale apart.");
+        }
+
         var code = new PtxBlockCode(source.Format, source.Scales) { Widest = source.Width };
         var s = new StringBuilder();
         string lane = code.Int32(), turn = code.Int32(), turns = code.Int32(), expert = code.Int32(), other = code.Int32(), first = code.Int32(), count = code.Int32();
-        string across = code.Int32(), tasks = code.Int32(), group = code.Int32(), column = code.Int32(), stored = code.Int32(), last = code.Int32(), position = code.Int32();
+        string groups = code.Int32(), sharing = code.Int32(), tasks = code.Int32(), group = code.Int32(), column = code.Int32(), stored = code.Int32(), last = code.Int32(), position = code.Int32();
         string past = code.Truth(), address = code.Int64(), inputBytes = code.Int64();
         string weight = code.Int64(), scales = code.Int64(), zeros = code.Int64(), bias = code.Int64();
         s.AppendLine(CultureInfo.InvariantCulture, $"""
@@ -1273,8 +1283,8 @@ internal static partial class PtxKernels
                 mad.lo.u32 {turn}, {other}, {Warps}, {turn};
                 mov.u32 {turns}, %nctaid.x;
                 mul.lo.u32 {turns}, {turns}, {Warps};
-                add.u32 {across}, %k_n, 31;
-                shr.u32 {across}, {across}, 5;
+                add.u32 {groups}, %k_n, 31;
+                shr.u32 {groups}, {groups}, 5;
                 mul.wide.u32 {inputBytes}, %k_k, 4;
                 mov.u32 {expert}, 0;
             EXPERT:
@@ -1286,9 +1296,9 @@ internal static partial class PtxKernels
                 ld.global.u32 {first}, [{address}];
                 ld.global.u32 {count}, [{address}+4];
                 sub.u32 {count}, {count}, {first};
-                add.u32 {tasks}, {count}, {rows - 1};
-                div.u32 {tasks}, {tasks}, {rows};
-                mul.lo.u32 {tasks}, {tasks}, {across};
+                add.u32 {sharing}, {count}, {rows - 1};
+                div.u32 {sharing}, {sharing}, {rows};
+                mul.lo.u32 {tasks}, {sharing}, {groups};
                 setp.ge.u32 {past}, {turn}, {tasks};
                 @{past} bra.uni NEXT;
             """);
@@ -1310,18 +1320,29 @@ internal static partial class PtxKernels
             s.AppendLine($"    cvta.to.global.u64 {register}, {register};");
         }
 
+        var (major, minor, inner) = across ? (column, group, sharing) : (group, column, groups);
         s.AppendLine($"""
             TASK:
-                div.u32 {group}, {turn}, {across};
-                mul.lo.u32 {column}, {group}, {across};
-                sub.u32 {column}, {turn}, {column};
+                div.u32 {major}, {turn}, {inner};
+                mul.lo.u32 {minor}, {major}, {inner};
+                sub.u32 {minor}, {turn}, {minor};
                 shl.b32 {column}, {column}, 5;
                 add.u32 {column}, {column}, {lane};
                 sub.u32 {last}, %k_n, 1;
                 min.u32 {stored}, {column}, {last};
                 sub.u32 {last}, {count}, 1;
             """);
-        string row = StoredRow(s, code, source, stored, weight, scales, zeros);
+        string row;
+        if (across)
+        {
+            row = code.Int64();
+            s.AppendLine(CultureInfo.InvariantCulture, $"    mul.wide.u32 {row}, {stored}, {valueBytes};\n    add.u64 {row}, {row}, {weight};");
+        }
+        else
+        {
+            row = StoredRow(s, code, source, stored, weight, scales, zeros);
+        }
+
         string[] inputs = new string[rows], sums = new string[rows], outputs = new string[rows];
         for (int r = 0; r < rows; r++)
         {
@@ -1352,7 +1373,7 @@ internal static partial class PtxKernels
             s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {other}, {position}, {g * width};\n    setp.lt.u32 {guards[g]}, {other}, %k_k;");
         }
 
-        var values = code.Unit(s, Unit, row, position, "%k_k", source.Whole);
+        var values = across ? Down() : code.Unit(s, Unit, row, position, "%k_k", source.Whole);
         // Four terms of every row in turn: the rows' sums do not wait for one another.
         for (int g = 0; g < Unit; g += 4)
         {
@@ -1429,5 +1450,34 @@ internal static partial class PtxKernels
         return StoredModule(code,
             [("ptr", "x"), ("ptr", "offsets"), ("ptr", "y"), ("u32", "first"), ("u32", "experts"), ("u32", "k"), ("u32", "n"), ("u64", "rowbytes"), ("u32", "blockrows"), ("u32", "scalecolumns")],
             StoredExpertThreads, "", s, [.. Enumerable.Range(0, ExpertsPerLaunch).SelectMany(j => pointers.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Name}{j}")))]);
+
+        // The thread's column of the next 32 rows of W, all loads under way at once; zeros past the last row.
+        string[] Down()
+        {
+            var taken = new string[Unit];
+            string left = code.Int32(), at = code.Int64();
+            s.AppendLine($"    mov.u64 {at}, {row};");
+            for (int i = 0; i < Unit; i++)
+            {
+                taken[i] = code.Float32();
+                if (whole)
+                {
+                    code.Open(at, position, 1);
+                    code.Line($"mov.f32 {taken[i]}, {code.Value(0)}");
+                }
+                else
+                {
+                    s.AppendLine(CultureInfo.InvariantCulture, $"    add.u32 {left}, {position}, {i};\n    min.u32 {left}, {left}, %k_k;\n    sub.u32 {left}, %k_k, {left};");
+                    code.Open(at, position, 1, left);
+                    code.Line($"selp.f32 {taken[i]}, {code.Value(0)}, {Zero}, {code.Guard(0)}");
+                }
+
+                code.Close(s);
+                s.AppendLine($"    add.u64 {at}, {at}, %k_rowbytes;");
+            }
+
+            s.AppendLine($"    mov.u64 {row}, {at};");
+            return taken;
+        }
     }
 }
